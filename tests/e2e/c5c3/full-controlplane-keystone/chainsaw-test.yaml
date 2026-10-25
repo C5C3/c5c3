@@ -603,6 +603,11 @@ spec:
           # script past the 128 KiB Linux allows one argument.
           . ./secret-store-checks.sh
 
+          # assert_glance_quota_lines and assert_glance_quota_projection, the
+          # services.glance.quotas checks of Link 7b and Link 5c, live in
+          # glance-quota-checks.sh beside this file for the same cap.
+          . ./glance-quota-checks.sh
+
           # horizon_login_round_trip, the dashboard login of Link 2c and Link
           # 8e, and Link 8f's horizon_cache_sessions_link live in
           # horizon-login.sh beside this file for the same 128 KiB cap. Its client pod runs LOGIN_CLIENT_IMAGE, which this script pins.
@@ -758,6 +763,7 @@ spec:
               || { echo "ERROR: the signed metadata request did not answer 200 with the server's uuid, or a wrong signature was not refused"; exit 1; }
             grep -q "OK: compute round-trip" <<<"${VERIFY_LOGS}" \
               || { echo "ERROR: the compute round-trip did not boot and remove a server"; exit 1; }
+            assert_glance_quota_lines "${VERIFY_LOGS}"
 
             # The storage index the Job's Barbican writes recorded, and the
             # sizing the dedicated OpenBao instance runs under
@@ -1017,8 +1023,8 @@ spec:
           # ownership labels rather than by name: a registration's K-ORC children
           # carry a prefix hashed over its namespace and name, which nothing outside
           # the operator can compute.
-          assert_registration() { # <keystoneservice name> <label selector>
-            local ks="$1" sel="$2" ra
+          assert_registration() { # <keystoneservice name> <label selector> [role assignments, default 1]
+            local ks="$1" sel="$2" assignments="${3:-1}" ra
             wait_ready_condition keystoneservice "${ks}" "${CP_NS}" 900
             assert_eq "registration ${ks} aggregates to AllReady" "AllReady" \
               "$(kubectl get keystoneservice "${ks}" -n "${CP_NS}" \
@@ -1029,7 +1035,7 @@ spec:
             assert_eq "registration ${ks} provisioned its account" "AccountProvisioned" \
               "$(kubectl get keystoneservice "${ks}" -n "${CP_NS}" \
                 -o "jsonpath={.status.conditions[?(@.type=='AccountReady')].reason}")"
-            assert_eq "registration ${ks} projected exactly one RoleAssignment" "1" \
+            assert_eq "registration ${ks} projected ${assignments} RoleAssignment(s)" "${assignments}" \
               "$(count_of roleassignments.openstack.k-orc.cloud "${CP_NS}" "${sel}")"
             for ra in $(kubectl get roleassignments.openstack.k-orc.cloud -n "${CP_NS}" -l "${sel}" \
               -o jsonpath='{.items[*].metadata.name}'); do
@@ -1038,7 +1044,9 @@ spec:
                   -o "jsonpath={.status.conditions[?(@.type=='Available')].status}")"
             done
           }
-          assert_registration "${GLANCE_KS}" "${GLANCE_SELECTOR}"
+          # Glance carries services.glance.quotas, so its account also holds
+          # reader on the system: the service role plus the system assignment.
+          assert_registration "${GLANCE_KS}" "${GLANCE_SELECTOR}" 2
           assert_registration "${PLACEMENT_KS}" "${PLACEMENT_SELECTOR}"
           assert_registration "${BARBICAN_KS}" "${BARBICAN_SELECTOR}"
           assert_registration "${NEUTRON_KS}" "${NEUTRON_SELECTOR}"
@@ -1109,6 +1117,9 @@ spec:
             "$(kubectl get glances.glance.openstack.c5c3.io "${GLANCE_CR}" -n "${CP_NS}" -o 'jsonpath={.spec.serviceUser.secretRef.name}')"
           assert_eq "Glance CR owned by ControlPlane" "${CP_NAME}" \
             "$(owner_of glances.glance.openstack.c5c3.io "${GLANCE_CR}")"
+
+          # services.glance.quotas on the registration and on the child.
+          assert_glance_quota_projection
 
           # The projected GlanceBackend for the single "default" entry.
           GLANCE_BACKEND="${GLANCE_CR}-default"
