@@ -229,7 +229,13 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// order, the output-format enum, and the oslo Dict syntax the injected
 			// property names are validated against. [keystone_authtoken]
 			// use_oslo_cache and the TLS keys of [cache] would take the token cache
-			// off the encrypted connection to its Memcached.
+			// off the encrypted connection to its Memcached. [DEFAULT]
+			// use_keystone_limits and the [oslo_limit] keys belong to the
+			// unified-limits enforcement services.glance.quotas turns on: a hand-set
+			// value refuses every image create, drops the quotas, or fails every quota
+			// check, and the [oslo_limit] password would leak like the authtoken one.
+			// [oslo_limit] insecure turns off the certificate check like the authtoken
+			// one.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
