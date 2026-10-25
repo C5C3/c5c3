@@ -465,12 +465,12 @@ idea.
 | Type | Status | Reason | Meaning |
 | --- | --- | --- | --- |
 | `CatalogReady` | True | `CatalogNotDeclared` | No catalog block is declared. |
-| `CatalogReady` | True | `CatalogRegistered` | The Service child, Region import, and every declared Endpoint child are Available; each endpoint row is registered in the ControlPlane's region. |
+| `CatalogReady` | True | `CatalogRegistered` | The Service child, Region import, and every declared Endpoint and RegisteredLimit child are Available; each endpoint row and registered limit is registered in the ControlPlane's region. |
 | `CatalogReady` | False | `ServiceCollision` | A catalog entry of this type and name already exists and `catalog.adopt` is not set. The existing row is left unchanged, and no managed Service child is applied. |
 | `CatalogReady` | False | `ProbingForCollision` | The collision probe has not resolved yet. |
-| `CatalogReady` | False | `WaitingForCatalog` | The Service, the Region import or an Endpoint child is registered but not yet Available, or the region-less Endpoint an earlier version registered is being removed now that its regioned replacement is Available. |
-| `CatalogReady` | False | `CatalogFailed` | K-ORC reported a terminal error on the Service, the Region import or an Endpoint; it has stopped retrying. A latched transport error is cleared first, so K-ORC retries. |
-| `CatalogReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from the Service, the Region import or an Endpoint child failed, for example because the operator's RBAC lacks `patch` on the K-ORC status subresources. |
+| `CatalogReady` | False | `WaitingForCatalog` | The Service, the Region import, an Endpoint or a RegisteredLimit child is registered but not yet Available, a RegisteredLimit's changed default has not reached Keystone yet (K-ORC reports `Progressing=True` for its generation, as it does while Keystone refuses the update because a project limit of the resource exists), an undeclared child is still being removed, or the region-less Endpoint an earlier version registered is being removed now that its regioned replacement is Available. |
+| `CatalogReady` | False | `CatalogFailed` | K-ORC reported a terminal error on the Service, the Region import, an Endpoint or a RegisteredLimit; it has stopped retrying. A latched transport error is cleared first, so K-ORC retries. |
+| `CatalogReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from the Service, the Region import, an Endpoint or a RegisteredLimit child failed, for example because the operator's RBAC lacks `patch` on the K-ORC status subresources. |
 | `CatalogReady` | False | `CatalogError` | A Kubernetes-level failure applying a catalog child (not a K-ORC or OpenStack failure). |
 | `AccountReady` | True | `AccountNotDeclared` | No account block is declared. |
 | `AccountReady` | True | `AccountProvisioned` | The account exists in Keystone with its roles bound, and its credentials are stored in the consumer Secret. |

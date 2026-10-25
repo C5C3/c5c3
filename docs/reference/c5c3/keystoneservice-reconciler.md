@@ -72,7 +72,7 @@ index.
 | Resource | Watch Type | Effect |
 | --- | --- | --- |
 | `KeystoneService` | `For()` | Filtered by `watch.CRUpdatePredicate()` so the controller's own status writes do not re-wake it |
-| K-ORC `Service`, `Endpoint`, `Region`, `User`, `Domain`, `Project`, `Role`, `RoleAssignment` | `Watches()` | Mapped back to the owning CR by the ownership labels every child carries (`keystoneServiceChildToRequest`). These children live in the ControlPlane's namespace, so a registration from any other namespace can hold no owner reference to them and `Owns()` would miss it; one mapper per kind covers both placements |
+| K-ORC `Service`, `Endpoint`, `Region`, `RegisteredLimit`, `User`, `Domain`, `Project`, `Role`, `RoleAssignment` | `Watches()` | Mapped back to the owning CR by the ownership labels every child carries (`keystoneServiceChildToRequest`). These children live in the ControlPlane's namespace, so a registration from any other namespace can hold no owner reference to them and `Owns()` would miss it; one mapper per kind covers both placements |
 | `Secret` | `Watches()` | Same label mapper: it reaches the generation-scoped password Secret beside the User and the assembled source Secret beside the consumer |
 | `ExternalSecret`, `PushSecret` | `Owns()` | The delivery objects stay in the CR's own namespace, where a controller reference is legal and the garbage collector reaps them |
 | `ControlPlane` | `Watches()` | Index-backed fan-out (`controlPlaneToKeystoneServicesMapper`) with **no** generation predicate: `AdminCredentialReady` changes and edits to the namespace allowlist both arrive as ControlPlane updates and re-enqueue registrations on the next watch event; polling remains the fallback |
@@ -102,7 +102,12 @@ teardown finalizer; it never creates or deletes a KeystoneService. Every other
 kind it touches (the K-ORC kinds and their `status` subresources, the ESO
 kinds, Secrets, events, ControlPlane reads) is already granted by the
 ControlPlane and CredentialRotation marker blocks, and the Helm chart mirrors
-the deduplicated union.
+the deduplicated union. The `RegisteredLimit` grant (`get`, `list`, `watch`,
+`create`, `patch`, `delete` on `registeredlimits` and `patch` on
+`registeredlimits/status`) sits in the ControlPlane block although only this
+controller creates the kind. Its CRD is a startup hard dependency like the
+other K-ORC kinds: a cluster without it fails the manager start instead of
+wedging a reconcile.
 
 ## Reconciliation Flow
 
@@ -165,10 +170,10 @@ label. See [Metrics Instrumentation](#metrics-instrumentation).
 ### Pruning
 
 `sweepChildren` removes every child this CR owns that the current spec no
-longer declares (a removed role, a removed endpoint interface, a whole removed
-block) and reports what it swept, split by the block that owns the kind. The
-split is by kind, which is exact here: Service, Endpoint and Region are only
-ever catalog children, and User / Project / Domain / Role / RoleAssignment and
+longer declares (a removed role, a removed endpoint interface, a removed
+registered limit, a whole removed block) and reports what it swept, split by the
+block that owns the kind. The split is by kind, which is exact here: Service,
+Endpoint, Region and RegisteredLimit are only ever catalog children, and User / Project / Domain / Role / RoleAssignment and
 the delivery objects only ever account children.
 
 A sweep reports a child's name as soon as it issues Delete. If a K-ORC
@@ -186,8 +191,9 @@ User currently references.
 ## Catalog Projection
 
 `ensureCatalog` projects one managed K-ORC Service for the catalog row, an
-unmanaged Region import, and one managed Endpoint per declared interface,
-registered in that region.
+unmanaged Region import, one managed Endpoint per declared interface,
+registered in that region, and one managed RegisteredLimit per
+`catalog.registeredLimits` entry, in the same region.
 
 It is mode-independent, and unlike the ControlPlane's own catalog
 reconciler. That one imports instead of creating in External mode, because the
@@ -213,9 +219,18 @@ a Managed and an External Keystone alike.
    mode adopts the bootstrap Region as a managed child, while External mode
    imports it as an unmanaged child. Separate imports keep each registration's
    Endpoint references within that registration's lifecycle.
+   Each `RegisteredLimit` names the Service as `serviceRef` and the Region
+   import as `regionRef`, and carries `resourceName` and `defaultLimit`. A
+   consumer that enforces unified limits finds its endpoint in that region and
+   queries the limits with the endpoint's region, so a region-less limit would
+   match nothing. K-ORC updates `defaultLimit` in place, so an edit re-applies
+   the same CR; the other three fields are immutable on the K-ORC side and are
+   fixed by the CR name, which derives from `resourceName`. An apply error gives
+   `CatalogError` naming the resource.
 3. **Terminal errors.** The Service's and the Region import's terminal errors
-   are reported before the Endpoints', so the root stuck dependency surfaces
-   instead of an Endpoint merely blocked behind it. Either gives `CatalogFailed`: K-ORC has stopped
+   are reported before the Endpoints', and those before the RegisteredLimits',
+   so the root stuck dependency surfaces instead of a child merely blocked
+   behind it. Either gives `CatalogFailed`: K-ORC has stopped
    retrying, so a bounded wait would never resolve. A latched transport failure
    is cleared before this check, so K-ORC retries. Managed mode reports
    `WaitingForCatalog`; External mode reports a classified failure when the
@@ -226,7 +241,14 @@ a Managed and an External Keystone alike.
    rows. The block reports ready only once every child is Available for its
    current generation, or a failing registration would read Ready while the
    catalog stayed empty. If no classifiable failure is present, an unresolved
-   Region import reports `WaitingForCatalog` naming the region.
+   Region import reports `WaitingForCatalog` naming the region, and a
+   RegisteredLimit that is not yet Available reports it naming the CR. A
+   RegisteredLimit also waits while K-ORC reports `Progressing=True` for its
+   generation: K-ORC keeps it Available when Keystone refuses a changed default, as Keystone does while a
+   project limit of the resource exists (403), and only `Progressing` carries
+   the refusal, which the message relays. With at least one registered limit the
+   `CatalogRegistered` message reads `... with N endpoint(s) and M registered
+   limit(s) in region "<region>"`.
 5. **Retiring region-less rows.** Earlier versions registered each interface
    without a region, under the discriminator `endpoint-<interface>`. K-ORC
    neither updates an endpoint's region nor accepts a changed `regionRef`, so
@@ -432,7 +454,7 @@ An unrecoverable clear error, such as a Forbidden caused by missing status
 subresource RBAC, reports `TransportErrorRetryFailed` on the block and returns.
 A `429`, `503`, server timeout or etcd timeout is deferred to the next pass:
 the repair is opportunistic, and reporting the apiserver error would overwrite
-the K-ORC failure the block relays. The patches need `patch` on the nine K-ORC
+the K-ORC failure the block relays. The patches need `patch` on the ten K-ORC
 `<kind>/status` resources, granted by the ControlPlane marker block, and the
 annotation is written with the `patch` the same block already grants on the
 resources themselves.
@@ -473,7 +495,8 @@ namespace, and `{prefix}` for the child-name prefix of
    `<prefix>password-v<N>` with a generated password under the key `password`,
    the account children (`User`, `Project`, one `Role` import and one
    `RoleAssignment` per role) and the catalog children (`Service`, the `Region`
-   import, one `Endpoint` per interface). Each child carries the labels
+   import, one `Endpoint` per interface, one `RegisteredLimit` per registered
+   limit). Each child carries the labels
    `c5c3.io/keystoneservice-name` and `c5c3.io/keystoneservice-namespace`,
    because an owner reference cannot cross the namespace.
 3. K-ORC creates the user in Keystone with the password its `User` names in
@@ -537,6 +560,7 @@ other's Keystone identity. The readable name stays in front so
 | `region` | Import of the ControlPlane's Keystone region the endpoints are registered in |
 | `region-ep-<interface>` | One Endpoint per declared interface, in that region |
 | `endpoint-<interface>` | The region-less Endpoint an earlier version registered; retired once its `region-ep-<interface>` replacement is Available |
+| `limit-<slug>` | One RegisteredLimit per declared registered limit, the slug derived from `resourceName` |
 | `user`, `user-probe` | Managed User and its collision probe |
 | `project`, `project-probe` | Project and its collision probe |
 | `domain` | Domain import, when the effective domain is not the plane's admin domain |
@@ -559,9 +583,9 @@ limit.
 `reconcileDelete` runs the `c5c3.io/keystoneservice-teardown` finalizer. It
 reuses the same `sweepChildren` the per-pass prune uses, passing an empty keep
 set so everything goes, and issues deletes in dependency order: assignments
-before their Roles, Users and Projects, and Endpoints before the Region and
-Service they reference. This order mirrors the dependencies between the
-children.
+before their Roles, Users and Projects, and RegisteredLimits and Endpoints before
+the Region and Service they reference. This order mirrors the dependencies
+between the children.
 
 **With the ControlPlane present the teardown is patient.** K-ORC's finalizers
 take the catalog rows and the Keystone user out of the identity plane, so the

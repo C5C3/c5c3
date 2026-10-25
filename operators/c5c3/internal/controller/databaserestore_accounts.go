@@ -215,6 +215,7 @@ func (p *databaseRestorePass) rereadAccounts(ctx context.Context) (databaseResto
 		{"User", &orcv1alpha1.UserList{}},
 		{"Service", &orcv1alpha1.ServiceList{}},
 		{"Endpoint", &orcv1alpha1.EndpointList{}},
+		{"RegisteredLimit", &orcv1alpha1.RegisteredLimitList{}},
 		{"RoleAssignment", &orcv1alpha1.RoleAssignmentList{}},
 		{"ApplicationCredential", &orcv1alpha1.ApplicationCredentialList{}},
 	} {

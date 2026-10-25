@@ -37,6 +37,7 @@ const (
 	registeredUser     = "nova-user"
 	registeredService  = "nova-service"
 	registeredEndpoint = "nova-endpoint"
+	registeredLimit    = "nova-limit"
 	registeredRole     = "nova-role"
 	orderedCredential  = "ordered-credential"
 )
@@ -78,9 +79,11 @@ func accountResources() []client.Object {
 	project.Status.Conditions = slices.Clone(settled)
 	endpoint := &orcv1alpha1.Endpoint{ObjectMeta: named(registeredEndpoint)}
 	endpoint.Status.Conditions = slices.Clone(settled)
+	limit := &orcv1alpha1.RegisteredLimit{ObjectMeta: named(registeredLimit)}
+	limit.Status.Conditions = slices.Clone(settled)
 	ordered := &orcv1alpha1.ApplicationCredential{ObjectMeta: named(orderedCredential)}
 	ordered.Status.Conditions = slices.Clone(settled)
-	return []client.Object{admin, importedUser, role, user, service, assignment, domain, region, project, endpoint, ordered}
+	return []client.Object{admin, importedUser, role, user, service, assignment, domain, region, project, endpoint, limit, ordered}
 }
 
 // korcAccounts stands in for K-ORC and for the pass of the ControlPlane that replaces the
@@ -108,6 +111,7 @@ func (k *korcAccounts) pass() {
 		&orcv1alpha1.ApplicationCredentialList{}, &orcv1alpha1.UserList{}, &orcv1alpha1.RoleList{},
 		&orcv1alpha1.ServiceList{}, &orcv1alpha1.RoleAssignmentList{}, &orcv1alpha1.DomainList{},
 		&orcv1alpha1.RegionList{}, &orcv1alpha1.ProjectList{}, &orcv1alpha1.EndpointList{},
+		&orcv1alpha1.RegisteredLimitList{},
 	} {
 		h.Expect(h.r.List(h.t.Context(), list)).To(Succeed())
 		h.Expect(meta.EachListItem(list, func(item runtime.Object) error {
@@ -237,7 +241,7 @@ func TestDatabaseRestore_RepairsTheAccounts(t *testing.T) {
 	h.Expect(h.suspended()).To(BeEmpty())
 	h.Expect(h.condition("AccountsRepaired")).To(And(
 		HaveField("Status", metav1.ConditionTrue), HaveField("Reason", "AccountsRepaired"),
-		HaveField("Message", "K-ORC has compared 10 resources with the restored Keystone")))
+		HaveField("Message", "K-ORC has compared 11 resources with the restored Keystone")))
 	h.Expect(h.restore.Status.AccountRepair).To(Equal(c5c3v1alpha1.DatabaseRestoreAccountRepairDone))
 	h.operators()
 	_, err := h.pass()
@@ -248,7 +252,7 @@ func TestDatabaseRestore_RepairsTheAccounts(t *testing.T) {
 	h.Expect(k.minted).To(Equal(1))
 	h.Expect(k.reads).To(Equal(map[string]int{
 		"controlplane-admin-app-credential": 2, adminUserImport: 1, roleImport: 1, registeredUser: 1, registeredService: 1, registeredRole: 1,
-		registeredDomain: 1, registeredRegion: 1, registeredProject: 1, registeredEndpoint: 1, orderedCredential: 1,
+		registeredDomain: 1, registeredRegion: 1, registeredProject: 1, registeredEndpoint: 1, registeredLimit: 1, orderedCredential: 1,
 	}))
 	h.Expect(k.passwords).To(Equal(map[string]int{registeredUser: 1}))
 }
@@ -353,7 +357,7 @@ func TestDatabaseRestore_WaitsForTheAdminCredential(t *testing.T) {
 		h.waits("RereadingAccounts")
 		k.pass()
 		h.waits("StartingServices")
-		h.Expect(h.condition("AccountsRepaired").Message).To(Equal("K-ORC has compared 9 resources with the restored Keystone"))
+		h.Expect(h.condition("AccountsRepaired").Message).To(Equal("K-ORC has compared 10 resources with the restored Keystone"))
 	})
 }
 
