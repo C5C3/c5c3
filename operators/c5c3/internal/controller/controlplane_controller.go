@@ -544,7 +544,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:387 (reconcileKORC) to patch applicationcredentials/status.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:230 (reconcileKORC) to patch domains/status.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_catalog.go:195 (reconcileCatalog) to patch endpoints/status, regions/status and services/status.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/registration_projection.go:946 (applyAccountRole) to patch roleassignments/status and roles/status.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/registration_projection.go:996 (applyRoleImportAndAssignment) to patch roleassignments/status and roles/status.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/keystoneservice_catalog.go:132 (ensureCatalog) to patch registeredlimits/status.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/keystoneuser_provision.go:165 (provisionUser) to patch users/status.
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=applicationcredentials/status;services/status;endpoints/status;users/status;domains/status;projects/status;roles/status;roleassignments/status;regions/status;registeredlimits/status,verbs=patch
