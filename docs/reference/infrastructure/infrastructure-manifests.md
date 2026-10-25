@@ -207,8 +207,9 @@ particular chart.
 `github.io` page serves no Helm index), so `sources/k-orc.yaml` is a `GitRepository`
 — still `source.toolkit.fluxcd.io/v1`, in `flux-system`, polling at `interval: 1h`
 — pinned by `ref.commit` to an upstream `main` commit. No released K-ORC ships the
-`RoleAssignment` and `Region` kinds the c5c3-operator owns, so the pin returns to a
-release tag once one does. `spec.sparseCheckout` limits the checkout to `config`, and
+`RoleAssignment` and `Region` kinds the c5c3-operator owns, nor the `RegisteredLimit`
+kind and the system-scoped `RoleAssignment` its KeystoneService registrations create,
+so the pin returns to a release tag once one does. `spec.sparseCheckout` limits the checkout to `config`, and
 `spec.ignore` scopes the artifact to the same directory. The sparse checkout is what
 keeps the source working while upstream moves: for a `ref.commit` the source-controller
 clones the tip of `main` and hard-resets to the pin, and that reset fails when the tip

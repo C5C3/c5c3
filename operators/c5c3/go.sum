@@ -85,8 +85,8 @@ github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 h1:JeSE6pjso5T
 github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674/go.mod h1:r4w70xmWCQKmi1ONH4KIaBptdivuRPyosB9RmPlGEwA=
 github.com/json-iterator/go v1.1.12 h1:PV8peI4a0ysnczrg+LtxykD8LfKY9ML6u2jnxaEnrnM=
 github.com/json-iterator/go v1.1.12/go.mod h1:e30LSqwooZae/UwlEbR2852Gd8hjQvJoHmT4TnhNGBo=
-github.com/k-orc/openstack-resource-controller/v3 v3.0.0-pre1 h1:uTtFlwkrgErvT0H49IWpQ6CnUccHM2wGG4Nra/1n3VA=
-github.com/k-orc/openstack-resource-controller/v3 v3.0.0-pre1/go.mod h1:Ty3gfVR/CoRnfTrleC2pphMTPXPouoFoP6iEgt8c+Pk=
+github.com/k-orc/openstack-resource-controller/v3 v3.0.0-pre1.0.20261024074411-fdf2df5ce62c h1:OqTjqNqGQZOutduSYayOaRXcKPj90P0T0XwT+Vybcjg=
+github.com/k-orc/openstack-resource-controller/v3 v3.0.0-pre1.0.20261024074411-fdf2df5ce62c/go.mod h1:ZDRkdy9OmFQG+u3avV+rCVLz/j01nj1MhmgkS4UEVdU=
 github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//I7Qo=
 github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kubebao/openbao-operator v0.0.0-20261123142640-28836267d6db h1:HOBE64URgbf5X9stDAZSe160g7D+3ihfdVwgHvpsVbU=
