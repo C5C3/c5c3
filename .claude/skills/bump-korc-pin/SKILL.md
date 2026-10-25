@@ -86,7 +86,9 @@ reads provenance from the digest.
      tag.
 
    Read upstream changes under `api/` and `config/`, especially the Keystone
-   kinds c5c3 consumes. Existing optional-field additions do not automatically
+   kinds c5c3 consumes (ApplicationCredential, Domain, Endpoint, Project,
+   Region, RegisteredLimit, Role, RoleAssignment with its `system` scope,
+   Service, User). Existing optional-field additions do not automatically
    require updating the Go API module. If consumed APIs change, follow
    [[check-go-workspace-deps]] and the repository's Nix-lock workflow in that
    explicitly scoped compatibility fix.
