@@ -178,8 +178,8 @@ The controller makes K-ORC look at a resource again by removing its `Progressing
 For a managed `User` it also sets `status.resource.appliedPasswordRef` to a name no Secret
 has, so K-ORC sends the password again. An annotation with the UID of the restore records
 that a resource was handled, so this happens once per restore. The phase covers the kinds
-`Domain`, `Region`, `Role`, `Project`, `User`, `Service`, `Endpoint`, `RoleAssignment` and
-`ApplicationCredential` in the namespace of Keystone's K-ORC resources.
+`Domain`, `Region`, `Role`, `Project`, `User`, `Service`, `Endpoint`, `RegisteredLimit`,
+`RoleAssignment` and `ApplicationCredential` in the namespace of Keystone's K-ORC resources.
 
 An unmanaged import whose resource is missing in Keystone holds nothing up. The message of
 `AccountsRepaired` names it, because only its owner can create it.
