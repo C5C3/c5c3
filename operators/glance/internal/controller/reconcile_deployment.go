@@ -347,6 +347,12 @@ func effectiveStagingSizeLimit(glance *glancev1alpha1.Glance) *resource.Quantity
 // and cleans it. With the cache off the pod template is byte-identical to the
 // one built before the cache existed.
 //
+// spec.keystoneLimits adds the [oslo_limit] password env var, read from the
+// service-user Secret key the [keystone_authtoken] password comes from, to the
+// glance-api container alone: the db-sync Job, the purge CronJob and the cache
+// sidecar enforce no quota. The authtoken digest annotation already rolls the
+// pods on a rotation of that key.
+//
 // Both containers mount trust, and its hash on the pod template restarts the
 // pods when the bundle changes. tls is the certificate of the uWSGI socket, nil for
 // HTTP.
@@ -361,6 +367,15 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 	var tasksLimit *resource.Quantity
 	if stagingLimit != nil {
 		tasksLimit = ptr.To(stagingLimit.DeepCopy())
+	}
+
+	env := slices.Concat([]corev1.EnvVar{
+		database.ConnectionEnvVar(glance.Name, glance.Status.DatabaseTLS),
+		keystoneauth.PasswordEnvVar(glance.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(glance)),
+	}, database.SocketTimeoutEnvVars(glance.Spec.ExtraConfig, "database"),
+		errortracking.EnvVars(glance.Spec.ErrorTracking))
+	if glance.Spec.KeystoneLimits != nil {
+		env = append(env, keystoneauth.LimitPasswordEnvVar(glance.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(glance)))
 	}
 
 	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
@@ -378,11 +393,7 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 			Image:           glance.Spec.Image.Reference(),
 			ImagePullPolicy: glance.Spec.Image.EffectivePullPolicy(),
 			Command:         glanceUWSGICommand(glance.Spec.APIServer, tls),
-			Env: slices.Concat([]corev1.EnvVar{
-				database.ConnectionEnvVar(glance.Name, glance.Status.DatabaseTLS),
-				keystoneauth.PasswordEnvVar(glance.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(glance)),
-			}, database.SocketTimeoutEnvVars(glance.Spec.ExtraConfig, "database"),
-				errortracking.EnvVars(glance.Spec.ErrorTracking)),
+			Env:             env,
 			Ports: []corev1.ContainerPort{{
 				Name:          "glance-api",
 				ContainerPort: glanceAPIPort,
