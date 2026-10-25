@@ -1061,6 +1061,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | --- | --- |
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./glance-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
+| `rolledOutGeneration` | The `.metadata.generation` whose glance-api pod template every replica runs. It trails `.metadata.generation` while a rollout still has a pod of an older template, terminating ones included where the cluster reports `status.terminatingReplicas` on the Deployment, and it ignores readiness, unlike the surge-tolerant `DeploymentReady`. The ControlPlane reads it to hold Glance's registered limits until no pod enforces them any more |
 | `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
 | `cacheTLS` | How the pods connect to the cache, as [`CacheTLSStatus`](../keystone/keystone-crd.md#cachetlsstatus): whether the connection is encrypted, and the Secret, the key and the hash of the CA bundle. Absent before the first resolution |
 | `endpoint` | The Glance API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the API refuses HTTP |
