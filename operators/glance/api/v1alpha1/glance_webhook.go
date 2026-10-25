@@ -7,6 +7,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -372,7 +373,9 @@ func validateNameLength(name string) field.ErrorList {
 //
 // A Rejected extraConfig key the update carries over unchanged is reported as a
 // warning rather than refused, so a CR admitted before the operator started owning
-// that key stays updatable.
+// that key stays updatable. An update that sets spec.keystoneLimits carries no key
+// that block owns: it would override the section the block renders, for example with
+// a project scope beside its system_scope.
 //
 // spec.openStackRelease is held to the release floor
 // (validation.OpenStackReleaseFloor): a change to a release below
@@ -399,13 +402,37 @@ func (w *GlanceWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Glan
 		field.NewPath("spec", "importFiltering"), newObj.Spec.ImportFiltering,
 	)...)
 	warnings = append(warnings, warnDBPurgeRetention(oldObj.Spec.DBPurge, newObj.Spec.DBPurge)...)
+	carried := CarriedExtraConfig(oldObj.Spec.ExtraConfig, newObj.Spec.KeystoneLimits != nil)
 	warnings = append(warnings, config.CarriedRejectedKeyWarnings(
-		field.NewPath("spec"), newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig, OwnedConfigKeys)...)
+		field.NewPath("spec"), newObj.Spec.ExtraConfig, carried, OwnedConfigKeys)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
 	updateErrs = append(updateErrs, floorErrs...)
 	warnings = append(warnings, floorWarnings...)
-	return warnings, w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, updateErrs)
+	return warnings, w.validate(ctx, newObj, carried, updateErrs)
+}
+
+// CarriedExtraConfig returns the part of stored, the extraConfig of the stored
+// object, whose Rejected keys an update may carry over: all of it while limits, the
+// unified-limits enforcement of the new object, is off, and all but the keys
+// spec.keystoneLimits owns while it is on. The operator then renders those keys and
+// an extraConfig value wins over the render, so a hand-set one has to go in the
+// update that turns the enforcement on. The ControlPlane webhook applies the same
+// rule to services.glance.quotas.
+func CarriedExtraConfig(stored map[string]map[string]string, limits bool) map[string]map[string]string {
+	if !limits {
+		return stored
+	}
+	carried := make(map[string]map[string]string, len(stored))
+	for section, opts := range stored {
+		carried[section] = maps.Clone(opts)
+	}
+	for _, e := range OwnedConfigKeys {
+		if e.OwnedBy == keystoneLimitsOwner {
+			delete(carried[e.Section], e.Key)
+		}
+	}
+	return carried
 }
 
 // validate runs all validation rules against the Glance spec, accumulating
