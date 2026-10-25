@@ -857,6 +857,16 @@ type GlanceStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// RolledOutGeneration is the metadata.generation whose glance-api pod
+	// template every replica runs; it trails metadata.generation while a rollout
+	// still has a pod of an older template. Unlike the surge-tolerant
+	// DeploymentReady condition it ignores readiness: it is stamped once the
+	// Deployment controller has observed the applied template, every pod it
+	// counts belongs to that template, and its status.terminatingReplicas, where
+	// the cluster reports it, is 0.
+	// +optional
+	RolledOutGeneration int64 `json:"rolledOutGeneration,omitempty"`
+
 	// DatabaseTLS is the TLS the operator resolved for spec.database, from the
 	// MariaDB that clusterRef names or from the tls block of a host database.
 	// The connection string and every pod that connects follow it.
