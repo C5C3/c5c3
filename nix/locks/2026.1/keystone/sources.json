@@ -17,6 +17,7 @@
     "patches/keystone/2026.1/0011-filter-projects-by-tag-with-one-query-and-read-only-their-ids.patch",
     "patches/keystone/2026.1/0012-retry-project-clean-up-writes-that-conflict-with-a-concurrent-request.patch",
     "patches/keystone/2026.1/0013-delete-cache-entries-under-every-region-id.patch",
-    "patches/keystone/2026.1/0014-materialize-lazy-sql-backend-queries.patch"
+    "patches/keystone/2026.1/0014-materialize-lazy-sql-backend-queries.patch",
+    "patches/keystone/2026.1/0015-invalidate-assignment-cache-on-modify-operations.patch"
   ]
 }
