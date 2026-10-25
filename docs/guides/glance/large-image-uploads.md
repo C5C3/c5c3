@@ -168,8 +168,8 @@ add `ephemeral-storage` to `spec.deployment.resources.requests`. The operator
 fills the CPU and memory defaults per resource, so they stay beside it.
 
 The setting also imposes no tenant quota. It caps local disk used by imports on
-one pod. Glance quotas control how many images a project may create and how much
-it may keep in the backend.
+one pod. [Glance quotas](./enforce-glance-image-quotas.md) control how many images
+a project may create and how much it may keep in the backend.
 
 ## When an import breaches the bound
 
