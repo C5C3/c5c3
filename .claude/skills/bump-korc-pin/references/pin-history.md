@@ -106,6 +106,28 @@ at creation and keeps them. Project, Domain, Role and Group reject a
 `metadata.name` over 64 characters when `spec.resource.name` is unset, and
 c5c3 always sets the name. The Go API stays on `v3.0.0-pre1`.
 
+## Go API moved for the system-scoped RoleAssignment (#732)
+
+The c5c3-operator grants system roles through the `system` field of
+RoleAssignment (upstream PR 972), which `v3.0.0-pre1` lacks. Its `go.mod`
+moved to the pseudo-version of `fdf2df5c`, 40 commits past `v3.0.0-pre1`
+with 5 `api/` and 10 `config/` files: the RecordSet kind, DNSZone changes and
+`system` on RoleAssignment (optional, exclusive with `projectRef` and
+`domainRef`). The deployment pin did not move. Its commit `c510ebd9` descends
+from `fdf2df5c` and serves the field.
+
+**No source pin from `721d37a` up to PR 1028.** Upstream PR 1014 (merged as
+`721d37a`) made `GetApplicationCredential` return the error of its users-list
+fallback instead of skipping it. With the user's own cloud, which the
+c5c3-operator uses for every application credential it mints, that fallback
+got 403 on `GET /v3/users` once the credential was deleted, and the K-ORC
+ApplicationCredential kept its finalizer for good. The `orders-target-cluster`
+suite of `e2e-orders-multicluster` showed it as a
+KeystoneApplicationCredential still present after 600 s; a candidate check
+does not. Upstream PR 1028 (merged as `99923f43` on 2026-10-29) reads the
+credential under its owner instead. Every source pin since `c4888969` carries
+the fix.
+
 ## Historical commit-pin CI symptoms
 
 **Expired or pruned tag.** The four legs that call `hack/ci-deploy-korc.sh`
