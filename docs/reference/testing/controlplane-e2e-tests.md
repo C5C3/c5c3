@@ -110,8 +110,8 @@ images of that release as well as those of the start release: kind-loaded, as th
 | Suite | CR Name(s) | Behaviour Validated |
 | --- | --- | --- |
 | [full-controlplane-keystone](#full-controlplane-keystone) | `controlplane-keystone` | The entire orchestration chain, link by link, through aggregate `Ready` and a live API check, an error of every service in a Sentry-compatible backend, and a release hop from the start release to its successor |
-| [keystone-service-foreign-namespace](#keystone-service-foreign-namespace) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `outsider` | Cross-namespace registration: an allowlisted namespace registers and authenticates with its consumer Secret, an unlisted one holds at `NamespaceNotAllowed`, de-listing freezes instead of tearing down, and a namespace assignment's role allowlist refuses and freezes the account |
-| [keystone-service](#keystone-service) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `legacy` + `CredentialRotation` `rotate-workflow` | Own-namespace registration: the round-trip authenticates through the materialized clouds.yaml, an injected terminal K-ORC error holds the account at `ServiceAccountsFailed` for a 409 and is cleared for a transport failure, a CredentialRotation rotates the password, a registration colliding with pre-existing rows holds at `ServiceCollision` / `ServiceAccountCollision` until adopt takes them over, and deletion leaves no residue |
+| [keystone-service-foreign-namespace](#keystone-service-foreign-namespace) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `outsider` | Cross-namespace registration: an allowlisted namespace registers and authenticates with its consumer Secret, an unlisted one holds at `NamespaceNotAllowed`, de-listing freezes instead of tearing down, a namespace assignment's role allowlist refuses and freezes the account, and a system role outside the plane's namespaces is refused with `SystemRoleNotAllowed` |
+| [keystone-service](#keystone-service) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `legacy` + `CredentialRotation` `rotate-workflow` | Own-namespace registration: the round-trip authenticates through the materialized clouds.yaml, a registered limit and a system role reach Keystone (the system grant Available within 120 s), change in place and leave again, an injected terminal K-ORC error holds the account at `ServiceAccountsFailed` for a 409 and is cleared for a transport failure, a CredentialRotation rotates the password, a registration colliding with pre-existing rows holds at `ServiceCollision` / `ServiceAccountCollision` until adopt takes them over, and deletion leaves no residue |
 | [healthcheck](#healthcheck) | `cp` (ephemeral namespace) | The plane holds `KeystoneReady` at `WaitingForKeystone` until the Keystone child's API probe passes, never reports `KeystoneReady` or `Ready` ahead of it, and Keystone `/v3` answers 200 on a single attempt when the plane first reports `Ready`, with the reasons and the `lastTransitionTime` order to match |
 | [certificate-authority](#certificate-authority) | `controlplane` (ephemeral namespace) | The certificate authority of a plane from inside its Keystone pod: `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in every container, endpoints of the internal CA, of an additional CA bundle and of a named issuer trusted by `urllib`, `requests` and `keystoneauth1`, a CA outside the bundle refused, both CAs trusted after a change of `issuerRef`, and `IssuerNotFound` leaving the last bundle in place; the owned MariaDB takes its certificate from the same CA, refuses clear text with error 3159, and trusts both CAs before it follows the change |
 | [pod-security-restricted](#pod-security-restricted) | `cp` (ephemeral namespace) | A managed plane in a namespace labelled `enforce=restricted`, `enforce-version=latest` reaches `Ready=True/AllReady`: the owned MariaDB and Memcached carry the projected restricted security contexts, their pods run, and no event carries a PodSecurity violation |
@@ -1609,7 +1609,7 @@ K-ORC children into the ControlPlane's namespace, beside the admin credential
 K-ORC authenticates them with, and delivers only the consumer Secret into the
 registration's own namespace.
 
-The suite runs four legs against a live Keystone, OpenBao, ESO and cert-manager:
+The suite runs five legs against a live Keystone, OpenBao, ESO and cert-manager:
 
 1. **Positive**: an allowlisted namespace registers a catalog entry and an
    account. Its tenant-store trio appears, the seven projected K-ORC children
@@ -1641,6 +1641,13 @@ The suite runs four legs against a live Keystone, OpenBao, ESO and cert-manager:
    the field returns the plane to `NoNamespaceAssignments` and `Ready=True` and
    lifts the refusal: the account returns to `AccountProvisioned` and the
    registration to `Ready=True`.
+5. **System roles**: patching `account.systemRoles: [reader]` onto the admitted
+   registration reports `AccountReady=False/SystemRoleNotAllowed` with no
+   assignment in place, because a system role is honored only in the
+   ControlPlane's own namespaces. No `…-registration-sys-…` RoleAssignment
+   carries the registration's labels, and the Keystone user stays. Removing the
+   field returns the account to `AccountProvisioned` and the registration to
+   `Ready=True`.
 
 Its ControlPlane is its own. The webhook admits one ControlPlane per namespace,
 and the canonical `controlplane-keystone` belongs to the full-chain suite, so this
@@ -1677,13 +1684,15 @@ client and again in envtest with K-ORC as schema, and neither of those sees
 Keystone, OpenBao, ESO or cert-manager. No other e2e asserts `ServiceCollision`
 or `ServiceAccountCollision`.
 
-Five legs run against the live stack:
+Six legs run against the live stack:
 
 1. **Round-trip**: `workflow` declares both blocks with
-   `controlPlaneRef.namespace` unset and reaches `Ready=True/AllReady`,
-   `CatalogReady=CatalogRegistered`, `AccountReady=AccountProvisioned`. Seven
-   K-ORC children named `workflow-<hash>-registration-<discriminator>` reach
-   `Available` in the plane's namespace, each carrying a controller owner
+   `controlPlaneRef.namespace` unset, one registered limit
+   (`workflow_executions`, default 10) and one system role (`reader`), and
+   reaches `Ready=True/AllReady`, `CatalogReady=CatalogRegistered`,
+   `AccountReady=AccountProvisioned`. Eleven K-ORC children named
+   `workflow-<hash>-registration-<discriminator>` reach `Available` in the
+   plane's namespace, each carrying a controller owner
    reference to the CR, which the suite asserts. The consumer
    Secret `workflow-credentials` is materialised with its `password` and
    `clouds.yaml` keys, the OpenBao leaf under
@@ -1692,7 +1701,17 @@ Five legs run against the live stack:
    catalog row. The plane reports
    `ServiceAccountsReady=NoServiceRegistrationsProjected` and
    `RegistrationTenantStoresReady=NoRegistrationNamespaces`.
-2. **Latched errors**: the suite injects a terminal
+2. **Limits**: the `sys-reader-…` RoleAssignment carries `system: all` and its
+   `Available` condition turned True at most 120 s after its creation, which on
+   2026.1 needs the keystone image patch that invalidates the assignment cache
+   on a system grant. The `limits` mode of the admin Job reads
+   `REGISTERED_LIMITS=workflow_executions=10@RegionOne` and a `SYSTEM_ROLES`
+   value containing `reader`. Patching the default to 20 updates the
+   `RegisteredLimit` in place (same `metadata.uid`) and the Job reads
+   `workflow_executions=20@RegionOne`. Removing both fields deletes the
+   `RegisteredLimit`, the system RoleAssignment and the `reader` import, and
+   both values read `NONE`.
+3. **Latched errors**: the suite injects a terminal
    `Progressing=False/InvalidConfiguration` condition on the registration's
    Project child through the status subresource, because the pinned K-ORC
    retries transport errors itself. With a 409 message, `AccountReady` holds at
@@ -1701,14 +1720,14 @@ Five legs run against the live stack:
    180 s, the registration returns to `Ready=True` with
    `AccountReady=AccountProvisioned` within 300 s, and
    `status.account.projectID` is unchanged.
-3. **Rotation**: a `CredentialRotation` with `reMint: true` rotates the account
+4. **Rotation**: a `CredentialRotation` with `reMint: true` rotates the account
    password. Within 300 s the consumer password changes,
    `status.account.passwordGeneration` reaches 2, `lastPasswordRotation` is set,
    `…-password-v2` appears and `…-password-v1` is pruned. The User child's
    `appliedPasswordRef` and its `cobaltcore.c5c3.io/password-generation`
    annotation follow. The verify Job then runs with the old password in hand and
    proves the new one authenticates while the old one is rejected.
-4. **Collision** (decision D6): an admin Job seeds a `metering` catalog row and a
+5. **Collision** (decision D6): an admin Job seeds a `metering` catalog row and a
    `legacy` user, then `legacy` registers against both with no `adopt` and holds
    at `CatalogReady=False/ServiceCollision` and
    `AccountReady=False/ServiceAccountCollision`, each message naming the field
@@ -1728,7 +1747,7 @@ Five legs run against the live stack:
    and no probe is left. The `legacy-verify` Job authenticates with the
    delivered password, which proves the takeover applied it. Deleting the CR
    then removes the catalog row and the adopted user from Keystone.
-5. **Deletion**: deleting `workflow` leaves no K-ORC object under its labels, no
+6. **Deletion**: deleting `workflow` leaves no K-ORC object under its labels, no
    consumer Secret, ExternalSecret, PushSecret, source Secret or password Secret,
    no key in OpenBao (data or metadata), and no service or user row in Keystone.
    The plane stays `Ready=True` with `NoServiceRegistrationsProjected`.
@@ -1754,7 +1773,10 @@ lands in the Job object.
 `admin-osc-seed` and `admin-osc-show` mount the plane's `k-orc-clouds-yaml` and
 drive the same CLI as the cloud admin, for the rows only an admin can see or
 create. Both print a `SERVICE_ID=` and a `USER_ID=` line the test script parses
-out of the Job log, with `ABSENT` for a row that is gone.
+out of the Job log, with `ABSENT` for a row that is gone. `admin-osc-limits`
+prints the registered limits of the `workflow` row as
+`REGISTERED_LIMITS=<resource>=<default>@<region>,...` and the user's system
+roles as `SYSTEM_ROLES=<role>,...`, each `NONE` when there is none.
 
 The teardown proves the order the ControlPlane's finalizer keeps for its
 Keystone and leaves the Keystone to that finalizer. Before the plane is deleted the
@@ -2425,15 +2447,15 @@ tests/e2e/c5c3/
 │   ├── test_generate.py                Generator unit tests (make verify-invalid-cr-fixtures)
 │   └── NN-*.yaml                       One rejected SizingProfile per rule
 ├── keystone-service/
-│   ├── chainsaw-test.yaml              Own-namespace registration, five legs
+│   ├── chainsaw-test.yaml              Own-namespace registration, six legs
 │   ├── 00-controlplane-cr.yaml         Keystone-only ControlPlane (cp; no allowlist)
 │   ├── 01-keystoneservice-workflow.yaml  The round-trip registration (workflow)
 │   ├── 02-keystoneservice-legacy.yaml  The colliding registration (legacy)
 │   ├── 03-openstack-verify-job.yaml    openstack CLI verify Job on the consumer Secret
-│   ├── 04-openstack-admin-job.yaml     openstack CLI admin Job (seed / show)
+│   ├── 04-openstack-admin-job.yaml     openstack CLI admin Job (seed / show / limits)
 │   └── 05-credentialrotation-workflow.yaml  Rotation trigger for workflow
 ├── keystone-service-foreign-namespace/
-│   ├── chainsaw-test.yaml              Cross-namespace registration, three legs
+│   ├── chainsaw-test.yaml              Cross-namespace registration, five legs
 │   ├── 00-controlplane-cr.yaml         Keystone-only ControlPlane (cp; @TENANT_NS@ token)
 │   ├── 01-keystoneservice-tenant.yaml  The admitted registration (workflow)
 │   ├── 02-keystoneservice-outsider.yaml  The refused registration (outsider)
