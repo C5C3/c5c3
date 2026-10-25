@@ -209,7 +209,8 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, gl.ExtraConfig)
 		var stored map[string]map[string]string
 		if old != nil && old.Spec.Services.Glance != nil {
-			stored = MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Glance.ExtraConfig)
+			stored = glancev1alpha1.CarriedExtraConfig(
+				MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Glance.ExtraConfig), gl.Quotas != nil)
 		}
 		for _, owned := range config.FindOwnedOverrides(merged, glancev1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
@@ -236,6 +237,9 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// check, and the [oslo_limit] password would leak like the authtoken one.
 			// [oslo_limit] insecure turns off the certificate check like the authtoken
 			// one.
+			//
+			// With services.glance.quotas set, no unified-limits key carries over: the
+			// child then renders the section, and a carried key would override it.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
