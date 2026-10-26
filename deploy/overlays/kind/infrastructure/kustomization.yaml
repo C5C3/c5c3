@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Kind infrastructure: common instances, local storage, NodePort proxy and loopback certificates.
+# Kind infrastructure: common instances, local storage and loopback certificates.
 
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -11,7 +11,6 @@ resources:
   - barbican-nip-io-tls-certificate.yaml
   - cinder-nip-io-tls-certificate.yaml
   - dizzy-nip-io-tls-certificate.yaml
-  - envoy-nodeport.yaml
   - glance-nip-io-tls-certificate.yaml
   - glance-upload-nip-io-tls-certificate.yaml
   - horizon-nip-io-tls-certificate.yaml

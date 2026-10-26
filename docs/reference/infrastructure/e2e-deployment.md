@@ -462,8 +462,12 @@ and `WITH_NFS`.
 3. **Apply the base overlay**, `deploy/overlays/kind/base/` or `base/` of
    `EXTERNAL_OVERLAY`: the Namespaces, the Flux sources, the HelmReleases and
    the two Flux Kustomizations of `deploy/bases/operators/`, and what the kind
-   overlay adds, among it the `envoy-gateway` HelmRelease, `GatewayClass/envoy`
-   and `Gateway/openstack-gw` on port 443. The production
+   overlay adds, among it the `envoy-gateway` HelmRelease, the NodePort
+   `EnvoyProxy` on 31443, `GatewayClass/envoy` and `Gateway/openstack-gw` on
+   port 443. The `EnvoyProxy` lands here so it exists before the controller
+   first renders the proxy Service; rendered without it, the Service starts as
+   a `LoadBalancer` whose random health-check node port can take 31443 and
+   block the switch to that port. The production
    `deploy/bases/operators/` ships no Gateway, and the lab overlay inherits this
    one. Still in Step 3:
    - Each of `WITH_CHAOS_MESH`, `WITH_PROMETHEUS`, `WITH_DIZZY` and `WITH_NFS`
@@ -516,13 +520,14 @@ and `WITH_NFS`.
      operators.
 5. **Apply the infrastructure overlay**, `deploy/overlays/kind/infrastructure/` or
    `infrastructure/` of `EXTERNAL_OVERLAY`. The step starts with
-   `wait_for_crds` (`POD_TIMEOUT`) on ten operator CRDs: `memcacheds`,
-   `externalsecrets`, `clustersecretstores`, `mariadbs`, `envoyproxies`, the
-   three Garage kinds, `openbaoclusters` and `rabbitmqclusters.rabbitmq.com`.
+   `wait_for_crds` (`POD_TIMEOUT`) on twelve operator CRDs: `memcacheds`,
+   `externalsecrets`, `clustersecretstores`, `mariadbs`, the three Garage
+   kinds, `openbaoclusters`, `rabbitmqclusters.rabbitmq.com` and the three
+   messaging-topology kinds `vhosts`, `users` and `permissions`.
    The overlay holds the ClusterIssuers, the CA certificates, the Gateway
    certificates that `selfsigned-cluster-issuer` signs (the one for
-   `keystone.127-0-0-1.nip.io` among them), the NodePort `EnvoyProxy` on
-   31443, the MariaDB, Memcached and Garage CRs, the proving `OpenBaoCluster`
+   `keystone.127-0-0-1.nip.io` among them), the MariaDB, Memcached and Garage
+   CRs, the proving `OpenBaoCluster`
    and the ESO resources. Under `WITH_CONTROLPLANE=true` the script applies
    the render without `MariaDB`, `Memcached` and the three ExternalSecrets of
    Step 8. Under `WITH_CEPH=true` it then waits for the CRDs
@@ -532,7 +537,7 @@ and `WITH_NFS`.
    and waits for `rabbitmqcluster/shared-rabbitmq`. The step ends with
    `wait_for_gateway_programmed`, which polls `Programmed=True` on
    `Gateway/openstack-gw` (`HELMRELEASE_TIMEOUT`): the Gateway is programmed
-   only once the `EnvoyProxy` of this overlay exists.
+   only once the Gateway certificates of this overlay are issued.
 6. **Wait for OpenBao pods** to reach `Running` (`POD_TIMEOUT`); they become
    Ready only after Step 7 initializes and unseals them.
 7. **Bootstrap OpenBao.** `openbao_init_unseal` initialises and unseals it.
@@ -826,7 +831,7 @@ deploy/overlays/metal-stack/
 ├── infrastructure/
 │   ├── kustomization.yaml          References ../../../kind/infrastructure/ and the two manifests below
 │   │                                Patches MariaDB CR, GarageCluster → removes the storage class,
-│   │                                removes the EnvoyProxy envoy-nodeport and the *-nip-io-tls Certificates
+│   │                                removes the *-nip-io-tls Certificates
 │   ├── envoy-public.yaml           EnvoyProxy envoy-public, a LoadBalancer Service (#public-gateway)
 │   ├── lab-ca.yaml                 Certificate lab-ca (a CA constrained to nip.io) and ClusterIssuer lab-ca-issuer
 │   └── gateway-certificate.yaml    Template of the Certificate openstack-gw-tls, applied by Step 5 for *.<a-b-c-d>.nip.io

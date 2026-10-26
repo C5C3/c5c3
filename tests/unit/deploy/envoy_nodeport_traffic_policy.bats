@@ -5,7 +5,7 @@
 
 # Verify that the kind EnvoyProxy override pins the proxy Service to
 # externalTrafficPolicy: Cluster:
-#   - deploy/overlays/kind/infrastructure/envoy-nodeport.yaml sets
+#   - deploy/overlays/kind/base/envoy-nodeport.yaml sets
 #     spec.provider.kubernetes.envoyService.externalTrafficPolicy: Cluster.
 #     EnvoyProxy defaults the field to Local, and with a NodePort Service
 #     Envoy Gateway then assigns the Gateway only the addresses of nodes that
@@ -14,11 +14,27 @@
 #     Gateway/openstack-gw at Programmed=False (AddressNotAssigned), and
 #     hack/deploy-infra.sh times out on it after 600 s.
 #   - The Service stays type: NodePort, which is what the policy qualifies.
+#   - The base overlay lists envoy-nodeport.yaml and the infrastructure overlay
+#     does not. hack/deploy-infra.sh applies the base before the envoy-gateway
+#     controller starts, so the controller's first render of the proxy Service
+#     already has the EnvoyProxy. Rendered without it, the Service starts as a
+#     LoadBalancer with externalTrafficPolicy: Local and a random
+#     healthCheckNodePort; when that port is 31443, the switch to nodePort
+#     31443 fails with "provided port is already allocated" on every retry and
+#     the Gateway stays at AddressNotAssigned.
 # Usage: bin/bats tests/unit/deploy/envoy_nodeport_traffic_policy.bats
 
 load '../../lib/bats/common'
 
-ENVOY_NODEPORT="$PROJECT_ROOT/deploy/overlays/kind/infrastructure/envoy-nodeport.yaml"
+ENVOY_NODEPORT="$PROJECT_ROOT/deploy/overlays/kind/base/envoy-nodeport.yaml"
+KIND_BASE_KUSTOMIZATION="$PROJECT_ROOT/deploy/overlays/kind/base/kustomization.yaml"
+KIND_INFRA_KUSTOMIZATION="$PROJECT_ROOT/deploy/overlays/kind/infrastructure/kustomization.yaml"
+
+# How many uncommented resource entries of a kustomization name the file.
+resource_entries() {
+  local kustomization="$1" file="$2"
+  grep -cE "^[[:space:]]*-[[:space:]]+${file}[[:space:]]*\$" "$kustomization" || true
+}
 
 # The value of a direct child key of the envoyService block, or empty when the
 # key is absent. Comment lines are skipped, so the DECISION notes in the file
@@ -51,4 +67,12 @@ envoy_service_field() {
   fi
 
   assert_eq "envoyService.type" "NodePort" "$(envoy_service_field type)"
+}
+
+# --- Test 3: the base overlay applies the EnvoyProxy, the infrastructure one not ---
+@test "the kind base overlay lists envoy-nodeport.yaml and the infrastructure overlay does not" {
+  assert_eq "envoy-nodeport.yaml entries in the base overlay" "1" \
+    "$(resource_entries "$KIND_BASE_KUSTOMIZATION" envoy-nodeport.yaml)"
+  assert_eq "envoy-nodeport.yaml entries in the infrastructure overlay" "0" \
+    "$(resource_entries "$KIND_INFRA_KUSTOMIZATION" envoy-nodeport.yaml)"
 }
