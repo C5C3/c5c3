@@ -37,9 +37,16 @@
 # rest: any one of them missing leaves the leg burning its wait on a resource
 # that never comes up, or two legs overwriting each other's results.
 #
+# hack/ci-run-tempest.sh reaches Glance through hack/tempest/tcp-relay.py and a
+# NodePort Service, never through a kubectl port-forward. Glance answers an
+# upload it refuses before it reads the streamed body, and client-go closes a
+# whole forward on the write that follows, so every later test of the glance,
+# cinder and nova legs met a refused connection.
+#
 # Usage: bin/bats tests/unit/ci/glance_e2e_matrix.bats
 
 load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 CI_FILTERS="$PROJECT_ROOT/.github/ci-filters.yaml"
@@ -303,4 +310,66 @@ CHART="$PROJECT_ROOT/operators/glance/helm/glance-operator"
   assert_contains "the results artifact is named per service and release" \
     "$(job_step tempest "Upload Tempest results")" \
     "name: tempest-\${{ matrix.service }}-\${{ matrix.release }}-results"
+}
+
+@test "ci-run-tempest.sh reaches Glance through the relay, not a kubectl port-forward" {
+  # kubectl answers the three reads the runner makes: the admin password, the
+  # node address and the node port of the relay Service. A port-forward and the
+  # relay container log the port they listen on to listeners.log and stay up.
+  # curl answers only for a port in that log, so the readiness poll proves that
+  # the relay was started.
+  export LISTENERS="$BATS_TEST_TMPDIR/listeners.log"
+  : >"$LISTENERS"
+  stub_on kubectl '*'
+  stub_on kubectl 'get secret *' --out-raw "$(printf secret | base64)"
+  stub_on kubectl 'get nodes *' --out-raw 172.18.0.2
+  stub_on kubectl 'get service *' --out-raw 31999
+  # Absolute path: sleep is a fake below.
+  stub_on kubectl 'port-forward *' --exec 'args="$*"
+echo "localhost:${args##*:}/" >>"$LISTENERS"
+exec /bin/sleep 600'
+  stub_on docker '*'
+  stub_on docker '*tcp-relay.py *' --exec 'args="$*"
+args="${args##*tcp-relay.py }"
+echo "localhost:${args%% *}/" >>"$LISTENERS"
+exec /bin/sleep 600'
+  stub_on curl '*' --exec 'while read -r listener; do
+  case "$*" in *"$listener"*) return 0 ;; esac
+done <"$LISTENERS"
+return 7'
+  stub_on sleep '*' --exec 'exec /bin/sleep 0.05'
+
+  run env OUTPUT_DIR="$BATS_TEST_TMPDIR/output" \
+    GITHUB_WORKSPACE="$BATS_TEST_TMPDIR" \
+    SERVICE_K8S_NAME=keystone-glance-tempest-2026-1 \
+    GLANCE_K8S_NAME=glance-tempest-2026-1 \
+    PATH="$STUB_DIR/bin:$PATH" \
+    bash "$PROJECT_ROOT/hack/ci-run-tempest.sh"
+  assert_eq "the glance leg reaches the container and returns its code" "0" "$status"
+
+  local kubectl_log docker_log
+  kubectl_log=$(stub_calls kubectl)
+  docker_log=$(stub_calls docker)
+  assert_not_contains "Glance gets no kubectl port-forward" "$kubectl_log" \
+    "port-forward svc/glance-tempest-2026-1"
+  assert_contains "Keystone keeps its port-forward" "$kubectl_log" \
+    "port-forward svc/keystone-glance-tempest-2026-1 -n openstack 5000:5000"
+  assert_contains "the Glance Service is exposed as a NodePort" "$kubectl_log" \
+    "expose service glance-tempest-2026-1 -n openstack --name glance-tempest-2026-1-tempest-relay --type NodePort --port 9292 --target-port 9292"
+  assert_contains "the relay runs under an init, named for the cleanup" \
+    "$docker_log" "run --rm --init --name tempest-relay-Glance-"
+  assert_contains "the relay listens on 9292 and dials the node port" "$docker_log" \
+    "/relay/tcp-relay.py 9292 172.18.0.2 31999"
+  assert_contains "the container still resolves the Glance FQDN to localhost" \
+    "$docker_log" "glance-tempest-2026-1.openstack.svc.cluster.local:127.0.0.1"
+  assert_contains "the cleanup removes the relay container" "$docker_log" \
+    "rm -f tempest-relay-Glance-"
+  # The runner deletes a leftover of an earlier run before the expose, so the
+  # delete of the cleanup is the second one.
+  assert_eq "the cleanup removes the NodePort Service" "2" \
+    "$(grep -c '^delete service glance-tempest-2026-1-tempest-relay ' <<<"$kubectl_log")"
+  assert_not_contains "a relay that held is not reported as dropped" "$output" \
+    "port-forward on 9292 died"
+  assert_eq "the relay script the container mounts exists" "yes" \
+    "$(test -f "$PROJECT_ROOT/hack/tempest/tcp-relay.py" && echo yes || echo no)"
 }
