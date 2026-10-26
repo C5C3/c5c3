@@ -2,12 +2,16 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Kind controller stage: shared development profile plus local gateway and storage.
+# Kind controller stage: shared development profile plus local gateway, NodePort proxy and storage.
 
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../bases/devstack/base
+  # EnvoyProxy/envoy-nodeport, which GatewayClass/envoy references; here and
+  # not in the infrastructure overlay so it exists before the controller
+  # first renders the proxy Service (see envoy-nodeport.yaml header).
+  - envoy-nodeport.yaml
   - openstack-gateway.yaml
 patches:
   - target:
