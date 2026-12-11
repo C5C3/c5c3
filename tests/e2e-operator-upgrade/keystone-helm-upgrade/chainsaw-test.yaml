@@ -25,7 +25,10 @@
 #     the Service selector to app.kubernetes.io/component=api. Ready=True and
 #     observedGeneration are derived from Deployment status and stay green
 #     through a total endpoint outage, so the EndpointSlices are sampled
-#     directly.
+#     directly,
+#   - the API container runs four uWSGI threads per process: the fixture
+#     stores no spec.uwsgi, so the new operator resolves its thread default at
+#     render time and nothing the released operator stored keeps it at one.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -337,9 +340,10 @@ spec:
               reason: AllReady
     - script:
         shell: bash
-        # 3m poll for observedGeneration catch-up plus the bootstrap checks; the
-        # 30s default exec timeout is far too short. Stays under the suite's
-        # 300s assert budget.
+        # 3m: the 150 s poll for observedGeneration catch-up, the bootstrap
+        # checks and the 20 s Deployment poll of the thread check; the 30s
+        # default exec timeout is far too short. Stays under the suite's 300s
+        # assert budget.
         timeout: 3m
         content: |
           set -euo pipefail
@@ -384,6 +388,28 @@ spec:
             exit 1
           fi
           echo "OK: bootstrap Job unchanged (no re-bootstrap), exactly one bootstrap Job"
+          # The fixture stores no spec.uwsgi, so the thread count is the new
+          # operator's render-time default. Polled until the API Deployment
+          # has observed its latest template, which the new operator wrote.
+          deadline=$(( $(date +%s) + 20 ))
+          while :; do
+            DEPLOY=$(kubectl get deployment keystone-op-upgrade -n openstack -o json)
+            if jq -e '.status.observedGeneration == .metadata.generation' <<<"${DEPLOY}" >/dev/null; then
+              break
+            fi
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "FAIL: the API Deployment did not observe its latest generation"
+              exit 1
+            fi
+            sleep 2
+          done
+          CMD=$(jq -r '.spec.template.spec.containers[] | select(.name == "keystone")
+            | .command | join(" ")' <<<"${DEPLOY}")
+          echo "API command: ${CMD}"
+          case " ${CMD} " in
+            *" --threads 4 "*) echo "OK: the API container runs --threads 4" ;;
+            *) echo "FAIL: the API container does not run --threads 4"; exit 1 ;;
+          esac
     catch:
     - script:
         content: |
