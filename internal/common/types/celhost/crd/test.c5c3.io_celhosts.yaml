@@ -2439,6 +2439,11 @@ spec:
                       Harakiri caps the per-request worker lifetime (seconds) via the uWSGI
                       --harakiri flag. While uWSGI serves, a request blocked longer than this
                       bound is killed, so a single stuck request cannot hold its worker.
+                      uWSGI keeps one harakiri deadline per worker process, and a request that
+                      ends in another thread clears it, so the bound holds only at one thread
+                      per process: the operator renders one thread when harakiri is set and
+                      threads is unset, and a stored thread count above 1 makes the bound
+                      unreliable.
                       uWSGI does not enforce it during the graceful shutdown that SIGTERM
                       starts: only the kubelet's SIGKILL at the end of
                       terminationGracePeriodSeconds bounds a request still running then. When
@@ -2483,7 +2488,7 @@ spec:
                       Threads is the number of threads per uWSGI worker process. When unset,
                       the operator renders the thread default of its front end, which it
                       resolves at render time and never stores, so a stored value keeps its
-                      meaning.
+                      meaning. Beside a harakiri, an unset count renders one thread.
                     format: int32
                     minimum: 1
                     type: integer

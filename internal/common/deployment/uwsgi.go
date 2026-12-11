@@ -62,7 +62,18 @@ type UWSGICommandParams struct {
 // end's own constant, which counts as 1 when it is below 1. A nil spec yields
 // both defaults. The thread count is stored only when the spec's owner set it,
 // so the front end's constant applies at render time to every spec that leaves
-// it unset. For the process count, the fallback for a non-positive value is
+// it unset.
+//
+// A spec that sets a positive harakiri and leaves threads unset resolves to one
+// thread, whatever defaultThreads is. uWSGI 2.0 keeps one harakiri deadline per
+// worker process, not per thread: every request that starts overwrites it and
+// every request that ends clears it. In a worker with several threads a probe
+// answered beside a blocked request clears that request's deadline, and the
+// request is never killed. One thread per process is the only topology in
+// which --harakiri bounds every request. A stored thread count is kept beside
+// harakiri: its owner chose it.
+//
+// For the process count, the fallback for a non-positive value is
 // also defense in depth for a spec that reached the builder without the CRD
 // default: an adopting operator whose spec omits the +kubebuilder:default
 // marker, or an in-process caller that never round-trips the API server. (In
@@ -80,8 +91,11 @@ func EffectiveUWSGIConcurrency(spec *commonv1.UWSGISpec, defaultThreads int32) (
 		if spec.Processes >= 1 {
 			processes = spec.Processes
 		}
-		if spec.Threads >= 1 {
+		switch {
+		case spec.Threads >= 1:
 			threads = spec.Threads
+		case spec.Harakiri != nil && *spec.Harakiri > 0:
+			threads = 1
 		}
 	}
 	return processes, threads
@@ -180,8 +194,10 @@ func UWSGIBufferSizeArgs() []string {
 //   - default resolution: a nil p.UWSGI yields DefaultUWSGIProcesses,
 //     p.DefaultThreads, and DefaultUWSGIHTTPKeepAlive, while a non-nil spec
 //     supplies Processes and Threads verbatim — falling back to the same two
-//     defaults for a count left at or below zero — and keeps the keep-alive
-//     default only while its nil-preserving HTTPKeepAlive pointer is unset;
+//     defaults for a count left at or below zero, and to one thread where it
+//     sets a positive Harakiri (EffectiveUWSGIConcurrency says why) — and
+//     keeps the keep-alive default only while its nil-preserving HTTPKeepAlive
+//     pointer is unset;
 //   - the request buffer --buffer-size UWSGIBufferSize (UWSGIBufferSizeArgs),
 //     directly after the ArgsAfterHTTP tokens, in every configuration;
 //   - the keep-alive token: the bare --http-keepalive, or --http-keepalive=<n>

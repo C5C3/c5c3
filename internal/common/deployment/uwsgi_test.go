@@ -206,7 +206,9 @@ func TestBuildUWSGICommand_ZeroCountsFallBackToDefaults(t *testing.T) {
 
 // The thread count a spec leaves unset is the front end's own constant, which
 // each caller passes in. A stored count is kept, whatever the constant, and a
-// constant below 1 still renders one thread.
+// constant below 1 still renders one thread. A positive harakiri turns an unset
+// count into one thread: uWSGI 2.0 keeps the harakiri deadline per worker
+// process, so a second thread's finished request clears it.
 func TestEffectiveUWSGIConcurrency(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -222,6 +224,9 @@ func TestEffectiveUWSGIConcurrency(t *testing.T) {
 		{name: "negative stored threads take the default", spec: &commonv1.UWSGISpec{Threads: -1}, defaultThreads: 4, wantProcesses: 2, wantThreads: 4},
 		{name: "zero default counts as one", spec: nil, defaultThreads: 0, wantProcesses: 2, wantThreads: 1},
 		{name: "negative default counts as one", spec: nil, defaultThreads: -1, wantProcesses: 2, wantThreads: 1},
+		{name: "harakiri with unset threads takes one thread", spec: &commonv1.UWSGISpec{Processes: 3, Harakiri: ptr.To(int32(20))}, defaultThreads: 4, wantProcesses: 3, wantThreads: 1},
+		{name: "stored threads are kept beside harakiri", spec: &commonv1.UWSGISpec{Threads: 4, Harakiri: ptr.To(int32(20))}, defaultThreads: 4, wantProcesses: 2, wantThreads: 4},
+		{name: "zero harakiri leaves the front end default", spec: &commonv1.UWSGISpec{Harakiri: ptr.To(int32(0))}, defaultThreads: 4, wantProcesses: 2, wantThreads: 4},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,6 +269,17 @@ func TestBuildUWSGICommand_DefaultThreads(t *testing.T) {
 		WSGIFilePath:   "/var/lib/openstack/bin/svc-wsgi",
 	})
 	g.Expect(valueAfter(cmd, "--threads")).To(gomega.Equal("1"))
+
+	// A harakiri cap with no stored thread count renders one thread, so the cap
+	// bounds every request of the worker.
+	cmd = BuildUWSGICommand(UWSGICommandParams{
+		UWSGI:          &commonv1.UWSGISpec{Harakiri: ptr.To(int32(20))},
+		DefaultThreads: 4,
+		Bind:           ":5000",
+		WSGIFilePath:   "/var/lib/openstack/bin/svc-wsgi",
+	})
+	g.Expect(valueAfter(cmd, "--threads")).To(gomega.Equal("1"))
+	g.Expect(valueAfter(cmd, "--harakiri")).To(gomega.Equal("20"))
 }
 
 // A timeout that reached the builder past the Minimum=2 marker renders the bare
