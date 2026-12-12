@@ -5855,3 +5855,178 @@ func TestIntegration_SecretStoreSwitch_KeepsBackupPushSecretsInPlace(t *testing.
 		}, eventuallyTimeout, pollInterval).Should(Succeed())
 	}
 }
+
+// --- spec.adoption ---
+
+// integrationAdoptedKeystone returns integrationBrownfieldKeystone adopting a
+// 2026.1 Keystone whose Fernet keys are in the Secret kolla-fernet-keys,
+// without credential keys and without keyRotation, which defaults to Paused.
+func integrationAdoptedKeystone(name, namespace string) *keystonev1alpha1.Keystone {
+	ks := integrationBrownfieldKeystone(name, namespace)
+	ks.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+	}
+	return ks
+}
+
+// integrationFernetImport returns the import Secret kolla-fernet-keys with two
+// generated keys, the repository keystone-manage fernet_setup leaves.
+func integrationFernetImport(t testing.TB, ns string) *corev1.Secret {
+	t.Helper()
+	data, err := generateKeysData(2)
+	if err != nil {
+		t.Fatalf("generateKeysData: %v", err)
+	}
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "kolla-fernet-keys", Namespace: ns}, Data: data}
+}
+
+// waitForConditionReason polls the Keystone until condType carries reason.
+func waitForConditionReason(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType, reason string) {
+	t.Helper()
+	NewGomegaWithT(t).Eventually(func() string {
+		ks := &keystonev1alpha1.Keystone{}
+		if err := c.Get(ctx, key, ks); err != nil {
+			return ""
+		}
+		if cond := meta.FindStatusCondition(ks.Status.Conditions, condType); cond != nil {
+			return cond.Reason
+		}
+		return ""
+	}, eventuallyTimeout, pollInterval).Should(Equal(reason), "condition %s should reach reason %s", condType, reason)
+}
+
+// TestIntegration_AdoptedKeystone_ImportThroughRelease drives an adopted
+// Keystone from the missing import through the schema gate, the plain db_sync
+// and Ready, then releases its key rotation.
+func TestIntegration_AdoptedKeystone_ImportThroughRelease(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTestWithController(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-adopted-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+	createPrerequisites(t, ctx, c, ns.Name)
+
+	ks := integrationAdoptedKeystone("adopted", ns.Name)
+	g.Expect(c.Create(ctx, ks)).To(Succeed())
+	key := types.NamespacedName{Name: ks.Name, Namespace: ns.Name}
+	jobKey := func(suffix string) client.ObjectKey {
+		return client.ObjectKey{Namespace: ns.Name, Name: ks.Name + "-" + suffix}
+	}
+
+	// 1. No import Secret: the pipeline holds before any Job or Deployment.
+	waitForConditionReason(t, ctx, c, key, "FernetKeysReady", "KeyImportPending")
+	jobs := &batchv1.JobList{}
+	g.Expect(c.List(ctx, jobs, client.InNamespace(ns.Name))).To(Succeed())
+	g.Expect(jobs.Items).To(BeEmpty())
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: ks.Name}, &appsv1.Deployment{}))).To(BeTrue())
+
+	// 2. The import Secret reaches the key Secret through the Secret index, and
+	// the schema gate runs before db_sync.
+	imported := integrationFernetImport(t, ns.Name)
+	g.Expect(c.Create(ctx, imported)).To(Succeed())
+	waitForConditionReason(t, ctx, c, key, "FernetKeysReady", "FernetKeysImported")
+	fernetKeys := &corev1.Secret{}
+	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: ks.Name + "-fernet-keys"}, fernetKeys)).To(Succeed())
+	g.Expect(fernetKeys.Data).To(Equal(imported.Data))
+	g.Eventually(func() error { return c.Get(ctx, jobKey("adoption-schema-check"), &batchv1.Job{}) },
+		eventuallyTimeout, pollInterval).Should(Succeed(), "the adoption schema-check Job should appear")
+	waitForConditionReason(t, ctx, c, key, "DatabaseReady", "AdoptedSchemaCheckInProgress")
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, jobKey("db-sync"), &batchv1.Job{}))).To(BeTrue())
+
+	// 3. A passed check runs the plain db_sync.
+	g.Expect(simulators.SimulateJobComplete(ctx, c, jobKey("adoption-schema-check"))).To(Succeed())
+	dbSync := &batchv1.Job{}
+	g.Eventually(func() error { return c.Get(ctx, jobKey("db-sync"), dbSync) },
+		eventuallyTimeout, pollInterval).Should(Succeed(), "db-sync Job should appear")
+	g.Expect(dbSync.Spec.Template.Spec.Containers[0].Command).To(Equal(
+		[]string{"keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "db_sync"}))
+	g.Expect(simulators.SimulateJobComplete(ctx, c, jobKey("db-sync"))).To(Succeed())
+	g.Eventually(func() error { return c.Get(ctx, jobKey("schema-check"), &batchv1.Job{}) },
+		eventuallyTimeout, pollInterval).Should(Succeed(), "schema-check Job should appear")
+	g.Expect(simulators.SimulateJobComplete(ctx, c, jobKey("schema-check"))).To(Succeed())
+	waitForCondition(t, ctx, c, key, "DatabaseReady", metav1.ConditionTrue, eventuallyTimeout)
+
+	// 4. Ready without a bootstrap Job and without rotation objects.
+	deployKey := client.ObjectKey{Namespace: ns.Name, Name: ks.Name}
+	deploy := &appsv1.Deployment{}
+	g.Eventually(func() error { return c.Get(ctx, deployKey, deploy) }, eventuallyTimeout, pollInterval).Should(Succeed())
+	g.Expect(simulators.SimulateDeploymentReady(ctx, c, deployKey, ptr.Deref(deploy.Spec.Replicas, 1))).To(Succeed())
+	waitForCondition(t, ctx, c, key, "Ready", metav1.ConditionTrue, eventuallyTimeout)
+
+	got := &keystonev1alpha1.Keystone{}
+	g.Expect(c.Get(ctx, key, got)).To(Succeed())
+	g.Expect(got.Status.InstalledRelease).To(Equal("2026.1"))
+	g.Expect(meta.FindStatusCondition(got.Status.Conditions, "BootstrapReady").Reason).To(Equal("BootstrapSkipped"))
+	g.Expect(meta.FindStatusCondition(got.Status.Conditions, "CredentialKeysReady").Reason).To(Equal("CredentialKeysNullKey"))
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, jobKey("bootstrap"), &batchv1.Job{}))).To(BeTrue(), "no bootstrap Job")
+	for _, name := range []string{"fernet-rotate", "credential-rotate"} {
+		g.Expect(apierrors.IsNotFound(c.Get(ctx, jobKey(name), &batchv1.CronJob{}))).To(BeTrue(), "no CronJob %s while Paused", name)
+	}
+	credentialKeys := &corev1.Secret{}
+	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: ks.Name + "-credential-keys"}, credentialKeys)).To(Succeed())
+	g.Expect(credentialKeys.Data).To(BeEmpty())
+
+	// 5. The release hands both key repositories to the rotation CronJobs.
+	patch := client.MergeFrom(got.DeepCopy())
+	got.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
+	g.Expect(c.Patch(ctx, got, patch)).To(Succeed())
+	for _, name := range []string{"fernet-rotate", "credential-rotate"} {
+		cronJob := &batchv1.CronJob{}
+		g.Eventually(func() error { return c.Get(ctx, jobKey(name), cronJob) },
+			eventuallyTimeout, pollInterval).Should(Succeed(), "CronJob %s should appear after the release", name)
+		g.Expect(ptr.Deref(cronJob.Spec.Suspend, true)).To(BeFalse())
+	}
+	g.Eventually(func() int {
+		s := &corev1.Secret{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: ks.Name + "-credential-keys"}, s); err != nil {
+			return -1
+		}
+		return len(s.Data)
+	}, eventuallyTimeout, pollInterval).Should(Equal(3), "the null-key credential Secret is filled at the release")
+	for _, name := range []string{"fernet-keys-backup", "credential-keys-backup"} {
+		g.Eventually(func() error { return c.Get(ctx, jobKey(name), &esov1alpha1.PushSecret{}) },
+			eventuallyTimeout, pollInterval).Should(Succeed(), "PushSecret %s should exist", name)
+	}
+	eventuallyFindKeystoneEvent(t, ctx, c, got, "CredentialKeysGenerated", corev1.EventTypeNormal)
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, jobKey("bootstrap"), &batchv1.Job{}))).To(BeTrue(), "still no bootstrap Job")
+}
+
+// TestIntegration_AdoptedKeystone_DeletionWithoutCredentialBackup deletes an
+// adopted Keystone whose key rotation is Paused and which declares no
+// credential keys: the OpenBao finalizer completes with only the Fernet backup
+// PushSecret to purge.
+func TestIntegration_AdoptedKeystone_DeletionWithoutCredentialBackup(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTestWithController(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-adopted-delete-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+	createPrerequisites(t, ctx, c, ns.Name)
+	g.Expect(c.Create(ctx, integrationFernetImport(t, ns.Name))).To(Succeed())
+
+	ks := integrationAdoptedKeystone("adopted", ns.Name)
+	g.Expect(c.Create(ctx, ks)).To(Succeed())
+	key := types.NamespacedName{Name: ks.Name, Namespace: ns.Name}
+	waitForConditionReason(t, ctx, c, key, "CredentialKeysReady", "CredentialKeysNullKey")
+
+	fernetBackupKey := client.ObjectKey{Namespace: ns.Name, Name: ks.Name + "-fernet-keys-backup"}
+	g.Eventually(func() error { return c.Get(ctx, fernetBackupKey, &esov1alpha1.PushSecret{}) },
+		eventuallyTimeout, pollInterval).Should(Succeed())
+	addESOFinalizerToPushSecret(t, ctx, c, fernetBackupKey)
+	credBackupKey := client.ObjectKey{Namespace: ns.Name, Name: ks.Name + "-credential-keys-backup"}
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, credBackupKey, &esov1alpha1.PushSecret{}))).To(BeTrue())
+
+	g.Expect(c.Delete(ctx, ks)).To(Succeed())
+	g.Eventually(func() bool {
+		ps := &esov1alpha1.PushSecret{}
+		return c.Get(ctx, fernetBackupKey, ps) == nil && !ps.GetDeletionTimestamp().IsZero()
+	}, eventuallyTimeout, pollInterval).Should(BeTrue(), "the Fernet backup should be Terminating")
+	clearESOFinalizerFromPushSecret(t, ctx, c, fernetBackupKey)
+
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, key, &keystonev1alpha1.Keystone{}))
+	}, eventuallyTimeout, pollInterval).Should(BeTrue(), "the adopted Keystone should be removed")
+}
