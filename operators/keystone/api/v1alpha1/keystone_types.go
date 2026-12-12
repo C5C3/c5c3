@@ -60,6 +60,12 @@ type KeystoneList struct {
 // A VerticalPodAutoscaler beside the HPA would act on the utilization signal
 // the HPA scales on, so the two are rejected together.
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.deployment) && has(self.deployment.verticalAutoscaling))",message="spec.deployment.verticalAutoscaling cannot be set while spec.autoscaling scales the same Deployment"
+// An adopted Keystone takes over the database and keys of an existing
+// Keystone, so the adoption block cannot be added to a Keystone that generated
+// its own keys or removed from one that imported them. Adoption runs on a
+// database the existing Keystone owns, which the brownfield mode names.
+// +kubebuilder:validation:XValidation:rule="has(self.adoption) == has(oldSelf.adoption)",message="adoption cannot be added or removed after creation"
+// +kubebuilder:validation:XValidation:rule="!has(self.adoption) || !has(self.database.clusterRef)",message="adoption requires the brownfield database mode (spec.database.host)"
 type KeystoneSpec struct {
 	// Deployment groups the pod-level knobs for the Keystone API Deployment
 	// (replicas, resources, rollout strategy, graceful-termination timings,
@@ -142,6 +148,17 @@ type KeystoneSpec struct {
 	// and per-CR semantics.
 	// +optional
 	PasswordRotation *PasswordRotationSpec `json:"passwordRotation,omitempty"`
+
+	// Adoption declares that this Keystone takes over the initialized database
+	// and the key repositories of an existing Keystone. Such a Keystone imports
+	// its Fernet keys, and the credential keys when the existing Keystone has
+	// any, from the Secrets named here. It checks the database schema against
+	// its image before any Job writes to the database, and it never runs the
+	// bootstrap Job. Both key rotations stay off until keyRotation is Released.
+	// Unset, the Keystone generates its keys and runs db_sync and bootstrap.
+	// The block cannot be added or removed after creation.
+	// +optional
+	Adoption *AdoptionSpec `json:"adoption,omitempty"`
 
 	// TrustFlush configures periodic purging of expired trust delegations
 	// The defaulting webhook materializes a populated
@@ -331,6 +348,66 @@ type CredentialKeysSpec struct {
 	// TrustFlushSpec.Suspend semantics.
 	// +kubebuilder:default=false
 	Suspend bool `json:"suspend,omitempty"`
+}
+
+// AdoptionKeyRotation states whether the key rotations of an adopted Keystone
+// run.
+// +kubebuilder:validation:Enum=Paused;Released
+type AdoptionKeyRotation string
+
+const (
+	// AdoptionKeyRotationPaused keeps both key rotations off: the operator
+	// copies the import Secrets into the key Secrets and creates no rotation
+	// CronJob.
+	AdoptionKeyRotationPaused AdoptionKeyRotation = "Paused"
+	// AdoptionKeyRotationReleased hands both key repositories to the rotation
+	// CronJobs. It cannot return to Paused.
+	AdoptionKeyRotationReleased AdoptionKeyRotation = "Released"
+)
+
+// AdoptionSpec declares the existing Keystone an adopted Keystone takes over.
+//
+// An import Secret holds one data key per key file of the existing key
+// repository: the data key is the file name (0, 1, ...) and the value is the
+// file's 44 bytes, the shape kubectl create secret generic --from-file=<copy of
+// the key repository> produces. The key field of a Secret reference is ignored.
+// The Secrets live in the namespace of the Keystone.
+//
+// The transition rules below run on UPDATE only and hold the declaration
+// still: the installed release and the import Secrets name the existing
+// Keystone, and keyRotation moves one way, from Paused to Released.
+// +kubebuilder:validation:XValidation:rule="self.installedRelease == oldSelf.installedRelease",message="adoption.installedRelease is immutable"
+// +kubebuilder:validation:XValidation:rule="self.fernetKeysSecretRef == oldSelf.fernetKeysSecretRef",message="adoption.fernetKeysSecretRef is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.credentialKeysSecretRef) == has(oldSelf.credentialKeysSecretRef) && (!has(self.credentialKeysSecretRef) || self.credentialKeysSecretRef == oldSelf.credentialKeysSecretRef)",message="adoption.credentialKeysSecretRef is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.keyRotation) || oldSelf.keyRotation != 'Released' || (has(self.keyRotation) && self.keyRotation == 'Released')",message="adoption.keyRotation cannot return to Paused once Released"
+type AdoptionSpec struct {
+	// InstalledRelease is the OpenStack release the existing Keystone runs,
+	// such as 2026.1. The schema alone cannot tell two releases that share
+	// their alembic heads apart, so the release is declared. While keyRotation
+	// is Paused, the release of spec.image.tag must equal it. Immutable.
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}\.[12]$`
+	InstalledRelease string `json:"installedRelease"`
+
+	// FernetKeysSecretRef names the Secret that holds the Fernet key
+	// repository of the existing Keystone. While keyRotation is Paused, the
+	// operator copies it into {name}-fernet-keys on every change. Immutable.
+	FernetKeysSecretRef commonv1.SecretRefSpec `json:"fernetKeysSecretRef"`
+
+	// CredentialKeysSecretRef names the Secret that holds the credential key
+	// repository of the existing Keystone. Unset, it declares that the
+	// existing Keystone has none: credentials stay encrypted with the null key
+	// until keyRotation is Released, when the operator generates credential
+	// keys. Immutable.
+	// +optional
+	CredentialKeysSecretRef *commonv1.SecretRefSpec `json:"credentialKeysSecretRef,omitempty"`
+
+	// KeyRotation is Paused while the existing Keystone still serves, which
+	// keeps both rotation CronJobs from existing. Released hands the key
+	// repositories to the rotation CronJobs and cannot be undone. An adopted
+	// Keystone starts Paused.
+	// +kubebuilder:default=Paused
+	// +optional
+	KeyRotation AdoptionKeyRotation `json:"keyRotation,omitempty"`
 }
 
 // TrustFlushSpec configures periodic purging of expired trust delegations

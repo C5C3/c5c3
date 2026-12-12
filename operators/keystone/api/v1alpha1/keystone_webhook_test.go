@@ -51,6 +51,24 @@ func validKeystone() *Keystone {
 	}
 }
 
+// validAdoption returns an adoption block that takes over a 2026.1 Keystone
+// with its Fernet keys and no credential keys, with key rotation Paused.
+func validAdoption() *AdoptionSpec {
+	return &AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		KeyRotation:         AdoptionKeyRotationPaused,
+	}
+}
+
+// validAdoptedKeystone returns validKeystone with validAdoption: the image tag
+// 2026.1 matches the installed release, and the database is in host mode.
+func validAdoptedKeystone() *Keystone {
+	k := validKeystone()
+	k.Spec.Adoption = validAdoption()
+	return k
+}
+
 // --- Defaulting webhook tests ---
 
 func TestDefault_SetsZeroValueDefaults(t *testing.T) {
