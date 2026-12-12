@@ -17,7 +17,10 @@
 # update-rejection fixtures (13-immutable-base, 14-…, 15-…, 16-…, 17-…,
 # #466) share the name "immutable-fields": 13-immutable-base is the valid
 # base CR applied first, and 14-17 are applied as UPDATEs that the CRD CEL
-# transition rules reject. To prevent scaffold drift across these fixtures
+# transition rules reject. The adoption fixtures follow the same split:
+# 44-47 are rejected at creation, and 48-adoption-base is admitted under the
+# name "adoption-fields" so that 49 and 50 are rejected as UPDATEs of it.
+# To prevent scaffold drift across these fixtures
 # (sourcery-ai review #1), they are generated from a single source of truth
 # in `_generate.py`. After editing the canonical scaffold or any per-fixture
 # override, regenerate via:
@@ -549,3 +552,68 @@ spec:
             ($error != null): true
             (contains($error, 'spec.podDisruptionBudget.minAvailable')): true
             (contains($error, 'allows no voluntary eviction')): true
+  # ── Adoption (spec.adoption, #1948) ────────────────────────────────────
+  # An adopted Keystone on a managed database must be rejected by the CEL rule
+  # on KeystoneSpec, which answers before the webhook twin.
+  - try:
+    - apply:
+        file: 44-adoption-managed-database.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec')): true
+            (contains($error, 'adoption requires the brownfield database mode (spec.database.host)')): true
+  # An image tag whose release differs from spec.adoption.installedRelease
+  # while key rotation is Paused must be rejected by the validating webhook
+  # (webhook-only).
+  - try:
+    - apply:
+        file: 45-adoption-release-mismatch.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.image.tag')): true
+            (contains($error, 'the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused')): true
+  # An adopted Keystone created with keyRotation Released must be rejected by
+  # the validating webhook (webhook-only).
+  - try:
+    - apply:
+        file: 46-adoption-starts-released.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.adoption.keyRotation')): true
+            (contains($error, 'an adopted Keystone starts with key rotation Paused')): true
+  # Password rotation on an adopted Keystone must be rejected by the validating
+  # webhook (webhook-only).
+  - try:
+    - apply:
+        file: 47-adoption-password-rotation.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.passwordRotation.enabled')): true
+            (contains($error, 'password rotation re-runs the bootstrap Job, which an adopted Keystone never runs')): true
+  # The adopted base CR (48) is admitted, then two UPDATEs of it are rejected
+  # by the CEL transition rules: a changed installedRelease (49) and the
+  # removal of spec.adoption (50). The base names no existing import Secret,
+  # so the operator holds it on KeyImportPending with no Job and no
+  # PushSecret, and the ephemeral namespace tears down cleanly.
+  - try:
+    # Base CR must be admitted (no expect → success expected).
+    - apply:
+        file: 48-adoption-base.yaml
+    - apply:
+        file: 49-immutable-adoption-installedrelease.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.adoption')): true
+            (contains($error, 'adoption.installedRelease is immutable')): true
+    - apply:
+        file: 50-adoption-removed.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec')): true
+            (contains($error, 'adoption cannot be added or removed after creation')): true

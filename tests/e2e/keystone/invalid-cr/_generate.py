@@ -228,6 +228,19 @@ BOOTSTRAP_BAD_PUBLIC_ENDPOINT = """\
 """
 
 
+# spec.adoption of a Keystone that takes over the database and the Fernet keys
+# of an existing 2026.1 Keystone. The scaffold's image tag names 2026.1, so the
+# release rule of the validating webhook holds, and keyRotation is left to the
+# defaulting webhook (Paused). Used by the adoption fixtures 44 to 49; 45 and
+# 49 replace the release, 46 appends keyRotation.
+ADOPTION = """\
+  adoption:
+    installedRelease: "2026.1"
+    fernetKeysSecretRef:
+      name: kolla-fernet-keys
+"""
+
+
 @dataclass(frozen=True)
 class Fixture:
     """One invalid-CR fixture: filename + per-fixture overrides."""
@@ -1006,6 +1019,87 @@ FIXTURES: list[Fixture] = [
 # compare the budget with the replica count, so the validating webhook
 # answers (validation.PodDisruptionBudgetEvictable) with "allows no voluntary
 # eviction".""",
+    ),
+    Fixture(
+        filename="44-adoption-managed-database.yaml",
+        name="invalid-adoption-managed-database",
+        database=DATABASE_CLUSTERREF_ONLY,
+        trailing=ADOPTION,
+        comment="""\
+# An adopted Keystone on a managed database (spec.database.clusterRef). The
+# adoption reads the schema of the existing Keystone's database, which only
+# the brownfield host mode reaches. The CEL rule on KeystoneSpec answers first
+# with "adoption requires the brownfield database mode (spec.database.host)";
+# the webhook twin repeats it on spec.database.clusterRef.""",
+    ),
+    Fixture(
+        filename="45-adoption-release-mismatch.yaml",
+        name="invalid-adoption-release-mismatch",
+        trailing=ADOPTION.replace('"2026.1"', '"2025.2"'),
+        comment="""\
+# An adopted Keystone whose spec.image.tag (2026.1) names another release than
+# spec.adoption.installedRelease (2025.2) while key rotation is Paused. The tag
+# stays above the release floor, so only the release rule of the validating
+# webhook (webhook-only) trips, on spec.image.tag, with "the release of
+# spec.image.tag must equal spec.adoption.installedRelease while key rotation
+# is Paused".""",
+    ),
+    Fixture(
+        filename="46-adoption-starts-released.yaml",
+        name="invalid-adoption-starts-released",
+        trailing=ADOPTION + "    keyRotation: Released\n",
+        comment="""\
+# An adopted Keystone created with spec.adoption.keyRotation Released. Its
+# rotation CronJobs would rotate the imported keys before the existing
+# Keystone stops. The validating webhook (webhook-only) rejects the create on
+# spec.adoption.keyRotation with "an adopted Keystone starts with key rotation
+# Paused".""",
+    ),
+    Fixture(
+        filename="47-adoption-password-rotation.yaml",
+        name="invalid-adoption-password-rotation",
+        trailing=ADOPTION
+        + """\
+  passwordRotation:
+    enabled: true
+""",
+        comment="""\
+# An adopted Keystone with spec.passwordRotation.enabled. Password rotation
+# re-runs the bootstrap Job, and an adopted Keystone never runs it. The
+# validating webhook (webhook-only) answers on spec.passwordRotation.enabled
+# with "password rotation re-runs the bootstrap Job, which an adopted Keystone
+# never runs".""",
+    ),
+    Fixture(
+        filename="48-adoption-base.yaml",
+        name="adoption-fields",
+        trailing=ADOPTION,
+        comment="""\
+# Valid adopted base CR, admitted at creation. Fixtures 49 and 50 share the
+# name "adoption-fields" and are applied as UPDATEs of this object. The import
+# Secret kolla-fernet-keys does not exist, so the operator holds the Keystone
+# on KeyImportPending and creates no Job, no Deployment and no PushSecret.""",
+    ),
+    Fixture(
+        filename="49-immutable-adoption-installedrelease.yaml",
+        name="adoption-fields",
+        trailing=ADOPTION.replace('"2026.1"', '"2025.2"'),
+        comment="""\
+# Update of the adoption-fields base CR that changes
+# spec.adoption.installedRelease from 2026.1 to 2025.2. The CEL transition rule
+# on AdoptionSpec answers before the validating webhook with
+# "adoption.installedRelease is immutable".""",
+    ),
+    Fixture(
+        filename="50-adoption-removed.yaml",
+        name="adoption-fields",
+        trailing="  adoption: null\n",
+        comment="""\
+# Update of the adoption-fields base CR that removes spec.adoption. Chainsaw
+# sends an UPDATE of an existing object as a JSON merge patch, so the explicit
+# null deletes the block that an omitted key would keep. The CEL transition
+# rule on KeystoneSpec answers with "adoption cannot be added or removed after
+# creation".""",
     ),
 ]
 
