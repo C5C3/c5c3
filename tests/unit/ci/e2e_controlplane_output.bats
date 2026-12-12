@@ -191,6 +191,10 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/external-keystone/**"
   assert_contains "the External-mode suite runs on a change of the preflight" \
     "$block" "hack/keystone-preflight.py"
+  assert_contains "the External-mode suite runs on a change of the keystone-operator" \
+    "$block" "operators/keystone/**"
+  assert_not_contains "the External-mode suite filter does not carry the shared Go tree" \
+    "$block" "'internal/common/**'"
 
   # The autoscaling job also runs on the metrics-server and VPA overlays it
   # deploys and on the shared HPA and VPA code the suite drives.
