@@ -1885,3 +1885,57 @@ func TestIntegration_CRD_CELOnly_AdoptionTransitions(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred(), "Paused to Released is the one transition the block allows")
 	})
 }
+
+// TestIntegration_WebhookRejectsAdoptionTransitions runs the transition rules
+// with the validating webhook served, and the two create rules only the webhook
+// holds: an adopted Keystone starts Paused, and while Paused the release of its
+// image tag equals the installed release. The webhook refuses a Released
+// create, so "released then paused" reaches Released through an update.
+func TestIntegration_WebhookRejectsAdoptionTransitions(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTest(t)
+
+	expectAdoptionTransitionsRejected(t, ctx, c, "test-webhook-adoption-", rejectedAdoptionTransitions())
+
+	t.Run("starts released", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-webhook-adoption-"}}
+		g.Expect(c.Create(ctx, ns)).To(Succeed())
+		k := validIntegrationAdoptedKeystone("adopted", ns.Name)
+		k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+		err := c.Create(ctx, k)
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring("an adopted Keystone starts with key rotation Paused"))
+	})
+
+	t.Run("release mismatch", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-webhook-adoption-"}}
+		g.Expect(c.Create(ctx, ns)).To(Succeed())
+		k := validIntegrationAdoptedKeystone("adopted", ns.Name)
+		k.Spec.Adoption.InstalledRelease = "2025.2"
+		err := c.Create(ctx, k)
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring(
+			"the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused"))
+	})
+
+	t.Run("released then paused", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-webhook-adoption-"}}
+		g.Expect(c.Create(ctx, ns)).To(Succeed())
+		k := validIntegrationAdoptedKeystone("adopted", ns.Name)
+		g.Expect(c.Create(ctx, k)).To(Succeed())
+
+		got := &Keystone{}
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: "adopted", Namespace: ns.Name}, got)).To(Succeed())
+		got.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+		g.Expect(c.Update(ctx, got)).To(Succeed())
+
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: "adopted", Namespace: ns.Name}, got)).To(Succeed())
+		got.Spec.Adoption.KeyRotation = AdoptionKeyRotationPaused
+		err := c.Update(ctx, got)
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring("adoption.keyRotation cannot return to Paused once Released"))
+	})
+}

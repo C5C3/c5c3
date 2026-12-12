@@ -6,6 +6,7 @@ package v1alpha1
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -4211,4 +4212,276 @@ func TestAPIPodSelector(t *testing.T) {
 	a := APIPodSelector("ks")
 	a["extra"] = "x"
 	g.Expect(APIPodSelector("ks")).NotTo(HaveKey("extra"))
+}
+
+// --- spec.adoption ---
+
+// TestDefault_AdoptionKeyRotationPaused pins the defaulter's twin of the
+// +kubebuilder:default marker: an adoption block without keyRotation becomes
+// Paused, and an explicit value stays.
+func TestDefault_AdoptionKeyRotationPaused(t *testing.T) {
+	g := NewGomegaWithT(t)
+	w := &KeystoneWebhook{}
+
+	k := validAdoptedKeystone()
+	k.Spec.Adoption.KeyRotation = ""
+	g.Expect(w.Default(context.Background(), k)).To(Succeed())
+	g.Expect(k.Spec.Adoption.KeyRotation).To(Equal(AdoptionKeyRotationPaused))
+
+	k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+	g.Expect(w.Default(context.Background(), k)).To(Succeed())
+	g.Expect(k.Spec.Adoption.KeyRotation).To(Equal(AdoptionKeyRotationReleased))
+
+	plain := validKeystone()
+	g.Expect(w.Default(context.Background(), plain)).To(Succeed())
+	g.Expect(plain.Spec.Adoption).To(BeNil(), "the defaulter never adds an adoption block")
+}
+
+// TestValidateAdoptionRelease covers the release rule of a Paused adoption: the
+// tag's year and minor must equal the installed release, a patch suffix is
+// ignored, and a tag that names no release is rejected.
+func TestValidateAdoptionRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mutate   func(*Keystone)
+		rejected bool
+	}{
+		{name: "equal release", mutate: func(*Keystone) {}},
+		{name: "patch build of the release", mutate: func(k *Keystone) { k.Spec.Image.Tag = "2026.1-p1" }},
+		{name: "next release", mutate: func(k *Keystone) { k.Spec.Image.Tag = "2026.2" }, rejected: true},
+		{name: "latest", mutate: func(k *Keystone) { k.Spec.Image.Tag = "latest" }, rejected: true},
+		{name: "digest without a tag", mutate: func(k *Keystone) {
+			k.Spec.Image.Tag = ""
+			k.Spec.Image.Digest = "sha256:" + strings.Repeat("a", 64)
+		}, rejected: true},
+		{name: "empty keyRotation counts as Paused", mutate: func(k *Keystone) {
+			k.Spec.Adoption.KeyRotation = ""
+			k.Spec.Image.Tag = "2026.2"
+		}, rejected: true},
+		{name: "released", mutate: func(k *Keystone) {
+			k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+			k.Spec.Image.Tag = "2026.2"
+		}},
+		{name: "not adopted", mutate: func(k *Keystone) {
+			k.Spec.Adoption = nil
+			k.Spec.Image.Tag = "latest"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			k := validAdoptedKeystone()
+			tc.mutate(k)
+			err := ValidateAdoptionRelease(&k.Spec)
+			if !tc.rejected {
+				g.Expect(err).To(BeNil())
+				return
+			}
+			g.Expect(err).NotTo(BeNil())
+			g.Expect(err.Field).To(Equal("spec.image.tag"))
+			g.Expect(err.Detail).To(Equal(
+				"the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused"))
+		})
+	}
+}
+
+// TestValidateCreate_Adoption covers the create rules of an adopted Keystone,
+// each with the field path and the message the CEL twin or the webhook pins.
+func TestValidateCreate_Adoption(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		mutate   func(*Keystone)
+		wantPath string
+		wantSub  string
+	}{
+		{
+			name: "managed database",
+			mutate: func(k *Keystone) {
+				k.Spec.Database.Host = ""
+				k.Spec.Database.Port = 0
+				k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+			},
+			wantPath: "spec.database.clusterRef",
+			wantSub:  "adoption requires the brownfield database mode (spec.database.host)",
+		},
+		{
+			name:     "starts released",
+			mutate:   func(k *Keystone) { k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased },
+			wantPath: "spec.adoption.keyRotation",
+			wantSub:  "an adopted Keystone starts with key rotation Paused",
+		},
+		{
+			name:     "next release",
+			mutate:   func(k *Keystone) { k.Spec.Image.Tag = "2026.2" },
+			wantPath: "spec.image.tag",
+			wantSub:  "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused",
+		},
+		{
+			name:     "latest",
+			mutate:   func(k *Keystone) { k.Spec.Image.Tag = "latest" },
+			wantPath: "spec.image.tag",
+			wantSub:  "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused",
+		},
+		{
+			name: "digest without a tag",
+			mutate: func(k *Keystone) {
+				k.Spec.Image.Tag = ""
+				k.Spec.Image.Digest = "sha256:" + strings.Repeat("b", 64)
+			},
+			wantPath: "spec.image.tag",
+			wantSub:  "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused",
+		},
+		{
+			name: "password rotation",
+			mutate: func(k *Keystone) {
+				k.Spec.PasswordRotation = &PasswordRotationSpec{Enabled: true, Schedule: "0 0 1 * *", PasswordLength: 32}
+			},
+			wantPath: "spec.passwordRotation.enabled: Forbidden",
+			wantSub:  "password rotation re-runs the bootstrap Job, which an adopted Keystone never runs",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &KeystoneWebhook{}
+			k := validAdoptedKeystone()
+			tc.mutate(k)
+			_, err := w.ValidateCreate(context.Background(), k)
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(apierrors.IsInvalid(err)).To(BeTrue())
+			g.Expect(err.Error()).To(ContainSubstring(tc.wantPath))
+			g.Expect(err.Error()).To(ContainSubstring(tc.wantSub))
+		})
+	}
+
+	t.Run("accepted", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		w := &KeystoneWebhook{}
+		for _, k := range []*Keystone{
+			validAdoptedKeystone(),
+			func() *Keystone { k := validAdoptedKeystone(); k.Spec.Image.Tag = "2026.1-p1"; return k }(),
+			func() *Keystone {
+				k := validAdoptedKeystone()
+				k.Spec.PasswordRotation = &PasswordRotationSpec{Enabled: false}
+				k.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+				return k
+			}(),
+		} {
+			_, err := w.ValidateCreate(context.Background(), k)
+			g.Expect(err).NotTo(HaveOccurred())
+		}
+	})
+}
+
+// TestValidateUpdate_AdoptionTransitions covers the webhook twins of the
+// transition CEL rules and the release rule on update: the block is frozen
+// apart from keyRotation, which moves from Paused to Released only, and the
+// image release follows the installed release until then.
+func TestValidateUpdate_AdoptionTransitions(t *testing.T) {
+	released := func() *Keystone {
+		k := validAdoptedKeystone()
+		k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+		return k
+	}
+	withCredentialRef := func() *Keystone {
+		k := validAdoptedKeystone()
+		k.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+		return k
+	}
+	for _, tc := range []struct {
+		name     string
+		old      func() *Keystone
+		mutate   func(*Keystone)
+		wantPath string
+		wantSub  string
+	}{
+		{
+			"adoption added", validKeystone, func(k *Keystone) { k.Spec.Adoption = validAdoption() },
+			"spec.adoption", "adoption cannot be added or removed after creation",
+		},
+		{
+			"adoption removed", validAdoptedKeystone, func(k *Keystone) { k.Spec.Adoption = nil },
+			"spec.adoption", "adoption cannot be added or removed after creation",
+		},
+		{"installedRelease changed", validAdoptedKeystone, func(k *Keystone) {
+			k.Spec.Adoption.InstalledRelease = "2026.2"
+			k.Spec.Image.Tag = "2026.2"
+		}, "spec.adoption.installedRelease", "adoption.installedRelease is immutable"},
+		{"fernetKeysSecretRef renamed", validAdoptedKeystone, func(k *Keystone) {
+			k.Spec.Adoption.FernetKeysSecretRef.Name = "other-fernet-keys"
+		}, "spec.adoption.fernetKeysSecretRef", "adoption.fernetKeysSecretRef is immutable"},
+		{"credentialKeysSecretRef added", validAdoptedKeystone, func(k *Keystone) {
+			k.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+		}, "spec.adoption.credentialKeysSecretRef", "adoption.credentialKeysSecretRef is immutable"},
+		{"credentialKeysSecretRef removed", withCredentialRef, func(k *Keystone) {
+			k.Spec.Adoption.CredentialKeysSecretRef = nil
+		}, "spec.adoption.credentialKeysSecretRef", "adoption.credentialKeysSecretRef is immutable"},
+		{"credentialKeysSecretRef renamed", withCredentialRef, func(k *Keystone) {
+			k.Spec.Adoption.CredentialKeysSecretRef.Name = "other-credential-keys"
+		}, "spec.adoption.credentialKeysSecretRef", "adoption.credentialKeysSecretRef is immutable"},
+		{"keyRotation back to Paused", released, func(k *Keystone) {
+			k.Spec.Adoption.KeyRotation = AdoptionKeyRotationPaused
+		}, "spec.adoption.keyRotation", "adoption.keyRotation cannot return to Paused once Released"},
+		{"keyRotation emptied after Released", released, func(k *Keystone) {
+			k.Spec.Adoption.KeyRotation = ""
+		}, "spec.adoption.keyRotation", "adoption.keyRotation cannot return to Paused once Released"},
+		{
+			"release bump while Paused", validAdoptedKeystone, func(k *Keystone) { k.Spec.Image.Tag = "2026.2" },
+			"spec.image.tag", "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &KeystoneWebhook{}
+			old := tc.old()
+			updated := old.DeepCopy()
+			tc.mutate(updated)
+			_, err := w.ValidateUpdate(context.Background(), old, updated)
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring(tc.wantPath))
+			g.Expect(err.Error()).To(ContainSubstring(tc.wantSub))
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		old    func() *Keystone
+		mutate func(*Keystone)
+	}{
+		{"keyRotation released", validAdoptedKeystone, func(k *Keystone) {
+			k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+		}},
+		{"release bump after Released", released, func(k *Keystone) { k.Spec.Image.Tag = "2026.2" }},
+		{"patch build while Paused", validAdoptedKeystone, func(k *Keystone) { k.Spec.Image.Tag = "2026.1-p1" }},
+		{"unrelated edit", withCredentialRef, func(k *Keystone) { k.Spec.Deployment.Replicas = 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &KeystoneWebhook{}
+			old := tc.old()
+			updated := old.DeepCopy()
+			tc.mutate(updated)
+			_, err := w.ValidateUpdate(context.Background(), old, updated)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+}
+
+// TestValidateUpdate_DeletingAdoptedKeystoneAdmitted pins that the deleting
+// short-circuit runs before the adoption rules: the finalizer removal of an
+// adopted Keystone whose stored spec breaks the release rule still passes.
+func TestValidateUpdate_DeletingAdoptedKeystoneAdmitted(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	w := &KeystoneWebhook{}
+
+	stale := validAdoptedKeystone()
+	stale.Spec.Image.Tag = "2026.2"
+	stale.Finalizers = []string{"keystone.openstack.c5c3.io/finalizer"}
+	stale.DeletionTimestamp = ptr.To(metav1.Now())
+
+	removal := stale.DeepCopy()
+	removal.Finalizers = nil
+	g.Expect(w.Default(ctx, removal)).To(Succeed())
+
+	_, err := w.ValidateUpdate(ctx, stale, removal)
+	g.Expect(err).NotTo(HaveOccurred())
 }
