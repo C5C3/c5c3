@@ -160,6 +160,22 @@ func (r *KeystoneReconciler) reconcilePasswordRotation(ctx context.Context, chil
 ) (ctrl.Result, error) {
 	pr := keystone.Spec.PasswordRotation
 
+	// An adopted Keystone runs no bootstrap Job, so a rotated password would
+	// reach the admin Secret but never the database. The webhook rejects this
+	// spec; an object that bypassed it gets no rotation resource and reports
+	// PasswordRotationReady=False. spec.adoption cannot be added after
+	// creation, so no rotation resource exists to tear down.
+	if isAdopted(keystone) && pr != nil && pr.Enabled {
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               conditionTypePasswordRotationReady,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             "AdoptedKeystone",
+			Message:            "Password rotation re-runs the bootstrap Job, which an adopted Keystone never runs; set spec.passwordRotation.enabled to false",
+		})
+		return ctrl.Result{}, nil
+	}
+
 	// Disabled/teardown branch. Nil pointer means the feature was
 	// never opted into (the defaulting webhook deliberately does not
 	// materialize it); Enabled=false means it was switched off. Both tear down

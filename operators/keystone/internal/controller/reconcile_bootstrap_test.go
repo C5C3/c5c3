@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
@@ -1268,4 +1269,59 @@ func TestReconcileBootstrap_ImageChangeRetainsJob(t *testing.T) {
 	}, &retained)).To(Succeed())
 	g.Expect(retained.UID).To(Equal(completed.UID),
 		"an image-only change must retain the existing bootstrap Job (same UID)")
+}
+
+// TestReconcileBootstrap_AdoptedSkipped pins that an adopted Keystone runs no
+// bootstrap Job in either key rotation state, emits no event, and does not read
+// the admin password Secret, so a changed password starts no Job either.
+func TestReconcileBootstrap_AdoptedSkipped(t *testing.T) {
+	for _, rotation := range []keystonev1alpha1.AdoptionKeyRotation{
+		keystonev1alpha1.AdoptionKeyRotationPaused,
+		keystonev1alpha1.AdoptionKeyRotationReleased,
+	} {
+		t.Run(string(rotation), func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := bootstrapTestScheme()
+			ks := bootstrapKeystone()
+			ks.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+				InstalledRelease:    "2026.1",
+				FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+				KeyRotation:         rotation,
+			}
+			adminReads := 0
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(ks, bootstrapAdminSecret(ks)).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if key.Name == "keystone-admin" {
+							adminReads++
+						}
+						return cl.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+			r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+			for pass := 0; pass < 2; pass++ {
+				result, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(result.IsZero()).To(BeTrue())
+				g.Expect(adminReads).To(BeZero(), "the admin password Secret is not read for an adopted Keystone")
+
+				cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
+				g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(cond.Reason).To(Equal("BootstrapSkipped"))
+				g.Expect(cond.Message).To(Equal(
+					"An adopted Keystone keeps the catalog and the admin user of the existing Keystone; no bootstrap Job runs"))
+				err = r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-keystone-bootstrap"}, &batchv1.Job{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no bootstrap Job for an adopted Keystone")
+				expectNoEvent(g, r)
+
+				// A changed admin password starts no Job either.
+				admin := &corev1.Secret{}
+				g.Expect(c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "keystone-admin"}, admin)).To(Succeed())
+				admin.Data["password"] = []byte(fmt.Sprintf("rotated-%d", pass))
+				g.Expect(c.Update(context.Background(), admin)).To(Succeed())
+				adminReads = 0
+			}
+		})
+	}
 }

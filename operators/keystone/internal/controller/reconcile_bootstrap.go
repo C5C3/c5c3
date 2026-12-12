@@ -66,8 +66,23 @@ exec keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ bootstrap \
 const adminPasswordHashAnnotation = "cobaltcore.c5c3.io/admin-password-hash" //nolint:gosec // annotation key, not a credential
 
 // reconcileBootstrap ensures the Keystone bootstrap Job runs with
-// keystone-manage bootstrap and admin credentials.
+// keystone-manage bootstrap and admin credentials. An adopted Keystone runs no
+// bootstrap Job: the existing Keystone holds the catalog and the admin user,
+// and bootstrap would reset the admin password and rewrite the identity
+// endpoints. It reports BootstrapReady=True with reason BootstrapSkipped
+// before the admin Secret is read, in both key rotation states.
 func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) (ctrl.Result, error) {
+	if isAdopted(keystone) {
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "BootstrapReady",
+			Status:             metav1.ConditionTrue,
+			ObservedGeneration: keystone.Generation,
+			Reason:             "BootstrapSkipped",
+			Message:            "An adopted Keystone keeps the catalog and the admin user of the existing Keystone; no bootstrap Job runs",
+		})
+		return ctrl.Result{}, nil
+	}
+
 	logger := log.FromContext(ctx)
 
 	// Re-run the bootstrap Job whenever the admin password rotates: read the

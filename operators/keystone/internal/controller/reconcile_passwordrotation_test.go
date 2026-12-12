@@ -807,6 +807,37 @@ func TestReconcilePasswordRotation_Enabled_Suspended(t *testing.T) {
 	g.Expect(cond.Reason).To(Equal("PasswordRotationConfigured"))
 }
 
+// TestReconcilePasswordRotation_Adopted_NoRotation pins that an adopted
+// Keystone with rotation enabled (an object that bypassed the webhook) gets no
+// rotation resource and reports PasswordRotationReady=False: its bootstrap Job
+// never runs, so a rotated password would never reach the database.
+func TestReconcilePasswordRotation_Adopted_NoRotation(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	ks := pwRotationTestKeystone()
+	ks.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		KeyRotation:         keystonev1alpha1.AdoptionKeyRotationReleased,
+	}
+	r, _ := newPWRotationReconciler(ks)
+
+	res, err := r.reconcilePasswordRotation(ctx, r.Client, ks, "test-config-cm")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue())
+
+	cond := meta.FindStatusCondition(ks.Status.Conditions, conditionTypePasswordRotationReady)
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("AdoptedKeystone"))
+	g.Expect(cond.ObservedGeneration).To(Equal(ks.Generation))
+
+	cjErr := r.Get(ctx, types.NamespacedName{Name: adminPasswordRotateCronJobName(ks), Namespace: ks.Namespace}, &batchv1.CronJob{})
+	g.Expect(apierrors.IsNotFound(cjErr)).To(BeTrue(), "no rotation CronJob for an adopted Keystone")
+	stagingErr := r.Get(ctx, types.NamespacedName{Name: adminPasswordStagingSecretName(ks), Namespace: ks.Namespace}, &corev1.Secret{})
+	g.Expect(apierrors.IsNotFound(stagingErr)).To(BeTrue(), "no staging Secret for an adopted Keystone")
+}
+
 func TestReconcilePasswordRotation_ValidPushSource_EnsuresPushSecret(t *testing.T) {
 	g := NewWithT(t)
 	ks := pwRotationTestKeystone()
