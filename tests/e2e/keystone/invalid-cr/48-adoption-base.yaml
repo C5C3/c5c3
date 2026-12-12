@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Valid adopted base CR, admitted at creation. Fixtures 49 and 50 share the
+# name "adoption-fields" and are applied as UPDATEs of this object. The import
+# Secret kolla-fernet-keys does not exist, so the operator holds the Keystone
+# on KeyImportPending and creates no Job, no Deployment and no PushSecret.
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: adoption-fields
+spec:
+  deployment:
+    replicas: 3
+  image:
+    repository: ghcr.io/c5c3/keystone
+    tag: "2026.1"
+  database:
+    host: db.example.com
+    port: 3306
+    database: keystone
+    secretRef:
+      name: keystone-db
+  cache:
+    backend: dogpile.cache.pymemcache
+    servers:
+    - "mc:11211"
+  fernet:
+    rotationSchedule: "0 0 * * 0"
+    maxActiveKeys: 3
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+  adoption:
+    installedRelease: "2026.1"
+    fernetKeysSecretRef:
+      name: kolla-fernet-keys
