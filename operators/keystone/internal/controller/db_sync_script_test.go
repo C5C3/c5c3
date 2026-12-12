@@ -21,6 +21,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
 // dbSyncShPath is the shell the db-sync container runs dbSyncScript with.
@@ -327,6 +328,27 @@ func TestDBSyncScript_Command(t *testing.T) {
 	g.Expect(dbSyncScript).To(HavePrefix("python3 - <<'PY'\n"))
 	g.Expect(dbSyncScript).To(ContainSubstring(dbSyncResetScript + "PY\n"))
 	g.Expect(dbSyncScript).To(HaveSuffix("\nexec keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync\n"))
+}
+
+// TestDBSyncScript_AdoptedCommand pins that an adopted Keystone runs the plain
+// db_sync without the reset pre-step, so no Job of it can drop a table of the
+// existing Keystone's database, while a Keystone without spec.adoption keeps
+// the pre-step.
+func TestDBSyncScript_AdoptedCommand(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	adopted := brownfieldKeystone()
+	adopted.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+	}
+	container := findContainerByName(buildDBSyncJob(adopted, "keystone-config-abc123", "").Spec.Template.Spec.Containers, "db-sync")
+	g.Expect(container).NotTo(BeNil())
+	g.Expect(container.Command).To(Equal([]string{"keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "db_sync"}))
+
+	plain := findContainerByName(buildDBSyncJob(brownfieldKeystone(), "keystone-config-abc123", "").Spec.Template.Spec.Containers, "db-sync")
+	g.Expect(strings.Join(plain.Command, " ")).To(ContainSubstring("python3 - <<'PY'"))
+	g.Expect(strings.Join(plain.Command, " ")).To(ContainSubstring(dbSyncResetScript))
 }
 
 // TestDBSyncScript_Reset runs dbSyncScript against a pymysql stub and pins

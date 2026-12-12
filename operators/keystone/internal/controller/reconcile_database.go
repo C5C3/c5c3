@@ -6,12 +6,14 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,6 +22,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/release"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -141,6 +144,15 @@ func (r *KeystoneReconciler) reconcileDatabase(ctx context.Context, children cli
 		return res, err
 	}
 
+	// An adopted Keystone checks the database of the existing Keystone against
+	// its image before the first Job that writes to it. Once the first db_sync
+	// recorded status.installedRelease, the gate is skipped.
+	if isAdopted(keystone) && keystone.Status.InstalledRelease == "" {
+		if passed, res, err := r.gateAdoptedSchema(ctx, children, keystone, configMapName, domainsSecretName); !passed {
+			return res, err
+		}
+	}
+
 	// Active upgrade: the shared flow handles the abort (#468) and the phase
 	// dispatch. The target-changed guard stays keystone-side so the error keeps
 	// the "image tag" prose the unit test pins (the shared flow phrases it
@@ -212,6 +224,89 @@ func (r *KeystoneReconciler) reconcileDatabase(ctx context.Context, children cli
 		keystone.Status.InstalledImage = keystone.Spec.Image.Reference()
 	}
 	return res, err
+}
+
+// Condition and event reasons of the schema gate an adopted Keystone passes
+// before its first db_sync.
+const (
+	conditionReasonAdoptedReleaseMismatch       = "AdoptedReleaseMismatch"
+	conditionReasonAdoptedSchemaCheckInProgress = "AdoptedSchemaCheckInProgress"
+	conditionReasonAdoptedSchemaMismatch        = "AdoptedSchemaMismatch"
+)
+
+// adoptionReleaseMismatch returns the detail of the finding of
+// ValidateAdoptionRelease for keystone, or "" when the release of its image
+// tag equals spec.adoption.installedRelease. The finding is a state the
+// condition reports, not an error of the reconcile.
+func adoptionReleaseMismatch(keystone *keystonev1alpha1.Keystone) string {
+	if fieldErr := keystonev1alpha1.ValidateAdoptionRelease(&keystone.Spec); fieldErr != nil {
+		return fieldErr.Detail
+	}
+	return ""
+}
+
+// gateAdoptedSchema runs the schema gate of an adopted Keystone whose first
+// db_sync has not completed. passed is true once the Job
+// {name}-adoption-schema-check completed; the caller then continues with the
+// sync flow in the same pass. Otherwise the caller returns res and err.
+//
+// The declared release is checked first: the alembic heads of two releases can
+// be equal, so the schema alone cannot tell them apart. A spec that fails
+// ValidateAdoptionRelease (an object that bypassed the webhook) sets
+// DatabaseReady=False with reason AdoptedReleaseMismatch and runs no Job. While
+// the check Job runs, the reason is AdoptedSchemaCheckInProgress. A failed Job
+// sets reason AdoptedSchemaMismatch, emits a Warning event of that reason when
+// the condition turns to it, and returns the wrapped job.ErrJobFailed; deleting
+// the Job runs the check again. Any other error of job.RunJob is returned with
+// the same wrap and leaves the condition as it was.
+func (r *KeystoneReconciler) gateAdoptedSchema(ctx context.Context, children client.Client,
+	keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string,
+) (passed bool, res ctrl.Result, err error) {
+	if mismatch := adoptionReleaseMismatch(keystone); mismatch != "" {
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "DatabaseReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             conditionReasonAdoptedReleaseMismatch,
+			Message: fmt.Sprintf("spec.image.tag %q does not name spec.adoption.installedRelease %q: %s; no database Job runs",
+				keystone.Spec.Image.Tag, keystone.Spec.Adoption.InstalledRelease, mismatch),
+		})
+		// A zero result would let the pipeline continue to the Deployment.
+		return false, ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
+	}
+
+	checkJob := buildAdoptionSchemaCheckJob(keystone, configMapName, domainsSecretName)
+	done, _, err := job.RunJob(ctx, children, r.Scheme, keystone, checkJob)
+	if err != nil {
+		if errors.Is(err, job.ErrJobFailed) {
+			msg := fmt.Sprintf("Job %s failed: the database %s on %s is not at the schema heads of the image %s, "+
+				"or it was not reachable; delete the Job to run the check again",
+				checkJob.Name, keystone.Spec.Database.Database, keystone.Spec.Database.Host, keystone.Spec.Image.Reference())
+			prior := meta.FindStatusCondition(keystone.Status.Conditions, "DatabaseReady")
+			if prior == nil || prior.Reason != conditionReasonAdoptedSchemaMismatch {
+				r.Recorder.Event(keystone, corev1.EventTypeWarning, conditionReasonAdoptedSchemaMismatch, msg)
+			}
+			conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+				Type:               "DatabaseReady",
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: keystone.Generation,
+				Reason:             conditionReasonAdoptedSchemaMismatch,
+				Message:            msg,
+			})
+		}
+		return false, ctrl.Result{}, fmt.Errorf("running adoption schema-check: %w", err)
+	}
+	if !done {
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "DatabaseReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             conditionReasonAdoptedSchemaCheckInProgress,
+			Message:            fmt.Sprintf("Job %s checks the schema of the database against the image", checkJob.Name),
+		})
+		return false, ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
+	}
+	return true, ctrl.Result{}, nil
 }
 
 // rejectUnchangedImageUpgrade refuses a sequential release bump of

@@ -98,6 +98,14 @@ func keystoneJobSetParams(keystone *keystonev1alpha1.Keystone, configMapName, do
 		extraVolumes = append(extraVolumes, domVol)
 		extraMounts = append(extraMounts, domMount)
 	}
+	// Drop the schema an interrupted first db_sync left, then run db_sync
+	// (scripts/db_sync_reset.py). An adopted Keystone runs the plain db_sync in
+	// every pass: its database belongs to the existing Keystone, so no code
+	// path of it may drop a table.
+	syncCommand := []string{"/bin/sh", "-eu", "-c", dbSyncScript}
+	if isAdopted(keystone) {
+		syncCommand = []string{"keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "db_sync"}
+	}
 	return database.JobSetParams{
 		InstanceName:    keystone.Name,
 		Namespace:       keystone.Namespace,
@@ -112,9 +120,7 @@ func keystoneJobSetParams(keystone *keystonev1alpha1.Keystone, configMapName, do
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,
 		Pod:               keystoneJobPod(keystone),
-		// Drop the schema an interrupted first db_sync left, then run db_sync
-		// (scripts/db_sync_reset.py).
-		SyncCommand: []string{"/bin/sh", "-eu", "-c", dbSyncScript},
+		SyncCommand:       syncCommand,
 		// Read-only schema verification via keystone-manage db_sync --check.
 		// Exit codes: 0 = up-to-date, 1..4 = needs expand/migrate/contract. This
 		// avoids parsing db_version output, which mixes Oslo log lines with
@@ -187,4 +193,19 @@ func buildContractJob(keystone *keystonev1alpha1.Keystone, configMapName, domain
 // the read-only backoff limit.
 func buildSchemaCheckJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) *batchv1.Job {
 	return database.SchemaCheckJob(keystoneJobSetParams(keystone, configMapName, domainsSecretName))
+}
+
+// adoptionSchemaCheckBackoffLimit is the backoff limit of the adoption
+// schema-check Job, the value of the read-only schema-check Job of the shared
+// sync flow.
+const adoptionSchemaCheckBackoffLimit int32 = 2
+
+// buildAdoptionSchemaCheckJob constructs the {name}-adoption-schema-check Job an
+// adopted Keystone runs before its first db_sync. It runs the schema-check
+// command, keystone-manage db_sync --check, against the database the existing
+// Keystone serves from: the Job completes when the schema is at the heads of
+// the image and fails when it is not, or when the database is not reachable.
+func buildAdoptionSchemaCheckJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) *batchv1.Job {
+	p := keystoneJobSetParams(keystone, configMapName, domainsSecretName)
+	return database.BuildJob(p, p.Image, "adoption-schema-check", p.SchemaCheckCommand, adoptionSchemaCheckBackoffLimit)
 }

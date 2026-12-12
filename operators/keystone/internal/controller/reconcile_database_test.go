@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -3911,4 +3912,213 @@ func TestKeystoneJobs_PodSettings(t *testing.T) {
 			}
 		})
 	}
+}
+
+// --- Adopted Keystone schema gate ---
+
+// adoptedDBKeystone returns brownfieldKeystone adopting a 2026.1 Keystone with
+// key rotation Paused.
+func adoptedDBKeystone() *keystonev1alpha1.Keystone {
+	ks := brownfieldKeystone()
+	ks.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		KeyRotation:         keystonev1alpha1.AdoptionKeyRotationPaused,
+	}
+	return ks
+}
+
+// adoptionCheckJob returns the adoption schema-check Job of ks in the given
+// terminal state (JobComplete or JobFailed), carrying the pod-spec hash RunJob
+// compares.
+func adoptionCheckJob(ks *keystonev1alpha1.Keystone, state batchv1.JobConditionType) *batchv1.Job {
+	desired := buildAdoptionSchemaCheckJob(ks, "keystone-config-abc123", "")
+	j := desired.DeepCopy()
+	j.Annotations = map[string]string{job.PodSpecHashAnnotation: job.PodSpecHash(&desired.Spec.Template)}
+	j.Status.Conditions = []batchv1.JobCondition{{Type: state, Status: corev1.ConditionTrue}}
+	if state == batchv1.JobComplete {
+		now := metav1.Now()
+		j.Status.Succeeded = 1
+		j.Status.CompletionTime = &now
+	} else {
+		j.Status.Failed = 3
+	}
+	return j
+}
+
+func jobAbsent(g Gomega, c client.Client, name string) {
+	err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, &batchv1.Job{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Job %s must not exist, got %v", name, err)
+}
+
+func TestReconcileDatabase_Adopted_SchemaCheckRunning(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := adoptedDBKeystone()
+	r := newDBTestReconciler(dbTestScheme(), ks)
+
+	result, err := r.reconcileDatabase(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
+
+	check := &batchv1.Job{}
+	g.Expect(r.Client.Get(context.Background(),
+		client.ObjectKey{Namespace: "default", Name: "test-keystone-adoption-schema-check"}, check)).To(Succeed())
+	g.Expect(*check.Spec.BackoffLimit).To(Equal(int32(2)))
+	command := strings.Join(check.Spec.Template.Spec.Containers[0].Command, " ")
+	g.Expect(command).To(ContainSubstring("keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync --check"))
+
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("AdoptedSchemaCheckInProgress"))
+	jobAbsent(g, r.Client, "test-keystone-db-sync")
+}
+
+// TestReconcileDatabase_Adopted_SchemaCheckFailed covers a database that is not
+// at the schema heads of the image: the gate holds before db_sync, the Warning
+// is emitted once, and deleting the failed Job runs the check again.
+func TestReconcileDatabase_Adopted_SchemaCheckFailed(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	ks := adoptedDBKeystone()
+	r := newDBTestReconciler(dbTestScheme(), ks, adoptionCheckJob(ks, batchv1.JobFailed))
+
+	for pass := 0; pass < 2; pass++ {
+		_, err := r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(errors.Is(err, job.ErrJobFailed)).To(BeTrue(), "got %v", err)
+		g.Expect(err.Error()).To(HavePrefix("running adoption schema-check: "))
+	}
+
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("AdoptedSchemaMismatch"))
+	g.Expect(cond.Message).To(ContainSubstring("test-keystone-adoption-schema-check"))
+	g.Expect(cond.Message).To(ContainSubstring("database keystone on db.example.com"))
+	g.Expect(cond.Message).To(ContainSubstring("ghcr.io/c5c3/keystone:2026.1"))
+	g.Expect(cond.Message).To(ContainSubstring("delete the Job to run the check again"))
+	expectEvent(g, r, "Warning AdoptedSchemaMismatch")
+	expectNoEvent(g, r)
+	g.Expect(ks.Status.InstalledRelease).To(BeEmpty())
+	jobAbsent(g, r.Client, "test-keystone-db-sync")
+
+	failed := &batchv1.Job{}
+	g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-adoption-schema-check"}, failed)).To(Succeed())
+	g.Expect(r.Client.Delete(ctx, failed)).To(Succeed())
+	result, err := r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
+	rerun := &batchv1.Job{}
+	g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-adoption-schema-check"}, rerun)).To(Succeed())
+	g.Expect(rerun.Status.Conditions).To(BeEmpty(), "a new Job runs the check again")
+	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady").Reason).To(Equal("AdoptedSchemaCheckInProgress"))
+}
+
+// TestReconcileDatabase_Adopted_SchemaCheckErrorWrapped pins that an API error
+// of job.RunJob other than job.ErrJobFailed is wrapped the same way and does
+// not report a schema mismatch.
+func TestReconcileDatabase_Adopted_SchemaCheckErrorWrapped(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := dbTestScheme()
+	ks := adoptedDBKeystone()
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(ks).WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*batchv1.Job); ok {
+				return errors.New("quota exceeded")
+			}
+			return cl.Create(ctx, obj, opts...)
+		},
+	}).Build()
+	r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).To(MatchError(HavePrefix("running adoption schema-check: ")))
+	g.Expect(err.Error()).To(ContainSubstring("quota exceeded"))
+	g.Expect(errors.Is(err, job.ErrJobFailed)).To(BeFalse())
+	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")).To(BeNil(),
+		"an API error leaves the condition as it was")
+	expectNoEvent(g, r)
+}
+
+// TestReconcileDatabase_Adopted_SchemaCheckComplete covers the pass through the
+// gate: the db-sync Job runs the plain db_sync, and once it and the shared
+// schema check complete, the installed release is recorded and the gate is
+// skipped from then on, even when its Job is deleted.
+func TestReconcileDatabase_Adopted_SchemaCheckComplete(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	ks := adoptedDBKeystone()
+	r := newDBTestReconciler(dbTestScheme(), ks, adoptionCheckJob(ks, batchv1.JobComplete))
+
+	result, err := r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
+	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady").Reason).To(Equal(database.ReasonDBSyncInProgress))
+
+	sync := &batchv1.Job{}
+	g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-db-sync"}, sync)).To(Succeed())
+	command := sync.Spec.Template.Spec.Containers[0].Command
+	g.Expect(command).To(Equal([]string{"keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "db_sync"}))
+	g.Expect(strings.Join(command, " ")).NotTo(ContainSubstring("python3"))
+	g.Expect(strings.Join(command, " ")).NotTo(ContainSubstring("db_sync_reset"))
+
+	g.Expect(r.Client.Delete(ctx, sync)).To(Succeed())
+	g.Expect(r.Client.Create(ctx, completedDBSyncJob(ks))).To(Succeed())
+	g.Expect(r.Client.Create(ctx, completedSchemaCheckJob(ks))).To(Succeed())
+	result, err = r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{}))
+	g.Expect(ks.Status.InstalledRelease).To(Equal("2026.1"))
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.Reason).To(Equal(database.ReasonDatabaseSynced))
+
+	check := &batchv1.Job{}
+	g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-adoption-schema-check"}, check)).To(Succeed())
+	g.Expect(r.Client.Delete(ctx, check)).To(Succeed())
+	_, err = r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	jobAbsent(g, r.Client, "test-keystone-adoption-schema-check")
+}
+
+// TestReconcileDatabase_Adopted_ReleaseMismatch covers an adopted Keystone whose
+// image names another release than the installed one, as an object that
+// bypassed the webhook can: no Job runs, and the pipeline holds.
+func TestReconcileDatabase_Adopted_ReleaseMismatch(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := adoptedDBKeystone()
+	ks.Spec.Image.Tag = "2026.2"
+	r := newDBTestReconciler(dbTestScheme(), ks)
+
+	result, err := r.reconcileDatabase(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("AdoptedReleaseMismatch"))
+	g.Expect(cond.Message).To(ContainSubstring(`"2026.2"`))
+
+	jobs := &batchv1.JobList{}
+	g.Expect(r.Client.List(context.Background(), jobs, client.InNamespace("default"))).To(Succeed())
+	g.Expect(jobs.Items).To(BeEmpty())
+}
+
+// TestReconcileDatabase_Adopted_ReleasedBeforeFirstSync pins the gate for a
+// release before the first db_sync recorded status.installedRelease: the
+// release rule no longer applies, but the schema check still runs before any
+// db-sync Job.
+func TestReconcileDatabase_Adopted_ReleasedBeforeFirstSync(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := adoptedDBKeystone()
+	ks.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
+	ks.Spec.Image.Tag = "2026.2"
+	r := newDBTestReconciler(dbTestScheme(), ks)
+
+	result, err := r.reconcileDatabase(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")
+	g.Expect(cond.Reason).To(Equal("AdoptedSchemaCheckInProgress"))
+	g.Expect(r.Client.Get(context.Background(),
+		client.ObjectKey{Namespace: "default", Name: "test-keystone-adoption-schema-check"}, &batchv1.Job{})).To(Succeed())
+	jobAbsent(g, r.Client, "test-keystone-db-sync")
 }
