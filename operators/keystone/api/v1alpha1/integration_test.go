@@ -61,6 +61,14 @@ func validIntegrationKeystone(name, namespace string) *Keystone {
 	return k
 }
 
+// validIntegrationAdoptedKeystone is validIntegrationKeystone with
+// validAdoption.
+func validIntegrationAdoptedKeystone(name, namespace string) *Keystone {
+	k := validIntegrationKeystone(name, namespace)
+	k.Spec.Adoption = validAdoption()
+	return k
+}
+
 // --- Task 2.1: CRD installation and valid CR acceptance tests ---
 
 func TestIntegration_CRDInstalled(t *testing.T) {
@@ -1229,6 +1237,26 @@ func TestIntegration_CRD_CELOnly_RejectsValidationMarkers(t *testing.T) {
 		{"non-URL bootstrap publicEndpoint", func(k *Keystone) {
 			k.Spec.Bootstrap.PublicEndpoint = "keystone.example.com"
 		}},
+		{"adoption installedRelease without a minor", func(k *Keystone) {
+			k.Spec.Adoption = validAdoption()
+			k.Spec.Adoption.InstalledRelease = "2026"
+		}},
+		{"adoption installedRelease with minor 3", func(k *Keystone) {
+			k.Spec.Adoption = validAdoption()
+			k.Spec.Adoption.InstalledRelease = "2026.3"
+		}},
+		{"adoption installedRelease empty", func(k *Keystone) {
+			k.Spec.Adoption = validAdoption()
+			k.Spec.Adoption.InstalledRelease = ""
+		}},
+		{"adoption keyRotation outside the enum", func(k *Keystone) {
+			k.Spec.Adoption = validAdoption()
+			k.Spec.Adoption.KeyRotation = "Rotating"
+		}},
+		{"adoption fernetKeysSecretRef without a name", func(k *Keystone) {
+			k.Spec.Adoption = validAdoption()
+			k.Spec.Adoption.FernetKeysSecretRef.Name = ""
+		}},
 	}
 
 	for i, tc := range cases {
@@ -1675,4 +1703,185 @@ func TestIntegration_IdentityBackendCELImmutableTypeSAML(t *testing.T) {
 	err := c.Update(ctx, &got)
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("type is immutable"))
+}
+
+// --- spec.adoption ---
+
+// adoptionUpdateOnly creates base in a fresh namespace on the given API server,
+// applies mutate to the stored object and returns the error of the update.
+func adoptionUpdateOnly(
+	t *testing.T,
+	ctx context.Context,
+	c client.Client,
+	nsPrefix string,
+	base *Keystone,
+	mutate func(*Keystone),
+) error {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: nsPrefix}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+
+	base.Namespace = ns.Name
+	g.Expect(c.Create(ctx, base)).To(Succeed(), "the base Keystone must be admitted")
+
+	got := &Keystone{}
+	g.Expect(c.Get(ctx, types.NamespacedName{Name: base.Name, Namespace: ns.Name}, got)).To(Succeed())
+	mutate(got)
+	return c.Update(ctx, got)
+}
+
+// TestIntegration_CRD_CELOnly_AdoptionRequiresHostDatabase pins the rule that
+// keeps an adopted Keystone off a managed database: adoption runs on the
+// database the existing Keystone owns, which spec.database.host names.
+func TestIntegration_CRD_CELOnly_AdoptionRequiresHostDatabase(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-celonly-adoption-db-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+
+	k := validIntegrationAdoptedKeystone("adopted-managed", ns.Name)
+	k.Spec.Database.Host = ""
+	k.Spec.Database.Port = 0
+	k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+	err := c.Create(ctx, k)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got: %v", err)
+	g.Expect(err.Error()).To(ContainSubstring("adoption requires the brownfield database mode (spec.database.host)"))
+
+	host := validIntegrationAdoptedKeystone("adopted-host", ns.Name)
+	g.Expect(c.Create(ctx, host)).To(Succeed(), "an adopted Keystone on spec.database.host is admitted")
+}
+
+// TestIntegration_CRD_CELOnly_AdoptionKeyRotationDefaultsToPaused pins the
+// schema default: an adoption block without keyRotation is stored Paused.
+func TestIntegration_CRD_CELOnly_AdoptionKeyRotationDefaultsToPaused(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-celonly-adoption-default-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+
+	k := validIntegrationAdoptedKeystone("adopted-default", ns.Name)
+	k.Spec.Adoption.KeyRotation = ""
+	g.Expect(c.Create(ctx, k)).To(Succeed())
+
+	got := &Keystone{}
+	g.Expect(c.Get(ctx, types.NamespacedName{Name: "adopted-default", Namespace: ns.Name}, got)).To(Succeed())
+	g.Expect(got.Spec.Adoption.KeyRotation).To(Equal(AdoptionKeyRotationPaused))
+}
+
+// adoptionTransition is an update of base that a transition rule of
+// spec.adoption rejects with the message want.
+type adoptionTransition struct {
+	name   string
+	base   func() *Keystone
+	mutate func(*Keystone)
+	want   string
+}
+
+// rejectedAdoptionTransitions lists the rejected updates whose base the schema
+// and the webhook both admit on create: the block cannot be added or removed,
+// and the installed release and the import Secrets are frozen.
+func rejectedAdoptionTransitions() []adoptionTransition {
+	withCredentialRef := func() *Keystone {
+		k := validIntegrationAdoptedKeystone("adopted", "")
+		k.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+		return k
+	}
+
+	return []adoptionTransition{
+		{
+			"adoption added", func() *Keystone { return validIntegrationKeystone("plain", "") },
+			func(k *Keystone) { k.Spec.Adoption = validAdoption() },
+			"adoption cannot be added or removed after creation",
+		},
+		{
+			"adoption removed", func() *Keystone { return validIntegrationAdoptedKeystone("adopted", "") },
+			func(k *Keystone) { k.Spec.Adoption = nil },
+			"adoption cannot be added or removed after creation",
+		},
+		{
+			"installedRelease changed", func() *Keystone { return validIntegrationAdoptedKeystone("adopted", "") },
+			func(k *Keystone) { k.Spec.Adoption.InstalledRelease = "2026.2" },
+			"adoption.installedRelease is immutable",
+		},
+		{
+			"fernetKeysSecretRef renamed", func() *Keystone { return validIntegrationAdoptedKeystone("adopted", "") },
+			func(k *Keystone) { k.Spec.Adoption.FernetKeysSecretRef.Name = "other-fernet-keys" },
+			"adoption.fernetKeysSecretRef is immutable",
+		},
+		{
+			"credentialKeysSecretRef added", func() *Keystone { return validIntegrationAdoptedKeystone("adopted", "") },
+			func(k *Keystone) {
+				k.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+			},
+			"adoption.credentialKeysSecretRef is immutable",
+		},
+		{
+			"credentialKeysSecretRef removed", withCredentialRef,
+			func(k *Keystone) { k.Spec.Adoption.CredentialKeysSecretRef = nil },
+			"adoption.credentialKeysSecretRef is immutable",
+		},
+		{
+			"credentialKeysSecretRef renamed", withCredentialRef,
+			func(k *Keystone) { k.Spec.Adoption.CredentialKeysSecretRef.Name = "other-credential-keys" },
+			"adoption.credentialKeysSecretRef is immutable",
+		},
+	}
+}
+
+// expectAdoptionTransitionsRejected runs each transition against the API server
+// c as a subtest and expects the update to be rejected as Invalid with its
+// message.
+func expectAdoptionTransitionsRejected(
+	t *testing.T,
+	ctx context.Context,
+	c client.Client,
+	nsPrefix string,
+	transitions []adoptionTransition,
+) {
+	t.Helper()
+	for _, tc := range transitions {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			err := adoptionUpdateOnly(t, ctx, c, nsPrefix, tc.base(), tc.mutate)
+			g.Expect(err).To(HaveOccurred(), "the update must be rejected: %s", tc.name)
+			g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got: %v", err)
+			g.Expect(err.Error()).To(ContainSubstring(tc.want))
+		})
+	}
+}
+
+// TestIntegration_CRD_CELOnly_AdoptionTransitions pins every transition rule of
+// spec.adoption against an API server with NO validating webhook: the block
+// cannot be added or removed, the installed release and the import Secrets are
+// frozen, and keyRotation moves one way, from Paused to Released.
+func TestIntegration_CRD_CELOnly_AdoptionTransitions(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	// Without the webhook a Keystone can be created Released, which is the base
+	// of the one-way rule of keyRotation.
+	released := func() *Keystone {
+		k := validIntegrationAdoptedKeystone("adopted", "")
+		k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+		return k
+	}
+	expectAdoptionTransitionsRejected(t, ctx, c, "test-celonly-adoption-", append(rejectedAdoptionTransitions(),
+		adoptionTransition{
+			"keyRotation back to Paused", released,
+			func(k *Keystone) { k.Spec.Adoption.KeyRotation = AdoptionKeyRotationPaused },
+			"adoption.keyRotation cannot return to Paused once Released",
+		}))
+
+	t.Run("keyRotation released", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		err := adoptionUpdateOnly(t, ctx, c, "test-celonly-adoption-", validIntegrationAdoptedKeystone("adopted", ""),
+			func(k *Keystone) { k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased })
+		g.Expect(err).NotTo(HaveOccurred(), "Paused to Released is the one transition the block allows")
+	})
 }

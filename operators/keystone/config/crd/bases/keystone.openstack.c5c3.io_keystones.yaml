@@ -62,7 +62,101 @@ spec:
               down. Moving a service between clusters is not a supported mutation.
               A VerticalPodAutoscaler beside the HPA would act on the utilization signal
               the HPA scales on, so the two are rejected together.
+              An adopted Keystone takes over the database and keys of an existing
+              Keystone, so the adoption block cannot be added to a Keystone that generated
+              its own keys or removed from one that imported them. Adoption runs on a
+              database the existing Keystone owns, which the brownfield mode names.
             properties:
+              adoption:
+                description: |-
+                  Adoption declares that this Keystone takes over the initialized database
+                  and the key repositories of an existing Keystone. Such a Keystone imports
+                  its Fernet keys, and the credential keys when the existing Keystone has
+                  any, from the Secrets named here. It checks the database schema against
+                  its image before any Job writes to the database, and it never runs the
+                  bootstrap Job. Both key rotations stay off until keyRotation is Released.
+                  Unset, the Keystone generates its keys and runs db_sync and bootstrap.
+                  The block cannot be added or removed after creation.
+                properties:
+                  credentialKeysSecretRef:
+                    description: |-
+                      CredentialKeysSecretRef names the Secret that holds the credential key
+                      repository of the existing Keystone. Unset, it declares that the
+                      existing Keystone has none: credentials stay encrypted with the null key
+                      until keyRotation is Released, when the operator generates credential
+                      keys. Immutable.
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        description: |-
+                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                          database.secretRef / messaging / TLS cert refs and the c5c3
+                          passwordSecretRef — so an empty name no longer slips through "required".
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  fernetKeysSecretRef:
+                    description: |-
+                      FernetKeysSecretRef names the Secret that holds the Fernet key
+                      repository of the existing Keystone. While keyRotation is Paused, the
+                      operator copies it into {name}-fernet-keys on every change. Immutable.
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        description: |-
+                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                          database.secretRef / messaging / TLS cert refs and the c5c3
+                          passwordSecretRef — so an empty name no longer slips through "required".
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  installedRelease:
+                    description: |-
+                      InstalledRelease is the OpenStack release the existing Keystone runs,
+                      such as 2026.1. The schema alone cannot tell two releases that share
+                      their alembic heads apart, so the release is declared. While keyRotation
+                      is Paused, the release of spec.image.tag must equal it. Immutable.
+                    pattern: ^[0-9]{4}\.[12]$
+                    type: string
+                  keyRotation:
+                    default: Paused
+                    description: |-
+                      KeyRotation is Paused while the existing Keystone still serves, which
+                      keeps both rotation CronJobs from existing. Released hands the key
+                      repositories to the rotation CronJobs and cannot be undone. An adopted
+                      Keystone starts Paused.
+                    enum:
+                    - Paused
+                    - Released
+                    type: string
+                required:
+                - fernetKeysSecretRef
+                - installedRelease
+                type: object
+                x-kubernetes-validations:
+                - message: adoption.installedRelease is immutable
+                  rule: self.installedRelease == oldSelf.installedRelease
+                - message: adoption.fernetKeysSecretRef is immutable
+                  rule: self.fernetKeysSecretRef == oldSelf.fernetKeysSecretRef
+                - message: adoption.credentialKeysSecretRef is immutable
+                  rule: has(self.credentialKeysSecretRef) == has(oldSelf.credentialKeysSecretRef)
+                    && (!has(self.credentialKeysSecretRef) || self.credentialKeysSecretRef
+                    == oldSelf.credentialKeysSecretRef)
+                - message: adoption.keyRotation cannot return to Paused once Released
+                  rule: '!has(oldSelf.keyRotation) || oldSelf.keyRotation != ''Released''
+                    || (has(self.keyRotation) && self.keyRotation == ''Released'')'
               autoscaling:
                 description: |-
                   Autoscaling configures horizontal pod autoscaling for the Keystone API deployment.
@@ -4113,6 +4207,10 @@ spec:
             - message: spec.deployment.verticalAutoscaling cannot be set while spec.autoscaling
                 scales the same Deployment
               rule: '!(has(self.autoscaling) && has(self.deployment) && has(self.deployment.verticalAutoscaling))'
+            - message: adoption cannot be added or removed after creation
+              rule: has(self.adoption) == has(oldSelf.adoption)
+            - message: adoption requires the brownfield database mode (spec.database.host)
+              rule: '!has(self.adoption) || !has(self.database.clusterRef)'
           status:
             description: KeystoneStatus defines the observed state of Keystone.
             properties:
