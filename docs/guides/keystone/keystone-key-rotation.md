@@ -331,6 +331,44 @@ scheduled for aging-out.
 
 ---
 
+## Adopted Keystone
+
+A Keystone with [`spec.adoption`](../../reference/keystone/keystone-crd.md#adoptionspec)
+takes its keys from the existing Keystone it adopts. While
+`spec.adoption.keyRotation` is `Paused`, none of the steps above apply:
+
+- No rotation CronJob and no staging Secret exist, and the operator reports no
+  `keystone_operator_key_rotation_age_seconds` for the Keystone.
+- The operator copies the import Secret `spec.adoption.fernetKeysSecretRef`
+  into `{name}-fernet-keys` whenever it changes, with the event
+  `FernetKeysImported`. After a rotation on the existing Keystone, update the
+  import Secret from its key repository, before that Keystone rotates a second
+  time. An import the operator rejects sets `FernetKeysReady=False` with reason
+  `KeyImportInvalid` and leaves the keys it copied before.
+- Without `spec.adoption.credentialKeysSecretRef`, `{name}-credential-keys`
+  stays empty and Keystone encrypts credentials with the null key
+  (`CredentialKeysNullKey`).
+
+Release key rotation once the existing Keystone no longer serves requests and
+no longer rotates its keys. From the first rotation on either side, the two
+Keystones no longer share their keys:
+
+```bash
+kubectl -n openstack patch keystone <name> --type merge \
+  -p '{"spec":{"adoption":{"keyRotation":"Released"}}}'
+```
+
+The operator then creates both rotation CronJobs, their staging Secrets and
+the credential backup PushSecret. It fills an empty `{name}-credential-keys`
+with `spec.credentialKeys.maxActiveKeys` generated keys (event
+`CredentialKeysGenerated`). Credentials encrypted with the null key stay
+readable, and the first credential rotation re-encrypts them with
+`credential_migrate`. The API server rejects a patch back to `Paused`. From
+here on the steps of this guide apply, and the age metric appears after the
+first rotation completes.
+
+---
+
 ## Standalone Keystone, without a ControlPlane
 
 The [Quick Start](../../quick-start.md) and
@@ -373,4 +411,13 @@ rotation, and the CronJob's concurrency policy:
 ```bash
 chainsaw test --test-dir tests/e2e/keystone/fernet-rotation
 chainsaw test --test-dir tests/e2e/keystone/credential-rotation
+```
+
+Block 10 of the External Keystone suite covers the adopted Keystone: the import
+while key rotation is `Paused`, a rotation on the existing Keystone that reaches
+the adopted one through the import Secret, and the release. The
+`e2e-external-keystone` job runs it:
+
+```bash
+E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-external-keystone
 ```

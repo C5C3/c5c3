@@ -127,7 +127,7 @@ number of Secret events, not with the number of Keystone CRs.
 | Aspect | Value |
 | --- | --- |
 | Index key | `KeystoneSecretNameIndexKey = "spec.secretRefs.name"` (exported package-level constant in `operators/keystone/internal/controller/keystone_controller.go`) |
-| Indexed fields | `spec.database.secretRef.name` **and** `spec.bootstrap.adminPasswordSecretRef.name` — the deduplicated union of both is emitted by the extractor; empty strings are skipped so unset optional fields do not pollute the index. |
+| Indexed fields | `spec.database.secretRef.name`, `spec.bootstrap.adminPasswordSecretRef.name` and, on an adopted Keystone, `spec.adoption.fernetKeysSecretRef.name` and `spec.adoption.credentialKeysSecretRef.name`. The extractor emits their deduplicated union and skips empty strings, so unset optional fields do not pollute the index. A change of an import Secret enqueues the adopted Keystone, which copies the new keys while its key rotation is `Paused`. |
 | Registration site | `SetupWithManager` → `registerSecretNameIndex(ctx, mgr.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToKeystoneMapper(mgr.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{KeystoneSecretNameIndexKey: secret.Name}`. On List error, the error is logged and swallowed (the `handler.MapFunc` contract forbids returning errors) so the owner-ref fallback still runs. |
 | Owner-ref fallback | For each `ownerReference` on the Secret where `Kind == "Keystone"` and the parsed group of `APIVersion` equals `keystonev1alpha1.GroupVersion.Group` (`keystone.openstack.c5c3.io`, any version), the mapper enqueues `{Namespace: secret.Namespace, Name: ownerRef.Name}`. A cached `Get` against the informer cache drops owner-refs whose target Keystone no longer exists (stale or spurious refs); any non-`NotFound` error falls through and enqueues anyway so a transient cache blip cannot swallow a legitimate event. Group-only matching means existing Secrets continue to resolve after a future API version bump. This preserves the enqueue path for rotation staging Secrets (`{name}-fernet-keys-rotation`, `{name}-credential-keys-rotation`; see [Key Rotation RBAC Split](#key-rotation-rbac-split)) which are owned by the Keystone CR but not referenced by name from the spec. |
@@ -1581,6 +1581,33 @@ After `db_sync` completes successfully, a schema-check Job verifies that the dat
 schema matches the expected Alembic migration head. See
 [Schema Drift Detection](./keystone-schema-drift-detection.md) for details.
 
+**Adopted Keystone (schema gate):** an adopted Keystone (see
+[AdoptionSpec](./keystone-crd.md#adoptionspec)) runs on a database the existing
+Keystone initialized. Until its first `db_sync` completes
+(`status.installedRelease` empty), `reconcileDatabase` gates that `db_sync`
+on a check of the existing schema:
+
+1. The release of `spec.image.tag` must equal `spec.adoption.installedRelease`
+   (`ValidateAdoptionRelease`, the rule the webhook holds). An object that
+   bypassed the webhook gets `DatabaseReady=False` with reason
+   `AdoptedReleaseMismatch`, no Job runs, and the reconcile requeues after
+   `RequeueDatabaseWait`.
+2. The Job `{name}-adoption-schema-check` runs
+   `keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync --check`
+   with a `backoffLimit` of 2. While it runs, the reason is
+   `AdoptedSchemaCheckInProgress`.
+3. A failed Job sets reason `AdoptedSchemaMismatch`, emits a Warning event of
+   that reason when the condition turns to it, and returns the wrapped
+   `job.ErrJobFailed`. No `db_sync` Job and no Deployment exist. To run the
+   check again, for example after the database has been restored, delete the
+   Job `{name}-adoption-schema-check`.
+4. A completed Job lets the pass continue to the `db_sync` Job, which runs a
+   plain `keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync`
+   without the `db_sync_reset.py` wrapper of a fresh database. Then the
+   schema-check Job runs, and `status.installedRelease` takes the release of
+   the tag. The gate never runs again, and a deleted gate Job is not created
+   again.
+
 **Managed Mode Resources:**
 
 | Resource | Name | Key Spec Fields |
@@ -1664,6 +1691,9 @@ reads `False/DBSyncInProgress` until the Job completes.
 | `False` | `SchemaCheckInProgress` | "schema-check job is running" | 30s |
 | `False` | `SchemaDriftDetected` | "schema-check job failed: {error}" | — (error returned) |
 | `True` | `DatabaseSynced` | "Database schema is up to date (revision verified)" | — |
+| `False` | `AdoptedReleaseMismatch` | "spec.image.tag {tag} does not name spec.adoption.installedRelease {release}: {detail}; no database Job runs" | 30s |
+| `False` | `AdoptedSchemaCheckInProgress` | "Job {name}-adoption-schema-check checks the schema of the database against the image" | 30s |
+| `False` | `AdoptedSchemaMismatch` | "Job {name}-adoption-schema-check failed: the database {database} on {host} is not at the schema heads of the image {image}, or it was not reachable; delete the Job to run the check again" | — (error returned) |
 
 **Error handling:** Errors from the shared provisioning and sync flows —
 `database.ReconcileProvision()` and `database.ReconcileSyncJobs()`, which run
@@ -1723,6 +1753,19 @@ and disaster recovery backup to OpenBao.
    PushSecret in place — the name and OpenBao RemoteKey are unchanged — so the irreplaceable
    fernet key material is moved to the new store, never re-created.
 
+**Adopted Keystone:** while `spec.adoption.keyRotation` is `Paused`, steps 1 to 4
+do not run. `reconcileImportedKeys` (`adoption.go`) validates the Secret
+`spec.adoption.fernetKeysSecretRef` with `validateImportedKeys` and copies its
+data into `{name}-fernet-keys` when it differs, with the event
+`FernetKeysImported`. Step 5 then backs the copy up, and `FernetKeysReady` is
+`True` with reason `FernetKeysImported`. A missing import sets
+`KeyImportPending`, an invalid one `KeyImportInvalid` with a Warning event,
+and both requeue after `RequeueSecretPolling` without touching
+`{name}-fernet-keys`. A failed read of the import Secret or a failed write of
+`{name}-fernet-keys` returns a wrapped error. After the release the steps run
+as for any Keystone, except that a deleted `{name}-fernet-keys` is imported
+again rather than generated.
+
 **Key Generation:**
 
 | Property | Value |
@@ -1772,6 +1815,10 @@ and disaster recovery backup to OpenBao.
 | `False` | `GeneratingKeys` | "Initial Fernet keys have been generated" | `RequeueSecretPolling` (15s) |
 | `True` | `FernetKeysRotated` | "rotation applied; staging secret cleared" | `RequeueSecretPolling` (15s) (transient: apply-success short-circuit in `reconcileFernetKeys`; operators see this immediately after a rotation apply via `kubectl describe`, before the next reconcile transitions to the steady-state Reason) |
 | `True` | `FernetKeysAvailable` | "Fernet keys Secret exists and rotation CronJob is configured" | — |
+| `False` | `KeyImportPending` | "Key import Secret {import} does not exist; create it from the key repository of the existing Keystone" | `RequeueSecretPolling` (15s) |
+| `False` | `KeyImportInvalid` | "Key import Secret {import} is invalid: {error}", with a hint to raise `spec.fernet.maxActiveKeys` when the import holds too many keys | `RequeueSecretPolling` (15s) |
+| `True` | `FernetKeysImported` | "Fernet keys follow Secret {import}; key rotation is paused" | — |
+| `True` | `FernetKeysImported` | "Fernet keys were imported again from Secret {import}; key rotation is released" | `RequeueSecretPolling` (15s) |
 
 **Versioned Script ConfigMap:**
 
@@ -1930,6 +1977,18 @@ with credential migration, and disaster recovery backup to OpenBao.
    PushSecret in place — the name and OpenBao RemoteKey are unchanged — so the irreplaceable
    credential key material is moved to the new store, never re-created.
 
+**Adopted Keystone:** while `spec.adoption.keyRotation` is `Paused`, steps 1 to 4
+do not run. With `spec.adoption.credentialKeysSecretRef`, the credential keys
+follow that Secret as the Fernet keys follow theirs, with reason and event
+`CredentialKeysImported`. Without it, the operator creates `{name}-credential-keys`
+with no data, creates no PushSecret, and sets `CredentialKeysReady=True` with
+reason `CredentialKeysNullKey`: Keystone encrypts credentials with the null key
+until key rotation is released. After the release, the operator fills an empty
+`{name}-credential-keys` with `spec.credentialKeys.maxActiveKeys` generated keys
+(event `CredentialKeysGenerated`) and then runs the steps above. A deleted
+`{name}-credential-keys` is imported again when the Keystone names an import,
+and generated when it does not.
+
 **Key Generation:**
 
 | Property | Value |
@@ -1987,6 +2046,11 @@ with credential migration, and disaster recovery backup to OpenBao.
 | `False` | `GeneratingKeys` | "Initial credential keys have been generated" | `RequeueSecretPolling` (15s) |
 | `True` | `CredentialKeysRotated` | "rotation applied; staging secret cleared" | `RequeueSecretPolling` (15s) (transient: apply-success short-circuit in `reconcileCredentialKeys`; operators see this immediately after a rotation apply via `kubectl describe`, before the next reconcile transitions to the steady-state Reason) |
 | `True` | `CredentialKeysAvailable` | "Credential keys Secret exists and rotation CronJob is configured" | — |
+| `True` | `CredentialKeysNullKey` | "No credential key repository is declared; Keystone encrypts credentials with the null key until key rotation is released" | — |
+| `False` | `GeneratingKeys` | "Credential keys have been generated for the released key rotation" | `RequeueSecretPolling` (15s) |
+| `False` | `KeyImportPending`, `KeyImportInvalid` | As for the Fernet keys, for `spec.adoption.credentialKeysSecretRef`, with a hint to raise `spec.credentialKeys.maxActiveKeys` | `RequeueSecretPolling` (15s) |
+| `True` | `CredentialKeysImported` | "Credential keys follow Secret {import}; key rotation is paused" | — |
+| `True` | `CredentialKeysImported` | "Credential keys were imported again from Secret {import}; key rotation is released" | `RequeueSecretPolling` (15s) |
 
 **Versioned Script ConfigMap:**
 
@@ -3095,6 +3159,13 @@ func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children cl
 **Purpose:** Run the Keystone bootstrap Job that creates the initial admin user,
 project, roles, and service catalog entries.
 
+**Adopted Keystone:** the first statement returns for an adopted Keystone, before
+the admin Secret is read. `BootstrapReady` is `True` with reason
+`BootstrapSkipped` and the message `An adopted Keystone keeps the catalog and
+the admin user of the existing Keystone; no bootstrap Job runs`. No Job and no
+event follow, in either `keyRotation` state, and a change of the admin
+password Secret starts no Job.
+
 **Bootstrap Job:**
 
 | Field | Value |
@@ -3156,6 +3227,7 @@ contract; the backing const is the unexported `adminPasswordHashAnnotation` in
 | `False` | `BootstrapFailed` | "Keystone bootstrap job failed: {error}" | — (error returned) |
 | `False` | `BootstrapInProgress` | "Keystone bootstrap job is running" | 60s |
 | `True` | `BootstrapComplete` | "Keystone bootstrap completed successfully" | — |
+| `True` | `BootstrapSkipped` | "An adopted Keystone keeps the catalog and the admin user of the existing Keystone; no bootstrap Job runs" | — |
 
 **Error handling:** The `AdminSecretInvalid` and `BootstrapFailed` conditions are
 set before returning the error, so the failure reason is visible in the CR status
@@ -3294,6 +3366,11 @@ lists its steps.
 
 ![Rotation of the Keystone admin password in six numbered steps. On a standalone Keystone a CronJob generates a password and patches it onto a staging Secret, the keystone-operator validates it and commits it to a push-source Secret, and a PushSecret writes it to OpenBao. A person can instead write the password to the same OpenBao path by hand. From OpenBao an ExternalSecret updates the admin Secret, the keystone-operator sees the changed password hash and recreates the bootstrap Job, and keystone-manage bootstrap sets the new password in the Keystone database without restarting the API pods. A rejected password raises the event AdminPasswordRotationRejected and is not pushed.](../../diagrams/secrets-rotation-admin-password.svg)
 
+An adopted Keystone with `enabled: true`, an object that bypassed the webhook,
+takes neither path below: its bootstrap Job never runs, so a rotated password
+would reach the admin Secret but never the database. No Model B resource is
+created, and `PasswordRotationReady` is `False` with reason `AdoptedKeystone`.
+
 Two lifecycle paths:
 
 1. **Disabled / teardown** (`spec.passwordRotation` is nil OR
@@ -3399,6 +3476,7 @@ PushSecret) means re-adoption works and the admin is never locked out.
 | `True` | `RotationDisabled` | "Scheduled admin password rotation is disabled; Model B resources removed" | — | Disabled/teardown — `spec.passwordRotation` nil or `enabled: false` |
 | `True` | `AdminPasswordRotated` | "rotation applied; staging secret cleared" | — (transient: apply-success short-circuit, requeues — operators see this immediately after an apply via `kubectl describe`, before the next reconcile transitions to steady state) | Enabled path |
 | `True` | `PasswordRotationConfigured` | "Admin password rotation CronJob is configured" | — | Enabled steady state |
+| `False` | `AdoptedKeystone` | "Password rotation re-runs the bootstrap Job, which an adopted Keystone never runs; set spec.passwordRotation.enabled to false" | — | Adopted Keystone with `enabled: true` (bypassed the webhook) |
 
 **Error handling:** Errors from the teardown, push-source/staging Secret ensure,
 the rotation apply, RBAC ensure, script ConfigMap creation, CronJob ensure, or

@@ -10,10 +10,13 @@ quadrant: operator
 > [Adopt an External Keystone](../guides/keystone/adopt-external-keystone.md) guide to run
 > it, and the [ControlPlane CRD](../reference/c5c3/controlplane-crd.md#externalkeystonespec)
 > and [reconciler](../reference/c5c3/controlplane-reconciler.md) references for
-> the authoritative behavior. **Phases 2 to 4 are sketches** and are not
-> implemented. Their order and the decisions under [Decisions](#decisions) were
-> settled on 2026-12-10, and [#1943](https://github.com/C5C3/c5c3/issues/1943)
-> tracks the work.
+> the authoritative behavior. The Keystone resource half of phase 3 exists too:
+> [`spec.adoption`](../reference/keystone/keystone-crd.md#adoptionspec) lets a
+> Keystone resource run on a database and with keys that an existing Keystone
+> owns. **Phases 2 and 4, and the ControlPlane half of phase 3, are sketches**
+> and are not implemented. Their order and the decisions under
+> [Decisions](#decisions) were settled on 2026-12-10, and
+> [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the work.
 
 ## Motivation
 
@@ -112,10 +115,10 @@ are closed by phase 1**:
 
 Each phase is a forward-only spec transition on the same `ControlPlane` CR. The
 sketch proposes that an operator can stop at any phase and remain in a supported
-steady state; only phase 1 is implemented. Later transitions are blocked by
+steady state; phase 1 is implemented and phase 3 partly. Later transitions are blocked by
 current admission rules and need explicit migration gates.
 
-![Four phases of brownfield Keystone adoption: identity-only management is implemented; infrastructure attach, Keystone takeover, and the database and cache move are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
+![Four phases of brownfield Keystone adoption: identity-only management is implemented; the Keystone takeover is partly built through the Keystone resource; infrastructure attach and the database and cache move are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
 
 For instructions on implementing phase 1, see the
 [Adopt an External Keystone guide](../guides/keystone/adopt-external-keystone.md).
@@ -124,7 +127,7 @@ For instructions on implementing phase 1, see the
 |-------|------|--------|------------------|------------------------------|
 | 1 | Identity-only (service-less) | **Implemented** | App credentials, service accounts, catalog entries, secret rotation via K-ORC + OpenBao | Keystone API, database, admin password, all data |
 | 2 | Infrastructure attach | Sketch | Phase 1 and the coordinates of the existing database and cache (brownfield `host`/`servers` mode). Nothing is deployed | Keystone API, database, cache, admin password, key rotation |
-| 3 | Service takeover | Sketch | Phase 2 and the Keystone deployment on the existing database and cache with the existing Fernet keys, then key rotation and the admin password | Database, cache |
+| 3 | Service takeover | Partly implemented: the Keystone resource (`spec.adoption`, #1948) | Phase 2 and the Keystone deployment on the existing database and cache with the existing Fernet keys, then key rotation and the admin password | Database, cache |
 | 4 | Database and cache move | Sketch | Everything. After this phase the ControlPlane does not differ from a greenfield one | Nothing |
 
 Messaging (RabbitMQ) is modeled in the ControlPlane CRD, at
@@ -291,6 +294,26 @@ existing Keystone.
   user-supplied admin password moves into OpenBao, where rotation can be
   enabled afterwards.
 
+**The Keystone resource half.** A Keystone resource adopts the existing
+installation through [`spec.adoption`](../reference/keystone/keystone-crd.md#adoptionspec)
+([#1948](https://github.com/C5C3/c5c3/issues/1948)). `installedRelease` declares
+the release of the existing Keystone, `fernetKeysSecretRef` names the import of
+its Fernet keys, and the optional `credentialKeysSecretRef` the import of its
+credential keys. `keyRotation` starts at `Paused` and goes to `Released` once,
+and the block cannot be added or removed after creation. While `Paused`, the
+operator copies every change of an import Secret into the key Secrets, encrypts
+credentials with the null key when no credential import is declared, runs
+`keystone-manage db_sync --check` against the existing schema before the first
+`db_sync`, and runs no bootstrap Job. `Released` creates the rotation CronJobs
+and generates credential keys when there are none. This answers the key, null
+key, rotator, bootstrap and schema hazards below for a Keystone resource. The
+ControlPlane fields that project the block, the gated transition from External
+to Managed, the check that the existing Keystone has stopped before the release,
+and the takeover of the admin password are
+[#1949](https://github.com/C5C3/c5c3/issues/1949). The External Keystone suite
+proves the Keystone resource half against the Kolla-shaped fixture in Block 10
+(see [ControlPlane E2E Tests](../reference/testing/controlplane-e2e-tests.md#external-keystone)).
+
 The known hazards come from a managed flow that assumes a fresh database and a
 single Keystone:
 
@@ -420,5 +443,7 @@ here because phases 2–4 inherit them.
 
 The order of phases 2 to 4 and the decisions under [Decisions](#decisions)
 are settled, and [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the
-implementation. The API shapes and field names of the key import, the takeover
-gate and the database cutover are still open.
+implementation. The key import exists as `spec.adoption` on the Keystone
+resource. The takeover gate on the ControlPlane, which projects that block, is
+[#1949](https://github.com/C5C3/c5c3/issues/1949), and the API shape of the
+database cutover is still open.

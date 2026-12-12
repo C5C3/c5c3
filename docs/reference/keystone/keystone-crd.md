@@ -156,6 +156,7 @@ status:
 | `fernet` | [`FernetSpec`](#fernetspec) | No | See below | Fernet key rotation configuration. |
 | `credentialKeys` | [`CredentialKeysSpec`](#credentialkeysspec) | No | See below | Credential-key rotation configuration. Drives the per-CR CronJob that rotates and `credential_migrate`s the credential keys used for encrypting application credentials. |
 | `passwordRotation` | [`*PasswordRotationSpec`](#passwordrotationspec) | No | `nil` (feature off) | Optionally enables scheduled rotation of the admin password. Day-2 rotation lives at the spec root beside the fernet/credential key rotation config. Nil leaves the feature off and the PasswordRotation sub-reconciler is a clean no-op. |
+| `adoption` | [`*AdoptionSpec`](#adoptionspec) | No | `nil` | Takes over the database and the keys of an existing Keystone, such as one Kolla-Ansible deployed. Requires the brownfield database mode (`spec.database.host`). Set at creation or never: the API server rejects an update that adds or removes the block. While its `keyRotation` is `Paused` the operator imports the keys, gates the first `db_sync` on a schema check, and runs no bootstrap Job. |
 | `trustFlush` | [`*TrustFlushSpec`](#trustflushspec) | No | `{schedule: "0 * * * *", suspend: false}` (materialized by the defaulting webhook) | Trust flush CronJob configuration. Default-on: when the field is omitted, the defaulting webhook populates an hourly schedule so `keystone-manage trust_flush` runs by default; there is no nil-back path on a webhook-enabled cluster (a `kubectl patch ... 'spec/trustFlush'='null'` round-trips through admission and is re-materialized). To pause without deleting the CronJob, set `suspend: true` — the resource and `TrustFlushReady=True` condition are preserved. |
 | `federation` | [`*FederationSpec`](#federationspec) | No | `nil` | Federation sidecar knobs (the proxy image and its resources). Federation activates by attaching an OIDC [`KeystoneIdentityBackend`](./identity-backend-crd.md), not by this block. |
 | `bootstrap` | [`BootstrapSpec`](#bootstrapspec) | Yes | — | Initial Keystone bootstrap parameters. |
@@ -302,6 +303,14 @@ validating webhook is unavailable.
 | `spec.plugins` | list-map keyed by `configSection` (`x-kubernetes-list-type: map`) | "Duplicate value" (a repeated `configSection` is rejected by the API server) |
 | `spec` | `has(self.targetClusterRef) == has(oldSelf.targetClusterRef)` (UPDATE only) | "targetClusterRef is immutable" |
 | `spec` | `!has(self.targetClusterRef) \|\| !has(oldSelf.targetClusterRef) \|\| self.targetClusterRef.name == oldSelf.targetClusterRef.name` (UPDATE only) | "targetClusterRef is immutable" |
+| `spec` | `has(self.adoption) == has(oldSelf.adoption)` (UPDATE only) | "adoption cannot be added or removed after creation" |
+| `spec` | `!has(self.adoption) \|\| !has(self.database.clusterRef)` | "adoption requires the brownfield database mode (spec.database.host)" |
+| `spec.adoption` | `self.installedRelease == oldSelf.installedRelease` (UPDATE only) | "adoption.installedRelease is immutable" |
+| `spec.adoption` | `self.fernetKeysSecretRef == oldSelf.fernetKeysSecretRef` (UPDATE only) | "adoption.fernetKeysSecretRef is immutable" |
+| `spec.adoption` | `has(self.credentialKeysSecretRef) == has(oldSelf.credentialKeysSecretRef) && (!has(self.credentialKeysSecretRef) \|\| self.credentialKeysSecretRef == oldSelf.credentialKeysSecretRef)` (UPDATE only) | "adoption.credentialKeysSecretRef is immutable" |
+| `spec.adoption` | `!has(oldSelf.keyRotation) \|\| oldSelf.keyRotation != 'Released' \|\| (has(self.keyRotation) && self.keyRotation == 'Released')` (UPDATE only) | "adoption.keyRotation cannot return to Paused once Released" |
+| `spec.adoption.installedRelease` | Pattern: `^[0-9]{4}\.[12]$` | — |
+| `spec.adoption.keyRotation` | Enum: `Paused`, `Released` | — |
 | `spec.bootstrap.publicEndpoint` | Pattern: `^https?://` | (non-URL value rejected by API server) |
 | `spec.deployment.replicas` | Minimum: 1 | — |
 | `spec.fernet.maxActiveKeys` | Minimum: 3 | — |
@@ -991,6 +1000,13 @@ Configures Fernet token key rotation.
 | `maxActiveKeys` | `int32` | No | `3` | Maximum number of active Fernet keys. Minimum: 3. |
 | `suspend` | `bool` | No | `false` | Suspends the Fernet rotation CronJob without deleting it. Maps to the CronJob `spec.suspend` field. Set `true` to pause key rotation during an incident; the schedule is unchanged so resuming is churn-free. |
 
+On an adopted Keystone whose [`spec.adoption.keyRotation`](#adoptionspec) is
+`Paused`, the operator copies the keys of `spec.adoption.fernetKeysSecretRef`
+into `{name}-fernet-keys` instead of generating them, and creates no rotation
+CronJob. `maxActiveKeys` is then the upper bound of the import: an import with
+more keys is rejected with `KeyImportInvalid`, so set it to the
+`[fernet_tokens] max_active_keys` of the existing Keystone.
+
 ---
 
 ## CredentialKeysSpec
@@ -1008,6 +1024,84 @@ ServiceAccount. The Secret is also mirrored to OpenBao through a `PushSecret`.
 | `rotationSchedule` | `string` | No | `"0 0 * * 0"` | Cron expression (5-field standard format). Validated by `robfig/cron/v3` `ParseStandard` in the webhook. |
 | `maxActiveKeys` | `int32` | No | `3` | Maximum number of active credential keys. Minimum: 3. Exposed to `keystone-manage` via the `OS_credential__max_active_keys` environment variable on the rotation CronJob. |
 | `suspend` | `bool` | No | `false` | Suspends the credential rotation CronJob without deleting it. Maps to the CronJob `spec.suspend` field. Set `true` to pause key rotation during an incident; the schedule is unchanged so resuming is churn-free. |
+
+On an adopted Keystone whose [`spec.adoption.keyRotation`](#adoptionspec) is
+`Paused`, the operator creates no rotation CronJob. With
+`spec.adoption.credentialKeysSecretRef` it copies those keys into
+`{name}-credential-keys`, bounded by `maxActiveKeys` as the Fernet import is.
+Without it, `{name}-credential-keys` stays empty and Keystone encrypts
+credentials with the null key, as the existing Keystone does. When key
+rotation is released, the operator fills an empty `{name}-credential-keys`
+with `maxActiveKeys` generated keys.
+
+---
+
+## AdoptionSpec
+
+Lets a Keystone resource take over a database that an existing Keystone
+initialized, with that Keystone's Fernet keys and, when it has any, its
+credential keys. The existing Keystone keeps serving while the adopted one
+starts beside it, which is phase 3 of
+[Brownfield Keystone Adoption](../../future/brownfield-keystone-adoption.md#phase-3-keystone-service-takeover).
+The block is set at creation or never, and it requires the brownfield database
+mode (`spec.database.host`).
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `installedRelease` | `string` | Yes | — | OpenStack release of the existing Keystone, such as `2026.1`. Pattern `^[0-9]{4}\.[12]$`. While `keyRotation` is `Paused`, the release of `spec.image.tag` must equal it (`2026.1-p1` matches `2026.1`). Immutable. |
+| `fernetKeysSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes | — | Secret in the Keystone's namespace that holds the Fernet key repository of the existing Keystone, one data key per key file (`0`, `1`, ...). Immutable. |
+| `credentialKeysSecretRef` | [`*SecretRefSpec`](#secretrefspec) | No | `nil` | Secret that holds the credential key repository of the existing Keystone, in the same shape. Leave it out when the existing Keystone has no credential key repository and encrypts credentials with the null key. Immutable: it cannot be added, removed or renamed. |
+| `keyRotation` | `string` | No | `Paused` | `Paused` or `Released`. A Keystone is created `Paused`. `Released` hands both key repositories to the rotation CronJobs and cannot return to `Paused`. |
+
+### While key rotation is Paused
+
+- **Keys.** The operator copies each import Secret into `{name}-fernet-keys`
+  or `{name}-credential-keys` on every change, through the
+  [Secret field index](./keystone-reconciler.md#secret-field-indexer). An
+  import must hold from 2 to `maxActiveKeys` keys named `0` or a positive
+  number without a leading zero, including the staged key `0`, each a
+  44-byte base64url value of 32 bytes, with no two equal. A missing import
+  holds the Keystone on `KeyImportPending`. An invalid one sets
+  `KeyImportInvalid` and leaves the keys copied before. No rotation CronJob
+  and no staging Secret exist.
+- **Database.** Before the first `db_sync`, the Job
+  `{name}-adoption-schema-check` runs `keystone-manage db_sync --check`
+  against the existing database. A failed check stops the Keystone on
+  `AdoptedSchemaMismatch` before any Job writes to the database. A passed
+  check runs a plain `keystone-manage db_sync`, which is a no-op on a schema
+  at the heads of the image.
+- **Bootstrap.** No bootstrap Job runs; see [BootstrapSpec](#bootstrapspec).
+
+### Releasing key rotation
+
+Setting `keyRotation` to `Released` creates the CronJobs `{name}-fernet-rotate`
+and `{name}-credential-rotate`. Their `spec.suspend` follows
+`spec.fernet.suspend` and `spec.credentialKeys.suspend`. From then on the
+operator no longer follows the import Secrets. A deleted key Secret is
+imported once more, and an empty `{name}-credential-keys` is filled with
+generated keys. Credentials the existing Keystone encrypted with the null key
+stay readable, because Keystone appends the null key when it decrypts.
+Release only after the existing Keystone has stopped: from the first rotation
+on, the two Keystones no longer share their keys.
+
+### Example
+
+```yaml
+spec:
+  database:
+    host: mariadb.brownfield-keystone.svc
+    port: 3306
+    database: keystone
+    secretRef:
+      name: keystone-db
+  adoption:
+    installedRelease: "2026.1"
+    fernetKeysSecretRef:
+      name: kolla-fernet-keys
+```
+
+The suite `tests/e2e/c5c3/external-keystone/` adopts a Kolla-shaped Keystone
+this way in Block 10.
 
 ---
 
@@ -1567,6 +1661,12 @@ Configures the initial Keystone bootstrap.
 | `region` | `string` | No | `"RegionOne"` | Keystone region name. Immutable after create (CEL transition rule): changing the region strands catalog entries under the old region. |
 | `publicEndpoint` | `string` | No | Cluster-local service DNS | Externally routable Keystone endpoint URL. Used for the `--bootstrap-public-url` argument passed to `keystone-manage bootstrap`. Required by external clients (CLI users, Horizon, federation partners) that cannot resolve the cluster-local service DNS. When set, it must be an HTTP(S) URL (`+kubebuilder:validation:Pattern=^https?://`), enforced unconditionally by the CRD schema; when `spec.gateway` is also set the webhook additionally requires the host to equal `spec.gateway.hostname`. |
 
+An adopted Keystone (`spec.adoption` set) runs no bootstrap Job in either
+`keyRotation` state: it keeps the catalog and the admin user of the existing
+Keystone, and `BootstrapReady` is `True` with reason `BootstrapSkipped`.
+`adminPasswordSecretRef` stays required, and the Secret gates `SecretsReady`,
+but the operator does not use its value.
+
 ### PasswordRotationSpec
 
 Configures scheduled admin-password rotation. Unlike `TrustFlushSpec`, the
@@ -1585,6 +1685,12 @@ does not collide on a shared object.
 | `schedule` | `string` | No | `"0 0 1 * *"` | Cron expression controlling when a new admin password is generated (monthly at midnight on the 1st). |
 | `suspend` | `bool` | No | `false` | Pauses the CronJob without deleting it or any sibling resource, matching `TrustFlushSpec.suspend` semantics. |
 | `passwordLength` | `int32` | No | `32` | Number of entropy bytes requested from Python's `secrets.token_urlsafe(nbytes)`. The default 32 bytes produce a 43-character URL-safe password. Minimum 24 (`+kubebuilder:validation:Minimum=24`). |
+
+The validating webhook rejects `enabled: true` on an adopted Keystone on the
+path `spec.passwordRotation.enabled`: a rotation re-runs the bootstrap Job,
+which an adopted Keystone never runs. An adopted Keystone that bypassed the
+webhook with `enabled: true` gets no rotation resource, and
+`PasswordRotationReady` is `False` with reason `AdoptedKeystone`.
 
 ---
 
@@ -2157,6 +2263,11 @@ single `apierrors.NewInvalid` error. It does **not** short-circuit on the first 
 | Jobs node placement | `spec.jobs.nodeSelector`, `spec.jobs.tolerations[i]` | as above | The node selector and toleration rules above, applied to `spec.jobs`. |
 | Federation proxy request exceeds limit | `spec.federation.proxyResources.requests.<resource>` | `field.Invalid` | A request of the `federation-proxy` sidecar exceeds its limit. |
 | Release floor | `spec.image.tag` | `field.Invalid` | The tag parses as an OpenStack release below `2026.1`, the oldest this operator version supports, on create or when an update changes the tag: `must be 2026.1 or later: this operator version no longer supports OpenStack releases below 2026.1`. An update that keeps a below-floor tag is admitted with the warning `spec.image.tag "2025.2" is below 2026.1, the oldest OpenStack release this operator version supports; the unchanged value is admitted, but the operator renders the 2026.1 configuration for it. Set spec.image.tag to 2026.1 or later.` A digest-only image or a tag that names no release (`latest`) is skipped. Webhook-only: the floor moves with the operator version, so no CRD pattern carries it. |
+| Adoption database mode | `spec.database.clusterRef` | `field.Invalid` | `spec.adoption` is set together with `spec.database.clusterRef` (`adoption requires the brownfield database mode (spec.database.host)`). Defense-in-depth alongside the CEL XValidation rule on the spec root. |
+| Adoption starts Paused | `spec.adoption.keyRotation` | `field.Invalid` | Create only: `keyRotation` is `Released` (`an adopted Keystone starts with key rotation Paused`). Webhook-only: an update to `Released` is the release itself. |
+| Adoption release | `spec.image.tag` | `field.Invalid` | While `spec.adoption.keyRotation` is `Paused`, on create and on every update: the tag is missing, names no release (`latest`, a digest alone), or names a release other than `spec.adoption.installedRelease` (`the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused`). The tag is parsed with `release.ParseRelease`, so `2026.1-p1` matches `2026.1`. Webhook-only. The exported `ValidateAdoptionRelease` holds the rule, and the reconciler repeats it before the schema check (`AdoptedReleaseMismatch`). After the release, the existing upgrade rules apply. |
+| Adoption password rotation | `spec.passwordRotation.enabled` | `field.Forbidden` | `spec.adoption` is set and `enabled` is `true` (`password rotation re-runs the bootstrap Job, which an adopted Keystone never runs`). Webhook-only. The reconciler creates no rotation resource for such an object and sets `PasswordRotationReady=False` with reason `AdoptedKeystone`. |
+| Adoption transitions | `spec.adoption`, `spec.adoption.installedRelease`, `spec.adoption.fernetKeysSecretRef`, `spec.adoption.credentialKeysSecretRef`, `spec.adoption.keyRotation` | `field.Invalid` | Update only: the block is added or removed, a field changes, or `keyRotation` returns from `Released` to `Paused`. The messages equal those of the five CEL transition rules. Defense-in-depth. |
 
 **Error format:** All validation errors are returned as a structured
 `apierrors.StatusError` with `GroupKind{Group: "keystone.openstack.c5c3.io", Kind: "Keystone"}`,
@@ -2239,6 +2350,8 @@ All integration tests use the `//go:build integration` tag and call
 | `TestIntegration_CELRejectsMaxActiveKeysBelowMinimum` | Minimum constraint | `fernet.maxActiveKeys = 1` (below minimum of 3; 0 is defaulted to 3 by webhook) | Invalid/Forbidden |
 | `TestIntegration_CELRejectsPolicyOverridesEmpty` | Policy source required | `policyOverrides` set with neither `rules` nor `configMapRef` | Invalid/Forbidden containing "policyOverrides" |
 | `TestIntegration_CELRejectsPolicyRuleEmptyValue` | Non-empty rule values | `policyOverrides.rules` with a rule whose value is the empty string | Invalid/Forbidden containing "policyOverrides" |
+| `TestIntegration_CRD_CELOnly_AdoptionRequiresHostDatabase` | Adoption needs host mode | `spec.adoption` with `database.clusterRef`, on an API server without the webhook | Invalid containing "adoption requires the brownfield database mode (spec.database.host)" |
+| `TestIntegration_CRD_CELOnly_AdoptionTransitions` | Adoption transitions | Adding or removing `spec.adoption`, changing `installedRelease`, `fernetKeysSecretRef` or `credentialKeysSecretRef`, and `keyRotation` from `Released` to `Paused`, without the webhook; `Paused` to `Released` is admitted | Invalid containing the message of each rule |
 
 **Admission pipeline note:** In Kubernetes, the admission order is: mutating webhooks
 then schema validation (CEL) then validating webhooks. The defaulting webhook converts
@@ -2266,6 +2379,7 @@ exercise the CRD schema constraints.
 | `TestIntegration_ResourcesRequestExceedsLimitRejected` | Request must not exceed limit | `spec.deployment.resources` with CPU request 1000m > limit 500m | Invalid/Forbidden containing "resources". |
 | `TestIntegration_UWSGIProcessesBelowMinimumRejected` | Processes minimum | `spec.uwsgi.processes` below minimum (bypassing defaulting) | Invalid/Forbidden containing "uwsgi". |
 | `TestIntegration_UWSGIThreadsBelowMinimumRejected` | Threads minimum | `spec.uwsgi.threads` below minimum (bypassing defaulting) | Invalid/Forbidden containing "uwsgi". |
+| `TestIntegration_WebhookRejectsAdoptionTransitions` | Adoption webhook rules | `keyRotation: Released` at creation, a tag release other than `installedRelease`, and `keyRotation` from `Released` back to `Paused` | Invalid containing the message of each rule. |
 
 ### Chainsaw E2E Tests
 
@@ -2331,6 +2445,13 @@ is pinned by a Chainsaw step.
 | `pdb-both-set-rejected` | `41-pdb-both-set.yaml` | `podDisruptionBudget` sets one field (CEL) | Error containing "spec.podDisruptionBudget" and "exactly one of minAvailable or maxUnavailable must be set" |
 | `pdb-malformed-value-rejected` | `42-pdb-malformed-value.yaml` | `podDisruptionBudget` value (webhook-only) | Error containing "spec.podDisruptionBudget.maxUnavailable" and "must be a non-negative integer or a percentage" |
 | `pdb-blocks-drain-rejected` | `43-pdb-blocks-drain.yaml` | `podDisruptionBudget` allows an eviction at the lower replica bound (webhook-only) | Error containing "spec.podDisruptionBudget.minAvailable" and "allows no voluntary eviction" |
+| `adoption-managed-database-rejected` | `44-adoption-managed-database.yaml` | Adoption requires the brownfield database mode (CEL) | Error containing "spec" and "adoption requires the brownfield database mode (spec.database.host)" |
+| `adoption-release-mismatch-rejected` | `45-adoption-release-mismatch.yaml` | Tag release equals `installedRelease` while `Paused` (webhook-only) | Error containing "spec.image.tag" and "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused" |
+| `adoption-starts-released-rejected` | `46-adoption-starts-released.yaml` | An adopted Keystone starts `Paused` (webhook-only) | Error containing "spec.adoption.keyRotation" and "an adopted Keystone starts with key rotation Paused" |
+| `adoption-password-rotation-rejected` | `47-adoption-password-rotation.yaml` | No password rotation on an adopted Keystone (webhook-only) | Error containing "spec.passwordRotation.enabled" and "password rotation re-runs the bootstrap Job, which an adopted Keystone never runs" |
+| `adoption-base-admitted` | `48-adoption-base.yaml` | A valid adopted Keystone is admitted | No error |
+| `immutable-adoption-installedrelease-rejected` | `49-immutable-adoption-installedrelease.yaml` | `installedRelease` is immutable (CEL transition rule) | Error containing "spec.adoption" and "adoption.installedRelease is immutable" |
+| `adoption-removed-rejected` | `50-adoption-removed.yaml` | `spec.adoption` cannot be removed (CEL transition rule) | Error containing "spec" and "adoption cannot be added or removed after creation" |
 
 Steps `14`-`17` reuse the `immutable-fields` name from `13-immutable-base.yaml`,
 so each is applied as an UPDATE of the base CR and is rejected by the
@@ -2338,6 +2459,12 @@ corresponding CEL transition rule (`self == oldSelf`, evaluated only on UPDATE).
 The base CR is brownfield (host mode), so the operator creates no MariaDB CRs
 and pushes no OpenBao secrets; its finalizer cleanup is a no-op and the
 ephemeral namespace tears down cleanly.
+
+Steps `49` and `50` reuse the `adoption-fields` name from `48-adoption-base.yaml`
+the same way. Chainsaw sends an UPDATE of an existing object as a JSON merge
+patch, so `50-adoption-removed.yaml` carries `adoption: null` to delete the
+block. The base names an import Secret that does not exist, so the operator
+holds it on `KeyImportPending` with no Job and no PushSecret.
 
 Each step uses `apply` with `expect` to assert that the `$error` variable is non-null
 and contains the expected field-level error message. Kubernetes admission evaluates

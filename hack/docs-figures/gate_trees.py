@@ -98,6 +98,12 @@ ORDERS = {
         name="The database step of the Keystone operator with the schema check",
         roots=[("reconcileDatabase", None, [
             node("MariaDB CRs ready?", "managed mode only"),
+            node("adoption schema-check Job", "adopted Keystone, installedRelease empty", [
+                gate("tag names another release", "DatabaseReady=False/AdoptedReleaseMismatch", "requeue 30s"),
+                gate("failed", "DatabaseReady=False/AdoptedSchemaMismatch", "returns the error"),
+                gate("running", "DatabaseReady=False/AdoptedSchemaCheckInProgress", "requeue 30s"),
+                done("done: proceed to the upgrade hand-off"),
+            ]),
             goto("upgrade path?", "reconcileUpgrade"),
             node("db_sync Job", "existing", [
                 gate("failed", "DatabaseReady=False/DBSyncFailed", "returns the error"),

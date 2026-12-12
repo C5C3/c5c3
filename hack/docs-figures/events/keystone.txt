@@ -14,6 +14,9 @@ KeystoneReconciler.Reconcile()
   │     └─ Job fails     → Warning BootstrapFailed
   │
   ├── reconcileDatabase()
+  │     ├─ Adoption gate:
+  │     │     └─ db_sync --check fails → Warning AdoptedSchemaMismatch
+  │     │
   │     ├─ Non-upgrade path:
   │     │     ├─ db_sync fails      → Warning DBSyncFailed
   │     │     ├─ schema-check fails → Warning SchemaDriftDetected
@@ -38,12 +41,16 @@ KeystoneReconciler.Reconcile()
   │
   ├── reconcileFernetKeys()
   │     ├─ Initial Secret created → Normal FernetKeysGenerated
+  │     ├─ Adopted keys imported → Normal FernetKeysImported
+  │     ├─ Import Secret invalid → Warning KeyImportInvalid
   │     ├─ Staged rotation applied → Normal FernetKeysRotated
   │     ├─ Malformed completion annotation → Warning RotationAnnotationInvalid
   │     └─ Staged key set rejected → Warning RotationRejected
   │
   ├── reconcileCredentialKeys()
-  │     ├─ Initial Secret created → Normal CredentialKeysGenerated
+  │     ├─ Initial Secret created or filled → Normal CredentialKeysGenerated
+  │     ├─ Adopted keys imported → Normal CredentialKeysImported
+  │     ├─ Import Secret invalid → Warning KeyImportInvalid
   │     ├─ Staged rotation applied → Normal CredentialKeysRotated
   │     ├─ Malformed completion annotation → Warning RotationAnnotationInvalid
   │     └─ Staged key set rejected → Warning RotationRejected
