@@ -57,9 +57,25 @@ func (r *KeystoneReconciler) reconcileCredentialKeys(ctx context.Context, childr
 	// 1. Ensure the credential keys Secret exists.
 	secretName := fmt.Sprintf("%s-credential-keys", keystone.Name)
 
+	// An adopted Keystone follows the import Secret while its key rotation is
+	// Paused, or keeps the credentials under the null key when it declares
+	// none, and creates no rotation object.
+	if keyRotationPaused(keystone) {
+		if keystone.Spec.Adoption.CredentialKeysSecretRef != nil {
+			return r.reconcileAdoptedCredentialKeys(ctx, children, keystone, secretName)
+		}
+		return r.reconcileNullKeyCredentialKeys(ctx, children, keystone, secretName)
+	}
+
 	existing := &corev1.Secret{}
 	err := children.Get(ctx, client.ObjectKey{Namespace: keystone.Namespace, Name: secretName}, existing)
 	if apierrors.IsNotFound(err) {
+		// After the release a deleted Secret of an adopted Keystone that
+		// declares credential keys is imported again; one that declares none
+		// generates keys below.
+		if isAdopted(keystone) && keystone.Spec.Adoption.CredentialKeysSecretRef != nil {
+			return r.reconcileAdoptedCredentialKeys(ctx, children, keystone, secretName)
+		}
 		if err := r.createKeysSecret(ctx, children, keystone, secretName, normalizedCredentialMaxActiveKeys(keystone)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("creating credential keys secret: %w", err)
 		}
@@ -80,6 +96,32 @@ func (r *KeystoneReconciler) reconcileCredentialKeys(ctx context.Context, childr
 	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("getting credential keys secret: %w", err)
+	}
+
+	// An adopted Keystone released from the null key fills the empty Secret
+	// with generated keys before the rotation flow takes it over. The rotation
+	// script needs a key to copy, and its first credential_migrate re-encrypts
+	// the null-key credentials under the new primary key. Imported keys stay
+	// as they are.
+	if isAdopted(keystone) && len(existing.Data) == 0 {
+		data, err := generateKeysData(normalizedCredentialMaxActiveKeys(keystone))
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("generating credential keys: %w", err)
+		}
+		existing.Data = data
+		if err := children.Update(ctx, existing); err != nil {
+			return ctrl.Result{}, fmt.Errorf("filling credential keys secret %s: %w", secretName, err)
+		}
+		r.Recorder.Event(keystone, corev1.EventTypeNormal, "CredentialKeysGenerated",
+			"Credential encryption keys have been generated for the released key rotation")
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "CredentialKeysReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             "GeneratingKeys",
+			Message:            "Credential keys have been generated for the released key rotation",
+		})
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil
 	}
 
 	// 2. Ensure the staging Secret exists for the rotation CronJob to PATCH
@@ -170,6 +212,51 @@ func (r *KeystoneReconciler) reconcileCredentialKeys(ctx context.Context, childr
 		Message:            "Credential keys Secret exists and rotation CronJob is configured",
 	})
 
+	return ctrl.Result{}, nil
+}
+
+// reconcileAdoptedCredentialKeys copies the credential import Secret of an
+// adopted Keystone into secretName and backs it up through the
+// credential-keys PushSecret (reconcileAdoptedKeys).
+func (r *KeystoneReconciler) reconcileAdoptedCredentialKeys(ctx context.Context, children client.Client,
+	keystone *keystonev1alpha1.Keystone, secretName string,
+) (ctrl.Result, error) {
+	return r.reconcileAdoptedKeys(ctx, children, keystone, importedKeysParams{
+		importSecretName: keystone.Spec.Adoption.CredentialKeysSecretRef.Name,
+		targetSecretName: secretName,
+		maxKeys:          normalizedCredentialMaxActiveKeys(keystone),
+		maxKeysHint:      "raise spec.credentialKeys.maxActiveKeys to the number of credential keys of the existing Keystone",
+		conditionType:    "CredentialKeysReady",
+		importedReason:   "CredentialKeysImported",
+		keyKind:          "Credential",
+	}, credentialKeysPushSecret(keystone))
+}
+
+// reconcileNullKeyCredentialKeys serves an adopted Keystone whose existing
+// Keystone has no credential key repository, while its key rotation is
+// Paused. It creates secretName without data when it is absent and never
+// touches one that holds data. The Deployment mounts the empty Secret, and
+// Keystone encrypts and decrypts credentials with the null key, as the
+// existing Keystone does. No backup PushSecret and no rotation object is
+// created.
+func (r *KeystoneReconciler) reconcileNullKeyCredentialKeys(ctx context.Context, children client.Client,
+	keystone *keystonev1alpha1.Keystone, secretName string,
+) (ctrl.Result, error) {
+	err := children.Get(ctx, client.ObjectKey{Namespace: keystone.Namespace, Name: secretName}, &corev1.Secret{})
+	if apierrors.IsNotFound(err) {
+		if err := r.createKeysSecretWithData(ctx, children, keystone, secretName, nil); err != nil {
+			return ctrl.Result{}, fmt.Errorf("creating credential keys secret: %w", err)
+		}
+	} else if err != nil {
+		return ctrl.Result{}, fmt.Errorf("getting credential keys secret: %w", err)
+	}
+	conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+		Type:               "CredentialKeysReady",
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: keystone.Generation,
+		Reason:             "CredentialKeysNullKey",
+		Message:            "No credential key repository is declared; Keystone encrypts credentials with the null key until key rotation is released",
+	})
 	return ctrl.Result{}, nil
 }
 
