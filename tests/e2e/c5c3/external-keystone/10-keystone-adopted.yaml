@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Block 10 of the suite: a Keystone that adopts the fixture's database
+# (keystone), its Fernet keys and its cache, the way phase 3 of
+# docs/future/brownfield-keystone-adoption.md runs a managed Keystone beside
+# the existing one. The import Secret kolla-fernet-keys holds the files of
+# /etc/keystone/fernet-keys of the fixture's keystone container; the suite
+# creates it after it has seen KeyImportPending. No credentialKeysSecretRef:
+# the fixture has no credential key repository and encrypts credentials with
+# the null key. No keyRotation: the defaulting webhook sets Paused, and the
+# suite releases it in 10h. fernet.maxActiveKeys equals the fixture's
+# [fernet_tokens] max_active_keys.
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: keystone-adopted
+  namespace: brownfield-adopted
+spec:
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao-tenant-store
+  deployment:
+    replicas: 1
+  image:
+    repository: ghcr.io/c5c3/keystone
+    tag: "2026.1"
+  database:
+    host: mariadb.brownfield-keystone.svc
+    port: 3306
+    database: keystone
+    secretRef:
+      name: keystone-db
+  cache:
+    backend: dogpile.cache.pymemcache
+    servers:
+    - "memcached.brownfield-keystone.svc:11211"
+  fernet:
+    rotationSchedule: "0 0 * * 0"
+    maxActiveKeys: 3
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+  adoption:
+    installedRelease: "2026.1"
+    fernetKeysSecretRef:
+      name: kolla-fernet-keys

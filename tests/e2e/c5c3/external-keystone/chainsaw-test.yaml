@@ -49,6 +49,15 @@
 #                         the OpenBao-backed Secrets; the external users, domains
 #                         and catalog are bit-for-bit identical to the baseline;
 #                         the fixture keeps serving tokens.
+#   - Adoption           : a Keystone with spec.adoption (Block 10, namespace
+#                         brownfield-adopted) waits for its key import, stops at
+#                         the schema gate on an empty database, then runs on the
+#                         fixture's database, Fernet keys and cache with no
+#                         bootstrap Job. Both Keystones accept each other's
+#                         tokens, the fixture's data stays unchanged, a key
+#                         rotation on the fixture reaches it through the import
+#                         Secret, and the release of key rotation creates the
+#                         rotation CronJobs and the credential keys.
 #
 # ── DECISION: belt-and-braces presence guard + single consolidated script ────
 # Mirrors the sibling full-controlplane-keystone suite. The External chain needs
@@ -83,8 +92,9 @@ metadata:
 spec:
   # The main ControlPlane lives in a fixed namespace (brownfield) so the OpenBao
   # paths and imports are addressable by literal name; chainsaw owns and cleans up
-  # that namespace. The fixture and the three negative ControlPlanes live in their
-  # own namespaces, created and torn down inside the script.
+  # that namespace. The fixture, the three negative ControlPlanes and the adopted
+  # Keystones of Block 10 (brownfield-adopted) live in their own namespaces,
+  # created and torn down inside the script.
   namespace: brownfield
   # The step budget carries the four ControlPlanes plus the Block 6 nova
   # registration, which adds waits of its own: a 600s Ready wait, two verify
@@ -107,6 +117,9 @@ spec:
           CP="controlplane-external"
           FIX_NS="brownfield-keystone"
           AUTH_URL="http://keystone.brownfield-keystone.svc:5000/v3"
+          AD_NS="brownfield-adopted"
+          ADOPTED="keystone-adopted"
+          ADOPTED_URL="http://${ADOPTED}.${AD_NS}.svc.cluster.local:5000/v3"
           CLOUDS_SECRET="k-orc-clouds-yaml"
           ADMIN_AC_KV="openstack/keystone/${CP_NS}/${CP}/admin/app-credential"
           NOVA_KV="openstack/keystone/${CP_NS}/nova/service-accounts/credentials"
@@ -454,6 +467,93 @@ spec:
                 | awk -v s="@@@${r}@@@" '$0==s{f=1;next} /^@@@/{f=0} f' \
                 | awk -v r="$r" 'r != "region" {$1=""; sub(/^ +/,"")} {print}' | LC_ALL=C sort > "${prefix}.${r}"
             done
+          }
+
+          # ── Block 10 helpers: the adopted Keystones in ${AD_NS} ─────────────
+          # keystone_cond prints one field (status, reason or message) of a
+          # condition of a Keystone in ${AD_NS}.
+          keystone_cond() { # <name> <ctype> <field>
+            kubectl get keystone "$1" -n "${AD_NS}" \
+              -o "jsonpath={.status.conditions[?(@.type=='$2')].$3}" 2>/dev/null || true
+          }
+          # Poll a Keystone condition until it has <want> and, when given,
+          # <reason>.
+          wait_keystone_cond() { # <name> <ctype> <want> <reason|-> <timeout>
+            local name="$1" ctype="$2" want="$3" reason="$4" timeout="$5" deadline st rs
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              st="$(keystone_cond "$name" "$ctype" status)"
+              rs="$(keystone_cond "$name" "$ctype" reason)"
+              if [ "$st" = "$want" ] && { [ "$reason" = "-" ] || [ "$rs" = "$reason" ]; }; then
+                echo "OK: ${AD_NS}/${name} ${ctype}=${want} reason=${rs}"; return 0
+              fi
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "ERROR: ${AD_NS}/${name} ${ctype} not ${want} with reason ${reason} within ${timeout}s (last: status='${st:-<none>}' reason='${rs:-<none>}' message='$(keystone_cond "$name" "$ctype" message)')"; return 1
+              fi
+              sleep 5
+            done
+          }
+          # osc_token_capture runs `openstack $@` with the token <token>, which
+          # the client exchanges at ${AUTH_URL} for a token scoped to the project
+          # admin. The Keystone at ${AUTH_URL} has to decrypt <token>, which
+          # another Keystone may have issued. Same fence as the *_capture helpers.
+          osc_token_capture() { # <token> <args...>
+            local token="$1"; shift
+            kubectl run "osct-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
+              --image="${IMG}" --image-pull-policy=IfNotPresent \
+              --env OS_AUTH_URL="${AUTH_URL}" --env OS_IDENTITY_API_VERSION=3 \
+              --env OS_AUTH_TYPE=v3token --env "OS_TOKEN=${token}" \
+              --env OS_PROJECT_NAME=admin --env OS_PROJECT_DOMAIN_NAME=Default \
+              --command -- /bin/sh -c 'echo "@@OSC@@"; openstack "$@" 2>/dev/null; echo "@@OSC_RC=$?@@"' osc "$@" \
+              2>/dev/null | osc_fence_extract
+          }
+          # probe_v3 prints the HTTP status of an unauthenticated GET <url>.
+          probe_v3() { # <url>
+            kubectl run "probe-$(date +%s%N)" -n "${FIX_NS}" --rm -i --restart=Never \
+              --image="${IMG}" --image-pull-policy=IfNotPresent \
+              --command -- /bin/sh -c 'echo "@@OSC@@"; python3 -c "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=10).status)" "$1" 2>/dev/null; echo "@@OSC_RC=$?@@"' probe "$1" \
+              2>/dev/null | osc_fence_extract
+          }
+          # fixture_token issues a token at ${AUTH_URL} as the fixture's
+          # bootstrap admin and prints its id.
+          fixture_token() {
+            local t
+            t="$(osc_admin_capture token issue -f value -c id || true)"
+            printf '%s' "${t}" | tr -d '[:space:]'
+          }
+          # token_works prints "yes" when <token> buys a project list holding
+          # the project admin at ${AUTH_URL}.
+          token_works() { # <token>
+            local projects
+            projects="$(osc_token_capture "$1" project list -f value -c Name || true)"
+            if printf '%s\n' "${projects}" | grep -qxF admin; then echo yes; fi
+          }
+          # copy_fixture_fernet_keys copies every file of the fixture's
+          # /etc/keystone/fernet-keys into <dir>, byte for byte.
+          copy_fixture_fernet_keys() { # <dir>
+            local dir="$1" names k
+            rm -rf "${dir}"; mkdir -p "${dir}"
+            names="$(kubectl exec -n "${FIX_NS}" deploy/keystone -c keystone -- ls /etc/keystone/fernet-keys)" \
+              || { echo "ERROR: could not list /etc/keystone/fernet-keys in the fixture's keystone container"; return 1; }
+            for k in ${names}; do
+              kubectl exec -n "${FIX_NS}" deploy/keystone -c keystone -- cat "/etc/keystone/fernet-keys/${k}" >"${dir}/${k}" \
+                || { echo "ERROR: could not read the fixture's Fernet key ${k}"; return 1; }
+            done
+          }
+          # secret_data prints the sorted data map of a Secret in ${AD_NS}, so
+          # two Secrets compare without printing a key. An absent Secret prints
+          # its own name, so two absent Secrets never compare equal.
+          secret_data() { # <name>
+            local json
+            json="$(kubectl get secret "$1" -n "${AD_NS}" -o json 2>/dev/null)" || { echo "absent:$1"; return 0; }
+            printf '%s' "${json}" | jq -cS '.data // {}'
+          }
+          # seed_user_ec2_capture lists, at ${AUTH_URL}, the access keys of the
+          # EC2 credentials of the seeded brownfield-user. Listing decrypts them.
+          seed_user_ec2_capture() {
+            osc_user_capture brownfield-user brownfield "${SEED_USER_PW}" \
+              --os-project-name brownfield-app --os-project-domain-name brownfield \
+              ec2 credentials list -f value -c Access
           }
 
           # ── Block 2: bring up the Kolla-shaped, operator-free fixture ────────
@@ -1178,7 +1278,253 @@ spec:
           assert_empty "brownfield-admin has no application credentials left" \
             "$(osc_user_capture brownfield-admin heimdall "${NEW_ADMIN_PW}" application credential list -f value || true)"
 
-          echo "OK: External-mode ControlPlane suite passed — preflight, converge, imports, credential, no-pollution, brownfield registration, drift, rotation, endpoint_type detection, negative paths, and zero-blast-radius deletion all verified."
+          # ── Block 10: a Keystone adopts the fixture (spec.adoption) ─────────
+          # keystone-adopted takes over the fixture's database, Fernet keys and
+          # cache while the fixture keeps serving, as phase 3 of
+          # docs/future/brownfield-keystone-adoption.md describes. No fixture pod
+          # is deleted: 10g rotates the fixture's keys with an exec.
+          B10_START="$(date +%s)"
+          B10_START_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Block 10 starts at ${B10_START_AT}"
+          # 10a: the namespace, its tenant store, the two Secrets the adopted
+          # Keystones name, and the baseline of the fixture.
+          kubectl create namespace "${AD_NS}" --dry-run=client -o yaml | kubectl apply -f -
+          ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "${AD_NS}"
+          kubectl wait --for=condition=Ready secretstore/openbao-tenant-store -n "${AD_NS}" --timeout=120s
+          kubectl create secret generic keystone-db -n "${AD_NS}" \
+            --from-literal=username=keystone --from-literal="password=${KEYSTONE_DB_PW}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic keystone-admin -n "${AD_NS}" \
+            --from-literal="password=${BOOTSTRAP_ADMIN_PW}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          capture_inventory "${WORK}/AD0"
+          ENDPOINT_ROWS_SQL="SELECT id, interface, region_id, url, enabled FROM keystone.endpoint ORDER BY id"
+          ADMIN_HASH_SQL="SELECT p.password_hash FROM keystone.password p JOIN keystone.local_user l ON l.id = p.local_user_id WHERE l.name = 'admin' AND l.domain_id = 'default' ORDER BY p.created_at_int DESC LIMIT 1"
+          AD0_ENDPOINTS="$(fixture_sql "${ENDPOINT_ROWS_SQL}")" || exit 1
+          AD0_ADMIN_HASH="$(fixture_sql "${ADMIN_HASH_SQL}")" || exit 1
+          if [ -z "${AD0_ENDPOINTS}" ] || [ -z "${AD0_ADMIN_HASH}" ]; then
+            echo "ERROR: the baseline holds no endpoint row or no admin password hash"; exit 1
+          fi
+          echo "OK: 10a recorded the baseline of the fixture"
+
+          # 10b: without its import Secret the adopted Keystone holds before any
+          # Job or Deployment. The import is then created from the fixture's key
+          # repository.
+          kubectl apply -f 10-keystone-adopted.yaml
+          wait_keystone_cond "${ADOPTED}" FernetKeysReady False KeyImportPending 120
+          objs="$(kubectl get jobs,deployments -n "${AD_NS}" -o name)" || exit 1
+          assert_empty "the Jobs and Deployments in ${AD_NS} before the import" "${objs}"
+          copy_fixture_fernet_keys "${WORK}/fernet"
+          kubectl create secret generic kolla-fernet-keys -n "${AD_NS}" --from-file="${WORK}/fernet" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          # 10c: an adoption of an empty database stops at the schema gate, and
+          # db_sync never touches that database.
+          fixture_sql "DROP DATABASE IF EXISTS keystone_empty; CREATE DATABASE keystone_empty; GRANT ALL PRIVILEGES ON keystone_empty.* TO 'keystone'@'%'" >/dev/null || exit 1
+          kubectl apply -f 11-keystone-adopted-empty.yaml
+          wait_keystone_cond keystone-adopted-empty DatabaseReady False AdoptedSchemaMismatch 300
+          warnings="$(kubectl get events -n "${AD_NS}" --field-selector involvedObject.name=keystone-adopted-empty,type=Warning \
+            -o jsonpath='{range .items[*]}{.reason}{"\n"}{end}' 2>/dev/null || true)"
+          assert_contains "the Warning events of keystone-adopted-empty" "${warnings}" "AdoptedSchemaMismatch"
+          if kubectl get job keystone-adopted-empty-db-sync -n "${AD_NS}" >/dev/null 2>&1; then
+            echo "ERROR: keystone-adopted-empty ran db_sync after a failed schema check"; exit 1
+          fi
+          echo "OK: no Job keystone-adopted-empty-db-sync exists"
+          if kubectl get deployment keystone-adopted-empty -n "${AD_NS}" >/dev/null 2>&1; then
+            echo "ERROR: keystone-adopted-empty has a Deployment after a failed schema check"; exit 1
+          fi
+          echo "OK: no Deployment keystone-adopted-empty exists"
+          tables="$(fixture_sql "SHOW TABLES FROM keystone_empty")" || exit 1
+          assert_empty "the tables of keystone_empty" "${tables}"
+          kubectl delete keystone keystone-adopted-empty -n "${AD_NS}" --timeout=180s
+          fixture_sql "DROP DATABASE keystone_empty" >/dev/null || exit 1
+
+          # 10d: keystone-adopted converges on the fixture's data without a
+          # bootstrap Job and without rotation CronJobs.
+          wait_keystone_cond "${ADOPTED}" Ready True - 600
+          assert_eq "the adoption schema-check Job completed" "True" \
+            "$(kubectl get job "${ADOPTED}-adoption-schema-check" -n "${AD_NS}" \
+              -o "jsonpath={.status.conditions[?(@.type=='Complete')].status}" 2>/dev/null || true)"
+          assert_eq "status.installedRelease of ${ADOPTED}" "2026.1" \
+            "$(kubectl get keystone "${ADOPTED}" -n "${AD_NS}" -o jsonpath='{.status.installedRelease}')"
+          assert_eq "the FernetKeysReady reason" "FernetKeysImported" "$(keystone_cond "${ADOPTED}" FernetKeysReady reason)"
+          assert_eq "the FernetKeysReady message" "Fernet keys follow Secret kolla-fernet-keys; key rotation is paused" \
+            "$(keystone_cond "${ADOPTED}" FernetKeysReady message)"
+          assert_eq "the CredentialKeysReady reason" "CredentialKeysNullKey" "$(keystone_cond "${ADOPTED}" CredentialKeysReady reason)"
+          assert_eq "the BootstrapReady reason" "BootstrapSkipped" "$(keystone_cond "${ADOPTED}" BootstrapReady reason)"
+          for obj in "job/${ADOPTED}-bootstrap" "cronjob/${ADOPTED}-fernet-rotate" "cronjob/${ADOPTED}-credential-rotate" \
+            "pushsecret/${ADOPTED}-credential-keys-backup"; do
+            if kubectl get "${obj}" -n "${AD_NS}" >/dev/null 2>&1; then
+              echo "ERROR: ${obj} exists while key rotation is paused"; exit 1
+            fi
+            echo "OK: no ${obj} in ${AD_NS}"
+          done
+          kubectl get pushsecret "${ADOPTED}-fernet-keys-backup" -n "${AD_NS}" >/dev/null
+          echo "OK: the imported Fernet keys have their backup PushSecret"
+          if [ "$(secret_data "${ADOPTED}-fernet-keys")" != "$(secret_data kolla-fernet-keys)" ]; then
+            echo "ERROR: ${ADOPTED}-fernet-keys does not hold the keys of kolla-fernet-keys"; exit 1
+          fi
+          echo "OK: ${ADOPTED}-fernet-keys equals kolla-fernet-keys"
+          assert_eq "the keys in ${ADOPTED}-credential-keys" "0" \
+            "$(kubectl get secret "${ADOPTED}-credential-keys" -n "${AD_NS}" -o json | jq '.data // {} | length')"
+
+          # 10e: both Keystones accept each other's tokens and answer GET /v3.
+          token="$(fixture_token)"
+          [ -n "${token}" ] || { echo "ERROR: the fixture issued no token"; exit 1; }
+          assert_eq "a token of the fixture authenticates at the adopted Keystone" "yes" \
+            "$(AUTH_URL="${ADOPTED_URL}" token_works "${token}")"
+          token="$(AUTH_URL="${ADOPTED_URL}" fixture_token)"
+          [ -n "${token}" ] || { echo "ERROR: the adopted Keystone issued no token"; exit 1; }
+          assert_eq "a token of the adopted Keystone authenticates at the fixture" "yes" "$(token_works "${token}")"
+          for url in "${AUTH_URL}" "${ADOPTED_URL}"; do
+            assert_eq "GET ${url}" "200" "$(probe_v3 "${url}" | tr -d '[:space:]' || true)"
+          done
+
+          # 10f: the adopted Keystone wrote nothing into the fixture's data, and
+          # it encrypts credentials with the fixture's null key.
+          AUTH_URL="${ADOPTED_URL}" capture_inventory "${WORK}/AD1"
+          for r in service endpoint user project domain role region; do
+            if ! diff "${WORK}/AD0.${r}" "${WORK}/AD1.${r}" >/dev/null; then
+              echo "ERROR: the ${r} inventory read through the adopted Keystone differs from the baseline:"
+              diff "${WORK}/AD0.${r}" "${WORK}/AD1.${r}" || true; exit 1
+            fi
+          done
+          echo "OK: the inventory read through the adopted Keystone equals the baseline"
+          out="$(fixture_sql "${ENDPOINT_ROWS_SQL}")" || exit 1
+          [ "${out}" = "${AD0_ENDPOINTS}" ] || { echo "ERROR: the rows of keystone.endpoint changed:"; diff <(printf '%s\n' "${AD0_ENDPOINTS}") <(printf '%s\n' "${out}") || true; exit 1; }
+          echo "OK: the rows of keystone.endpoint equal the baseline"
+          out="$(fixture_sql "${ADMIN_HASH_SQL}")" || exit 1
+          [ "${out}" = "${AD0_ADMIN_HASH}" ] || { echo "ERROR: the admin password hash changed"; exit 1; }
+          echo "OK: the admin password hash equals the baseline"
+          osc_admin token issue >/dev/null
+          AUTH_URL="${ADOPTED_URL}" osc_admin token issue >/dev/null
+          echo "OK: the fixture's admin password issues a token at both Keystones"
+          null_key_hash="c5bdc272b97a0d521ef878dc26fb73e4075544dc"
+          out="$(fixture_sql "SELECT DISTINCT key_hash FROM keystone.credential WHERE type='ec2'")" || exit 1
+          assert_eq "the key hash of the seeded EC2 credentials" "${null_key_hash}" "${out}"
+          access="$(AUTH_URL="${ADOPTED_URL}" osc_admin_capture ec2 credentials create -f value -c access || true)"
+          access="$(printf '%s' "${access}" | tr -d '[:space:]')"
+          [ -n "${access}" ] || { echo "ERROR: the adopted Keystone created no EC2 credential"; exit 1; }
+          # Keystone stores an EC2 credential under the SHA-256 of its access key.
+          out="$(fixture_sql "SELECT key_hash FROM keystone.credential WHERE id = SHA2('${access}', 256)")" || exit 1
+          assert_eq "the key hash of the EC2 credential the adopted Keystone created" "${null_key_hash}" "${out}"
+          listed="$(osc_admin_capture ec2 credentials list -f value -c Access || true)"
+          if ! printf '%s\n' "${listed}" | grep -qxF "${access}"; then
+            echo "ERROR: the fixture does not list the EC2 credential the adopted Keystone created"; exit 1
+          fi
+          echo "OK: the fixture lists the EC2 credential the adopted Keystone created"
+          osc_admin ec2 credentials delete "${access}" >/dev/null
+
+          # 10g: a rotation on the fixture reaches the adopted Keystone through
+          # the import Secret.
+          kubectl exec -n "${FIX_NS}" deploy/keystone -c keystone -- \
+            keystone-manage fernet_rotate --keystone-user keystone --keystone-group keystone
+          keys="$(kubectl exec -n "${FIX_NS}" deploy/keystone -c keystone -- ls /etc/keystone/fernet-keys)" \
+            || { echo "ERROR: could not list /etc/keystone/fernet-keys in the fixture's keystone container"; exit 1; }
+          assert_eq "the fixture's Fernet keys after the rotation" "0 1 2" \
+            "$(printf '%s\n' "${keys}" | LC_ALL=C sort | xargs)"
+          copy_fixture_fernet_keys "${WORK}/fernet-rotated"
+          kubectl create secret generic kolla-fernet-keys -n "${AD_NS}" --from-file="${WORK}/fernet-rotated" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          deadline=$(( $(date +%s) + 180 )); synced=""
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            if [ "$(secret_data "${ADOPTED}-fernet-keys")" = "$(secret_data kolla-fernet-keys)" ]; then synced=yes; break; fi
+            sleep 5
+          done
+          [ -n "${synced}" ] || { echo "ERROR: ${ADOPTED}-fernet-keys did not follow kolla-fernet-keys within 180s"; exit 1; }
+          echo "OK: ${ADOPTED}-fernet-keys follows the rotated kolla-fernet-keys"
+          token="$(fixture_token)"
+          [ -n "${token}" ] || { echo "ERROR: the fixture issued no token after the rotation"; exit 1; }
+          deadline=$(( $(date +%s) + 180 )); accepted=""
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            accepted="$(AUTH_URL="${ADOPTED_URL}" token_works "${token}")"
+            [ "${accepted}" = "yes" ] && break
+            sleep 5
+          done
+          assert_eq "a token the fixture issued after the rotation authenticates at the adopted Keystone within 180s" "yes" "${accepted}"
+
+          # 10h: the release hands both key repositories to the rotation
+          # CronJobs. No rotation Job runs, since the fixture still serves.
+          kubectl patch keystone "${ADOPTED}" -n "${AD_NS}" --type merge \
+            -p '{"spec":{"adoption":{"keyRotation":"Released"}}}'
+          for cj in fernet-rotate credential-rotate; do
+            deadline=$(( $(date +%s) + 120 ))
+            until kubectl get cronjob "${ADOPTED}-${cj}" -n "${AD_NS}" >/dev/null 2>&1; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then echo "ERROR: no CronJob ${ADOPTED}-${cj} within 120s of the release"; exit 1; fi
+              sleep 5
+            done
+            assert_eq "spec.suspend of the CronJob ${ADOPTED}-${cj}" "false" \
+              "$(kubectl get cronjob "${ADOPTED}-${cj}" -n "${AD_NS}" -o json | jq -r '.spec.suspend')"
+          done
+          deadline=$(( $(date +%s) + 120 )); n=""
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            n="$(kubectl get secret "${ADOPTED}-credential-keys" -n "${AD_NS}" -o json | jq '.data // {} | length')"
+            [ "${n}" = "3" ] && break
+            sleep 5
+          done
+          assert_eq "the keys in ${ADOPTED}-credential-keys after the release" "3" "${n}"
+          wait_keystone_cond "${ADOPTED}" Ready True - 300
+          token="$(fixture_token)"
+          [ -n "${token}" ] || { echo "ERROR: the fixture issued no token after the release"; exit 1; }
+          deadline=$(( $(date +%s) + 120 )); accepted=""
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            accepted="$(AUTH_URL="${ADOPTED_URL}" token_works "${token}")"
+            [ "${accepted}" = "yes" ] && break
+            sleep 5
+          done
+          assert_eq "a token of the fixture authenticates at the adopted Keystone after the release" "yes" "${accepted}"
+          # The kubelet refreshes the mounted key Secret on its next volume
+          # sync, so the list below runs once the pod holds the generated keys.
+          # python3 lists the directory because the image does not promise ls,
+          # and the filter drops the ..data entries of the projection.
+          deadline=$(( $(date +%s) + 180 )); mounted=""
+          while [ "$(date +%s)" -lt "${deadline}" ]; do
+            mounted="$(kubectl exec -n "${AD_NS}" "deploy/${ADOPTED}" -c keystone -- python3 -c \
+              'import os; print(" ".join(sorted((n for n in os.listdir("/etc/keystone/credential-keys") if n.isdigit()), key=int)))' \
+              2>/dev/null || true)"
+            [ "${mounted}" = "0 1 2" ] && break
+            sleep 5
+          done
+          assert_eq "the credential keys mounted in ${ADOPTED} after the release" "0 1 2" "${mounted}"
+          # Listing an EC2 credential decrypts it, so the list proves that the
+          # adopted Keystone still reads the seeded null-key credentials.
+          SEED_USER_PW="$(kubectl get secret keystone-fixture-seed -n "${FIX_NS}" \
+            -o jsonpath='{.data.user-password}' | base64 -d)"
+          want="$(seed_user_ec2_capture || true)"
+          [ -n "${want}" ] || { echo "ERROR: the fixture lists no EC2 credential of brownfield-user"; exit 1; }
+          got="$(AUTH_URL="${ADOPTED_URL}" seed_user_ec2_capture || true)"
+          assert_eq "the EC2 credentials of brownfield-user the adopted Keystone lists after the release" \
+            "$(printf '%s\n' "${want}" | LC_ALL=C sort | xargs)" "$(printf '%s\n' "${got}" | LC_ALL=C sort | xargs)"
+          out="$(fixture_sql "SELECT DISTINCT key_hash FROM keystone.credential WHERE type='ec2'")" || exit 1
+          assert_eq "the key hash of the seeded EC2 credentials after the release" "${null_key_hash}" "${out}"
+          if kubectl get job "${ADOPTED}-bootstrap" -n "${AD_NS}" >/dev/null 2>&1; then
+            echo "ERROR: the release ran a bootstrap Job"; exit 1
+          fi
+          echo "OK: no Job ${ADOPTED}-bootstrap after the release"
+          rc=0
+          out="$(kubectl patch keystone "${ADOPTED}" -n "${AD_NS}" --type merge \
+            -p '{"spec":{"adoption":{"keyRotation":"Paused"}}}' 2>&1)" || rc=$?
+          if [ "${rc}" = "0" ]; then echo "ERROR: a patch back to Paused was admitted"; exit 1; fi
+          assert_contains "the rejection of a patch back to Paused" "${out}" \
+            "adoption.keyRotation cannot return to Paused once Released"
+
+          # 10i: deleting the adopted Keystone leaves the fixture as it was.
+          kubectl delete keystone "${ADOPTED}" -n "${AD_NS}" --wait=false
+          wait_gone keystone "${ADOPTED}" "${AD_NS}" 180
+          capture_inventory "${WORK}/AD2"
+          for r in service endpoint user project domain role region; do
+            if ! diff "${WORK}/AD0.${r}" "${WORK}/AD2.${r}" >/dev/null; then
+              echo "ERROR: the ${r} inventory differs from the baseline after the adopted Keystone is gone:"
+              diff "${WORK}/AD0.${r}" "${WORK}/AD2.${r}" || true; exit 1
+            fi
+          done
+          echo "OK: the inventory equals the baseline after the adopted Keystone is gone"
+          osc_admin token issue >/dev/null
+          echo "OK: the fixture still issues a token"
+          B10_END="$(date +%s)"
+          echo "Block 10 took $(( B10_END - B10_START )) s (start ${B10_START_AT}, end $(date -u +%Y-%m-%dT%H:%M:%SZ))"
+
+          echo "OK: External-mode ControlPlane suite passed — preflight, converge, imports, credential, no-pollution, brownfield registration, drift, rotation, endpoint_type detection, negative paths, zero-blast-radius deletion, and adoption all verified."
     catch:
     - script:
         shell: bash
@@ -1217,6 +1563,20 @@ spec:
           kubectl logs -n shared-services openbao-0 --tail=100 2>&1 || true
           echo "=== Events (brownfield, last 30) ==="
           kubectl get events -n brownfield --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
+          for name in keystone-adopted keystone-adopted-empty; do
+            echo "=== Keystone brownfield-adopted/${name} conditions ==="
+            kubectl get keystone "${name}" -n brownfield-adopted \
+              -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
+            echo "=== Job ${name}-adoption-schema-check logs ==="
+            kubectl logs -n brownfield-adopted "job/${name}-adoption-schema-check" --tail=80 2>&1 || true
+          done
+          echo "=== Jobs, CronJobs, Deployments, pods and PushSecrets in brownfield-adopted ==="
+          kubectl get jobs,cronjobs,deployments,pods,pushsecrets -n brownfield-adopted 2>&1 || true
+          echo "=== Events (brownfield-adopted, last 40) ==="
+          kubectl get events -n brownfield-adopted --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+          kubectl logs -n brownfield-adopted deploy/keystone-adopted --all-containers --tail=120 2>&1 || true
+          echo "=== keystone-operator logs (last 200) ==="
+          kubectl logs -n keystone-system -l app.kubernetes.io/name=keystone-operator --tail=200 --all-containers 2>&1 || true
     finally:
     - script:
         shell: bash
@@ -1281,6 +1641,11 @@ spec:
             kubectl patch keystoneservice nova -n brownfield --type=merge \
               -p '{"metadata":{"finalizers":null}}' 2>&1 || true
           fi
-          for ns in brownfield-wrong-password brownfield-stalled brownfield-ambiguous brownfield-keystone; do
+          # The finalizers of the adopted Keystones purge their backup PushSecrets
+          # through the tenant store of brownfield-adopted, which dies with that
+          # namespace, so the Keystones go first.
+          kubectl delete keystone keystone-adopted keystone-adopted-empty -n brownfield-adopted \
+            --ignore-not-found --timeout=180s 2>&1 || true
+          for ns in brownfield-wrong-password brownfield-stalled brownfield-ambiguous brownfield-keystone brownfield-adopted; do
             kubectl delete namespace "${ns}" --ignore-not-found --wait=false 2>&1 || true
           done

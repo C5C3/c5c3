@@ -21,7 +21,11 @@
 #     no manifest of the suite passes an admin URL;
 #   - the stalled ControlPlane selects the internal row of RegionTwo, which the
 #     setup Job points at keystone-unreachable, a Service that selects no pod,
-#     while keystone-internal selects the Keystone pod.
+#     while keystone-internal selects the Keystone pod;
+#   - the adopted Keystones of Block 10 (10-keystone-adopted.yaml and
+#     11-keystone-adopted-empty.yaml, #1948) name the fixture's database host,
+#     cache server, Fernet key count and release 2026.1, and neither sets
+#     keyRotation, credentialKeysSecretRef or password rotation.
 #
 # The checks read the files with mikefarah yq; nothing here runs a cluster.
 #
@@ -34,6 +38,8 @@ FIXTURE="$SUITE/00-fixture-keystone.yaml"
 SEED_JOB="$SUITE/01-fixture-seed-job.yaml"
 SETUP_JOB="$SUITE/01-fixture-catalog-setup-job.yaml"
 STALLED="$SUITE/04-controlplane-stalled.yaml"
+ADOPTED="$SUITE/10-keystone-adopted.yaml"
+ADOPTED_EMPTY="$SUITE/11-keystone-adopted-empty.yaml"
 KOLLA_SEED_JOB="$PROJECT_ROOT/tests/e2e-brownfield-kolla/00-seed-job.yaml"
 
 setup() {
@@ -99,6 +105,20 @@ deployments_selected_by() {
   fi
   yq -o=json -I=0 'select(.kind == "Deployment") | {"name": .metadata.name, "labels": .spec.template.metadata.labels}' "$file" |
     jq -r --argjson sel "$sel" 'select(.labels as $l | $sel | to_entries | all(.value == $l[.key])) | .name'
+}
+
+# service_address <name> [<file>] — "<name>.<namespace>.svc:<port>" of a
+# Service of the fixture, the address a Keystone outside its namespace uses.
+service_address() {
+  doc Service "$1" "${2:-$FIXTURE}" | yq -N '.metadata.name + "." + .metadata.namespace + ".svc:" + (.spec.ports[0].port | tostring)'
+}
+
+# adoption_first_pass <name> <file> — the settings an adopted Keystone must not
+# carry on its first pass: its credential key import, its keyRotation and its
+# password rotation, or "none unset none" when it carries none of them.
+adoption_first_pass() {
+  doc Keystone "$1" "$2" |
+    yq -N '[(.spec.adoption.credentialKeysSecretRef.name // "none"), (.spec.adoption.keyRotation // "unset"), (.spec.passwordRotation.enabled // "none")] | join(" ")'
 }
 
 # ---------------------------------------------------------------------------
@@ -216,4 +236,37 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
     "$FIXTURE" >"$copy"
   soft assert_eq "a copy whose keystone-internal selects app.kubernetes.io/name=keystone fails the selector check" "" \
     "$(deployments_selected_by keystone-internal "$copy")"
+}
+
+@test "the adopted Keystones point at the fixture's database and cache, and start with key rotation paused" {
+  local conf max_keys entry file name db ks
+  conf="$(config_file keystone-fixture-config keystone.conf)"
+  max_keys="$(sed -n 's/^max_active_keys = //p' <<<"$conf")"
+  assert_eq "the fixture's [fernet_tokens] max_active_keys" "3" "$max_keys"
+  for entry in "$ADOPTED keystone-adopted keystone" "$ADOPTED_EMPTY keystone-adopted-empty keystone_empty"; do
+    read -r file name db <<<"$entry"
+    ks="$(doc Keystone "$name" "$file")"
+    soft assert_eq "$name: namespace, image, store and replicas" \
+      "brownfield-adopted ghcr.io/c5c3/keystone:2026.1 SecretStore/openbao-tenant-store 1" \
+      "$(yq -N '.metadata.namespace + " " + .spec.image.repository + ":" + .spec.image.tag + " " + .spec.secretStoreRef.kind + "/" + .spec.secretStoreRef.name + " " + (.spec.deployment.replicas | tostring)' <<<"$ks")"
+    soft assert_eq "$name: the database is the fixture's MariaDB" \
+      "$(service_address mariadb) $db keystone-db" \
+      "$(yq -N '.spec.database.host + ":" + (.spec.database.port | tostring) + " " + .spec.database.database + " " + .spec.database.secretRef.name' <<<"$ks")"
+    soft assert_eq "$name: the cache is the fixture's Memcached" \
+      "dogpile.cache.pymemcache $(service_address memcached)" \
+      "$(yq -N '.spec.cache.backend + " " + (.spec.cache.servers | join(","))' <<<"$ks")"
+    soft assert_eq "$name: the Fernet key count equals the fixture's" "$max_keys" \
+      "$(yq -N '.spec.fernet.maxActiveKeys' <<<"$ks")"
+    soft assert_eq "$name: the bootstrap block" "keystone-admin RegionOne" \
+      "$(yq -N '.spec.bootstrap.adminPasswordSecretRef.name + " " + .spec.bootstrap.region' <<<"$ks")"
+    soft assert_eq "$name: the adoption" "2026.1 kolla-fernet-keys" \
+      "$(yq -N '.spec.adoption.installedRelease + " " + .spec.adoption.fernetKeysSecretRef.name' <<<"$ks")"
+    soft assert_eq "$name: no credential key import, no keyRotation, no password rotation" \
+      "none unset none" "$(adoption_first_pass "$name" "$file")"
+  done
+
+  local copy="$BATS_TEST_TMPDIR/adopted.yaml"
+  yq '.spec.adoption.keyRotation = "Released"' "$ADOPTED" >"$copy"
+  soft assert_eq "a copy that starts Released fails the check" "none Released none" \
+    "$(adoption_first_pass keystone-adopted "$copy")"
 }
