@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Block 10c of the suite: the same adoption as 10-keystone-adopted.yaml, on
+# the empty database keystone_empty the suite creates on the fixture's
+# MariaDB. The adoption schema-check Job (db_sync --check) fails on it, and
+# the Keystone must hold on AdoptedSchemaMismatch without running db_sync.
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: keystone-adopted-empty
+  namespace: brownfield-adopted
+spec:
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao-tenant-store
+  deployment:
+    replicas: 1
+  image:
+    repository: ghcr.io/c5c3/keystone
+    tag: "2026.1"
+  database:
+    host: mariadb.brownfield-keystone.svc
+    port: 3306
+    database: keystone_empty
+    secretRef:
+      name: keystone-db
+  cache:
+    backend: dogpile.cache.pymemcache
+    servers:
+    - "memcached.brownfield-keystone.svc:11211"
+  fernet:
+    rotationSchedule: "0 0 * * 0"
+    maxActiveKeys: 3
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+  adoption:
+    installedRelease: "2026.1"
+    fernetKeysSecretRef:
+      name: kolla-fernet-keys
