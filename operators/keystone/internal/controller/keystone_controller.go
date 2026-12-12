@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -62,7 +63,8 @@ const keystoneFinalizer = "keystone.openstack.c5c3.io/finalizer"
 
 // KeystoneSecretNameIndexKey is the field-indexer key under which Keystone
 // CRs are indexed by the union of their referenced Secret names
-// (spec.database.secretRef.name and spec.bootstrap.adminPasswordSecretRef.name).
+// (spec.database.secretRef.name, spec.bootstrap.adminPasswordSecretRef.name
+// and the key import Secrets of spec.adoption).
 // Used by SetupWithManager to register the indexer and by
 // secretToKeystoneMapper to perform an O(1) reverse lookup, replacing the
 // prior unfiltered List of all Keystone CRs in the namespace.
@@ -71,9 +73,10 @@ const KeystoneSecretNameIndexKey = "spec.secretRefs.name"
 
 // keystoneSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under KeystoneSecretNameIndexKey. It returns the deduplicated, non-empty
-// union of Secret names referenced by a Keystone CR — currently
-// spec.database.secretRef.name and spec.bootstrap.adminPasswordSecretRef.name —
-// so the field indexer can resolve a Secret event to the referencing CR(s)
+// union of Secret names referenced by a Keystone CR — spec.database.secretRef.name,
+// spec.bootstrap.adminPasswordSecretRef.name, and for an adopted Keystone
+// spec.adoption.fernetKeysSecretRef.name and
+// spec.adoption.credentialKeysSecretRef.name — so the field indexer can resolve a Secret event to the referencing CR(s)
 // without listing every Keystone in the namespace.
 func keystoneSecretNameExtractor(obj client.Object) []string {
 	ks, ok := obj.(*keystonev1alpha1.Keystone)
@@ -82,15 +85,21 @@ func keystoneSecretNameExtractor(obj client.Object) []string {
 		// return is safer than a panic if it ever does.
 		return nil
 	}
-	dbName := ks.Spec.Database.SecretRef.Name
-	adminName := ks.Spec.Bootstrap.AdminPasswordSecretRef.Name
-
-	names := make([]string, 0, 2)
-	if dbName != "" {
-		names = append(names, dbName)
+	candidates := []string{ks.Spec.Database.SecretRef.Name, ks.Spec.Bootstrap.AdminPasswordSecretRef.Name}
+	// The key import Secrets of an adopted Keystone: a change of one is a
+	// re-import after a rotation on the existing Keystone.
+	if a := ks.Spec.Adoption; a != nil {
+		candidates = append(candidates, a.FernetKeysSecretRef.Name)
+		if a.CredentialKeysSecretRef != nil {
+			candidates = append(candidates, a.CredentialKeysSecretRef.Name)
+		}
 	}
-	if adminName != "" && adminName != dbName {
-		names = append(names, adminName)
+
+	names := make([]string, 0, len(candidates))
+	for _, name := range candidates {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	return names
 }

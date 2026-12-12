@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 )
 
@@ -27,6 +28,14 @@ var ErrDuplicateKeys = errors.New("duplicate keys detected")
 // ErrKeyCountOutOfRange is returned when the staged key count falls outside
 // the configured [minKeys, maxKeys] inclusive range.
 var ErrKeyCountOutOfRange = errors.New("key count out of range")
+
+// ErrInvalidKeyName is returned when an imported data key is not the name of a
+// key file of a Fernet key repository (0, 1, 2, ... without leading zeros).
+var ErrInvalidKeyName = errors.New("invalid key name")
+
+// ErrStagedKeyMissing is returned when an import holds no key 0, the staged
+// key that keystone-manage fernet_rotate promotes to the next primary key.
+var ErrStagedKeyMissing = errors.New("staged key missing")
 
 // validateRotationOutput enforces the rotation-output contract
 //   - len(keys) must lie in [minKeys, maxKeys] inclusive;
@@ -71,4 +80,38 @@ func validateRotationOutput(keys map[string][]byte, minKeys, maxKeys int) error 
 	}
 
 	return nil
+}
+
+// importedKeyName matches the file names of a Fernet key repository, the names
+// keystone's fernet_utils loads.
+var importedKeyName = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+
+// validateImportedKeys checks the data of a key import Secret before an
+// adopted Keystone copies it into its key Secret, in this order:
+//   - len(keys) lies in [minKeys, maxKeys] (ErrKeyCountOutOfRange);
+//   - every data key is a key file name, 0 or a number without a leading zero
+//     (ErrInvalidKeyName);
+//   - the key 0 is present (ErrStagedKeyMissing);
+//   - every value is a Fernet key and no two are equal, as validateRotationOutput
+//     checks (ErrInvalidKeyFormat, ErrDuplicateKeys).
+//
+// A nil map counts as empty. The errors name data keys, never a key value.
+func validateImportedKeys(keys map[string][]byte, minKeys, maxKeys int) error {
+	if len(keys) < minKeys || len(keys) > maxKeys {
+		return fmt.Errorf("%w: got %d, want [%d, %d]", ErrKeyCountOutOfRange, len(keys), minKeys, maxKeys)
+	}
+	names := make([]string, 0, len(keys))
+	for name := range keys {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !importedKeyName.MatchString(name) {
+			return fmt.Errorf("%w: key %q is not a key file name (0, 1, 2, ...)", ErrInvalidKeyName, name)
+		}
+	}
+	if _, ok := keys["0"]; !ok {
+		return fmt.Errorf("%w: key \"0\" is absent", ErrStagedKeyMissing)
+	}
+	return validateRotationOutput(keys, minKeys, maxKeys)
 }
