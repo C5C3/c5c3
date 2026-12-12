@@ -210,6 +210,11 @@ func (w *KeystoneWebhook) Default(_ context.Context, obj *Keystone) error {
 	if obj.Spec.Database.CredentialsMode == "" {
 		obj.Spec.Database.CredentialsMode = commonv1.CredentialsModeStatic
 	}
+	// An adopted Keystone starts with key rotation Paused, which the
+	// +kubebuilder:default marker on AdoptionSpec.KeyRotation also sets.
+	if obj.Spec.Adoption != nil && obj.Spec.Adoption.KeyRotation == "" {
+		obj.Spec.Adoption.KeyRotation = AdoptionKeyRotationPaused
+	}
 	return nil
 }
 
@@ -225,6 +230,16 @@ func (w *KeystoneWebhook) ValidateCreate(ctx context.Context, obj *Keystone) (ad
 	createErrs = append(createErrs, floorErrs...)
 	keepAliveErrs, _ := validateHTTPKeepAliveTimeoutMinimum(nil, obj.Spec.UWSGI)
 	createErrs = append(createErrs, keepAliveErrs...)
+	// An adopted Keystone starts Paused: the existing Keystone still serves and
+	// rotates its own keys, so a rotation CronJob from the first pass on would
+	// rotate against it.
+	if a := obj.Spec.Adoption; a != nil && a.KeyRotation == AdoptionKeyRotationReleased {
+		createErrs = append(createErrs, field.Invalid(
+			field.NewPath("spec", "adoption", "keyRotation"),
+			a.KeyRotation,
+			"an adopted Keystone starts with key rotation Paused",
+		))
+	}
 	return append(warnCleartextTrustedDashboards(obj), catalogWarnings...), w.validate(ctx, obj, createErrs)
 }
 
@@ -237,7 +252,8 @@ func (w *KeystoneWebhook) ValidateCreate(ctx context.Context, obj *Keystone) (ad
 // been invalidated by a regenerated catalog.
 //
 // spec.targetClusterRef is compared across both revisions here, the webhook-layer
-// twin of the two transition CEL rules on KeystoneSpec.
+// twin of the two transition CEL rules on KeystoneSpec. spec.adoption is
+// compared the same way (validateAdoptionTransition).
 //
 // spec.image.tag is held to the release floor when it parses as a release: a
 // change to a release below release.MinimumSupported is rejected, and an
@@ -276,6 +292,7 @@ func (w *KeystoneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Ke
 		oldObj.Spec.TargetClusterRef,
 		newObj.Spec.TargetClusterRef,
 	)...)
+	updateErrs = append(updateErrs, validateAdoptionTransition(oldObj.Spec.Adoption, newObj.Spec.Adoption)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "image", "tag"), oldObj.Spec.Image.Tag, newObj.Spec.Image.Tag)
 	updateErrs = append(updateErrs, floorErrs...)
@@ -318,6 +335,94 @@ func validateHTTPKeepAliveTimeoutMinimum(oldUWSGI, newUWSGI *UWSGISpec) (field.E
 			"which sets no idle timer. Set %s to %d or more, or remove it.",
 		fldPath.String(), timeout, minimum, fldPath.String(), minimum,
 	)}
+}
+
+// adoptionReleaseMismatchMessage is the message of the release rule an adopted
+// Keystone is held to while its key rotation is Paused.
+const adoptionReleaseMismatchMessage = "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused"
+
+// ValidateAdoptionRelease holds an adopted Keystone whose key rotation is
+// Paused to the release it declares: spec.image.tag must parse as a release
+// (release.ParseRelease) whose year and minor equal
+// spec.adoption.installedRelease, so 2026.1 and 2026.1-p1 both match 2026.1.
+// An image without a tag, and a tag such as latest, name no release and are
+// rejected. The rule keeps db_sync from migrating a schema the existing
+// Keystone still serves from. It returns nil for a Keystone without
+// spec.adoption and for one whose key rotation is Released; an empty
+// keyRotation counts as Paused. The webhook and the reconciler's schema gate
+// both call it.
+func ValidateAdoptionRelease(spec *KeystoneSpec) *field.Error {
+	a := spec.Adoption
+	if a == nil || a.KeyRotation == AdoptionKeyRotationReleased {
+		return nil
+	}
+	tagRel, tagErr := release.ParseRelease(spec.Image.Tag)
+	installed, installedErr := release.ParseRelease(a.InstalledRelease)
+	if tagErr == nil && installedErr == nil && release.IsPatchOnly(installed, tagRel) {
+		return nil
+	}
+	return field.Invalid(field.NewPath("spec", "image", "tag"), spec.Image.Tag, adoptionReleaseMismatchMessage)
+}
+
+// validateAdoption holds the spec rules of an adopted Keystone that create and
+// update share: the brownfield database mode (the twin of the CEL rule on
+// KeystoneSpec), no admin-password rotation, and ValidateAdoptionRelease.
+func validateAdoption(spec *KeystoneSpec) field.ErrorList {
+	if spec.Adoption == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	if spec.Database.ClusterRef != nil {
+		errs = append(errs, field.Invalid(
+			field.NewPath("spec", "database", "clusterRef"),
+			spec.Database.ClusterRef.Name,
+			"adoption requires the brownfield database mode (spec.database.host)",
+		))
+	}
+	if spec.PasswordRotation != nil && spec.PasswordRotation.Enabled {
+		errs = append(errs, field.Forbidden(
+			field.NewPath("spec", "passwordRotation", "enabled"),
+			"password rotation re-runs the bootstrap Job, which an adopted Keystone never runs",
+		))
+	}
+	if err := ValidateAdoptionRelease(spec); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
+// validateAdoptionTransition is the webhook-layer twin of the transition CEL
+// rules on KeystoneSpec and AdoptionSpec: spec.adoption cannot be added or
+// removed, its installed release and import Secret references are frozen, and
+// keyRotation cannot return to Paused once Released. Each error carries the
+// message of its CEL rule.
+func validateAdoptionTransition(oldA, newA *AdoptionSpec) field.ErrorList {
+	adoptionPath := field.NewPath("spec", "adoption")
+	if (oldA == nil) != (newA == nil) {
+		return field.ErrorList{field.Invalid(adoptionPath, newA, "adoption cannot be added or removed after creation")}
+	}
+	if oldA == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	if newA.InstalledRelease != oldA.InstalledRelease {
+		errs = append(errs, field.Invalid(adoptionPath.Child("installedRelease"),
+			newA.InstalledRelease, "adoption.installedRelease is immutable"))
+	}
+	if newA.FernetKeysSecretRef != oldA.FernetKeysSecretRef {
+		errs = append(errs, field.Invalid(adoptionPath.Child("fernetKeysSecretRef"),
+			newA.FernetKeysSecretRef, "adoption.fernetKeysSecretRef is immutable"))
+	}
+	if (oldA.CredentialKeysSecretRef == nil) != (newA.CredentialKeysSecretRef == nil) ||
+		(oldA.CredentialKeysSecretRef != nil && *oldA.CredentialKeysSecretRef != *newA.CredentialKeysSecretRef) {
+		errs = append(errs, field.Invalid(adoptionPath.Child("credentialKeysSecretRef"),
+			newA.CredentialKeysSecretRef, "adoption.credentialKeysSecretRef is immutable"))
+	}
+	if oldA.KeyRotation == AdoptionKeyRotationReleased && newA.KeyRotation != AdoptionKeyRotationReleased {
+		errs = append(errs, field.Invalid(adoptionPath.Child("keyRotation"),
+			newA.KeyRotation, "adoption.keyRotation cannot return to Paused once Released"))
+	}
+	return errs
 }
 
 // validate runs all validation rules against the Keystone spec.
@@ -401,6 +506,7 @@ func (w *KeystoneWebhook) validate(ctx context.Context, k *Keystone, extra field
 	// commonv1.CacheSpec carries, for objects that bypass schema validation.
 	allErrs = append(allErrs, validation.CacheNoControlChars(specPath.Child("cache"), &k.Spec.Cache)...)
 	allErrs = append(allErrs, validation.DatabaseXOR(specPath.Child("database"), &k.Spec.Database)...)
+	allErrs = append(allErrs, validateAdoption(&k.Spec)...)
 	allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(specPath.Child("database"), &k.Spec.Database)...)
 	allErrs = append(allErrs, validation.SecretStoreRef(specPath.Child("secretStoreRef"), k.Spec.SecretStoreRef)...)
 	allErrs = append(allErrs, validation.TargetClusterRef(specPath.Child("targetClusterRef"), k.Spec.TargetClusterRef)...)
