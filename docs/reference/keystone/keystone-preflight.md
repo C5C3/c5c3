@@ -322,6 +322,18 @@ The record `credential_keys` holds the number of key files and `null_key`,
 true when there are none. The text report then says that the existing
 Keystone encrypts credentials with the null key.
 
+A Keystone resource takes these keys over through `spec.adoption`
+([AdoptionSpec](./keystone-crd.md#adoptionspec)). `installedRelease` is the
+release the report was run for. `fernetKeysSecretRef` names a Secret with one
+data key per file of the existing Keystone's Fernet key repository, and
+`spec.fernet.maxActiveKeys` must be at least the number of key files, because
+it bounds the import. `credentialKeysSecretRef` names the same kind of Secret
+for the credential key repository. When `null_key` is true, leave it out: the
+adopted Keystone then reports `CredentialKeysReady=True` with reason
+`CredentialKeysNullKey` and encrypts with the null key, as the existing one
+does. The report maps no finding to these fields, since a ControlPlane does
+not yet project them ([#1949](https://github.com/C5C3/c5c3/issues/1949)).
+
 ### Identity backends
 
 The rows of this section are findings with the ids `identity.<domain>.<key>`

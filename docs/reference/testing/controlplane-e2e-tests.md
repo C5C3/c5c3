@@ -699,6 +699,39 @@ in one consolidated script:
    the OpenBao-backed Secrets, emits `ORCTeardownComplete`, leaves the external
    users/domains/regions/catalog bit-for-bit identical to the baseline, and the fixture
    keeps serving tokens.
+10. **Adoption**: in the namespace `brownfield-adopted`, the Keystone resource
+    `keystone-adopted` (`10-keystone-adopted.yaml`) adopts the fixture's
+    database, Fernet keys and cache through
+    [`spec.adoption`](../keystone/keystone-crd.md#adoptionspec) while the
+    fixture keeps serving. Block 10 records a baseline of the inventory, the
+    endpoint rows and the admin password hash (10a). It asserts that:
+    - without the import Secret `kolla-fernet-keys` the Keystone holds on
+      `KeyImportPending` with no Job and no Deployment (10b);
+    - `keystone-adopted-empty` (`11-keystone-adopted-empty.yaml`) on an empty
+      database stops on `AdoptedSchemaMismatch`, runs no `db_sync`, has no
+      Deployment and writes no table (10c);
+    - `keystone-adopted` reaches `Ready=True` after its schema-check Job, with
+      `BootstrapSkipped`, `CredentialKeysNullKey`, `installedRelease` `2026.1`,
+      no bootstrap Job, no rotation CronJob, Fernet keys equal to the import
+      and an empty credential key Secret (10d);
+    - each Keystone accepts the other's tokens, and both answer `GET /v3` with
+      200 (10e);
+    - the inventory, the endpoint rows and the admin password hash equal the
+      baseline, the admin password works at both Keystones, and an EC2
+      credential created through the adopted Keystone carries the null-key
+      hash and is listed by the fixture (10f);
+    - after `keystone-manage fernet_rotate` on the fixture and an update of the
+      import Secret, a token the fixture issues afterwards works at the
+      adopted Keystone within 180 s (10g);
+    - `keyRotation: Released` creates both rotation CronJobs unsuspended and
+      three credential keys; once the pod mounts the three keys, the seeded
+      EC2 credentials stay readable with an unchanged key hash, and a patch
+      back to `Paused` is rejected (10h);
+    - deleting `keystone-adopted` leaves the inventory at the baseline, and the
+      fixture still issues tokens (10i).
+
+    The block prints its start time, its end time and its duration; its budget
+    is 12 minutes.
 
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-external-keystone`. It has its own
@@ -1758,7 +1791,9 @@ tests/e2e/c5c3/
 │   ├── 06-openstack-verify-job.yaml    openstack CLI verify Job
 │   ├── 07-keystoneservice-nova.yaml    The brownfield registration (nova; compute + account)
 │   ├── 08-nova-verify-job.yaml         openstack CLI verify Job on nova-credentials
-│   └── 09-controlplane-preflight-base.yaml  Managed-mode CR for the preflight's dry run (never created)
+│   ├── 09-controlplane-preflight-base.yaml  Managed-mode CR for the preflight's dry run (never created)
+│   ├── 10-keystone-adopted.yaml        Keystone that adopts the fixture (Block 10)
+│   └── 11-keystone-adopted-empty.yaml  The same adoption on an empty database (Block 10c)
 ├── full-controlplane-keystone/
 │   ├── chainsaw-test.yaml              Full chain, link by link
 │   ├── 00-controlplane-cr.yaml         ControlPlane CR (controlplane-keystone)
