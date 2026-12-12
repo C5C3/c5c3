@@ -1011,6 +1011,21 @@ func TestSecretToKeystoneMapper_ReferencedSecrets(t *testing.T) {
 	}
 	reqs = mapper(context.Background(), unrelated)
 	g.Expect(reqs).To(BeEmpty())
+
+	// The key import Secret of an adopted Keystone should trigger reconcile:
+	// that is the re-import after a rotation on the existing Keystone.
+	adopted := testKeystone()
+	adopted.Name = "keystone-adopted"
+	adopted.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+	}
+	mapper = secretToKeystoneMapper(newMapperFakeClient(adopted))
+	reqs = mapper(context.Background(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "kolla-fernet-keys", Namespace: "default"},
+	})
+	g.Expect(reqs).To(HaveLen(1))
+	g.Expect(reqs[0].NamespacedName.Name).To(Equal("keystone-adopted"))
 }
 
 // TestCommonLabels_ExactKeyValues pins the exact key/value pairs produced by
@@ -2593,6 +2608,32 @@ func TestKeystoneSecretIndexer_SkipsEmptyNames(t *testing.T) {
 		g.Expect(got).To(BeEmpty(),
 			"when both names are empty the extractor must return an empty result")
 	})
+}
+
+// TestKeystoneSecretIndexer_AdoptedKeystoneImportSecrets verifies that the
+// extractor returns the key import Secrets of an adopted Keystone, so a change
+// of one enqueues the Keystone, and that a shared name is returned once.
+func TestKeystoneSecretIndexer_AdoptedKeystoneImportSecrets(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := testKeystone()
+	ks.Spec.Database.SecretRef.Name = "keystone-db"
+	ks.Spec.Bootstrap.AdminPasswordSecretRef.Name = "keystone-admin"
+	ks.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:        "2026.1",
+		FernetKeysSecretRef:     commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		CredentialKeysSecretRef: &commonv1.SecretRefSpec{Name: "kolla-credential-keys"},
+	}
+
+	g.Expect(keystoneSecretNameExtractor(ks)).To(Equal(
+		[]string{"keystone-db", "keystone-admin", "kolla-fernet-keys", "kolla-credential-keys"}))
+
+	ks.Spec.Adoption.CredentialKeysSecretRef = nil
+	g.Expect(keystoneSecretNameExtractor(ks)).To(Equal([]string{"keystone-db", "keystone-admin", "kolla-fernet-keys"}),
+		"an adoption without credential keys names the Fernet import only")
+
+	ks.Spec.Adoption.FernetKeysSecretRef.Name = "keystone-db"
+	g.Expect(keystoneSecretNameExtractor(ks)).To(Equal([]string{"keystone-db", "keystone-admin"}),
+		"a shared name is returned once")
 }
 
 // --- secretToKeystoneMapper indexed-lookup behaviour ---

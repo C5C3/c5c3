@@ -51,9 +51,20 @@ func (r *KeystoneReconciler) reconcileFernetKeys(ctx context.Context, children c
 	secretName := fmt.Sprintf("%s-fernet-keys", keystone.Name)
 	secretKey := client.ObjectKey{Namespace: keystone.Namespace, Name: secretName}
 
+	// An adopted Keystone follows the import Secret while its key rotation is
+	// Paused, and creates no rotation object.
+	if keyRotationPaused(keystone) {
+		return r.reconcileAdoptedFernetKeys(ctx, children, keystone, secretName)
+	}
+
 	existing := &corev1.Secret{}
 	err := children.Get(ctx, secretKey, existing)
 	if apierrors.IsNotFound(err) {
+		// An adopted Keystone never generates Fernet keys: after the release a
+		// deleted Secret is imported again.
+		if isAdopted(keystone) {
+			return r.reconcileAdoptedFernetKeys(ctx, children, keystone, secretName)
+		}
 		// Generate initial Fernet keys.
 		if err := r.createKeysSecret(ctx, children, keystone, secretName, normalizedFernetMaxActiveKeys(keystone)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("creating fernet keys secret: %w", err)
@@ -164,6 +175,25 @@ func (r *KeystoneReconciler) reconcileFernetKeys(ctx context.Context, children c
 	return ctrl.Result{}, nil
 }
 
+// reconcileAdoptedFernetKeys copies the Fernet import Secret of an adopted
+// Keystone into secretName and backs it up through the fernet-keys PushSecret
+// (reconcileAdoptedKeys). A count above the maximum names
+// spec.fernet.maxActiveKeys, which must cover the keys of the existing
+// Keystone.
+func (r *KeystoneReconciler) reconcileAdoptedFernetKeys(ctx context.Context, children client.Client,
+	keystone *keystonev1alpha1.Keystone, secretName string,
+) (ctrl.Result, error) {
+	return r.reconcileAdoptedKeys(ctx, children, keystone, importedKeysParams{
+		importSecretName: keystone.Spec.Adoption.FernetKeysSecretRef.Name,
+		targetSecretName: secretName,
+		maxKeys:          normalizedFernetMaxActiveKeys(keystone),
+		maxKeysHint:      "raise spec.fernet.maxActiveKeys to the [fernet_tokens] max_active_keys of the existing Keystone",
+		conditionType:    "FernetKeysReady",
+		importedReason:   "FernetKeysImported",
+		keyKind:          "Fernet",
+	}, fernetKeysPushSecret(keystone))
+}
+
 // ensureFernetRotationRBAC ensures the ServiceAccount, Role, and RoleBinding for
 // the Fernet rotation CronJob via the shared ensureRotationRBAC helper:
 // read-only `get` on the production fernet keys Secret and `get`+`patch` on the
@@ -195,15 +225,33 @@ func normalizedFernetMaxActiveKeys(keystone *keystonev1alpha1.Keystone) int {
 func (r *KeystoneReconciler) createKeysSecret(ctx context.Context, children client.Client,
 	keystone *keystonev1alpha1.Keystone, secretName string, numKeys int,
 ) error {
+	data, err := generateKeysData(numKeys)
+	if err != nil {
+		return err
+	}
+	return r.createKeysSecretWithData(ctx, children, keystone, secretName, data)
+}
+
+// generateKeysData returns numKeys generated Fernet-format keys under the data
+// keys 0 to numKeys-1.
+func generateKeysData(numKeys int) (map[string][]byte, error) {
 	data := make(map[string][]byte, numKeys)
 	for i := 0; i < numKeys; i++ {
 		key, err := generateFernetKey()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		data[strconv.Itoa(i)] = []byte(key)
 	}
+	return data, nil
+}
 
+// createKeysSecretWithData creates the named keys Secret with data, the
+// operator's labels and the ownership claim of keystone. An adopted Keystone
+// creates its key Secrets from the import through it.
+func (r *KeystoneReconciler) createKeysSecretWithData(ctx context.Context, children client.Client,
+	keystone *keystonev1alpha1.Keystone, secretName string, data map[string][]byte,
+) error {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      secretName,
