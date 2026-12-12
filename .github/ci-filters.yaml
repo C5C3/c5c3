@@ -274,6 +274,11 @@ tests_external_keystone:
   - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
   # Block 2c of the suite runs the preflight against the fixture.
   - 'hack/keystone-preflight.py'
+  # Block 10 deploys a Keystone that adopts the fixture's database and keys,
+  # so a change of the keystone-operator runs the suite. internal/common/**
+  # stays out for the reason hack/ci-resolve-changes.sh gives for the
+  # ControlPlane jobs.
+  - 'operators/keystone/**'
 # The autoscaling suite, the metrics-server and VPA overlays its
 # job deploys, and the shared HPA and VPA code it drives.
 tests_autoscaling:
