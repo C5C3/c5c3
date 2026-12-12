@@ -451,3 +451,216 @@ func TestReconcileFernetKeys_AdoptedReleased(t *testing.T) {
 	g.Expect(events).To(ConsistOf(ContainSubstring("Normal FernetKeysImported")))
 	g.Expect(strings.Join(events, "\n")).NotTo(ContainSubstring("FernetKeysGenerated"))
 }
+
+// TestReconcileCredentialKeys_AdoptedPausedNullKey covers an adoption without
+// credentialKeysSecretRef: an empty key Secret, CredentialKeysNullKey, and no
+// PushSecret, CronJob or generated keys. A key Secret that holds data is left
+// alone.
+func TestReconcileCredentialKeys_AdoptedPausedNullKey(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	ks := adoptedTestKeystone()
+	r := newAdoptionTestReconciler(interceptor.Funcs{}, ks)
+
+	result, err := r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{}))
+
+	target := getSecret(g, r.Client, "test-keystone-credential-keys")
+	g.Expect(target.Data).To(BeEmpty())
+	g.Expect(target.OwnerReferences).To(HaveLen(1))
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.Reason).To(Equal("CredentialKeysNullKey"))
+	g.Expect(cond.Message).To(Equal(
+		"No credential key repository is declared; Keystone encrypts credentials with the null key until key rotation is released"))
+	g.Expect(drainEvents(r)).To(BeEmpty(), "no CredentialKeysGenerated event while Paused")
+
+	err = r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-credential-keys-backup"}, &esov1alpha1.PushSecret{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no backup PushSecret for the null key")
+	err = r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-credential-rotate"}, &batchv1.CronJob{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no rotation CronJob while Paused")
+	secretAbsent(g, r.Client, credentialStagingSecretName(ks))
+	rotationRBACAbsent(g, r.Client)
+
+	held := importKeys(t, 3)
+	target.Data = held
+	g.Expect(r.Client.Update(ctx, target)).To(Succeed())
+	_, err = r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getSecret(g, r.Client, "test-keystone-credential-keys").Data).To(Equal(held),
+		"a key Secret that holds data is never touched")
+}
+
+// TestReconcileCredentialKeys_AdoptedPausedImport covers an adoption with
+// credentialKeysSecretRef: absent, empty, invalid and valid imports behave as
+// the Fernet ones, with CredentialKeysImported on success.
+func TestReconcileCredentialKeys_AdoptedPausedImport(t *testing.T) {
+	withRef := func() *keystonev1alpha1.Keystone {
+		ks := adoptedTestKeystone()
+		ks.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+		return ks
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		g := NewWithT(t)
+		ks := withRef()
+		r := newAdoptionTestReconciler(interceptor.Funcs{}, ks)
+		result, err := r.reconcileCredentialKeys(context.Background(), r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
+		cond := meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+		g.Expect(cond.Reason).To(Equal("KeyImportPending"))
+		g.Expect(cond.Message).To(ContainSubstring("kolla-credential-keys"))
+		secretAbsent(g, r.Client, "test-keystone-credential-keys")
+	})
+
+	t.Run("empty", func(t *testing.T) {
+		g := NewWithT(t)
+		ks := withRef()
+		r := newAdoptionTestReconciler(interceptor.Funcs{}, ks, importSecret("kolla-credential-keys", nil))
+		_, err := r.reconcileCredentialKeys(context.Background(), r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		cond := meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+		g.Expect(cond.Reason).To(Equal("KeyImportInvalid"))
+		g.Expect(cond.Message).To(ContainSubstring("key count out of range: got 0, want [2, 3]"))
+		secretAbsent(g, r.Client, "test-keystone-credential-keys")
+	})
+
+	t.Run("invalid", func(t *testing.T) {
+		g := NewWithT(t)
+		ks := withRef()
+		data := importKeys(t, 2)
+		data["primary"] = data["1"]
+		delete(data, "1")
+		r := newAdoptionTestReconciler(interceptor.Funcs{}, ks, importSecret("kolla-credential-keys", data))
+		_, err := r.reconcileCredentialKeys(context.Background(), r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		cond := meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+		g.Expect(cond.Reason).To(Equal("KeyImportInvalid"))
+		g.Expect(cond.Message).To(ContainSubstring(`key "primary"`))
+		g.Expect(cond.Message).NotTo(ContainSubstring(string(data["primary"])))
+		g.Expect(drainEvents(r)).To(ConsistOf(ContainSubstring("Warning KeyImportInvalid")))
+	})
+
+	t.Run("valid", func(t *testing.T) {
+		g := NewWithT(t)
+		ks := withRef()
+		data := importKeys(t, 3)
+		r := newAdoptionTestReconciler(interceptor.Funcs{}, ks, importSecret("kolla-credential-keys", data))
+		result, err := r.reconcileCredentialKeys(context.Background(), r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{}))
+		g.Expect(getSecret(g, r.Client, "test-keystone-credential-keys").Data).To(Equal(data))
+		cond := meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		g.Expect(cond.Reason).To(Equal("CredentialKeysImported"))
+		g.Expect(cond.Message).To(Equal("Credential keys follow Secret kolla-credential-keys; key rotation is paused"))
+		g.Expect(drainEvents(r)).To(ConsistOf(ContainSubstring("Normal CredentialKeysImported")))
+		g.Expect(r.Client.Get(context.Background(),
+			client.ObjectKey{Namespace: "default", Name: "test-keystone-credential-keys-backup"}, &esov1alpha1.PushSecret{})).To(Succeed())
+		err = r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-keystone-credential-rotate"}, &batchv1.CronJob{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+}
+
+// TestReconcileCredentialKeys_AdoptedReleased covers the release: an empty key
+// Secret is filled with generated keys first, then the rotation flow runs with
+// the backup PushSecret and the CronJob; imported keys stay as they are; and a
+// deleted key Secret is imported again or generated, by whether credential
+// keys are declared.
+func TestReconcileCredentialKeys_AdoptedReleased(t *testing.T) {
+	released := func(ks *keystonev1alpha1.Keystone) {
+		ks.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
+	}
+
+	t.Run("null key filled", func(t *testing.T) {
+		g := NewWithT(t)
+		ctx := context.Background()
+		ks := adoptedTestKeystone()
+		ks.Spec.CredentialKeys.MaxActiveKeys = 4
+		r := newAdoptionTestReconciler(interceptor.Funcs{}, ks)
+		_, err := r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+
+		released(ks)
+		result, err := r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
+		filled := getSecret(g, r.Client, "test-keystone-credential-keys").Data
+		g.Expect(filled).To(HaveLen(4), "spec.credentialKeys.maxActiveKeys keys")
+		g.Expect(validateRotationOutput(filled, 4, 4)).To(Succeed())
+		cond := meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+		g.Expect(cond.Reason).To(Equal("GeneratingKeys"))
+		g.Expect(drainEvents(r)).To(ConsistOf(ContainSubstring("Normal CredentialKeysGenerated")))
+
+		result, err = r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{}))
+		cond = meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+		g.Expect(cond.Reason).To(Equal("CredentialKeysAvailable"))
+		cronJob := &batchv1.CronJob{}
+		g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-credential-rotate"}, cronJob)).To(Succeed())
+		g.Expect(*cronJob.Spec.Suspend).To(BeFalse())
+		g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-credential-keys-backup"}, &esov1alpha1.PushSecret{})).To(Succeed())
+		getSecret(g, r.Client, credentialStagingSecretName(ks))
+		scriptConfigMapExists(g, r.Client, "test-keystone-credential-rotate-script-")
+		g.Expect(getSecret(g, r.Client, "test-keystone-credential-keys").Data).To(Equal(filled))
+	})
+
+	t.Run("imported keys kept", func(t *testing.T) {
+		g := NewWithT(t)
+		ctx := context.Background()
+		ks := adoptedTestKeystone()
+		ks.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+		data := importKeys(t, 2)
+		r := newAdoptionTestReconciler(interceptor.Funcs{}, ks, importSecret("kolla-credential-keys", data))
+		_, err := r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		drainEvents(r)
+
+		released(ks)
+		result, err := r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{}))
+		g.Expect(getSecret(g, r.Client, "test-keystone-credential-keys").Data).To(Equal(data))
+		g.Expect(drainEvents(r)).To(BeEmpty(), "no CredentialKeysGenerated for imported keys")
+		cond := meta.FindStatusCondition(ks.Status.Conditions, "CredentialKeysReady")
+		g.Expect(cond.Reason).To(Equal("CredentialKeysAvailable"))
+
+		g.Expect(r.Client.Delete(ctx, getSecret(g, r.Client, "test-keystone-credential-keys"))).To(Succeed())
+		result, err = r.reconcileCredentialKeys(ctx, r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
+		g.Expect(getSecret(g, r.Client, "test-keystone-credential-keys").Data).To(Equal(data),
+			"a deleted key Secret is imported again from the declared Secret")
+		g.Expect(drainEvents(r)).To(ConsistOf(ContainSubstring("Normal CredentialKeysImported")))
+	})
+
+	t.Run("deleted without a declaration generates", func(t *testing.T) {
+		g := NewWithT(t)
+		ks := adoptedTestKeystone()
+		released(ks)
+		r := newAdoptionTestReconciler(interceptor.Funcs{}, ks)
+		result, err := r.reconcileCredentialKeys(context.Background(), r.Client, ks, "cfg", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
+		g.Expect(getSecret(g, r.Client, "test-keystone-credential-keys").Data).To(HaveLen(3))
+		g.Expect(drainEvents(r)).To(ConsistOf(ContainSubstring("Normal CredentialKeysGenerated")))
+	})
+
+	t.Run("fill write fails", func(t *testing.T) {
+		g := NewWithT(t)
+		ks := adoptedTestKeystone()
+		released(ks)
+		empty := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "test-keystone-credential-keys", Namespace: "default"}}
+		r := newAdoptionTestReconciler(interceptor.Funcs{
+			Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+				return errors.New("boom")
+			},
+		}, ks, empty)
+		_, err := r.reconcileCredentialKeys(context.Background(), r.Client, ks, "cfg", "")
+		g.Expect(err).To(MatchError(ContainSubstring("filling credential keys secret test-keystone-credential-keys: boom")))
+		g.Expect(drainEvents(r)).To(BeEmpty())
+	})
+}

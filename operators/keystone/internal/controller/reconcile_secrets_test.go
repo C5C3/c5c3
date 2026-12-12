@@ -1132,6 +1132,37 @@ func TestFinalizeOpenBaoSecrets_NotFoundIsTolerated(t *testing.T) {
 	}
 }
 
+// TestFinalizeOpenBaoSecrets_AdoptedWithoutCredentialBackup verifies that an
+// adopted Keystone that never had a credential backup PushSecret (no
+// credential keys declared, key rotation Paused) completes the OpenBao
+// finalizer once the Fernet backup is purged.
+func TestFinalizeOpenBaoSecrets_AdoptedWithoutCredentialBackup(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := secretsTestScheme()
+	ks := secretsTestKeystone()
+	ks.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		KeyRotation:         keystonev1alpha1.AdoptionKeyRotationPaused,
+	}
+	fernet := backupPushSecret("test-keystone-fernet-keys-backup")
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(fernet).Build()
+	r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+	done, err := r.finalizeOpenBaoSecrets(context.Background(), r.Client, ks)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(done).To(BeFalse(), "the Fernet backup is Terminating behind the ESO finalizer")
+
+	fresh := &esov1alpha1.PushSecret{}
+	g.Expect(c.Get(context.Background(), client.ObjectKeyFromObject(fernet), fresh)).To(Succeed())
+	fresh.Finalizers = nil
+	g.Expect(c.Update(context.Background(), fresh)).To(Succeed())
+
+	done, err = r.finalizeOpenBaoSecrets(context.Background(), r.Client, ks)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(done).To(BeTrue(), "the absent credential backup does not hold the finalizer")
+}
+
 // TestFinalizeOpenBaoSecrets_IsIdempotent verifies that a second invocation
 // against a clean client produces the same outcome so operator restarts or
 // retries never block CR removal.
