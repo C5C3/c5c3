@@ -221,8 +221,13 @@ func (r *ControlPlaneReconciler) reconcileCatalogExternal(
 	}
 
 	// Project the observed imports before any early return, so an operator can see
-	// which rows resolved even while the condition reports a failure.
-	cp.Status.Catalog = &c5c3v1alpha1.CatalogStatus{Imports: catalogImportStatus(imports)}
+	// which rows resolved even while the condition reports a failure. The
+	// snapshot of a promotion is kept.
+	var adopted *c5c3v1alpha1.CatalogAdoptionSnapshot
+	if cp.Status.Catalog != nil {
+		adopted = cp.Status.Catalog.Adopted
+	}
+	cp.Status.Catalog = &c5c3v1alpha1.CatalogStatus{Imports: catalogImportStatus(imports), Adopted: adopted}
 
 	// 1. A classifiable message on an UNRESOLVED import. A resolved import is never
 	// re-classified: K-ORC leaves the last transient attempt's message on the
