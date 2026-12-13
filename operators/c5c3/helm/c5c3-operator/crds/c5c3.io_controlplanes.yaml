@@ -138,13 +138,15 @@ spec:
                   Infrastructure declares the shared backing services (database, cache)
                   that the control plane's services connect to.
 
-                  Required in Managed keystone mode (or when services.keystone is unset) and
-                  forbidden in External keystone mode. Preserving today's contract, the
-                  validating webhook rejects a non-External ControlPlane without it and the
-                  defaulting webhook materializes the omitted block; an External-mode
-                  ControlPlane manages identity against a pre-existing Keystone and provisions
-                  no backing services, so infrastructure is forbidden (phase 2 will relax this
-                  to optional). The Go field is a pointer (hence +optional at the CRD schema
+                  Required in Managed keystone mode (or when services.keystone is unset).
+                  Preserving today's contract, the validating webhook rejects a non-External
+                  ControlPlane without it and the defaulting webhook materializes the
+                  omitted block. An External-mode ControlPlane provisions no backing
+                  services, so infrastructure is admitted there only together with
+                  services.keystone.adoption: it then names the existing Keystone's database
+                  (database.host) and cache (cache.servers), which the attach check
+                  validates, and it may be added, changed and removed while the mode stays
+                  External. The Go field is a pointer (hence +optional at the CRD schema
                   layer) so External mode can omit it; the mode-conditional required/forbidden
                   rules live in the validating webhook because CEL cannot express a
                   cross-field rule spanning spec.infrastructure and spec.services.keystone.
@@ -879,10 +881,10 @@ spec:
                   webhook's controlPlaneReleaseRegexp, and release.ParseRelease in agreement
                   so a non-cadence minor (e.g. 2025.9) is rejected at every layer.
 
-                  The field stays required in both keystone modes. In External mode it is
-                  ADVISORY: no images are deployed, so the value only needs to match the
-                  external installation's release at the phase-3 managed takeover — until
-                  then it is recorded but unused by the External-mode reconciler.
+                  The field stays required in both keystone modes. In External mode no
+                  service image is deployed; the attach check of services.keystone.adoption
+                  runs in the Keystone image of this release, and an adoption requires it
+                  to equal adoption.installedRelease until key rotation is released.
                 pattern: ^\d{4}\.[12]$
                 type: string
               region:
@@ -3968,6 +3970,152 @@ spec:
                       reconciler reports KeystoneReady as not-managed. Flipping this from set to
                       nil deletes the previously-projected Keystone child.
                     properties:
+                      adoption:
+                        description: |-
+                          Adoption declares that this ControlPlane takes over the existing Keystone
+                          it uses in External mode, on the same resource. It is added in External
+                          mode together with spec.infrastructure, which names the existing
+                          database and cache, and the ControlPlane reports the attach check on
+                          AdoptionReady. Switching services.keystone.mode to Managed is admitted
+                          only while AdoptionReady is True with reason AttachValidated for the
+                          current generation. A ControlPlane cannot be created in Managed mode with
+                          it, and it cannot be added or removed once the mode is Managed.
+
+                          An adopted Keystone runs in the namespace and on the cluster of its
+                          ControlPlane, so namespace, targetClusterRef and
+                          dedicatedBackingServices are forbidden with it.
+                        properties:
+                          catalogManagement:
+                            default: Imported
+                            description: |-
+                              CatalogManagement is Imported while the identity Service, its Endpoints
+                              and the Region stay unmanaged K-ORC imports. It must stay Imported in
+                              External mode. Managed, set once in Managed mode, promotes the imports to
+                              managed K-ORC CRs that keep the existing rows, their ids and their URLs.
+                              It cannot return to Imported.
+                            enum:
+                            - Imported
+                            - Managed
+                            type: string
+                          credentialKeysSecretRef:
+                            description: |-
+                              CredentialKeysSecretRef names the import Secret that holds the credential
+                              key repository of the existing Keystone, in the ControlPlane's
+                              namespace. Unset declares that the existing Keystone has none. Immutable
+                              once services.keystone.mode is Managed.
+                            properties:
+                              key:
+                                type: string
+                              name:
+                                description: |-
+                                  Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                  subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                  fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                  database.secretRef / messaging / TLS cert refs and the c5c3
+                                  passwordSecretRef — so an empty name no longer slips through "required".
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          endpointType:
+                            default: public
+                            description: |-
+                              EndpointType is the catalog interface K-ORC uses after the switch to
+                              Managed. It must equal the effective services.keystone.external.endpointType
+                              in External mode. Immutable once services.keystone.mode is Managed.
+                            enum:
+                            - public
+                            - internal
+                            - admin
+                            type: string
+                          existingBackends:
+                            description: |-
+                              ExistingBackends lists the direct host:port addresses of the existing
+                              Keystone's backends, not the address clients use. The stop check opens a
+                              TCP connection to each and passes only when none opens: a refused, timed
+                              out, unreachable or unresolvable entry counts as silent, so a mistyped
+                              address passes the check too. Released requires at least one entry.
+                            items:
+                              maxLength: 261
+                              pattern: ^[A-Za-z0-9.-]+:[0-9]{1,5}$
+                              type: string
+                            maxItems: 16
+                            type: array
+                            x-kubernetes-list-type: atomic
+                          fernetKeysSecretRef:
+                            description: |-
+                              FernetKeysSecretRef names the import Secret that holds the Fernet key
+                              repository of the existing Keystone, in the ControlPlane's namespace. One
+                              data key per key file, named 0, 1, ... The key field is ignored.
+                              Immutable once services.keystone.mode is Managed.
+                            properties:
+                              key:
+                                type: string
+                              name:
+                                description: |-
+                                  Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                  subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                  fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                  database.secretRef / messaging / TLS cert refs and the c5c3
+                                  passwordSecretRef — so an empty name no longer slips through "required".
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          identityServiceName:
+                            description: |-
+                              IdentityServiceName filters the identity Service import by name after
+                              the switch to Managed. It must equal
+                              services.keystone.external.catalog.identityServiceName in External mode.
+                              The bounds mirror that field. Immutable once services.keystone.mode is
+                              Managed.
+                            maxLength: 255
+                            minLength: 1
+                            pattern: ^[^,]+$
+                            type: string
+                          installedRelease:
+                            description: |-
+                              InstalledRelease is the OpenStack release the existing Keystone runs,
+                              such as 2026.1. It must equal spec.openStackRelease in External mode and
+                              while keyRotation is Paused. Immutable once services.keystone.mode is
+                              Managed.
+                            pattern: ^\d{4}\.[12]$
+                            type: string
+                          keyRotation:
+                            default: Paused
+                            description: |-
+                              KeyRotation is Paused while the existing Keystone serves. It must stay
+                              Paused in External mode. Released, set once in Managed mode, waits for a
+                              stop check that finds every existingBackends entry silent before the
+                              Keystone child is released. It cannot return to Paused.
+                            enum:
+                            - Paused
+                            - Released
+                            type: string
+                        required:
+                        - fernetKeysSecretRef
+                        - installedRelease
+                        type: object
+                        x-kubernetes-validations:
+                        - message: adoption.keyRotation Released requires at least
+                            one adoption.existingBackends entry
+                          rule: '!has(self.keyRotation) || self.keyRotation != ''Released''
+                            || (has(self.existingBackends) && size(self.existingBackends)
+                            > 0)'
+                        - message: adoption.keyRotation cannot return to Paused once
+                            Released
+                          rule: '!has(oldSelf.keyRotation) || oldSelf.keyRotation
+                            != ''Released'' || (has(self.keyRotation) && self.keyRotation
+                            == ''Released'')'
+                        - message: adoption.catalogManagement cannot return to Imported
+                            once Managed
+                          rule: '!has(oldSelf.catalogManagement) || oldSelf.catalogManagement
+                            != ''Managed'' || (has(self.catalogManagement) && self.catalogManagement
+                            == ''Managed'')'
                       caBundleSecretRef:
                         description: |-
                           CABundleSecretRef optionally references a Secret carrying the private CA
@@ -4333,6 +4481,10 @@ spec:
                               K-ORC's provider-client cache keys on the parsed cloud struct only —
                               `cacert` is not part of the key — so the new trust store only takes effect
                               once the cached client expires (~token lifetime / 2).
+
+                              Forbidden together with services.keystone.adoption (CEL + webhook): after
+                              the switch to Managed, K-ORC reaches the catalog's identity endpoint with
+                              credentials that carry no CA bundle.
                             properties:
                               key:
                                 type: string
@@ -4783,6 +4935,77 @@ spec:
                     - message: services.keystone.caBundleSecretRef is forbidden when
                         services.keystone.mode is External
                       rule: '!(has(self.mode) && self.mode == ''External'') || !has(self.caBundleSecretRef)'
+                    - message: an adopted Keystone runs in the namespace and on the
+                        cluster of its ControlPlane
+                      rule: '!has(self.adoption) || (!has(self.namespace) && !has(self.targetClusterRef)
+                        && !has(self.dedicatedBackingServices))'
+                    - message: services.keystone.adoption.keyRotation must be Paused
+                        when services.keystone.mode is External
+                      rule: '!(has(self.mode) && self.mode == ''External'') || !has(self.adoption)
+                        || !has(self.adoption.keyRotation) || self.adoption.keyRotation
+                        == ''Paused'''
+                    - message: services.keystone.adoption.catalogManagement must be
+                        Imported when services.keystone.mode is External
+                      rule: '!(has(self.mode) && self.mode == ''External'') || !has(self.adoption)
+                        || !has(self.adoption.catalogManagement) || self.adoption.catalogManagement
+                        == ''Imported'''
+                    - message: services.keystone.adoption.endpointType must equal
+                        services.keystone.external.endpointType when services.keystone.mode
+                        is External
+                      rule: '!(has(self.mode) && self.mode == ''External'') || !has(self.adoption)
+                        || (has(self.adoption.endpointType) ? self.adoption.endpointType
+                        : ''public'') == (has(self.external) && has(self.external.endpointType)
+                        ? self.external.endpointType : ''public'')'
+                    - message: services.keystone.adoption.identityServiceName must
+                        equal services.keystone.external.catalog.identityServiceName
+                        when services.keystone.mode is External
+                      rule: '!(has(self.mode) && self.mode == ''External'') || !has(self.adoption)
+                        || (has(self.adoption.identityServiceName) == (has(self.external)
+                        && has(self.external.catalog) && has(self.external.catalog.identityServiceName))
+                        && (!has(self.adoption.identityServiceName) || self.adoption.identityServiceName
+                        == self.external.catalog.identityServiceName))'
+                    - message: 'services.keystone.external.caBundleSecretRef cannot
+                        be combined with services.keystone.adoption: after the switch
+                        to Managed the K-ORC credentials carry no CA bundle for the
+                        catalog''s identity endpoint'
+                      rule: '!has(self.adoption) || !has(self.external) || !has(self.external.caBundleSecretRef)'
+                    - message: services.keystone.image is forbidden while services.keystone.adoption.keyRotation
+                        is Paused
+                      rule: (has(self.mode) && self.mode == 'External') || !has(self.adoption)
+                        || (has(self.adoption.keyRotation) && self.adoption.keyRotation
+                        == 'Released') || !has(self.image)
+                    - message: services.keystone.adoption cannot be added or removed
+                        once services.keystone.mode is Managed
+                      rule: (has(oldSelf.mode) && oldSelf.mode == 'External') || has(self.adoption)
+                        == has(oldSelf.adoption)
+                    - message: services.keystone.adoption.installedRelease is immutable
+                        once services.keystone.mode is Managed
+                      rule: (has(oldSelf.mode) && oldSelf.mode == 'External') || !has(self.adoption)
+                        || !has(oldSelf.adoption) || self.adoption.installedRelease
+                        == oldSelf.adoption.installedRelease
+                    - message: services.keystone.adoption.fernetKeysSecretRef is immutable
+                        once services.keystone.mode is Managed
+                      rule: (has(oldSelf.mode) && oldSelf.mode == 'External') || !has(self.adoption)
+                        || !has(oldSelf.adoption) || self.adoption.fernetKeysSecretRef
+                        == oldSelf.adoption.fernetKeysSecretRef
+                    - message: services.keystone.adoption.credentialKeysSecretRef
+                        is immutable once services.keystone.mode is Managed
+                      rule: (has(oldSelf.mode) && oldSelf.mode == 'External') || !has(self.adoption)
+                        || !has(oldSelf.adoption) || (has(self.adoption.credentialKeysSecretRef)
+                        == has(oldSelf.adoption.credentialKeysSecretRef) && (!has(self.adoption.credentialKeysSecretRef)
+                        || self.adoption.credentialKeysSecretRef == oldSelf.adoption.credentialKeysSecretRef))
+                    - message: services.keystone.adoption.endpointType is immutable
+                        once services.keystone.mode is Managed
+                      rule: '(has(oldSelf.mode) && oldSelf.mode == ''External'') ||
+                        !has(self.adoption) || !has(oldSelf.adoption) || (has(self.adoption.endpointType)
+                        ? self.adoption.endpointType : ''public'') == (has(oldSelf.adoption.endpointType)
+                        ? oldSelf.adoption.endpointType : ''public'')'
+                    - message: services.keystone.adoption.identityServiceName is immutable
+                        once services.keystone.mode is Managed
+                      rule: (has(oldSelf.mode) && oldSelf.mode == 'External') || !has(self.adoption)
+                        || !has(oldSelf.adoption) || (has(self.adoption.identityServiceName)
+                        == has(oldSelf.adoption.identityServiceName) && (!has(self.adoption.identityServiceName)
+                        || self.adoption.identityServiceName == oldSelf.adoption.identityServiceName))
                   neutron:
                     description: |-
                       Neutron configures the network service projected by the reconciler. The
@@ -6685,6 +6908,12 @@ spec:
                         type: object
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - message: services.keystone cannot be removed while services.keystone.adoption
+                    is set and services.keystone.mode is Managed
+                  rule: '!has(oldSelf.keystone) || !has(oldSelf.keystone.adoption)
+                    || (has(oldSelf.keystone.mode) && oldSelf.keystone.mode == ''External'')
+                    || has(self.keystone)'
               sizing:
                 description: |-
                   Sizing sizes and places every component the ControlPlane creates: the
@@ -13213,12 +13442,103 @@ spec:
                       is restricted.
                     type: boolean
                 type: object
+              adoption:
+                description: |-
+                  Adoption reports the progress of services.keystone.adoption. It is nil
+                  without an adoption block.
+                properties:
+                  adminPasswordInOpenBao:
+                    description: |-
+                      AdminPasswordInOpenBao reports that the admin password moved into
+                      OpenBao: the operator's admin-password Secret, synced from OpenBao,
+                      replaced the user's Secret as the source.
+                    type: boolean
+                  attachCheckedInputs:
+                    description: |-
+                      AttachCheckedInputs is the digest of the inputs the last successful
+                      attach check ran with: the database spec, the resourceVersion of the
+                      database Secret, the cache servers and the Keystone image.
+                    maxLength: 64
+                    type: string
+                  existingKeystoneStoppedAt:
+                    description: |-
+                      ExistingKeystoneStoppedAt is the time the stop check found every
+                      adoption.existingBackends entry silent. The Keystone child is released
+                      only after it is set.
+                    format: date-time
+                    type: string
+                  keyRotation:
+                    description: KeyRotation mirrors spec.adoption.keyRotation of
+                      the Keystone child.
+                    enum:
+                    - Paused
+                    - Released
+                    type: string
+                type: object
               catalog:
                 description: |-
-                  Catalog reports the observed state of the External-mode catalog imports. It
-                  is nil in Managed mode, where the control plane creates the catalog entries
-                  rather than importing them.
+                  Catalog reports the observed state of the identity catalog imports of an
+                  External-mode or adopting ControlPlane, and the snapshot an adopting one
+                  promotes from. It is nil in Managed mode without adoption, where the
+                  control plane creates the catalog entries rather than importing them.
                 properties:
+                  adopted:
+                    description: |-
+                      Adopted is the snapshot of the resolved imports an adopting ControlPlane
+                      with adoption.catalogManagement Managed takes before it deletes the
+                      imports, and from which it creates the managed Service, Region and
+                      Endpoints. It stays after the promotion.
+                    properties:
+                      endpoints:
+                        description: |-
+                          Endpoints lists the imported identity endpoints, one per interface. An
+                          interface the existing catalog lacks has no entry and gets no managed
+                          Endpoint.
+                        items:
+                          description: CatalogAdoptedEndpoint records one imported
+                            identity endpoint.
+                          properties:
+                            id:
+                              description: ID is the OpenStack id of the endpoint.
+                              maxLength: 1024
+                              type: string
+                            interface:
+                              description: Interface is the catalog interface of the
+                                endpoint.
+                              enum:
+                              - public
+                              - internal
+                              - admin
+                              type: string
+                            url:
+                              description: URL is the URL the endpoint advertises.
+                              maxLength: 1024
+                              type: string
+                          required:
+                          - interface
+                          - url
+                          type: object
+                        maxItems: 3
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - interface
+                        x-kubernetes-list-type: map
+                      regionDescription:
+                        description: RegionDescription is the description of the imported
+                          region.
+                        maxLength: 1024
+                        type: string
+                      serviceDescription:
+                        description: ServiceDescription is the description of the
+                          imported identity service.
+                        maxLength: 1024
+                        type: string
+                      serviceName:
+                        description: ServiceName is the name of the imported identity
+                          service.
+                        maxLength: 255
+                        type: string
+                    type: object
                   imports:
                     description: |-
                       Imports lists the unmanaged K-ORC CRs importing the external identity
