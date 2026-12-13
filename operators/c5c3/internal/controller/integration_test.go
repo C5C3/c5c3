@@ -6230,7 +6230,7 @@ func TestIntegration_ExternalMode_Rejections(t *testing.T) {
 // TestIntegration_ExternalMode_TransitionsRejected verifies the keystone-mode
 // transition gating on real UPDATEs against the envtest API server: a live
 // managed ControlPlane cannot flip to External, and a live External ControlPlane
-// cannot flip to Managed.
+// without services.keystone.adoption cannot flip to Managed.
 func TestIntegration_ExternalMode_TransitionsRejected(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 
@@ -6288,7 +6288,8 @@ func TestIntegration_ExternalMode_TransitionsRejected(t *testing.T) {
 			return c.Update(ctx, fetched)
 		})
 		g.Expect(err).To(HaveOccurred())
-		g.Expect(err.Error()).To(ContainSubstring("phase-3"))
+		g.Expect(err.Error()).To(ContainSubstring(
+			"switching an External-mode ControlPlane to Managed requires services.keystone.adoption and a validated attach"))
 	})
 }
 

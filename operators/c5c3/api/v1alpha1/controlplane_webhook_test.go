@@ -2563,7 +2563,8 @@ func TestValidateUpdate_RejectsManagedToExternal(t *testing.T) {
 }
 
 // TestValidateUpdate_RejectsExternalToManaged verifies switching a live External
-// ControlPlane back to Managed is rejected with the phase-3 takeover message.
+// ControlPlane without services.keystone.adoption to Managed is rejected with
+// the message naming the adoption block and the attach check.
 func TestValidateUpdate_RejectsExternalToManaged(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}
@@ -2572,7 +2573,8 @@ func TestValidateUpdate_RejectsExternalToManaged(t *testing.T) {
 
 	_, err := w.ValidateUpdate(context.Background(), oldCP, newCP)
 	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("phase-3"))
+	g.Expect(err.Error()).To(ContainSubstring(
+		"switching an External-mode ControlPlane to Managed requires services.keystone.adoption and a validated attach"))
 }
 
 // TestValidateUpdate_RejectsExternalToNilKeystone verifies removing the keystone

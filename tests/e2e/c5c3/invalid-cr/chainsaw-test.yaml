@@ -60,7 +60,8 @@ spec:
         - check:
             ($error != null): true
             (contains($error, 'external is required when services.keystone.mode is External')): true
-  # spec.infrastructure in External mode must be rejected (webhook, cross-field).
+  # spec.infrastructure in External mode without services.keystone.adoption
+  # must be rejected (webhook, cross-field).
   - try:
     - apply:
         file: 03-external-with-infrastructure.yaml
@@ -69,6 +70,7 @@ spec:
             ($error != null): true
             (contains($error, 'infrastructure')): true
             (contains($error, 'forbidden when services.keystone.mode is External')): true
+            (contains($error, 'unless services.keystone.adoption is set')): true
   # services.horizon in External mode must be rejected (webhook, cross-field).
   - try:
     - apply:
@@ -1563,6 +1565,208 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.neutron.bgp.chassisRouterVRFID')): true
             (contains($error, 'must differ from mainRouterVRFID')): true
+  # services.keystone.adoption.installedRelease outside the release pattern must
+  # be rejected by the CRD pattern (schema).
+  - try:
+    - apply:
+        file: 177-adoption-installed-release-pattern.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.installedRelease')): true
+            (contains($error, 'should match')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # services.keystone.adoption in External mode without spec.infrastructure must
+  # be rejected (webhook, cross-field).
+  - try:
+    - apply:
+        file: 178-external-adoption-without-infrastructure.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure')): true
+            (contains($error, 'is required when services.keystone.adoption is set')): true
+  # A managed database beside an External-mode adoption must be rejected
+  # (webhook, cross-field).
+  - try:
+    - apply:
+        file: 179-adoption-database-clusterref.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.database.clusterRef')): true
+            (contains($error, 'forbidden while services.keystone.adoption is attached in External mode')): true
+            (contains($error, 'database is brownfield')): true
+  # A managed cache beside an External-mode adoption must be rejected (webhook,
+  # cross-field).
+  - try:
+    - apply:
+        file: 180-adoption-cache-clusterref.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.cache.clusterRef')): true
+            (contains($error, 'forbidden while services.keystone.adoption is attached in External mode')): true
+            (contains($error, 'cache is brownfield')): true
+  # spec.infrastructure.messaging beside an External-mode adoption must be
+  # rejected (webhook, cross-field).
+  - try:
+    - apply:
+        file: 181-adoption-messaging.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.messaging')): true
+            (contains($error, 'Keystone consumes no message bus')): true
+  # services.keystone.namespace beside an adoption must be rejected (CEL).
+  - try:
+    - apply:
+        file: 182-adoption-keystone-namespace.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'an adopted Keystone runs in the namespace and on the cluster of its ControlPlane')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # services.keystone.targetClusterRef beside an adoption must be rejected (CEL).
+  - try:
+    - apply:
+        file: 183-adoption-keystone-targetclusterref.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'an adopted Keystone runs in the namespace and on the cluster of its ControlPlane')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # services.keystone.dedicatedBackingServices beside an adoption must be
+  # rejected (CEL).
+  - try:
+    - apply:
+        file: 184-adoption-dedicated-backing-services.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'an adopted Keystone runs in the namespace and on the cluster of its ControlPlane')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # adoption.keyRotation Released in External mode must be rejected (CEL).
+  - try:
+    - apply:
+        file: 185-adoption-external-released.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.adoption.keyRotation must be Paused when services.keystone.mode is External')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # adoption.catalogManagement Managed in External mode must be rejected (CEL).
+  - try:
+    - apply:
+        file: 186-adoption-external-catalog-managed.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.adoption.catalogManagement must be Imported when services.keystone.mode is External')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # adoption.installedRelease that differs from spec.openStackRelease in External
+  # mode must be rejected (webhook, cross-field).
+  - try:
+    - apply:
+        file: 187-adoption-release-mismatch.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.installedRelease')): true
+            (contains($error, 'must equal spec.openStackRelease')): true
+  # adoption.endpointType that differs from external.endpointType must be
+  # rejected (CEL).
+  - try:
+    - apply:
+        file: 188-adoption-endpointtype-mismatch.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.adoption.endpointType must equal services.keystone.external.endpointType')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # adoption.identityServiceName that differs from
+  # external.catalog.identityServiceName must be rejected (CEL).
+  - try:
+    - apply:
+        file: 189-adoption-identityservicename-mismatch.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.adoption.identityServiceName must equal services.keystone.external.catalog.identityServiceName')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # A ControlPlane created in Managed mode with an adoption must be rejected
+  # (webhook, ValidateCreate).
+  - try:
+    - apply:
+        file: 190-adoption-managed-create.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption')): true
+            (contains($error, 'an adoption starts in External mode')): true
+  # An adoption.existingBackends entry without a port must be rejected by the
+  # CRD items pattern (schema).
+  - try:
+    - apply:
+        file: 191-adoption-backend-not-hostport.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.existingBackends[0]')): true
+            (contains($error, 'should match')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # Seventeen adoption.existingBackends entries must be rejected by the CRD
+  # MaxItems marker (schema).
+  - try:
+    - apply:
+        file: 192-adoption-backends-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.existingBackends')): true
+            (contains($error, 'must have at most 16 items')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # adoption.keyRotation Released without existingBackends must be rejected
+  # (CEL).
+  - try:
+    - apply:
+        file: 193-adoption-released-no-backends.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'adoption.keyRotation Released requires at least one adoption.existingBackends entry')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # external.caBundleSecretRef beside an adoption must be rejected (CEL).
+  - try:
+    - apply:
+        file: 194-adoption-external-ca-bundle.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.external.caBundleSecretRef cannot be combined with services.keystone.adoption')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
+  # spec.infrastructure.database.tls beside an External-mode adoption must be
+  # rejected (webhook, cross-field).
+  - try:
+    - apply:
+        file: 195-adoption-database-tls.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.database.tls')): true
+            (contains($error, 'the attach check connects with the DSN alone')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
@@ -1619,14 +1823,15 @@ spec:
     # The minimal External sketch CR must be admitted (acceptance proof).
     - apply:
         file: 17-transition-base-external.yaml
-    # Switching the live External ControlPlane to Managed is rejected with the
-    # reserved phase-3 takeover message.
+    # Switching the live External ControlPlane to Managed without
+    # services.keystone.adoption is rejected: the switch requires the adoption
+    # block and a validated attach (webhook).
     - apply:
         file: 18-transition-to-managed.yaml
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'phase-3')): true
+            (contains($error, 'requires services.keystone.adoption and a validated attach')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
@@ -1809,3 +2014,59 @@ spec:
             (contains($error, 'spec.openStackRelease')): true
             (contains($error, 'openStackRelease downgrade from')): true
             (contains($error, 'is not permitted; Keystone DB migrations are not reversible')): true
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  # Own ephemeral namespace so the accepted base persists (see the sibling
+  # transition waves).
+  name: c5c3-invalid-cr-adoption-flip
+spec:
+  steps:
+  - try:
+    # Base CR (External, adoption attached, brownfield database and cache) must
+    # be admitted. With the operator running, its attach check parks on
+    # AttachInputsMissing because the Fernet import Secret does not exist, so
+    # AdoptionReady never turns True.
+    - apply:
+        file: 196-transition-base-external-adoption.yaml
+    # The switch to Managed with nothing else changed is rejected: no attach
+    # check has validated the base's generation (webhook).
+    - apply:
+        file: 197-transition-adoption-flip-unvalidated.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.mode')): true
+            (contains($error, 'the attach check has not validated generation')): true
+    # The switch while the cache servers change is rejected (webhook).
+    - apply:
+        file: 198-transition-adoption-flip-infrastructure-changed.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure cannot change in the update that switches to Managed')): true
+    # The switch while the adoption block changes is rejected (webhook).
+    - apply:
+        file: 199-transition-adoption-flip-adoption-changed.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.adoption cannot change in the update that switches to Managed')): true
+    # The switch while spec.korc.adminCredential changes is rejected (webhook).
+    - apply:
+        file: 200-transition-adoption-flip-admin-credential-changed.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.korc.adminCredential cannot change in the update that switches to Managed')): true
+    # The switch with services.keystone.image set violates the CEL rule that
+    # keeps the installed release's image while the key rotation is Paused.
+    - apply:
+        file: 201-transition-adoption-flip-image.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.image is forbidden while services.keystone.adoption.keyRotation is Paused')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false

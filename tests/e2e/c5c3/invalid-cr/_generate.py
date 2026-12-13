@@ -68,6 +68,8 @@ LICENSE_HEADER = """\
 #                         the whole spec.namespaceAssignments block (indent 2) or ""
 #   {service_registrations}
 #                         the spec.korc.serviceRegistrations block (indent 4) or ""
+#   {korc_password_secret}
+#                         spec.korc.adminCredential.passwordSecretRef.name
 #
 # korc.adminCredential.applicationCredential is intentionally omitted: the
 # defaulting webhook materializes it (rotation.mode etc.) before the CRD's
@@ -105,7 +107,7 @@ spec:
       cloudCredentialsRef:
         cloudName: admin
       passwordSecretRef:
-        name: external-admin
+        name: {korc_password_secret}
         key: password
 {service_registrations}"""
 
@@ -324,6 +326,33 @@ VALID_DEDICATED_KEYSTONE = (
 )
 
 
+# A valid adoption block (indent 6, to be appended to a keystone body): the
+# existing Keystone runs the scaffold release and its Fernet keys sit in the
+# import Secret kolla-fernet-keys. Every adoption fixture below mutates exactly
+# one aspect of it or of the keystone body around it.
+VALID_ADOPTION = (
+    "      adoption:\n"
+    f'        installedRelease: "{VALID_RELEASE}"\n'
+    "        fernetKeysSecretRef:\n"
+    "          name: kolla-fernet-keys\n"
+)
+
+# The External keystone body with the adoption attached (indent 6). It is
+# admitted together with MANAGED_INFRA, whose brownfield database host and cache
+# servers name the existing Keystone's backing services.
+ADOPTING_EXTERNAL_KEYSTONE = VALID_EXTERNAL_KEYSTONE + VALID_ADOPTION
+
+# The Managed keystone body with the adoption attached (indent 6). A create in
+# this shape draws the webhook's External-first rule, so the placement and
+# key-rotation fixtures use it to let one CEL rule answer at the schema layer.
+ADOPTING_MANAGED_KEYSTONE = "      mode: Managed\n" + VALID_ADOPTION
+
+# The keystone body of every flip update in the adoption-flip wave (indent 6).
+# external is nulled because Chainsaw applies an UPDATE as a JSON merge patch
+# (see 18-transition-to-managed.yaml), and the adoption block repeats the base's.
+ADOPTION_FLIP_KEYSTONE = "      mode: Managed\n      external: null\n" + VALID_ADOPTION
+
+
 @dataclass(frozen=True)
 class Fixture:
     """One generated fixture (a rejection case or a transition base)."""
@@ -356,6 +385,8 @@ class Fixture:
     service_registrations: str = ""
     # The spec.namespaceAssignments block (indent 2, trailing newline) or "".
     namespace_assignments: str = ""
+    # The spec.korc.adminCredential.passwordSecretRef.name value.
+    korc_password_secret: str = "external-admin"
 
     def render(self) -> str:
         body = SCAFFOLD.format(
@@ -377,6 +408,7 @@ class Fixture:
             sizing=self.sizing,
             namespace_assignments=self.namespace_assignments,
             service_registrations=self.service_registrations,
+            korc_password_secret=self.korc_password_secret,
         )
         comment_lines = "".join(f"# {line}\n" for line in self.comment.splitlines())
         return LICENSE_HEADER + comment_lines + body
@@ -505,7 +537,11 @@ FIXTURES: tuple[Fixture, ...] = (
     ),
     Fixture(
         filename="03-external-with-infrastructure.yaml",
-        comment="spec.infrastructure set in External mode is forbidden by the webhook (cross-field).",
+        comment=(
+            "spec.infrastructure set in External mode without services.keystone.adoption is\n"
+            "forbidden by the webhook (cross-field): only an adoption names the database and\n"
+            "cache of an existing Keystone there."
+        ),
         name="cp-external-with-infra",
         infrastructure=MANAGED_INFRA,
     ),
@@ -1078,14 +1114,16 @@ FIXTURES: tuple[Fixture, ...] = (
     Fixture(
         filename="18-transition-to-managed.yaml",
         comment=(
-            "UPDATE of the accepted External base to a Managed shape is rejected with the\n"
-            "reserved phase-3 takeover message. external is explicitly nulled, not merely\n"
-            "omitted: Chainsaw applies an UPDATE as an RFC 7386 JSON merge patch, so an\n"
-            "omitted external would be RETAINED from the External base and trip the\n"
-            "intra-struct CEL rule (external forbidden in Managed mode) at CRD validation,\n"
-            "before the validating webhook's transition gate ever runs. Nulling external\n"
-            "removes the block, yielding the clean Managed shape whose only remaining\n"
-            "violation is the External->Managed transition the webhook rejects with phase-3."
+            "UPDATE of the accepted External base to a Managed shape without\n"
+            "services.keystone.adoption is rejected: the switch requires the adoption block\n"
+            "and a validated attach. external is explicitly nulled, not merely omitted:\n"
+            "Chainsaw applies an UPDATE as an RFC 7386 JSON merge patch, so an omitted\n"
+            "external would be RETAINED from the External base and trip the intra-struct\n"
+            "CEL rule (external forbidden in Managed mode) at CRD validation, before the\n"
+            "validating webhook's transition gate ever runs. Nulling external removes the\n"
+            "block, yielding the clean Managed shape whose only remaining violation is the\n"
+            "External->Managed transition the webhook rejects as requiring\n"
+            "services.keystone.adoption and a validated attach."
         ),
         name="cp-transition-b",
         keystone=(
@@ -3610,6 +3648,384 @@ FIXTURES: tuple[Fixture, ...] = (
         ),
         name="cp-transition-i",
         keystone="",
+        infrastructure=MANAGED_INFRA,
+    ),
+    # --- Keystone adoption (issue #1949, create-rejection matrix) ---
+    Fixture(
+        filename="177-adoption-installed-release-pattern.yaml",
+        comment=(
+            "services.keystone.adoption.installedRelease 2026.3 violates the CRD pattern\n"
+            "^\\d{4}\\.[12]$: OpenStack ships a .1 and a .2 release per year, so no Keystone\n"
+            "runs 2026.3."
+        ),
+        name="cp-adoption-release-pattern",
+        keystone=(
+            VALID_EXTERNAL_KEYSTONE
+            + "      adoption:\n"
+            + '        installedRelease: "2026.3"\n'
+            + "        fernetKeysSecretRef:\n"
+            + "          name: kolla-fernet-keys\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="178-external-adoption-without-infrastructure.yaml",
+        comment=(
+            "services.keystone.adoption in External mode without spec.infrastructure is\n"
+            "rejected by the webhook (cross-field): the attach check validates the database\n"
+            "and cache the block names, so there would be nothing to check."
+        ),
+        name="cp-adoption-without-infra",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+    ),
+    Fixture(
+        filename="179-adoption-database-clusterref.yaml",
+        comment=(
+            "spec.infrastructure.database.clusterRef beside an External-mode adoption is\n"
+            "rejected by the webhook: the existing Keystone's database is brownfield, so\n"
+            "the block names it by host. The database also lacks the host the webhook\n"
+            "requires, which the same response reports."
+        ),
+        name="cp-adoption-db-clusterref",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=(
+            "  infrastructure:\n"
+            "    database:\n"
+            "      clusterRef:\n"
+            "        name: openstack-db\n"
+            "      database: openstack\n"
+            "      secretRef:\n"
+            "        name: db-creds\n"
+            "    cache:\n"
+            "      backend: dogpile.cache.pymemcache\n"
+            "      servers:\n"
+            "      - mc:11211\n"
+        ),
+    ),
+    Fixture(
+        filename="180-adoption-cache-clusterref.yaml",
+        comment=(
+            "spec.infrastructure.cache.clusterRef beside an External-mode adoption is\n"
+            "rejected by the webhook: the existing Keystone's cache is brownfield, so the\n"
+            "block names it by its servers. The cache also lacks the servers the webhook\n"
+            "requires, which the same response reports."
+        ),
+        name="cp-adoption-cache-clusterref",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=(
+            "  infrastructure:\n"
+            "    database:\n"
+            "      host: db.example.com\n"
+            "      database: openstack\n"
+            "      secretRef:\n"
+            "        name: db-creds\n"
+            "    cache:\n"
+            "      backend: dogpile.cache.pymemcache\n"
+            "      clusterRef:\n"
+            "        name: openstack-memcached\n"
+        ),
+    ),
+    Fixture(
+        filename="181-adoption-messaging.yaml",
+        comment=(
+            "spec.infrastructure.messaging beside an External-mode adoption is rejected by\n"
+            "the webhook: Keystone consumes no message bus, and an External-mode\n"
+            "ControlPlane projects no service that would."
+        ),
+        name="cp-adoption-messaging",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+    ),
+    Fixture(
+        filename="182-adoption-keystone-namespace.yaml",
+        comment=(
+            "services.keystone.namespace beside an adoption violates the CEL rule: the\n"
+            "adopted Keystone runs in the ControlPlane's namespace, where the import\n"
+            "Secrets and the takeover artifacts live. The fixture is Managed so this rule\n"
+            "is the only one the schema reports."
+        ),
+        name="cp-adoption-namespace",
+        keystone=ADOPTING_MANAGED_KEYSTONE + "      namespace:\n        name: identity\n",
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="183-adoption-keystone-targetclusterref.yaml",
+        comment=(
+            "services.keystone.targetClusterRef beside an adoption violates the CEL rule:\n"
+            "the adopted Keystone runs on the ControlPlane's cluster, beside the existing\n"
+            "database it took over. The fixture is Managed so this rule is the only one\n"
+            "the schema reports."
+        ),
+        name="cp-adoption-target-cluster",
+        keystone=ADOPTING_MANAGED_KEYSTONE + "      targetClusterRef:\n        name: edge-1\n",
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="184-adoption-dedicated-backing-services.yaml",
+        comment=(
+            "services.keystone.dedicatedBackingServices beside an adoption violates the CEL\n"
+            "rule: the adopted Keystone keeps the database and cache spec.infrastructure\n"
+            "names. The fixture is Managed so this rule is the only one the schema reports."
+        ),
+        name="cp-adoption-dedicated",
+        keystone=ADOPTING_MANAGED_KEYSTONE + VALID_DEDICATED_KEYSTONE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="185-adoption-external-released.yaml",
+        comment=(
+            "services.keystone.adoption.keyRotation Released in External mode violates the\n"
+            "CEL rule: the existing Keystone still serves, so the Fernet keys stay frozen.\n"
+            "The block names a backend, so the Released-needs-backends rule stays quiet."
+        ),
+        name="cp-adoption-external-released",
+        keystone=(
+            ADOPTING_EXTERNAL_KEYSTONE
+            + "        keyRotation: Released\n"
+            + "        existingBackends:\n"
+            + "        - keystone.kolla:5000\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="186-adoption-external-catalog-managed.yaml",
+        comment=(
+            "services.keystone.adoption.catalogManagement Managed in External mode violates\n"
+            "the CEL rule: the catalog rows stay imported until the switch to Managed."
+        ),
+        name="cp-adoption-external-catalog",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE + "        catalogManagement: Managed\n",
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="187-adoption-release-mismatch.yaml",
+        comment=(
+            "services.keystone.adoption.installedRelease 2025.2 beside spec.openStackRelease\n"
+            f"{VALID_RELEASE} is rejected by the webhook (cross-field): the takeover runs the\n"
+            "release the existing Keystone runs, so its schema matches the image."
+        ),
+        name="cp-adoption-release-mismatch",
+        keystone=(
+            VALID_EXTERNAL_KEYSTONE
+            + "      adoption:\n"
+            + '        installedRelease: "2025.2"\n'
+            + "        fernetKeysSecretRef:\n"
+            + "          name: kolla-fernet-keys\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="188-adoption-endpointtype-mismatch.yaml",
+        comment=(
+            "services.keystone.adoption.endpointType internal beside the external block's\n"
+            "default public violates the CEL rule: the K-ORC credentials keep the endpoint\n"
+            "type across the switch to Managed, so both blocks name the same one."
+        ),
+        name="cp-adoption-endpoint-type",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE + "        endpointType: internal\n",
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="189-adoption-identityservicename-mismatch.yaml",
+        comment=(
+            "services.keystone.adoption.identityServiceName keystone beside an external\n"
+            "block without catalog.identityServiceName violates the CEL rule: the catalog\n"
+            "imports filter on the same service name before and after the switch."
+        ),
+        name="cp-adoption-identity-service",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE + "        identityServiceName: keystone\n",
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="190-adoption-managed-create.yaml",
+        comment=(
+            "A ControlPlane created in Managed mode with services.keystone.adoption is\n"
+            "rejected by the webhook (ValidateCreate): an adoption starts in External mode,\n"
+            "where the attach check validates the existing Keystone's backing services."
+        ),
+        name="cp-adoption-managed-create",
+        keystone=ADOPTING_MANAGED_KEYSTONE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="191-adoption-backend-not-hostport.yaml",
+        comment=(
+            "services.keystone.adoption.existingBackends entry keystone.kolla without a port\n"
+            "violates the CRD items pattern: the stop check opens a TCP connection to each\n"
+            "entry, so each names a host:port address."
+        ),
+        name="cp-adoption-backend-pattern",
+        keystone=(
+            ADOPTING_EXTERNAL_KEYSTONE
+            + "        existingBackends:\n"
+            + "        - keystone.kolla\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="192-adoption-backends-too-many.yaml",
+        comment=(
+            "Seventeen services.keystone.adoption.existingBackends entries violate the CRD\n"
+            "MaxItems marker of 16, which bounds the stop check's connection attempts."
+        ),
+        name="cp-adoption-backends-max",
+        keystone=(
+            ADOPTING_EXTERNAL_KEYSTONE
+            + "        existingBackends:\n"
+            + "        - keystone-0.kolla:5000\n"
+            + "        - keystone-1.kolla:5000\n"
+            + "        - keystone-2.kolla:5000\n"
+            + "        - keystone-3.kolla:5000\n"
+            + "        - keystone-4.kolla:5000\n"
+            + "        - keystone-5.kolla:5000\n"
+            + "        - keystone-6.kolla:5000\n"
+            + "        - keystone-7.kolla:5000\n"
+            + "        - keystone-8.kolla:5000\n"
+            + "        - keystone-9.kolla:5000\n"
+            + "        - keystone-10.kolla:5000\n"
+            + "        - keystone-11.kolla:5000\n"
+            + "        - keystone-12.kolla:5000\n"
+            + "        - keystone-13.kolla:5000\n"
+            + "        - keystone-14.kolla:5000\n"
+            + "        - keystone-15.kolla:5000\n"
+            + "        - keystone-16.kolla:5000\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="193-adoption-released-no-backends.yaml",
+        comment=(
+            "services.keystone.adoption.keyRotation Released without existingBackends\n"
+            "violates the CEL rule: the stop check that gates the release needs the\n"
+            "addresses of the existing Keystone. The fixture is Managed, so this rule is the\n"
+            "only one the schema reports and the webhook never runs."
+        ),
+        name="cp-adoption-released-no-backends",
+        keystone=ADOPTING_MANAGED_KEYSTONE + "        keyRotation: Released\n",
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="194-adoption-external-ca-bundle.yaml",
+        comment=(
+            "services.keystone.external.caBundleSecretRef beside an adoption violates the\n"
+            "CEL rule: after the switch to Managed the K-ORC credentials carry no CA bundle\n"
+            "for the catalog's identity endpoint."
+        ),
+        name="cp-adoption-ca-bundle",
+        keystone=(
+            VALID_EXTERNAL_KEYSTONE
+            + "        caBundleSecretRef:\n"
+            + "          name: keystone-ca\n"
+            + VALID_ADOPTION
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="195-adoption-database-tls.yaml",
+        comment=(
+            "spec.infrastructure.database.tls beside an External-mode adoption is rejected\n"
+            "by the webhook: the attach check connects with the DSN alone and mounts no TLS\n"
+            "material."
+        ),
+        name="cp-adoption-database-tls",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=(
+            "  infrastructure:\n"
+            "    database:\n"
+            "      host: db.example.com\n"
+            "      database: openstack\n"
+            "      secretRef:\n"
+            "        name: db-creds\n"
+            "      tls:\n"
+            "        mode: require\n"
+            "        caBundleSecretRef:\n"
+            "          name: db-ca\n"
+            "        clientCertSecretRef:\n"
+            "          name: db-client\n"
+            "    cache:\n"
+            "      backend: dogpile.cache.pymemcache\n"
+            "      servers:\n"
+            "      - mc:11211\n"
+        ),
+    ),
+    # --- transition wave J: the gated External to Managed flip
+    #     (Test: c5c3-invalid-cr-adoption-flip) ---
+    Fixture(
+        filename="196-transition-base-external-adoption.yaml",
+        comment=(
+            "Accepted base for the adoption-flip test: an External ControlPlane with the\n"
+            "adoption attached and the brownfield database and cache it names. With the\n"
+            "operator running, the attach check parks it on AttachInputsMissing, because\n"
+            "the import Secret kolla-fernet-keys does not exist; AdoptionReady never turns\n"
+            "True, which every flip below relies on or is indifferent to."
+        ),
+        name="cp-transition-j",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="197-transition-adoption-flip-unvalidated.yaml",
+        comment=(
+            "UPDATE switching the accepted base to Managed with nothing else changed is\n"
+            "rejected by the webhook: no attach check has validated the base's generation.\n"
+            "external is nulled as in 18-transition-to-managed.yaml."
+        ),
+        name="cp-transition-j",
+        keystone=ADOPTION_FLIP_KEYSTONE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="198-transition-adoption-flip-infrastructure-changed.yaml",
+        comment=(
+            "UPDATE switching the accepted base to Managed while it changes the cache\n"
+            "servers is rejected by the webhook: the switch takes over exactly the\n"
+            "coordinates the attach check validated."
+        ),
+        name="cp-transition-j",
+        keystone=ADOPTION_FLIP_KEYSTONE,
+        infrastructure=MANAGED_INFRA.replace("      - mc:11211\n", "      - mc-2:11211\n"),
+    ),
+    Fixture(
+        filename="199-transition-adoption-flip-adoption-changed.yaml",
+        comment=(
+            "UPDATE switching the accepted base to Managed while it adds\n"
+            "services.keystone.adoption.existingBackends is rejected by the webhook: the\n"
+            "adoption block the attach check saw is the one the switch takes over."
+        ),
+        name="cp-transition-j",
+        keystone=(
+            ADOPTION_FLIP_KEYSTONE
+            + "        existingBackends:\n"
+            + "        - keystone.kolla:5000\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="200-transition-adoption-flip-admin-credential-changed.yaml",
+        comment=(
+            "UPDATE switching the accepted base to Managed while it points\n"
+            "spec.korc.adminCredential at another Secret is rejected by the webhook: the\n"
+            "admin password the existing Keystone accepts is the one the takeover keeps."
+        ),
+        name="cp-transition-j",
+        keystone=ADOPTION_FLIP_KEYSTONE,
+        infrastructure=MANAGED_INFRA,
+        korc_password_secret="other-admin",
+    ),
+    Fixture(
+        filename="201-transition-adoption-flip-image.yaml",
+        comment=(
+            "UPDATE switching the accepted base to Managed with services.keystone.image set\n"
+            "violates the CEL rule: while the key rotation is Paused the adopted Keystone\n"
+            "runs the image of the installed release."
+        ),
+        name="cp-transition-j",
+        keystone=(
+            ADOPTION_FLIP_KEYSTONE
+            + "      image:\n"
+            + "        repository: ghcr.io/c5c3/keystone\n"
+            + "        tag: dev\n"
+        ),
         infrastructure=MANAGED_INFRA,
     ),
 )

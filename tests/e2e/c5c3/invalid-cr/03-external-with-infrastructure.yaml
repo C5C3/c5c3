@@ -2,7 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# spec.infrastructure set in External mode is forbidden by the webhook (cross-field).
+# spec.infrastructure set in External mode without services.keystone.adoption is
+# forbidden by the webhook (cross-field): only an adoption names the database and
+# cache of an existing Keystone there.
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
 metadata:
