@@ -1073,7 +1073,8 @@ mode (`spec.database.host`).
   `AdoptedSchemaMismatch` before any Job writes to the database. A passed
   check runs a plain `keystone-manage db_sync`, which is a no-op on a schema
   at the heads of the image.
-- **Bootstrap.** No bootstrap Job runs; see [BootstrapSpec](#bootstrapspec).
+- **Bootstrap.** No bootstrap Job and no admin password Job runs; see
+  [BootstrapSpec](#bootstrapspec).
 
 ### Releasing key rotation
 
@@ -1083,9 +1084,13 @@ and `{name}-credential-rotate`. Their `spec.suspend` follows
 operator no longer follows the import Secrets. A deleted key Secret is
 imported once more, and an empty `{name}-credential-keys` is filled with
 generated keys. Credentials the existing Keystone encrypted with the null key
-stay readable, because Keystone appends the null key when it decrypts.
+stay readable, because Keystone appends the null key when it decrypts. The
+admin password Job then applies the password of
+`spec.bootstrap.adminPasswordSecretRef`; see [BootstrapSpec](#bootstrapspec).
 Release only after the existing Keystone has stopped: from the first rotation
-on, the two Keystones no longer share their keys.
+on, the two Keystones no longer share their keys. A ControlPlane that takes
+over its Keystone runs a stop check before it projects `Released`; see
+[`services.keystone.adoption`](../c5c3/controlplane-crd.md#keystoneadoptionspec).
 
 ### Example
 
@@ -1666,9 +1671,19 @@ Configures the initial Keystone bootstrap.
 
 An adopted Keystone (`spec.adoption` set) runs no bootstrap Job in either
 `keyRotation` state: it keeps the catalog and the admin user of the existing
-Keystone, and `BootstrapReady` is `True` with reason `BootstrapSkipped`.
-`adminPasswordSecretRef` stays required, and the Secret gates `SecretsReady`,
-but the operator does not use its value.
+Keystone. While `keyRotation` is `Paused`, `BootstrapReady` is `True` with
+reason `BootstrapSkipped`, and the operator does not read the password of
+`adminPasswordSecretRef`; the Secret only gates `SecretsReady`.
+
+Once `keyRotation` is `Released`, the Job `{name}-admin-password` runs
+`keystone-manage bootstrap` for `adminUser` with the password of
+`adminPasswordSecretRef` and without URL or region flags, so the catalog
+stays as it is. Keystone sets the password when the stored hash does not
+verify it, and leaves an unchanged password alone. The Job runs again when
+the SHA-256 digest of the password changes, which is how a rotated password
+reaches the database. `BootstrapReady` reports `AdminPasswordJobInProgress`
+while it runs, `AdminPasswordJobFailed` with a Warning event when it fails,
+and `AdminPasswordApplied` with a Normal event when it turns `True`.
 
 ### PasswordRotationSpec
 
@@ -1689,10 +1704,13 @@ does not collide on a shared object.
 | `suspend` | `bool` | No | `false` | Pauses the CronJob without deleting it or any sibling resource, matching `TrustFlushSpec.suspend` semantics. |
 | `passwordLength` | `int32` | No | `32` | Number of entropy bytes requested from Python's `secrets.token_urlsafe(nbytes)`. The default 32 bytes produce a 43-character URL-safe password. Minimum 24 (`+kubebuilder:validation:Minimum=24`). |
 
-The validating webhook rejects `enabled: true` on an adopted Keystone on the
-path `spec.passwordRotation.enabled`: a rotation re-runs the bootstrap Job,
-which an adopted Keystone never runs. An adopted Keystone that bypassed the
-webhook with `enabled: true` gets no rotation resource, and
+The validating webhook rejects `enabled: true` on an adopted Keystone whose
+`spec.adoption.keyRotation` is `Paused`, on the path
+`spec.passwordRotation.enabled`: the adopted Keystone applies a changed admin
+password only after the release. Once `keyRotation` is `Released`, rotation
+is admitted, and the admin password Job carries each rotated password into
+the database. An adopted Keystone that bypassed the webhook with
+`enabled: true` while `Paused` gets no rotation resource, and
 `PasswordRotationReady` is `False` with reason `AdoptedKeystone`.
 
 ---
@@ -2272,7 +2290,7 @@ single `apierrors.NewInvalid` error. It does **not** short-circuit on the first 
 | Adoption database mode | `spec.database.clusterRef` | `field.Invalid` | `spec.adoption` is set together with `spec.database.clusterRef` (`adoption requires the brownfield database mode (spec.database.host)`). Defense-in-depth alongside the CEL XValidation rule on the spec root. |
 | Adoption starts Paused | `spec.adoption.keyRotation` | `field.Invalid` | Create only: `keyRotation` is `Released` (`an adopted Keystone starts with key rotation Paused`). Webhook-only: an update to `Released` is the release itself. |
 | Adoption release | `spec.image.tag` | `field.Invalid` | While `spec.adoption.keyRotation` is `Paused`, on create and on every update: the tag is missing, names no release (`latest`, a digest alone), or names a release other than `spec.adoption.installedRelease` (`the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused`). The tag is parsed with `release.ParseRelease`, so `2026.1-p1` matches `2026.1`. Webhook-only. The exported `ValidateAdoptionRelease` holds the rule, and the reconciler repeats it before the schema check (`AdoptedReleaseMismatch`). After the release, the existing upgrade rules apply. |
-| Adoption password rotation | `spec.passwordRotation.enabled` | `field.Forbidden` | `spec.adoption` is set and `enabled` is `true` (`password rotation re-runs the bootstrap Job, which an adopted Keystone never runs`). Webhook-only. The reconciler creates no rotation resource for such an object and sets `PasswordRotationReady=False` with reason `AdoptedKeystone`. |
+| Adoption password rotation | `spec.passwordRotation.enabled` | `field.Forbidden` | `spec.adoption` is set, `spec.adoption.keyRotation` is not `Released`, and `enabled` is `true` (`password rotation on an adopted Keystone requires spec.adoption.keyRotation Released: the adopted Keystone applies a changed admin password only after the release`). Webhook-only. The reconciler creates no rotation resource for such an object and sets `PasswordRotationReady=False` with reason `AdoptedKeystone`. |
 | Adoption transitions | `spec.adoption`, `spec.adoption.installedRelease`, `spec.adoption.fernetKeysSecretRef`, `spec.adoption.credentialKeysSecretRef`, `spec.adoption.keyRotation` | `field.Invalid` | Update only: the block is added or removed, a field changes, or `keyRotation` returns from `Released` to `Paused`. The messages equal those of the five CEL transition rules. Defense-in-depth. |
 
 **Error format:** All validation errors are returned as a structured
@@ -2454,10 +2472,11 @@ is pinned by a Chainsaw step.
 | `adoption-managed-database-rejected` | `44-adoption-managed-database.yaml` | Adoption requires the brownfield database mode (CEL) | Error containing "spec" and "adoption requires the brownfield database mode (spec.database.host)" |
 | `adoption-release-mismatch-rejected` | `45-adoption-release-mismatch.yaml` | Tag release equals `installedRelease` while `Paused` (webhook-only) | Error containing "spec.image.tag" and "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused" |
 | `adoption-starts-released-rejected` | `46-adoption-starts-released.yaml` | An adopted Keystone starts `Paused` (webhook-only) | Error containing "spec.adoption.keyRotation" and "an adopted Keystone starts with key rotation Paused" |
-| `adoption-password-rotation-rejected` | `47-adoption-password-rotation.yaml` | No password rotation on an adopted Keystone (webhook-only) | Error containing "spec.passwordRotation.enabled" and "password rotation re-runs the bootstrap Job, which an adopted Keystone never runs" |
+| `adoption-password-rotation-rejected` | `47-adoption-password-rotation.yaml` | No password rotation on an adopted Keystone while `Paused` (webhook-only) | Error containing "spec.passwordRotation.enabled" and "requires spec.adoption.keyRotation Released" |
 | `adoption-base-admitted` | `48-adoption-base.yaml` | A valid adopted Keystone is admitted | No error |
 | `immutable-adoption-installedrelease-rejected` | `49-immutable-adoption-installedrelease.yaml` | `installedRelease` is immutable (CEL transition rule) | Error containing "spec.adoption" and "adoption.installedRelease is immutable" |
 | `adoption-removed-rejected` | `50-adoption-removed.yaml` | `spec.adoption` cannot be removed (CEL transition rule) | Error containing "spec" and "adoption cannot be added or removed after creation" |
+| `adoption-paused-password-rotation-rejected` | `51-adoption-paused-password-rotation.yaml` | An update of `48-adoption-base.yaml` that enables password rotation while `Paused` (webhook-only) | Error containing "spec.passwordRotation.enabled" and "requires spec.adoption.keyRotation Released" |
 
 Steps `14`-`17` reuse the `immutable-fields` name from `13-immutable-base.yaml`,
 so each is applied as an UPDATE of the base CR and is rejected by the

@@ -47,12 +47,17 @@ All events follow these conventions:
 | `BootstrapComplete` | Normal | Bootstrap Job completes successfully | `Keystone bootstrap completed successfully` |
 | `BootstrapFailed` | Warning | Bootstrap Job fails | `Keystone bootstrap job failed: <error>` |
 | `AdminSecretInvalid` | Warning | Admin password Secret is missing, unreadable, or has an empty `password` value | `Admin password Secret openstack/keystone-admin is missing, unreadable, or has an empty "password" value` |
+| `AdminPasswordApplied` | Normal | The Job `{name}-admin-password` of an adopted Keystone whose key rotation is `Released` completes. Emitted when `BootstrapReady` turns to this reason, not on every reconcile | `The admin password of the adopted Keystone is applied` |
+| `AdminPasswordJobFailed` | Warning | The Job `{name}-admin-password` of an adopted Keystone whose key rotation is `Released` fails | `Admin password job keystone-admin-password failed: <error>` |
 
 **Source:** `reconcileBootstrap` in `reconcile_bootstrap.go`
 
-An adopted Keystone (`spec.adoption` set) runs no bootstrap Job and emits none
-of these events. Its `BootstrapReady` condition is `True` with reason
-`BootstrapSkipped`, which carries no event.
+An adopted Keystone (`spec.adoption` set) runs no bootstrap Job and emits
+neither `BootstrapComplete` nor `BootstrapFailed`. While its
+`spec.adoption.keyRotation` is `Paused`, its `BootstrapReady` condition is
+`True` with reason `BootstrapSkipped`, which carries no event. Once it is
+`Released`, the Job `{name}-admin-password` applies the admin password and
+emits `AdminPasswordApplied` or `AdminPasswordJobFailed`.
 
 ### Database Endpoint
 

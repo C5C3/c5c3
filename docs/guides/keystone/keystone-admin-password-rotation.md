@@ -94,6 +94,19 @@ The operator also watches the admin Secret directly, so an ESO write triggers
 a reconcile with **no CR edit**. During the re-run
 `BootstrapReady` transitions `False`/`BootstrapInProgress` → `True`/`BootstrapComplete`.
 
+> **Adopted Keystone.** A Keystone with `spec.adoption` runs no bootstrap Job.
+> Once its `spec.adoption.keyRotation` is `Released`, the Job
+> `{name}-admin-password` takes the bootstrap Job's place under the same digest
+> gate: it runs `keystone-manage bootstrap` for the admin user without URL or
+> region flags, and `BootstrapReady` moves from `AdminPasswordJobInProgress`
+> to `AdminPasswordApplied`. While key rotation is `Paused` no Job runs, so a
+> rotated password does not reach the database. A ControlPlane that adopted
+> its Keystone reads the admin password from the Secret
+> `spec.korc.adminCredential.passwordSecretRef` names until the admin password
+> takeover, and from `{cp}-keystone-admin-credentials`, synced from
+> `bootstrap/{namespace}/{cp}-keystone/admin`, after it (see
+> [KeystoneAdoptionSpec](../../reference/c5c3/controlplane-crd.md#keystoneadoptionspec)).
+
 > **No rollout.** Re-bootstrap reruns a Job and leaves the Keystone API
 > Deployment untouched. The running API pods keep their UIDs. The bootstrap
 > Job updates the same database the API pods serve; allow a short propagation

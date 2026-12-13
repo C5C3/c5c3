@@ -918,6 +918,15 @@ store itself, and an External-mode ControlPlane has no managed database. The
 app-credential and declared service-account paths above are still created on the
 operator's first push, as in Managed mode.
 
+**Adopted Keystone:** a ControlPlane that took over its Keystone through
+[`services.keystone.adoption`](../c5c3/controlplane-crd.md#keystoneadoptionspec)
+is never seeded either. After the switch to Managed the keystone-operator
+backs up the Fernet and credential keys as in Managed mode. Once key rotation
+is released, the takeover PushSecret `{cp}-keystone-admin-takeover` creates
+`bootstrap/{ns}/{cp}-keystone/admin` from the user's admin password Secret,
+with `updatePolicy: Replace` and `deletionPolicy: None`, and is deleted once
+the `{cp}-keystone-admin-credentials` ExternalSecret reads the password back.
+
 ### ESO Integration
 
 The ClusterSecretStore `openbao-cluster-store` connects the External Secrets Operator

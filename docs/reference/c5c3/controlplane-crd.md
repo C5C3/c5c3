@@ -221,11 +221,11 @@ status:
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `openStackRelease` | `string` | Yes | — | OpenStack release the control plane targets (e.g. `"2026.1"`). The reconciler (L2) projects this into each service CR's image tag. Must match the date-based release pattern `^\d{4}\.[12]$`, enforced by both the CRD `+kubebuilder:validation:Pattern` marker and the validating webhook. Upgrades are allowed on update, but **downgrades are rejected** (Keystone DB migrations are forward-only). Stays required in **both** keystone modes; in **External** mode it is **advisory** — no images are deployed, so the value only needs to match the external installation's release at the phase-3 managed takeover. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
+| `openStackRelease` | `string` | Yes | — | OpenStack release the control plane targets (e.g. `"2026.1"`). The reconciler (L2) projects this into each service CR's image tag. Must match the date-based release pattern `^\d{4}\.[12]$`, enforced by both the CRD `+kubebuilder:validation:Pattern` marker and the validating webhook. Upgrades are allowed on update, but **downgrades are rejected** (Keystone DB migrations are forward-only). Stays required in **both** keystone modes; in **External** mode it is **advisory** — no images are deployed — except with `services.keystone.adoption`: it must then equal `adoption.installedRelease`, and the attach check runs in the Keystone image of this release. The validating webhook rejects a value below `2026.1`, the oldest supported release, on create and on change, and warns on an unchanged one. |
 | `imagePullPolicy` | `corev1.PullPolicy` | No | `""` | Pull policy projected into `spec.image.pullPolicy` of every service CR the ControlPlane creates (Keystone, Horizon, Glance, Placement, Barbican, Neutron, Cinder, Nova) and into Keystone's `spec.federation.proxyImage.pullPolicy`. A `pullPolicy` on a `services.<service>.image` or `services.keystone.federationProxyImage` override wins for that image. Empty leaves the child's field absent, and the child's operator resolves the policy: its `--default-image-pull-policy`, else `IfNotPresent` for a digest and `Always` for a tag (see [ImageSpec](../keystone/keystone-crd.md#pull-policy-resolution)). The reconcilers assign the image on every pass, so clearing the field removes it from every child on the next reconcile. Enum `Always`, `IfNotPresent`, `Never` (schema-only, no webhook twin). Legal in External mode, where it has no effect on Keystone, which has no child. NovaCompute, OVNCentral, OVNChassis and NeutronMetadataAgent CRs are not created by the ControlPlane and keep their own setting. A child CRD older than the c5c3-operator prunes the projected `pullPolicy` without an error, so the setting holds only while the service operator charts come from the same release as the c5c3-operator chart. |
 | `region` | `string` | No | `"RegionOne"` | OpenStack region name applied across the control plane. Projected into the Keystone CR's `bootstrap.region`. Defaulted to `RegionOne` by **both** the `+kubebuilder:default` marker (normal admission) and the defaulting webhook (callers that bypass the CRD default). Bounded by pattern `^[^,]+$` and 255 characters, K-ORC's bounds on `OpenStackName` — the value is also projected into the adopted `Region` CR's `spec.resource.name`, into the `Region` import every service registration places its endpoints in, and into the `Region` import the External-mode identity `Endpoint` imports filter on. Since the field is immutable, a value the `Region` CR rejects could not be corrected in place. Immutable after create (the projected `bootstrap.region` is itself immutable). |
 | `regionDescription` | `string` | No | `""` | Description pushed into the Keystone region the ControlPlane adopts as a managed K-ORC `Region` (`{controlplane.Name}-region`). Empty keeps Keystone's description empty: K-ORC applies the spec value on every resync, so a description set by hand in Keystone is overwritten either way. A non-empty value is pushed once the region is adopted (the `Region` CR reports `status.id`); edits take effect on the next reconcile. **Mutable.** Bounded at 255 characters, K-ORC's bound on `RegionResourceSpec.Description`. **Forbidden in External mode** (webhook): no `Region` CR is adopted against a pre-existing installation. **Upgrading an existing control plane:** the `Region` CR drives the Keystone description whether or not this field is set, so the first reconcile after the upgrade **clears** a description an admin set by hand (`openstack region set ... --description`). Copy that value into `spec.regionDescription` before rolling out this version if you want to keep it; the reconciler emits a **Warning** `RegionDescriptionCleared` event on the ControlPlane when it adopts the region with this field empty on a control plane whose catalog was already registered — the upgrade case. A fresh install, whose region has no description to lose, stays silent. |
-| `infrastructure` | [`*InfrastructureSpec`](#infrastructurespec) | Conditional | managed-mode defaulted | Shared backing services (database, cache) the control plane's services connect to. **Required** when `services.keystone.mode` is `Managed` (or unset, or `services.keystone` unset) — the defaulting webhook materializes a managed-mode `database`/`cache` when omitted, and the validating webhook rejects a non-External ControlPlane without it. **Forbidden** in **External** mode (an External ControlPlane provisions no backing services; phase 2 relaxes this to optional). The mode-conditional required/forbidden rule is webhook-enforced because CEL cannot span `spec.infrastructure` and `spec.services.keystone`; see [InfrastructureSpec](#infrastructurespec) and [Validation Rules](#validation-rules). |
+| `infrastructure` | [`*InfrastructureSpec`](#infrastructurespec) | Conditional | managed-mode defaulted | Shared backing services (database, cache) the control plane's services connect to. **Required** when `services.keystone.mode` is `Managed` (or unset, or `services.keystone` unset) — the defaulting webhook materializes a managed-mode `database`/`cache` when omitted, and the validating webhook rejects a non-External ControlPlane without it. In **External** mode it is **forbidden** unless `services.keystone.adoption` is set, and **required** with it: it then names the brownfield database and cache of the existing Keystone that the attach check validates, and nothing is provisioned (see [KeystoneAdoptionSpec](#keystoneadoptionspec)). The mode-conditional required/forbidden rule is webhook-enforced because CEL cannot span `spec.infrastructure` and `spec.services.keystone`; see [InfrastructureSpec](#infrastructurespec) and [Validation Rules](#validation-rules). |
 | `services` | [`ServicesSpec`](#servicesspec) | Yes | — | Per-service configuration projected into the individual service CRs. |
 | `sizing` | [`*ControlPlaneSizingSpec`](#sizingspec) | No | `nil` (the `Standard` profile) | Sizes and places every component the ControlPlane creates: the service API, worker, and Job pods, the Keystone federation proxy, and the managed backing services. A built-in profile (`Minimal` or `Standard`), overlaid by a referenced cluster-scoped [`SizingProfile`](#sizingprofile), overlaid by the values set here. Unset resolves to `Standard`, which projects the same children as before the field existed. **Forbidden in External mode** (webhook). See [SizingSpec](#sizingspec). |
 | `globalPolicyOverrides` | [`*commonv1.PolicySpec`](../keystone/keystone-crd.md#policyspec) | No | `nil` | oslo.policy overrides applied across every service in the control plane. Per-service overrides (e.g. `services.keystone.policyOverrides`) take precedence over these global rules when both are set. |
@@ -521,7 +521,10 @@ managed-vs-brownfield split of the infrastructure specs at the service level:
 In **External** mode every managed-only field below (`image`,
 `policyOverrides`, `extraConfig`, `rotationInterval`, `gateway`,
 `publicEndpoint`) is **forbidden**, as is `spec.sizing`, and the typed
-[`external`](#externalkeystonespec) block is **required**. These intra-struct
+[`external`](#externalkeystonespec) block is **required**. An External-mode
+ControlPlane that declares [`adoption`](#keystoneadoptionspec) also carries
+`spec.infrastructure` and can switch to `Managed` once the attach check passed;
+that switch is the only admitted mode change. These intra-struct
 rules are enforced by type-level CEL `XValidation` rules (so they hold at the
 CRD schema layer even when the
 validating webhook is bypassed) and mirrored by the validating webhook; see
@@ -544,6 +547,104 @@ validating webhook is bypassed) and mirrored by the validating webhook; see
 | `namespace` | [`*ServiceNamespaceSpec`](#service-namespaces) | No | `nil` (placed in the ControlPlane's namespace) | Places the Keystone service — and the backing services, secret store, and credential material that follow it — in a namespace of its own. Create-only. Forbidden in External mode (CEL + webhook): no Keystone workload is deployed, so there is nothing to place. See [Service Namespaces](#service-namespaces). |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | No | `nil` (the local cluster the operator runs on) | Places the Keystone service, and the backing services, secret store, and credential material that follow it, on a registered target cluster. The projected `Keystone` CR stays on the management cluster and carries the ref verbatim, so the keystone operator is what writes the workload to the target. Requires a `namespace` block of its own, plus a `publicEndpoint` or a `gateway` so the identity catalog advertises an address other clusters resolve (webhook). Create-only: the validating webhook freezes the ref after creation. Forbidden in External mode (CEL + webhook): no Keystone workload is deployed, so there is nothing to place. See [ControlPlane placement](../target-clusters.md#controlplane-placement). |
 | `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the container's system trust store) | The private CA bundle the operator verifies a **placed** Keystone's `publicEndpoint` with. K-ORC stays on the management cluster and dials that endpoint over `https` on every mint and re-mint, so a target published with a cert-manager-issued private CA needs its anchor here — the bundle is read from the ControlPlane's **own** namespace and projected verbatim as the inline `cacert` key into both K-ORC credentials Secrets, exactly as `external.caBundleSecretRef` is. `key` defaults to `ca.crt` (webhook-only). It reaches K-ORC and nothing else, so it is forbidden while any declared service does **not** share Keystone's target cluster: such a service dials the same endpoint through `[keystone_authtoken]`, which carries no option for a trust anchor. Placing Keystone away from a service therefore requires a publicly trusted certificate on its endpoint. Also forbidden without `targetClusterRef` (a co-located Keystone is reached over its in-cluster Service URL, which performs no TLS handshake for a bundle to verify) and forbidden in External mode (CEL + webhook), where `external.caBundleSecretRef` is the field. |
+| `adoption` | [`*KeystoneAdoptionSpec`](#keystoneadoptionspec) | No | `nil` | Takes over the existing Keystone this ControlPlane uses in External mode, on the same resource. Added in External mode together with `spec.infrastructure`; the switch of `mode` to `Managed` is admitted only while `AdoptionReady` is `True` with reason `AttachValidated` for the current generation. A ControlPlane cannot be created in Managed mode with it, and once the mode is `Managed` it can be neither added nor removed. `namespace`, `targetClusterRef` and `dedicatedBackingServices` are forbidden with it (CEL + webhook). |
+
+## KeystoneAdoptionSpec
+
+Declares the existing Keystone a ControlPlane takes over on the same resource,
+under `services.keystone.adoption`. The existing Keystone keeps serving until
+the takeover releases it. Its database, cache and key repositories become the
+adopted Keystone child's, so its tokens, credentials, users and catalog rows
+stay valid across the takeover.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `installedRelease` | `string` | Yes | — | The OpenStack release the existing Keystone runs, such as `2026.1`. Pattern `^\d{4}\.[12]$`. Must equal `spec.openStackRelease` in External mode and while `keyRotation` is `Paused` (webhook). Immutable once the mode is `Managed`. |
+| `fernetKeysSecretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | — | The import Secret that holds the Fernet key repository of the existing Keystone, in the ControlPlane's namespace: one data key per key file, named `0`, `1`, ... The `key` field is ignored. Immutable once the mode is `Managed`. |
+| `credentialKeysSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` | The import Secret that holds the credential key repository of the existing Keystone, in the ControlPlane's namespace. Unset declares that the existing Keystone has none. Immutable once the mode is `Managed`. |
+| `keyRotation` | `string` (`Paused` \| `Released`) | No | `Paused` | `Paused` while the existing Keystone serves; it must stay `Paused` in External mode. `Released`, set once in Managed mode, requires at least one `existingBackends` entry and waits for the stop check before the Keystone child is released. It cannot return to `Paused`. |
+| `existingBackends` | `[]string` | Conditional | `nil` | The direct `host:port` addresses of the existing Keystone's backends, not the address clients use. Item Pattern `^[A-Za-z0-9.-]+:[0-9]{1,5}$`, item MaxLength 261, MaxItems 16, `listType=atomic`. Required by `keyRotation: Released`. See [The stop check](#the-stop-check). |
+| `catalogManagement` | `string` (`Imported` \| `Managed`) | No | `Imported` | `Imported` while the identity `Service`, its `Endpoint`s and the `Region` stay unmanaged K-ORC imports; it must stay `Imported` in External mode. `Managed`, set once in Managed mode, promotes the imports to managed K-ORC CRs with `onDelete: detach` that keep the existing rows, their ids and their URLs. It cannot return to `Imported`. |
+| `endpointType` | `string` (`public` \| `internal` \| `admin`) | No | `public` | The catalog interface K-ORC uses after the switch to Managed. Must equal the effective `external.endpointType` in External mode. Immutable once the mode is `Managed`. |
+| `identityServiceName` | `string` | No | `""` | Filters the identity `Service` import by name after the switch to Managed. Must equal `external.catalog.identityServiceName` in External mode, and carries the same bounds (MinLength 1, MaxLength 255, Pattern `^[^,]+$`). Immutable once the mode is `Managed`. |
+
+The defaulting webhook writes the three defaults in both modes, so the stored
+block is the same before and after the switch to Managed, and the switch
+compares it as a whole.
+
+### The takeover in five spec changes
+
+Each step is one edit of the ControlPlane, admitted by its own rule and
+reported on [`AdoptionReady`](#adoptionready):
+
+1. **Attach.** An External-mode ControlPlane gains `services.keystone.adoption`
+   and `spec.infrastructure`, which names the existing database (`host`, no
+   `clusterRef`, no `tls`) and cache (`servers`, no `clusterRef`) and no
+   `messaging`. Both can be added, changed and removed together while the mode
+   stays External. The attach check runs two Jobs in the Keystone image of
+   `spec.openStackRelease`: `keystone-manage db_sync --check` against the
+   database, and a memcached `version` request to every cache server.
+   `AdoptionReady` turns `True/AttachValidated` once both pass.
+2. **Switch to Managed.** One update sets `services.keystone.mode` to
+   `Managed`, drops the `external` block, and changes nothing else that the
+   gate compares (see
+   [Update-only immutability rules](#update-only-immutability-rules)). The
+   webhook admits it only while `AdoptionReady` is `True/AttachValidated` at
+   the generation of the old object. The ControlPlane projects a Keystone
+   child with `spec.adoption`, key rotation `Paused`; K-ORC keeps the external
+   URL until the child is Ready and then authenticates against it at
+   `endpointType`. The catalog stays imported. `AdoptionReady` reports
+   `KeyRotationPaused`.
+3. **Stop the existing Keystone** outside the ControlPlane, and list its
+   backends in `existingBackends`.
+4. **Release.** `keyRotation: Released` runs the stop check. Once it finds
+   every backend silent, the child is released: its rotation CronJobs start,
+   its admin password Job applies the admin password, and the admin password
+   moves into OpenBao at `bootstrap/{namespace}/{name}-keystone/admin` (only
+   for the admin identity `admin`/`admin`/`Default`, the only one
+   `keystone-manage bootstrap` sets). `AdoptionReady` turns
+   `True/KeyRotationReleased`.
+5. **Hand over the catalog.** `catalogManagement: Managed` snapshots the
+   resolved imports into `status.catalog.adopted`, deletes the imports and
+   creates managed `Service`, `Region` and `Endpoint` CRs with
+   `onDelete: detach` under the same names. `CatalogReady` turns
+   `True/CatalogRegistered`.
+
+### The stop check
+
+The Job `{name}-keystone-stop-check` opens a TCP connection to every
+`existingBackends` entry within 5 seconds and passes only when none opens. A
+refused connection, a timeout, an unreachable network and a name that does not
+resolve all count as silent. **A mistyped address therefore passes the check
+as well**, and so does an address that is not a backend of the existing
+Keystone at all: the check proves only that the listed addresses do not
+answer. List the addresses of the processes that serve the existing Keystone,
+such as the API containers on each controller, not a load balancer or a
+Kubernetes Service in front of them, and verify them before setting
+`Released`. A failed check runs again every 30 seconds until every entry is
+silent.
+
+### What an adoption excludes
+
+| Field | Rule | Reason |
+| --- | --- | --- |
+| `services.keystone.namespace`, `targetClusterRef`, `dedicatedBackingServices` | Forbidden (CEL + webhook) | An adopted Keystone runs in the namespace and on the cluster of its ControlPlane, where the import Secrets and the attach check live. |
+| `services.keystone.external.caBundleSecretRef` | Forbidden (CEL + webhook) | After the switch to Managed the K-ORC credentials carry no CA bundle for the catalog's identity endpoint, so an existing Keystone published behind a private CA would lose its trust anchor at the switch. |
+| `spec.infrastructure.database.tls` | Forbidden in External mode (webhook) | The attach check connects with the DSN alone and mounts no TLS material, so it cannot validate a database that requires TLS. |
+| `spec.infrastructure.database.clusterRef`, `cache.clusterRef` | Forbidden in External mode (webhook) | The existing Keystone's database and cache are brownfield; a `clusterRef` would provision a new, empty instance. |
+| `spec.infrastructure.messaging` | Forbidden in External mode (webhook) | Keystone consumes no message bus. |
+| `services.keystone.image` | Forbidden while `keyRotation` is `Paused` (CEL + webhook) | The adopted Keystone runs the image of `installedRelease` until the release; an upgrade waits until the existing Keystone has stopped. |
+
+### Downgrade
+
+A downgrade of the c5c3-operator is supported only while the ControlPlane is
+External, and only after `services.keystone.adoption` and
+`spec.infrastructure` are removed. An older webhook prunes the adoption block
+it does not know and rejects every update of an External ControlPlane that
+still carries `spec.infrastructure`, the removal of the finalizer included.
+After the switch to Managed no downgrade is supported: an older operator's
+projection omits the Keystone child's `spec.adoption`, which the Keystone CEL
+rule rejects, so the projection fails and the child keeps serving as it is.
 
 ---
 
@@ -3020,7 +3121,8 @@ the kind/name and applies it.
 | `updatePhase` | [`UpdatePhase`](#updatephase) | Current phase of a control-plane release update. Written on every status update; fixed at `Idle` in the current implementation because the release-update state machine is reserved (the other `UpdatePhase` values are not yet set). |
 | `services` | `[]ServiceStatus` | Per-service readiness of the projected service CRs. A `listType=map` list keyed by `name`, so per-service entries merge under server-side apply and can grow per-service conditions cleanly. Written on every status update with one entry per managed service in a stable order — `keystone`, `horizon`, `glance`, `placement`, `barbican`, `neutron`, `cinder`, then `nova` — each present only when its `spec.services.<svc>` is set. Each entry's `ready` mirrors the matching `KeystoneReady` / `HorizonReady` / `GlanceReady` / `PlacementReady` / `BarbicanReady` / `NeutronReady` / `CinderReady` / `NovaReady` condition. Its `release` is the release the child reports installed: the child's `status.installedRelease` for the seven database services, and for Horizon the image tag of the generation the child last reported `Ready` for. It stays empty until the child reports one and for a Keystone in External mode, and a failed child read keeps the value written before. An unmanaged service is omitted rather than reported. See [ServiceStatus](#servicestatus). |
 | `adminApplicationCredential` | [`*AdminApplicationCredentialStatus`](#adminapplicationcredentialstatus) | Observed state of the K-ORC admin application credential. |
-| `catalog` | [`*CatalogStatus`](#catalogstatus) | Observed state of the External-mode catalog imports. Nil in Managed mode, where the control plane creates the catalog entries rather than importing them. See [CatalogStatus](#catalogstatus). |
+| `catalog` | [`*CatalogStatus`](#catalogstatus) | Observed state of the catalog imports of an External-mode or adopting ControlPlane, and the snapshot an adopting one promotes from. Nil in Managed mode without an adoption, where the control plane creates the catalog entries rather than importing them. See [CatalogStatus](#catalogstatus). |
+| `adoption` | [`*KeystoneAdoptionStatus`](#keystoneadoptionstatus) | Progress of `services.keystone.adoption`. Nil without an adoption block. |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
 
 > **`updatePhase` vs the Keystone CRD's `upgradePhase`.** These field names are
@@ -3071,8 +3173,9 @@ Reports the observed state of the K-ORC admin application credential.
 
 ### CatalogStatus
 
-Reports how the External-mode identity catalog imports resolved. Nil in Managed
-mode. It is the operator-visible answer to *"did the ControlPlane find the
+Reports how the identity catalog imports of an External-mode or adopting
+ControlPlane resolved, and the snapshot an adopting one promotes from. Nil in
+Managed mode without an adoption. It is the operator-visible answer to *"did the ControlPlane find the
 catalog it was pointed at?"* — the aggregate [`CatalogReady`](#catalogready)
 condition says whether they all resolved, this list says which ones did.
 
@@ -3082,6 +3185,16 @@ import is reported as `resolved: false` rather than omitted.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `imports` | [`[]CatalogImportStatus`](#catalogimportstatus) | No | The unmanaged K-ORC CRs importing the external identity service, the region `spec.region` names (`{controlplane.Name}-region`), and the identity endpoint interfaces in that region. A `listType=map` list keyed by `name`. |
+| `adopted` | [`*CatalogAdoptionSnapshot`](#catalogadoptionsnapshot) | No | The snapshot of the resolved imports an adopting ControlPlane with `adoption.catalogManagement: Managed` records before it deletes any import, and from which it creates the managed `Service`, `Region` and `Endpoint`s. It stays after the promotion. |
+
+### CatalogAdoptionSnapshot
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `serviceName` | `string` | No | The name of the imported identity service. MaxLength 255. |
+| `serviceDescription` | `string` | No | The description of the imported identity service. MaxLength 1024. |
+| `regionDescription` | `string` | No | The description of the imported region. MaxLength 1024. |
+| `endpoints` | `[]CatalogAdoptedEndpoint` | No | One entry per imported identity endpoint, keyed by `interface` (`listType=map`, MaxItems 3): `interface`, the `url` it advertises (MaxLength 1024) and its OpenStack `id`. An interface the existing catalog lacks has no entry and gets no managed `Endpoint`. |
 
 ### CatalogImportStatus
 
@@ -3092,6 +3205,15 @@ import is reported as `resolved: false` rather than omitted.
 | `interface` | `string` (`public` \| `internal` \| `admin`) | No | The catalog interface of an imported `Endpoint`; empty for the `Service` and `Region` imports. |
 | `resolved` | `bool` | Yes | Whether K-ORC matched this import against a live catalog entry (its `Available` condition is `True` for the CR's current generation). |
 | `id` | `string` | No | The OpenStack id K-ORC resolved the import to; for the `Region` import that is the Keystone region id (`RegionOne`). Empty while the import is unresolved. |
+
+### KeystoneAdoptionStatus
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `attachCheckedInputs` | `string` | No | The SHA-256 digest of the inputs the last successful attach check ran with: the database spec, the `resourceVersion` of the database Secret, the cache servers and the Keystone image. MaxLength 64. |
+| `keyRotation` | `string` (`Paused` \| `Released`) | No | Mirrors `spec.adoption.keyRotation` of the Keystone child. |
+| `existingKeystoneStoppedAt` | `*metav1.Time` | No | The time the stop check found every `existingBackends` entry silent. The Keystone child is released only after it is set. |
+| `adminPasswordInOpenBao` | `bool` | No | The admin password moved into OpenBao: the operator's `{name}-keystone-admin-credentials` Secret, synced from OpenBao, replaced the user's Secret as the source for K-ORC and the Keystone child. |
 
 ### NamespaceAssignmentStatus
 
@@ -3323,6 +3445,20 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.services.keystone.external.caBundleSecretRef.name` | MinLength 1 (shared `SecretRefSpec` marker) |
 | `spec.services.keystone.caBundleSecretRef.name` | MinLength 1 (shared `SecretRefSpec` marker) |
 | `spec.services.keystone.databaseCredentialsMode` | Enum: `Static`, `Dynamic` |
+| `spec.services.keystone.adoption.installedRelease` | Required; Pattern `^\d{4}\.[12]$` |
+| `spec.services.keystone.adoption.keyRotation` | Enum: `Paused`, `Released`; schema default `Paused` |
+| `spec.services.keystone.adoption.catalogManagement` | Enum: `Imported`, `Managed`; schema default `Imported` |
+| `spec.services.keystone.adoption.endpointType` | Enum: `public`, `internal`, `admin`; schema default `public` |
+| `spec.services.keystone.adoption.identityServiceName` | MinLength 1; MaxLength 255; Pattern `^[^,]+$` (the bounds of `external.catalog.identityServiceName`) |
+| `spec.services.keystone.adoption.existingBackends` | `listType=atomic`; MaxItems 16; item MaxLength 261; item Pattern `^[A-Za-z0-9.-]+:[0-9]{1,5}$` |
+| `spec.services.keystone.adoption` (CEL) | `keyRotation` `Released` without an `existingBackends` entry → "adoption.keyRotation Released requires at least one adoption.existingBackends entry" |
+| `spec.services.keystone.adoption` (CEL, transition) | `keyRotation` back from `Released` → "adoption.keyRotation cannot return to Paused once Released"; `catalogManagement` back from `Managed` → "adoption.catalogManagement cannot return to Imported once Managed". Both hold in every mode |
+| `spec.services.keystone` (CEL) | `adoption` with `namespace`, `targetClusterRef` or `dedicatedBackingServices` → "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane" |
+| `spec.services.keystone` (CEL) | In External mode: `adoption.keyRotation` not `Paused` → "services.keystone.adoption.keyRotation must be Paused when services.keystone.mode is External"; `adoption.catalogManagement` not `Imported` → "services.keystone.adoption.catalogManagement must be Imported when services.keystone.mode is External"; `adoption.endpointType` or `adoption.identityServiceName` unlike its `external` twin → "services.keystone.adoption.endpointType must equal services.keystone.external.endpointType when services.keystone.mode is External" / "services.keystone.adoption.identityServiceName must equal services.keystone.external.catalog.identityServiceName when services.keystone.mode is External" |
+| `spec.services.keystone` (CEL) | `adoption` with `external.caBundleSecretRef` → "services.keystone.external.caBundleSecretRef cannot be combined with services.keystone.adoption: after the switch to Managed the K-ORC credentials carry no CA bundle for the catalog's identity endpoint" |
+| `spec.services.keystone` (CEL) | Outside External mode, `image` while `adoption.keyRotation` is `Paused` → "services.keystone.image is forbidden while services.keystone.adoption.keyRotation is Paused" |
+| `spec.services.keystone` (CEL, transition) | Once the old object is Managed: adding or removing `adoption` → "services.keystone.adoption cannot be added or removed once services.keystone.mode is Managed"; a changed `installedRelease`, `fernetKeysSecretRef`, `credentialKeysSecretRef`, `endpointType` or `identityServiceName` → "services.keystone.adoption.{field} is immutable once services.keystone.mode is Managed". An External old object admits every change |
+| `spec.services` (CEL, transition) | Once the old object is Managed with `services.keystone.adoption`: removing `services.keystone` → "services.keystone cannot be removed while services.keystone.adoption is set and services.keystone.mode is Managed". The rule on `spec.services.keystone` does not run for a removed block |
 | `spec.services.{keystone,horizon,glance,placement,barbican,neutron,cinder,nova}.targetClusterRef.name` | MinLength 1; Pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` — a DNS-1123 subdomain, from the shared `commonv1.TargetClusterRefSpec` markers, so a name no registration Secret could carry is refused before the resolver ever sees it |
 | `spec.services.neutron.bgp.mainRouterVRFID`, `.chassisRouterVRFID` | Minimum 1; Maximum 4294967295; schema defaults `42` and `10` (copied from the Neutron CRD) |
 | `spec.services.neutron.mtu.physicalNetwork`, `.nodeNetwork` | Minimum 68; Maximum 65535 (copied from the Neutron CRD) |
@@ -3462,7 +3598,8 @@ short-circuit on the first error.
 | Dashboard session block | `spec.services.horizon.session.backend`, `spec.services.horizon.extraConfig[SESSION_ENGINE]`, `[SESSION_CACHE_ALIAS]`, `[CACHES]` | `field.NotSupported` / `field.Forbidden` | Delegated to `horizonv1alpha1.ValidateSession`, the validator the Horizon webhook runs on its own `spec.session`. It repeats the Enum and, while the block is set, rejects `extraConfig.SESSION_ENGINE`, and with backend `Cache` also `SESSION_CACHE_ALIAS` and `CACHES`, whose override drops the `sessions` alias. The webhook passes `DefaultCacheBackend`, the backend the projection always writes, so the cache-backend rule cannot fire here. Without this mirror the child's webhook would reject the projection and `HorizonReady` would turn `False` with reason `HorizonProjectionRejected`. The `extraConfig` rules are **Webhook-only.** |
 | Gateway hostname is a usable DNS name | `spec.services.{keystone,horizon}.gateway.hostname` | `field.Invalid` | A wildcard, an embedded port, a path, a scheme, a control character, or over 253 characters. Each shape either breaks the browser-facing origins derived from the hostname or overruns the children's own `MaxLength` markers on those origins. |
 | External block forbidden in non-External mode | `spec.services.keystone.external` | `field.Forbidden` | `external` set while `mode` is not `External`. Defense-in-depth mirror of the CEL rule. |
-| Infrastructure forbidden in External mode | `spec.infrastructure` | `field.Forbidden` | `spec.infrastructure` set while `mode: External`. **Cross-field, webhook-only** — CEL cannot span `spec.infrastructure` and `spec.services.keystone` (phase 2 relaxes this to optional). |
+| Infrastructure forbidden in External mode | `spec.infrastructure` | `field.Forbidden` | `spec.infrastructure` set while `mode: External` and `services.keystone.adoption` unset: "forbidden when services.keystone.mode is External unless services.keystone.adoption is set (…)". **Cross-field, webhook-only** — CEL cannot span `spec.infrastructure` and `spec.services.keystone`. |
+| Infrastructure required with an adoption | `spec.infrastructure` | `field.Required` | `services.keystone.adoption` set in External mode without `spec.infrastructure`: "is required when services.keystone.adoption is set (it names the database and cache of the existing Keystone the attach check validates)". **Cross-field, webhook-only.** |
 | Region description forbidden in External mode | `spec.regionDescription` | `field.Forbidden` | `spec.regionDescription` set while `mode: External`. No `Region` CR is adopted against a pre-existing installation, so the description would be silently inert. **Cross-field, webhook-only.** |
 | Horizon forbidden in External mode | `spec.services.horizon` | `field.Forbidden` | `services.horizon` set while `mode: External` (P2 — Horizon needs its own External-mode design). **Cross-field, webhook-only.** |
 | Infrastructure required in non-External mode | `spec.infrastructure` | `field.Required` | `spec.infrastructure` unset while the keystone mode is not `External` (Managed, unset mode, or `services.keystone` unset). Preserves today's contract now the Go field is an optional pointer. **Webhook-only.** |
@@ -3575,6 +3712,25 @@ edit, so an unresolvable name surfaces per CR as a `TargetClusterUnavailable`
 condition and converges once the cluster is engaged, instead of rejecting a
 ControlPlane the operator can still reconcile later. See
 [When the name does not resolve](../target-clusters.md#when-the-name-does-not-resolve).
+
+#### Adoption rules
+
+`validateKeystoneAdoption` repeats the markers and the single-object CEL rules
+of [`services.keystone.adoption`](#keystoneadoptionspec) with their messages,
+and adds the rules that span `spec.infrastructure` or `spec.openStackRelease`,
+which CEL on the Keystone block cannot read. The suffix `{attached}` stands for
+"while services.keystone.adoption is attached in External mode".
+
+| Rule | Field Path | Error Type | Condition |
+| --- | --- | --- | --- |
+| Adoption starts in External mode | `spec.services.keystone.adoption` | `field.Forbidden` | **Create only.** The adoption is set on a ControlPlane created outside External mode: "an adoption starts in External mode; create the ControlPlane with services.keystone.mode External and switch to Managed once AdoptionReady is True with reason AttachValidated". **Webhook-only.** |
+| Installed release equals the release | `spec.services.keystone.adoption.installedRelease` | `field.Invalid` | In External mode, `installedRelease` differs from `spec.openStackRelease`: "must equal spec.openStackRelease \"{release}\" when services.keystone.mode is External". **Webhook-only.** |
+| Release frozen while Paused | `spec.openStackRelease` | `field.Invalid` | Outside External mode with `keyRotation` `Paused`, the release differs from `installedRelease`: "must equal services.keystone.adoption.installedRelease \"{release}\" while services.keystone.adoption.keyRotation is Paused". **Webhook-only.** |
+| Existing database | `spec.infrastructure.database.host`, `.clusterRef`, `.tls` | `field.Required` / `field.Forbidden` | In External mode: `host` empty ("is required{attached}: it names the existing Keystone's database"), `clusterRef` set ("forbidden{attached}: the existing Keystone's database is brownfield"), or `tls` set ("spec.infrastructure.database.tls is not supported{attached}: the attach check connects with the DSN alone and mounts no TLS material"). **Webhook-only.** |
+| Existing cache | `spec.infrastructure.cache.servers`, `.clusterRef` | `field.Required` / `field.Forbidden` | In External mode: no `servers` ("is required{attached}: it names the existing Keystone's cache"), or `clusterRef` set ("forbidden{attached}: the existing Keystone's cache is brownfield"). **Webhook-only.** |
+| No message bus | `spec.infrastructure.messaging` | `field.Forbidden` | In External mode the block is set: "forbidden{attached}: Keystone consumes no message bus". **Webhook-only.** |
+| Field shapes | `spec.services.keystone.adoption.{installedRelease,fernetKeysSecretRef.name,credentialKeysSecretRef.name,existingBackends,identityServiceName}` | `field.Invalid` / `field.Required` / `field.TooMany` | Defense-in-depth twins of the markers: the release pattern, a non-empty Fernet import name and, when the ref is set, credential import name, at most 16 `host:port` backends, and no comma in `identityServiceName`. |
+| CEL twins | `spec.services.keystone.adoption.*`, `.namespace`, `.targetClusterRef`, `.dedicatedBackingServices`, `.image`, `.external.caBundleSecretRef` | `field.Invalid` / `field.Required` / `field.Forbidden` | The single-object CEL rules of the schema table, with the same messages. |
 
 ### ExtraConfig admission checks
 
@@ -3786,20 +3942,29 @@ lower tuple while allowing upgrades and same-release no-ops. Keystone DB
 migrations are forward-only, so a downgrade would project an older image against
 an already-migrated schema — an unrecoverable state.
 
-The webhook also **gates the keystone-mode transition**. Both directions are
-rejected with **distinct messages** — and deliberately as *rejections*, not
-immutable markers, because `External → Managed` must become a *gated* takeover
-in phase 3 (an immutable marker could never be relaxed to a gated transition):
+The webhook also **gates the keystone-mode transition**. It is a webhook rule,
+not an immutable marker, because the gate reads the old object's
+`AdoptionReady` condition, which a CEL rule cannot:
 
 - `Managed → External` is rejected outright — adopting an existing installation
   must be a fresh External-mode ControlPlane, not an in-place flip of a live
   one.
 - `External → Managed` (or away from External by removing the keystone service)
-  is rejected with a message naming the **reserved phase-3 takeover**.
+  is the gated switch of an [adoption](#keystoneadoptionspec). It is admitted
+  only when the new object carries `services.keystone.adoption` and
+  `spec.infrastructure`, both equal to the old object's,
+  `spec.korc.adminCredential` and `spec.openStackRelease` are unchanged,
+  `services.keystone.image` is unset, and the old object's `AdoptionReady` is
+  `True` with reason `AttachValidated` at the old object's generation. The
+  first gate that fails answers, and a ControlPlane without an adoption can
+  never pass the first one.
 
 An **infrastructure presence flip** (adding or removing the whole
 `spec.infrastructure` block on update while the mode is unchanged) is rejected
-independently as defense-in-depth for webhook-bypassed states.
+independently as defense-in-depth for webhook-bypassed states. An External old
+object is exempt: while both revisions are External the block belongs to the
+adoption and may be added, changed and removed with it, and the database and
+cache freezes below do not apply to it.
 
 The **messaging block is a one-way add in both modes**. Declaring
 `spec.infrastructure.messaging` on a live ControlPlane is always allowed;
@@ -3844,8 +4009,13 @@ added, removed or renamed entry passes.
 | Rule | Field Path | Condition |
 | --- | --- | --- |
 | Managed → External rejected | `spec.services.keystone.mode` | Old not External, new External — "cannot be changed to External" |
-| External → Managed rejected | `spec.services.keystone.mode` | Old External, new not External — names the reserved phase-3 takeover |
-| Infrastructure presence immutable | `spec.infrastructure` | The block was added or removed (presence flip) while the mode is unchanged |
+| External → Managed without an adoption | `spec.services.keystone.mode` | Old External, new not External, and the new object lacks `services.keystone.adoption` or `spec.infrastructure`: "switching an External-mode ControlPlane to Managed requires services.keystone.adoption and a validated attach" |
+| External → Managed with a changed input | `spec.services.keystone.mode` | The switching update changes the adoption, `spec.infrastructure`, `spec.korc.adminCredential` or `spec.openStackRelease`, or sets `services.keystone.image`: "{field} cannot change in the update that switches to Managed" ("services.keystone.image cannot be set …" for the image) |
+| External → Managed before the attach check | `spec.services.keystone.mode` | The old object's `AdoptionReady` is not `True/AttachValidated` at its generation: "the attach check has not validated generation {n}; wait for AdoptionReady=True/AttachValidated" |
+| Adoption switches are one-way | `spec.services.keystone.adoption.keyRotation`, `.catalogManagement` | `Released` back to `Paused`, or `Managed` back to `Imported`, in any mode. CEL-backed, webhook twin |
+| Adoption frozen once Managed | `spec.services.keystone.adoption` and its `installedRelease`, `fernetKeysSecretRef`, `credentialKeysSecretRef`, `endpointType`, `identityServiceName` | The old object is Managed and the block was added or removed, or one of these fields changed. CEL-backed, webhook twin |
+| Adopting Keystone block kept once Managed | `spec.services.keystone` | The old object is Managed with an adoption and the new object drops `services.keystone`: "services.keystone cannot be removed while services.keystone.adoption is set and services.keystone.mode is Managed" (`field.Required`). CEL-backed on `spec.services`, webhook twin |
+| Infrastructure presence immutable | `spec.infrastructure` | The block was added or removed (presence flip) while the mode is unchanged and the old object is not External |
 | Database mode immutable | `spec.infrastructure.database` | `clusterRef` nil-ness changed (managed ↔ brownfield) |
 | Database clusterRef.name immutable | `spec.infrastructure.database.clusterRef.name` | Both managed, but the name changed |
 | Database name immutable | `spec.infrastructure.database.database` | The database name changed |
@@ -3923,9 +4093,15 @@ with an empty mode), then branches on the mode:
 
 - In **External** mode it **does not invent** any managed database/cache
   `clusterRef` — `spec.infrastructure` is left unset (the validating webhook
-  forbids it in External mode) — and only defaults the external block's own
-  `endpointType` (→ `public`) and `caBundleSecretRef.key` (→ `ca.crt`, when the
-  ref is set).
+  forbids it in External mode without an adoption) — and only defaults the
+  external block's own `endpointType` (→ `public`) and `caBundleSecretRef.key`
+  (→ `ca.crt`, when the ref is set). The `spec.infrastructure` block of an
+  adoption takes the mode-neutral leaves (`database.database`,
+  `database.secretRef.name`, `cache.backend`) and the resolved database sizing,
+  never a `clusterRef`, so the Managed defaulting adds nothing to it at the
+  switch to Managed.
+- In **both** modes an `adoption` block takes `keyRotation` → `Paused`,
+  `catalogManagement` → `Imported` and `endpointType` → `public`.
 - In **Managed** mode (or when the keystone service is unset) it materializes
   and defaults the shared backing services exactly as before, so a minimal
   managed CR still round-trips unchanged.
@@ -3979,8 +4155,8 @@ markers' documented values where a marker also exists.
 | `spec.infrastructure.database.clusterRef.name` | `host == ""` (managed mode) | `"openstack-db"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.cache.backend` | `== ""` | `"dogpile.cache.pymemcache"` | Webhook-only |
 | `spec.infrastructure.cache.clusterRef.name` | `len(servers) == 0` (managed mode) | `"openstack-memcached"` | Webhook-only, brownfield-guarded |
-| `spec.infrastructure.database.replicas`, and the same field of every dedicated database | `== 0`, non-External mode | the resolved sizing's `database.replicas` (`3` under `Standard`) | Webhook-only |
-| `spec.infrastructure.database.storageSize`, and the same field of every dedicated database | `== ""`, non-External mode | the resolved sizing's `database.storageSize` (`100Gi` under `Standard`) | Webhook-only |
+| `spec.infrastructure.database.replicas`, and the same field of every dedicated database | `== 0`, non-External mode or an adoption's block | the resolved sizing's `database.replicas` (`3` under `Standard`) | Webhook-only |
+| `spec.infrastructure.database.storageSize`, and the same field of every dedicated database | `== ""`, non-External mode or an adoption's block | the resolved sizing's `database.storageSize` (`100Gi` under `Standard`) | Webhook-only |
 | `spec.infrastructure.messaging.clusterRef.name` | messaging block present, `secretRef == nil` (managed mode) | `"openstack-rabbitmq"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.messaging.secretRef.key` | messaging block present, `secretRef` set, `key == ""` | `"transport_url"` | Webhook-only |
 | `spec.infrastructure.messaging.tls.caBundleSecretRef.key` | messaging block present, `tls` set, `key == ""` | `"ca.crt"` | Webhook-only |
@@ -3990,6 +4166,9 @@ markers' documented values where a marker also exists.
 | `spec.services.keystone.external.endpointType` | `== ""` (External mode, external present) | `public` | Marker + webhook |
 | `spec.services.keystone.external.caBundleSecretRef.key` | `== ""` (ref present) | `"ca.crt"` | Webhook-only |
 | `spec.services.keystone.caBundleSecretRef.key` | `== ""` (ref present) | `"ca.crt"` | Webhook-only |
+| `spec.services.keystone.adoption.keyRotation` | `== ""` (adoption present) | `Paused` | Marker + webhook |
+| `spec.services.keystone.adoption.catalogManagement` | `== ""` (adoption present) | `Imported` | Marker + webhook |
+| `spec.services.keystone.adoption.endpointType` | `== ""` (adoption present) | `public` | Marker + webhook |
 | `spec.korc.adminCredential.userName` | `== ""` | `"admin"` | Marker + webhook |
 | `spec.korc.adminCredential.projectName` | `== ""` | `"admin"` | Marker + webhook |
 | `spec.korc.adminCredential.domainName` | `== ""` | `"Default"` | Marker + webhook |
@@ -4096,13 +4275,13 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-one sub-reconcilers, one condition
+The ControlPlane status is driven by twenty-two sub-reconcilers, one condition
 type each. An aggregate `Ready` condition comes on top. The condition-type
 constants in `controlplane_controller.go` (`subConditionTypes`) are the single
 source of truth; call sites reference the constants rather than inline literals.
 
 The sub-reconcilers run in two phases. The first seven are a blocking prefix: a
-step that has not converged requeues and ends the pass. The other fourteen run
+step that has not converged requeues and ends the pass. The other fifteen run
 as one group on every pass, and none of them stops another. Ten steps gate
 **explicitly** on an earlier condition being `True` (`reconcileKeystone` on
 `InfrastructureReady`, `reconcileHorizon` on `KeystoneReady`, `reconcileGlance`,
@@ -4112,20 +4291,22 @@ itself, `reconcileNeutron` on `KeystoneReady` and `OVNReady` plus its own
 registration, `reconcileCinder` on `KeystoneReady` plus its own registration,
 `reconcileNova` on `KeystoneReady` and `PlacementReady` plus its own
 registration, `reconcileAdminCredential` on `KORCReady`, `reconcileCatalog` on
-`AdminCredentialReady`).
+`AdminCredentialReady`). `reconcileAdoption` gates on `KeystoneReady` in
+Managed mode only.
 
-The figure shows which condition waits for which.
+The figure shows which condition waits for which. No other condition waits
+for [`AdoptionReady`](#adoptionready).
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the fourteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady and the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the fifteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `InfrastructureReady`, `ESOTenantStoreReady`, `DBCredentialsReady`,
-`AdminPasswordReady`, `KeystoneReady`, `HorizonReady`, `KORCReady`,
-`AdminCredentialReady`, `CatalogReady`, `GlanceReady`, `PlacementReady`,
-`BarbicanReady`, `OVNReady`, `NeutronReady`, `CinderReady`, `NovaReady`,
-`ServiceAccountsReady`, `RegistrationTenantStoresReady` and
+`AdminPasswordReady`, `KeystoneReady`, `AdoptionReady`, `HorizonReady`,
+`KORCReady`, `AdminCredentialReady`, `CatalogReady`, `GlanceReady`,
+`PlacementReady`, `BarbicanReady`, `OVNReady`, `NeutronReady`, `CinderReady`,
+`NovaReady`, `ServiceAccountsReady`, `RegistrationTenantStoresReady` and
 `NamespaceAssignmentsReady`.
 
 `SizingReady` runs first because every later stage projects its children from
@@ -4267,6 +4448,7 @@ Set by `reconcileKeystone` (gated on `InfrastructureReady`).
 | `True` | `ExternallyManaged` | `services.keystone.mode` is `External`: identity is managed against `services.keystone.external.authURL`; no Keystone child is projected and none is deleted. |
 | `False` | `WaitingForInfrastructure` | `InfrastructureReady` is not `True`; Keystone projection deferred. |
 | `False` | `WaitingForKeystone` | The Keystone CR is ensured but not yet Ready. |
+| `False` | `KeyImportPending` \| `KeyImportInvalid` \| `AdoptedSchemaMismatch` \| `AdoptedReleaseMismatch` \| `WaitingForAdminCredentials` \| `AdminSecretInvalid` \| `AdminPasswordJobFailed` | An adopted Keystone child refuses the existing installation or cannot apply its admin password: an import Secret is missing or fails validation, the database is not at the schema heads of the image, the image names another release, the admin password Secret lacks a usable `password` key, or the admin password Job failed. The first such child condition replaces `WaitingForKeystone`, with the message `the adopted Keystone "{name}" reports {type}=False: {message}`. |
 | `False` | `InvalidRotationInterval` | `services.keystone.rotationInterval` could not be converted to a cron schedule. |
 | `False` | `KeystoneProjectionRejected` | The Keystone API server rejected the projected spec (HTTP 422) — almost always a now-immutable db/bootstrap field that diverged from the frozen Keystone child. Reconcile the ControlPlane spec back to the child's values, or recreate the child, to recover. Distinct from `KeystoneError` so the wedge is diagnosable from the condition. |
 | `False` | `KeystoneError` | Error create-or-updating the Keystone CR. |
@@ -4555,23 +4737,30 @@ its public `Endpoint`, and adopts the bootstrap region as a managed `Region`. In
 of `spec.region` and the `Endpoint` of the interface `endpointType` selects are
 the gating unmanaged imports, and nothing else — the other two interfaces are
 imported for visibility only (see
-[ExternalCatalogSpec](#externalcatalogspec)). Catalog rows a `KeystoneService`
+[ExternalCatalogSpec](#externalcatalogspec)). An **adopting** ControlPlane keeps
+the imports after the switch to Managed, filtered by `adoption.endpointType`
+and `adoption.identityServiceName`, and reports the External reasons below
+except the five classes of K-ORC messages. With
+`adoption.catalogManagement: Managed` its catalog children are the promoted
+managed `Service`, `Region` and `Endpoint`s. Catalog rows a `KeystoneService`
 registers are gated by that CR's own `CatalogReady`, not by this condition.
 
 | Status | Reason | When |
 | --- | --- | --- |
 | `True` | `CatalogRegistered` | **Managed mode only.** The bootstrap region is adopted as a managed `Region` CR, and every managed catalog entry is registered as K-ORC CRs **and** reports `Available`. The catalog is a per-service table whose only entry today is the identity (Keystone) `Service` and its public `Endpoint`; the message names the adopted region and counts the registered entries, so a future second service is one more entry rather than a reworded condition. |
-| `True` | `CatalogImported` | **External mode only.** The external identity `Service`, the `Region` import of `spec.region` and the endpoint interface `endpointType` selects resolved as unmanaged imports. The message reports how many of the three endpoint interfaces resolved in `spec.region` and names the region. Deliberately distinct from `CatalogRegistered`: nothing was registered, and conflating the two would make "did this ControlPlane write to my catalog?" unanswerable from status. |
+| `True` | `CatalogImported` | **External mode, and an adopting ControlPlane until its promotion.** The external identity `Service`, the `Region` import of `spec.region` and the endpoint interface `endpointType` selects resolved as unmanaged imports. The message reports how many of the three endpoint interfaces resolved in `spec.region` and names the region. Deliberately distinct from `CatalogRegistered`: nothing was registered, and conflating the two would make "did this ControlPlane write to my catalog?" unanswerable from status. |
+| `True` | `CatalogRegistered` (adopted) | **Adopting ControlPlane with `catalogManagement: Managed`.** The promoted identity `Service`, the `Region` and one `Endpoint` per recorded interface are managed K-ORC CRs with `onDelete: detach`, and `Available`. |
+| `False` | `CatalogPromotionInProgress` | **Adopting ControlPlane with `catalogManagement: Managed`.** The promotion waits for an import to resolve, recorded the snapshot, deletes the imports of one kind, or waits for a managed CR to report `Available`. Nothing is deleted before the snapshot is recorded. |
 | `False` | `WaitingForAdminCredential` | `AdminCredentialReady` is not `True`; catalog reconciliation deferred. |
 | `False` | `WaitingForCatalog` | A catalog child is reconciled but not yet `Available` for the current generation (a stale `Available` condition whose `ObservedGeneration` lags the object does not count). In Managed mode the adopted `Region` CR is one of those children, including on the pass where the description apply has bumped its generation; the message then names the `Region` CR and the region it adopts. In External mode this names the gating import that has not resolved. |
 | `False` | `TransportErrorRetryFailed` | Clearing a latched transport error from a catalog child failed, in Managed or in External mode, for example a Forbidden status patch when the chart's RBAC predates the `patch` grant on the K-ORC status subresources. The error is returned. |
 | `False` | `CatalogFailed` | A catalog child reports a terminal K-ORC error (`GetTerminalError`). A latched transport error is cleared first (at most once every 30s per child), so K-ORC retries and the pass reports `WaitingForCatalog`. In Managed mode the adopted `Region` is one of those children, and the message names `Region`. In External mode this is where the **>1-match** half of the ambiguity contract lands: K-ORC refuses to guess and stops retrying, and the message relays it verbatim plus a hint. For the `Service` import the hint names `external.catalog.identityServiceName`. For an endpoint import it names duplicate rows of that interface in `spec.region`, which only a repair of the external catalog removes. A terminal `Region` import is reported before the `Endpoint` imports that name it. Terminal errors are surfaced for **every** import, gating or not — with one exception: a >1-match on a **non-gating** interface has no remediation and nothing depends on it, so it is tolerated exactly like a non-gating `ImportStalled` and reported as `resolved: false`. |
-| `False` | `ImportStalled` | **External mode only.** A **gating** catalog import has been waiting to be "created externally" for longer than `externalImportStallGrace` (2m). This is the **0-match** half of the ambiguity contract: a gating import's target pre-exists by definition, so the wait never ends on its own. The message names `external.endpointType` and `spec.region` as the likely causes, and for an endpoint import the third possibility — the external catalog publishes no such interface in `spec.region`. A stalled `Region` import means the external Keystone has no region of the name `spec.region` carries. A non-gating interface import stalls on the same marker without failing the condition. |
+| `False` | `ImportStalled` | **External mode, and an adopting ControlPlane until its promotion.** A **gating** catalog import has been waiting to be "created externally" for longer than `externalImportStallGrace` (2m). This is the **0-match** half of the ambiguity contract: a gating import's target pre-exists by definition, so the wait never ends on its own. The message names `external.endpointType` and `spec.region` as the likely causes, and for an endpoint import the third possibility — the external catalog publishes no such interface in `spec.region`. A stalled `Region` import means the external Keystone has no region of the name `spec.region` carries. A non-gating interface import stalls on the same marker without failing the condition. |
 | `False` | `AuthenticationFailed` \| `EndpointUnreachable` \| `TLSVerificationFailed` \| `CatalogEndpointMismatch` \| `CredentialDrift` | **External mode only.** An unresolved import carries a K-ORC message identifying one of these failure classes; it is relayed verbatim (see [`KORCReady`](#korcready) for each class). `CatalogEndpointMismatch` additionally names the effective `endpointType` and `spec.region`. |
 | `False` | `ServiceError` | **Managed mode only.** Error create-or-updating the identity `Service` CR. |
 | `False` | `EndpointError` | **Managed mode only.** Error create-or-updating the identity `Endpoint` CR. |
 | `False` | `RegionError` | **Managed mode only.** Error reading or applying the managed `Region` CR that adopts the bootstrap region (the error is returned, so the pass is retried with backoff). |
-| `False` | `ImportError` | **External mode only.** Kubernetes-level error create-or-updating one of the unmanaged import CRs. |
+| `False` | `ImportError` | **External mode, and an adopting ControlPlane until its promotion.** Kubernetes-level error create-or-updating one of the unmanaged import CRs. |
 
 ### ServiceAccountsReady
 
@@ -4656,13 +4845,36 @@ requeues after one minute, because no watch reaches an assigned namespace.
 | `False` | `TargetClusterUnavailable` | At least one entry names a cluster that does not resolve. The message lists every unresolved and unreachable entry as `<namespace> on <cluster>`: orders from these namespaces are refused until the cluster resolves or the entry is removed. Requeue 1m. |
 | `False` | `ClusterUnreachable` | No entry is unresolved, but at least one cluster answered the namespace GET with an error other than NotFound, for example `Forbidden`. The same listing. Requeue 1m. |
 
+### AdoptionReady
+
+Set by `reconcileAdoption`, the first member of the tail group. It reports the
+takeover that [`services.keystone.adoption`](#keystoneadoptionspec) declares,
+and the validating webhook reads it on the old object as the gate of the switch
+to Managed. In Managed mode it gates on `KeystoneReady`. The
+[reconciler reference](./controlplane-reconciler.md#reconcileadoption) names
+the Jobs and the requeue intervals.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NotAdopting` | `services.keystone.adoption` is unset. Artifacts an earlier adoption left behind are deleted and `status.adoption` is cleared. |
+| `False` | `AttachInputsMissing` | External mode: the Fernet import Secret does not exist or holds no key, or a named credential import Secret does not exist. The message names it. |
+| `False` | `WaitingForDBCredentials` | External mode: the database Secret of `spec.infrastructure.database.secretRef` does not exist. |
+| `False` | `AttachCheckInProgress` | External mode: an attach-check Job runs. |
+| `False` | `AttachCheckFailed` | External mode: an attach-check Job failed. The message names it and the `kubectl logs` command that shows why; the check runs again 5 minutes after the failure, or at once when an input changes. |
+| `True` | `AttachValidated` | External mode: the database is reachable with the credentials and at the schema head of `spec.openStackRelease`, and every cache server answers. The switch to Managed is admitted for this generation. |
+| `False` | `WaitingForKeystone` | Managed mode: the adopted Keystone child is missing, carries no `spec.adoption`, or `KeystoneReady` is not `True`. |
+| `True` | `KeyRotationPaused` | Managed mode: the adopted Keystone serves with the imported keys frozen. |
+| `False` | `WaitingForExistingKeystoneToStop` | Managed mode, `keyRotation: Released`: the stop check runs, an `existingBackends` entry still accepts connections (the check runs again every 30 seconds), or the check passed and the child does not carry `Released` yet. |
+| `False` | `AdminPasswordTakeoverInProgress` | Managed mode, released: the admin password moves into OpenBao. The message names the user Secret it waits for, the PushSecret and its Ready message, or the ExternalSecret. |
+| `True` | `KeyRotationReleased` | Managed mode: the adopted Keystone rotates its keys, and its admin password is read from OpenBao. For an admin identity other than `admin`/`admin`/`Default` the message says the password stays in the user's Secret. |
+
 ### Ready (aggregate)
 
 Set by `setReadyCondition`.
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `True` | `AllReady` | All twenty-one sub-conditions are `True` at the current generation, and the pass succeeded. |
+| `True` | `AllReady` | All twenty-two sub-conditions are `True` at the current generation, and the pass succeeded. |
 | `False` | `NotAllReady` | One or more sub-conditions are missing, not `True`, or observed at an earlier generation. The message names the first. |
 | `False` | `ReconcileError` | Every sub-condition is `True` at the current generation, but the pass returned an error. |
 

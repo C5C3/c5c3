@@ -2195,8 +2195,10 @@ upstream rebuild, the same digests at a regression.
 **Path filter:** `operators/c5c3/**` (`c5c3`) and `tests/e2e/c5c3/external-keystone/**`
 (the `tests_external_keystone` class). The class also names
 `hack/keystone-preflight.py`, which Block 2c of the suite runs against the
-fixture, and `operators/keystone/**`, because Block 10 deploys a Keystone that
-adopts the fixture's database and keys. `internal/common/**` is not in the
+fixture, `operators/keystone/**`, because Block 10 deploys a Keystone that
+adopts the fixture's database and keys, and `tests/e2e-brownfield-kolla/load.py`,
+the load generator Block 11 runs through the takeover. The rest of
+`tests/e2e-brownfield-kolla/**` stays out of the class. `internal/common/**` is not in the
 class, so a shared Go change does not schedule this job, as it does not
 schedule the other ControlPlane jobs. The `ci:controlplane` label also
 schedules the job, and `ci:full` forces it on.

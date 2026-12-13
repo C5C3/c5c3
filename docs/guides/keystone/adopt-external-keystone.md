@@ -24,8 +24,12 @@ service-account resources while the admin credential is still available. Deletin
 the ControlPlane removes its generated credential and its own K-ORC resources,
 while the existing Keystone installation and imported objects remain.
 
-Adoption has four phases. This guide covers the implemented first phase; the
-remaining phases are sketches. You can stop after any phase. See
+Adoption has four phases. This guide covers the first one, External mode. The
+second and third, the attach of the existing database and cache and the
+takeover of the Keystone service on the same ControlPlane, run through
+[`services.keystone.adoption`](../../reference/c5c3/controlplane-crd.md#keystoneadoptionspec);
+the fourth, the move of the database and cache, is a sketch. You can stop after
+any phase. See
 [Brownfield Keystone Adoption](../../future/brownfield-keystone-adoption.md)
 for details.
 
@@ -175,8 +179,8 @@ Field by field:
 | `applicationCredential.rotation.mode` | `PasswordDriven` uses a hash of the admin password to trigger credential replacement. This is also the default; see [step 6](#_6-rotating-the-admin-password-out-of-band). |
 
 `spec.openStackRelease` remains required but is advisory in this mode. No images
-are deployed; the value must match your installation only during a future
-managed takeover.
+are deployed; the value must match your installation once the ControlPlane
+declares `services.keystone.adoption` for the takeover.
 
 ::: danger `authURL` must be `https://` against a real installation
 The CRD admits `http://` so the kind fixture can run without certificates. This
@@ -191,10 +195,11 @@ with an `http://` authURL because a plaintext endpoint does not use that bundle.
 :::
 
 Create a new External-mode ControlPlane for adoption. The webhook rejects
-`spec.infrastructure`, `services.horizon`, and managed-only Keystone fields in
-External mode, and it rejects mode changes in either direction. The later
-Managed-mode takeover is a separate phase that changes this ControlPlane in
-place through a gated transition, which admission rejects today.
+`services.horizon` and managed-only Keystone fields in External mode, and
+`spec.infrastructure` unless `services.keystone.adoption` is set. It rejects a
+change to External mode, and admits the change to Managed only as the gated
+takeover of an adoption, which changes this ControlPlane in place (see
+[KeystoneAdoptionSpec](../../reference/c5c3/controlplane-crd.md#keystoneadoptionspec)).
 
 ### 3. What `Ready` means in this mode
 
@@ -535,6 +540,8 @@ kubectl -n brownfield delete secret brownfield-admin-password --ignore-not-found
   which paths exist per mode.
 - [Brownfield Keystone Adoption](../../future/brownfield-keystone-adoption.md):
   the later phases (infrastructure attach, service takeover, database and cache move).
+- [KeystoneAdoptionSpec](../../reference/c5c3/controlplane-crd.md#keystoneadoptionspec):
+  the takeover of the existing Keystone on this ControlPlane.
 
 ## Tested by
 
