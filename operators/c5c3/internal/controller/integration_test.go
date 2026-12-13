@@ -16,6 +16,8 @@ package controller
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -8197,4 +8199,591 @@ func TestIntegration_Messaging_Defaulting(t *testing.T) {
 	})
 	g.Expect(err).To(HaveOccurred(), "removing a declared messaging block must be rejected")
 	g.Expect(err.Error()).To(ContainSubstring("cannot be removed once declared"))
+}
+
+// updateTakeoverControlPlane applies mutate to the live ControlPlane under
+// RetryOnConflict, since the controller writes the CR concurrently. A webhook
+// denial is returned as is.
+func updateTakeoverControlPlane(
+	ctx context.Context, c client.Client, key types.NamespacedName, mutate func(*c5c3v1alpha1.ControlPlane),
+) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, key, live); err != nil {
+			return err
+		}
+		mutate(live)
+		return c.Update(ctx, live)
+	})
+}
+
+// attachTakeoverAdoption creates the adoption input Secrets of cp and attaches
+// services.keystone.adoption, with the brownfield database and cache, to the
+// External ControlPlane cp.
+func attachTakeoverAdoption(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	for _, s := range adoptionInputSecrets(cp) {
+		g.Expect(c.Create(ctx, s)).To(Succeed(), "create the adoption input Secret %s", s.GetName())
+	}
+	g.Expect(updateTakeoverControlPlane(ctx, c, client.ObjectKeyFromObject(cp), func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Infrastructure = &c5c3v1alpha1.InfrastructureSpec{
+			Database: commonv1.DatabaseSpec{
+				Host:      "mariadb.brownfield.svc",
+				Database:  "keystone",
+				SecretRef: commonv1.SecretRefSpec{Name: "kolla-database"},
+			},
+			Cache: commonv1.CacheSpec{Servers: []string{"memcached.brownfield.svc:11211"}},
+		}
+		live.Spec.Services.Keystone.Adoption = &c5c3v1alpha1.KeystoneAdoptionSpec{
+			InstalledRelease:        "2026.1",
+			FernetKeysSecretRef:     commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+			CredentialKeysSecretRef: &commonv1.SecretRefSpec{Name: "kolla-credential-keys"},
+		}
+	})).To(Succeed(), "attaching services.keystone.adoption to the External ControlPlane is admitted")
+}
+
+// flipTakeoverToManaged is the switch of an attached External ControlPlane to
+// Managed.
+func flipTakeoverToManaged(live *c5c3v1alpha1.ControlPlane) {
+	live.Spec.Services.Keystone.Mode = c5c3v1alpha1.KeystoneModeManaged
+	live.Spec.Services.Keystone.External = nil
+}
+
+// takeoverCatalogObjects returns the identity Service, the Region and the
+// per-interface Endpoints of cp under the names the catalog imports and the
+// promoted managed CRs share.
+func takeoverCatalogObjects(cp *c5c3v1alpha1.ControlPlane) []client.Object {
+	ns := childNamespace(cp)
+	objs := []client.Object{
+		&orcv1alpha1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: keystoneServiceName(cp)}},
+		&orcv1alpha1.Region{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: keystoneRegionName(cp)}},
+	}
+	for _, iface := range externalCatalogInterfaces {
+		objs = append(objs, &orcv1alpha1.Endpoint{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: keystoneEndpointImportName(cp, iface)},
+		})
+	}
+	return objs
+}
+
+// addSimulatedKORCFinalizer puts a K-ORC finalizer on each of objs, as K-ORC
+// does on every CR it reconciles. It holds the CR in Terminating until the
+// ControlPlane's teardown releases it.
+func addSimulatedKORCFinalizer(t testing.TB, ctx context.Context, c client.Client, objs ...client.Object) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	for _, obj := range objs {
+		g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				return err
+			}
+			controllerutil.AddFinalizer(obj, "openstack.k-orc.cloud/simulated")
+			return c.Update(ctx, obj)
+		})).To(Succeed(), "add the simulated K-ORC finalizer to %s", obj.GetName())
+	}
+}
+
+// simulateJobFailed reports the Job at key failed, with the FailureTarget
+// condition the API server requires before Failed.
+func simulateJobFailed(ctx context.Context, c client.Client, key client.ObjectKey) error {
+	j := &batchv1.Job{}
+	if err := c.Get(ctx, key, j); err != nil {
+		return err
+	}
+	now := metav1.Now()
+	start := metav1.NewTime(now.Add(-time.Second))
+	j.Status.StartTime = &start
+	j.Status.Failed = 1
+	j.Status.Conditions = []batchv1.JobCondition{
+		{
+			Type: batchv1.JobFailureTarget, Status: corev1.ConditionTrue, LastTransitionTime: now,
+			Reason: "BackoffLimitExceeded", Message: "simulated failure",
+		},
+		{
+			Type: batchv1.JobFailed, Status: corev1.ConditionTrue, LastTransitionTime: now,
+			Reason: "BackoffLimitExceeded", Message: "simulated failure",
+		},
+	}
+	return c.Status().Update(ctx, j)
+}
+
+// waitForJob waits for the Job at key to exist with a UID other than
+// notUID, and returns it.
+func waitForJob(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey, notUID types.UID) *batchv1.Job {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	j := &batchv1.Job{}
+	g.Eventually(func() error {
+		if err := c.Get(ctx, key, j); err != nil {
+			return err
+		}
+		if j.UID == notUID {
+			return fmt.Errorf("Job %s is still the earlier one", key.Name)
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the operator should create the Job %s", key.Name)
+	return j
+}
+
+// waitForAdoptionReason waits for AdoptionReady to carry reason at the live
+// generation and returns the condition.
+func waitForAdoptionReason(
+	t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, reason string,
+) *metav1.Condition {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	var cond *metav1.Condition
+	g.Eventually(func() error {
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, key, live); err != nil {
+			return err
+		}
+		cond = meta.FindStatusCondition(live.Status.Conditions, conditionTypeAdoptionReady)
+		if cond == nil || cond.Reason != reason || cond.ObservedGeneration != live.Generation {
+			var others []string
+			for _, o := range live.Status.Conditions {
+				if o.Status != metav1.ConditionTrue {
+					others = append(others, fmt.Sprintf("%s=%s/%s: %s", o.Type, o.Status, o.Reason, o.Message))
+				}
+			}
+			return fmt.Errorf("AdoptionReady is %v, want reason %s at generation %d; not True: %s",
+				cond, reason, live.Generation, strings.Join(others, "; "))
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	return cond
+}
+
+// resolveImportDetails stamps the details K-ORC reports for a resolved import
+// on the identity catalog imports of cp: the service name and description,
+// the region description and each Endpoint's interface and URL.
+func resolveImportDetails(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	ns := childNamespace(cp)
+	g.Eventually(func() error {
+		svc := &orcv1alpha1.Service{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: keystoneServiceName(cp)}, svc); err != nil {
+			return err
+		}
+		svc.Status.Resource = &orcv1alpha1.ServiceResourceStatus{
+			Name: "keystone", Description: "Kolla identity", Type: "identity", Enabled: ptr.To(true),
+		}
+		return c.Status().Update(ctx, svc)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	g.Eventually(func() error {
+		region := &orcv1alpha1.Region{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: keystoneRegionName(cp)}, region); err != nil {
+			return err
+		}
+		region.Status.Resource = &orcv1alpha1.RegionResourceStatus{Name: korcRegion(cp), Description: "Kolla region"}
+		return c.Status().Update(ctx, region)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	for _, iface := range externalCatalogInterfaces {
+		g.Eventually(func() error {
+			ep := &orcv1alpha1.Endpoint{}
+			if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: keystoneEndpointImportName(cp, iface)}, ep); err != nil {
+				return err
+			}
+			ep.Status.Resource = &orcv1alpha1.EndpointResourceStatus{
+				Interface: string(iface), URL: "https://kolla-" + string(iface) + ".example.com:5000", Enabled: ptr.To(true),
+			}
+			return c.Status().Update(ctx, ep)
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	}
+}
+
+// simulatePromotedCatalogAvailable reports the managed identity Service,
+// Region and Endpoints of a promotion Available, once each is a managed CR.
+func simulatePromotedCatalogAvailable(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	ns := childNamespace(cp)
+	available := func(obj client.Object, conds *[]metav1.Condition, managed func() bool, id **string, value string) {
+		g.Eventually(func() error {
+			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+				return err
+			}
+			if !managed() {
+				return fmt.Errorf("%s is not a managed CR yet", obj.GetName())
+			}
+			meta.SetStatusCondition(conds, metav1.Condition{
+				Type: orcv1alpha1.ConditionAvailable, Status: metav1.ConditionTrue,
+				Reason: orcv1alpha1.ConditionReasonSuccess, ObservedGeneration: obj.GetGeneration(),
+				Message: "simulated adoption of the existing row",
+			})
+			*id = ptr.To(value)
+			return c.Status().Update(ctx, obj)
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the managed %s should be applied", obj.GetName())
+	}
+	svc := &orcv1alpha1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: keystoneServiceName(cp)}}
+	available(svc, &svc.Status.Conditions, func() bool {
+		return svc.Spec.ManagementPolicy == orcv1alpha1.ManagementPolicyManaged
+	}, &svc.Status.ID, "simulated-identity-service-id")
+	region := &orcv1alpha1.Region{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: keystoneRegionName(cp)}}
+	available(region, &region.Status.Conditions, func() bool {
+		return region.Spec.ManagementPolicy == orcv1alpha1.ManagementPolicyManaged
+	}, &region.Status.ID, korcRegion(cp))
+	for _, iface := range externalCatalogInterfaces {
+		ep := &orcv1alpha1.Endpoint{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: keystoneEndpointImportName(cp, iface)}}
+		available(ep, &ep.Status.Conditions, func() bool {
+			return ep.Spec.ManagementPolicy == orcv1alpha1.ManagementPolicyManaged
+		}, &ep.Status.ID, "simulated-endpoint-id-"+string(iface))
+	}
+}
+
+// TestIntegration_KeystoneTakeover drives an External-mode ControlPlane through
+// the takeover of the Keystone it points at, on the same CR:
+//
+//  1. A failing attach check holds AdoptionReady at AttachCheckFailed while
+//     the tail keeps K-ORC, the admin credential and the catalog imports
+//     Ready at the new generation.
+//  2. The switch to Managed is rejected until a repaired attach reports
+//     AttachValidated, then admitted.
+//  3. The adopted Keystone child is projected with keyRotation Paused, the
+//     clouds.yaml keeps the external auth URL until the child is Ready, and
+//     the catalog imports, the admin application credential and the admin
+//     User import keep their identities.
+//  4. keyRotation Released waits for the stop check, then reaches the child,
+//     and the admin password moves into OpenBao.
+//  5. catalogManagement Managed replaces the imports with managed CRs that
+//     detach on delete, and deleting the ControlPlane releases them without
+//     waiting for the K-ORC teardown deadline.
+func TestIntegration_KeystoneTakeover(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-takeover-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create test namespace")
+
+	cp := integrationExternalControlPlane("cp-takeover", ns.Name)
+	driveExternalControlPlaneToReady(t, ctx, c, cp)
+	cpKey := types.NamespacedName{Name: cp.Name, Namespace: ns.Name}
+	childNS := childNamespace(cp)
+
+	uidOf := func(obj client.Object, name string) types.UID {
+		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: childNS, Name: name}, obj)).To(Succeed())
+		return obj.GetUID()
+	}
+	importUIDs := map[string]types.UID{
+		keystoneServiceName(cp): uidOf(&orcv1alpha1.Service{}, keystoneServiceName(cp)),
+		keystoneRegionName(cp):  uidOf(&orcv1alpha1.Region{}, keystoneRegionName(cp)),
+	}
+	for _, iface := range externalCatalogInterfaces {
+		importUIDs[keystoneEndpointImportName(cp, iface)] = uidOf(&orcv1alpha1.Endpoint{}, keystoneEndpointImportName(cp, iface))
+	}
+	acUID := uidOf(&orcv1alpha1.ApplicationCredential{}, adminAppCredentialName(cp))
+	userUID := uidOf(&orcv1alpha1.User{}, adminUserRef(cp))
+
+	// Step 1: attach the adoption; the database check fails.
+	attachTakeoverAdoption(t, ctx, c, cp)
+
+	dbCheckKey := client.ObjectKey{Namespace: ns.Name, Name: attachDBCheckJobName(cp)}
+	cacheCheckKey := client.ObjectKey{Namespace: ns.Name, Name: attachCacheCheckJobName(cp)}
+	failedDBCheck := waitForJob(t, ctx, c, dbCheckKey, "")
+	failedCacheCheck := waitForJob(t, ctx, c, cacheCheckKey, "")
+	g.Expect(simulators.SimulateJobComplete(ctx, c, cacheCheckKey)).To(Succeed())
+	g.Expect(simulateJobFailed(ctx, c, dbCheckKey)).To(Succeed())
+
+	failed := waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonAttachCheckFailed)
+	g.Expect(failed.Message).To(ContainSubstring(attachDBCheckJobName(cp)))
+	g.Eventually(func() error {
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, cpKey, live); err != nil {
+			return err
+		}
+		for _, condType := range []string{
+			conditionTypeKORCReady, conditionTypeAdminCredentialReady, conditionTypeCatalogReady,
+		} {
+			if !conditions.IsTrueAt(live.Status.Conditions, condType, live.Generation) {
+				return fmt.Errorf("%s is not True at generation %d", condType, live.Generation)
+			}
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
+		"a failing attach check must not hold the tail: K-ORC, the admin credential and the catalog stay Ready")
+
+	// Step 2: the switch is rejected until the attach is validated.
+	err := updateTakeoverControlPlane(ctx, c, cpKey, flipTakeoverToManaged)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("the attach check has not validated generation"))
+
+	// A rotated database password runs both checks again.
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		dbSecret := &corev1.Secret{}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: "kolla-database"}, dbSecret); err != nil {
+			return err
+		}
+		dbSecret.Data["password"] = []byte("repaired-db-password")
+		return c.Update(ctx, dbSecret)
+	})).To(Succeed())
+	waitForJob(t, ctx, c, dbCheckKey, failedDBCheck.UID)
+	waitForJob(t, ctx, c, cacheCheckKey, failedCacheCheck.UID)
+	g.Expect(simulators.SimulateJobComplete(ctx, c, dbCheckKey)).To(Succeed())
+	g.Expect(simulators.SimulateJobComplete(ctx, c, cacheCheckKey)).To(Succeed())
+	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonAttachValidated)
+
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, flipTakeoverToManaged)).To(Succeed(),
+		"the switch to Managed is admitted once AdoptionReady reports AttachValidated at the live generation")
+
+	// Step 3: the adopted Keystone child.
+	ksKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}
+	ks := &keystonev1alpha1.Keystone{}
+	g.Eventually(func() error {
+		return c.Get(ctx, ksKey, ks)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the adopted Keystone child should be projected")
+	g.Expect(ks.Spec.Adoption).NotTo(BeNil())
+	g.Expect(ks.Spec.Adoption.KeyRotation).To(Equal(keystonev1alpha1.AdoptionKeyRotationPaused))
+	g.Expect(ks.Spec.Adoption.InstalledRelease).To(Equal("2026.1"))
+	g.Expect(ks.Spec.Adoption.FernetKeysSecretRef.Name).To(Equal("kolla-fernet-keys"))
+
+	appCred := &corev1.Secret{}
+	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: childNS, Name: adminAppCredentialSecretName(cp)}, appCred)).To(Succeed())
+	g.Expect(string(appCred.Data[appCredCloudsYAMLKey])).To(ContainSubstring("https://keystone.example.com/v3"),
+		"the clouds.yaml keeps the external auth URL while the Keystone child is not Ready")
+
+	simulateKeystoneReadyWhenPresent(t, ctx, c, ksKey)
+	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeKeystoneReady, metav1.ConditionTrue, itEventuallyTimeout)
+	managed := &c5c3v1alpha1.ControlPlane{}
+	g.Expect(c.Get(ctx, cpKey, managed)).To(Succeed())
+	g.Eventually(func() (string, error) {
+		err := c.Get(ctx, client.ObjectKey{Namespace: childNS, Name: adminAppCredentialSecretName(cp)}, appCred)
+		return string(appCred.Data[appCredCloudsYAMLKey]), err
+	}, itEventuallyTimeout, itPollInterval).Should(And(
+		ContainSubstring(keystoneEndpointFor(managed, nil)),
+		ContainSubstring("endpoint_type: public"),
+	), "once the child is Ready the clouds.yaml targets the in-cluster Keystone through adoption.endpointType")
+	simulateCloudsYamlMaterializedWhenPresent(t, ctx, c, cp)
+	waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonKeyRotationPaused)
+	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeCatalogReady, metav1.ConditionTrue, itEventuallyTimeout)
+
+	for name, uid := range importUIDs {
+		var obj client.Object = &orcv1alpha1.Endpoint{}
+		switch name {
+		case keystoneServiceName(cp):
+			obj = &orcv1alpha1.Service{}
+		case keystoneRegionName(cp):
+			obj = &orcv1alpha1.Region{}
+		}
+		g.Expect(uidOf(obj, name)).To(Equal(uid), "the catalog import %s survives the switch", name)
+	}
+	var services orcv1alpha1.ServiceList
+	g.Expect(c.List(ctx, &services, client.InNamespace(childNS))).To(Succeed())
+	g.Expect(services.Items).To(HaveLen(1))
+	g.Expect(services.Items[0].Spec.ManagementPolicy).To(Equal(orcv1alpha1.ManagementPolicyUnmanaged),
+		"the adopted catalog stays imported until catalogManagement promotes it")
+	g.Expect(uidOf(&orcv1alpha1.ApplicationCredential{}, adminAppCredentialName(cp))).To(Equal(acUID),
+		"the admin application credential is kept across the switch")
+	g.Expect(uidOf(&orcv1alpha1.User{}, adminUserRef(cp))).To(Equal(userUID),
+		"the admin User import is kept across the switch")
+
+	// Step 4: the release waits for the stop check.
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+		live.Spec.Services.Keystone.Adoption.ExistingBackends = []string{"keystone.kolla.svc:5000"}
+	})).To(Succeed())
+	stopCheckKey := client.ObjectKey{Namespace: ns.Name, Name: stopCheckJobName(cp)}
+	waitForJob(t, ctx, c, stopCheckKey, "")
+	g.Expect(c.Get(ctx, ksKey, ks)).To(Succeed())
+	g.Expect(ks.Spec.Adoption.KeyRotation).To(Equal(keystonev1alpha1.AdoptionKeyRotationPaused),
+		"the child keeps key rotation Paused while the stop check runs")
+	g.Expect(simulators.SimulateJobComplete(ctx, c, stopCheckKey)).To(Succeed())
+	g.Eventually(func() (keystonev1alpha1.AdoptionKeyRotation, error) {
+		err := c.Get(ctx, ksKey, ks)
+		return ks.Spec.Adoption.KeyRotation, err
+	}, itEventuallyTimeout, itPollInterval).Should(Equal(keystonev1alpha1.AdoptionKeyRotationReleased))
+	simulateKeystoneReadyWhenPresent(t, ctx, c, ksKey)
+
+	takeoverKey := client.ObjectKey{Namespace: ns.Name, Name: adminTakeoverPushSecretName(cp)}
+	inProgress := waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonTakeoverInProgress)
+	g.Expect(inProgress.Message).To(ContainSubstring(takeoverKey.Name))
+	simulatePushSecretSyncedWhenPresent(t, ctx, c, takeoverKey)
+	esKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: adminPasswordSecretName(cp)}
+	g.Eventually(func() error {
+		return simulators.SimulateExternalSecretSync(ctx, c, esKey)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the admin password ExternalSecret should be applied")
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: esKey.Name, Namespace: esKey.Namespace},
+		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
+	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
+
+	g.Eventually(func() error {
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, cpKey, live); err != nil {
+			return err
+		}
+		if live.Status.Adoption == nil || !live.Status.Adoption.AdminPasswordInOpenBao {
+			return fmt.Errorf("status.adoption.adminPasswordInOpenBao is not set")
+		}
+		if live.Status.Adoption.ExistingKeystoneStoppedAt == nil {
+			return fmt.Errorf("status.adoption.existingKeystoneStoppedAt is not set")
+		}
+		cond := meta.FindStatusCondition(live.Status.Conditions, conditionTypeAdoptionReady)
+		if cond == nil || cond.Reason != adoptionReasonKeyRotationReleased || !strings.Contains(cond.Message, "OpenBao") {
+			return fmt.Errorf("AdoptionReady is %v", cond)
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the admin password moves into OpenBao after the release")
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, takeoverKey, &esov1alpha1.PushSecret{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the takeover PushSecret goes once the read-back matches")
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, stopCheckKey, &batchv1.Job{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the stop check Job goes once the child carries Released")
+
+	// Step 5: the promotion to managed catalog CRs.
+	resolveImportDetails(t, ctx, c, cp)
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Keystone.Adoption.CatalogManagement = c5c3v1alpha1.KeystoneCatalogManagementManaged
+	})).To(Succeed())
+	simulateKeystoneReadyWhenPresent(t, ctx, c, ksKey)
+	simulatePromotedCatalogAvailable(t, ctx, c, cp)
+
+	var promoted *c5c3v1alpha1.ControlPlane
+	g.Eventually(func() error {
+		promoted = &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, cpKey, promoted); err != nil {
+			return err
+		}
+		cond := meta.FindStatusCondition(promoted.Status.Conditions, conditionTypeCatalogReady)
+		if cond == nil || cond.Reason != "CatalogRegistered" || cond.ObservedGeneration != promoted.Generation {
+			return fmt.Errorf("CatalogReady is %v", cond)
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the promoted catalog reports CatalogRegistered")
+	g.Expect(promoted.Status.Catalog.Imports).To(BeEmpty())
+	g.Expect(promoted.Status.Catalog.Adopted).NotTo(BeNil())
+	g.Expect(promoted.Status.Catalog.Adopted.ServiceDescription).To(Equal("Kolla identity"))
+	g.Expect(promoted.Status.Catalog.Adopted.Endpoints).To(HaveLen(len(externalCatalogInterfaces)))
+
+	svc := &orcv1alpha1.Service{}
+	g.Expect(uidOf(svc, keystoneServiceName(cp))).NotTo(Equal(importUIDs[keystoneServiceName(cp)]))
+	g.Expect(svc.Spec.ManagedOptions.GetOnDelete()).To(Equal(orcv1alpha1.OnDeleteDetach))
+	g.Expect(svc.Spec.Resource.Description).To(HaveValue(Equal("Kolla identity")))
+	for _, iface := range externalCatalogInterfaces {
+		ep := &orcv1alpha1.Endpoint{}
+		uidOf(ep, keystoneEndpointImportName(cp, iface))
+		g.Expect(ep.Spec.ManagedOptions.GetOnDelete()).To(Equal(orcv1alpha1.OnDeleteDetach))
+		g.Expect(ep.Spec.Resource.URL).To(Equal("https://kolla-" + string(iface) + ".example.com:5000"))
+	}
+
+	// Deleting the ControlPlane releases the detach CRs without waiting for
+	// the K-ORC teardown deadline, although K-ORC holds a finalizer on each.
+	finalized := takeoverCatalogObjects(cp)
+	addSimulatedKORCFinalizer(t, ctx, c, finalized...)
+	g.Expect(c.Delete(ctx, promoted)).To(Succeed())
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, cpKey, &c5c3v1alpha1.ControlPlane{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(),
+		"a promoted ControlPlane deletes within %s, far inside orcTeardownDeadline (%s)", itEventuallyTimeout, orcTeardownDeadline)
+	for _, obj := range finalized {
+		g.Eventually(func() bool {
+			return apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(obj), obj))
+		}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the detach CR %s is released", obj.GetName())
+	}
+}
+
+// TestIntegration_KeystoneTakeover_DeleteWhileImported deletes an adopting
+// ControlPlane after the switch to Managed, while catalogManagement is still
+// Imported. The identity Service, the Region and the Endpoints stay the
+// unmanaged imports of External mode until they go, and no managed catalog CR
+// appears, so K-ORC deletes no catalog row. The ControlPlane deletes without
+// waiting for the K-ORC teardown deadline, although K-ORC holds a finalizer on
+// each import.
+func TestIntegration_KeystoneTakeover_DeleteWhileImported(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-takeover-imported-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create test namespace")
+
+	cp := integrationExternalControlPlane("cp-takeover-imported", ns.Name)
+	driveExternalControlPlaneToReady(t, ctx, c, cp)
+	cpKey := types.NamespacedName{Name: cp.Name, Namespace: ns.Name}
+	childNS := childNamespace(cp)
+
+	attachTakeoverAdoption(t, ctx, c, cp)
+	for _, name := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
+		key := client.ObjectKey{Namespace: ns.Name, Name: name}
+		waitForJob(t, ctx, c, key, "")
+		g.Expect(simulators.SimulateJobComplete(ctx, c, key)).To(Succeed())
+	}
+	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonAttachValidated)
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, flipTakeoverToManaged)).To(Succeed())
+	simulateKeystoneReadyWhenPresent(t, ctx, c, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)})
+	simulateCloudsYamlMaterializedWhenPresent(t, ctx, c, cp)
+	waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonKeyRotationPaused)
+	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeCatalogReady, metav1.ConditionTrue, itEventuallyTimeout)
+
+	// catalog lists the K-ORC Service, Region and Endpoint CRs of the child
+	// namespace by name, with the UID and the management policy of each.
+	type catalogCR struct {
+		uid    types.UID
+		policy orcv1alpha1.ManagementPolicy
+	}
+	catalog := func() (map[string]catalogCR, error) {
+		var services orcv1alpha1.ServiceList
+		var regions orcv1alpha1.RegionList
+		var endpoints orcv1alpha1.EndpointList
+		for _, list := range []client.ObjectList{&services, &regions, &endpoints} {
+			if err := c.List(ctx, list, client.InNamespace(childNS)); err != nil {
+				return nil, err
+			}
+		}
+		crs := map[string]catalogCR{}
+		for _, o := range services.Items {
+			crs[o.Name] = catalogCR{o.UID, o.Spec.ManagementPolicy}
+		}
+		for _, o := range regions.Items {
+			crs[o.Name] = catalogCR{o.UID, o.Spec.ManagementPolicy}
+		}
+		for _, o := range endpoints.Items {
+			crs[o.Name] = catalogCR{o.UID, o.Spec.ManagementPolicy}
+		}
+		return crs, nil
+	}
+
+	imports := takeoverCatalogObjects(cp)
+	importNames := make([]string, 0, len(imports))
+	for _, obj := range imports {
+		importNames = append(importNames, obj.GetName())
+	}
+	before, err := catalog()
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(slices.Collect(maps.Keys(before))).To(ConsistOf(importNames),
+		"the catalog holds the External-mode imports alone, and no managed identity Endpoint %s", keystoneEndpointName(cp))
+	for name, cr := range before {
+		g.Expect(cr.policy).To(Equal(orcv1alpha1.ManagementPolicyUnmanaged), "%s is an import while Imported", name)
+	}
+
+	addSimulatedKORCFinalizer(t, ctx, c, imports...)
+	g.Expect(c.Delete(ctx, cp)).To(Succeed(), "delete the adopting ControlPlane while its catalog is Imported")
+	g.Eventually(func() error {
+		crs, err := catalog()
+		if err != nil {
+			return err
+		}
+		for name, cr := range crs {
+			if cr != before[name] {
+				StopTrying(fmt.Sprintf("catalog CR %s is %+v during the teardown, not the unmanaged import %+v",
+					name, cr, before[name])).Now()
+			}
+		}
+		if len(crs) > 0 {
+			return fmt.Errorf("catalog CRs left: %v", slices.Sorted(maps.Keys(crs)))
+		}
+		if !apierrors.IsNotFound(c.Get(ctx, cpKey, &c5c3v1alpha1.ControlPlane{})) {
+			return fmt.Errorf("ControlPlane %s still exists", cpKey)
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
+		"the ControlPlane deletes within %s, far inside orcTeardownDeadline (%s), and its catalog CRs stay "+
+			"unmanaged imports until they go", itEventuallyTimeout, orcTeardownDeadline)
 }
