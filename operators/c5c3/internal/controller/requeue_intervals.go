@@ -91,6 +91,10 @@ const (
 	// so a database that was briefly down needs no spec change.
 	attachCheckRetryDelay = 5 * time.Minute
 
+	// stopCheckRetryDelay is how long a failed stop-check Job stays in place
+	// before the check probes the existing Keystone's backends again.
+	stopCheckRetryDelay = 30 * time.Second
+
 	// rabbitMQVhostRequeueAfter is the backoff the RabbitMQVhost reconciler uses
 	// while the managed bus, the tenant store, a topology child or the backup
 	// PushSecret has not converged yet.

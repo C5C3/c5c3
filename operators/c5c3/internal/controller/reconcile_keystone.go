@@ -384,11 +384,13 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 
 // projectedKeystoneAdoption returns the spec.adoption of the Keystone child
 // for services.keystone.adoption, or nil without one. The release and both
-// import Secret references are the ControlPlane's. The key rotation stays
-// Paused unless the live child already carries Released: the child's spec is
-// the durable record of the release, since Released cannot be undone there,
-// and a lost status.adoption must never project Paused onto it. The read goes
-// through the cache; a missing child starts Paused.
+// import Secret references are the ControlPlane's. The key rotation is
+// Released when the live child already carries it, or when the ControlPlane
+// asks for it and the stop check recorded
+// status.adoption.existingKeystoneStoppedAt; otherwise it is Paused. The
+// child's spec is the durable record of the release, since Released cannot be
+// undone there, so a lost status.adoption never projects Paused onto it. The
+// read goes through the cache; a missing child starts Paused.
 func (r *ControlPlaneReconciler) projectedKeystoneAdoption(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) (*keystonev1alpha1.AdoptionSpec, error) {
 	a := cp.Spec.Services.Keystone.Adoption
@@ -409,7 +411,10 @@ func (r *ControlPlaneReconciler) projectedKeystoneAdoption(ctx context.Context, 
 	case err != nil:
 		return nil, fmt.Errorf("reading Keystone %s/%s for its key rotation: %w", cp.KeystoneNamespace(), keystoneName(cp), err)
 	}
-	if live.Spec.Adoption != nil && live.Spec.Adoption.KeyRotation == keystonev1alpha1.AdoptionKeyRotationReleased {
+	liveReleased := live.Spec.Adoption != nil && live.Spec.Adoption.KeyRotation == keystonev1alpha1.AdoptionKeyRotationReleased
+	stopped := a.KeyRotation == c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased &&
+		cp.Status.Adoption != nil && cp.Status.Adoption.ExistingKeystoneStoppedAt != nil
+	if liveReleased || stopped {
 		projected.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
 	}
 	return projected, nil

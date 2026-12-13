@@ -1535,3 +1535,37 @@ func TestReconcileKeystone_MirrorsAdoptedChildFailure(t *testing.T) {
 		})
 	}
 }
+
+// TestReconcileKeystone_ReleasedAfterTheStopCheck pins the release in the
+// projection: the ControlPlane asks for Released and the stop check recorded
+// existingKeystoneStoppedAt, so an existing Paused child gets Released, and a
+// missing child still starts Paused.
+func TestReconcileKeystone_ReleasedAfterTheStopCheck(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		withChild bool
+		want      keystonev1alpha1.AdoptionKeyRotation
+	}{
+		{name: "paused child", withChild: true, want: keystonev1alpha1.AdoptionKeyRotationReleased},
+		{name: "missing child", want: keystonev1alpha1.AdoptionKeyRotationPaused},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := keystoneTestScheme(t)
+			cp := adoptedManagedControlPlane()
+			cp.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+			stoppedAt := metav1.Now()
+			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{ExistingKeystoneStoppedAt: &stoppedAt}
+			objs := []client.Object{cp}
+			if tt.withChild {
+				objs = append(objs, adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused))
+			}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+			_, err := r.reconcileKeystone(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getProjectedKeystone(t, c, cp).Spec.Adoption.KeyRotation).To(Equal(tt.want))
+		})
+	}
+}
