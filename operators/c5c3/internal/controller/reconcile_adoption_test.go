@@ -1,0 +1,841 @@
+// SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/job"
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
+	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
+)
+
+func adoptionTestScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	s := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{
+		clientgoscheme.AddToScheme,
+		c5c3v1alpha1.AddToScheme,
+		keystonev1alpha1.AddToScheme,
+		esov1.AddToScheme,
+	} {
+		if err := add(s); err != nil {
+			t.Fatalf("building the adoption test scheme: %v", err)
+		}
+	}
+	return s
+}
+
+// newAdoptionTestReconciler returns a reconciler on a fake client holding
+// objs. Job status is a subresource, as on a real API server.
+func newAdoptionTestReconciler(t *testing.T, objs ...client.Object) (*ControlPlaneReconciler, client.Client) {
+	t.Helper()
+	s := adoptionTestScheme(t)
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+		WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &batchv1.Job{}).
+		Build()
+	return &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(20)}, c
+}
+
+// adoptionExternalControlPlane returns an External-mode ControlPlane that
+// attaches an adoption: a brownfield spec.infrastructure naming the existing
+// database and two cache servers, and both import Secrets.
+func adoptionExternalControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := keystoneExternalControlPlane()
+	cp.Generation = 3
+	cp.Spec.Infrastructure = &c5c3v1alpha1.InfrastructureSpec{
+		Database: commonv1.DatabaseSpec{
+			Host:      "mariadb.brownfield.svc",
+			Database:  "keystone",
+			SecretRef: commonv1.SecretRefSpec{Name: "kolla-database"},
+		},
+		Cache: commonv1.CacheSpec{
+			Servers: []string{"memcached-0.brownfield.svc:11211", "memcached-1.brownfield.svc:11211"},
+		},
+	}
+	cp.Spec.Services.Keystone.Adoption = &c5c3v1alpha1.KeystoneAdoptionSpec{
+		InstalledRelease:        "2026.1",
+		FernetKeysSecretRef:     commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		CredentialKeysSecretRef: &commonv1.SecretRefSpec{Name: "kolla-credential-keys"},
+		KeyRotation:             c5c3v1alpha1.KeystoneAdoptionKeyRotationPaused,
+	}
+	return cp
+}
+
+// flipAdoptionToManaged switches cp to Managed the way the admitted update
+// does: the mode changes, the external block goes, the generation moves.
+func flipAdoptionToManaged(cp *c5c3v1alpha1.ControlPlane) {
+	cp.Spec.Services.Keystone.Mode = c5c3v1alpha1.KeystoneModeManaged
+	cp.Spec.Services.Keystone.External = nil
+	cp.Generation++
+}
+
+func adoptionSecret(cp *c5c3v1alpha1.ControlPlane, name string, data map[string]string) *corev1.Secret {
+	s := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace},
+		Data:       map[string][]byte{},
+	}
+	for k, v := range data {
+		s.Data[k] = []byte(v)
+	}
+	return s
+}
+
+// adoptionInputSecrets returns the two import Secrets and the database Secret
+// the attach check of cp reads.
+func adoptionInputSecrets(cp *c5c3v1alpha1.ControlPlane) []client.Object {
+	return []client.Object{
+		adoptionSecret(cp, "kolla-fernet-keys", map[string]string{"0": "staged", "1": "primary"}),
+		adoptionSecret(cp, "kolla-credential-keys", map[string]string{"0": "staged", "1": "primary"}),
+		adoptionSecret(cp, "kolla-database", map[string]string{"username": "keystone", "password": "kolla-db-password"}),
+	}
+}
+
+func getAdoptionJob(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, name string) *batchv1.Job {
+	t.Helper()
+	j := &batchv1.Job{}
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: cp.Namespace, Name: name}, j); err != nil {
+		t.Fatalf("getting Job %s: %v", name, err)
+	}
+	return j
+}
+
+func adoptionJobExists(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, name string) bool {
+	t.Helper()
+	err := c.Get(context.Background(), types.NamespacedName{Namespace: cp.Namespace, Name: name}, &batchv1.Job{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("getting Job %s: %v", name, err)
+	}
+	return err == nil
+}
+
+// markAdoptionJob sets the terminal condition condType on Job name, turned
+// True at at.
+func markAdoptionJob(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, name string,
+	condType batchv1.JobConditionType, at time.Time,
+) {
+	t.Helper()
+	j := getAdoptionJob(t, c, cp, name)
+	j.Status.Conditions = []batchv1.JobCondition{{
+		Type:               condType,
+		Status:             corev1.ConditionTrue,
+		LastTransitionTime: metav1.NewTime(at),
+	}}
+	if err := c.Status().Update(context.Background(), j); err != nil {
+		t.Fatalf("setting %s on Job %s: %v", condType, name, err)
+	}
+}
+
+func adoptionCondition(t *testing.T, cp *c5c3v1alpha1.ControlPlane) *metav1.Condition {
+	t.Helper()
+	cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeAdoptionReady)
+	if cond == nil {
+		t.Fatalf("AdoptionReady is not set")
+	}
+	return cond
+}
+
+// reconcileAdoptionOnce runs one pass and fails the test on an error.
+func reconcileAdoptionOnce(t *testing.T, r *ControlPlaneReconciler, cp *c5c3v1alpha1.ControlPlane) time.Duration {
+	t.Helper()
+	res, err := r.reconcileAdoption(context.Background(), cp)
+	if err != nil {
+		t.Fatalf("reconcileAdoption: %v", err)
+	}
+	return res.RequeueAfter
+}
+
+// validatedAttach drives cp through a first pass and completes both Jobs, so
+// the returned reconciler stands at AttachValidated after one more pass.
+func validatedAttach(t *testing.T, cp *c5c3v1alpha1.ControlPlane, extra ...client.Object) (*ControlPlaneReconciler, client.Client) {
+	t.Helper()
+	r, c := newAdoptionTestReconciler(t, append(adoptionInputSecrets(cp), extra...)...)
+	reconcileAdoptionOnce(t, r, cp)
+	markAdoptionJob(t, c, cp, attachDBCheckJobName(cp), batchv1.JobComplete, time.Now())
+	markAdoptionJob(t, c, cp, attachCacheCheckJobName(cp), batchv1.JobComplete, time.Now())
+	reconcileAdoptionOnce(t, r, cp)
+	if got := adoptionCondition(t, cp).Reason; got != c5c3v1alpha1.AdoptionReasonAttachValidated {
+		t.Fatalf("AdoptionReady reason = %q, want %q", got, c5c3v1alpha1.AdoptionReasonAttachValidated)
+	}
+	return r, c
+}
+
+// TestConditionTypeAdoptionReady_MatchesAPI pins the controller's condition
+// type to the one the validating webhook reads as the gate of the switch to
+// Managed: a rename on one side alone would leave the flip waiting forever.
+func TestConditionTypeAdoptionReady_MatchesAPI(t *testing.T) {
+	if conditionTypeAdoptionReady != c5c3v1alpha1.ConditionTypeAdoptionReady {
+		t.Fatalf("conditionTypeAdoptionReady = %q, want %q", conditionTypeAdoptionReady, c5c3v1alpha1.ConditionTypeAdoptionReady)
+	}
+}
+
+// TestReconcileAdoption_NotAdoptingBeforeAnyCall pins True/NotAdopting on a
+// ControlPlane without an adoption, in both modes, set before the first API
+// call: a client that fails every read still leaves the condition in place.
+func TestReconcileAdoption_NotAdoptingBeforeAnyCall(t *testing.T) {
+	for name, build := range map[string]func() *c5c3v1alpha1.ControlPlane{
+		"managed":  keystoneControlPlane,
+		"external": keystoneExternalControlPlane,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := build()
+			cp.Generation = 4
+			s := adoptionTestScheme(t)
+			failing := fake.NewClientBuilder().WithScheme(s).WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+					return errors.New("API server unreachable")
+				},
+			}).Build()
+			r := &ControlPlaneReconciler{Client: failing, Scheme: s}
+
+			_, err := r.reconcileAdoption(context.Background(), cp)
+			g.Expect(err).To(MatchError(ContainSubstring("API server unreachable")))
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(cond.Reason).To(Equal(adoptionReasonNotAdopting))
+			g.Expect(cond.ObservedGeneration).To(Equal(int64(4)))
+
+			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{AttachCheckedInputs: "stale"}
+			r, _ = newAdoptionTestReconciler(t)
+			g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+			g.Expect(cp.Status.Adoption).To(BeNil(), "a ControlPlane without an adoption keeps no status.adoption")
+		})
+	}
+}
+
+// TestReconcileAdoption_AttachInputsMissing pins False/AttachInputsMissing
+// naming the Secret for each missing import input, with no Job created.
+func TestReconcileAdoption_AttachInputsMissing(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		drop    string
+		replace *corev1.Secret
+		want    string
+	}{
+		{
+			name: "fernet import Secret absent",
+			drop: "kolla-fernet-keys",
+			want: "Fernet import Secret default/kolla-fernet-keys (services.keystone.adoption.fernetKeysSecretRef) does not exist",
+		},
+		{
+			name:    "fernet import Secret without a key",
+			drop:    "kolla-fernet-keys",
+			replace: adoptionSecret(adoptionExternalControlPlane(), "kolla-fernet-keys", nil),
+			want:    "Fernet import Secret default/kolla-fernet-keys (services.keystone.adoption.fernetKeysSecretRef) holds no key",
+		},
+		{
+			name: "credential import Secret absent",
+			drop: "kolla-credential-keys",
+			want: "credential import Secret default/kolla-credential-keys " +
+				"(services.keystone.adoption.credentialKeysSecretRef) does not exist",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := adoptionExternalControlPlane()
+			var objs []client.Object
+			for _, o := range adoptionInputSecrets(cp) {
+				if o.GetName() != tt.drop {
+					objs = append(objs, o)
+				}
+			}
+			if tt.replace != nil {
+				objs = append(objs, tt.replace)
+			}
+			r, c := newAdoptionTestReconciler(t, objs...)
+
+			g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(adoptionReasonAttachInputsMissing))
+			g.Expect(cond.Message).To(Equal(tt.want))
+			g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse())
+			g.Expect(adoptionJobExists(t, c, cp, attachCacheCheckJobName(cp))).To(BeFalse())
+		})
+	}
+}
+
+// TestReconcileAdoption_NoCredentialImportNeeded admits an adoption that
+// names no credential import Secret: the existing Keystone has none.
+func TestReconcileAdoption_NoCredentialImportNeeded(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	cp.Spec.Services.Keystone.Adoption.CredentialKeysSecretRef = nil
+	var objs []client.Object
+	for _, o := range adoptionInputSecrets(cp) {
+		if o.GetName() != "kolla-credential-keys" {
+			objs = append(objs, o)
+		}
+	}
+	r, _ := newAdoptionTestReconciler(t, objs...)
+
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonAttachCheckInProgress))
+}
+
+// TestReconcileAdoption_WaitingForDBCredentials pins False/WaitingForDBCredentials
+// while the database Secret is absent or lacks its password key, before
+// either Job exists.
+func TestReconcileAdoption_WaitingForDBCredentials(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		db   *corev1.Secret
+		want string
+	}{
+		{name: "database Secret absent", want: "kolla-database"},
+		{
+			name: "database Secret without the password key",
+			db:   adoptionSecret(adoptionExternalControlPlane(), "kolla-database", map[string]string{"username": "keystone"}),
+			want: "password",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := adoptionExternalControlPlane()
+			var objs []client.Object
+			for _, o := range adoptionInputSecrets(cp) {
+				if o.GetName() != "kolla-database" {
+					objs = append(objs, o)
+				}
+			}
+			if tt.db != nil {
+				objs = append(objs, tt.db)
+			}
+			r, c := newAdoptionTestReconciler(t, objs...)
+
+			g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(database.ReasonWaitingForDBCredentials))
+			g.Expect(cond.Message).To(ContainSubstring(tt.want))
+			g.Expect(cond.ObservedGeneration).To(Equal(cp.Generation))
+			g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse())
+			g.Expect(adoptionJobExists(t, c, cp, attachCacheCheckJobName(cp))).To(BeFalse())
+		})
+	}
+}
+
+// TestReconcileAdoption_AttachCheckInProgress pins the first pass: the derived
+// connection Secret and both Jobs exist, controlled by the ControlPlane and
+// keyed on attachCheckInputs, and the condition names the Jobs still running.
+func TestReconcileAdoption_AttachCheckInProgress(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	r, c := newAdoptionTestReconciler(t, adoptionInputSecrets(cp)...)
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	cond := adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(adoptionReasonAttachCheckInProgress))
+	g.Expect(cond.Message).To(Equal("Attach check Job(s) cp-keystone-attach-db-check, cp-keystone-attach-cache-check running"))
+
+	derived := &corev1.Secret{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{
+		Namespace: cp.Namespace, Name: "cp-keystone-attach-db-connection",
+	}, derived)).To(Succeed())
+	g.Expect(metav1.IsControlledBy(derived, cp)).To(BeTrue())
+	g.Expect(string(derived.Data[database.ConnectionSecretKey])).To(ContainSubstring("@mariadb.brownfield.svc:3306/keystone"))
+
+	dbSecret := &corev1.Secret{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{Namespace: cp.Namespace, Name: "kolla-database"}, dbSecret)).To(Succeed())
+	wantKey := attachCheckInputs(&cp.Spec.Infrastructure.Database, dbSecret.ResourceVersion,
+		cp.Spec.Infrastructure.Cache.Servers, withControlPlanePullPolicy(cp, keystoneImage(cp)))
+	for _, name := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
+		j := getAdoptionJob(t, c, cp, name)
+		g.Expect(metav1.IsControlledBy(j, cp)).To(BeTrue(), "Job %s must be controlled by the ControlPlane", name)
+		g.Expect(j.Annotations).To(HaveKeyWithValue(job.PodSpecHashAnnotation, wantKey))
+	}
+
+	markAdoptionJob(t, c, cp, attachDBCheckJobName(cp), batchv1.JobComplete, time.Now())
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	g.Expect(adoptionCondition(t, cp).Message).To(Equal("Attach check Job(s) cp-keystone-attach-cache-check running"))
+	g.Expect(cp.Status.Adoption).To(BeNil(), "attachCheckedInputs is written only once both checks completed")
+}
+
+// TestReconcileAdoption_AttachCheckFailed pins False/AttachCheckFailed naming
+// the failed Job and the kubectl command that shows its log, for either Job.
+func TestReconcileAdoption_AttachCheckFailed(t *testing.T) {
+	cp := adoptionExternalControlPlane()
+	for _, failed := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
+		t.Run(failed, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := adoptionExternalControlPlane()
+			r, c := newAdoptionTestReconciler(t, adoptionInputSecrets(cp)...)
+			reconcileAdoptionOnce(t, r, cp)
+			for _, name := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
+				state := batchv1.JobComplete
+				if name == failed {
+					state = batchv1.JobFailed
+				}
+				markAdoptionJob(t, c, cp, name, state, time.Now())
+			}
+
+			requeue := reconcileAdoptionOnce(t, r, cp)
+			g.Expect(requeue).To(BeNumerically(">", attachCheckRetryDelay-time.Minute))
+			g.Expect(requeue).To(BeNumerically("<=", attachCheckRetryDelay))
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(adoptionReasonAttachCheckFailed))
+			g.Expect(cond.Message).To(Equal("Job " + failed + " failed; inspect it with kubectl logs -n default job/" + failed))
+			g.Expect(adoptionJobExists(t, c, cp, failed)).To(BeTrue(), "the failed Job stays for its log")
+		})
+	}
+}
+
+// TestReconcileAdoption_FailedJobRetriedAfterDelay pins the retry without a
+// spec change: the failed Job stays for attachCheckRetryDelay after its
+// Failed condition turned True, then the next pass deletes it and the one
+// after runs the check again.
+func TestReconcileAdoption_FailedJobRetriedAfterDelay(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	r, c := newAdoptionTestReconciler(t, adoptionInputSecrets(cp)...)
+	reconcileAdoptionOnce(t, r, cp)
+	markAdoptionJob(t, c, cp, attachDBCheckJobName(cp), batchv1.JobFailed, time.Now().Add(-4*time.Minute))
+
+	requeue := reconcileAdoptionOnce(t, r, cp)
+	g.Expect(requeue).To(BeNumerically(">", 50*time.Second))
+	g.Expect(requeue).To(BeNumerically("<=", time.Minute))
+	g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeTrue(), "a Job failed 4 minutes ago stays")
+
+	markAdoptionJob(t, c, cp, attachDBCheckJobName(cp), batchv1.JobFailed, time.Now().Add(-attachCheckRetryDelay-time.Second))
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonAttachCheckFailed))
+	g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse(),
+		"a Job failed more than attachCheckRetryDelay ago is deleted")
+
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonAttachCheckInProgress))
+	g.Expect(getAdoptionJob(t, c, cp, attachDBCheckJobName(cp)).Status.Conditions).To(BeEmpty(),
+		"the next pass runs the check again")
+}
+
+// newLabelFilteredAdoptionReconciler returns a reconciler whose client reads
+// Jobs the way the manager's cache does (main.go): a Job outside
+// AdoptionCheckJobSelector reads as NotFound. Its APIReader and the returned
+// client see every object.
+func newLabelFilteredAdoptionReconciler(t *testing.T, objs ...client.Object) (*ControlPlaneReconciler, client.Client) {
+	t.Helper()
+	r, live := newAdoptionTestReconciler(t, objs...)
+	r.APIReader = live
+	r.Client = interceptor.NewClient(live.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object,
+			opts ...client.GetOption,
+		) error {
+			if err := cl.Get(ctx, key, obj, opts...); err != nil {
+				return err
+			}
+			if j, isJob := obj.(*batchv1.Job); isJob && !AdoptionCheckJobSelector().Matches(labels.Set(j.Labels)) {
+				return apierrors.NewNotFound(batchv1.Resource("jobs"), key.Name)
+			}
+			return nil
+		},
+	})
+	return r, live
+}
+
+// TestReconcileAdoption_ReplacesUnlabelledCheckJob pins the recovery from a
+// check Job without its label, which the label-filtered cache cannot see: the
+// first pass deletes it, the next creates the labelled Job, and the attach
+// check completes.
+func TestReconcileAdoption_ReplacesUnlabelledCheckJob(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	unlabelled := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: attachDBCheckJobName(cp)}}
+	g.Expect(controllerutil.SetControllerReference(cp, unlabelled, adoptionTestScheme(t))).To(Succeed())
+	r, c := newLabelFilteredAdoptionReconciler(t, append(adoptionInputSecrets(cp), unlabelled)...)
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse(), "the unlabelled Job is deleted")
+
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(getAdoptionJob(t, c, cp, attachDBCheckJobName(cp)).Labels).To(HaveKeyWithValue(adoptionCheckLabel, "true"))
+
+	markAdoptionJob(t, c, cp, attachDBCheckJobName(cp), batchv1.JobComplete, time.Now())
+	markAdoptionJob(t, c, cp, attachCacheCheckJobName(cp), batchv1.JobComplete, time.Now())
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(c5c3v1alpha1.AdoptionReasonAttachValidated))
+}
+
+// TestReconcileAdoption_ForeignUnlabelledCheckJob pins the error for a Job of
+// a check name that lacks the label and that the ControlPlane does not
+// control: the error names the Job, and the Job stays.
+func TestReconcileAdoption_ForeignUnlabelledCheckJob(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	foreign := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: attachDBCheckJobName(cp)}}
+	r, c := newLabelFilteredAdoptionReconciler(t, append(adoptionInputSecrets(cp), foreign)...)
+
+	_, err := r.reconcileAdoption(context.Background(), cp)
+	g.Expect(err).To(MatchError(ContainSubstring(
+		"job default/cp-keystone-attach-db-check lacks the label c5c3.io/adoption-check=true and is not controlled by ControlPlane cp")))
+	g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeTrue())
+}
+
+// TestReconcileAdoption_AttachValidated pins True/AttachValidated at the
+// current generation once both Jobs completed, the digest the Jobs ran under
+// in status.adoption.attachCheckedInputs, and no Keystone resource,
+// Deployment or ExternalSecret in phase 2.
+func TestReconcileAdoption_AttachValidated(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	r, c := validatedAttach(t, cp)
+
+	cond := adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.ObservedGeneration).To(Equal(int64(3)))
+	g.Expect(cond.Message).To(ContainSubstring("mariadb.brownfield.svc"))
+	g.Expect(cond.Message).To(ContainSubstring("memcached-0.brownfield.svc:11211,memcached-1.brownfield.svc:11211"))
+	g.Expect(cond.Message).To(ContainSubstring("schema head of 2026.1"))
+	g.Expect(cp.Status.Adoption).NotTo(BeNil())
+	g.Expect(cp.Status.Adoption.AttachCheckedInputs).To(Equal(
+		getAdoptionJob(t, c, cp, attachDBCheckJobName(cp)).Annotations[job.PodSpecHashAnnotation]))
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero(), "a validated attach needs no requeue")
+
+	keystones := &keystonev1alpha1.KeystoneList{}
+	g.Expect(c.List(context.Background(), keystones)).To(Succeed())
+	g.Expect(keystones.Items).To(BeEmpty(), "phase 2 creates no Keystone")
+	deployments := &appsv1.DeploymentList{}
+	g.Expect(c.List(context.Background(), deployments)).To(Succeed())
+	g.Expect(deployments.Items).To(BeEmpty(), "phase 2 creates no Deployment")
+	externalSecrets := &esov1.ExternalSecretList{}
+	g.Expect(c.List(context.Background(), externalSecrets)).To(Succeed())
+	g.Expect(externalSecrets.Items).To(BeEmpty(), "phase 2 creates no ExternalSecret")
+}
+
+// TestReconcileAdoption_RerunsOnInputChange pins the re-run key: a changed
+// database host, changed cache servers or a rewritten database Secret
+// replaces both completed Jobs and reports AttachCheckInProgress again.
+func TestReconcileAdoption_RerunsOnInputChange(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane)
+	}{
+		{
+			name: "database host",
+			change: func(_ *testing.T, _ client.Client, cp *c5c3v1alpha1.ControlPlane) {
+				cp.Spec.Infrastructure.Database.Host = "mariadb-new.brownfield.svc"
+				cp.Generation++
+			},
+		},
+		{
+			name: "cache servers",
+			change: func(_ *testing.T, _ client.Client, cp *c5c3v1alpha1.ControlPlane) {
+				cp.Spec.Infrastructure.Cache.Servers = []string{"memcached-2.brownfield.svc:11211"}
+				cp.Generation++
+			},
+		},
+		{
+			name: "database Secret",
+			change: func(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+				s := &corev1.Secret{}
+				key := types.NamespacedName{Namespace: cp.Namespace, Name: "kolla-database"}
+				if err := c.Get(context.Background(), key, s); err != nil {
+					t.Fatalf("getting the database Secret: %v", err)
+				}
+				s.Data["password"] = []byte("rotated-password")
+				if err := c.Update(context.Background(), s); err != nil {
+					t.Fatalf("updating the database Secret: %v", err)
+				}
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := adoptionExternalControlPlane()
+			r, c := validatedAttach(t, cp)
+			before := cp.Status.Adoption.AttachCheckedInputs
+
+			tt.change(t, c, cp)
+			g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Reason).To(Equal(adoptionReasonAttachCheckInProgress))
+			g.Expect(cond.ObservedGeneration).To(Equal(cp.Generation))
+			for _, name := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
+				j := getAdoptionJob(t, c, cp, name)
+				g.Expect(j.Status.Conditions).To(BeEmpty(), "Job %s runs again", name)
+				g.Expect(j.Annotations[job.PodSpecHashAnnotation]).NotTo(Equal(before))
+			}
+		})
+	}
+}
+
+// TestAttachCheckInputs pins the digest: equal inputs give equal keys, and
+// each of the four parts changes it.
+func TestAttachCheckInputs(t *testing.T) {
+	g := NewGomegaWithT(t)
+	db := &commonv1.DatabaseSpec{Host: "mariadb.brownfield.svc", Database: "keystone", SecretRef: commonv1.SecretRefSpec{Name: "db"}}
+	servers := []string{"memcached:11211"}
+	image := commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone", Tag: "2026.1"}
+	base := attachCheckInputs(db, "7", servers, image)
+	g.Expect(attachCheckInputs(db.DeepCopy(), "7", []string{"memcached:11211"}, image)).To(Equal(base))
+
+	otherDB := db.DeepCopy()
+	otherDB.Port = 3307
+	g.Expect(attachCheckInputs(otherDB, "7", servers, image)).NotTo(Equal(base))
+	g.Expect(attachCheckInputs(db, "8", servers, image)).NotTo(Equal(base))
+	g.Expect(attachCheckInputs(db, "7", []string{"memcached:11212"}, image)).NotTo(Equal(base))
+	g.Expect(attachCheckInputs(db, "7", servers, commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone", Tag: "2026.2"})).
+		NotTo(Equal(base))
+}
+
+// TestReconcileAdoption_CleanupOnRemoval pins the removal of the adoption: the
+// Jobs and the derived connection Secret go, status.adoption is cleared, and
+// an artifact of the same name the ControlPlane does not control stays.
+func TestReconcileAdoption_CleanupOnRemoval(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	r, c := validatedAttach(t, cp)
+
+	cp.Spec.Services.Keystone.Adoption = nil
+	cp.Spec.Infrastructure = nil
+	cp.Generation++
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonNotAdopting))
+	g.Expect(cp.Status.Adoption).To(BeNil())
+	g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse())
+	g.Expect(adoptionJobExists(t, c, cp, attachCacheCheckJobName(cp))).To(BeFalse())
+	err := c.Get(context.Background(), types.NamespacedName{
+		Namespace: cp.Namespace, Name: "cp-keystone-attach-db-connection",
+	}, &corev1.Secret{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the derived connection Secret is deleted, got %v", err)
+}
+
+// TestReconcileAdoption_CleanupKeepsForeignArtifacts keeps a Job and a Secret
+// of an attach-check name that this ControlPlane does not control.
+func TestReconcileAdoption_CleanupKeepsForeignArtifacts(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := keystoneExternalControlPlane()
+	foreignJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: attachDBCheckJobName(cp)}}
+	foreignSecret := adoptionSecret(cp, "cp-keystone-attach-db-connection", map[string]string{"connection": "x"})
+	r, c := newAdoptionTestReconciler(t, foreignJob, foreignSecret)
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeTrue())
+	g.Expect(c.Get(context.Background(), client.ObjectKeyFromObject(foreignSecret), &corev1.Secret{})).To(Succeed())
+}
+
+// TestReconcileAdoption_CleanupAfterFlip pins the switch to Managed: the
+// attach-check artifacts go, and AdoptionReady waits for the adopted child.
+func TestReconcileAdoption_CleanupAfterFlip(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	r, c := validatedAttach(t, cp)
+
+	flipAdoptionToManaged(cp)
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	cond := adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(adoptionReasonWaitingForKeystone))
+	g.Expect(cond.ObservedGeneration).To(Equal(cp.Generation))
+	g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse())
+	g.Expect(adoptionJobExists(t, c, cp, attachCacheCheckJobName(cp))).To(BeFalse())
+	err := c.Get(context.Background(), types.NamespacedName{
+		Namespace: cp.Namespace, Name: "cp-keystone-attach-db-connection",
+	}, &corev1.Secret{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the derived connection Secret is deleted, got %v", err)
+}
+
+// adoptedKeystoneChild returns the projected Keystone child of an adopting
+// ControlPlane with the given key rotation.
+func adoptedKeystoneChild(cp *c5c3v1alpha1.ControlPlane, rotation keystonev1alpha1.AdoptionKeyRotation) *keystonev1alpha1.Keystone {
+	return &keystonev1alpha1.Keystone{
+		ObjectMeta: metav1.ObjectMeta{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)},
+		Spec: keystonev1alpha1.KeystoneSpec{
+			Adoption: &keystonev1alpha1.AdoptionSpec{
+				InstalledRelease:    "2026.1",
+				FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+				KeyRotation:         rotation,
+			},
+		},
+	}
+}
+
+// TestReconcileAdoption_ManagedFollowsTheChild pins AdoptionReady in Managed
+// mode: it waits for a Ready adopted child, then reports and mirrors the
+// child's key rotation.
+func TestReconcileAdoption_ManagedFollowsTheChild(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		child        func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone
+		readyAt      int64
+		wantStatus   metav1.ConditionStatus
+		wantReason   string
+		wantRotation c5c3v1alpha1.KeystoneAdoptionKeyRotation
+	}{
+		{
+			name:       "child missing",
+			readyAt:    5,
+			wantStatus: metav1.ConditionFalse,
+			wantReason: adoptionReasonWaitingForKeystone,
+		},
+		{
+			name: "child without adoption",
+			child: func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+				k := adoptedKeystoneChild(cp, "")
+				k.Spec.Adoption = nil
+				return k
+			},
+			readyAt:    5,
+			wantStatus: metav1.ConditionFalse,
+			wantReason: adoptionReasonWaitingForKeystone,
+		},
+		{
+			name: "KeystoneReady of an older generation",
+			child: func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+				return adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused)
+			},
+			readyAt:    4,
+			wantStatus: metav1.ConditionFalse,
+			wantReason: adoptionReasonWaitingForKeystone,
+		},
+		{
+			name: "child paused",
+			child: func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+				return adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused)
+			},
+			readyAt:      5,
+			wantStatus:   metav1.ConditionTrue,
+			wantReason:   adoptionReasonKeyRotationPaused,
+			wantRotation: c5c3v1alpha1.KeystoneAdoptionKeyRotationPaused,
+		},
+		{
+			name: "child without a stored key rotation counts as paused",
+			child: func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+				return adoptedKeystoneChild(cp, "")
+			},
+			readyAt:      5,
+			wantStatus:   metav1.ConditionTrue,
+			wantReason:   adoptionReasonKeyRotationPaused,
+			wantRotation: c5c3v1alpha1.KeystoneAdoptionKeyRotationPaused,
+		},
+		{
+			name: "child released",
+			child: func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+				return adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)
+			},
+			readyAt:      5,
+			wantStatus:   metav1.ConditionTrue,
+			wantReason:   adoptionReasonKeyRotationReleased,
+			wantRotation: c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := adoptionExternalControlPlane()
+			flipAdoptionToManaged(cp)
+			cp.Generation = 5
+			conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+				Type: conditionTypeKeystoneReady, Status: metav1.ConditionTrue,
+				ObservedGeneration: tt.readyAt, Reason: "KeystoneReady",
+			})
+			var objs []client.Object
+			if tt.child != nil {
+				objs = append(objs, tt.child(cp))
+			}
+			r, _ := newAdoptionTestReconciler(t, objs...)
+
+			requeue := reconcileAdoptionOnce(t, r, cp)
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(tt.wantStatus))
+			g.Expect(cond.Reason).To(Equal(tt.wantReason))
+			g.Expect(cond.ObservedGeneration).To(Equal(int64(5)))
+			if tt.wantStatus == metav1.ConditionFalse {
+				g.Expect(requeue).To(Equal(adoptionPollInterval))
+				g.Expect(cond.Message).To(ContainSubstring("cp-keystone"))
+				return
+			}
+			g.Expect(requeue).To(BeZero())
+			g.Expect(cp.Status.Adoption).NotTo(BeNil())
+			g.Expect(cp.Status.Adoption.KeyRotation).To(Equal(tt.wantRotation))
+		})
+	}
+}
+
+// TestAdoptionCheckJob_Shape pins both attach-check Jobs: the Keystone image
+// of the release, the restricted security context, no service account token,
+// /tmp as the only volume, backoffLimit 2, no TTL, their commands, and the
+// label the operator's Job cache selects on.
+func TestAdoptionCheckJob_Shape(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
+
+	dbJob := attachDBCheckJob(cp, image)
+	cacheJob := attachCacheCheckJob(cp, image)
+	for _, j := range []*batchv1.Job{dbJob, cacheJob} {
+		g.Expect(j.Namespace).To(Equal(cp.Namespace))
+		g.Expect(AdoptionCheckJobSelector().Matches(labels.Set(j.Labels))).To(BeTrue(),
+			"the operator caches Jobs under AdoptionCheckJobSelector alone; a Job outside it is invisible to the reconciler")
+		g.Expect(j.Spec.BackoffLimit).To(Equal(ptr.To(int32(2))))
+		g.Expect(j.Spec.TTLSecondsAfterFinished).To(BeNil(), "the reconciler deletes the Job, not a TTL")
+		pod := j.Spec.Template.Spec
+		g.Expect(pod.RestartPolicy).To(Equal(corev1.RestartPolicyNever))
+		g.Expect(pod.AutomountServiceAccountToken).To(Equal(ptr.To(false)))
+		g.Expect(pod.Volumes).To(Equal([]corev1.Volume{{
+			Name:         "tmp",
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		}}))
+		g.Expect(pod.Containers).To(HaveLen(1))
+		ctr := pod.Containers[0]
+		g.Expect(ctr.Name).To(Equal("check"))
+		g.Expect(ctr.Image).To(Equal("ghcr.io/c5c3/keystone:2026.1"))
+		g.Expect(ctr.SecurityContext).To(Equal(deployment.RestrictedSecurityContext()))
+		g.Expect(ctr.VolumeMounts).To(Equal([]corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}}))
+	}
+
+	g.Expect(dbJob.Name).To(Equal("cp-keystone-attach-db-check"))
+	g.Expect(dbJob.Spec.Template.Spec.Containers[0].Command).To(Equal([]string{"keystone-manage", "db_sync", "--check"}))
+	g.Expect(dbJob.Spec.Template.Spec.Containers[0].Env).To(Equal([]corev1.EnvVar{database.ConnectionEnvVar("cp-keystone-attach")}))
+	g.Expect(dbJob.Spec.Template.Spec.Containers[0].Env[0].ValueFrom.SecretKeyRef.Name).To(Equal("cp-keystone-attach-db-connection"))
+
+	g.Expect(cacheJob.Name).To(Equal("cp-keystone-attach-cache-check"))
+	g.Expect(cacheJob.Spec.Template.Spec.Containers[0].Command).To(Equal([]string{"python3", "-c", attachCacheCheckScript}))
+	g.Expect(cacheJob.Spec.Template.Spec.Containers[0].Env).To(Equal([]corev1.EnvVar{{
+		Name: "CACHE_SERVERS", Value: "memcached-0.brownfield.svc:11211,memcached-1.brownfield.svc:11211",
+	}}))
+	g.Expect(strings.Contains(attachCacheCheckScript, `b"version\r\n"`)).To(BeTrue())
+}
+
+// TestKeystoneImage pins the image the projection and the check Jobs share:
+// services.keystone.image wins, otherwise the release-derived default.
+func TestKeystoneImage(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	g.Expect(keystoneImage(cp)).To(Equal(commonv1.ImageSpec{Repository: defaultKeystoneRepository, Tag: "2026.1"}))
+
+	override := commonv1.ImageSpec{Repository: "registry.example.com/keystone", Tag: "2026.1-patched"}
+	cp.Spec.Services.Keystone.Image = &override
+	g.Expect(keystoneImage(cp)).To(Equal(override))
+	g.Expect(attachDBCheckJob(cp, keystoneImage(cp)).Spec.Template.Spec.Containers[0].Image).
+		To(Equal("registry.example.com/keystone:2026.1-patched"))
+}

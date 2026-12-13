@@ -207,6 +207,25 @@ tests:
               - update
               - watch
 
+  # The Keystone adoption runs its attach-check Jobs in the ControlPlane's
+  # namespace. A Job is created, read and deleted, never updated: a changed
+  # input replaces it.
+  - it: should grant create, delete and read on jobs and nothing more
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - batch
+            resources:
+              - jobs
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - watch
+
   # The ControlPlane projects the RabbitmqCluster of a managed bus, and the
   # RabbitMQVhost controller writes the topology operator's Vhost, User and
   # Permission children; those write verbs are the order's only new reach.

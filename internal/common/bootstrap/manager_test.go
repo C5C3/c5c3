@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -582,5 +584,44 @@ func TestCacheOptions_scopedSecretsDropEmptyClustersNamespace(t *testing.T) {
 	}
 	if _, ok := nss[cache.AllNamespaces]; ok {
 		t.Fatalf("expected no all-namespaces key in the Secret informer, got: %v", nss)
+	}
+}
+
+// TestLocalCacheOptions_addsTheOperatorsByObject verifies that the local
+// manager's cache carries the operator's CacheByObject entries beside the
+// Secret scope cacheOptions sets, in a namespaced and in a cluster-wide
+// operator, and that an operator without entries keeps cacheOptions as is.
+func TestLocalCacheOptions_addsTheOperatorsByObject(t *testing.T) {
+	selector := labels.SelectorFromSet(labels.Set{"example.com/check": "true"})
+	withJobs := ManagerConfig{CacheByObject: map[client.Object]cache.ByObject{&batchv1.Job{}: {Label: selector}}}
+	for _, tt := range []struct {
+		name            string
+		cfg             ManagerConfig
+		namespace       string
+		wantJobSelector string
+		wantSecretScope bool
+	}{
+		{name: "namespaced", cfg: withJobs, namespace: "tenant-a", wantJobSelector: selector.String(), wantSecretScope: true},
+		{name: "cluster-wide", cfg: withJobs, wantJobSelector: selector.String()},
+		{name: "without entries", namespace: "tenant-a", wantSecretScope: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := localCacheOptions(tt.cfg, 10*time.Minute, tt.namespace, "c5c3-clusters")
+			jobSelector, secretScope := "", false
+			for obj, byObject := range opts.ByObject {
+				switch obj.(type) {
+				case *batchv1.Job:
+					jobSelector = byObject.Label.String()
+				case *corev1.Secret:
+					secretScope = true
+				}
+			}
+			if jobSelector != tt.wantJobSelector {
+				t.Fatalf("Job selector %q, want %q", jobSelector, tt.wantJobSelector)
+			}
+			if secretScope != tt.wantSecretScope {
+				t.Fatalf("Secret scope %t, want %t", secretScope, tt.wantSecretScope)
+			}
+		})
 	}
 }

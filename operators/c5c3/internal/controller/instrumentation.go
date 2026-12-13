@@ -48,6 +48,8 @@ var subReconcilerConditionTypes = map[string]string{
 	"RegistrationTenantStores": conditionTypeRegistrationTenantStoresReady,
 	// The read-only report of spec.namespaceAssignments.
 	"NamespaceAssignments": conditionTypeNamespaceAssignmentsReady,
+	// The takeover of an existing Keystone (services.keystone.adoption).
+	"Adoption": conditionTypeAdoptionReady,
 	// The KeystoneService controller's two block legs. The names carry the CR
 	// kind as a prefix because "Catalog" and "ServiceAccounts" already label the
 	// ControlPlane's own legs (the identity row and the registration

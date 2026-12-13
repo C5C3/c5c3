@@ -82,6 +82,15 @@ const (
 	// missing K-ORC CRD keeps the sub-reconciler from making progress
 	korcRequeueAfter = 10 * time.Second
 
+	// adoptionPollInterval is the cadence reconcileAdoption polls at while an
+	// adoption check Job runs or an input of the adoption is missing.
+	adoptionPollInterval = 10 * time.Second
+
+	// attachCheckRetryDelay is how long a failed attach-check Job stays in
+	// place, its log readable, before it is deleted and the check runs again,
+	// so a database that was briefly down needs no spec change.
+	attachCheckRetryDelay = 5 * time.Minute
+
 	// rabbitMQVhostRequeueAfter is the backoff the RabbitMQVhost reconciler uses
 	// while the managed bus, the tenant store, a topology child or the backup
 	// PushSecret has not converged yet.

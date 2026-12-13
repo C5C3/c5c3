@@ -27,6 +27,7 @@ import (
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -195,6 +196,9 @@ func startControlPlaneEnvTest(
 				Owns(&esov1.ExternalSecret{}).
 				Owns(&esov1alpha1.PushSecret{}).
 				Owns(&esgenv1alpha1.VaultDynamicSecret{}).
+				// Mirror the adoption check Job leg, so a finished attach or stop
+				// check wakes the ControlPlane at watch latency.
+				Owns(&batchv1.Job{}).
 				// The registration children of the built-in services: their
 				// AccountReady and aggregate Ready are what the Glance, Placement and
 				// Barbican gates consume, and a co-located child carries a controller

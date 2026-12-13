@@ -1,0 +1,501 @@
+// SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package controller
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/job"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
+	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
+)
+
+// AdoptionReady reasons. AttachValidated is c5c3v1alpha1.AdoptionReasonAttachValidated,
+// the reason the validating webhook's flip gate reads, and a missing database
+// Secret reports database.ReasonWaitingForDBCredentials.
+const (
+	adoptionReasonNotAdopting           = "NotAdopting"
+	adoptionReasonAttachInputsMissing   = "AttachInputsMissing"
+	adoptionReasonAttachCheckInProgress = "AttachCheckInProgress"
+	adoptionReasonAttachCheckFailed     = "AttachCheckFailed"
+	adoptionReasonWaitingForKeystone    = "WaitingForKeystone"
+	adoptionReasonKeyRotationPaused     = "KeyRotationPaused"
+	adoptionReasonKeyRotationReleased   = "KeyRotationReleased"
+)
+
+// Name suffixes of the attach-check artifacts, appended to keystoneName(cp).
+const (
+	attachInstanceSuffix      = "-attach"
+	attachDBCheckJobSuffix    = "-attach-db-check"
+	attachCacheCheckJobSuffix = "-attach-cache-check"
+)
+
+// adoptionCheckLabel marks the check Jobs of an adoption, the only Jobs the
+// c5c3-operator creates.
+const adoptionCheckLabel = "c5c3.io/adoption-check"
+
+// AdoptionCheckJobSelector selects the check Jobs of an adoption. The
+// operator's manager caches Jobs under this selector alone, so the
+// ControlPlane controller's Job informer holds these Jobs and no other Job of
+// the cluster.
+func AdoptionCheckJobSelector() labels.Selector {
+	return labels.SelectorFromSet(labels.Set{adoptionCheckLabel: "true"})
+}
+
+// attachCheckBackoffLimit is the backoffLimit of both attach-check Jobs: a
+// database or cache that blinks during the first attempt gets two more before
+// the Job counts as failed.
+const attachCheckBackoffLimit = int32(2)
+
+// attachCacheCheckScript is the program of the cache attach-check Job. It opens
+// a TCP connection to every CACHE_SERVERS entry within 5 seconds, sends the
+// memcached text-protocol command "version" and expects a reply starting with
+// VERSION. Any entry that fails is printed to stderr and fails the Job.
+const attachCacheCheckScript = `import os, socket, sys
+failed = []
+for server in os.environ["CACHE_SERVERS"].split(","):
+    server = server.strip()
+    host, _, port = server.rpartition(":")
+    try:
+        with socket.create_connection((host.strip("[]"), int(port)), timeout=5) as conn:
+            conn.settimeout(5)
+            conn.sendall(b"version\r\n")
+            reply = conn.recv(64)
+    except (OSError, ValueError) as exc:
+        failed.append(f"{server}: {exc}")
+        continue
+    if reply.startswith(b"VERSION"):
+        print(f"{server}: {reply.decode(errors='replace').strip()}")
+    else:
+        failed.append(f"{server}: unexpected reply {reply!r}")
+for line in failed:
+    print(line, file=sys.stderr)
+sys.exit(1 if failed else 0)
+`
+
+// attachInstanceName is the instance name of the attach check's derived
+// database connection Secret, <cp>-keystone-attach. It differs from the
+// Keystone child's own instance name, so the attach check never writes the
+// Secret the child derives after the switch to Managed.
+func attachInstanceName(cp *c5c3v1alpha1.ControlPlane) string {
+	return keystoneName(cp) + attachInstanceSuffix
+}
+
+func attachDBCheckJobName(cp *c5c3v1alpha1.ControlPlane) string {
+	return keystoneName(cp) + attachDBCheckJobSuffix
+}
+
+func attachCacheCheckJobName(cp *c5c3v1alpha1.ControlPlane) string {
+	return keystoneName(cp) + attachCacheCheckJobSuffix
+}
+
+// reconcileAdoption drives AdoptionReady, the condition of
+// services.keystone.adoption. It is a member of the tail group, so a failing
+// attach check never holds K-ORC or the catalog imports of an External-mode
+// ControlPlane.
+//
+//   - Without an adoption it reports True/NotAdopting before any API call,
+//     then deletes the artifacts an earlier adoption left behind and clears
+//     status.adoption.
+//   - In External mode it runs the attach check (reconcileAttachCheck).
+//   - In Managed mode it deletes the attach-check artifacts and follows the
+//     adopted Keystone child (reconcileAdoptedKeystone).
+func (r *ControlPlaneReconciler) reconcileAdoption(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
+	if !cp.IsAdoptingKeystone() {
+		setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonNotAdopting,
+			"services.keystone.adoption is not set; this ControlPlane takes over no existing Keystone")
+		if err := r.deleteAdoptionArtifacts(ctx, cp); err != nil {
+			return ctrl.Result{}, err
+		}
+		cp.Status.Adoption = nil
+		return ctrl.Result{}, nil
+	}
+	if cp.IsExternalKeystone() {
+		return r.reconcileAttachCheck(ctx, cp)
+	}
+	if err := r.deleteAttachCheckArtifacts(ctx, cp); err != nil {
+		return ctrl.Result{}, err
+	}
+	return r.reconcileAdoptedKeystone(ctx, cp)
+}
+
+// setAdoptionCondition sets AdoptionReady at the ControlPlane's generation.
+func setAdoptionCondition(cp *c5c3v1alpha1.ControlPlane, status metav1.ConditionStatus, reason, message string) {
+	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+		Type:               conditionTypeAdoptionReady,
+		Status:             status,
+		ObservedGeneration: cp.Generation,
+		Reason:             reason,
+		Message:            truncateConditionMessage(message),
+	})
+}
+
+// adoptionStatus returns status.adoption, allocating it on first use.
+func adoptionStatus(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneAdoptionStatus {
+	if cp.Status.Adoption == nil {
+		cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{}
+	}
+	return cp.Status.Adoption
+}
+
+// reconcileAttachCheck validates, in External mode, that the existing
+// Keystone's database and cache are reachable with the coordinates
+// spec.infrastructure names:
+//
+//  1. The Fernet import Secret exists with at least one key, and the
+//     credential import Secret exists when one is named
+//     (AttachInputsMissing otherwise).
+//  2. The derived connection Secret <cp>-keystone-attach-db-connection is
+//     written from the database Secret (WaitingForDBCredentials while it is
+//     missing or lacks a key).
+//  3. <cp>-keystone-attach-db-check runs keystone-manage db_sync --check and
+//     <cp>-keystone-attach-cache-check asks every cache server for its
+//     version, both in the Keystone image of spec.openStackRelease and keyed
+//     on attachCheckInputs, so a change of the database spec, the database
+//     Secret, the cache servers or the image runs them again.
+//  4. Both complete: True/AttachValidated at the current generation, the gate
+//     the validating webhook reads before it admits the switch to Managed.
+func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
+	if missing, err := r.missingAttachInput(ctx, cp); err != nil {
+		return ctrl.Result{}, err
+	} else if missing != "" {
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonAttachInputsMissing, missing)
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+	}
+
+	dbSpec := &cp.Spec.Infrastructure.Database
+	res, _, err := database.ReconcileConnectionSecret(ctx, database.ConnectionSecretFlowParams{
+		Client:        r.Client,
+		Scheme:        r.Scheme,
+		Recorder:      r.Recorder,
+		Owner:         cp,
+		InstanceName:  attachInstanceName(cp),
+		Namespace:     cp.Namespace,
+		Database:      dbSpec,
+		Conditions:    &cp.Status.Conditions,
+		Generation:    cp.Generation,
+		ConditionType: conditionTypeAdoptionReady,
+		RequeueAfter:  adoptionPollInterval,
+	})
+	if err != nil || !res.IsZero() {
+		return res, err
+	}
+
+	dbSecret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: dbSpec.SecretRef.Name}, dbSecret); err != nil {
+		return ctrl.Result{}, fmt.Errorf("reading database Secret %s/%s: %w", cp.Namespace, dbSpec.SecretRef.Name, err)
+	}
+	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
+	inputs := attachCheckInputs(dbSpec, dbSecret.ResourceVersion, cp.Spec.Infrastructure.Cache.Servers, image)
+
+	checks := []*batchv1.Job{
+		attachDBCheckJob(cp, image),
+		attachCacheCheckJob(cp, image),
+	}
+	var running []string
+	for _, j := range checks {
+		outcome, err := r.runAdoptionCheckJob(ctx, cp, j, inputs, attachCheckRetryDelay)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		switch {
+		case outcome.failed:
+			setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonAttachCheckFailed, outcome.message)
+			return ctrl.Result{RequeueAfter: outcome.requeueAfter}, nil
+		case !outcome.done:
+			running = append(running, j.Name)
+		}
+	}
+	if len(running) > 0 {
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonAttachCheckInProgress,
+			fmt.Sprintf("Attach check Job(s) %s running", strings.Join(running, ", ")))
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+	}
+
+	adoptionStatus(cp).AttachCheckedInputs = inputs
+	setAdoptionCondition(cp, metav1.ConditionTrue, c5c3v1alpha1.AdoptionReasonAttachValidated,
+		fmt.Sprintf("The database %s and the cache servers %s of the existing Keystone are reachable, and the "+
+			"database is at the schema head of %s; switch services.keystone.mode to Managed to take it over",
+			dbSpec.Host, strings.Join(cp.Spec.Infrastructure.Cache.Servers, ","), cp.Spec.OpenStackRelease))
+	return ctrl.Result{}, nil
+}
+
+// missingAttachInput returns a message naming the first import Secret the
+// attach check cannot find: the Fernet import Secret when it is absent or
+// holds no key, the credential import Secret when it is named and absent. An
+// empty string means both inputs are present. The key format is left to the
+// Keystone child, which validates the imported keys after the switch.
+func (r *ControlPlaneReconciler) missingAttachInput(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (string, error) {
+	a := cp.Spec.Services.Keystone.Adoption
+	fernet := &corev1.Secret{}
+	switch err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: a.FernetKeysSecretRef.Name}, fernet); {
+	case apierrors.IsNotFound(err):
+		return fmt.Sprintf("Fernet import Secret %s/%s (services.keystone.adoption.fernetKeysSecretRef) does not exist",
+			cp.Namespace, a.FernetKeysSecretRef.Name), nil
+	case err != nil:
+		return "", fmt.Errorf("reading Fernet import Secret %s/%s: %w", cp.Namespace, a.FernetKeysSecretRef.Name, err)
+	case len(fernet.Data) == 0:
+		return fmt.Sprintf("Fernet import Secret %s/%s (services.keystone.adoption.fernetKeysSecretRef) holds no key",
+			cp.Namespace, a.FernetKeysSecretRef.Name), nil
+	}
+	if ref := a.CredentialKeysSecretRef; ref != nil {
+		err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: ref.Name}, &corev1.Secret{})
+		if apierrors.IsNotFound(err) {
+			return fmt.Sprintf("credential import Secret %s/%s (services.keystone.adoption.credentialKeysSecretRef) "+
+				"does not exist", cp.Namespace, ref.Name), nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("reading credential import Secret %s/%s: %w", cp.Namespace, ref.Name, err)
+		}
+	}
+	return "", nil
+}
+
+// attachCheckInputs returns the re-run key of both attach-check Jobs: a
+// SHA-256 digest over the database spec, the resourceVersion of the database
+// Secret, the cache servers and the image. A changed host, a rotated database
+// password or a moved cache server therefore runs both checks again.
+func attachCheckInputs(db *commonv1.DatabaseSpec, secretResourceVersion string, cacheServers []string, image commonv1.ImageSpec) string {
+	h := sha256.New()
+	dbJSON, _ := json.Marshal(db) // a struct of plain fields; Marshal cannot fail
+	for _, part := range [][]byte{
+		dbJSON,
+		[]byte(secretResourceVersion),
+		[]byte(strings.Join(cacheServers, ",")),
+		[]byte(image.Reference()),
+	} {
+		h.Write(part)
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// adoptionCheckOutcome is the state of one adoption check Job after a pass.
+type adoptionCheckOutcome struct {
+	done         bool
+	failed       bool
+	message      string
+	requeueAfter time.Duration
+}
+
+// runAdoptionCheckJob runs j under rerunKey through job.RunJobWithRerunKey. A
+// failed Job reports failed with a message naming it and the kubectl command
+// that shows its log; it is deleted once retryDelay has passed since its
+// Failed condition turned True, so the next pass runs the check again without
+// a spec change. Until then the outcome carries the remaining wait.
+func (r *ControlPlaneReconciler) runAdoptionCheckJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, j *batchv1.Job,
+	rerunKey string, retryDelay time.Duration,
+) (adoptionCheckOutcome, error) {
+	done, observed, err := job.RunJobWithRerunKey(ctx, r.Client, r.Scheme, cp, j, rerunKey)
+	if err == nil {
+		if observed == nil {
+			// The cache held no Job of this name and this pass created one, or met
+			// AlreadyExists for a Job outside AdoptionCheckJobSelector.
+			if err := r.replaceUnlabelledCheckJob(ctx, cp, j); err != nil {
+				return adoptionCheckOutcome{}, err
+			}
+		}
+		return adoptionCheckOutcome{done: done}, nil
+	}
+	if !errors.Is(err, job.ErrJobFailed) || observed == nil {
+		return adoptionCheckOutcome{}, fmt.Errorf("running Job %s/%s: %w", j.Namespace, j.Name, err)
+	}
+	outcome := adoptionCheckOutcome{
+		failed: true,
+		message: fmt.Sprintf("Job %s failed; inspect it with kubectl logs -n %s job/%s",
+			j.Name, j.Namespace, j.Name),
+	}
+	failedAt := observed.CreationTimestamp.Time
+	for _, c := range observed.Status.Conditions {
+		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue && !c.LastTransitionTime.IsZero() {
+			failedAt = c.LastTransitionTime.Time
+		}
+	}
+	if wait := retryDelay - time.Since(failedAt); wait > 0 {
+		outcome.requeueAfter = wait
+		return outcome, nil
+	}
+	if err := r.Delete(ctx, observed, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+		return adoptionCheckOutcome{}, fmt.Errorf("deleting failed Job %s/%s: %w", j.Namespace, j.Name, err)
+	}
+	outcome.requeueAfter = adoptionPollInterval
+	return outcome, nil
+}
+
+// replaceUnlabelledCheckJob deletes a Job of j's name that lacks the
+// adoptionCheckLabel and is controlled by cp, for example one whose label was
+// removed by hand. The manager caches Jobs under AdoptionCheckJobSelector
+// only, so r.Client never returns such a Job: RunJobWithRerunKey meets
+// AlreadyExists on every create, and the check would report running forever.
+// Once it is deleted, the next pass creates the labelled Job. A Job of that
+// name that cp does not control is left alone and returned as an error naming
+// it. The read goes to the API server, and only on a pass that created a Job.
+func (r *ControlPlaneReconciler) replaceUnlabelledCheckJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, j *batchv1.Job) error {
+	live := &batchv1.Job{}
+	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(j), live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("reading Job %s/%s: %w", j.Namespace, j.Name, err)
+	}
+	if AdoptionCheckJobSelector().Matches(labels.Set(live.Labels)) {
+		return nil
+	}
+	if !metav1.IsControlledBy(live, cp) {
+		return fmt.Errorf("job %s/%s lacks the label %s=true and is not controlled by ControlPlane %s; delete it to run the check",
+			j.Namespace, j.Name, adoptionCheckLabel, cp.Name)
+	}
+	if err := r.Delete(ctx, live, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("deleting unlabelled Job %s/%s: %w", j.Namespace, j.Name, err)
+	}
+	return nil
+}
+
+// attachDBCheckJob builds <cp>-keystone-attach-db-check: keystone-manage
+// db_sync --check against the derived connection Secret. It exits 0 only for
+// a database that is reachable, accepts the credentials and sits at the schema
+// head of the image's release.
+func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
+	return adoptionCheckJob(cp, attachDBCheckJobName(cp), image, attachCheckBackoffLimit,
+		[]string{"keystone-manage", "db_sync", "--check"},
+		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp))})
+}
+
+// attachCacheCheckJob builds <cp>-keystone-attach-cache-check, which runs
+// attachCacheCheckScript against spec.infrastructure.cache.servers.
+func attachCacheCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
+	return adoptionCheckJob(cp, attachCacheCheckJobName(cp), image, attachCheckBackoffLimit,
+		[]string{"python3", "-c", attachCacheCheckScript},
+		[]corev1.EnvVar{{Name: "CACHE_SERVERS", Value: strings.Join(cp.Spec.Infrastructure.Cache.Servers, ",")}})
+}
+
+// adoptionCheckJob builds a check Job of the adoption in the ControlPlane's
+// namespace: one container in the Keystone image under the restricted
+// security context, no service account token, and an emptyDir at /tmp as the
+// only writable path and the only volume. It carries adoptionCheckLabel, the
+// label the operator's Job cache selects on, and no TTL; the reconciler
+// deletes it.
+func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name string, image commonv1.ImageSpec, backoffLimit int32,
+	command []string, env []corev1.EnvVar,
+) *batchv1.Job {
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: cp.Namespace,
+			Labels:    map[string]string{adoptionCheckLabel: "true"},
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: ptr.To(backoffLimit),
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					RestartPolicy:                corev1.RestartPolicyNever,
+					AutomountServiceAccountToken: ptr.To(false),
+					Containers: []corev1.Container{{
+						Name:            "check",
+						Image:           image.Reference(),
+						ImagePullPolicy: image.EffectivePullPolicy(),
+						Command:         command,
+						Env:             env,
+						SecurityContext: deployment.RestrictedSecurityContext(),
+						VolumeMounts:    []corev1.VolumeMount{{Name: "tmp", MountPath: "/tmp"}},
+					}},
+					Volumes: []corev1.Volume{{
+						Name:         "tmp",
+						VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+					}},
+				},
+			},
+		},
+	}
+}
+
+// reconcileAdoptedKeystone follows the adopted Keystone child once the
+// ControlPlane runs in Managed mode. The child is Ready whenever the tail runs
+// (reconcileKeystone holds the pass until then), and its
+// spec.adoption.keyRotation is mirrored into status.adoption.keyRotation.
+func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
+	child := &keystonev1alpha1.Keystone{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}, child)
+	if client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, fmt.Errorf("reading Keystone %s/%s: %w", cp.KeystoneNamespace(), keystoneName(cp), err)
+	}
+	if apierrors.IsNotFound(err) || child.Spec.Adoption == nil ||
+		!conditions.IsTrueAt(cp.Status.Conditions, conditionTypeKeystoneReady, cp.Generation) {
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingForKeystone,
+			fmt.Sprintf("waiting for the adopted Keystone %s to be Ready", keystoneName(cp)))
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+	}
+
+	childRotation := child.Spec.Adoption.KeyRotation
+	if childRotation != keystonev1alpha1.AdoptionKeyRotationReleased {
+		childRotation = keystonev1alpha1.AdoptionKeyRotationPaused
+	}
+	adoptionStatus(cp).KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotation(childRotation)
+
+	if childRotation == keystonev1alpha1.AdoptionKeyRotationPaused {
+		setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationPaused,
+			fmt.Sprintf("The adopted Keystone %s serves with the imported keys frozen; set "+
+				"services.keystone.adoption.keyRotation to Released once the existing Keystone no longer serves",
+				keystoneName(cp)))
+		return ctrl.Result{}, nil
+	}
+	setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationReleased,
+		fmt.Sprintf("The adopted Keystone %s rotates its keys", keystoneName(cp)))
+	return ctrl.Result{}, nil
+}
+
+// deleteAdoptionArtifacts deletes everything an adoption creates beside the
+// Keystone child: the attach-check artifacts.
+func (r *ControlPlaneReconciler) deleteAdoptionArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
+	return r.deleteAttachCheckArtifacts(ctx, cp)
+}
+
+// deleteAttachCheckArtifacts deletes the two attach-check Jobs and the derived
+// connection Secret, each only when it exists and this ControlPlane controls
+// it. The reads go through the cache, so a ControlPlane that never attached
+// costs no API call.
+func (r *ControlPlaneReconciler) deleteAttachCheckArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
+	return r.deleteControlledArtifacts(ctx, cp,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: attachDBCheckJobName(cp)}},
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: attachCacheCheckJobName(cp)}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: cp.Namespace,
+			Name:      database.ConnectionSecretName(attachInstanceName(cp)),
+		}},
+	)
+}
+
+// deleteControlledArtifacts deletes each of objs that exists and is
+// controlled by cp. Jobs are deleted with background propagation so their
+// Pods go with them.
+func (r *ControlPlaneReconciler) deleteControlledArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, objs ...client.Object) error {
+	for _, obj := range objs {
+		if err := commonreconcile.DeleteOrphanedChild(ctx, r.Client, cp, obj); err != nil {
+			return err
+		}
+	}
+	return nil
+}

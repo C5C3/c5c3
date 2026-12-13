@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"time"
 
@@ -101,6 +102,14 @@ type ManagerConfig struct {
 	// never covers an assigned namespace and the placed Roles are enough for
 	// it.
 	AssignedNamespaceKinds []client.Object
+
+	// CacheByObject narrows the local manager's informer of a kind, usually
+	// to a label selector, so an operator that creates a few objects of a
+	// kind caches only those rather than every object of the cluster. The
+	// entries join the ByObject map cacheOptions builds and keep its namespace
+	// restriction; a target cluster's cache is not affected. An object of the
+	// kind outside the selector is invisible to the cached client.
+	CacheByObject map[client.Object]cache.ByObject
 }
 
 // validate returns an error if required fields are missing.
@@ -144,6 +153,17 @@ func cacheOptions(syncPeriod time.Duration, namespace, clustersNamespace string)
 			&corev1.Secret{}: {Namespaces: secretNamespaces},
 		}
 	}
+	return opts
+}
+
+// localCacheOptions builds the cache options of the local manager:
+// cacheOptions plus the operator's CacheByObject entries.
+func localCacheOptions(cfg ManagerConfig, syncPeriod time.Duration, namespace, clustersNamespace string) cache.Options {
+	opts := cacheOptions(syncPeriod, namespace, clustersNamespace)
+	if len(cfg.CacheByObject) > 0 && opts.ByObject == nil {
+		opts.ByObject = make(map[client.Object]cache.ByObject, len(cfg.CacheByObject))
+	}
+	maps.Copy(opts.ByObject, cfg.CacheByObject)
 	return opts
 }
 
@@ -363,7 +383,7 @@ func run(cfg ManagerConfig, opts runOptions) error {
 
 	mgr, err := mcmanager.New(ctrl.GetConfigOrDie(), provider, ctrl.Options{
 		Scheme: cfg.Scheme,
-		Cache:  cacheOptions(opts.syncPeriod, opts.namespace, clustersNamespace),
+		Cache:  localCacheOptions(cfg, opts.syncPeriod, opts.namespace, clustersNamespace),
 		Metrics: metricsserver.Options{
 			BindAddress: opts.metricsAddr,
 		},
