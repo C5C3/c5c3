@@ -2356,15 +2356,19 @@ func (r *ControlPlaneReconciler) deleteORCResources(
 // policy (K-ORC defaults it to `managed`) or a kind added later is reported as a leak
 // rather than silently omitted from the warning. A managed CR whose onDelete is
 // detach is the one exception: it releases its OpenStack resource by policy, so
-// stripping its finalizer abandons nothing K-ORC would have removed.
+// stripping its finalizer abandons nothing K-ORC would have removed. The
+// promoted identity Service and Endpoints of an adopted Keystone are such CRs,
+// as is the managed Region.
 func isManagedORCChild(obj client.Object) bool {
 	switch o := obj.(type) {
 	case *orcv1alpha1.ApplicationCredential:
 		return o.Spec.ManagementPolicy != orcv1alpha1.ManagementPolicyUnmanaged
 	case *orcv1alpha1.Service:
-		return o.Spec.ManagementPolicy != orcv1alpha1.ManagementPolicyUnmanaged
+		return o.Spec.ManagementPolicy != orcv1alpha1.ManagementPolicyUnmanaged &&
+			o.Spec.ManagedOptions.GetOnDelete() != orcv1alpha1.OnDeleteDetach
 	case *orcv1alpha1.Endpoint:
-		return o.Spec.ManagementPolicy != orcv1alpha1.ManagementPolicyUnmanaged
+		return o.Spec.ManagementPolicy != orcv1alpha1.ManagementPolicyUnmanaged &&
+			o.Spec.ManagedOptions.GetOnDelete() != orcv1alpha1.OnDeleteDetach
 	case *orcv1alpha1.Region:
 		// GetOnDelete answers `delete` for a nil ManagedOptions, so a managed Region
 		// with the block unset still counts as managed.

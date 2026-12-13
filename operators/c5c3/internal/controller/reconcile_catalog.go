@@ -87,8 +87,15 @@ func (r *ControlPlaneReconciler) reconcileCatalog(ctx context.Context, cp *c5c3v
 	// and the admin credential K-ORC authenticates with); everything below owns
 	// the catalog and therefore only runs in Managed mode. An adopted Keystone
 	// keeps the import path after the switch to Managed: its catalog is the
-	// existing installation's, so the imports and their rows stay as they are.
-	if cp.IsExternalKeystone() || cp.IsAdoptingKeystone() {
+	// existing installation's, so the imports and their rows stay as they are
+	// until services.keystone.adoption.catalogManagement promotes them.
+	switch {
+	case cp.IsExternalKeystone():
+		return r.reconcileCatalogExternal(ctx, cp, credRef)
+	case cp.IsAdoptingKeystone():
+		if cp.Spec.Services.Keystone.Adoption.CatalogManagement == c5c3v1alpha1.KeystoneCatalogManagementManaged {
+			return r.reconcileCatalogPromotion(ctx, cp, credRef)
+		}
 		return r.reconcileCatalogExternal(ctx, cp, credRef)
 	}
 
@@ -286,6 +293,11 @@ type managedCatalogServiceRow struct {
 	endpoints   []managedCatalogEndpointRow
 }
 
+// defaultIdentityServiceName is the name of the identity Service the managed
+// catalog registers (managedCatalogRows), and the name a promotion registers
+// when the snapshot recorded none.
+const defaultIdentityServiceName = "keystone"
+
 // managedCatalogRows returns the managed service-catalog rows the ControlPlane
 // registers via K-ORC: the identity (Keystone) service with a single public
 // Endpoint, keyed on the legacy CR names so the live catalog rows are never
@@ -297,8 +309,8 @@ type managedCatalogServiceRow struct {
 // CRs in both keystone modes.
 func managedCatalogRows(cp *c5c3v1alpha1.ControlPlane) []managedCatalogServiceRow {
 	return []managedCatalogServiceRow{{
-		serviceType: "identity",
-		serviceName: "keystone",
+		serviceType: c5c3v1alpha1.IdentityCatalogServiceType,
+		serviceName: defaultIdentityServiceName,
 		crName:      keystoneServiceName(cp),
 		endpoints: []managedCatalogEndpointRow{{
 			iface:  "public",
