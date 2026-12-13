@@ -839,3 +839,146 @@ func TestKeystoneImage(t *testing.T) {
 	g.Expect(attachDBCheckJob(cp, keystoneImage(cp)).Spec.Template.Spec.Containers[0].Image).
 		To(Equal("registry.example.com/keystone:2026.1-patched"))
 }
+
+// releasingControlPlane returns an adopted ControlPlane in Managed mode whose
+// Keystone child is Ready and whose adoption asks for the release.
+func releasingControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := adoptionExternalControlPlane()
+	flipAdoptionToManaged(cp)
+	cp.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+	cp.Spec.Services.Keystone.Adoption.ExistingBackends = []string{"10.0.0.11:5000", "kolla-keystone.brownfield.svc:5000"}
+	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+		Type: conditionTypeKeystoneReady, Status: metav1.ConditionTrue,
+		ObservedGeneration: cp.Generation, Reason: "KeystoneReady",
+	})
+	return cp
+}
+
+// TestReconcileAdoption_PausedAdoptionRunsNoStopCheck keeps the stop check
+// off while services.keystone.adoption.keyRotation is Paused.
+func TestReconcileAdoption_PausedAdoptionRunsNoStopCheck(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	cp.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationPaused
+	r, c := newAdoptionTestReconciler(t, adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused))
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonKeyRotationPaused))
+	g.Expect(adoptionJobExists(t, c, cp, stopCheckJobName(cp))).To(BeFalse())
+}
+
+// TestReconcileAdoption_StopCheckBeforeTheRelease pins the release: the stop
+// check runs while the child is Paused, a backend that accepts a connection
+// keeps it waiting and runs the check again after stopCheckRetryDelay, a
+// silent set of backends records existingKeystoneStoppedAt, and the child
+// carrying Released reports KeyRotationReleased and removes the Job.
+func TestReconcileAdoption_StopCheckBeforeTheRelease(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	child := adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused)
+	r, c := newAdoptionTestReconciler(t, child)
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	cond := adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(adoptionReasonWaitingToStop))
+	g.Expect(cond.Message).To(Equal("Stop check Job cp-keystone-stop-check running against " +
+		"10.0.0.11:5000,kolla-keystone.brownfield.svc:5000"))
+	g.Expect(cp.Status.Adoption.KeyRotation).To(Equal(c5c3v1alpha1.KeystoneAdoptionKeyRotationPaused))
+	g.Expect(metav1.IsControlledBy(getAdoptionJob(t, c, cp, stopCheckJobName(cp)), cp)).To(BeTrue())
+
+	markAdoptionJob(t, c, cp, stopCheckJobName(cp), batchv1.JobFailed, time.Now())
+	requeue := reconcileAdoptionOnce(t, r, cp)
+	g.Expect(requeue).To(BeNumerically(">", 20*time.Second))
+	g.Expect(requeue).To(BeNumerically("<=", stopCheckRetryDelay))
+	cond = adoptionCondition(t, cp)
+	g.Expect(cond.Reason).To(Equal(adoptionReasonWaitingToStop))
+	g.Expect(cond.Message).To(ContainSubstring("still accepts connections"))
+	g.Expect(cond.Message).To(ContainSubstring("10.0.0.11:5000,kolla-keystone.brownfield.svc:5000"))
+	g.Expect(cond.Message).To(ContainSubstring("kubectl logs -n default job/cp-keystone-stop-check"))
+	g.Expect(cp.Status.Adoption.ExistingKeystoneStoppedAt).To(BeNil())
+
+	markAdoptionJob(t, c, cp, stopCheckJobName(cp), batchv1.JobFailed, time.Now().Add(-stopCheckRetryDelay-time.Second))
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	g.Expect(adoptionJobExists(t, c, cp, stopCheckJobName(cp))).To(BeFalse(),
+		"a stop check failed more than stopCheckRetryDelay ago is deleted")
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(getAdoptionJob(t, c, cp, stopCheckJobName(cp)).Status.Conditions).To(BeEmpty(),
+		"the next pass probes the backends again")
+
+	markAdoptionJob(t, c, cp, stopCheckJobName(cp), batchv1.JobComplete, time.Now())
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	g.Expect(cp.Status.Adoption.ExistingKeystoneStoppedAt).NotTo(BeNil())
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonWaitingToStop))
+	g.Expect(adoptionCondition(t, cp).Message).To(ContainSubstring("releasing the key rotation"))
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	g.Expect(adoptionCondition(t, cp).Message).To(ContainSubstring("to carry keyRotation Released"))
+
+	child.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
+	g.Expect(c.Update(context.Background(), child)).To(Succeed())
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	cond = adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(cp.Status.Adoption.KeyRotation).To(Equal(c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased))
+	g.Expect(adoptionJobExists(t, c, cp, stopCheckJobName(cp))).To(BeFalse(), "the stop-check Job goes after the release")
+}
+
+// TestReconcileAdoption_StopCheckRerunsOnBackendChange replaces a failed stop
+// check at once when existingBackends changes.
+func TestReconcileAdoption_StopCheckRerunsOnBackendChange(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	r, c := newAdoptionTestReconciler(t, adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused))
+	reconcileAdoptionOnce(t, r, cp)
+	markAdoptionJob(t, c, cp, stopCheckJobName(cp), batchv1.JobFailed, time.Now())
+
+	cp.Spec.Services.Keystone.Adoption.ExistingBackends = []string{"10.0.0.12:5000"}
+	cp.Generation++
+	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+		Type: conditionTypeKeystoneReady, Status: metav1.ConditionTrue,
+		ObservedGeneration: cp.Generation, Reason: "KeystoneReady",
+	})
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	j := getAdoptionJob(t, c, cp, stopCheckJobName(cp))
+	g.Expect(j.Status.Conditions).To(BeEmpty())
+	g.Expect(j.Spec.Template.Spec.Containers[0].Env).To(Equal([]corev1.EnvVar{{
+		Name: "EXISTING_BACKENDS", Value: "10.0.0.12:5000",
+	}}))
+}
+
+// TestReconcileAdoption_CleanupDeletesTheStopCheck removes a leftover
+// stop-check Job once a ControlPlane carries no adoption.
+func TestReconcileAdoption_CleanupDeletesTheStopCheck(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	r, c := newAdoptionTestReconciler(t, adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused))
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(adoptionJobExists(t, c, cp, stopCheckJobName(cp))).To(BeTrue())
+
+	cp.Spec.Services.Keystone.Adoption = nil
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(adoptionJobExists(t, c, cp, stopCheckJobName(cp))).To(BeFalse())
+}
+
+// TestStopCheckJob_Shape pins the stop-check Job: backoffLimit 0, the
+// backends in EXISTING_BACKENDS, and a script that counts every OSError as
+// silent and fails when a connection opens.
+func TestStopCheckJob_Shape(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	j := stopCheckJob(cp, withControlPlanePullPolicy(cp, keystoneImage(cp)))
+
+	g.Expect(j.Name).To(Equal("cp-keystone-stop-check"))
+	g.Expect(j.Spec.BackoffLimit).To(Equal(ptr.To(int32(0))))
+	pod := j.Spec.Template.Spec
+	g.Expect(pod.AutomountServiceAccountToken).To(Equal(ptr.To(false)))
+	g.Expect(pod.Containers[0].SecurityContext).To(Equal(deployment.RestrictedSecurityContext()))
+	g.Expect(pod.Containers[0].Command).To(Equal([]string{"python3", "-c", stopCheckScript}))
+	g.Expect(pod.Containers[0].Env).To(Equal([]corev1.EnvVar{{
+		Name: "EXISTING_BACKENDS", Value: "10.0.0.11:5000,kolla-keystone.brownfield.svc:5000",
+	}}))
+	g.Expect(stopCheckScript).To(ContainSubstring("except OSError"))
+	g.Expect(stopCheckScript).To(ContainSubstring("sys.exit(1 if serving else 0)"))
+}

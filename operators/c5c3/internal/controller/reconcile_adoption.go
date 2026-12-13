@@ -43,14 +43,17 @@ const (
 	adoptionReasonAttachCheckFailed     = "AttachCheckFailed"
 	adoptionReasonWaitingForKeystone    = "WaitingForKeystone"
 	adoptionReasonKeyRotationPaused     = "KeyRotationPaused"
+	adoptionReasonWaitingToStop         = "WaitingForExistingKeystoneToStop"
 	adoptionReasonKeyRotationReleased   = "KeyRotationReleased"
 )
 
-// Name suffixes of the attach-check artifacts, appended to keystoneName(cp).
+// Name suffixes of the adoption's check artifacts, appended to
+// keystoneName(cp).
 const (
 	attachInstanceSuffix      = "-attach"
 	attachDBCheckJobSuffix    = "-attach-db-check"
 	attachCacheCheckJobSuffix = "-attach-cache-check"
+	stopCheckJobSuffix        = "-stop-check"
 )
 
 // adoptionCheckLabel marks the check Jobs of an adoption, the only Jobs the
@@ -96,6 +99,26 @@ for line in failed:
 sys.exit(1 if failed else 0)
 `
 
+// stopCheckScript is the program of the stop-check Job. It tries a TCP
+// connection to every EXISTING_BACKENDS entry within 5 seconds and fails when
+// any opens. A refused connection, a timeout, an unreachable network and a
+// name that does not resolve all raise OSError and count as silent, so a
+// mistyped address passes the check as an unresolvable one does.
+const stopCheckScript = `import os, socket, sys
+serving = []
+for backend in os.environ["EXISTING_BACKENDS"].split(","):
+    backend = backend.strip()
+    host, _, port = backend.rpartition(":")
+    try:
+        with socket.create_connection((host.strip("[]"), int(port)), timeout=5):
+            serving.append(backend)
+    except OSError as exc:
+        print(f"{backend}: silent ({exc})")
+for backend in serving:
+    print(f"{backend}: accepts connections", file=sys.stderr)
+sys.exit(1 if serving else 0)
+`
+
 // attachInstanceName is the instance name of the attach check's derived
 // database connection Secret, <cp>-keystone-attach. It differs from the
 // Keystone child's own instance name, so the attach check never writes the
@@ -110,6 +133,10 @@ func attachDBCheckJobName(cp *c5c3v1alpha1.ControlPlane) string {
 
 func attachCacheCheckJobName(cp *c5c3v1alpha1.ControlPlane) string {
 	return keystoneName(cp) + attachCacheCheckJobSuffix
+}
+
+func stopCheckJobName(cp *c5c3v1alpha1.ControlPlane) string {
+	return keystoneName(cp) + stopCheckJobSuffix
 }
 
 // reconcileAdoption drives AdoptionReady, the condition of
@@ -279,15 +306,16 @@ func (r *ControlPlaneReconciler) missingAttachInput(ctx context.Context, cp *c5c
 // Secret, the cache servers and the image. A changed host, a rotated database
 // password or a moved cache server therefore runs both checks again.
 func attachCheckInputs(db *commonv1.DatabaseSpec, secretResourceVersion string, cacheServers []string, image commonv1.ImageSpec) string {
-	h := sha256.New()
 	dbJSON, _ := json.Marshal(db) // a struct of plain fields; Marshal cannot fail
-	for _, part := range [][]byte{
-		dbJSON,
-		[]byte(secretResourceVersion),
-		[]byte(strings.Join(cacheServers, ",")),
-		[]byte(image.Reference()),
-	} {
-		h.Write(part)
+	return checkInputsDigest(string(dbJSON), secretResourceVersion, strings.Join(cacheServers, ","), image.Reference())
+}
+
+// checkInputsDigest returns the hex SHA-256 digest over parts, each followed
+// by a NUL byte, so no two part lists share a digest by concatenation.
+func checkInputsDigest(parts ...string) string {
+	h := sha256.New()
+	for _, part := range parts {
+		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -392,6 +420,18 @@ func attachCacheCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec
 		[]corev1.EnvVar{{Name: "CACHE_SERVERS", Value: strings.Join(cp.Spec.Infrastructure.Cache.Servers, ",")}})
 }
 
+// stopCheckJob builds <cp>-keystone-stop-check, which runs stopCheckScript
+// against services.keystone.adoption.existingBackends. Its backoffLimit is 0:
+// one pod answers, and a failed check runs again after stopCheckRetryDelay.
+func stopCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
+	return adoptionCheckJob(cp, stopCheckJobName(cp), image, 0,
+		[]string{"python3", "-c", stopCheckScript},
+		[]corev1.EnvVar{{
+			Name:  "EXISTING_BACKENDS",
+			Value: strings.Join(cp.Spec.Services.Keystone.Adoption.ExistingBackends, ","),
+		}})
+}
+
 // adoptionCheckJob builds a check Job of the adoption in the ControlPlane's
 // namespace: one container in the Keystone image under the restricted
 // security context, no service account token, and an emptyDir at /tmp as the
@@ -436,6 +476,11 @@ func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name string, image commonv1
 // ControlPlane runs in Managed mode. The child is Ready whenever the tail runs
 // (reconcileKeystone holds the pass until then), and its
 // spec.adoption.keyRotation is mirrored into status.adoption.keyRotation.
+//
+// While the child is Paused and services.keystone.adoption.keyRotation asks
+// for Released, the stop check runs (reconcileStopCheck). Once it records
+// status.adoption.existingKeystoneStoppedAt, reconcileKeystone projects
+// Released onto the child.
 func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
 	child := &keystonev1alpha1.Keystone{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}, child)
@@ -456,21 +501,79 @@ func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, c
 	adoptionStatus(cp).KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotation(childRotation)
 
 	if childRotation == keystonev1alpha1.AdoptionKeyRotationPaused {
-		setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationPaused,
-			fmt.Sprintf("The adopted Keystone %s serves with the imported keys frozen; set "+
-				"services.keystone.adoption.keyRotation to Released once the existing Keystone no longer serves",
-				keystoneName(cp)))
-		return ctrl.Result{}, nil
+		if cp.Spec.Services.Keystone.Adoption.KeyRotation != c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased {
+			setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationPaused,
+				fmt.Sprintf("The adopted Keystone %s serves with the imported keys frozen; set "+
+					"services.keystone.adoption.keyRotation to Released once the existing Keystone no longer serves",
+					keystoneName(cp)))
+			return ctrl.Result{}, nil
+		}
+		return r.reconcileStopCheck(ctx, cp)
+	}
+
+	if err := r.deleteControlledArtifacts(ctx, cp,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: stopCheckJobName(cp)}},
+	); err != nil {
+		return ctrl.Result{}, err
 	}
 	setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationReleased,
 		fmt.Sprintf("The adopted Keystone %s rotates its keys", keystoneName(cp)))
 	return ctrl.Result{}, nil
 }
 
+// reconcileStopCheck runs the stop check before the release of the key
+// rotation. <cp>-keystone-stop-check tries every
+// services.keystone.adoption.existingBackends entry and completes only when
+// none accepts a connection; it is keyed on the backends and the image. A
+// failed check reports WaitingForExistingKeystoneToStop naming the Job, and
+// runs again after stopCheckRetryDelay. A completed check records
+// status.adoption.existingKeystoneStoppedAt, which lets the next pass project
+// Released, and the condition waits until the child carries it.
+func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
+	if adoptionStatus(cp).ExistingKeystoneStoppedAt != nil {
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingToStop,
+			fmt.Sprintf("The existing Keystone stopped at %s; waiting for the Keystone child %s to carry keyRotation Released",
+				cp.Status.Adoption.ExistingKeystoneStoppedAt.UTC().Format(time.RFC3339), keystoneName(cp)))
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+	}
+
+	backends := cp.Spec.Services.Keystone.Adoption.ExistingBackends
+	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
+	j := stopCheckJob(cp, image)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, j, checkInputsDigest(strings.Join(backends, ","), image.Reference()),
+		stopCheckRetryDelay)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	switch {
+	case outcome.failed:
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingToStop,
+			fmt.Sprintf("The existing Keystone still accepts connections on services.keystone.adoption.existingBackends "+
+				"(%s); stop it to release the key rotation. %s; the check runs again every %s",
+				strings.Join(backends, ","), outcome.message, stopCheckRetryDelay))
+		return ctrl.Result{RequeueAfter: outcome.requeueAfter}, nil
+	case !outcome.done:
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingToStop,
+			fmt.Sprintf("Stop check Job %s running against %s", j.Name, strings.Join(backends, ",")))
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+	}
+
+	now := metav1.Now()
+	cp.Status.Adoption.ExistingKeystoneStoppedAt = &now
+	setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingToStop,
+		fmt.Sprintf("No entry of services.keystone.adoption.existingBackends (%s) accepts a connection; "+
+			"releasing the key rotation of the Keystone child %s", strings.Join(backends, ","), keystoneName(cp)))
+	return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+}
+
 // deleteAdoptionArtifacts deletes everything an adoption creates beside the
-// Keystone child: the attach-check artifacts.
+// Keystone child: the attach-check artifacts and the stop-check Job.
 func (r *ControlPlaneReconciler) deleteAdoptionArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
-	return r.deleteAttachCheckArtifacts(ctx, cp)
+	if err := r.deleteAttachCheckArtifacts(ctx, cp); err != nil {
+		return err
+	}
+	return r.deleteControlledArtifacts(ctx, cp,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: stopCheckJobName(cp)}})
 }
 
 // deleteAttachCheckArtifacts deletes the two attach-check Jobs and the derived

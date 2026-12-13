@@ -158,3 +158,52 @@ func TestAttachCacheCheckScript(t *testing.T) {
 		})
 	}
 }
+
+// TestStopCheckScript runs the stop-check Job's program against local
+// backends: it passes only when no backend accepts a connection, counting a
+// refused connection and a name that does not resolve as silent, and fails
+// when any one of several backends accepts, naming it.
+func TestStopCheckScript(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		backends func(t *testing.T) []string
+		serving  int // index of the backend that accepts, -1 for none
+		wantExit int
+	}{
+		{
+			name:     "every backend refuses",
+			backends: func(t *testing.T) []string { return []string{refusingAddr(t), refusingAddr(t)} },
+			serving:  -1,
+		},
+		{
+			name:     "a name that does not resolve",
+			backends: func(*testing.T) []string { return []string{"keystone.invalid:5000"} },
+			serving:  -1,
+		},
+		{
+			name:     "the second of two backends accepts",
+			backends: func(t *testing.T) []string { return []string{refusingAddr(t), scriptServer(t, nil)} },
+			serving:  1,
+			wantExit: 1,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := NewGomegaWithT(t)
+			cp := adoptionExternalControlPlane()
+			flipAdoptionToManaged(cp)
+			backends := tt.backends(t)
+			cp.Spec.Services.Keystone.Adoption.ExistingBackends = backends
+
+			code, out := runCheckJob(t, stopCheckJob(cp, commonv1.ImageSpec{Repository: "keystone", Tag: "2026.1"}))
+			g.Expect(code).To(Equal(tt.wantExit), "output:\n%s", out)
+			for i, backend := range backends {
+				if i == tt.serving {
+					g.Expect(out).To(ContainSubstring(backend + ": accepts connections"))
+					continue
+				}
+				g.Expect(out).To(ContainSubstring(backend + ": silent"))
+			}
+		})
+	}
+}

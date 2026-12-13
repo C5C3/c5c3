@@ -130,9 +130,9 @@ const (
 	conditionTypeNamespaceAssignmentsReady = "NamespaceAssignmentsReady"
 	// conditionTypeAdoptionReady reports the takeover of an existing Keystone
 	// that services.keystone.adoption declares: the attach check in External
-	// mode, then the adopted Keystone child in Managed mode. The validating
-	// webhook reads it as the gate of the switch to Managed under
-	// c5c3v1alpha1.ConditionTypeAdoptionReady;
+	// mode, then the adopted Keystone child, the stop check and the release of
+	// the key rotation in Managed mode. The validating webhook reads it as the
+	// gate of the switch to Managed under c5c3v1alpha1.ConditionTypeAdoptionReady;
 	// TestConditionTypeAdoptionReady_MatchesAPI pins the two to one value. The
 	// literal keeps the value readable for the docs tests that resolve the
 	// constants of subConditionTypes.
@@ -543,9 +543,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // name, no list or watch, the uncached reader.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
-// Required so reconcileAdoption can run the attach-check Jobs of
-// services.keystone.adoption and delete a failed one before it runs the check
-// again. A ControlPlane without an adoption never creates one.
+// Required so reconcileAdoption can run the check Jobs of
+// services.keystone.adoption (the attach checks in External mode, the stop
+// check before the key rotation is released) and delete a failed one before it
+// runs the check again. A ControlPlane without an adoption never creates one.
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // Required so reconcileNamespaces can ensure the namespaces a service is placed
 // in via spec.services.<svc>.namespace: create for the Managed lifecycle, delete
@@ -1655,10 +1656,10 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		Owns(&esov1.ExternalSecret{}, engageLocal, engageNoProviders).
 		Owns(&esov1alpha1.PushSecret{}, engageLocal, engageNoProviders).
 		Owns(&esgenv1alpha1.VaultDynamicSecret{}, engageLocal, engageNoProviders).
-		// The check Jobs of services.keystone.adoption, so a finished attach
-		// check wakes the ControlPlane at watch latency. The manager caches Jobs
-		// under AdoptionCheckJobSelector only (main.go), so this informer holds no
-		// other Job of the cluster.
+		// The check Jobs of services.keystone.adoption, so a finished attach or
+		// stop check wakes the ControlPlane at watch latency. The manager caches
+		// Jobs under AdoptionCheckJobSelector only (main.go), so this informer
+		// holds no other Job of the cluster.
 		Owns(&batchv1.Job{}, engageLocal, engageNoProviders).
 		// The registration children of the built-in services: Glance, Placement and
 		// Barbican each project one KeystoneService and hold their projection until

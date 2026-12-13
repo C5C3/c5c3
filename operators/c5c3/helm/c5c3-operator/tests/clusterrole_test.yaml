@@ -207,8 +207,8 @@ tests:
               - update
               - watch
 
-  # The Keystone adoption runs its attach-check Jobs in the ControlPlane's
-  # namespace. A Job is created, read and deleted, never updated: a changed
+  # The Keystone adoption runs its attach-check and stop-check Jobs in the
+  # ControlPlane's namespace. A Job is created, read and deleted, never updated: a changed
   # input replaces it.
   - it: should grant create, delete and read on jobs and nothing more
     asserts:
