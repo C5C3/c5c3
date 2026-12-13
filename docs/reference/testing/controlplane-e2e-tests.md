@@ -656,7 +656,7 @@ writes no fragment. The fragment, merged into the Managed-mode ControlPlane of
 run, which creates nothing, and neither fixture password occurs in the
 preflight's files.
 
-It then drives four External `ControlPlane`s against that fixture and asserts,
+It then drives five External `ControlPlane`s against that fixture and asserts,
 in one consolidated script:
 
 1. **Converge** — the main External CR reaches `Ready=True/AllReady` with **zero**
@@ -725,13 +725,60 @@ in one consolidated script:
       adopted Keystone within 180 s (10g);
     - `keyRotation: Released` creates both rotation CronJobs unsuspended and
       three credential keys; once the pod mounts the three keys, the seeded
-      EC2 credentials stay readable with an unchanged key hash, and a patch
-      back to `Paused` is rejected (10h);
+      EC2 credentials stay readable with an unchanged key hash, the Job
+      `keystone-adopted-admin-password` completes with `BootstrapReady`
+      `AdminPasswordApplied` and leaves the admin password hash unchanged,
+      and a patch back to `Paused` is rejected (10h);
     - deleting `keystone-adopted` leaves the inventory at the baseline, and the
       fixture still issues tokens (10i).
 
     The block prints its start time, its end time and its duration; its budget
     is 12 minutes.
+11. **Takeover**: in the namespace `brownfield-takeover` the ControlPlane
+    `controlplane-takeover` takes over the fixture's Keystone on the same CR
+    through
+    [`services.keystone.adoption`](../c5c3/controlplane-crd.md#keystoneadoptionspec),
+    while the pod `takeover-load` (`15-takeover-load-pod.yaml`) runs
+    `tests/e2e-brownfield-kolla/load.py` against the Service `keystone`. The
+    block runs last, because it stops the fixture's Keystone. It asserts that:
+    - the External ControlPlane (`12-controlplane-takeover-external.yaml`) and
+      its `KeystoneService` `takeover` (`16-keystoneservice-takeover.yaml`)
+      reach `Ready`, the baseline of the identity rows and the K-ORC CRs is
+      recorded, and the load is ready on its password, application credential
+      and validation streams (11a);
+    - with the attach block (`13-controlplane-takeover-attach.yaml`) and a
+      wrong database password the attach check fails, `KORCReady`,
+      `AdminCredentialReady` and `CatalogReady` stay `True`, and the switch to
+      Managed is rejected until the repaired check reports `AttachValidated`
+      (11b);
+    - after the switch (`14-controlplane-takeover-managed.yaml`) the adopted
+      child reports `BootstrapSkipped`, every K-ORC CR keeps its UID,
+      management policy and OpenStack id, each Keystone accepts the other's
+      tokens, and the inventory read through the managed Keystone equals the
+      baseline (11c);
+    - the Services `keystone` and `keystone-internal` reach the managed
+      Keystone's pods beside the fixture's pod, and a background loop keeps
+      their EndpointSlices on the Ready pods until the load stops (11d);
+    - `keyRotation: Released` with the fixture's `keystone-backend` as the
+      existing backend fails the stop check, whose message reads `still
+      accepts connections` and whose Job log names `keystone-backend`, and
+      keeps the child `Paused` while the fixture answers; once the fixture is
+      drained and stopped the child carries `Released`,
+      `status.adoption.existingKeystoneStoppedAt` is set and both rotation
+      CronJobs exist (11e);
+    - `status.adoption.adminPasswordInOpenBao` turns `true`, the child reads
+      `controlplane-takeover-keystone-admin-credentials`, a password written
+      to OpenBao issues an admin token after the admin password Job runs
+      again, and the old password is rejected (11f);
+    - `catalogManagement: Managed` turns the identity Service, the Region and
+      both Endpoints into managed CRs with `onDelete: detach` and the ids of
+      the baseline, empties `status.catalog.imports`, and leaves the inventory
+      at the baseline (11g);
+    - `load.py evaluate` finds no failed request in the three streams (11h);
+    - deleting the registration and the ControlPlane leaves the identity
+      service, its endpoints and the region at the baseline (11i).
+
+    The block prints its start time, its end time and its duration.
 
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-external-keystone`. It has its own
@@ -1793,7 +1840,12 @@ tests/e2e/c5c3/
 │   ├── 08-nova-verify-job.yaml         openstack CLI verify Job on nova-credentials
 │   ├── 09-controlplane-preflight-base.yaml  Managed-mode CR for the preflight's dry run (never created)
 │   ├── 10-keystone-adopted.yaml        Keystone that adopts the fixture (Block 10)
-│   └── 11-keystone-adopted-empty.yaml  The same adoption on an empty database (Block 10c)
+│   ├── 11-keystone-adopted-empty.yaml  The same adoption on an empty database (Block 10c)
+│   ├── 12-controlplane-takeover-external.yaml  External ControlPlane of the takeover (Block 11a)
+│   ├── 13-controlplane-takeover-attach.yaml    The same with the adoption and the attach block (11b)
+│   ├── 14-controlplane-takeover-managed.yaml   The switch to Managed (11c)
+│   ├── 15-takeover-load-pod.yaml       load.py against the Service keystone (Block 11)
+│   └── 16-keystoneservice-takeover.yaml  Registration kept across the takeover (Block 11)
 ├── full-controlplane-keystone/
 │   ├── chainsaw-test.yaml              Full chain, link by link
 │   ├── 00-controlplane-cr.yaml         ControlPlane CR (controlplane-keystone)

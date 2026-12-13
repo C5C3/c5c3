@@ -3169,12 +3169,40 @@ func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children cl
 **Purpose:** Run the Keystone bootstrap Job that creates the initial admin user,
 project, roles, and service catalog entries.
 
-**Adopted Keystone:** the first statement returns for an adopted Keystone, before
-the admin Secret is read. `BootstrapReady` is `True` with reason
-`BootstrapSkipped` and the message `An adopted Keystone keeps the catalog and
-the admin user of the existing Keystone; no bootstrap Job runs`. No Job and no
-event follow, in either `keyRotation` state, and a change of the admin
-password Secret starts no Job.
+**Adopted Keystone:** an adopted Keystone never runs the bootstrap Job.
+
+- While `spec.adoption.keyRotation` is `Paused`, the first statement returns
+  before the admin Secret is read. `BootstrapReady` is `True` with reason
+  `BootstrapSkipped` and the message `An adopted Keystone keeps the catalog
+  and the admin user of the existing Keystone; no bootstrap Job runs`. No Job
+  and no event follow, and a change of the admin password Secret starts no
+  Job.
+- Once it is `Released`, `reconcileAdoptedAdminPassword` runs the admin
+  password Job instead, described below.
+
+**Admin password Job (adopted Keystone, `Released`):**
+
+| Field | Value |
+| --- | --- |
+| Name | `{name}-admin-password` |
+| Image | `spec.image.Reference()` |
+| Command | `/bin/sh -eu -c` running `keystone-manage bootstrap --bootstrap-username "$BOOTSTRAP_USERNAME"` |
+| `BOOTSTRAP_USERNAME` | `spec.bootstrap.adminUser`, `admin` when empty |
+| `OS_BOOTSTRAP_PASSWORD` | The script exports `BOOTSTRAP_PASSWORD` (the `password` key of the `spec.bootstrap.adminPasswordSecretRef` Secret) under this name, which keystone-manage bootstrap reads in place of the `--bootstrap-password` flag, so the password stays out of the process's command line |
+| BackoffLimit | 4 |
+| TTLSecondsAfterFinished | not set |
+
+The pod is the bootstrap pod without the root domain seed, the URLs and the
+region: keystone-manage bootstrap without those flags creates no region and
+writes no endpoint, so the catalog the adoption keeps stays as it is. It
+mounts `{name}-fernet-keys` at `/etc/keystone/fernet-keys/` like the bootstrap
+pod, although the Job issues no token: keystone-manage loads the Fernet token
+provider first, and the provider exits when the key repository is missing.
+Keystone sets the password when the stored hash does not verify it and leaves
+an unchanged password alone. The Job runs under the same
+`cobaltcore.c5c3.io/admin-password-hash` gate as the bootstrap Job, through
+`job.RunJobWithRerunKey` keyed on the digest, so a changed password deletes
+the finished Job and runs it again.
 
 **Bootstrap Job:**
 
@@ -3197,7 +3225,7 @@ password Secret starts no Job.
 
 | Argument | Value Source |
 | --- | --- |
-| `--bootstrap-password` | `$(BOOTSTRAP_PASSWORD)` env var from `spec.bootstrap.adminPasswordSecretRef` Secret, key `password` |
+| `OS_BOOTSTRAP_PASSWORD` (environment, no flag) | The script exports `BOOTSTRAP_PASSWORD` (the `password` key of the `spec.bootstrap.adminPasswordSecretRef` Secret) under this name, which keystone-manage bootstrap reads in place of the `--bootstrap-password` flag, so the password stays out of the process's command line |
 | `--bootstrap-admin-url` | `http://keystone.{namespace}.svc.cluster.local:5000/v3` |
 | `--bootstrap-internal-url` | `http://keystone.{namespace}.svc.cluster.local:5000/v3` |
 | `--bootstrap-public-url` | `spec.bootstrap.publicEndpoint` when set; otherwise `http://keystone.{namespace}.svc.cluster.local:5000/v3` |
@@ -3237,7 +3265,10 @@ contract; the backing const is the unexported `adminPasswordHashAnnotation` in
 | `False` | `BootstrapFailed` | "Keystone bootstrap job failed: {error}" | — (error returned) |
 | `False` | `BootstrapInProgress` | "Keystone bootstrap job is running" | 60s |
 | `True` | `BootstrapComplete` | "Keystone bootstrap completed successfully" | — |
-| `True` | `BootstrapSkipped` | "An adopted Keystone keeps the catalog and the admin user of the existing Keystone; no bootstrap Job runs" | — |
+| `True` | `BootstrapSkipped` | "An adopted Keystone keeps the catalog and the admin user of the existing Keystone; no bootstrap Job runs" (adopted, `Paused`) | — |
+| `False` | `AdminPasswordJobFailed` | "Admin password job {name}-admin-password failed: {error}" (adopted, `Released`; Warning event of the same reason) | — (error returned) |
+| `False` | `AdminPasswordJobInProgress` | "Admin password job {name}-admin-password is running" (adopted, `Released`) | 60s |
+| `True` | `AdminPasswordApplied` | "The admin password of the adopted Keystone is applied" (adopted, `Released`; Normal event of the same reason when the condition turns to it) | — |
 
 **Error handling:** The `AdminSecretInvalid` and `BootstrapFailed` conditions are
 set before returning the error, so the failure reason is visible in the CR status
@@ -3376,10 +3407,17 @@ lists its steps.
 
 ![Rotation of the Keystone admin password in six numbered steps. On a standalone Keystone a CronJob generates a password and patches it onto a staging Secret, the keystone-operator validates it and commits it to a push-source Secret, and a PushSecret writes it to OpenBao. A person can instead write the password to the same OpenBao path by hand. From OpenBao an ExternalSecret updates the admin Secret, the keystone-operator sees the changed password hash and recreates the bootstrap Job, and keystone-manage bootstrap sets the new password in the Keystone database without restarting the API pods. A rejected password raises the event AdminPasswordRotationRejected and is not pushed.](../../diagrams/secrets-rotation-admin-password.svg)
 
-An adopted Keystone with `enabled: true`, an object that bypassed the webhook,
-takes neither path below: its bootstrap Job never runs, so a rotated password
-would reach the admin Secret but never the database. No Model B resource is
-created, and `PasswordRotationReady` is `False` with reason `AdoptedKeystone`.
+An adopted Keystone whose `spec.adoption.keyRotation` is `Paused` with
+`enabled: true`, an object that bypassed the webhook, takes neither path
+below: it applies no admin password before the release, so a rotated
+password would reach the admin Secret but never the database. No Model B
+resource is created, and `PasswordRotationReady` is `False` with reason
+`AdoptedKeystone` and the message `Password rotation on an adopted Keystone
+waits for spec.adoption.keyRotation Released; set
+spec.passwordRotation.enabled to false until the release`. Once it is
+`Released`, both paths apply, and the
+[admin password Job](#reconcilebootstrap) carries the rotated password into
+the database in place of the bootstrap Job.
 
 Two lifecycle paths:
 
@@ -3486,7 +3524,7 @@ PushSecret) means re-adoption works and the admin is never locked out.
 | `True` | `RotationDisabled` | "Scheduled admin password rotation is disabled; Model B resources removed" | — | Disabled/teardown — `spec.passwordRotation` nil or `enabled: false` |
 | `True` | `AdminPasswordRotated` | "rotation applied; staging secret cleared" | — (transient: apply-success short-circuit, requeues — operators see this immediately after an apply via `kubectl describe`, before the next reconcile transitions to steady state) | Enabled path |
 | `True` | `PasswordRotationConfigured` | "Admin password rotation CronJob is configured" | — | Enabled steady state |
-| `False` | `AdoptedKeystone` | "Password rotation re-runs the bootstrap Job, which an adopted Keystone never runs; set spec.passwordRotation.enabled to false" | — | Adopted Keystone with `enabled: true` (bypassed the webhook) |
+| `False` | `AdoptedKeystone` | "Password rotation on an adopted Keystone waits for spec.adoption.keyRotation Released; set spec.passwordRotation.enabled to false until the release" | — | Adopted Keystone, key rotation `Paused`, with `enabled: true` (bypassed the webhook) |
 
 **Error handling:** Errors from the teardown, push-source/staging Secret ensure,
 the rotation apply, RBAC ensure, script ConfigMap creation, CronJob ensure, or

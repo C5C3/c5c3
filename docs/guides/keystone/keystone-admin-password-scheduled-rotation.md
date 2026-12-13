@@ -23,8 +23,11 @@ covers the manual flow. The difference in one line:
   the schedule once; the CronJob generates each password.
 
 Both flows converge on the same final stage: `reconcileBootstrap` re-runs
-`keystone-manage bootstrap` against the new credential. This guide links to the
-manual guide's verification steps.
+`keystone-manage bootstrap` against the new credential. On an adopted Keystone
+(`spec.adoption` set) that is the Job `{name}-admin-password`, which runs once
+`spec.adoption.keyRotation` is `Released`; the validating webhook rejects
+`passwordRotation.enabled: true` while the key rotation is `Paused`. This guide
+links to the manual guide's verification steps.
 
 ## On a ControlPlane deployment
 

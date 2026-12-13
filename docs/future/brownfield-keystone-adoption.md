@@ -5,18 +5,18 @@ quadrant: operator
 
 # Brownfield Keystone Adoption
 
-> **Status: phase 1 is implemented.** The service-less, External-mode
-> ControlPlane described below now exists. Use the
+> **Status: phases 1 to 3 are implemented.** The service-less, External-mode
+> ControlPlane described below exists. Use the
 > [Adopt an External Keystone](../guides/keystone/adopt-external-keystone.md) guide to run
 > it, and the [ControlPlane CRD](../reference/c5c3/controlplane-crd.md#externalkeystonespec)
 > and [reconciler](../reference/c5c3/controlplane-reconciler.md) references for
-> the authoritative behavior. The Keystone resource half of phase 3 exists too:
-> [`spec.adoption`](../reference/keystone/keystone-crd.md#adoptionspec) lets a
-> Keystone resource run on a database and with keys that an existing Keystone
-> owns. **Phases 2 and 4, and the ControlPlane half of phase 3, are sketches**
-> and are not implemented. Their order and the decisions under
-> [Decisions](#decisions) were settled on 2026-12-10, and
-> [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the work.
+> the authoritative behavior. Phases 2 and 3 run through
+> [`services.keystone.adoption`](../reference/c5c3/controlplane-crd.md#keystoneadoptionspec)
+> on the same ControlPlane, which projects
+> [`spec.adoption`](../reference/keystone/keystone-crd.md#adoptionspec) onto its
+> Keystone resource. **Phase 4 is a sketch** and is not implemented. The order
+> and the decisions under [Decisions](#decisions) were settled on 2026-12-10,
+> and [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the work.
 
 ## Motivation
 
@@ -113,12 +113,14 @@ are closed by phase 1**:
 
 ## Phase model
 
-Each phase is a forward-only spec transition on the same `ControlPlane` CR. The
-sketch proposes that an operator can stop at any phase and remain in a supported
-steady state; phase 1 is implemented and phase 3 partly. Later transitions are blocked by
-current admission rules and need explicit migration gates.
+Each phase is a spec transition on the same `ControlPlane` CR. The attach of
+phase 2 can be removed while the mode is External; every step from the switch
+to Managed on is one-way. The sketch proposes that an operator can stop at any
+phase and remain in a supported steady state; phases 1 to 3 are implemented,
+each transition behind its own admission gate. The move to phase 4 needs a
+migration gate of its own.
 
-![Four phases of brownfield Keystone adoption: identity-only management is implemented; the Keystone takeover is partly built through the Keystone resource; infrastructure attach and the database and cache move are sketches.](../diagrams/brownfield-keystone-adoption-phases.svg)
+![Four phases of brownfield Keystone adoption: identity-only management, infrastructure attach and the Keystone takeover are implemented; the database and cache move is a sketch.](../diagrams/brownfield-keystone-adoption-phases.svg)
 
 For instructions on implementing phase 1, see the
 [Adopt an External Keystone guide](../guides/keystone/adopt-external-keystone.md).
@@ -126,19 +128,20 @@ For instructions on implementing phase 1, see the
 | Phase | Name | Status | Operator manages | Existing installation keeps |
 |-------|------|--------|------------------|------------------------------|
 | 1 | Identity-only (service-less) | **Implemented** | App credentials, service accounts, catalog entries, secret rotation via K-ORC + OpenBao | Keystone API, database, admin password, all data |
-| 2 | Infrastructure attach | Sketch | Phase 1 and the coordinates of the existing database and cache (brownfield `host`/`servers` mode). Nothing is deployed | Keystone API, database, cache, admin password, key rotation |
-| 3 | Service takeover | Partly implemented: the Keystone resource (`spec.adoption`, #1948) | Phase 2 and the Keystone deployment on the existing database and cache with the existing Fernet keys, then key rotation and the admin password | Database, cache |
+| 2 | Infrastructure attach | **Implemented** | Phase 1 and the coordinates of the existing database and cache (brownfield `host`/`servers` mode). Nothing is deployed | Keystone API, database, cache, admin password, key rotation |
+| 3 | Service takeover | **Implemented** | Phase 2 and the Keystone deployment on the existing database and cache with the existing Fernet keys, then key rotation and the admin password | Database, cache |
 | 4 | Database and cache move | Sketch | Everything. After this phase the ControlPlane does not differ from a greenfield one | Nothing |
 
 Messaging (RabbitMQ) is modeled in the ControlPlane CRD, at
 [`spec.infrastructure.messaging`](../reference/c5c3/controlplane-crd.md#messagingspec)
 (issue #895). The block is opt-in, and Keystone consumes no bus, so a
 Phase 1 ControlPlane declares none: External mode forbids `spec.infrastructure`
-as a whole. The brownfield `secretRef` is the attach path, and it lands with
-Phase 2's infrastructure attach. It names a Secret holding the transport URL of
-the broker the existing installation already runs, and the operator provisions
-nothing against it. Managed replacement, with the queue migration that implies,
-stays future work on the same shape as the database.
+without an adoption, and the phase 2 attach forbids `messaging` in it. The
+brownfield `secretRef` is the attach path of a bus once the ControlPlane runs
+in Managed mode. It names a Secret holding the transport URL of the broker the
+existing installation already runs, and the operator provisions nothing
+against it. Managed replacement, with the queue migration that implies, stays
+future work on the same shape as the database.
 
 ### Decisions
 
@@ -192,10 +195,10 @@ spec:
         name: brownfield-admin-password   # user-supplied, from the existing installation
 ```
 
-`spec.infrastructure` became optional and is **forbidden** in External mode, as is
-`services.horizon`. `mode` transitions are rejected in **both** directions, so
-adoption always uses a new CR. Admission currently rejects `External → Managed`;
-phase 3 proposes replacing that rejection with a gated takeover.
+`spec.infrastructure` became optional and is **forbidden** in External mode
+without an adoption, as is `services.horizon`. Phase 1 starts adoption with a
+new CR. Admission admits `External → Managed` only as the gated takeover of
+phase 3.
 `Managed → External` is not a supported mode transition: External means the
 identity endpoint lives outside the ControlPlane's managed Keystone child.
 There is a separate handoff case where an operator stops managing its Keystone
@@ -252,20 +255,28 @@ them on has since been retired.
   surfaces as drift (`AuthenticationFailed`), which the operator reports and never
   remediates.
 - **Release skew.** `openStackRelease` stays required but is **advisory** in
-  External mode — no images are deployed. It must match the existing database
-  schema only at the phase-3 takeover.
+  External mode — no images are deployed. With an adoption it must equal
+  `adoption.installedRelease`, and the attach check holds the existing schema
+  to the head of that release.
 - **OpenBao path layout.** External mode **never seeds**. The bootstrap path does
   not exist for it; only the per-CR application-credential and service-account
   paths do, created on first push.
 
 ## Phase 2: infrastructure attach
 
-Phase 2 fills `spec.infrastructure` with the coordinates of the existing
-database and cache, in the brownfield modes that exist today: `database.host`
-and `cache.servers`. The operator deploys nothing. The step validates
-connectivity and the user-supplied Secrets while the existing installation runs
-unchanged. It requires relaxing the rule that External mode forbids
-`spec.infrastructure`, so that the field becomes optional in External mode.
+Phase 2 adds `services.keystone.adoption` to the External-mode ControlPlane
+and fills `spec.infrastructure` with the coordinates of the existing database
+and cache, in the brownfield modes: `database.host` and `cache.servers`, with
+no `clusterRef`, no database `tls` and no `messaging`. External mode admits
+`spec.infrastructure` only together with an adoption. The operator deploys
+nothing. Two Jobs in the Keystone image of `spec.openStackRelease` validate the
+attach while the existing installation runs unchanged:
+`keystone-manage db_sync --check` against the database, with the user-supplied
+database Secret, and a memcached `version` request to every cache server.
+`AdoptionReady` turns `True/AttachValidated` once both pass, and a change of
+the database spec, the database Secret, the cache servers or the image runs
+them again (see
+[reconcileAdoption](../reference/c5c3/controlplane-reconciler.md#reconcileadoption)).
 
 The attach comes before the takeover, because the takeover gate checks the
 release and the schema of the existing database through these coordinates.
@@ -273,10 +284,11 @@ release and the schema of the existing database through these coordinates.
 ## Phase 3: Keystone service takeover
 
 Phase 3 flips `mode: External` to `Managed` on the same ControlPlane through a
-gated transition. The current webhook rejects that update, so the phase needs a
-new admission rule and a takeover gate. The managed Keystone starts on the
-existing database and cache with the existing Fernet keys and runs beside the
-existing Keystone.
+gated transition: the validating webhook admits it only while `AdoptionReady`
+is `True/AttachValidated` for the generation of the old object, and only when
+the update changes nothing but the mode and the `external` block. The managed
+Keystone starts on the existing database and cache with the existing Fernet
+keys and runs beside the existing Keystone.
 
 - **3a, side by side.** The managed Keystone starts with its key rotation
   paused and without credential keys of its own, and it changes nothing in the
@@ -306,13 +318,32 @@ credentials with the null key when no credential import is declared, runs
 `keystone-manage db_sync --check` against the existing schema before the first
 `db_sync`, and runs no bootstrap Job. `Released` creates the rotation CronJobs
 and generates credential keys when there are none. This answers the key, null
-key, rotator, bootstrap and schema hazards below for a Keystone resource. The
-ControlPlane fields that project the block, the gated transition from External
-to Managed, the check that the existing Keystone has stopped before the release,
-and the takeover of the admin password are
-[#1949](https://github.com/C5C3/c5c3/issues/1949). The External Keystone suite
-proves the Keystone resource half against the Kolla-shaped fixture in Block 10
-(see [ControlPlane E2E Tests](../reference/testing/controlplane-e2e-tests.md#external-keystone)).
+key, rotator, bootstrap and schema hazards below for a Keystone resource. Once
+`Released`, an admin password Job applies the password of the admin Secret
+without touching the catalog, which is how a rotated password reaches the
+adopted database.
+
+**The ControlPlane half.** `services.keystone.adoption`
+([#1949](https://github.com/C5C3/c5c3/issues/1949)) projects that block and
+drives the takeover in five spec changes, each behind its own gate (see
+[KeystoneAdoptionSpec](../reference/c5c3/controlplane-crd.md#keystoneadoptionspec)):
+
+- the attach of phase 2;
+- the switch to Managed, 3a, after which K-ORC authenticates against the
+  adopted Keystone at `adoption.endpointType` and the catalog stays imported;
+- the stop of the existing Keystone outside the ControlPlane, with its
+  addresses listed in `adoption.existingBackends`;
+- `keyRotation: Released`, 3b, which waits for a stop check that finds every
+  `adoption.existingBackends` entry silent, then releases the Keystone
+  resource and moves the admin password into OpenBao at
+  `bootstrap/{namespace}/{name}-keystone/admin`;
+- `catalogManagement: Managed`, which snapshots the imported identity catalog
+  into `status.catalog.adopted` and replaces the imports with managed K-ORC CRs
+  that keep the rows, their ids and their URLs, and detach on delete.
+
+The External Keystone suite proves the Keystone resource half against the
+Kolla-shaped fixture in Block 10 and the ControlPlane half in Block 11 (see
+[ControlPlane E2E Tests](../reference/testing/controlplane-e2e-tests.md#external-keystone)).
 
 The known hazards come from a managed flow that assumes a fresh database and a
 single Keystone:
@@ -443,7 +474,6 @@ here because phases 2–4 inherit them.
 
 The order of phases 2 to 4 and the decisions under [Decisions](#decisions)
 are settled, and [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the
-implementation. The key import exists as `spec.adoption` on the Keystone
-resource. The takeover gate on the ControlPlane, which projects that block, is
-[#1949](https://github.com/C5C3/c5c3/issues/1949), and the API shape of the
-database cutover is still open.
+implementation. Phases 2 and 3 exist as `services.keystone.adoption` on the
+ControlPlane and `spec.adoption` on the Keystone resource. The API shape of the
+database cutover of phase 4 is still open.
