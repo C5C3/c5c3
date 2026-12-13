@@ -1548,6 +1548,42 @@ WARNING is logged and no other `DELETE` is sent. Then each secret has a batch of
 its own. Both times the user metadatum of the blocked secret and both `key_id`
 rows have to stay. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/barbican/2026.1/0011-publish-the-policy-enforcer-after-its-rules-are-registered.patch`
+and its 2026.2 twin
+`patches/barbican/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch`
+make `init()` in `barbican/common/policy.py` assign the policy enforcer to the
+module only after its rules are registered. The twins change `init()` the same
+way. 23.0.0 no longer has the `opts.set_defaults` block of 22.0.0 above it, so
+the hunks differ in their context and line numbers.
+
+Upstream assigns `ENFORCER` as soon as the enforcer object exists and registers
+the rules afterwards. Every request calls `init()` when it builds its
+`RequestContext`. A uWSGI worker with more than one thread can receive a second
+request while the first is still inside `init()`. That request finds `ENFORCER`
+set and gets the enforcer without its rules. Its policy check raises
+`PolicyNotRegistered: Policy secrets:get has not been registered`, and the
+request answers 500. This can happen once per worker process, at its first
+requests. The barbican-operator renders four
+[threads](../barbican/barbican-crd.md#uwsgispec) per process by default, and
+the `e2e-autoscaling` job ran into the error: one of 60 `GET /v1/secrets` at a
+concurrency of 6 answered 500. In the 2026.1 image, four threads that made
+their first policy check at the same time failed in 6 of 400 new processes, and
+six threads in 6 of 200. In the 2026.2 image they failed in 1 of 400 and in 8 of
+200.
+
+The patch builds the enforcer in a local variable under a lock, registers and
+loads its rules, and assigns `ENFORCER` last. A thread that arrives meanwhile
+waits for the lock and returns the finished enforcer. A thread that finds
+`ENFORCER` set does not take the lock. With the patch, four threads failed in
+none of 400 new processes and six threads in none of 200, in both images.
+
+No upstream test moves. The patch adds `barbican/tests/common/test_policy.py`
+with one test: a second thread calls `get_enforcer()` while the first registers
+the rules, and has to get an enforcer with `secrets:get` registered.
+`verify_barbican.sh` Test 18 runs the same check in the built image. Upstream
+status: not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -1584,7 +1620,8 @@ that the clean-up deletes rows that were never soft-deleted
 ahead of their soft-deleted secret in batches of their own, except store
 metadata, which go with the secret, names each `key_id` among them, and names a
 secret that another table blocks, and keeps its rows and the `key_id` of a
-secret in an earlier batch,
+secret in an earlier batch, that a thread which asks for the policy enforcer
+while another thread registers the rules gets it with the rules,
 non-root execution, and the absence of build tools. Both plugin halves are
 loaded through their entry-point metadata, which is how Barbican and
 Castellan resolve them at runtime. Importing by module path would pass against
