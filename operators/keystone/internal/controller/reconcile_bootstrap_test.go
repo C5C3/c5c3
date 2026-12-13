@@ -865,9 +865,6 @@ func TestBuildBootstrapJob_PreInsertScript_ParsesSSLDSNParams(t *testing.T) {
 	// keystone-manage is invoked via env-var-parameterised flags so the
 	// wrapper string carries no caller-substituted literals.
 	for _, flag := range []string{
-		// =value form (not space-separated) so argparse accepts a rotated
-		// password that starts with '-' (secrets.token_urlsafe can emit one).
-		`--bootstrap-password="$BOOTSTRAP_PASSWORD"`,
 		`--bootstrap-admin-url "$BOOTSTRAP_ADMIN_URL"`,
 		`--bootstrap-internal-url "$BOOTSTRAP_INTERNAL_URL"`,
 		`--bootstrap-public-url "$BOOTSTRAP_PUBLIC_URL"`,
@@ -876,6 +873,16 @@ func TestBuildBootstrapJob_PreInsertScript_ParsesSSLDSNParams(t *testing.T) {
 		g.Expect(script).To(ContainSubstring(flag),
 			"wrapper must pass keystone-manage flag from env var")
 	}
+
+	// The admin password goes through OS_BOOTSTRAP_PASSWORD, never argv,
+	// which every user on the node can read; a dash-leading rotated password
+	// then never meets argparse either.
+	g.Expect(script).To(ContainSubstring(bootstrapDBSeedScript + "PY\n" +
+		"export OS_BOOTSTRAP_PASSWORD=\"$BOOTSTRAP_PASSWORD\"\n" +
+		"unset BOOTSTRAP_PASSWORD\n" +
+		"exec keystone-manage "))
+	g.Expect(script).NotTo(ContainSubstring("--bootstrap-password"),
+		"the password must not reach keystone-manage's argv")
 }
 
 // TestBuildBootstrapJob_AdminPasswordHashAnnotation verifies that
@@ -1271,13 +1278,14 @@ func TestReconcileBootstrap_ImageChangeRetainsJob(t *testing.T) {
 		"an image-only change must retain the existing bootstrap Job (same UID)")
 }
 
-// TestReconcileBootstrap_AdoptedSkipped pins that an adopted Keystone runs no
-// bootstrap Job in either key rotation state, emits no event, and does not read
+// TestReconcileBootstrap_AdoptedSkipped pins that an adopted Keystone whose key
+// rotation is Paused (or empty, on an object that bypassed defaulting) runs no
+// bootstrap Job and no admin password Job, emits no event, and does not read
 // the admin password Secret, so a changed password starts no Job either.
 func TestReconcileBootstrap_AdoptedSkipped(t *testing.T) {
 	for _, rotation := range []keystonev1alpha1.AdoptionKeyRotation{
 		keystonev1alpha1.AdoptionKeyRotationPaused,
-		keystonev1alpha1.AdoptionKeyRotationReleased,
+		"",
 	} {
 		t.Run(string(rotation), func(t *testing.T) {
 			g := NewGomegaWithT(t)
@@ -1313,6 +1321,8 @@ func TestReconcileBootstrap_AdoptedSkipped(t *testing.T) {
 					"An adopted Keystone keeps the catalog and the admin user of the existing Keystone; no bootstrap Job runs"))
 				err = r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-keystone-bootstrap"}, &batchv1.Job{})
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no bootstrap Job for an adopted Keystone")
+				err = r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-keystone-admin-password"}, &batchv1.Job{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no admin password Job while key rotation is Paused")
 				expectNoEvent(g, r)
 
 				// A changed admin password starts no Job either.
@@ -1324,4 +1334,234 @@ func TestReconcileBootstrap_AdoptedSkipped(t *testing.T) {
 			}
 		})
 	}
+}
+
+// releasedAdoptedKeystone returns bootstrapKeystone adopted with key rotation
+// Released, the state reconcileAdoptedAdminPassword runs in.
+func releasedAdoptedKeystone() *keystonev1alpha1.Keystone {
+	ks := bootstrapKeystone()
+	ks.Spec.Adoption = &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:    "2026.1",
+		FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		KeyRotation:         keystonev1alpha1.AdoptionKeyRotationReleased,
+	}
+	return ks
+}
+
+// setAdminPasswordJobCondition marks the admin password Job terminal with the
+// given condition type.
+func setAdminPasswordJobCondition(g Gomega, c client.Client, ks *keystonev1alpha1.Keystone, condType batchv1.JobConditionType) {
+	j := &batchv1.Job{}
+	g.Expect(c.Get(context.Background(), client.ObjectKey{Namespace: ks.Namespace, Name: adminPasswordJobName(ks)}, j)).To(Succeed())
+	j.Status.Conditions = []batchv1.JobCondition{{Type: condType, Status: corev1.ConditionTrue}}
+	if condType == batchv1.JobComplete {
+		now := metav1.Now()
+		j.Status.Succeeded = 1
+		j.Status.CompletionTime = &now
+	} else {
+		j.Status.Failed = 5
+	}
+	g.Expect(c.Status().Update(context.Background(), j)).To(Succeed())
+}
+
+// TestBuildAdminPasswordJob_Shape pins the admin password Job of a Released
+// adopted Keystone: keystone-manage bootstrap for the admin user alone, with
+// no seed, no URL and no region, the bootstrap pod's config, Fernet keys,
+// database and security context, and the password digest annotation.
+func TestBuildAdminPasswordJob_Shape(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := releasedAdoptedKeystone()
+
+	j := buildAdminPasswordJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+
+	g.Expect(j.Name).To(Equal("test-keystone-admin-password"))
+	g.Expect(j.Namespace).To(Equal("default"))
+	g.Expect(j.Spec.TTLSecondsAfterFinished).To(BeNil())
+	g.Expect(j.Spec.Template.Annotations).To(HaveKeyWithValue(adminPasswordHashAnnotation, bootstrapAdminPasswordHash()))
+	g.Expect(j.Spec.Template.Spec.RestartPolicy).To(Equal(corev1.RestartPolicyNever))
+
+	container := findContainerByName(j.Spec.Template.Spec.Containers, "bootstrap")
+	g.Expect(container).NotTo(BeNil())
+	g.Expect(container.Image).To(Equal("ghcr.io/c5c3/keystone:2026.1"))
+	g.Expect(container.Command).To(Equal([]string{"/bin/sh", "-eu", "-c", adminPasswordScript}))
+	g.Expect(adminPasswordScript).To(Equal("export OS_BOOTSTRAP_PASSWORD=\"$BOOTSTRAP_PASSWORD\"\n" +
+		"unset BOOTSTRAP_PASSWORD\n" +
+		"exec keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ bootstrap \\\n" +
+		"  --bootstrap-username \"$BOOTSTRAP_USERNAME\"\n"))
+	g.Expect(adminPasswordScript).NotTo(ContainSubstring("--bootstrap-password"),
+		"the password must not reach keystone-manage's argv, which every user on the node can read")
+	g.Expect(container.SecurityContext).To(Equal(bootstrapJobSecurityContextForTest()))
+
+	names := make([]string, 0, len(container.Env))
+	for _, e := range container.Env {
+		names = append(names, e.Name)
+	}
+	g.Expect(names).To(Equal([]string{"BOOTSTRAP_PASSWORD", database.ConnectionEnvVarName, "BOOTSTRAP_USERNAME"}))
+	g.Expect(findEnvVar(container.Env, "BOOTSTRAP_USERNAME").Value).To(Equal("admin"))
+	g.Expect(findEnvVar(container.Env, "BOOTSTRAP_PASSWORD").ValueFrom.SecretKeyRef.Name).
+		To(Equal(ks.Spec.Bootstrap.AdminPasswordSecretRef.Name))
+
+	g.Expect(findVolumeMountByName(container.VolumeMounts, "config")).NotTo(BeNil())
+	// keystone-manage bootstrap issues no token here, but loading its backends
+	// constructs the Fernet token provider, which exits when the key
+	// repository is missing.
+	fernetMount := findVolumeMountByName(container.VolumeMounts, "fernet-keys")
+	g.Expect(fernetMount).NotTo(BeNil(), "keystone-manage exits without /etc/keystone/fernet-keys/")
+	g.Expect(fernetMount.MountPath).To(Equal("/etc/keystone/fernet-keys/"))
+	g.Expect(fernetMount.ReadOnly).To(BeTrue())
+	fernetVolume := findVolumeByName(j.Spec.Template.Spec.Volumes, "fernet-keys")
+	g.Expect(fernetVolume).NotTo(BeNil())
+	g.Expect(fernetVolume.Secret.SecretName).To(Equal("test-keystone-fernet-keys"))
+
+	t.Run("custom admin user", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := releasedAdoptedKeystone()
+		ks.Spec.Bootstrap.AdminUser = "kolla-admin"
+		j := buildAdminPasswordJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+		g.Expect(findEnvVar(j.Spec.Template.Spec.Containers[0].Env, "BOOTSTRAP_USERNAME").Value).To(Equal("kolla-admin"))
+	})
+
+	t.Run("identity backends and database TLS", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := releasedAdoptedKeystone()
+		ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
+			Mode:                "verify-full",
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		}
+		j := buildAdminPasswordJob(ks, "keystone-config-abc123", "test-keystone-domains", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
+		mounts := j.Spec.Template.Spec.Containers[0].VolumeMounts
+		g.Expect(findVolumeMountByName(mounts, "db-tls")).NotTo(BeNil())
+		g.Expect(findVolumeByName(j.Spec.Template.Spec.Volumes, "db-tls")).NotTo(BeNil())
+		g.Expect(len(mounts)).To(Equal(4), "config, fernet-keys, db-tls and the identity-backend domains")
+	})
+}
+
+// bootstrapJobSecurityContextForTest returns the container security context of
+// the bootstrap Job, the one the admin password Job shares.
+func bootstrapJobSecurityContextForTest() *corev1.SecurityContext {
+	return buildBootstrapJob(bootstrapKeystone(), "keystone-config-abc123", "", "test-keystone-fernet-keys",
+		bootstrapAdminPasswordHash()).Spec.Template.Spec.Containers[0].SecurityContext
+}
+
+// TestReconcileBootstrap_AdoptedReleased_AppliesAdminPassword drives the admin
+// password Job of a Released adopted Keystone: the first pass creates it and
+// reports AdminPasswordJobInProgress, completion reports AdminPasswordApplied
+// with one Normal event, and no bootstrap Job is ever created.
+func TestReconcileBootstrap_AdoptedReleased_AppliesAdminPassword(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := bootstrapTestScheme()
+	ks := releasedAdoptedKeystone()
+	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
+	ctx := context.Background()
+
+	result, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("AdminPasswordJobInProgress"))
+	g.Expect(cond.Message).To(Equal("Admin password job test-keystone-admin-password is running"))
+
+	created := &batchv1.Job{}
+	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-admin-password"}, created)).To(Succeed())
+	g.Expect(created.Annotations).To(HaveKeyWithValue(job.PodSpecHashAnnotation, bootstrapAdminPasswordHash()))
+	fernetVolume := findVolumeByName(created.Spec.Template.Spec.Volumes, "fernet-keys")
+	g.Expect(fernetVolume).NotTo(BeNil(), "keystone-manage exits without /etc/keystone/fernet-keys/")
+	g.Expect(fernetVolume.Secret.SecretName).To(Equal("test-keystone-fernet-keys"))
+	err = r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-bootstrap"}, &batchv1.Job{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "an adopted Keystone never runs the bootstrap Job")
+	expectNoEvent(g, r)
+
+	setAdminPasswordJobCondition(g, r.Client, ks, batchv1.JobComplete)
+	for pass := 0; pass < 2; pass++ {
+		result, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.IsZero()).To(BeTrue())
+		cond = meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
+		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		g.Expect(cond.Reason).To(Equal("AdminPasswordApplied"))
+		g.Expect(cond.ObservedGeneration).To(Equal(ks.Generation))
+		if pass == 0 {
+			expectEvent(g, r, "Normal AdminPasswordApplied")
+		}
+		expectNoEvent(g, r)
+	}
+}
+
+// TestReconcileBootstrap_AdoptedReleased_RerunsOnPasswordChange pins that a
+// changed admin password recreates the completed admin password Job, which is
+// how a rotated password reaches the database of an adopted Keystone.
+func TestReconcileBootstrap_AdoptedReleased_RerunsOnPasswordChange(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := bootstrapTestScheme()
+	ks := releasedAdoptedKeystone()
+	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
+	ctx := context.Background()
+
+	_, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	setAdminPasswordJobCondition(g, r.Client, ks, batchv1.JobComplete)
+	_, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	first := &batchv1.Job{}
+	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-admin-password"}, first)).To(Succeed())
+
+	admin := &corev1.Secret{}
+	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: ks.Spec.Bootstrap.AdminPasswordSecretRef.Name}, admin)).To(Succeed())
+	admin.Data["password"] = []byte("rotated-password")
+	g.Expect(r.Update(ctx, admin)).To(Succeed())
+
+	result, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(RequeueBootstrapWait))
+	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady").Reason).To(Equal("AdminPasswordJobInProgress"))
+
+	rerun := &batchv1.Job{}
+	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-admin-password"}, rerun)).To(Succeed())
+	sum := sha256.Sum256([]byte("rotated-password"))
+	g.Expect(rerun.Annotations).To(HaveKeyWithValue(job.PodSpecHashAnnotation, hex.EncodeToString(sum[:])))
+	g.Expect(rerun.Status.Conditions).To(BeEmpty(), "the completed Job is replaced by a fresh one")
+	g.Expect(first.Annotations[job.PodSpecHashAnnotation]).NotTo(Equal(rerun.Annotations[job.PodSpecHashAnnotation]))
+}
+
+// TestReconcileBootstrap_AdoptedReleased_JobFailed pins the failure branch:
+// BootstrapReady=False/AdminPasswordJobFailed, a Warning event, and the error.
+func TestReconcileBootstrap_AdoptedReleased_JobFailed(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := bootstrapTestScheme()
+	ks := releasedAdoptedKeystone()
+	r := newBootstrapTestReconciler(s, ks, bootstrapAdminSecret(ks))
+	ctx := context.Background()
+
+	_, err := r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	setAdminPasswordJobCondition(g, r.Client, ks, batchv1.JobFailed)
+
+	_, err = r.reconcileBootstrap(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(errors.Is(err, job.ErrJobFailed)).To(BeTrue())
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("AdminPasswordJobFailed"))
+	g.Expect(cond.Message).To(ContainSubstring("Admin password job test-keystone-admin-password failed"))
+	expectEvent(g, r, "Warning AdminPasswordJobFailed")
+}
+
+// TestReconcileBootstrap_AdoptedReleased_AdminSecretInvalid pins that the
+// Released branch reads the admin Secret with the bootstrap rules: a missing
+// Secret reports AdminSecretInvalid and creates no Job.
+func TestReconcileBootstrap_AdoptedReleased_AdminSecretInvalid(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := bootstrapTestScheme()
+	ks := releasedAdoptedKeystone()
+	r := newBootstrapTestReconciler(s, ks)
+
+	_, err := r.reconcileBootstrap(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).To(HaveOccurred())
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "BootstrapReady")
+	g.Expect(cond.Reason).To(Equal("AdminSecretInvalid"))
+	err = r.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "test-keystone-admin-password"}, &batchv1.Job{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	expectEvent(g, r, "Warning AdminSecretInvalid")
 }

@@ -19,7 +19,7 @@
 # base CR applied first, and 14-17 are applied as UPDATEs that the CRD CEL
 # transition rules reject. The adoption fixtures follow the same split:
 # 44-47 are rejected at creation, and 48-adoption-base is admitted under the
-# name "adoption-fields" so that 49 and 50 are rejected as UPDATEs of it.
+# name "adoption-fields" so that 49 to 51 are rejected as UPDATEs of it.
 # To prevent scaffold drift across these fixtures
 # (sourcery-ai review #1), they are generated from a single source of truth
 # in `_generate.py`. After editing the canonical scaffold or any per-fixture
@@ -584,8 +584,8 @@ spec:
             ($error != null): true
             (contains($error, 'spec.adoption.keyRotation')): true
             (contains($error, 'an adopted Keystone starts with key rotation Paused')): true
-  # Password rotation on an adopted Keystone must be rejected by the validating
-  # webhook (webhook-only).
+  # Password rotation on an adopted Keystone whose key rotation is Paused must
+  # be rejected by the validating webhook (webhook-only).
   - try:
     - apply:
         file: 47-adoption-password-rotation.yaml
@@ -593,12 +593,13 @@ spec:
         - check:
             ($error != null): true
             (contains($error, 'spec.passwordRotation.enabled')): true
-            (contains($error, 'password rotation re-runs the bootstrap Job, which an adopted Keystone never runs')): true
-  # The adopted base CR (48) is admitted, then two UPDATEs of it are rejected
-  # by the CEL transition rules: a changed installedRelease (49) and the
-  # removal of spec.adoption (50). The base names no existing import Secret,
-  # so the operator holds it on KeyImportPending with no Job and no
-  # PushSecret, and the ephemeral namespace tears down cleanly.
+            (contains($error, 'requires spec.adoption.keyRotation Released')): true
+  # The adopted base CR (48) is admitted, then three UPDATEs of it are
+  # rejected: a changed installedRelease (49) and the removal of spec.adoption
+  # (50) by the CEL transition rules, and enabling password rotation while the
+  # key rotation is Paused (51) by the validating webhook. The base names no
+  # existing import Secret, so the operator holds it on KeyImportPending with
+  # no Job and no PushSecret, and the ephemeral namespace tears down cleanly.
   - try:
     # Base CR must be admitted (no expect → success expected).
     - apply:
@@ -617,3 +618,10 @@ spec:
             ($error != null): true
             (contains($error, 'spec')): true
             (contains($error, 'adoption cannot be added or removed after creation')): true
+    - apply:
+        file: 51-adoption-paused-password-rotation.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.passwordRotation.enabled')): true
+            (contains($error, 'requires spec.adoption.keyRotation Released')): true

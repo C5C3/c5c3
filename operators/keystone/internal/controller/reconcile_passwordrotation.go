@@ -160,18 +160,20 @@ func (r *KeystoneReconciler) reconcilePasswordRotation(ctx context.Context, chil
 ) (ctrl.Result, error) {
 	pr := keystone.Spec.PasswordRotation
 
-	// An adopted Keystone runs no bootstrap Job, so a rotated password would
-	// reach the admin Secret but never the database. The webhook rejects this
-	// spec; an object that bypassed it gets no rotation resource and reports
-	// PasswordRotationReady=False. spec.adoption cannot be added after
+	// An adopted Keystone applies the admin password only once its key
+	// rotation is Released (reconcileAdoptedAdminPassword); while it is Paused
+	// a rotated password would reach the admin Secret but never the database.
+	// The webhook rejects this spec; an object that bypassed it gets no
+	// rotation resource and reports PasswordRotationReady=False. The key
+	// rotation cannot return to Paused and spec.adoption cannot be added after
 	// creation, so no rotation resource exists to tear down.
-	if isAdopted(keystone) && pr != nil && pr.Enabled {
+	if keyRotationPaused(keystone) && pr != nil && pr.Enabled {
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 			Type:               conditionTypePasswordRotationReady,
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: keystone.Generation,
 			Reason:             "AdoptedKeystone",
-			Message:            "Password rotation re-runs the bootstrap Job, which an adopted Keystone never runs; set spec.passwordRotation.enabled to false",
+			Message:            "Password rotation on an adopted Keystone waits for spec.adoption.keyRotation Released; set spec.passwordRotation.enabled to false until the release",
 		})
 		return ctrl.Result{}, nil
 	}

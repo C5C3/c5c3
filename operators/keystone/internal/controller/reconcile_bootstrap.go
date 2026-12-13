@@ -40,22 +40,43 @@ var bootstrapDBSeedScript string
 // wrapper is parameter-free — built once at package init from constant parts
 // rather than re-concatenated per buildBootstrapJob call (issue #361).
 //
-// --bootstrap-password uses the --flag=value form, not "--flag value": the admin
-// password rotation mints the new password with Python secrets.token_urlsafe
-// (base64url alphabet, which includes '-'), so ~1 in 64 rotated passwords starts
-// with a dash. keystone-manage parses its flags with argparse, which rejects a
-// space-separated value that begins with '-' as "expected one argument" (it reads
-// the value as another option). The =value form binds the whole token as the
-// value regardless of a leading dash. The URL/region flags keep the space form —
-// their values are never dash-leading.
+// The admin password reaches keystone-manage through OS_BOOTSTRAP_PASSWORD, as
+// in adminPasswordScript, so it never appears in the process's command line,
+// which every user on the node can read through /proc. The environment also
+// keeps it away from argparse: about 1 in 64 passwords the rotation mints with
+// Python secrets.token_urlsafe start with a dash, which argparse reads as
+// another option after a space-separated flag.
 var bootstrapScript = `python3 - <<'PY'
 ` + bootstrapDBSeedScript + `PY
+export OS_BOOTSTRAP_PASSWORD="$BOOTSTRAP_PASSWORD"
+unset BOOTSTRAP_PASSWORD
 exec keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ bootstrap \
-  --bootstrap-password="$BOOTSTRAP_PASSWORD" \
   --bootstrap-admin-url "$BOOTSTRAP_ADMIN_URL" \
   --bootstrap-internal-url "$BOOTSTRAP_INTERNAL_URL" \
   --bootstrap-public-url "$BOOTSTRAP_PUBLIC_URL" \
   --bootstrap-region-id "$BOOTSTRAP_REGION_ID"
+`
+
+// adminPasswordScript is the container program of the admin password Job an
+// adopted Keystone runs once its key rotation is Released. keystone-manage
+// bootstrap with neither URL nor region flags creates no region and writes no
+// endpoint, so the catalog the adoption keeps stays as it is; it sets the
+// admin user's password when the stored hash does not verify it, and leaves
+// an unchanged password alone. No seed runs before it: the existing Keystone
+// created the region row long ago. keystone-manage loads the Fernet token
+// provider before it reads the admin user, and the provider exits when
+// /etc/keystone/fernet-keys/ is missing or empty, so the pod mounts the Fernet
+// keys although the Job issues no token. The password reaches keystone-manage
+// through OS_BOOTSTRAP_PASSWORD, which keystone-manage bootstrap reads in
+// place of the --bootstrap-password flag, so it never appears in the
+// process's command line, which every user on the node can read through
+// /proc. The Job runs again on every rotated password.
+//
+//nolint:gosec // G101 false positive: a shell program that names environment variables, not a credential
+const adminPasswordScript = `export OS_BOOTSTRAP_PASSWORD="$BOOTSTRAP_PASSWORD"
+unset BOOTSTRAP_PASSWORD
+exec keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ bootstrap \
+  --bootstrap-username "$BOOTSTRAP_USERNAME"
 `
 
 // adminPasswordHashAnnotation stamps a SHA-256 digest of the admin password
@@ -68,11 +89,12 @@ const adminPasswordHashAnnotation = "cobaltcore.c5c3.io/admin-password-hash" //n
 // reconcileBootstrap ensures the Keystone bootstrap Job runs with
 // keystone-manage bootstrap and admin credentials. An adopted Keystone runs no
 // bootstrap Job: the existing Keystone holds the catalog and the admin user,
-// and bootstrap would reset the admin password and rewrite the identity
-// endpoints. It reports BootstrapReady=True with reason BootstrapSkipped
-// before the admin Secret is read, in both key rotation states.
+// and bootstrap would rewrite the identity endpoints. While its key rotation
+// is Paused it reports BootstrapReady=True with reason BootstrapSkipped before
+// the admin Secret is read; once Released, reconcileAdoptedAdminPassword
+// applies the admin password instead.
 func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) (ctrl.Result, error) {
-	if isAdopted(keystone) {
+	if keyRotationPaused(keystone) {
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 			Type:               "BootstrapReady",
 			Status:             metav1.ConditionTrue,
@@ -82,46 +104,16 @@ func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children cl
 		})
 		return ctrl.Result{}, nil
 	}
+	if isAdopted(keystone) {
+		return r.reconcileAdoptedAdminPassword(ctx, children, keystone, configMapName, domainsSecretName)
+	}
 
 	logger := log.FromContext(ctx)
 
-	// Re-run the bootstrap Job whenever the admin password rotates: read the
-	// `password` key of the admin Secret and stamp its SHA-256 digest onto the
-	// Job's pod template so a changed password changes the pod-spec-hash gate
-	// A missing/unreadable Secret, an absent
-	// `password` key, or an empty value is a hard error — bootstrap cannot run
-	// without an admin password, so surface it via BootstrapReady=False and
-	// requeue rather than building a Job with empty credentials.
-	//
-	// DECISION: missing/empty admin password returns an error (requeue with backoff)
-	// — Chose to return the error rather than the requeue-without-error pattern used
-	// by reconcileDBConnectionSecret, because task 2.2/ specify "return the
-	// error (requeue)" and an absent admin password is a hard precondition failure.
-	// Reviewer: please verify this matches intent.
-	adminSecretKey := client.ObjectKey{
-		Namespace: keystone.Namespace,
-		Name:      keystone.Spec.Bootstrap.AdminPasswordSecretRef.Name,
+	adminPasswordHash, err := r.adminPasswordDigest(ctx, children, keystone)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	password, err := secrets.GetSecretValue(ctx, children, adminSecretKey, "password")
-	if err != nil || password == "" {
-		msg := fmt.Sprintf("Admin password Secret %s/%s is missing, unreadable, or has an empty %q value",
-			adminSecretKey.Namespace, adminSecretKey.Name, "password")
-		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
-			Type:               "BootstrapReady",
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: keystone.Generation,
-			Reason:             "AdminSecretInvalid",
-			Message:            msg,
-		})
-		r.Recorder.Event(keystone, corev1.EventTypeWarning, "AdminSecretInvalid", msg)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("reading admin password from Secret %s/%s: %w",
-				adminSecretKey.Namespace, adminSecretKey.Name, err)
-		}
-		return ctrl.Result{}, fmt.Errorf("admin password Secret %s/%s has an empty %q value",
-			adminSecretKey.Namespace, adminSecretKey.Name, "password")
-	}
-	adminPasswordHash := secrets.AdminPasswordDigest(password)
 
 	fernetSecretName := fmt.Sprintf("%s-fernet-keys", keystone.Name)
 	// Gate the bootstrap re-run on the admin-password digest only — NOT the full
@@ -174,6 +166,100 @@ func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children cl
 	return ctrl.Result{}, nil
 }
 
+// reconcileAdoptedAdminPassword applies the admin password to an adopted
+// Keystone whose key rotation is Released. It runs the <name>-admin-password
+// Job (adminPasswordScript) and re-runs it when the digest of the admin
+// Secret's password changes, which is how a password rotation reaches the
+// database of an adopted Keystone. BootstrapReady reports
+// AdminPasswordJobInProgress, AdminPasswordJobFailed (with a Warning event),
+// or AdminPasswordApplied (with a Normal event on the transition).
+func (r *KeystoneReconciler) reconcileAdoptedAdminPassword(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) (ctrl.Result, error) {
+	adminPasswordHash, err := r.adminPasswordDigest(ctx, children, keystone)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	fernetSecretName := fmt.Sprintf("%s-fernet-keys", keystone.Name)
+	done, _, err := job.RunJobWithRerunKey(ctx, children, r.Scheme, keystone,
+		buildAdminPasswordJob(keystone, configMapName, domainsSecretName, fernetSecretName, adminPasswordHash), adminPasswordHash)
+	if err != nil {
+		msg := fmt.Sprintf("Admin password job %s failed: %v", adminPasswordJobName(keystone), err)
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "BootstrapReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             "AdminPasswordJobFailed",
+			Message:            msg,
+		})
+		r.Recorder.Event(keystone, corev1.EventTypeWarning, "AdminPasswordJobFailed", msg)
+		return ctrl.Result{}, fmt.Errorf("running admin password job: %w", err)
+	}
+	if !done {
+		log.FromContext(ctx).Info("admin password job in progress, requeuing")
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "BootstrapReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             "AdminPasswordJobInProgress",
+			Message:            fmt.Sprintf("Admin password job %s is running", adminPasswordJobName(keystone)),
+		})
+		return ctrl.Result{RequeueAfter: RequeueBootstrapWait}, nil
+	}
+
+	prev := conditions.GetCondition(keystone.Status.Conditions, "BootstrapReady")
+	applied := prev != nil && prev.Status == metav1.ConditionTrue && prev.Reason == "AdminPasswordApplied"
+	msg := "The admin password of the adopted Keystone is applied"
+	conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+		Type:               "BootstrapReady",
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: keystone.Generation,
+		Reason:             "AdminPasswordApplied",
+		Message:            msg,
+	})
+	if !applied {
+		r.Recorder.Event(keystone, corev1.EventTypeNormal, "AdminPasswordApplied", msg)
+	}
+	return ctrl.Result{}, nil
+}
+
+// adminPasswordDigest reads the `password` key of the admin Secret and
+// returns its SHA-256 digest, the re-run key of the bootstrap Job and of the
+// admin password Job: a changed password changes the key and re-runs the Job.
+// A missing/unreadable Secret, an absent `password` key, or an empty value is
+// a hard error — neither Job can run without an admin password, so it sets
+// BootstrapReady=False with reason AdminSecretInvalid, emits a Warning event,
+// and returns the error rather than building a Job with empty credentials.
+//
+// A missing admin password is returned as an error (requeue with backoff),
+// unlike reconcileDBConnectionSecret's requeue without error: no Job can run
+// without it.
+func (r *KeystoneReconciler) adminPasswordDigest(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone) (string, error) {
+	adminSecretKey := client.ObjectKey{
+		Namespace: keystone.Namespace,
+		Name:      keystone.Spec.Bootstrap.AdminPasswordSecretRef.Name,
+	}
+	password, err := secrets.GetSecretValue(ctx, children, adminSecretKey, "password")
+	if err != nil || password == "" {
+		msg := fmt.Sprintf("Admin password Secret %s/%s is missing, unreadable, or has an empty %q value",
+			adminSecretKey.Namespace, adminSecretKey.Name, "password")
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "BootstrapReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             "AdminSecretInvalid",
+			Message:            msg,
+		})
+		r.Recorder.Event(keystone, corev1.EventTypeWarning, "AdminSecretInvalid", msg)
+		if err != nil {
+			return "", fmt.Errorf("reading admin password from Secret %s/%s: %w",
+				adminSecretKey.Namespace, adminSecretKey.Name, err)
+		}
+		return "", fmt.Errorf("admin password Secret %s/%s has an empty %q value",
+			adminSecretKey.Namespace, adminSecretKey.Name, "password")
+	}
+	return secrets.AdminPasswordDigest(password), nil
+}
+
 // bootstrapServiceURL returns the cluster-local service URL for the Keystone
 // Service associated with this CR. The host segment is composed via
 // subResourceName(keystone) so the bootstrap-seeded catalog URL automatically
@@ -197,6 +283,100 @@ func buildBootstrapJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 	// the embedded pre-insert Python (scripts/bootstrap_db_seed.py) to python3
 	// and then execs keystone-manage bootstrap. See its declaration for the DSN
 	// and heredoc contract.
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      fmt.Sprintf("%s-bootstrap", keystone.Name),
+			Namespace: keystone.Namespace,
+		},
+		Spec: batchv1.JobSpec{
+			// (#415): TTLSecondsAfterFinished is intentionally left unset.
+			// A TTL-expired bootstrap Job would be garbage-collected by the
+			// TTL-after-finished controller and then re-created on the next
+			// reconcile, producing a TTL-driven re-creation loop. Leaving the Job
+			// in place (owner-reference GC removes it with the Keystone CR) keeps
+			// the idempotent bootstrap from re-running on a timer.
+			BackoffLimit: &backoffLimit,
+			Template: keystoneManagePodTemplate(keystone, keystoneManagePod{
+				configMapName:     configMapName,
+				domainsSecretName: domainsSecretName,
+				fernetSecretName:  fernetSecretName,
+				adminPasswordHash: adminPasswordHash,
+				script:            bootstrapScript,
+				// Region id and bootstrap URLs are passed as env vars so the
+				// embedded Python and the keystone-manage call read them at
+				// runtime; this keeps scripts/bootstrap_db_seed.py free of
+				// printf-style placeholders and shell-quoting concerns
+				env: []corev1.EnvVar{
+					{Name: "BOOTSTRAP_REGION_ID", Value: keystone.Spec.Bootstrap.Region},
+					{Name: "BOOTSTRAP_ADMIN_URL", Value: internalURL},
+					{Name: "BOOTSTRAP_INTERNAL_URL", Value: internalURL},
+					{Name: "BOOTSTRAP_PUBLIC_URL", Value: publicURL},
+				},
+			}),
+		},
+	}
+}
+
+// adminPasswordJobName returns the name of the admin password Job of an
+// adopted Keystone.
+func adminPasswordJobName(keystone *keystonev1alpha1.Keystone) string {
+	return fmt.Sprintf("%s-admin-password", keystone.Name)
+}
+
+// buildAdminPasswordJob returns the Job reconcileAdoptedAdminPassword runs: the
+// bootstrap pod without the seed, the URLs and the region, running
+// adminPasswordScript for spec.bootstrap.adminUser ("admin" when the field is
+// empty). Like the bootstrap Job it carries no TTL.
+func buildAdminPasswordJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName, fernetSecretName, adminPasswordHash string) *batchv1.Job {
+	backoffLimit := int32(4)
+	username := keystone.Spec.Bootstrap.AdminUser
+	if username == "" {
+		username = "admin"
+	}
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      adminPasswordJobName(keystone),
+			Namespace: keystone.Namespace,
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: &backoffLimit,
+			Template: keystoneManagePodTemplate(keystone, keystoneManagePod{
+				configMapName:     configMapName,
+				domainsSecretName: domainsSecretName,
+				fernetSecretName:  fernetSecretName,
+				adminPasswordHash: adminPasswordHash,
+				script:            adminPasswordScript,
+				env:               []corev1.EnvVar{{Name: "BOOTSTRAP_USERNAME", Value: username}},
+			}),
+		},
+	}
+}
+
+// keystoneManagePod describes the parts of a keystone-manage bootstrap pod
+// that differ between the bootstrap Job and the admin password Job.
+type keystoneManagePod struct {
+	configMapName     string
+	domainsSecretName string
+	fernetSecretName  string
+	adminPasswordHash string
+	// script is the container's /bin/sh -eu -c program.
+	script string
+	// env follows BOOTSTRAP_PASSWORD and the database connection.
+	env []corev1.EnvVar
+}
+
+// keystoneManagePodTemplate assembles the pod template of a keystone-manage
+// bootstrap Job: one "bootstrap" container with the Keystone image, the
+// ConfigMap at /etc/keystone/keystone.conf.d/, the Fernet keys at
+// /etc/keystone/fernet-keys/, the admin password as BOOTSTRAP_PASSWORD, the
+// database connection override, the DB TLS and identity-backend mounts when
+// they apply, and the admin password digest as a pod annotation.
+//
+// Every keystone-manage bootstrap run needs the Fernet keys, whether or not
+// it issues a token: loading the backends constructs the Fernet token
+// provider, which exits with "/etc/keystone/fernet-keys/ does not exist" when
+// the key repository is missing.
+func keystoneManagePodTemplate(keystone *keystonev1alpha1.Keystone, p keystoneManagePod) corev1.PodTemplateSpec {
 	volumeMounts := []corev1.VolumeMount{
 		{
 			Name:      "config",
@@ -215,7 +395,7 @@ func buildBootstrapJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 			VolumeSource: corev1.VolumeSource{
 				ConfigMap: &corev1.ConfigMapVolumeSource{
 					LocalObjectReference: corev1.LocalObjectReference{
-						Name: configMapName,
+						Name: p.configMapName,
 					},
 				},
 			},
@@ -224,7 +404,7 @@ func buildBootstrapJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 			Name: "fernet-keys",
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
-					SecretName: fernetSecretName,
+					SecretName: p.fernetSecretName,
 				},
 			},
 		},
@@ -245,71 +425,49 @@ func buildBootstrapJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 	}
 	// Project the per-domain identity-backend config so keystone-manage
 	// bootstrap sees the same domain-specific driver files the API pods load.
-	if domainsSecretName != "" {
-		vol, mount := domainsVolumeAndMount(domainsSecretName)
+	if p.domainsSecretName != "" {
+		vol, mount := domainsVolumeAndMount(p.domainsSecretName)
 		volumes = append(volumes, vol)
 		volumeMounts = append(volumeMounts, mount)
 	}
-
-	j := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      fmt.Sprintf("%s-bootstrap", keystone.Name),
-			Namespace: keystone.Namespace,
-		},
-		Spec: batchv1.JobSpec{
-			// (#415): TTLSecondsAfterFinished is intentionally left unset.
-			// A TTL-expired bootstrap Job would be garbage-collected by the
-			// TTL-after-finished controller and then re-created on the next
-			// reconcile, producing a TTL-driven re-creation loop. Leaving the Job
-			// in place (owner-reference GC removes it with the Keystone CR) keeps
-			// the idempotent bootstrap from re-running on a timer.
-			BackoffLimit: &backoffLimit,
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Annotations: map[string]string{
-						adminPasswordHashAnnotation: adminPasswordHash,
+	env := append([]corev1.EnvVar{
+		{
+			Name: "BOOTSTRAP_PASSWORD",
+			ValueFrom: &corev1.EnvVarSource{
+				SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: keystone.Spec.Bootstrap.AdminPasswordSecretRef.Name,
 					},
-				},
-				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
-					Containers: []corev1.Container{{
-						Name:            "bootstrap",
-						Image:           keystone.Spec.Image.Reference(),
-						ImagePullPolicy: keystone.Spec.Image.EffectivePullPolicy(),
-						Command:         []string{"/bin/sh", "-eu", "-c", bootstrapScript},
-						Env: []corev1.EnvVar{
-							{
-								Name: "BOOTSTRAP_PASSWORD",
-								ValueFrom: &corev1.EnvVarSource{
-									SecretKeyRef: &corev1.SecretKeySelector{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: keystone.Spec.Bootstrap.AdminPasswordSecretRef.Name,
-										},
-										Key: "password",
-									},
-								},
-							},
-							// Override [database].connection via oslo.config env-var so the
-							// bootstrap Job reads the DB URL from the derived Secret instead
-							// of the ConfigMap.
-							buildDBConnectionEnvVar(keystone),
-							// Region id and bootstrap URLs are passed as env vars so the
-							// embedded Python and the keystone-manage call read them at
-							// runtime; this keeps scripts/bootstrap_db_seed.py free of
-							// printf-style placeholders and shell-quoting concerns
-							{Name: "BOOTSTRAP_REGION_ID", Value: keystone.Spec.Bootstrap.Region},
-							{Name: "BOOTSTRAP_ADMIN_URL", Value: internalURL},
-							{Name: "BOOTSTRAP_INTERNAL_URL", Value: internalURL},
-							{Name: "BOOTSTRAP_PUBLIC_URL", Value: publicURL},
-						},
-						SecurityContext: deployment.RestrictedSecurityContext(),
-						VolumeMounts:    volumeMounts,
-					}},
-					Volumes: volumes,
+					Key: "password",
 				},
 			},
 		},
+		// Override [database].connection via oslo.config env-var so the
+		// bootstrap Job reads the DB URL from the derived Secret instead
+		// of the ConfigMap.
+		buildDBConnectionEnvVar(keystone),
+	}, p.env...)
+
+	tpl := corev1.PodTemplateSpec{
+		ObjectMeta: metav1.ObjectMeta{
+			Annotations: map[string]string{
+				adminPasswordHashAnnotation: p.adminPasswordHash,
+			},
+		},
+		Spec: corev1.PodSpec{
+			RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{
+				Name:            "bootstrap",
+				Image:           keystone.Spec.Image.Reference(),
+				ImagePullPolicy: keystone.Spec.Image.EffectivePullPolicy(),
+				Command:         []string{"/bin/sh", "-eu", "-c", p.script},
+				Env:             env,
+				SecurityContext: deployment.RestrictedSecurityContext(),
+				VolumeMounts:    volumeMounts,
+			}},
+			Volumes: volumes,
+		},
 	}
-	keystoneJobPod(keystone).Apply(&j.Spec.Template.Spec)
-	return j
+	keystoneJobPod(keystone).Apply(&tpl.Spec)
+	return tpl
 }
