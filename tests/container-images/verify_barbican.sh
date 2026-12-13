@@ -1162,6 +1162,65 @@ blocked_run(1)' \
   assert_eq "live rows go with their soft-deleted secret, and a blocked secret is named" "0" "$exit_code"
 }
 
+# --- Test 18: a second thread gets the policy enforcer with its rules ---
+test_policy_enforcer_published_patch_applied() {
+  echo "Test: a thread that asks during the initialization gets the policy rules"
+  # Proves both build paths applied
+  # patches/barbican/2026.1/0011-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+  # and patches/barbican/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch.
+  # The first get_enforcer() runs with a register_rules that starts a second
+  # thread and waits 0.5 s for it before it registers the rules, the state a
+  # uWSGI worker with several threads is in at its first requests. The second
+  # thread calls get_enforcer() as every RequestContext does. Patched, it
+  # waits for the first thread and gets the enforcer with secrets:get
+  # registered. Unpatched, it returns at once with an enforcer that has no
+  # rules, and authorize() on it raises PolicyNotRegistered. stderr is echoed
+  # on failure.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import sys
+import threading
+from unittest import mock
+
+from barbican.common import policy
+
+register_rules = policy.register_rules
+seen = []
+
+
+def second_request():
+    enforcer = policy.get_enforcer()
+    seen.append("secrets:get" in enforcer.registered_rules)
+
+
+second = threading.Thread(target=second_request)
+
+
+def register_rules_while_a_second_thread_asks(enforcer):
+    second.start()
+    second.join(timeout=0.5)
+    register_rules(enforcer)
+
+
+with mock.patch.object(policy, "register_rules",
+                       register_rules_while_a_second_thread_asks):
+    first = policy.get_enforcer()
+second.join(timeout=10)
+if second.is_alive():
+    sys.exit("the second thread never got an enforcer")
+if seen != [True]:
+    sys.exit("the second thread got an enforcer without secrets:get")
+if first is not policy.ENFORCER:
+    sys.exit("the first thread did not publish the enforcer it built")
+if "secrets:get" not in first.registered_rules:
+    sys.exit("the published enforcer has no secrets:get")' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "a second thread gets the enforcer with its rules registered" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -1199,6 +1258,8 @@ echo ""
 test_secret_lock_patch_applied
 echo ""
 test_db_clean_live_dependents_patch_applied
+echo ""
+test_policy_enforcer_published_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

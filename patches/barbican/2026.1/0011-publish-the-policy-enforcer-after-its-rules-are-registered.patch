@@ -1,0 +1,194 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Publish the policy enforcer after its rules are registered
+
+`init()` (barbican/common/policy.py) assigns the module's `ENFORCER`
+as soon as `policy.Enforcer(CONF)` returns, and only then calls
+`register_rules()` and `load_rules()` on it. Every request builds a
+`barbican.context.RequestContext`, whose constructor calls
+`policy.init()` and `policy.get_enforcer()`. In a uWSGI worker with
+more than one thread, a request that arrives while another thread is
+still inside `init()` finds `ENFORCER` set, skips the initialization
+and gets the enforcer without its rules. Its `authorize()` then raises
+`PolicyNotRegistered: Policy secrets:get has not been registered`,
+and the request answers 500. The window opens once per worker process,
+at its first requests. The `e2e-autoscaling` job runs Barbican at four
+threads per process and sends 60 `GET /v1/secrets` at a concurrency of
+6: in https://github.com/C5C3/c5c3/actions/runs/49092653344 one of
+them answered 500 with that exception. In the 2026.1 image, four
+threads that build their `RequestContext` at the same time and call
+`authorize("secrets:get", ...)` fail in 6 of 400 new processes, and
+six threads in 6 of 200. In the 2026.2 image they fail in 1 of 400 and
+in 8 of 200. One thread fails in none of 40 in either image.
+
+The patch builds the enforcer in a local variable, registers and loads
+its rules, and assigns `ENFORCER` last. A lock around the build lets
+one thread do it while the others wait and then return the finished
+enforcer. A thread that finds `ENFORCER` set returns without taking
+the lock, so a request after the first pays nothing for it. With the
+patch, four threads fail in none of 400 new processes and six threads
+in none of 200, in both images. `reset()` is unchanged: nothing in the
+tree calls it. Assigning `ENFORCER` last without a lock would also
+keep an unfinished enforcer from a request, but every thread of the
+first burst would build an enforcer of its own.
+
+Tests: no upstream test runs `init()` from two threads, and the patch
+adds barbican/tests/common/test_policy.py. Its test replaces
+`register_rules` with a function that starts a second thread, which
+calls `policy.get_enforcer()`, and waits 0.5 s for it before it
+registers the rules. The second thread has to end up with an enforcer
+that has `secrets:get` registered. Without the change to policy.py
+the thread returns at once with an empty enforcer and the test fails
+with `[True] != [False]`. The test gives the module a parsed config of
+its own, because barbican/tests/cmd/test_barbican_manage.py resets the
+global one and an enforcer cannot load its rules from a config that
+was never parsed. barbican/tests/api/test_resources_policy.py,
+which calls `policy.init(suppress_deprecation_warnings=True)` at
+import and keeps `policy.ENFORCER`, passes unchanged.
+
+Proof: tests/container-images/verify_barbican.sh (Test 18) asserts in
+the built image that a thread which calls `policy.get_enforcer()`
+while another thread registers the rules gets an enforcer with
+`secrets:get` registered.
+
+The twins under patches/barbican/2026.1/ and patches/barbican/2026.2/
+change `init()` the same way. 23.0.0 no longer has the
+`opts.set_defaults` block of 22.0.0 above it, so the hunks differ in
+their context and line numbers.
+
+Applies to barbican 22.0.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/barbican/common/policy.py b/barbican/common/policy.py
+index 1c24c052..103da909 100644
+--- a/barbican/common/policy.py
++++ b/barbican/common/policy.py
+@@ -13,6 +13,8 @@
+ #    License for the specific language governing permissions and limitations
+ #    under the License.
+ 
++import threading
++
+ from oslo_policy import opts
+ from oslo_policy import policy
+ 
+@@ -21,6 +23,7 @@ from barbican.common import policies
+ 
+ CONF = config.CONF
+ ENFORCER = None
++_ENFORCER_LOCK = threading.Lock()
+ 
+ 
+ # TODO(gmann): Remove setting the default value of config:
+@@ -48,8 +51,18 @@ def init(suppress_deprecation_warnings=False):
+     global ENFORCER
+     global saved_file_rules
+ 
+-    if not ENFORCER:
+-        ENFORCER = policy.Enforcer(CONF)
++    if ENFORCER:
++        return
++
++    # A worker with more than one thread can receive its first requests at
++    # the same time. The lock lets one of them build the enforcer, and the
++    # global is assigned last, so that no thread gets an enforcer whose
++    # rules are not registered yet.
++    with _ENFORCER_LOCK:
++        if ENFORCER:
++            return
++
++        enforcer = policy.Enforcer(CONF)
+ 
+         # NOTE(gmann): Explictly disable the warnings for policies
+         # changing their default check_str. During policy-defaults-refresh
+@@ -57,12 +70,14 @@ def init(suppress_deprecation_warnings=False):
+         # each policy started filling the logs limit for various tool.
+         # Once we move to new defaults only world then we can enable these
+         # warning again.
+-        ENFORCER.suppress_default_change_warnings = True
++        enforcer.suppress_default_change_warnings = True
+         if suppress_deprecation_warnings:
+-            ENFORCER.suppress_deprecation_warnings = True
++            enforcer.suppress_deprecation_warnings = True
++
++        register_rules(enforcer)
++        enforcer.load_rules()
+ 
+-        register_rules(ENFORCER)
+-        ENFORCER.load_rules()
++        ENFORCER = enforcer
+ 
+ 
+ def register_rules(enforcer):
+diff --git a/barbican/tests/common/test_policy.py b/barbican/tests/common/test_policy.py
+new file mode 100644
+index 00000000..197f7d5f
+--- /dev/null
++++ b/barbican/tests/common/test_policy.py
+@@ -0,0 +1,64 @@
++#    Licensed under the Apache License, Version 2.0 (the "License"); you may
++#    not use this file except in compliance with the License. You may obtain
++#    a copy of the License at
++#
++#         http://www.apache.org/licenses/LICENSE-2.0
++#
++#    Unless required by applicable law or agreed to in writing, software
++#    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
++#    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
++#    License for the specific language governing permissions and limitations
++#    under the License.
++
++import threading
++from unittest import mock
++
++from barbican.common import config
++from barbican.common import policy
++from barbican.tests import utils
++
++
++class WhenInitializingThePolicyEnforcer(utils.BaseTestCase):
++
++    def setUp(self):
++        super().setUp()
++        # policy.reset() would clear the enforcer other test modules hold,
++        # so the global is replaced for the test instead.
++        patcher = mock.patch.object(policy, 'ENFORCER', None)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++        # An enforcer loads its rules through a parsed config only, and
++        # other tests reset the global one.
++        conf = config.new_config()
++        config.parse_args(conf, default_config_files=[])
++        patcher = mock.patch.object(policy, 'CONF', conf)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++
++    def test_should_give_a_second_thread_an_enforcer_with_its_rules(self):
++        register_rules = policy.register_rules
++        seen = []
++
++        def second_request():
++            enforcer = policy.get_enforcer()
++            seen.append('secrets:get' in enforcer.registered_rules)
++
++        second = threading.Thread(target=second_request)
++
++        def register_rules_while_a_second_thread_asks(enforcer):
++            second.start()
++            # The second thread has to wait for the enforcer this thread is
++            # still building, so the join runs into its timeout. A thread
++            # that does not wait returns an enforcer without rules here.
++            second.join(timeout=0.5)
++            register_rules(enforcer)
++
++        with mock.patch.object(policy, 'register_rules',
++                               register_rules_while_a_second_thread_asks):
++            first = policy.get_enforcer()
++        second.join(timeout=10)
++
++        self.assertFalse(second.is_alive())
++        self.assertEqual([True], seen)
++        self.assertIs(first, policy.ENFORCER)
++        self.assertIn('secrets:get', first.registered_rules)
