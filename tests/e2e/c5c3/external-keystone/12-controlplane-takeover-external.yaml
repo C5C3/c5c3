@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Block 11 starts the takeover of the fixture's Keystone from this External
+# ControlPlane, as phase 1 of docs/future/brownfield-keystone-adoption.md
+# leaves it. It authenticates as the fixture's bootstrap admin (user admin,
+# project admin, domain Default, the AdminCredential defaults), the identity
+# whose password the takeover moves into OpenBao. The suite creates the
+# Secret takeover-admin-password from keystone-fixture-admin.
+#
+# 13-controlplane-takeover-attach.yaml adds the adoption, and
+# 14-controlplane-takeover-managed.yaml switches the mode. Admission allows
+# one ControlPlane per namespace, so it lives in brownfield-takeover.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: brownfield-takeover
+---
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-takeover
+  namespace: brownfield-takeover
+spec:
+  openStackRelease: "2026.1"
+  services:
+    keystone:
+      mode: External
+      external:
+        authURL: http://keystone.brownfield-keystone.svc:5000/v3
+        catalog:
+          identityServiceName: keystone
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: takeover-admin-password
+        key: password

@@ -279,6 +279,9 @@ tests_external_keystone:
   # stays out for the reason hack/ci-resolve-changes.sh gives for the
   # ControlPlane jobs.
   - 'operators/keystone/**'
+  # Block 11 puts the load generator of the brownfield Kolla leg on the
+  # fixture while the ControlPlane takes it over.
+  - 'tests/e2e-brownfield-kolla/load.py'
 # The autoscaling suite, the metrics-server and VPA overlays its
 # job deploys, and the shared HPA and VPA code it drives.
 tests_autoscaling:

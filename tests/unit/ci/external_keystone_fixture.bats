@@ -25,7 +25,17 @@
 #   - the adopted Keystones of Block 10 (10-keystone-adopted.yaml and
 #     11-keystone-adopted-empty.yaml, #1948) name the fixture's database host,
 #     cache server, Fernet key count and release 2026.1, and neither sets
-#     keyRotation, credentialKeysSecretRef or password rotation.
+#     keyRotation, credentialKeysSecretRef or password rotation;
+#   - keystone-backend, the address Block 11 (#1949) probes for the stop
+#     check, selects only the fixture's Keystone under the port name keystone;
+#   - the attach and the flip of the takeover ControlPlane
+#     (13-controlplane-takeover-attach.yaml, 14-controlplane-takeover-managed.yaml)
+#     name the fixture's database, cache and admin, start Paused and
+#     Imported, set neither a CA bundle nor database TLS, and differ in the
+#     mode and the external block alone;
+#   - the takeover load pod (15-takeover-load-pod.yaml) takes every password
+#     and secret through secretKeyRef and runs the Kolla leg's load.py with
+#     the arguments of its load pod against the fixture's Service keystone.
 #
 # The checks read the files with mikefarah yq; nothing here runs a cluster.
 #
@@ -40,6 +50,10 @@ SETUP_JOB="$SUITE/01-fixture-catalog-setup-job.yaml"
 STALLED="$SUITE/04-controlplane-stalled.yaml"
 ADOPTED="$SUITE/10-keystone-adopted.yaml"
 ADOPTED_EMPTY="$SUITE/11-keystone-adopted-empty.yaml"
+TAKEOVER_ATTACH="$SUITE/13-controlplane-takeover-attach.yaml"
+TAKEOVER_MANAGED="$SUITE/14-controlplane-takeover-managed.yaml"
+TAKEOVER_LOAD="$SUITE/15-takeover-load-pod.yaml"
+KOLLA_LOAD_POD="$PROJECT_ROOT/tests/e2e-brownfield-kolla/01-load-pod.yaml"
 KOLLA_SEED_JOB="$PROJECT_ROOT/tests/e2e-brownfield-kolla/00-seed-job.yaml"
 
 setup() {
@@ -119,6 +133,47 @@ service_address() {
 adoption_first_pass() {
   doc Keystone "$1" "$2" |
     yq -N '[(.spec.adoption.credentialKeysSecretRef.name // "none"), (.spec.adoption.keyRotation // "unset"), (.spec.passwordRotation.enabled // "none")] | join(" ")'
+}
+
+# takeover_shape <file> — the database, the cache, the admin identity and
+# the adoption of the takeover ControlPlane in <file>, and "none none none"
+# for its CA bundles and database TLS when it sets none of them.
+takeover_shape() {
+  doc ControlPlane controlplane-takeover "$1" | yq -N '[
+      .spec.infrastructure.database.host + ":" + (.spec.infrastructure.database.port | tostring),
+      .spec.infrastructure.database.database, .spec.infrastructure.database.secretRef.name,
+      .spec.infrastructure.cache.backend, (.spec.infrastructure.cache.servers | join(",")),
+      .spec.korc.adminCredential.passwordSecretRef.name,
+      (.spec.korc.adminCredential.userName // "admin"), (.spec.korc.adminCredential.projectName // "admin"),
+      (.spec.korc.adminCredential.domainName // "Default"),
+      .spec.services.keystone.adoption.installedRelease, .spec.services.keystone.adoption.fernetKeysSecretRef.name,
+      (.spec.services.keystone.adoption.credentialKeysSecretRef.name // "none"),
+      .spec.services.keystone.adoption.keyRotation, .spec.services.keystone.adoption.catalogManagement,
+      (.spec.services.keystone.caBundleSecretRef.name // "none"),
+      (.spec.services.keystone.external.caBundleSecretRef.name // "none"),
+      (.spec.infrastructure.database.tls // "none")
+    ] | join(" ")'
+}
+
+# flip_rest <file> — the takeover ControlPlane in <file> without its mode and
+# its external block, the part the update that switches to Managed must keep.
+flip_rest() {
+  doc ControlPlane controlplane-takeover "$1" | yq -o=json -I=0 'del(.spec.services.keystone.mode) | del(.spec.services.keystone.external)'
+}
+
+# pod_secret_env_leaks <file> — the env entries of the Pod's container named
+# *PASSWORD* or *SECRET* that carry a literal value or no secretKeyRef.
+pod_secret_env_leaks() {
+  yq -N 'select(.kind == "Pod") | .spec.containers[0].env[] |
+      select(.name | test("PASSWORD|SECRET")) |
+      select(has("value") or (.valueFrom.secretKeyRef.name // "") == "") | .name' "$1"
+}
+
+# load_args <file> — the arguments of the load pod's command after "run",
+# with the value of --keystone replaced by KEYSTONE.
+load_args() {
+  yq -N 'select(.kind == "Pod") | .spec.containers[0].command | join(" ")' "$1" |
+    sed -e 's/^python3 \/load\/load.py run //' -e 's/--keystone [^ ]*/--keystone KEYSTONE/'
 }
 
 # ---------------------------------------------------------------------------
@@ -269,4 +324,65 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
   yq '.spec.adoption.keyRotation = "Released"' "$ADOPTED" >"$copy"
   soft assert_eq "a copy that starts Released fails the check" "none Released none" \
     "$(adoption_first_pass keystone-adopted "$copy")"
+}
+
+@test "keystone-backend selects only the fixture's Keystone, under the port name keystone" {
+  require_tool jq
+  soft assert_eq "the Deployments keystone-backend selects" "keystone" "$(deployments_selected_by keystone-backend)"
+  soft assert_eq "the port name, port and target port of keystone-backend" "keystone 5000 5000" \
+    "$(doc Service keystone-backend "$FIXTURE" | yq -N '.spec.ports[0].name + " " + (.spec.ports[0].port | tostring) + " " + (.spec.ports[0].targetPort | tostring)')"
+  soft assert_contains "Block 11 names keystone-backend as the existing backend" \
+    "$(cat "$SUITE/chainsaw-test.yaml")" "\"existingBackends\":[\"$(service_address keystone-backend)\"]"
+  soft assert_eq "the load pod is selected by no Service of the fixture" "takeover-load" \
+    "$(yq -N 'select(.kind == "Pod") | .metadata.labels["app.kubernetes.io/name"]' "$TAKEOVER_LOAD")"
+
+  local copy="$BATS_TEST_TMPDIR/fixture.yaml"
+  yq '(select(.kind == "Service" and .metadata.name == "keystone-backend") | .spec.selector["app.kubernetes.io/name"]) = "keystone"' \
+    "$FIXTURE" >"$copy"
+  soft assert_eq "a copy whose keystone-backend selects app.kubernetes.io/name=keystone fails the selector check" "" \
+    "$(deployments_selected_by keystone-backend "$copy")"
+}
+
+@test "the takeover ControlPlanes name the fixture's database, cache and admin, and the flip changes only the mode" {
+  local want file
+  want="$(service_address mariadb) keystone takeover-db dogpile.cache.pymemcache $(service_address memcached) takeover-admin-password admin admin Default 2026.1 kolla-fernet-keys none Paused Imported none none none"
+  for file in "$TAKEOVER_ATTACH" "$TAKEOVER_MANAGED"; do
+    soft assert_eq "$(basename "$file"): database, cache, admin, adoption, CA bundles and database TLS" \
+      "$want" "$(takeover_shape "$file")"
+  done
+  soft assert_eq "the modes of the attach and the flip" "External Managed" \
+    "$(doc ControlPlane controlplane-takeover "$TAKEOVER_ATTACH" | yq -N '.spec.services.keystone.mode') $(doc ControlPlane controlplane-takeover "$TAKEOVER_MANAGED" | yq -N '.spec.services.keystone.mode')"
+  soft assert_eq "the flip carries no external block" "null" \
+    "$(doc ControlPlane controlplane-takeover "$TAKEOVER_MANAGED" | yq -N '.spec.services.keystone.external')"
+  soft assert_eq "the attach and the flip differ in the mode and the external block alone" \
+    "$(flip_rest "$TAKEOVER_ATTACH")" "$(flip_rest "$TAKEOVER_MANAGED")"
+
+  local copy="$BATS_TEST_TMPDIR/attach.yaml"
+  yq '.spec.services.keystone.adoption.keyRotation = "Released" | .spec.services.keystone.external.caBundleSecretRef.name = "keystone-ca"' \
+    "$TAKEOVER_ATTACH" >"$copy"
+  soft assert_eq "a copy of the attach that starts Released with a CA bundle shows both" \
+    "${want/none Paused Imported none none none/none Released Imported none keystone-ca none}" "$(takeover_shape "$copy")"
+  soft assert_eq "a copy of the attach that changes the adoption fails the comparison" "differ" \
+    "$([ "$(flip_rest "$copy")" = "$(flip_rest "$TAKEOVER_MANAGED")" ] && echo equal || echo differ)"
+}
+
+@test "the takeover load pod takes every secret through secretKeyRef and runs the Kolla leg's load against the fixture" {
+  soft assert_eq "the env entries of the load pod that leak a password or secret" "" \
+    "$(pod_secret_env_leaks "$TAKEOVER_LOAD")"
+  soft assert_eq "the Secret the load pod reads" "keystone-fixture-seed keystone-fixture-seed" \
+    "$(yq -N 'select(.kind == "Pod") | [.spec.containers[0].env[].valueFrom.secretKeyRef.name] | join(" ")' "$TAKEOVER_LOAD")"
+  soft assert_eq "the keys it reads exist in keystone-fixture-seed" "user-password app-credential-secret" \
+    "$(yq -N 'select(.kind == "Pod") | [.spec.containers[0].env[].valueFrom.secretKeyRef.key] | join(" ")' "$TAKEOVER_LOAD")"
+  soft assert_eq "both keys are in the seed Secret" "true true" \
+    "$(doc Secret keystone-fixture-seed "$SEED_JOB" | yq -N '[(.stringData | has("user-password")), (.stringData | has("app-credential-secret"))] | join(" ")')"
+  soft assert_eq "the load runs against the fixture's Service keystone" \
+    "http://keystone.brownfield-keystone.svc:5000/v3" \
+    "$(yq -N 'select(.kind == "Pod") | .spec.containers[0].command as $c | $c[($c | to_entries | map(select(.value == "--keystone")) | .[0].key) + 1]' "$TAKEOVER_LOAD")"
+  soft assert_eq "the load arguments equal the Kolla leg's apart from the address" \
+    "$(load_args "$KOLLA_LOAD_POD")" "$(load_args "$TAKEOVER_LOAD")"
+
+  local copy="$BATS_TEST_TMPDIR/load.yaml"
+  yq '(select(.kind == "Pod") | .spec.containers[0].env[0]) = {"name": "LOAD_PASSWORD", "value": "literal"}' \
+    "$TAKEOVER_LOAD" >"$copy"
+  soft assert_eq "a copy with a literal password fails the check" "LOAD_PASSWORD" "$(pod_secret_env_leaks "$copy")"
 }

@@ -27,7 +27,9 @@
 #
 # The database and the Fernet keys live in emptyDir volumes. A container restart
 # keeps them, a replaced pod loses them, and the fixture is then built again from
-# an empty namespace. No suite may delete the pods of mariadb or keystone.
+# an empty namespace. No suite may delete the pods of mariadb or keystone. The
+# one exception is Block 11 of the external-keystone suite, its last block,
+# which stops the Keystone once the ControlPlane took it over.
 #
 # The catalog holds the identity endpoints Kolla-Ansible registers, without a
 # /v3 suffix and without an admin endpoint:
@@ -678,6 +680,24 @@ metadata:
   namespace: brownfield-keystone
 # The reachable internal identity endpoint of RegionOne, as in a Kolla-Ansible
 # deployment: the same Keystone pod behind a second name.
+spec:
+  selector:
+    app.kubernetes.io/name: keystone-fixture
+  ports:
+    - name: keystone
+      port: 5000
+      targetPort: 5000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: keystone-backend
+  namespace: brownfield-keystone
+# The fixture's Keystone pod alone, under a name no catalog row carries. Block
+# 11 moves the Services keystone and keystone-internal to the managed Keystone
+# of a takeover; this Service keeps addressing the old one, so the stop check
+# of services.keystone.adoption.existingBackends and the token checks reach it
+# until it stops.
 spec:
   selector:
     app.kubernetes.io/name: keystone-fixture
