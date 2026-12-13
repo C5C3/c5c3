@@ -10,6 +10,8 @@ import (
 	"time"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -115,6 +117,9 @@ func effectiveAdminPasswordSecretNamespace(cp *c5c3v1alpha1.ControlPlane) string
 	if cp.IsExternalKeystone() {
 		return childNamespace(cp)
 	}
+	if adoptedAdminPasswordInOpenBao(cp) {
+		return cp.KeystoneNamespace()
+	}
 	if infra := cp.Spec.Infrastructure; infra != nil && infra.Database.ClusterRef != nil {
 		return cp.KeystoneNamespace()
 	}
@@ -124,6 +129,11 @@ func effectiveAdminPasswordSecretNamespace(cp *c5c3v1alpha1.ControlPlane) string
 func effectiveAdminPasswordSecretRef(cp *c5c3v1alpha1.ControlPlane) commonv1.SecretRefSpec {
 	if cp.IsExternalKeystone() {
 		return cp.Spec.KORC.AdminCredential.PasswordSecretRef
+	}
+	// An adopted Keystone reads the user's Secret until the takeover moved the
+	// password into OpenBao, then the operator's Secret.
+	if adoptedAdminPasswordInOpenBao(cp) {
+		return commonv1.SecretRefSpec{Name: adminPasswordSecretName(cp), Key: "password"}
 	}
 	// A nil spec.infrastructure on a non-External CR is a webhook-bypass shape; it
 	// reads as "no managed database", so the effective ref is the user-supplied
@@ -149,7 +159,9 @@ func effectiveAdminPasswordSecretRef(cp *c5c3v1alpha1.ControlPlane) commonv1.Sec
 // (Database.ClusterRef == nil, i.e. Host-based brownfield mode), the user owns the
 // admin-password Secret out-of-band, so the operator projects NO ExternalSecret and
 // never references OpenBao / the ClusterSecretStore. AdminPasswordReady is reported
-// True immediately so the chain proceeds to Keystone.
+// True immediately so the chain proceeds to Keystone. An adopted Keystone whose
+// admin password the takeover moved into OpenBao (adoptedAdminPasswordInOpenBao)
+// takes the Managed path instead.
 //
 // Managed CONTROL: the per-CP ExternalSecret is create-or-updated (owner-referenced
 // to the ControlPlane for GC, ESO owning the materialised Secret via CreationPolicy
@@ -178,18 +190,32 @@ func (r *ControlPlaneReconciler) reconcileAdminPassword(ctx context.Context, cp 
 		return ctrl.Result{}, nil
 	}
 
+	// An adopted Keystone whose admin password moved into OpenBao follows the
+	// clusterRef path below, although its database is brownfield. A lost
+	// status.adoption.adminPasswordInOpenBao is restored first, so the Keystone
+	// child never falls back to the user's Secret.
+	if err := r.restoreAdminPasswordInOpenBao(ctx, cp); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Brownfield early-exit: the user supplies their own admin-password Secret, so
 	// there is nothing for the operator to project or reference in OpenBao. A nil
 	// spec.infrastructure on a non-External CR is a webhook-bypass shape; treat it
 	// as brownfield rather than dereferencing it.
-	if infra := cp.Spec.Infrastructure; infra == nil || infra.Database.ClusterRef == nil {
+	if infra := cp.Spec.Infrastructure; infra == nil || (infra.Database.ClusterRef == nil && !adoptedAdminPasswordInOpenBao(cp)) {
 		logger.Info("brownfield database (user-supplied credential), skipping admin password ExternalSecret projection")
+		message := "brownfield database: the user supplies the admin password Secret out-of-band; no ExternalSecret is projected"
+		if cp.IsAdoptingKeystone() {
+			if skip := adminPasswordTakeoverSkip(cp); skip != "" {
+				message += "; " + skip
+			}
+		}
 		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeAdminPasswordReady,
 			Status:             metav1.ConditionTrue,
 			ObservedGeneration: cp.Generation,
 			Reason:             "BrownfieldUserSuppliedCredential",
-			Message:            "brownfield database: the user supplies the admin password Secret out-of-band; no ExternalSecret is projected",
+			Message:            truncateConditionMessage(message),
 		})
 		return ctrl.Result{}, nil
 	}
@@ -282,4 +308,46 @@ func (r *ControlPlaneReconciler) reconcileAdminPassword(ctx context.Context, cp 
 		Message:            "admin password ExternalSecret is Ready",
 	})
 	return ctrl.Result{}, nil
+}
+
+// adoptedAdminPasswordInOpenBao reports whether the admin password of an
+// adopted Keystone in Managed mode moved into OpenBao: the takeover set
+// status.adoption.adminPasswordInOpenBao. From then on the ControlPlane and
+// the Keystone child read it through the ExternalSecret adminPasswordSecretName(cp).
+func adoptedAdminPasswordInOpenBao(cp *c5c3v1alpha1.ControlPlane) bool {
+	return cp.IsAdoptingKeystone() && !cp.IsExternalKeystone() &&
+		cp.Status.Adoption != nil && cp.Status.Adoption.AdminPasswordInOpenBao
+}
+
+// restoreAdminPasswordInOpenBao sets status.adoption.adminPasswordInOpenBao
+// again on an adopted Keystone in Managed mode whose status lost it. A
+// finished takeover leaves the ExternalSecret adminPasswordSecretName(cp) in
+// place and the takeover PushSecret deleted; that state is read through the
+// cache, and nothing else creates it. The ExternalSecret need not be Ready:
+// the takeover applies it only after the PushSecret wrote the password to
+// OpenBao, and a sync that fails at the moment of the restore (OpenBao
+// sealed, the store not Ready) must not send the Keystone child back to the
+// user's Secret, whose password may predate a rotation in OpenBao.
+func (r *ControlPlaneReconciler) restoreAdminPasswordInOpenBao(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
+	if !cp.IsAdoptingKeystone() || cp.IsExternalKeystone() || adoptedAdminPasswordInOpenBao(cp) ||
+		adminPasswordTakeoverSkip(cp) != "" {
+		return nil
+	}
+	esKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: adminPasswordSecretName(cp)}
+	exists, _, err := secrets.WaitForExternalSecret(ctx, r.Client, esKey)
+	if err != nil {
+		return fmt.Errorf("reading ExternalSecret %s: %w", esKey, err)
+	}
+	if !exists {
+		return nil
+	}
+	psKey := types.NamespacedName{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}
+	switch err := r.Get(ctx, psKey, &esov1alpha1.PushSecret{}); {
+	case err == nil:
+		return nil
+	case !apierrors.IsNotFound(err):
+		return fmt.Errorf("reading PushSecret %s: %w", psKey, err)
+	}
+	adoptionStatus(cp).AdminPasswordInOpenBao = true
+	return nil
 }
