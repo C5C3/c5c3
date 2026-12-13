@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Seventeen services.keystone.adoption.existingBackends entries violate the CRD
+# MaxItems marker of 16, which bounds the stop check's connection attempts.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-adoption-backends-max
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+  services:
+    keystone:
+      mode: External
+      external:
+        authURL: https://keystone.example.com/v3
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        existingBackends:
+        - keystone-0.kolla:5000
+        - keystone-1.kolla:5000
+        - keystone-2.kolla:5000
+        - keystone-3.kolla:5000
+        - keystone-4.kolla:5000
+        - keystone-5.kolla:5000
+        - keystone-6.kolla:5000
+        - keystone-7.kolla:5000
+        - keystone-8.kolla:5000
+        - keystone-9.kolla:5000
+        - keystone-10.kolla:5000
+        - keystone-11.kolla:5000
+        - keystone-12.kolla:5000
+        - keystone-13.kolla:5000
+        - keystone-14.kolla:5000
+        - keystone-15.kolla:5000
+        - keystone-16.kolla:5000
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

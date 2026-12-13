@@ -16,6 +16,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -2985,19 +2987,52 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 		nv.RemoteCompute.TransportURLSecretRef.Key = commonv1.DefaultTransportURLSecretKey
 	}
 
+	// An adoption block takes its schema defaults in both modes, so the stored
+	// block is identical before and after the switch to Managed and the switch
+	// can compare it as a whole.
+	if ks := obj.Spec.Services.Keystone; ks != nil && ks.Adoption != nil {
+		if ks.Adoption.KeyRotation == "" {
+			ks.Adoption.KeyRotation = KeystoneAdoptionKeyRotationPaused
+		}
+		if ks.Adoption.CatalogManagement == "" {
+			ks.Adoption.CatalogManagement = KeystoneCatalogManagementImported
+		}
+		if ks.Adoption.EndpointType == "" {
+			ks.Adoption.EndpointType = DefaultExternalEndpointType
+		}
+	}
+
 	if obj.IsExternalKeystone() {
 		// External mode: the ControlPlane manages identity against a pre-existing
 		// Keystone and provisions NO backing services, so the infrastructure
 		// defaulting below is deliberately skipped — the webhook never invents a
-		// managed database/cache clusterRef (spec.infrastructure stays nil and the
-		// validating webhook forbids it in External mode). Only the external block's
-		// own defaults are materialized here.
+		// managed database/cache clusterRef. Only the external block's own
+		// defaults are materialized here.
 		if ext := obj.Spec.Services.Keystone.External; ext != nil {
 			if ext.EndpointType == "" {
 				ext.EndpointType = DefaultExternalEndpointType
 			}
 			if ext.CABundleSecretRef != nil && ext.CABundleSecretRef.Key == "" {
 				ext.CABundleSecretRef.Key = DefaultCABundleSecretKey
+			}
+		}
+
+		// The infrastructure block an adoption declares names the existing
+		// database and cache. It takes the mode-neutral leaves and the database
+		// sizing the Managed branch below writes, and never a clusterRef, so the
+		// Managed defaulting adds nothing to it at the switch to Managed.
+		if infra := obj.Spec.Infrastructure; infra != nil {
+			if infra.Database.Database == "" {
+				infra.Database.Database = DefaultDatabaseName
+			}
+			if infra.Database.SecretRef.Name == "" {
+				infra.Database.SecretRef.Name = DefaultDatabaseSecretName
+			}
+			if infra.Cache.Backend == "" {
+				infra.Cache.Backend = DefaultCacheBackend
+			}
+			if err := w.defaultDatabaseSizing(ctx, obj); err != nil {
+				return err
 			}
 		}
 	} else {
@@ -3238,6 +3273,11 @@ func (w *ControlPlaneWebhook) ValidateCreate(ctx context.Context, obj *ControlPl
 	warnings = append(warnings, catalogWarnings...)
 
 	allErrs := w.validate(obj)
+	if obj.IsAdoptingKeystone() && !obj.IsExternalKeystone() {
+		allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "services", "keystone", "adoption"),
+			"an adoption starts in External mode; create the ControlPlane with services.keystone.mode External "+
+				"and switch to Managed once AdoptionReady is True with reason AttachValidated"))
+	}
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	allErrs = append(allErrs, floorErrs...)
 	imageFloorErrs, _ := validateServiceImageTagFloor(nil, obj)
@@ -3295,6 +3335,7 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 
 	allErrs := w.validate(newObj)
 	allErrs = append(allErrs, validateImmutable(oldObj, newObj)...)
+	allErrs = append(allErrs, validateKeystoneAdoptionTransition(oldObj, newObj)...)
 	allErrs = append(allErrs, validateReleaseNotDowngraded(oldObj, newObj)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
@@ -4486,13 +4527,15 @@ func validateServiceCredentialsModeOverrides(cp *ControlPlane) field.ErrorList {
 //     required (with an http(s) authURL and a non-empty caBundleSecretRef.name when
 //     the ref is set); the managed-only Keystone fields (replicas, image,
 //     policyOverrides, rotationInterval, gateway, publicEndpoint) are forbidden;
-//     spec.infrastructure is forbidden (phase 2 will relax this to optional) and so
-//     is services.horizon (P2 — Horizon needs its own External-mode design).
+//     spec.infrastructure is admitted only together with services.keystone.adoption
+//     (and the adoption requires it); services.horizon is forbidden (P2 — Horizon
+//     needs its own External-mode design).
+//   - Every mode: validateKeystoneAdoption holds the adoption block to its rules.
 //   - Not External (Managed, unset mode, or unset keystone): services.keystone.external
 //     is forbidden and spec.infrastructure is required — preserving today's
 //     contract now that the Go field is an optional pointer.
 func validateKeystoneMode(cp *ControlPlane) field.ErrorList {
-	var allErrs field.ErrorList
+	allErrs := validateKeystoneAdoption(cp)
 	specPath := field.NewPath("spec")
 
 	if cp.IsExternalKeystone() {
@@ -4614,9 +4657,16 @@ func validateKeystoneMode(cp *ControlPlane) field.ErrorList {
 				"forbidden when services.keystone.mode is External (the region belongs to the "+
 					"pre-existing installation; no Region CR is adopted, so the description would be inert)"))
 		}
-		if cp.Spec.Infrastructure != nil {
+		switch {
+		case cp.Spec.Infrastructure != nil && ks.Adoption == nil:
 			allErrs = append(allErrs, field.Forbidden(specPath.Child("infrastructure"),
-				"forbidden when services.keystone.mode is External (phase 2 will relax this to optional)"))
+				"forbidden when services.keystone.mode is External unless services.keystone.adoption is set "+
+					"(an External-mode ControlPlane provisions no backing services; the block names the database "+
+					"and cache of the Keystone an adoption takes over)"))
+		case cp.Spec.Infrastructure == nil && ks.Adoption != nil:
+			allErrs = append(allErrs, field.Required(specPath.Child("infrastructure"),
+				"is required when services.keystone.adoption is set (it names the database and cache of the "+
+					"existing Keystone the attach check validates)"))
 		}
 		if cp.Spec.Sizing != nil {
 			allErrs = append(allErrs, field.Forbidden(specPath.Child("sizing"),
@@ -4687,6 +4737,199 @@ func validateKeystoneMode(cp *ControlPlane) field.ErrorList {
 	return allErrs
 }
 
+// maxAdoptionExistingBackends mirrors the MaxItems marker on
+// KeystoneAdoptionSpec.ExistingBackends.
+const maxAdoptionExistingBackends = 16
+
+// adoptionBackendRegexp mirrors the items:Pattern marker on
+// KeystoneAdoptionSpec.ExistingBackends.
+var adoptionBackendRegexp = regexp.MustCompile(`^[A-Za-z0-9.-]+:[0-9]{1,5}$`)
+
+// adoptionPlacementMessage is the message of the rule that keeps an adopted
+// Keystone in the namespace and on the cluster of its ControlPlane.
+const adoptionPlacementMessage = "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane"
+
+// adoptionKeyRotationReleased reports whether a declared adoption has released
+// key rotation. An empty keyRotation on an object that bypassed defaulting
+// counts as Paused.
+func adoptionKeyRotationReleased(a *KeystoneAdoptionSpec) bool {
+	return a != nil && a.KeyRotation == KeystoneAdoptionKeyRotationReleased
+}
+
+// effectiveExternalEndpointType returns external.endpointType, or its default
+// public when the block or the field is unset.
+func effectiveExternalEndpointType(ks *ServiceKeystoneSpec) ExternalEndpointType {
+	if ks.External != nil && ks.External.EndpointType != "" {
+		return ks.External.EndpointType
+	}
+	return DefaultExternalEndpointType
+}
+
+// effectiveAdoptionEndpointType returns adoption.endpointType, or its default
+// public when the field is unset.
+func effectiveAdoptionEndpointType(a *KeystoneAdoptionSpec) ExternalEndpointType {
+	if a.EndpointType != "" {
+		return a.EndpointType
+	}
+	return DefaultExternalEndpointType
+}
+
+// validateKeystoneAdoption holds services.keystone.adoption to its rules. It
+// mirrors the markers and the single-object CEL rules on KeystoneAdoptionSpec
+// and ServiceKeystoneSpec, with their messages, and adds the rules that span
+// spec.infrastructure or spec.openStackRelease, which CEL on
+// ServiceKeystoneSpec cannot read:
+//
+//   - every mode: namespace, targetClusterRef and dedicatedBackingServices are
+//     forbidden with an adoption;
+//   - External mode: keyRotation is Paused, catalogManagement is Imported,
+//     endpointType and identityServiceName equal their external twins,
+//     external.caBundleSecretRef is forbidden, installedRelease equals
+//     spec.openStackRelease, and spec.infrastructure names a brownfield
+//     database (host, no clusterRef, no tls) and cache (servers, no
+//     clusterRef) and no messaging;
+//   - Managed mode while keyRotation is Paused: services.keystone.image is
+//     forbidden and spec.openStackRelease equals installedRelease.
+//
+// The pairing of spec.infrastructure with the adoption in External mode is
+// checked by validateKeystoneMode.
+func validateKeystoneAdoption(cp *ControlPlane) field.ErrorList {
+	ks := cp.Spec.Services.Keystone
+	if ks == nil || ks.Adoption == nil {
+		return nil
+	}
+	a := ks.Adoption
+	ksPath := field.NewPath("spec", "services", "keystone")
+	aPath := ksPath.Child("adoption")
+	var allErrs field.ErrorList
+
+	if !controlPlaneReleaseRegexp.MatchString(a.InstalledRelease) {
+		allErrs = append(allErrs, field.Invalid(aPath.Child("installedRelease"), a.InstalledRelease,
+			"must match the OpenStack release pattern ^\\d{4}\\.[12]$ (e.g. 2026.1)"))
+	}
+	if a.FernetKeysSecretRef.Name == "" {
+		allErrs = append(allErrs, field.Required(aPath.Child("fernetKeysSecretRef", "name"),
+			"names the import Secret of the Fernet keys"))
+	}
+	if a.CredentialKeysSecretRef != nil && a.CredentialKeysSecretRef.Name == "" {
+		allErrs = append(allErrs, field.Required(aPath.Child("credentialKeysSecretRef", "name"),
+			"names the import Secret of the credential keys"))
+	}
+	if n := len(a.ExistingBackends); n > maxAdoptionExistingBackends {
+		allErrs = append(allErrs, field.TooMany(aPath.Child("existingBackends"), n, maxAdoptionExistingBackends))
+	}
+	for i, b := range a.ExistingBackends {
+		if !adoptionBackendRegexp.MatchString(b) {
+			allErrs = append(allErrs, field.Invalid(aPath.Child("existingBackends").Index(i), b,
+				"must be a host:port address (^[A-Za-z0-9.-]+:[0-9]{1,5}$)"))
+		}
+	}
+	if strings.Contains(a.IdentityServiceName, ",") {
+		allErrs = append(allErrs, field.Invalid(aPath.Child("identityServiceName"), a.IdentityServiceName,
+			"must not contain a comma (mirrors K-ORC's OpenStackName pattern ^[^,]+$)"))
+	}
+	if adoptionKeyRotationReleased(a) && len(a.ExistingBackends) == 0 {
+		allErrs = append(allErrs, field.Required(aPath.Child("existingBackends"),
+			"adoption.keyRotation Released requires at least one adoption.existingBackends entry"))
+	}
+
+	if ks.Namespace != nil {
+		allErrs = append(allErrs, field.Forbidden(ksPath.Child("namespace"), adoptionPlacementMessage))
+	}
+	if ks.TargetClusterRef != nil {
+		allErrs = append(allErrs, field.Forbidden(ksPath.Child("targetClusterRef"), adoptionPlacementMessage))
+	}
+	if ks.DedicatedBackingServices != nil {
+		allErrs = append(allErrs, field.Forbidden(ksPath.Child("dedicatedBackingServices"), adoptionPlacementMessage))
+	}
+
+	if !cp.IsExternalKeystone() {
+		if !adoptionKeyRotationReleased(a) {
+			if ks.Image != nil {
+				allErrs = append(allErrs, field.Forbidden(ksPath.Child("image"),
+					"services.keystone.image is forbidden while services.keystone.adoption.keyRotation is Paused"))
+			}
+			if cp.Spec.OpenStackRelease != a.InstalledRelease {
+				allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "openStackRelease"), cp.Spec.OpenStackRelease,
+					fmt.Sprintf("must equal services.keystone.adoption.installedRelease %q while "+
+						"services.keystone.adoption.keyRotation is Paused", a.InstalledRelease)))
+			}
+		}
+		return allErrs
+	}
+
+	if a.KeyRotation != "" && a.KeyRotation != KeystoneAdoptionKeyRotationPaused {
+		allErrs = append(allErrs, field.Invalid(aPath.Child("keyRotation"), a.KeyRotation,
+			"services.keystone.adoption.keyRotation must be Paused when services.keystone.mode is External"))
+	}
+	if a.CatalogManagement != "" && a.CatalogManagement != KeystoneCatalogManagementImported {
+		allErrs = append(allErrs, field.Invalid(aPath.Child("catalogManagement"), a.CatalogManagement,
+			"services.keystone.adoption.catalogManagement must be Imported when services.keystone.mode is External"))
+	}
+	if effectiveAdoptionEndpointType(a) != effectiveExternalEndpointType(ks) {
+		allErrs = append(allErrs, field.Invalid(aPath.Child("endpointType"), a.EndpointType,
+			"services.keystone.adoption.endpointType must equal services.keystone.external.endpointType "+
+				"when services.keystone.mode is External"))
+	}
+	if a.IdentityServiceName != externalIdentityServiceNameOf(ks) {
+		allErrs = append(allErrs, field.Invalid(aPath.Child("identityServiceName"), a.IdentityServiceName,
+			"services.keystone.adoption.identityServiceName must equal "+
+				"services.keystone.external.catalog.identityServiceName when services.keystone.mode is External"))
+	}
+	if ks.External != nil && ks.External.CABundleSecretRef != nil {
+		allErrs = append(allErrs, field.Forbidden(ksPath.Child("external", "caBundleSecretRef"),
+			"services.keystone.external.caBundleSecretRef cannot be combined with services.keystone.adoption: "+
+				"after the switch to Managed the K-ORC credentials carry no CA bundle for the catalog's identity endpoint"))
+	}
+	if a.InstalledRelease != cp.Spec.OpenStackRelease {
+		allErrs = append(allErrs, field.Invalid(aPath.Child("installedRelease"), a.InstalledRelease,
+			fmt.Sprintf("must equal spec.openStackRelease %q when services.keystone.mode is External",
+				cp.Spec.OpenStackRelease)))
+	}
+
+	infra := cp.Spec.Infrastructure
+	if infra == nil {
+		return allErrs
+	}
+	infraPath := field.NewPath("spec", "infrastructure")
+	const whileAttachedExternal = " while services.keystone.adoption is attached in External mode"
+	if infra.Database.Host == "" {
+		allErrs = append(allErrs, field.Required(infraPath.Child("database", "host"),
+			"is required"+whileAttachedExternal+": it names the existing Keystone's database"))
+	}
+	if infra.Database.ClusterRef != nil {
+		allErrs = append(allErrs, field.Forbidden(infraPath.Child("database", "clusterRef"),
+			"forbidden"+whileAttachedExternal+": the existing Keystone's database is brownfield"))
+	}
+	if infra.Database.TLS != nil {
+		allErrs = append(allErrs, field.Forbidden(infraPath.Child("database", "tls"),
+			"spec.infrastructure.database.tls is not supported"+whileAttachedExternal+
+				": the attach check connects with the DSN alone and mounts no TLS material"))
+	}
+	if len(infra.Cache.Servers) == 0 {
+		allErrs = append(allErrs, field.Required(infraPath.Child("cache", "servers"),
+			"is required"+whileAttachedExternal+": it names the existing Keystone's cache"))
+	}
+	if infra.Cache.ClusterRef != nil {
+		allErrs = append(allErrs, field.Forbidden(infraPath.Child("cache", "clusterRef"),
+			"forbidden"+whileAttachedExternal+": the existing Keystone's cache is brownfield"))
+	}
+	if infra.Messaging != nil {
+		allErrs = append(allErrs, field.Forbidden(infraPath.Child("messaging"),
+			"forbidden"+whileAttachedExternal+": Keystone consumes no message bus"))
+	}
+	return allErrs
+}
+
+// externalIdentityServiceNameOf returns
+// services.keystone.external.catalog.identityServiceName, or "" when unset.
+func externalIdentityServiceNameOf(ks *ServiceKeystoneSpec) string {
+	if ks.External != nil && ks.External.Catalog != nil {
+		return ks.External.Catalog.IdentityServiceName
+	}
+	return ""
+}
+
 // newInvalidIfErrs wraps a non-empty field.ErrorList in an apierrors.NewInvalid
 // for the ControlPlane GroupKind, or returns nil when there are no errors. It is
 // the single point where the validating webhook turns accumulated field errors
@@ -4736,20 +4979,18 @@ func keystoneModeString(cp *ControlPlane) string {
 //
 // It also gates the keystone MODE transition. This is webhook-only for the same
 // reason as the leaves above but one level up: the rule is cross-field over the
-// OLD and NEW objects (a comparison CEL x-kubernetes-validations cannot express),
-// and — unlike the immutable leaves — External->Managed must become a *gated*
-// takeover in phase 3, so both directions are rejected with distinct messages
-// rather than marked immutable (an immutable marker could never be relaxed to a
-// gated transition later).
+// OLD and NEW objects, and External->Managed reads the old object's
+// AdoptionReady condition (validateAdoptionFlip), which CEL
+// x-kubernetes-validations cannot read. Managed->External stays rejected.
 func validateImmutable(oldObj, newObj *ControlPlane) field.ErrorList {
 	var allErrs field.ErrorList
 
 	// Keystone mode transition gating. Managed->External is rejected outright
 	// (adoption of an existing installation must be a fresh External-mode
 	// ControlPlane, not an in-place flip of a live one). External->Managed (or
-	// away from External by removing the service) is rejected with a distinct
-	// message naming the reserved phase-3 takeover, so the direction stays a
-	// deliberate future transition rather than a hard immutable field.
+	// away from External by removing the service) is the gated switch of an
+	// adoption: validateAdoptionFlip admits it only for an attach check that
+	// passed for the old object's generation.
 	oldExternal := oldObj.IsExternalKeystone()
 	newExternal := newObj.IsExternalKeystone()
 	modePath := field.NewPath("spec", "services", "keystone", "mode")
@@ -4759,17 +5000,28 @@ func validateImmutable(oldObj, newObj *ControlPlane) field.ErrorList {
 			"keystone mode cannot be changed to External on an existing ControlPlane; "+
 				"create a new External-mode ControlPlane to adopt an existing installation"))
 	case oldExternal && !newExternal:
-		allErrs = append(allErrs, field.Invalid(modePath, keystoneModeString(newObj),
-			"switching an External-mode ControlPlane to Managed is not yet supported; "+
-				"the managed takeover is reserved as the gated phase-3 transition"))
+		if err := validateAdoptionFlip(oldObj, newObj); err != nil {
+			allErrs = append(allErrs, err)
+		}
 	}
+
+	// While old and new object are both External, spec.infrastructure belongs to
+	// an adoption that nothing consumes yet: the attach check reads it, and the
+	// block may be added, changed and removed together with
+	// services.keystone.adoption. The freezes below apply to every other update;
+	// at the switch to Managed validateAdoptionFlip has already required the
+	// block to stay as it is.
+	bothExternal := oldExternal && newExternal
 
 	// Infrastructure presence flip (defense-in-depth for webhook-bypassed states,
 	// e.g. a direct etcd write). Adding or removing the block on UPDATE is an
 	// infrastructure-vs-mode transition that the mode gating above already covers
 	// for a mode change; freezing presence independently rejects a bare
-	// add/remove that leaves the mode unchanged.
-	if (oldObj.Spec.Infrastructure == nil) != (newObj.Spec.Infrastructure == nil) {
+	// add/remove that leaves the mode unchanged. An External old object is
+	// exempt: while both sides are External the block follows the adoption, and
+	// the switch to Managed is answered by the mode gating and the flip gate.
+	if !oldExternal &&
+		(oldObj.Spec.Infrastructure == nil) != (newObj.Spec.Infrastructure == nil) {
 		allErrs = append(allErrs, field.Invalid(
 			field.NewPath("spec", "infrastructure"), newObj.Spec.Infrastructure,
 			"infrastructure presence is immutable (adding or removing the block after creation is not permitted)",
@@ -4786,7 +5038,7 @@ func validateImmutable(oldObj, newObj *ControlPlane) field.ErrorList {
 	// messaging itself is what validateMessagingImmutable freezes. The
 	// cloudCredentialsRef.secretName and region immutability checks below are
 	// mode-independent and always run.
-	if oldInfra, newInfra := oldObj.Spec.Infrastructure, newObj.Spec.Infrastructure; oldInfra != nil && newInfra != nil {
+	if oldInfra, newInfra := oldObj.Spec.Infrastructure, newObj.Spec.Infrastructure; !bothExternal && oldInfra != nil && newInfra != nil {
 		specPath := field.NewPath("spec", "infrastructure")
 		allErrs = append(allErrs, validateDatabaseImmutable(specPath.Child("database"), &oldInfra.Database, &newInfra.Database)...)
 		allErrs = append(allErrs, validateCacheImmutable(specPath.Child("cache"), &oldInfra.Cache, &newInfra.Cache)...)
@@ -4815,6 +5067,125 @@ func validateImmutable(oldObj, newObj *ControlPlane) field.ErrorList {
 		))
 	}
 
+	return allErrs
+}
+
+// validateAdoptionFlip gates the switch of an External-mode ControlPlane to
+// Managed. It returns the error of the first gate that fails, or nil:
+//
+//  1. the new object carries services.keystone.adoption and spec.infrastructure,
+//     both equal to the old object's;
+//  2. spec.korc.adminCredential and spec.openStackRelease are unchanged, and
+//     services.keystone.image is unset;
+//  3. the old object's AdoptionReady condition is True with reason
+//     AttachValidated, observed for the old object's generation.
+//
+// The Managed matrix of validateKeystoneMode runs on the new object as on any
+// update. The freezes on Keystone fields compare nil with nil at the switch:
+// the old External object cannot carry them, and the adoption forbids them on
+// the new one.
+func validateAdoptionFlip(oldObj, newObj *ControlPlane) *field.Error {
+	modePath := field.NewPath("spec", "services", "keystone", "mode")
+	mode := keystoneModeString(newObj)
+	var oldAdoption, newAdoption *KeystoneAdoptionSpec
+	if ks := oldObj.Spec.Services.Keystone; ks != nil {
+		oldAdoption = ks.Adoption
+	}
+	if ks := newObj.Spec.Services.Keystone; ks != nil {
+		newAdoption = ks.Adoption
+	}
+
+	if newAdoption == nil || newObj.Spec.Infrastructure == nil {
+		return field.Invalid(modePath, mode,
+			"switching an External-mode ControlPlane to Managed requires services.keystone.adoption and a validated attach")
+	}
+	if !equality.Semantic.DeepEqual(oldAdoption, newAdoption) {
+		return field.Invalid(modePath, mode,
+			"services.keystone.adoption cannot change in the update that switches to Managed")
+	}
+	if !equality.Semantic.DeepEqual(oldObj.Spec.Infrastructure, newObj.Spec.Infrastructure) {
+		return field.Invalid(modePath, mode,
+			"spec.infrastructure cannot change in the update that switches to Managed")
+	}
+
+	if !equality.Semantic.DeepEqual(oldObj.Spec.KORC.AdminCredential, newObj.Spec.KORC.AdminCredential) {
+		return field.Invalid(modePath, mode,
+			"spec.korc.adminCredential cannot change in the update that switches to Managed")
+	}
+	if oldObj.Spec.OpenStackRelease != newObj.Spec.OpenStackRelease {
+		return field.Invalid(modePath, mode,
+			"spec.openStackRelease cannot change in the update that switches to Managed")
+	}
+	if newObj.Spec.Services.Keystone.Image != nil {
+		return field.Invalid(modePath, mode,
+			"services.keystone.image cannot be set in the update that switches to Managed")
+	}
+
+	cond := apimeta.FindStatusCondition(oldObj.Status.Conditions, ConditionTypeAdoptionReady)
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != AdoptionReasonAttachValidated ||
+		cond.ObservedGeneration != oldObj.Generation {
+		return field.Invalid(modePath, mode, fmt.Sprintf(
+			"the attach check has not validated generation %d; wait for AdoptionReady=True/AttachValidated",
+			oldObj.Generation))
+	}
+	return nil
+}
+
+// validateKeystoneAdoptionTransition is the webhook twin of the transition CEL
+// rules on KeystoneAdoptionSpec and ServiceKeystoneSpec, with their messages:
+// keyRotation and catalogManagement move one way in every mode, and once the
+// old object is Managed the adoption cannot be added or removed and its
+// installed release, Secret references, endpointType and identityServiceName
+// are frozen. Removing services.keystone as a whole is the same removal of the
+// adoption and is rejected the same way, twinning the rule on ServicesSpec. An
+// old External object admits every change.
+func validateKeystoneAdoptionTransition(oldObj, newObj *ControlPlane) field.ErrorList {
+	oldKS, newKS := oldObj.Spec.Services.Keystone, newObj.Spec.Services.Keystone
+	if oldKS != nil && oldKS.Adoption != nil && newKS == nil && !oldObj.IsExternalKeystone() {
+		return field.ErrorList{field.Required(field.NewPath("spec", "services", "keystone"),
+			"services.keystone cannot be removed while services.keystone.adoption is set and services.keystone.mode is Managed")}
+	}
+	if oldKS == nil || newKS == nil {
+		return nil
+	}
+	oldA, newA := oldKS.Adoption, newKS.Adoption
+	aPath := field.NewPath("spec", "services", "keystone", "adoption")
+	var allErrs field.ErrorList
+
+	if oldA != nil && newA != nil {
+		if adoptionKeyRotationReleased(oldA) && !adoptionKeyRotationReleased(newA) {
+			allErrs = append(allErrs, field.Invalid(aPath.Child("keyRotation"), newA.KeyRotation,
+				"adoption.keyRotation cannot return to Paused once Released"))
+		}
+		if oldA.CatalogManagement == KeystoneCatalogManagementManaged &&
+			newA.CatalogManagement != KeystoneCatalogManagementManaged {
+			allErrs = append(allErrs, field.Invalid(aPath.Child("catalogManagement"), newA.CatalogManagement,
+				"adoption.catalogManagement cannot return to Imported once Managed"))
+		}
+	}
+
+	if oldObj.IsExternalKeystone() {
+		return allErrs
+	}
+	if (oldA == nil) != (newA == nil) {
+		return append(allErrs, field.Invalid(aPath, newA,
+			"services.keystone.adoption cannot be added or removed once services.keystone.mode is Managed"))
+	}
+	if oldA == nil {
+		return allErrs
+	}
+	frozen := func(child string, changed bool, value any) {
+		if changed {
+			allErrs = append(allErrs, field.Invalid(aPath.Child(child), value,
+				"services.keystone.adoption."+child+" is immutable once services.keystone.mode is Managed"))
+		}
+	}
+	frozen("installedRelease", oldA.InstalledRelease != newA.InstalledRelease, newA.InstalledRelease)
+	frozen("fernetKeysSecretRef", oldA.FernetKeysSecretRef != newA.FernetKeysSecretRef, newA.FernetKeysSecretRef)
+	frozen("credentialKeysSecretRef", !equality.Semantic.DeepEqual(oldA.CredentialKeysSecretRef, newA.CredentialKeysSecretRef),
+		newA.CredentialKeysSecretRef)
+	frozen("endpointType", effectiveAdoptionEndpointType(oldA) != effectiveAdoptionEndpointType(newA), newA.EndpointType)
+	frozen("identityServiceName", oldA.IdentityServiceName != newA.IdentityServiceName, newA.IdentityServiceName)
 	return allErrs
 }
 

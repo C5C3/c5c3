@@ -245,6 +245,289 @@ func TestIntegration_CRD_CELOnly_ControlPlaneKeystoneExternalMode(t *testing.T) 
 	}
 }
 
+// TestIntegration_CRD_CELOnly_KeystoneAdoption pins the schema rules of
+// services.keystone.adoption: the single-object rules on create, and the
+// transition rules that hold an adoption still once the mode is Managed while
+// leaving it editable in External mode. The webhook enforces a stricter
+// create (an adoption starts in External mode), so the Managed bases below
+// reach the API server only because no webhook is installed.
+//
+// Rules: controlplane_types.go:294, 469, 470, 471, 472, 473, 474, 475, 476,
+// 477, 478, 479, 480, 481, 958, 959, 960, and the adoption field markers
+func TestIntegration_CRD_CELOnly_KeystoneAdoption(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	image := &commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone", Tag: "2026.1"}
+	backends := []string{"keystone-backend.kolla:5000"}
+	released := func(a *KeystoneAdoptionSpec) {
+		a.KeyRotation = KeystoneAdoptionKeyRotationReleased
+		a.ExistingBackends = backends
+	}
+	external := func() *ControlPlane { return adoptingExternalControlPlane(t) }
+	managed := func() *ControlPlane { return adoptingManagedControlPlane(t) }
+
+	t.Run("create", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			base    func() *ControlPlane
+			mutate  func(k *ServiceKeystoneSpec)
+			wantSub string // empty: the object must be admitted
+		}{
+			{name: "external-base", base: external, mutate: func(*ServiceKeystoneSpec) {}},
+			{name: "managed-base", base: managed, mutate: func(*ServiceKeystoneSpec) {}},
+			{
+				name: "managed-released-with-image",
+				base: managed,
+				mutate: func(k *ServiceKeystoneSpec) {
+					released(k.Adoption)
+					k.Image = image
+				},
+			},
+			{
+				name:    "namespace",
+				base:    managed,
+				mutate:  func(k *ServiceKeystoneSpec) { k.Namespace = &ServiceNamespaceSpec{Name: "identity"} },
+				wantSub: "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane",
+			},
+			{
+				name:    "target-cluster-ref",
+				base:    managed,
+				mutate:  func(k *ServiceKeystoneSpec) { k.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge-1"} },
+				wantSub: "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane",
+			},
+			{
+				name:    "external-released",
+				base:    external,
+				mutate:  func(k *ServiceKeystoneSpec) { released(k.Adoption) },
+				wantSub: "services.keystone.adoption.keyRotation must be Paused when services.keystone.mode is External",
+			},
+			{
+				name: "external-catalog-managed",
+				base: external,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.Adoption.CatalogManagement = KeystoneCatalogManagementManaged
+				},
+				wantSub: "services.keystone.adoption.catalogManagement must be Imported when services.keystone.mode is External",
+			},
+			{
+				name:    "external-endpoint-type-mismatch",
+				base:    external,
+				mutate:  func(k *ServiceKeystoneSpec) { k.Adoption.EndpointType = ExternalEndpointTypeInternal },
+				wantSub: "services.keystone.adoption.endpointType must equal services.keystone.external.endpointType",
+			},
+			{
+				name: "external-endpoint-type-match",
+				base: external,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.External.EndpointType = ExternalEndpointTypeInternal
+					k.Adoption.EndpointType = ExternalEndpointTypeInternal
+				},
+			},
+			{
+				name:    "external-identity-service-name-mismatch",
+				base:    external,
+				mutate:  func(k *ServiceKeystoneSpec) { k.Adoption.IdentityServiceName = "keystone" },
+				wantSub: "services.keystone.adoption.identityServiceName must equal services.keystone.external.catalog.identityServiceName",
+			},
+			{
+				name: "external-ca-bundle",
+				base: external,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.External.CABundleSecretRef = &commonv1.SecretRefSpec{Name: "keystone-ca", Key: "ca.crt"}
+				},
+				wantSub: "services.keystone.external.caBundleSecretRef cannot be combined with services.keystone.adoption",
+			},
+			{
+				name:    "managed-image-while-paused",
+				base:    managed,
+				mutate:  func(k *ServiceKeystoneSpec) { k.Image = image },
+				wantSub: "services.keystone.image is forbidden while services.keystone.adoption.keyRotation is Paused",
+			},
+			{
+				name: "released-without-backends",
+				base: managed,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.Adoption.KeyRotation = KeystoneAdoptionKeyRotationReleased
+				},
+				wantSub: "adoption.keyRotation Released requires at least one adoption.existingBackends entry",
+			},
+			{
+				name:    "installed-release-pattern",
+				base:    external,
+				mutate:  func(k *ServiceKeystoneSpec) { k.Adoption.InstalledRelease = "2026.3" },
+				wantSub: "spec.services.keystone.adoption.installedRelease",
+			},
+			{
+				name:    "backend-not-host-port",
+				base:    external,
+				mutate:  func(k *ServiceKeystoneSpec) { k.Adoption.ExistingBackends = []string{"keystone.kolla"} },
+				wantSub: "spec.services.keystone.adoption.existingBackends[0]",
+			},
+			{
+				name: "seventeen-backends",
+				base: external,
+				mutate: func(k *ServiceKeystoneSpec) {
+					for i := range 17 {
+						k.Adoption.ExistingBackends = append(k.Adoption.ExistingBackends, fmt.Sprintf("10.0.0.%d:5000", i))
+					}
+				},
+				wantSub: "must have at most 16 items",
+			},
+			{
+				name:    "identity-service-name-comma",
+				base:    managed,
+				mutate:  func(k *ServiceKeystoneSpec) { k.Adoption.IdentityServiceName = "keystone,legacy" },
+				wantSub: "spec.services.keystone.adoption.identityServiceName",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cp := stamp(tc.base(), "cp", newNamespace(t, ctx, c, "celonly-adoption-"))
+				tc.mutate(cp.Spec.Services.Keystone)
+				expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+			})
+		}
+	})
+
+	t.Run("update", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			base    func() *ControlPlane
+			before  func(k *ServiceKeystoneSpec) // applied to the base before create
+			mutate  func(cp *ControlPlane)
+			wantSub string
+		}{
+			{
+				name:    "managed-remove",
+				base:    managed,
+				mutate:  func(cp *ControlPlane) { cp.Spec.Services.Keystone.Adoption = nil },
+				wantSub: "services.keystone.adoption cannot be added or removed once services.keystone.mode is Managed",
+			},
+			{
+				name:    "managed-remove-keystone",
+				base:    managed,
+				mutate:  func(cp *ControlPlane) { cp.Spec.Services.Keystone = nil },
+				wantSub: "services.keystone cannot be removed while services.keystone.adoption is set and services.keystone.mode is Managed",
+			},
+			{
+				name: "managed-add",
+				base: managed,
+				before: func(k *ServiceKeystoneSpec) {
+					k.Adoption = nil
+				},
+				mutate: func(cp *ControlPlane) {
+					cp.Spec.Services.Keystone.Adoption = &KeystoneAdoptionSpec{
+						InstalledRelease:    "2026.1",
+						FernetKeysSecretRef: commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+					}
+				},
+				wantSub: "services.keystone.adoption cannot be added or removed once services.keystone.mode is Managed",
+			},
+			{
+				name:    "managed-installed-release",
+				base:    managed,
+				mutate:  func(cp *ControlPlane) { cp.Spec.Services.Keystone.Adoption.InstalledRelease = "2025.2" },
+				wantSub: "services.keystone.adoption.installedRelease is immutable once services.keystone.mode is Managed",
+			},
+			{
+				name: "managed-fernet-keys",
+				base: managed,
+				mutate: func(cp *ControlPlane) {
+					cp.Spec.Services.Keystone.Adoption.FernetKeysSecretRef.Name = "other-fernet-keys"
+				},
+				wantSub: "services.keystone.adoption.fernetKeysSecretRef is immutable once services.keystone.mode is Managed",
+			},
+			{
+				name: "managed-credential-keys",
+				base: managed,
+				mutate: func(cp *ControlPlane) {
+					cp.Spec.Services.Keystone.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+				},
+				wantSub: "services.keystone.adoption.credentialKeysSecretRef is immutable once services.keystone.mode is Managed",
+			},
+			{
+				name: "managed-endpoint-type",
+				base: managed,
+				mutate: func(cp *ControlPlane) {
+					cp.Spec.Services.Keystone.Adoption.EndpointType = ExternalEndpointTypeInternal
+				},
+				wantSub: "services.keystone.adoption.endpointType is immutable once services.keystone.mode is Managed",
+			},
+			{
+				name:    "managed-identity-service-name",
+				base:    managed,
+				mutate:  func(cp *ControlPlane) { cp.Spec.Services.Keystone.Adoption.IdentityServiceName = "keystone" },
+				wantSub: "services.keystone.adoption.identityServiceName is immutable once services.keystone.mode is Managed",
+			},
+			{
+				name:   "released-to-paused",
+				base:   managed,
+				before: func(k *ServiceKeystoneSpec) { released(k.Adoption) },
+				mutate: func(cp *ControlPlane) {
+					cp.Spec.Services.Keystone.Adoption.KeyRotation = KeystoneAdoptionKeyRotationPaused
+				},
+				wantSub: "adoption.keyRotation cannot return to Paused once Released",
+			},
+			{
+				name: "managed-to-imported",
+				base: managed,
+				before: func(k *ServiceKeystoneSpec) {
+					k.Adoption.CatalogManagement = KeystoneCatalogManagementManaged
+				},
+				mutate: func(cp *ControlPlane) {
+					cp.Spec.Services.Keystone.Adoption.CatalogManagement = KeystoneCatalogManagementImported
+				},
+				wantSub: "adoption.catalogManagement cannot return to Imported once Managed",
+			},
+			{
+				name: "managed-release-and-promote",
+				base: managed,
+				mutate: func(cp *ControlPlane) {
+					released(cp.Spec.Services.Keystone.Adoption)
+					cp.Spec.Services.Keystone.Adoption.CatalogManagement = KeystoneCatalogManagementManaged
+				},
+			},
+			{
+				name: "external-edit",
+				base: external,
+				mutate: func(cp *ControlPlane) {
+					a := cp.Spec.Services.Keystone.Adoption
+					a.FernetKeysSecretRef.Name = "kolla-fernet-keys-2"
+					a.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
+					a.InstalledRelease = "2025.2"
+					a.ExistingBackends = backends
+				},
+			},
+			{
+				name:   "external-remove",
+				base:   external,
+				mutate: func(cp *ControlPlane) { cp.Spec.Services.Keystone.Adoption = nil },
+			},
+			{
+				name:   "external-remove-keystone",
+				base:   external,
+				mutate: func(cp *ControlPlane) { cp.Spec.Services.Keystone = nil },
+			},
+			{
+				name: "external-to-managed",
+				base: external,
+				mutate: func(cp *ControlPlane) {
+					cp.Spec.Services.Keystone.Mode = KeystoneModeManaged
+					cp.Spec.Services.Keystone.External = nil
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cp := stamp(tc.base(), "cp", newNamespace(t, ctx, c, "celonly-adoption-"))
+				if tc.before != nil {
+					tc.before(cp.Spec.Services.Keystone)
+				}
+				expectUpdate(t, ctx, c, cp, tc.mutate, tc.wantSub)
+			})
+		}
+	})
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneDedicatedBackingServices pins the
 // rule every service's dedicatedBackingServices block carries: an empty block
 // is rejected, a block with only a cache is admitted. Horizon has no database,

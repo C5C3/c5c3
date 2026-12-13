@@ -52,7 +52,7 @@ _CHART_WEBHOOK_TEMPLATE = (
 # Number of fixtures emitted by _generate.py. Bumping this value requires adding
 # the matching Fixture entry AND the matching `file: <name>` line in
 # chainsaw-test.yaml.
-_EXPECTED_FIXTURE_COUNT = 177
+_EXPECTED_FIXTURE_COUNT = 202
 
 
 def _load_generator() -> types.ModuleType:
@@ -179,6 +179,31 @@ class TestFixtures(unittest.TestCase):
             for f in (base, down)
         )
         self.assertEqual(base_lines, down_lines)
+
+    def test_adoption_flip_updates_change_one_aspect(self) -> None:
+        # c5c3-invalid-cr-adoption-flip expects each update from 196 to draw one
+        # gate's message, and the webhook reports only the first gate that fails.
+        # 197 is the plain switch; 198 to 201 add exactly one change to it, so a
+        # second change cannot answer in place of the gate under test.
+        by_name = {fixture.filename: fixture for fixture in self.generator.FIXTURES}
+
+        def body(filename: str) -> list[str]:
+            return [line for line in by_name[filename].render().splitlines() if not line.startswith("#")]
+
+        plain = body("197-transition-adoption-flip-unvalidated.yaml")
+        for filename, expected in (
+            ("198-transition-adoption-flip-infrastructure-changed.yaml", (["      - mc:11211"], ["      - mc-2:11211"])),
+            ("199-transition-adoption-flip-adoption-changed.yaml", ([], ["        existingBackends:", "        - keystone.kolla:5000"])),
+            ("200-transition-adoption-flip-admin-credential-changed.yaml", (["        name: external-admin"], ["        name: other-admin"])),
+            (
+                "201-transition-adoption-flip-image.yaml",
+                ([], ["      image:", "        repository: ghcr.io/c5c3/keystone", "        tag: dev"]),
+            ),
+        ):
+            update = body(filename)
+            removed = [line for line in plain if line not in update]
+            added = [line for line in update if line not in plain]
+            self.assertEqual((removed, added), expected, filename)
 
     def test_webhook_name_matches_deployed_chart(self) -> None:
         # The negative arms on the CEL steps assert the rejection carries NO
