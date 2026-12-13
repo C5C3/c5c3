@@ -227,6 +227,22 @@ func TestControlPlaneSecretNameExtractor_HypervisorOperatorCredentials(t *testin
 		"keystone-admin", "controlplane-nova-hypervisor-operator-credentials"))
 }
 
+// TestControlPlaneSecretNameExtractor_AdoptionAttachInputs indexes the Secrets
+// the attach check reads, so a Secret that arrives or changes wakes the
+// ControlPlane: both import Secrets and the database Secret, deduplicated.
+func TestControlPlaneSecretNameExtractor_AdoptionAttachInputs(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cp := adoptionExternalControlPlane()
+	cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name = "kolla-admin"
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(
+		"kolla-admin", "kolla-fernet-keys", "kolla-credential-keys", "kolla-database"))
+
+	cp.Spec.Services.Keystone.Adoption.CredentialKeysSecretRef = nil
+	cp.Spec.Infrastructure.Database.SecretRef.Name = "kolla-fernet-keys"
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("kolla-admin", "kolla-fernet-keys"))
+}
+
 func TestControlPlaneSecretNameExtractor_WrongTypeReturnsNil(t *testing.T) {
 	g := NewGomegaWithT(t)
 

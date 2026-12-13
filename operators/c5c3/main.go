@@ -35,8 +35,10 @@ import (
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 )
@@ -122,6 +124,13 @@ var scheme = bootstrap.NewScheme(
 // Role grants read on each of them, so the cache reaches an assigned namespace
 // for these kinds alone, and every other informer stays on the placed
 // namespaces.
+// cacheByObject restricts the operator's Job informer to the check Jobs of an
+// adoption, the only Jobs it creates, so it caches no other Job of the
+// cluster.
+var cacheByObject = map[client.Object]cache.ByObject{
+	&batchv1.Job{}: {Label: controller.AdoptionCheckJobSelector()},
+}
+
 var assignedNamespaceKinds = []client.Object{
 	&c5c3v1alpha1.KeystoneUser{},
 	&c5c3v1alpha1.KeystoneProject{},
@@ -147,6 +156,7 @@ func main() {
 		// Secret written beside it; nothing else of the operator's reaches
 		// that namespace.
 		AssignedNamespaceKinds: assignedNamespaceKinds,
+		CacheByObject:          cacheByObject,
 		SetupFunc: func(mcMgr mcmanager.Manager, opts bootstrap.SetupOptions) error {
 			// The ControlPlane reconciler completes through the multicluster
 			// builder, so it takes mcMgr. The local manager is what the

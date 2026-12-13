@@ -70,6 +70,20 @@ func keystoneName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + keystoneNameSuffix
 }
 
+// keystoneImage resolves the Keystone image: spec.services.keystone.image when
+// set, otherwise the release-derived default for spec.openStackRelease. The
+// projection and the adoption's check Jobs run the same image. The pull policy
+// is left to withControlPlanePullPolicy.
+func keystoneImage(cp *c5c3v1alpha1.ControlPlane) commonv1.ImageSpec {
+	if ks := cp.Spec.Services.Keystone; ks != nil && ks.Image != nil {
+		return *ks.Image
+	}
+	return commonv1.ImageSpec{
+		Repository: defaultKeystoneRepository,
+		Tag:        cp.Spec.OpenStackRelease,
+	}
+}
+
 // keystoneDeletionAllowed reports whether cp opts in to deleting its projected
 // Keystone child when spec.services.keystone is unset, via a truthy
 // keystoneDeletionAllowedAnnotation. A missing, malformed, or non-truthy value
@@ -175,16 +189,7 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 		return res, nil
 	}
 
-	// Resolve the Keystone image. spec.services.keystone.image overrides the
-	// release-derived default when set.
-	image := commonv1.ImageSpec{
-		Repository: defaultKeystoneRepository,
-		Tag:        cp.Spec.OpenStackRelease,
-	}
-	if override := cp.Spec.Services.Keystone.Image; override != nil {
-		image = *override
-	}
-	image = withControlPlanePullPolicy(cp, image)
+	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
 
 	// Place the child in the namespace assigned to the Keystone service (the
 	// ControlPlane's own unless services.keystone.namespace says otherwise). A

@@ -16,11 +16,14 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/yaml"
+
+	"github.com/c5c3/cobaltcore/operators/c5c3/internal/controller"
 )
 
 // TestSchemeRegistersAllExpectedGVKs asserts the package-level scheme — built by
@@ -187,5 +190,18 @@ func TestAssignedNamespaceKindsAreReadableUnderTheAssignedRole(t *testing.T) {
 		g.Expect(grants(gvk.Group, resource)).To(BeTrue(),
 			"the assigned Role in %s should grant get, list and watch on %q in group %q",
 			assignedRolePath, resource, gvk.Group)
+	}
+}
+
+// TestCacheByObjectRestrictsJobsToTheAdoptionChecks pins the Job cache of the
+// operator: the only Jobs it creates are the check Jobs of an adoption, and
+// its informer selects on their label, so it caches no other Job of the
+// cluster.
+func TestCacheByObjectRestrictsJobsToTheAdoptionChecks(t *testing.T) {
+	g := NewGomegaWithT(t)
+	g.Expect(cacheByObject).To(HaveLen(1))
+	for obj, byObject := range cacheByObject {
+		g.Expect(obj).To(BeAssignableToTypeOf(&batchv1.Job{}))
+		g.Expect(byObject.Label.String()).To(Equal(controller.AdoptionCheckJobSelector().String()))
 	}
 }

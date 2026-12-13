@@ -26,6 +26,7 @@ import (
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -127,7 +128,16 @@ const (
 	// conditionTypeNamespaceAssignmentsReady reports whether every
 	// spec.namespaceAssignments entry names a cluster that resolves and answers.
 	conditionTypeNamespaceAssignmentsReady = "NamespaceAssignmentsReady"
-	conditionTypeReady                     = "Ready"
+	// conditionTypeAdoptionReady reports the takeover of an existing Keystone
+	// that services.keystone.adoption declares: the attach check in External
+	// mode, then the adopted Keystone child in Managed mode. The validating
+	// webhook reads it as the gate of the switch to Managed under
+	// c5c3v1alpha1.ConditionTypeAdoptionReady;
+	// TestConditionTypeAdoptionReady_MatchesAPI pins the two to one value. The
+	// literal keeps the value readable for the docs tests that resolve the
+	// constants of subConditionTypes.
+	conditionTypeAdoptionReady = "AdoptionReady"
+	conditionTypeReady         = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -164,6 +174,7 @@ var subConditionTypes = []string{
 	conditionTypeServiceAccountsReady,
 	conditionTypeRegistrationTenantStoresReady,
 	conditionTypeNamespaceAssignmentsReady,
+	conditionTypeAdoptionReady,
 }
 
 // ControlPlaneReconciler reconciles a ControlPlane object.
@@ -532,6 +543,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // name, no list or watch, the uncached reader.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
+// Required so reconcileAdoption can run the attach-check Jobs of
+// services.keystone.adoption and delete a failed one before it runs the check
+// again. A ControlPlane without an adoption never creates one.
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // Required so reconcileNamespaces can ensure the namespaces a service is placed
 // in via spec.services.<svc>.namespace: create for the Managed lifecycle, delete
 // for the teardown that follows it, get/list/watch for both lifecycles (an
@@ -659,9 +674,10 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// genuinely feeds the next: a later step applying before its predecessor
 	// converged would fail or wedge.
 	//
-	// The tail is a RunSequentialGroup of fourteen members (Horizon, KORC,
-	// AdminCredential, Catalog, Glance, Placement, Barbican, OVN, Neutron, Cinder,
-	// Nova, ServiceAccounts, RegistrationTenantStores, NamespaceAssignments).
+	// The tail is a RunSequentialGroup of fifteen members (Adoption, Horizon,
+	// KORC, AdminCredential, Catalog, Glance, Placement, Barbican, OVN, Neutron,
+	// Cinder, Nova, ServiceAccounts, RegistrationTenantStores,
+	// NamespaceAssignments).
 	// Running every member on every pass is safe: every member runs each pass, its
 	// condition always persists, the members' requeues aggregate to the shortest
 	// member interval, and one member's failure no longer suppresses its peers
@@ -673,10 +689,13 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// consumes rather than on its position in the chain — the prefix's
 	// short-circuit is gone, so a member that assumed an unreachable peer had
 	// blocked it would now run against unverified state. Every member except
-	// KORC, ServiceAccounts, RegistrationTenantStores and NamespaceAssignments
-	// opens with an in-memory conditions.AllTrue gate and returns before touching
-	// the API; those four have no condition gate and run their full body every
-	// pass, which is what dominates the group's steady-state API cost.
+	// Adoption, KORC, ServiceAccounts, RegistrationTenantStores and
+	// NamespaceAssignments opens with an in-memory conditions.AllTrue gate and
+	// returns before touching the API; KORC and the three ungated members after
+	// it run their full body every pass, which is what dominates the group's
+	// steady-state API cost. Adoption gates on KeystoneReady in Managed mode
+	// only: its External-mode attach check consumes no condition this chain
+	// produces, and without services.keystone.adoption it only reads the cache.
 	// ServiceAccounts is ungated because it only reads the KeystoneService
 	// children the service legs applied earlier in the same pass, so there is no
 	// projection it could defer. NamespaceAssignments is ungated because no
@@ -743,6 +762,13 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		// short-circuiting dependency chain.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument, []commonreconcile.Step{
+				// Adoption drives AdoptionReady for services.keystone.adoption.
+				// It sits in the group, not in the prefix, so a failing attach
+				// check of an External-mode ControlPlane never holds K-ORC or
+				// the catalog imports.
+				{Name: "Adoption", Fn: func(ctx context.Context) (ctrl.Result, error) {
+					return r.reconcileAdoption(ctx, &cp)
+				}},
 				// Horizon is gated on KeystoneReady (the dashboard
 				// authenticates against the Keystone child).
 				{Name: "Horizon", Fn: func(ctx context.Context) (ctrl.Result, error) {
@@ -1220,6 +1246,23 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 			names = append(names, name)
 		}
 	}
+	// The Secrets the attach check of an adoption reads: both import Secrets,
+	// whose arrival completes its inputs, and the database Secret, whose change
+	// runs the check again.
+	if ks := cp.Spec.Services.Keystone; ks != nil && ks.Adoption != nil {
+		adoptionNames := []string{ks.Adoption.FernetKeysSecretRef.Name}
+		if ref := ks.Adoption.CredentialKeysSecretRef; ref != nil {
+			adoptionNames = append(adoptionNames, ref.Name)
+		}
+		if infra := cp.Spec.Infrastructure; infra != nil {
+			adoptionNames = append(adoptionNames, infra.Database.SecretRef.Name)
+		}
+		for _, name := range adoptionNames {
+			if name != "" && !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+		}
+	}
 	return names
 }
 
@@ -1612,6 +1655,11 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		Owns(&esov1.ExternalSecret{}, engageLocal, engageNoProviders).
 		Owns(&esov1alpha1.PushSecret{}, engageLocal, engageNoProviders).
 		Owns(&esgenv1alpha1.VaultDynamicSecret{}, engageLocal, engageNoProviders).
+		// The check Jobs of services.keystone.adoption, so a finished attach
+		// check wakes the ControlPlane at watch latency. The manager caches Jobs
+		// under AdoptionCheckJobSelector only (main.go), so this informer holds no
+		// other Job of the cluster.
+		Owns(&batchv1.Job{}, engageLocal, engageNoProviders).
 		// The registration children of the built-in services: Glance, Placement and
 		// Barbican each project one KeystoneService and hold their projection until
 		// the child reports AccountReady, then their own readiness until it reports
