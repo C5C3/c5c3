@@ -5906,3 +5906,22 @@ func TestProjectedRegistrationKeys_IncludesNovaAndTheNotifier(t *testing.T) {
 		client.ObjectKey{Name: "cp-nova-hypervisor-operator", Namespace: "compute"}),
 		"the notifier is swept from the network namespace, the compute registrations from their own")
 }
+
+// TestOrcChildObjects_AdoptedKeystoneKeepsTheImports pins the sweep of an
+// adopted Keystone after the switch to Managed: it keeps the External-mode
+// catalog imports, so the per-interface Endpoint import names are enumerated
+// beside the identity and admin CRs.
+func TestOrcChildObjects_AdoptedKeystoneKeepsTheImports(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	flipAdoptionToManaged(cp)
+
+	names := make([]string, 0)
+	for _, child := range orcChildObjects(cp) {
+		names = append(names, child.name)
+	}
+	g.Expect(names).To(HaveLen(6 + len(externalCatalogInterfaces)))
+	for _, iface := range externalCatalogInterfaces {
+		g.Expect(names).To(ContainElement(keystoneEndpointImportName(cp, iface)))
+	}
+}

@@ -71,12 +71,37 @@ func externalCatalogSpec(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.ExternalCa
 }
 
 // externalIdentityServiceName returns the configured identity-service
-// disambiguation filter, or "" when the import filters on type alone.
+// disambiguation filter, or "" when the import filters on type alone. Without
+// an external block it is services.keystone.adoption.identityServiceName,
+// which admission holds equal to the External-mode field, so an adopted
+// Keystone keeps the filter across the switch to Managed.
 func externalIdentityServiceName(cp *c5c3v1alpha1.ControlPlane) string {
 	if catalog := externalCatalogSpec(cp); catalog != nil {
 		return catalog.IdentityServiceName
 	}
+	if cp.IsAdoptingKeystone() {
+		return cp.Spec.Services.Keystone.Adoption.IdentityServiceName
+	}
 	return ""
+}
+
+// identityServiceNameField returns the spec path of the identity Service
+// import's name filter: the external block in External mode, the adoption
+// block after an adopted Keystone's switch to Managed.
+func identityServiceNameField(cp *c5c3v1alpha1.ControlPlane) string {
+	if cp.IsExternalKeystone() {
+		return "spec.services.keystone.external.catalog.identityServiceName"
+	}
+	return "spec.services.keystone.adoption.identityServiceName"
+}
+
+// endpointTypeField returns the spec path of the interface K-ORC
+// authenticates through, chosen the same way as identityServiceNameField.
+func endpointTypeField(cp *c5c3v1alpha1.ControlPlane) string {
+	if cp.IsExternalKeystone() {
+		return "spec.services.keystone.external.endpointType"
+	}
+	return "spec.services.keystone.adoption.endpointType"
 }
 
 // keystoneEndpointImportName is the deterministic name of the unmanaged Endpoint
@@ -106,7 +131,9 @@ type catalogImport struct {
 
 	// required marks the imports CatalogReady is gated on: the identity Service,
 	// the Region import of spec.region, and the Endpoint of the interface
-	// spec.services.keystone.external.endpointType selects. The Service and that
+	// korcEndpointType selects (spec.services.keystone.external.endpointType, or
+	// adoption.endpointType after an adopted Keystone's switch to Managed). The
+	// Service and that
 	// Endpoint must resolve — the control plane already authenticates through
 	// that interface in spec.region, so a catalog that does not publish it is not
 	// the catalog K-ORC was pointed at. The Region is gated because every
@@ -201,19 +228,23 @@ func (r *ControlPlaneReconciler) reconcileCatalogExternal(
 	// re-classified: K-ORC leaves the last transient attempt's message on the
 	// Progressing condition, and classifying that would flip a converged catalog to
 	// a failure it has already recovered from (mirrors classifyExternalKORCState).
-	var pending []orcv1alpha1.ObjectWithConditions
-	for _, imp := range imports {
-		if !imp.resolved() {
-			pending = append(pending, imp.obj)
+	// The classes name the external installation, so the step runs in External
+	// mode only; an adopted Keystone after the switch to Managed is in-cluster.
+	if cp.IsExternalKeystone() {
+		var pending []orcv1alpha1.ObjectWithConditions
+		for _, imp := range imports {
+			if !imp.resolved() {
+				pending = append(pending, imp.obj)
+			}
 		}
-	}
-	if reason, rawMessage := classifyExternalKORCFailure(pending...); reason != "" {
-		message := fmt.Sprintf("external Keystone at %s: %s", externalKeystoneAuthURL(cp), rawMessage)
-		if reason == conditionReasonCatalogEndpointMismatch {
-			message += "; " + catalogEndpointMismatchHint(cp)
+		if reason, rawMessage := classifyExternalKORCFailure(pending...); reason != "" {
+			message := fmt.Sprintf("external Keystone at %s: %s", externalKeystoneAuthURL(cp), rawMessage)
+			if reason == conditionReasonCatalogEndpointMismatch {
+				message += "; " + catalogEndpointMismatchHint(cp)
+			}
+			fail(reason, message)
+			return ctrl.Result{RequeueAfter: korcRequeueAfter}, nil
 		}
-		fail(reason, message)
-		return ctrl.Result{RequeueAfter: korcRequeueAfter}, nil
 	}
 
 	// 2. Terminal K-ORC errors, in dependency order. The >1-match half of the
@@ -335,8 +366,8 @@ func (i catalogImport) ambiguityHint(cp *c5c3v1alpha1.ControlPlane) string {
 	}
 	return fmt.Sprintf(
 		"the identity Service import filter (%s) matched more than one catalog entry; "+
-			"set spec.services.keystone.external.catalog.identityServiceName to disambiguate",
-		filter,
+			"set %s to disambiguate",
+		filter, identityServiceNameField(cp),
 	)
 }
 
@@ -346,11 +377,15 @@ func (i catalogImport) ambiguityHint(cp *c5c3v1alpha1.ControlPlane) string {
 // simply does not publish that interface in spec.region, which no spec edit can
 // fix. For the Region import it names the region the external Keystone lacks.
 func (i catalogImport) stallMessage(cp *c5c3v1alpha1.ControlPlane) string {
+	where := "in External mode"
+	if !cp.IsExternalKeystone() {
+		where = "for an adopted Keystone"
+	}
 	message := fmt.Sprintf(
 		"catalog import %s has been waiting to be created externally in %s for longer than %s; "+
-			"in External mode the import target already exists, so this is a misconfiguration — "+
-			"check spec.services.keystone.external.endpointType and spec.region",
-		i.describe(), externalKeystoneAuthURL(cp), externalImportStallGrace,
+			"%s the import target already exists, so this is a misconfiguration — "+
+			"check %s and spec.region",
+		i.describe(), korcAuthURL(cp, nil), externalImportStallGrace, where, endpointTypeField(cp),
 	)
 	switch i.kind {
 	case catalogImportKindEndpoint:
@@ -361,7 +396,7 @@ func (i catalogImport) stallMessage(cp *c5c3v1alpha1.ControlPlane) string {
 	default:
 		if name := externalIdentityServiceName(cp); name != "" {
 			message += fmt.Sprintf(", or the external catalog holds no identity service named %q "+
-				"(spec.services.keystone.external.catalog.identityServiceName)", name)
+				"(%s)", name, identityServiceNameField(cp))
 		}
 	}
 	return message

@@ -85,8 +85,10 @@ func (r *ControlPlaneReconciler) reconcileCatalog(ctx context.Context, cp *c5c3v
 
 	// Fork on the mode discriminator. Everything above is mode-agnostic (the gate
 	// and the admin credential K-ORC authenticates with); everything below owns
-	// the catalog and therefore only runs in Managed mode.
-	if cp.IsExternalKeystone() {
+	// the catalog and therefore only runs in Managed mode. An adopted Keystone
+	// keeps the import path after the switch to Managed: its catalog is the
+	// existing installation's, so the imports and their rows stay as they are.
+	if cp.IsExternalKeystone() || cp.IsAdoptingKeystone() {
 		return r.reconcileCatalogExternal(ctx, cp, credRef)
 	}
 

@@ -156,10 +156,12 @@ func orcChildObjects(cp *c5c3v1alpha1.ControlPlane) []orcChildObject {
 		orcChildObject{newDomain, adminDomainRef(cp)},
 	)
 
-	if !cp.IsExternalKeystone() {
+	if !cp.IsExternalKeystone() && !cp.IsAdoptingKeystone() {
 		return objs
 	}
 
+	// The per-interface Endpoint imports of External mode, which an adopted
+	// Keystone keeps after the switch to Managed.
 	for _, iface := range externalCatalogInterfaces {
 		objs = append(objs, orcChildObject{newEndpoint, keystoneEndpointImportName(cp, iface)})
 	}

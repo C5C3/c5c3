@@ -1375,3 +1375,163 @@ func TestReconcileKeystone_ProjectsImagePullPolicy(t *testing.T) {
 		g.Expect(k.Spec.Federation.ProxyImage.PullPolicy).To(BeEmpty())
 	})
 }
+
+// adoptedManagedControlPlane returns an adopting ControlPlane switched to
+// Managed whose InfrastructureReady gate holds at its generation.
+func adoptedManagedControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := adoptionExternalControlPlane()
+	flipAdoptionToManaged(cp)
+	conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+		Type:               conditionTypeInfrastructureReady,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: cp.Generation,
+		Reason:             "InfrastructureReady",
+		Message:            "ready",
+	})
+	return cp
+}
+
+// TestReconcileKeystone_ProjectsAdoption pins the projection after the switch
+// to Managed: spec.adoption carries the release and both import Secret
+// references with the key rotation Paused, and the child reads the user's
+// database and admin password Secrets.
+func TestReconcileKeystone_ProjectsAdoption(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := keystoneTestScheme(t)
+	cp := adoptedManagedControlPlane()
+	cp.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+	_, err := r.reconcileKeystone(context.Background(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	k := getProjectedKeystone(t, c, cp)
+	g.Expect(k.Spec.Adoption).To(Equal(&keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:        "2026.1",
+		FernetKeysSecretRef:     commonv1.SecretRefSpec{Name: "kolla-fernet-keys"},
+		CredentialKeysSecretRef: &commonv1.SecretRefSpec{Name: "kolla-credential-keys"},
+		KeyRotation:             keystonev1alpha1.AdoptionKeyRotationPaused,
+	}), "a missing child starts Paused, whatever the ControlPlane asks for")
+	g.Expect(k.Spec.Database.Host).To(Equal("mariadb.brownfield.svc"))
+	g.Expect(k.Spec.Database.SecretRef.Name).To(Equal("kolla-database"))
+	g.Expect(k.Spec.Cache.Servers).To(Equal(cp.Spec.Infrastructure.Cache.Servers))
+	g.Expect(k.Spec.Bootstrap.AdminPasswordSecretRef.Name).To(Equal("keystone-admin"))
+}
+
+// TestReconcileKeystone_AdoptionKeyRotationFollowsTheChild pins the durable
+// record: a child that carries Released keeps it, and a Paused child stays
+// Paused while the ControlPlane asks for Released.
+func TestReconcileKeystone_AdoptionKeyRotationFollowsTheChild(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		child keystonev1alpha1.AdoptionKeyRotation
+		want  keystonev1alpha1.AdoptionKeyRotation
+	}{
+		{
+			name: "released child", child: keystonev1alpha1.AdoptionKeyRotationReleased,
+			want: keystonev1alpha1.AdoptionKeyRotationReleased,
+		},
+		{
+			name: "paused child", child: keystonev1alpha1.AdoptionKeyRotationPaused,
+			want: keystonev1alpha1.AdoptionKeyRotationPaused,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := keystoneTestScheme(t)
+			cp := adoptedManagedControlPlane()
+			cp.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+			cp.Status.Adoption = nil
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, adoptedKeystoneChild(cp, tt.child)).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+			_, err := r.reconcileKeystone(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getProjectedKeystone(t, c, cp).Spec.Adoption.KeyRotation).To(Equal(tt.want))
+		})
+	}
+}
+
+// TestReconcileKeystone_NoAdoptionProjectsNone keeps spec.adoption off the
+// child of a ControlPlane without services.keystone.adoption.
+func TestReconcileKeystone_NoAdoptionProjectsNone(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := keystoneTestScheme(t)
+	cp := keystoneControlPlane()
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+	_, err := r.reconcileKeystone(context.Background(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedKeystone(t, c, cp).Spec.Adoption).To(BeNil())
+}
+
+// TestReconcileKeystone_MirrorsAdoptedChildFailure pins the failure mirror: a
+// child that refuses the existing installation's keys or database, or cannot
+// apply its admin password, reports its reason and message on KeystoneReady,
+// and a child without an adoption keeps the plain wait.
+func TestReconcileKeystone_MirrorsAdoptedChildFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		adopting   bool
+		condType   string
+		reason     string
+		wantReason string
+	}{
+		{
+			name: "key import invalid", adopting: true, condType: "FernetKeysReady", reason: "KeyImportInvalid",
+			wantReason: "KeyImportInvalid",
+		},
+		{
+			name: "schema mismatch", adopting: true, condType: "DatabaseReady", reason: "AdoptedSchemaMismatch",
+			wantReason: "AdoptedSchemaMismatch",
+		},
+		{
+			name: "admin Secret without a password key", adopting: true, condType: "SecretsReady",
+			reason: "WaitingForAdminCredentials", wantReason: "WaitingForAdminCredentials",
+		},
+		{
+			name: "admin password unreadable", adopting: true, condType: "BootstrapReady", reason: "AdminSecretInvalid",
+			wantReason: "AdminSecretInvalid",
+		},
+		{
+			name: "admin password Job failed", adopting: true, condType: "BootstrapReady", reason: "AdminPasswordJobFailed",
+			wantReason: "AdminPasswordJobFailed",
+		},
+		{
+			name: "not adopting", condType: "DatabaseReady", reason: "AdoptedSchemaMismatch",
+			wantReason: "WaitingForKeystone",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := keystoneTestScheme(t)
+			cp := keystoneControlPlane()
+			if tt.adopting {
+				cp = adoptedManagedControlPlane()
+			}
+			child := adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationPaused)
+			child.Status.Conditions = []metav1.Condition{
+				{Type: "Ready", Status: metav1.ConditionFalse, Reason: "NotReady", LastTransitionTime: metav1.Now()},
+				{
+					Type: tt.condType, Status: metav1.ConditionFalse, Reason: tt.reason,
+					Message: "the import Secret holds 1 key", LastTransitionTime: metav1.Now(),
+				},
+			}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, child).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+			_, err := r.reconcileKeystone(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeKeystoneReady)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(tt.wantReason))
+			g.Expect(cond.ObservedGeneration).To(Equal(cp.Generation))
+			if tt.adopting {
+				g.Expect(cond.Message).To(Equal(`the adopted Keystone "cp-keystone" reports ` + tt.condType +
+					"=False: the import Secret holds 1 key"))
+			}
+		})
+	}
+}
