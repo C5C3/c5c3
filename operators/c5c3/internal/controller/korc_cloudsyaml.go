@@ -60,16 +60,25 @@ func korcAuthURL(cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSp
 }
 
 // korcEndpointType resolves the clouds.yaml endpoint_type both builders render.
-// Managed mode is always "internal" (see buildAppCredCloudsYAML); External mode
-// takes spec.services.keystone.external.endpointType, falling back to
-// DefaultExternalEndpointType ("public") for a webhook-bypassed CR that reached
-// the reconciler with the field unset.
+// Managed mode is "internal" (see buildAppCredCloudsYAML), except for an
+// adopted Keystone: its catalog is the existing installation's, which may lack
+// an internal identity endpoint, so services.keystone.adoption.endpointType
+// applies. External mode takes spec.services.keystone.external.endpointType.
+// Either falls back to DefaultExternalEndpointType ("public") for a
+// webhook-bypassed CR that reached the reconciler with the field unset.
 func korcEndpointType(cp *c5c3v1alpha1.ControlPlane) string {
-	if !cp.IsExternalKeystone() {
+	ks := cp.Spec.Services.Keystone
+	switch {
+	case cp.IsExternalKeystone():
+		if ks.External != nil && ks.External.EndpointType != "" {
+			return string(ks.External.EndpointType)
+		}
+	case cp.IsAdoptingKeystone():
+		if ks.Adoption.EndpointType != "" {
+			return string(ks.Adoption.EndpointType)
+		}
+	default:
 		return managedEndpointType
-	}
-	if ks := cp.Spec.Services.Keystone; ks != nil && ks.External != nil && ks.External.EndpointType != "" {
-		return string(ks.External.EndpointType)
 	}
 	return string(c5c3v1alpha1.DefaultExternalEndpointType)
 }

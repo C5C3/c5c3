@@ -7,9 +7,11 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -355,6 +357,12 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 		keystone.Spec.CredentialKeys.RotationSchedule = rotationSchedule
 	}
 
+	adoption, err := r.projectedKeystoneAdoption(ctx, cp)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	keystone.Spec.Adoption = adoption
+
 	projection := serviceChildProjection(cp, conditionTypeKeystoneReady, keystone, crossNamespace,
 		func(k *keystonev1alpha1.Keystone) []metav1.Condition { return k.Status.Conditions })
 	// An Invalid (HTTP 422) rejection is almost always a now-immutable
@@ -367,7 +375,84 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 			"diverged from the frozen Keystone child); reconcile the ControlPlane spec back to the child's values or "+
 			"recreate the Keystone child to recover: %v", err)
 	}
-	return commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp, projection)
+	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp, projection)
+	if err == nil && adoption != nil {
+		mirrorAdoptedKeystoneFailure(cp, keystone)
+	}
+	return res, err
+}
+
+// projectedKeystoneAdoption returns the spec.adoption of the Keystone child
+// for services.keystone.adoption, or nil without one. The release and both
+// import Secret references are the ControlPlane's. The key rotation stays
+// Paused unless the live child already carries Released: the child's spec is
+// the durable record of the release, since Released cannot be undone there,
+// and a lost status.adoption must never project Paused onto it. The read goes
+// through the cache; a missing child starts Paused.
+func (r *ControlPlaneReconciler) projectedKeystoneAdoption(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (*keystonev1alpha1.AdoptionSpec, error) {
+	a := cp.Spec.Services.Keystone.Adoption
+	if a == nil {
+		return nil, nil
+	}
+	projected := &keystonev1alpha1.AdoptionSpec{
+		InstalledRelease:        a.InstalledRelease,
+		FernetKeysSecretRef:     a.FernetKeysSecretRef,
+		CredentialKeysSecretRef: a.CredentialKeysSecretRef.DeepCopy(),
+		KeyRotation:             keystonev1alpha1.AdoptionKeyRotationPaused,
+	}
+	live := &keystonev1alpha1.Keystone{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}, live)
+	switch {
+	case apierrors.IsNotFound(err):
+		return projected, nil
+	case err != nil:
+		return nil, fmt.Errorf("reading Keystone %s/%s for its key rotation: %w", cp.KeystoneNamespace(), keystoneName(cp), err)
+	}
+	if live.Spec.Adoption != nil && live.Spec.Adoption.KeyRotation == keystonev1alpha1.AdoptionKeyRotationReleased {
+		projected.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
+	}
+	return projected, nil
+}
+
+// adoptedKeystoneFailureReasons are the reasons an adopted Keystone child
+// reports while it refuses the existing installation's keys or database, or
+// cannot apply its admin password: an import Secret that is missing or fails
+// validation, a schema that is not the head of the installed release, an
+// image of another release, an admin password Secret without a usable
+// password key, or a failed admin password Job.
+var adoptedKeystoneFailureReasons = []string{
+	"KeyImportPending",
+	"KeyImportInvalid",
+	"AdoptedSchemaMismatch",
+	"AdoptedReleaseMismatch",
+	"WaitingForAdminCredentials",
+	"AdminSecretInvalid",
+	"AdminPasswordJobFailed",
+}
+
+// mirrorAdoptedKeystoneFailure replaces a KeystoneReady=False wait with the
+// first child condition that is False for one of adoptedKeystoneFailureReasons,
+// under the child's reason and with its message, so the cause of a stuck
+// takeover is readable on the ControlPlane.
+func mirrorAdoptedKeystoneFailure(cp *c5c3v1alpha1.ControlPlane, child *keystonev1alpha1.Keystone) {
+	if conditions.IsTrueAt(cp.Status.Conditions, conditionTypeKeystoneReady, cp.Generation) {
+		return
+	}
+	for _, c := range child.Status.Conditions {
+		if c.Status != metav1.ConditionFalse || !slices.Contains(adoptedKeystoneFailureReasons, c.Reason) {
+			continue
+		}
+		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+			Type:               conditionTypeKeystoneReady,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: cp.Generation,
+			Reason:             c.Reason,
+			Message: truncateConditionMessage(fmt.Sprintf("the adopted Keystone %q reports %s=False: %s",
+				child.Name, c.Type, c.Message)),
+		})
+		return
+	}
 }
 
 // federationProxyImage resolves the mod_auth_openidc sidecar image projected

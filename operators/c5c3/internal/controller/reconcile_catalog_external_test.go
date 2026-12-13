@@ -1143,3 +1143,90 @@ func TestReconcileCatalog_ManagedModeProjectsNoImports(t *testing.T) {
 		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Managed mode must create no %q endpoint import", iface)
 	}
 }
+
+// --- an adopted Keystone after the switch to Managed ---
+
+// adoptedCatalogControlPlane returns an adopting ControlPlane switched to
+// Managed whose AdminCredentialReady gate is satisfied.
+func adoptedCatalogControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := adoptionExternalControlPlane()
+	flipAdoptionToManaged(cp)
+	setAdminCredentialReady(cp)
+	return cp
+}
+
+// TestReconcileCatalogAdopted_KeepsTheImports pins the catalog across the
+// switch: an adopted Keystone keeps the unmanaged imports and reports
+// CatalogImported, and creates no managed catalog row.
+func TestReconcileCatalogAdopted_KeepsTheImports(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptedCatalogControlPlane()
+	cond, c := reconcileCatalogFor(t, cp, resolvedIdentityCatalog(cp)...)
+
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.Reason).To(Equal(conditionReasonCatalogImported))
+	g.Expect(cond.ObservedGeneration).To(Equal(cp.Generation))
+
+	svc := &orcv1alpha1.Service{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{
+		Namespace: childNamespace(cp), Name: keystoneServiceName(cp),
+	}, svc)).To(Succeed())
+	g.Expect(svc.Spec.ManagementPolicy).To(Equal(orcv1alpha1.ManagementPolicyUnmanaged))
+	g.Expect(svc.Spec.Resource).To(BeNil(), "the identity Service stays an import")
+	err := c.Get(context.Background(), types.NamespacedName{
+		Namespace: childNamespace(cp), Name: keystoneEndpointName(cp),
+	}, &orcv1alpha1.Endpoint{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no managed identity Endpoint is created, got %v", err)
+}
+
+// TestReconcileCatalogAdopted_IdentityServiceNameFromAdoption proves the
+// name filter reads adoption.identityServiceName once the external block is
+// gone.
+func TestReconcileCatalogAdopted_IdentityServiceNameFromAdoption(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptedCatalogControlPlane()
+	cp.Spec.Services.Keystone.Adoption.IdentityServiceName = "keystone-kolla"
+	_, c := reconcileCatalogFor(t, cp)
+
+	svc := &orcv1alpha1.Service{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{
+		Namespace: childNamespace(cp), Name: keystoneServiceName(cp),
+	}, svc)).To(Succeed())
+	g.Expect(svc.Spec.Import.Filter.Name).To(Equal(ptr.To(orcv1alpha1.OpenStackName("keystone-kolla"))))
+}
+
+// TestReconcileCatalogAdopted_SkipsExternalClassification proves the
+// External-mode failure classes, which name the external installation, do
+// not apply after the switch: the import waits instead.
+func TestReconcileCatalogAdopted_SkipsExternalClassification(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptedCatalogControlPlane()
+	svc := importedIdentityService(cp, []metav1.Condition{{
+		Type:               orcv1alpha1.ConditionProgressing,
+		Status:             metav1.ConditionTrue,
+		Reason:             orcv1alpha1.ConditionReasonTransientError,
+		Message:            "No suitable endpoint could be found in the service catalog",
+		LastTransitionTime: metav1.Now(),
+	}}, "")
+	cond, _ := reconcileCatalogFor(t, cp, svc)
+
+	g.Expect(cond.Reason).To(Equal(conditionReasonWaitingForCatalog))
+}
+
+// TestReconcileCatalogAdopted_StallNamesTheAdoptionFields proves a stalled
+// import of an adopted Keystone names the in-cluster auth URL and the
+// adoption fields, not the removed external block.
+func TestReconcileCatalogAdopted_StallNamesTheAdoptionFields(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptedCatalogControlPlane()
+	cp.Spec.Services.Keystone.Adoption.IdentityServiceName = "keystone-kolla"
+	stalled := importedIdentityService(cp, pendingImportConditions(externalImportStallGrace+time.Minute), "")
+	cond, _ := reconcileCatalogFor(t, cp, stalled)
+
+	g.Expect(cond.Reason).To(Equal(conditionReasonImportStalled))
+	g.Expect(cond.Message).To(ContainSubstring("http://cp-keystone.default.svc:5000/v3"))
+	g.Expect(cond.Message).To(ContainSubstring("for an adopted Keystone the import target already exists"))
+	g.Expect(cond.Message).To(ContainSubstring("spec.services.keystone.adoption.endpointType"))
+	g.Expect(cond.Message).To(ContainSubstring("(spec.services.keystone.adoption.identityServiceName)"))
+	g.Expect(cond.Message).NotTo(ContainSubstring("spec.services.keystone.external"))
+}

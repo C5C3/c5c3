@@ -497,6 +497,27 @@ func TestBuildApplicationCredentialCloudsYAML(t *testing.T) {
 // gophercloud, which is exactly the silent-empty hazard the builders exist to
 // prevent.
 
+// TestKORCEndpointType_AdoptedKeystone pins the interface K-ORC uses for an
+// adopted Keystone: the external block's in External mode, then
+// adoption.endpointType after the switch to Managed, public when it is unset.
+func TestKORCEndpointType_AdoptedKeystone(t *testing.T) {
+	g := NewWithT(t)
+	cp := adoptionExternalControlPlane()
+	cp.Spec.Services.Keystone.External.EndpointType = c5c3v1alpha1.ExternalEndpointTypeInternal
+	cp.Spec.Services.Keystone.Adoption.EndpointType = c5c3v1alpha1.ExternalEndpointTypeInternal
+	g.Expect(korcEndpointType(cp)).To(Equal("internal"))
+
+	flipAdoptionToManaged(cp)
+	cp.Spec.Services.Keystone.Adoption.EndpointType = c5c3v1alpha1.ExternalEndpointTypePublic
+	g.Expect(korcEndpointType(cp)).To(Equal("public"),
+		"an adopted catalog may publish no internal identity endpoint, so Managed mode follows the adoption")
+	g.Expect(korcAuthURL(cp, nil)).To(Equal("http://cp-keystone.default.svc:5000/v3"),
+		"the auth URL is the in-cluster Keystone after the switch")
+
+	cp.Spec.Services.Keystone.Adoption.EndpointType = ""
+	g.Expect(korcEndpointType(cp)).To(Equal("public"))
+}
+
 func TestKORCResolvers_WebhookBypassFallbacks(t *testing.T) {
 	t.Run("external with empty endpointType defaults to public", func(t *testing.T) {
 		g := NewWithT(t)
