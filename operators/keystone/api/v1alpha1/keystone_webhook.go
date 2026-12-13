@@ -377,7 +377,8 @@ func ValidateAdoptionRelease(spec *KeystoneSpec) *field.Error {
 
 // validateAdoption holds the spec rules of an adopted Keystone that create and
 // update share: the brownfield database mode (the twin of the CEL rule on
-// KeystoneSpec), no admin-password rotation, and ValidateAdoptionRelease.
+// KeystoneSpec), no admin-password rotation while key rotation is Paused, and
+// ValidateAdoptionRelease.
 func validateAdoption(spec *KeystoneSpec) field.ErrorList {
 	if spec.Adoption == nil {
 		return nil
@@ -390,10 +391,12 @@ func validateAdoption(spec *KeystoneSpec) field.ErrorList {
 			"adoption requires the brownfield database mode (spec.database.host)",
 		))
 	}
-	if spec.PasswordRotation != nil && spec.PasswordRotation.Enabled {
+	if spec.PasswordRotation != nil && spec.PasswordRotation.Enabled &&
+		spec.Adoption.KeyRotation != AdoptionKeyRotationReleased {
 		errs = append(errs, field.Forbidden(
 			field.NewPath("spec", "passwordRotation", "enabled"),
-			"password rotation re-runs the bootstrap Job, which an adopted Keystone never runs",
+			"password rotation on an adopted Keystone requires spec.adoption.keyRotation Released: "+
+				"the adopted Keystone applies a changed admin password only after the release",
 		))
 	}
 	if err := ValidateAdoptionRelease(spec); err != nil {

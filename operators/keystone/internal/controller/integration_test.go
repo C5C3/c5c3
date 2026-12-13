@@ -5898,7 +5898,8 @@ func waitForConditionReason(t testing.TB, ctx context.Context, c client.Client, 
 
 // TestIntegration_AdoptedKeystone_ImportThroughRelease drives an adopted
 // Keystone from the missing import through the schema gate, the plain db_sync
-// and Ready, then releases its key rotation.
+// and Ready, then releases its key rotation, which starts the rotation
+// CronJobs and applies the admin password through the admin password Job.
 func TestIntegration_AdoptedKeystone_ImportThroughRelease(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	g := NewGomegaWithT(t)
@@ -5990,6 +5991,17 @@ func TestIntegration_AdoptedKeystone_ImportThroughRelease(t *testing.T) {
 			eventuallyTimeout, pollInterval).Should(Succeed(), "PushSecret %s should exist", name)
 	}
 	eventuallyFindKeystoneEvent(t, ctx, c, got, "CredentialKeysGenerated", corev1.EventTypeNormal)
+
+	// 6. The release applies the admin password through the admin password Job.
+	adminPasswordJob := &batchv1.Job{}
+	g.Eventually(func() error { return c.Get(ctx, jobKey("admin-password"), adminPasswordJob) },
+		eventuallyTimeout, pollInterval).Should(Succeed(), "the admin password Job should appear after the release")
+	g.Expect(adminPasswordJob.Spec.Template.Spec.Containers[0].Command).To(Equal(
+		[]string{"/bin/sh", "-eu", "-c", adminPasswordScript}))
+	waitForConditionReason(t, ctx, c, key, "BootstrapReady", "AdminPasswordJobInProgress")
+	g.Expect(simulators.SimulateJobComplete(ctx, c, jobKey("admin-password"))).To(Succeed())
+	waitForConditionReason(t, ctx, c, key, "BootstrapReady", "AdminPasswordApplied")
+	eventuallyFindKeystoneEvent(t, ctx, c, got, "AdminPasswordApplied", corev1.EventTypeNormal)
 	g.Expect(apierrors.IsNotFound(c.Get(ctx, jobKey("bootstrap"), &batchv1.Job{}))).To(BeTrue(), "still no bootstrap Job")
 }
 

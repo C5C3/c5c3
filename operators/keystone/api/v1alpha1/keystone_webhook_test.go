@@ -4357,7 +4357,7 @@ func TestValidateCreate_Adoption(t *testing.T) {
 				k.Spec.PasswordRotation = &PasswordRotationSpec{Enabled: true, Schedule: "0 0 1 * *", PasswordLength: 32}
 			},
 			wantPath: "spec.passwordRotation.enabled: Forbidden",
-			wantSub:  "password rotation re-runs the bootstrap Job, which an adopted Keystone never runs",
+			wantSub:  "password rotation on an adopted Keystone requires spec.adoption.keyRotation Released",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4448,6 +4448,10 @@ func TestValidateUpdate_AdoptionTransitions(t *testing.T) {
 			"release bump while Paused", validAdoptedKeystone, func(k *Keystone) { k.Spec.Image.Tag = "2026.2" },
 			"spec.image.tag", "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused",
 		},
+		{"password rotation enabled while Paused", validAdoptedKeystone, func(k *Keystone) {
+			k.Spec.PasswordRotation = &PasswordRotationSpec{Enabled: true, Schedule: "0 0 1 * *", PasswordLength: 32}
+		}, "spec.passwordRotation.enabled: Forbidden", "password rotation on an adopted Keystone requires spec.adoption.keyRotation Released: " +
+			"the adopted Keystone applies a changed admin password only after the release"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
@@ -4471,6 +4475,13 @@ func TestValidateUpdate_AdoptionTransitions(t *testing.T) {
 			k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
 		}},
 		{"release bump after Released", released, func(k *Keystone) { k.Spec.Image.Tag = "2026.2" }},
+		{"password rotation enabled after Released", released, func(k *Keystone) {
+			k.Spec.PasswordRotation = &PasswordRotationSpec{Enabled: true, Schedule: "0 0 1 * *", PasswordLength: 32}
+		}},
+		{"release and password rotation in one update", validAdoptedKeystone, func(k *Keystone) {
+			k.Spec.Adoption.KeyRotation = AdoptionKeyRotationReleased
+			k.Spec.PasswordRotation = &PasswordRotationSpec{Enabled: true, Schedule: "0 0 1 * *", PasswordLength: 32}
+		}},
 		{"patch build while Paused", validAdoptedKeystone, func(k *Keystone) { k.Spec.Image.Tag = "2026.1-p1" }},
 		{"unrelated edit", withCredentialRef, func(k *Keystone) { k.Spec.Deployment.Replicas = 1 }},
 	} {

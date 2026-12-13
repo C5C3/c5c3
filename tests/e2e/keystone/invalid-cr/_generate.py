@@ -1064,18 +1064,19 @@ FIXTURES: list[Fixture] = [
     enabled: true
 """,
         comment="""\
-# An adopted Keystone with spec.passwordRotation.enabled. Password rotation
-# re-runs the bootstrap Job, and an adopted Keystone never runs it. The
+# An adopted Keystone with spec.passwordRotation.enabled while its key rotation
+# is Paused. The adopted Keystone applies a changed admin password only after
+# the release of its key rotation, so the rotation needs the release. The
 # validating webhook (webhook-only) answers on spec.passwordRotation.enabled
-# with "password rotation re-runs the bootstrap Job, which an adopted Keystone
-# never runs".""",
+# with "password rotation on an adopted Keystone requires
+# spec.adoption.keyRotation Released".""",
     ),
     Fixture(
         filename="48-adoption-base.yaml",
         name="adoption-fields",
         trailing=ADOPTION,
         comment="""\
-# Valid adopted base CR, admitted at creation. Fixtures 49 and 50 share the
+# Valid adopted base CR, admitted at creation. Fixtures 49 to 51 share the
 # name "adoption-fields" and are applied as UPDATEs of this object. The import
 # Secret kolla-fernet-keys does not exist, so the operator holds the Keystone
 # on KeyImportPending and creates no Job, no Deployment and no PushSecret.""",
@@ -1100,6 +1101,21 @@ FIXTURES: list[Fixture] = [
 # null deletes the block that an omitted key would keep. The CEL transition
 # rule on KeystoneSpec answers with "adoption cannot be added or removed after
 # creation".""",
+    ),
+    Fixture(
+        filename="51-adoption-paused-password-rotation.yaml",
+        name="adoption-fields",
+        trailing=ADOPTION
+        + """\
+  passwordRotation:
+    enabled: true
+""",
+        comment="""\
+# Update of the adoption-fields base CR that enables spec.passwordRotation
+# while the key rotation is still Paused. The validating webhook
+# (webhook-only) rejects the update on spec.passwordRotation.enabled with
+# "password rotation on an adopted Keystone requires spec.adoption.keyRotation
+# Released", as it rejects the same spec at creation (47).""",
     ),
 ]
 

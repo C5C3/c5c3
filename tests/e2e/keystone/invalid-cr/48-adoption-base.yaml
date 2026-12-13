@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Valid adopted base CR, admitted at creation. Fixtures 49 and 50 share the
+# Valid adopted base CR, admitted at creation. Fixtures 49 to 51 share the
 # name "adoption-fields" and are applied as UPDATEs of this object. The import
 # Secret kolla-fernet-keys does not exist, so the operator holds the Keystone
 # on KeyImportPending and creates no Job, no Deployment and no PushSecret.
