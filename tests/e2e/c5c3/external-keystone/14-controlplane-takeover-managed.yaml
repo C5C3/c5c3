@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The flip of phase 3: 13-controlplane-takeover-attach.yaml in Managed mode,
+# without the external block, and with the infrastructure, the adoption and
+# the admin credential unchanged, as the validating webhook requires for the
+# update that switches the mode. kubectl apply drops the external block of
+# the last applied configuration. The webhook admits the update only while
+# AdoptionReady reports AttachValidated for the stored generation.
+---
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-takeover
+  namespace: brownfield-takeover
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: mariadb.brownfield-keystone.svc
+      port: 3306
+      database: keystone
+      secretRef:
+        name: takeover-db
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+        - memcached.brownfield-keystone.svc:11211
+  services:
+    keystone:
+      mode: Managed
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        keyRotation: Paused
+        catalogManagement: Imported
+        identityServiceName: keystone
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: takeover-admin-password
+        key: password

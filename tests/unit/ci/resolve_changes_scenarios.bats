@@ -245,6 +245,12 @@ ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placemen
   expect has-e2e-operators false
   expect_all false e2e-chaos e2e-controlplane tempest
 
+  # load.py of the brownfield Kolla leg matches both suite filters: the Kolla
+  # leg's own and the one of the External-mode suite, whose Block 11 runs it.
+  scenario "a load generator edit" refs/heads/main FILTER_tests_brownfield_kolla=true FILTER_tests_external_keystone=true
+  expect_all true e2e-brownfield-kolla e2e-external-keystone
+  expect_all false e2e-controlplane e2e-controlplane-sso e2e-autoscaling e2e-chaos tempest
+
   scenario "a ControlPlane SSO suite edit" refs/heads/main FILTER_tests_controlplane_sso=true
   expect e2e-controlplane-sso true
   expect_all false e2e-controlplane e2e-external-keystone e2e-autoscaling

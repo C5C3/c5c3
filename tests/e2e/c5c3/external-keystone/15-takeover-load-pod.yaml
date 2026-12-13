@@ -1,0 +1,86 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The pod that runs tests/e2e-brownfield-kolla/load.py against the address
+# clients use, the Service keystone of the fixture, from before the attach of
+# Block 11 until after the catalog promotion. The suite creates the ConfigMap
+# takeover-load from load.py, waits for the three READY lines after this pod
+# starts, and creates /tmp/load.stop in it after the promotion.
+#
+# It runs in the fixture's namespace, beside the Secret keystone-fixture-seed
+# that holds the password of brownfield-user and the secret of its
+# application credential brownfield-load. Its labels match none of the
+# fixture's Services. The security context is the one of
+# tests/e2e-brownfield-kolla/01-load-pod.yaml.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: takeover-load
+  namespace: brownfield-keystone
+  labels:
+    app.kubernetes.io/name: takeover-load
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 42424
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: load
+      image: ghcr.io/c5c3/tempest:2026.1
+      imagePullPolicy: IfNotPresent
+      command:
+        - python3
+        - /load/load.py
+        - run
+        - --keystone
+        - http://keystone.brownfield-keystone.svc:5000/v3
+        - --user
+        - brownfield-user
+        - --user-domain
+        - brownfield
+        - --project
+        - brownfield-app
+        - --project-domain
+        - brownfield
+        - --app-credential
+        - brownfield-load
+        - --stop-file
+        - /tmp/load.stop
+      env:
+        - name: LOAD_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: keystone-fixture-seed
+              key: user-password
+        - name: LOAD_APP_CREDENTIAL_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: keystone-fixture-seed
+              key: app-credential-secret
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          memory: 128Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - name: load
+          mountPath: /load
+          readOnly: true
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: load
+      configMap:
+        name: takeover-load
+    - name: tmp
+      emptyDir: {}

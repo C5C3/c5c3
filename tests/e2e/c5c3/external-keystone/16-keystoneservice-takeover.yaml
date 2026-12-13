@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A registration of the takeover ControlPlane, made while it is External:
+# a placement catalog row with two endpoints and a service account in the
+# project service-takeover. Block 11 asserts that its K-ORC CRs keep their
+# UIDs and OpenStack ids through the switch to Managed, and deletes it before
+# the ControlPlane, so its rows leave the fixture's database again.
+---
+apiVersion: c5c3.io/v1alpha1
+kind: KeystoneService
+metadata:
+  name: takeover
+  namespace: brownfield-takeover
+spec:
+  controlPlaneRef:
+    name: controlplane-takeover
+  catalog:
+    serviceType: placement
+    endpoints:
+    - interface: public
+      url: "http://placement-api.brownfield-takeover.svc.cluster.local:8778"
+    - interface: internal
+      url: "http://placement-api.brownfield-takeover.svc.cluster.local:8778"
+  account:
+    project:
+      name: service-takeover
+      create: true
+    roles:
+    - service

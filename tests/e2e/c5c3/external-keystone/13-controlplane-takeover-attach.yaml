@@ -1,0 +1,58 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 12-controlplane-takeover-external.yaml with the attach of phase 2: the
+# fixture's MariaDB and Memcached as brownfield coordinates, and
+# services.keystone.adoption naming the Fernet import Secret kolla-fernet-keys
+# the suite copies from the fixture's key repository. The fixture encrypts
+# credentials with the null key, so no credential key import is named.
+# adoption.identityServiceName repeats external.catalog.identityServiceName,
+# as admission requires in External mode, so the identity Service import
+# keeps its name filter after the flip.
+#
+# The suite first creates takeover-db with a wrong password, so the attach
+# check fails, then writes the fixture's keystone password and the check
+# passes. The fixture serves plain TCP, so neither a CA bundle nor
+# database.tls is set. Key rotation starts Paused and the catalog Imported.
+---
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-takeover
+  namespace: brownfield-takeover
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: mariadb.brownfield-keystone.svc
+      port: 3306
+      database: keystone
+      secretRef:
+        name: takeover-db
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+        - memcached.brownfield-keystone.svc:11211
+  services:
+    keystone:
+      mode: External
+      external:
+        authURL: http://keystone.brownfield-keystone.svc:5000/v3
+        catalog:
+          identityServiceName: keystone
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        keyRotation: Paused
+        catalogManagement: Imported
+        identityServiceName: keystone
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: takeover-admin-password
+        key: password
