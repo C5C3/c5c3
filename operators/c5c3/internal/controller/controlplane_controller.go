@@ -1247,11 +1247,16 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 			names = append(names, name)
 		}
 	}
-	// The Secrets the attach check of an adoption reads: both import Secrets,
-	// whose arrival completes its inputs, and the database Secret, whose change
-	// runs the check again.
+	// The Secrets an adoption reads: both import Secrets, whose arrival
+	// completes the attach check's inputs, the database Secret, whose change
+	// runs the check again, and on both sides of the admin password takeover
+	// the user's Secret and the operator's.
 	if ks := cp.Spec.Services.Keystone; ks != nil && ks.Adoption != nil {
-		adoptionNames := []string{ks.Adoption.FernetKeysSecretRef.Name}
+		adoptionNames := []string{
+			ks.Adoption.FernetKeysSecretRef.Name,
+			cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name,
+			adminPasswordSecretName(cp),
+		}
 		if ref := ks.Adoption.CredentialKeysSecretRef; ref != nil {
 			adoptionNames = append(adoptionNames, ref.Name)
 		}

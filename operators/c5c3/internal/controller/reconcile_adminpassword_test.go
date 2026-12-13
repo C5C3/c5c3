@@ -573,3 +573,85 @@ func TestReconcileAdminPassword_UnresolvableTargetProjectsNothing(t *testing.T) 
 		g.Expect(externalSecrets.Items).To(BeEmpty(), "no ExternalSecret may be projected on the %s cluster", name)
 	}
 }
+
+// TestReconcileAdminPassword_AdoptedFollowsTheTakeover pins the admin
+// password of an adopted Keystone in Managed mode: the user's Secret until
+// the takeover set the flag, with the skip in the message for another admin
+// identity, then the OpenBao path; a lost flag is restored from the
+// ExternalSecret once no takeover PushSecret remains, also while that
+// ExternalSecret does not sync.
+func TestReconcileAdminPassword_AdoptedFollowsTheTakeover(t *testing.T) {
+	adopted := func() *c5c3v1alpha1.ControlPlane {
+		cp := adoptionExternalControlPlane()
+		flipAdoptionToManaged(cp)
+		return cp
+	}
+	run := func(t *testing.T, cp *c5c3v1alpha1.ControlPlane, objs ...client.Object) *metav1.Condition {
+		t.Helper()
+		s := korcTestScheme(t)
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(append([]client.Object{cp}, objs...)...).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		if _, err := r.reconcileAdminPassword(context.Background(), cp); err != nil {
+			t.Fatalf("reconcileAdminPassword: %v", err)
+		}
+		return conditions.GetCondition(cp.Status.Conditions, conditionTypeAdminPasswordReady)
+	}
+
+	t.Run("before the takeover", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adopted()
+		cond := run(t, cp)
+		g.Expect(cond.Reason).To(Equal("BrownfieldUserSuppliedCredential"))
+		g.Expect(effectiveAdminPasswordSecretRef(cp).Name).To(Equal("keystone-admin"))
+		g.Expect(effectiveAdminPasswordSecretNamespace(cp)).To(Equal(cp.Namespace))
+	})
+
+	t.Run("another admin identity", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adopted()
+		cp.Spec.KORC.AdminCredential.UserName = "cloud-admin"
+		cond := run(t, cp)
+		g.Expect(cond.Reason).To(Equal("BrownfieldUserSuppliedCredential"))
+		g.Expect(cond.Message).To(ContainSubstring("the takeover into OpenBao is skipped"))
+	})
+
+	t.Run("after the takeover", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adopted()
+		cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{AdminPasswordInOpenBao: true}
+		cond := run(t, cp, readyClusterSecretStore(), readyTenantStoreFor(cp), readyAdminPwES(cp))
+		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		g.Expect(cond.Reason).To(Equal("AdminPasswordReady"))
+		g.Expect(effectiveAdminPasswordSecretRef(cp)).To(Equal(commonv1.SecretRefSpec{
+			Name: adminPasswordSecretName(cp), Key: "password",
+		}))
+	})
+
+	t.Run("lost flag restored", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adopted()
+		cond := run(t, cp, readyClusterSecretStore(), readyTenantStoreFor(cp), readyAdminPwES(cp))
+		g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
+		g.Expect(cond.Reason).To(Equal("AdminPasswordReady"))
+	})
+
+	t.Run("lost flag restored while the ExternalSecret does not sync", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adopted()
+		cond := run(t, cp, readyClusterSecretStore(), readyTenantStoreFor(cp), adminPasswordExternalSecret(cp))
+		g.Expect(cp.Status.Adoption).NotTo(BeNil())
+		g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue(),
+			"a finished takeover must not fall back to the user's Secret while OpenBao does not answer")
+		g.Expect(effectiveAdminPasswordSecretRef(cp).Name).To(Equal(adminPasswordSecretName(cp)))
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal("WaitingForAdminPasswordSecret"))
+	})
+
+	t.Run("takeover still running", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adopted()
+		cond := run(t, cp, readyAdminPwES(cp), adminTakeoverPushSecret(cp))
+		g.Expect(cp.Status.Adoption).To(BeNil(), "a PushSecret in place means the takeover has not finished")
+		g.Expect(cond.Reason).To(Equal("BrownfieldUserSuppliedCredential"))
+	})
+}

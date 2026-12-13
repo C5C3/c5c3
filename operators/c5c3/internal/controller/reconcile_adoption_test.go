@@ -12,6 +12,7 @@ import (
 	"time"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -33,6 +34,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -46,6 +48,7 @@ func adoptionTestScheme(t *testing.T) *runtime.Scheme {
 		c5c3v1alpha1.AddToScheme,
 		keystonev1alpha1.AddToScheme,
 		esov1.AddToScheme,
+		esov1alpha1.AddToScheme,
 	} {
 		if err := add(s); err != nil {
 			t.Fatalf("building the adoption test scheme: %v", err)
@@ -60,7 +63,7 @@ func newAdoptionTestReconciler(t *testing.T, objs ...client.Object) (*ControlPla
 	t.Helper()
 	s := adoptionTestScheme(t)
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
-		WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &batchv1.Job{}).
+		WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &batchv1.Job{}, &esov1alpha1.PushSecret{}, &esov1.ExternalSecret{}).
 		Build()
 	return &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(20)}, c
 }
@@ -688,6 +691,7 @@ func TestReconcileAdoption_ManagedFollowsTheChild(t *testing.T) {
 		name         string
 		child        func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone
 		readyAt      int64
+		takenOver    bool
 		wantStatus   metav1.ConditionStatus
 		wantReason   string
 		wantRotation c5c3v1alpha1.KeystoneAdoptionKeyRotation
@@ -739,10 +743,11 @@ func TestReconcileAdoption_ManagedFollowsTheChild(t *testing.T) {
 			wantRotation: c5c3v1alpha1.KeystoneAdoptionKeyRotationPaused,
 		},
 		{
-			name: "child released",
+			name: "child released, admin password in OpenBao",
 			child: func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
 				return adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)
 			},
+			takenOver:    true,
 			readyAt:      5,
 			wantStatus:   metav1.ConditionTrue,
 			wantReason:   adoptionReasonKeyRotationReleased,
@@ -758,6 +763,9 @@ func TestReconcileAdoption_ManagedFollowsTheChild(t *testing.T) {
 				Type: conditionTypeKeystoneReady, Status: metav1.ConditionTrue,
 				ObservedGeneration: tt.readyAt, Reason: "KeystoneReady",
 			})
+			if tt.takenOver {
+				cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{AdminPasswordInOpenBao: true}
+			}
 			var objs []client.Object
 			if tt.child != nil {
 				objs = append(objs, tt.child(cp))
@@ -915,8 +923,10 @@ func TestReconcileAdoption_StopCheckBeforeTheRelease(t *testing.T) {
 	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
 	g.Expect(adoptionCondition(t, cp).Message).To(ContainSubstring("to carry keyRotation Released"))
 
+	// The admin password takeover that follows the release has its own test.
 	child.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
 	g.Expect(c.Update(context.Background(), child)).To(Succeed())
+	cp.Status.Adoption.AdminPasswordInOpenBao = true
 	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
 	cond = adoptionCondition(t, cp)
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -981,4 +991,200 @@ func TestStopCheckJob_Shape(t *testing.T) {
 	}}))
 	g.Expect(stopCheckScript).To(ContainSubstring("except OSError"))
 	g.Expect(stopCheckScript).To(ContainSubstring("sys.exit(1 if serving else 0)"))
+}
+
+// takeoverControlPlane returns an adopted ControlPlane whose stop check
+// recorded the stop; its Keystone child carries Released.
+func takeoverControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := releasingControlPlane()
+	stoppedAt := metav1.Now()
+	cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{ExistingKeystoneStoppedAt: &stoppedAt}
+	return cp
+}
+
+func setPushSecretReady(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, status corev1.ConditionStatus, message string) {
+	t.Helper()
+	ps := &esov1alpha1.PushSecret{}
+	key := types.NamespacedName{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}
+	if err := c.Get(context.Background(), key, ps); err != nil {
+		t.Fatalf("getting PushSecret: %v", err)
+	}
+	ps.Status.Conditions = []esov1alpha1.PushSecretStatusCondition{{
+		Type: esov1alpha1.PushSecretReady, Status: status, Message: message,
+	}}
+	if err := c.Status().Update(context.Background(), ps); err != nil {
+		t.Fatalf("updating PushSecret status: %v", err)
+	}
+}
+
+func pushSecretExists(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) bool {
+	t.Helper()
+	err := c.Get(context.Background(), types.NamespacedName{
+		Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp),
+	}, &esov1alpha1.PushSecret{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		t.Fatalf("getting PushSecret: %v", err)
+	}
+	return err == nil
+}
+
+// TestReconcileAdoption_AdminPasswordTakeover pins the takeover after the
+// release: the PushSecret pushes the user's password and reports ESO's
+// message while it has not synced, the ExternalSecret follows once it has,
+// and the PushSecret goes and the flag is set once the synced Secret holds
+// the user's password.
+func TestReconcileAdoption_AdminPasswordTakeover(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := takeoverControlPlane()
+	r, c := newAdoptionTestReconciler(t,
+		adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased),
+		adoptionSecret(cp, "keystone-admin", map[string]string{"password": "kolla-admin-password"}))
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	cond := adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(adoptionReasonTakeoverInProgress))
+	g.Expect(cond.Message).To(ContainSubstring("External Secrets has not reported a sync yet"))
+	g.Expect(pushSecretExists(t, c, cp)).To(BeTrue())
+	esKey := types.NamespacedName{Namespace: cp.Namespace, Name: adminPasswordSecretName(cp)}
+	g.Expect(apierrors.IsNotFound(c.Get(context.Background(), esKey, &esov1.ExternalSecret{}))).To(BeTrue(),
+		"the ExternalSecret waits for the push")
+
+	// A store that is not ready and a store that may not write the path keep
+	// the takeover waiting with ESO's message, and the flag that moves the
+	// admin password source and the child's Secret reference stays unset.
+	for _, message := range []string{
+		"SecretStore openbao-tenant-store is not ready",
+		"permission denied writing bootstrap/default/cp-keystone/admin",
+	} {
+		setPushSecretReady(t, c, cp, corev1.ConditionFalse, message)
+		g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+		cond = adoptionCondition(t, cp)
+		g.Expect(cond.Reason).To(Equal(adoptionReasonTakeoverInProgress))
+		g.Expect(cond.Message).To(ContainSubstring(message))
+		g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeFalse())
+	}
+
+	setPushSecretReady(t, c, cp, corev1.ConditionTrue, "PushSecret synced")
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(adoptionCondition(t, cp).Message).To(ContainSubstring("waiting for ExternalSecret cp-keystone-admin-credentials"))
+	es := &esov1.ExternalSecret{}
+	g.Expect(c.Get(context.Background(), esKey, es)).To(Succeed())
+	g.Expect(es.Spec.Data[0].RemoteRef.Key).To(Equal("bootstrap/default/cp-keystone/admin"))
+
+	es.Status.Conditions = []esov1.ExternalSecretStatusCondition{{Type: esov1.ExternalSecretReady, Status: corev1.ConditionTrue}}
+	g.Expect(c.Status().Update(context.Background(), es)).To(Succeed())
+	synced := adoptionSecret(cp, adminPasswordSecretName(cp), map[string]string{"password": "an-older-value"})
+	g.Expect(c.Create(context.Background(), synced)).To(Succeed())
+	reconcileAdoptionOnce(t, r, cp)
+	g.Expect(adoptionCondition(t, cp).Message).To(ContainSubstring("to hold the password of Secret keystone-admin"))
+	g.Expect(pushSecretExists(t, c, cp)).To(BeTrue())
+
+	synced.Data["password"] = []byte("kolla-admin-password")
+	g.Expect(c.Update(context.Background(), synced)).To(Succeed())
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	cond = adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(cond.Message).To(ContainSubstring("bootstrap/default/cp-keystone/admin"))
+	g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
+	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse(), "the PushSecret goes once the value is back")
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse(), "the flag keeps the PushSecret from coming back")
+}
+
+// TestReconcileAdoption_TakeoverWaitsForTheUserSecret creates no PushSecret
+// while the user's Secret is absent or lacks its password key.
+func TestReconcileAdoption_TakeoverWaitsForTheUserSecret(t *testing.T) {
+	for name, userSecret := range map[string]*corev1.Secret{
+		"absent":          nil,
+		"without the key": adoptionSecret(takeoverControlPlane(), "keystone-admin", map[string]string{"pw": "x"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := takeoverControlPlane()
+			objs := []client.Object{adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)}
+			if userSecret != nil {
+				objs = append(objs, userSecret)
+			}
+			r, c := newAdoptionTestReconciler(t, objs...)
+
+			g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Reason).To(Equal(adoptionReasonTakeoverInProgress))
+			g.Expect(cond.Message).To(ContainSubstring("default/keystone-admin"))
+			g.Expect(cond.Message).To(ContainSubstring(`the key "password"`))
+			g.Expect(pushSecretExists(t, c, cp)).To(BeFalse())
+		})
+	}
+}
+
+// TestReconcileAdoption_NoPushSecretOnceTheExternalSecretExists never pushes
+// once the ExternalSecret exists, also after a restart with an empty
+// status.adoption, and restores the flag from a Ready ExternalSecret when no
+// PushSecret remains.
+func TestReconcileAdoption_NoPushSecretOnceTheExternalSecretExists(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	cp.Status.Adoption = nil
+	es := adminPasswordExternalSecret(cp)
+	r, c := newAdoptionTestReconciler(t, es,
+		adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased),
+		adoptionSecret(cp, "keystone-admin", map[string]string{"password": "kolla-admin-password"}))
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonTakeoverInProgress))
+	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse(), "an existing ExternalSecret is never overwritten by a push")
+
+	g.Expect(c.Get(context.Background(), client.ObjectKeyFromObject(es), es)).To(Succeed())
+	es.Status.Conditions = []esov1.ExternalSecretStatusCondition{{Type: esov1.ExternalSecretReady, Status: corev1.ConditionTrue}}
+	g.Expect(c.Status().Update(context.Background(), es)).To(Succeed())
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
+	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse())
+}
+
+// TestReconcileAdoption_TakeoverSkippedForAnotherAdmin keeps the user's
+// Secret for an admin identity other than admin, admin, Default and reports
+// KeyRotationReleased with the reason.
+func TestReconcileAdoption_TakeoverSkippedForAnotherAdmin(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := takeoverControlPlane()
+	cp.Spec.KORC.AdminCredential.DomainName = "Operators"
+	r, c := newAdoptionTestReconciler(t, adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased))
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	cond := adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(cond.Message).To(ContainSubstring("the admin password stays in Secret keystone-admin"))
+	g.Expect(cond.Message).To(ContainSubstring(`domain "Operators"`))
+	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse())
+	g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeFalse())
+}
+
+// TestAdminTakeoverPushSecret_Shape pins the takeover PushSecret: the user's
+// Secret and key, the OpenBao path of the clusterRef path with property
+// password, Replace, DeletionPolicy None and the effective store.
+func TestAdminTakeoverPushSecret_Shape(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := takeoverControlPlane()
+	cp.Spec.KORC.AdminCredential.PasswordSecretRef = commonv1.SecretRefSpec{Name: "kolla-admin", Key: "pw"}
+	ps := adminTakeoverPushSecret(cp)
+
+	g.Expect(ps.Name).To(Equal("cp-keystone-admin-takeover"))
+	g.Expect(ps.Namespace).To(Equal(cp.Namespace))
+	g.Expect(ps.Spec.UpdatePolicy).To(Equal(esov1alpha1.PushSecretUpdatePolicyReplace))
+	g.Expect(ps.Spec.DeletionPolicy).To(Equal(esov1alpha1.PushSecretDeletionPolicyNone))
+	g.Expect(ps.Spec.SecretStoreRefs).To(Equal(secrets.PushSecretStoreRefs(effectiveControlPlaneStoreRef(cp))))
+	g.Expect(ps.Spec.Selector.Secret.Name).To(Equal("kolla-admin"))
+	g.Expect(ps.Spec.Data).To(Equal([]esov1alpha1.PushSecretData{{
+		Match: esov1alpha1.PushSecretMatch{
+			SecretKey: "pw",
+			RemoteRef: esov1alpha1.PushSecretRemoteRef{RemoteKey: "bootstrap/default/cp-keystone/admin", Property: "password"},
+		},
+	}}))
 }

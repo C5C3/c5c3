@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,11 +15,13 @@ import (
 	"strings"
 	"time"
 
+	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,6 +31,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -44,6 +48,7 @@ const (
 	adoptionReasonWaitingForKeystone    = "WaitingForKeystone"
 	adoptionReasonKeyRotationPaused     = "KeyRotationPaused"
 	adoptionReasonWaitingToStop         = "WaitingForExistingKeystoneToStop"
+	adoptionReasonTakeoverInProgress    = "AdminPasswordTakeoverInProgress"
 	adoptionReasonKeyRotationReleased   = "KeyRotationReleased"
 )
 
@@ -54,6 +59,7 @@ const (
 	attachDBCheckJobSuffix    = "-attach-db-check"
 	attachCacheCheckJobSuffix = "-attach-cache-check"
 	stopCheckJobSuffix        = "-stop-check"
+	adminTakeoverSuffix       = "-admin-takeover"
 )
 
 // adoptionCheckLabel marks the check Jobs of an adoption, the only Jobs the
@@ -137,6 +143,12 @@ func attachCacheCheckJobName(cp *c5c3v1alpha1.ControlPlane) string {
 
 func stopCheckJobName(cp *c5c3v1alpha1.ControlPlane) string {
 	return keystoneName(cp) + stopCheckJobSuffix
+}
+
+// adminTakeoverPushSecretName is the PushSecret that carries the user's admin
+// password into OpenBao during the takeover, <cp>-keystone-admin-takeover.
+func adminTakeoverPushSecretName(cp *c5c3v1alpha1.ControlPlane) string {
+	return keystoneName(cp) + adminTakeoverSuffix
 }
 
 // reconcileAdoption drives AdoptionReady, the condition of
@@ -516,9 +528,157 @@ func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, c
 	); err != nil {
 		return ctrl.Result{}, err
 	}
+	if skip := adminPasswordTakeoverSkip(cp); skip != "" {
+		setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationReleased,
+			fmt.Sprintf("The adopted Keystone %s rotates its keys; the admin password stays in Secret %s: %s",
+				keystoneName(cp), cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name, skip))
+		return ctrl.Result{}, nil
+	}
+	if res, done, err := r.reconcileAdminPasswordTakeover(ctx, cp); err != nil || !done {
+		return res, err
+	}
 	setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationReleased,
-		fmt.Sprintf("The adopted Keystone %s rotates its keys", keystoneName(cp)))
+		fmt.Sprintf("The adopted Keystone %s rotates its keys and reads its admin password from OpenBao at %s",
+			keystoneName(cp), adminPasswordRemoteKeyFor(cp)))
 	return ctrl.Result{}, nil
+}
+
+// adminPasswordTakeoverSkip returns why the admin password of an adopted
+// Keystone stays in the user's Secret, or "" when it moves to OpenBao.
+// keystone-manage bootstrap, which applies the password on the Keystone
+// child, only sets the user admin with the project admin in the domain
+// Default, so any other admin identity keeps the user's Secret for good.
+func adminPasswordTakeoverSkip(cp *c5c3v1alpha1.ControlPlane) string {
+	user, project, domain := adminUserName(cp), adminProjectName(cp), adminDomainName(cp)
+	if user == c5c3v1alpha1.DefaultAdminUserName && project == c5c3v1alpha1.DefaultAdminProjectName &&
+		domain == c5c3v1alpha1.DefaultAdminDomainName {
+		return ""
+	}
+	return fmt.Sprintf("the takeover into OpenBao is skipped because the admin identity (user %q, project %q, "+
+		"domain %q) is not admin, admin, Default, the only identity keystone-manage bootstrap sets", user, project, domain)
+}
+
+// adminTakeoverPushSecret builds <cp>-keystone-admin-takeover, which pushes
+// the password key of the user's admin password Secret to the path
+// adminPasswordExternalSecret reads, property password, through the
+// ControlPlane's effective store. UpdatePolicy Replace overwrites a value an
+// earlier attempt left there, and DeletionPolicy None keeps the pushed value
+// when the PushSecret is deleted after the takeover.
+func adminTakeoverPushSecret(cp *c5c3v1alpha1.ControlPlane) *esov1alpha1.PushSecret {
+	ref := cp.Spec.KORC.AdminCredential.PasswordSecretRef
+	return &esov1alpha1.PushSecret{
+		ObjectMeta: metav1.ObjectMeta{Name: adminTakeoverPushSecretName(cp), Namespace: cp.Namespace},
+		Spec: esov1alpha1.PushSecretSpec{
+			UpdatePolicy:    esov1alpha1.PushSecretUpdatePolicyReplace,
+			DeletionPolicy:  esov1alpha1.PushSecretDeletionPolicyNone,
+			SecretStoreRefs: secrets.PushSecretStoreRefs(effectiveControlPlaneStoreRef(cp)),
+			Selector: esov1alpha1.PushSecretSelector{
+				Secret: &esov1alpha1.PushSecretSecret{Name: ref.Name},
+			},
+			Data: []esov1alpha1.PushSecretData{{
+				Match: esov1alpha1.PushSecretMatch{
+					SecretKey: cmp.Or(ref.Key, "password"),
+					RemoteRef: esov1alpha1.PushSecretRemoteRef{
+						RemoteKey: adminPasswordRemoteKeyFor(cp),
+						Property:  "password",
+					},
+				},
+			}},
+		},
+	}
+}
+
+// reconcileAdminPasswordTakeover moves the admin password of an adopted
+// Keystone whose key rotation is Released into OpenBao. It reports done once
+// status.adoption.adminPasswordInOpenBao is true; until then AdoptionReady is
+// False/AdminPasswordTakeoverInProgress.
+//
+//  1. While the ExternalSecret adminPasswordSecretName(cp) does not exist, the
+//     user's Secret must hold its password key, and the takeover PushSecret
+//     pushes it. Once the PushSecret reports Ready the ExternalSecret is
+//     applied. The PushSecret is never created while the ExternalSecret
+//     exists, so a later change in OpenBao is not overwritten.
+//  2. Once the ExternalSecret is Ready and its Secret holds the user's
+//     password, the PushSecret is deleted and the flag is set.
+//     reconcileAdminPassword then follows the OpenBao path and the Keystone
+//     child reads the operator's Secret.
+func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (ctrl.Result, bool, error) {
+	if adoptionStatus(cp).AdminPasswordInOpenBao {
+		return ctrl.Result{}, true, nil
+	}
+	inProgress := func(message string) (ctrl.Result, bool, error) {
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonTakeoverInProgress, message)
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, false, nil
+	}
+
+	ref := cp.Spec.KORC.AdminCredential.PasswordSecretRef
+	key := cmp.Or(ref.Key, "password")
+	userPassword, err := secrets.GetSecretValue(ctx, r.Client, types.NamespacedName{Namespace: cp.Namespace, Name: ref.Name}, key)
+	if err != nil {
+		if !apierrors.IsNotFound(err) && !errors.Is(err, secrets.ErrKeyNotFound) {
+			return ctrl.Result{}, false, fmt.Errorf("reading admin password Secret %s/%s: %w", cp.Namespace, ref.Name, err)
+		}
+		return inProgress(fmt.Sprintf("The admin password Secret %s/%s (spec.korc.adminCredential.passwordSecretRef) "+
+			"does not exist or lacks the key %q; the takeover into OpenBao waits for it", cp.Namespace, ref.Name, key))
+	}
+
+	esKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: adminPasswordSecretName(cp)}
+	esExists, esReady, err := secrets.WaitForExternalSecret(ctx, r.Client, esKey)
+	if err != nil {
+		return ctrl.Result{}, false, fmt.Errorf("reading ExternalSecret %s: %w", esKey, err)
+	}
+	if !esExists {
+		ps := adminTakeoverPushSecret(cp)
+		if err := secrets.EnsurePushSecret(ctx, r.Client, r.Scheme, cp, ps); err != nil {
+			return ctrl.Result{}, false, fmt.Errorf("ensuring PushSecret %s/%s: %w", ps.Namespace, ps.Name, err)
+		}
+		if !pushSecretReady(ps) {
+			return inProgress(fmt.Sprintf("PushSecret %s pushes the admin password to OpenBao at %s: %s",
+				ps.Name, adminPasswordRemoteKeyFor(cp), pushSecretMessage(ps)))
+		}
+		if err := r.ensureUnownedOrOwned(ctx, r.Client, cp, adminPasswordExternalSecret(cp)); err != nil {
+			return ctrl.Result{}, false, fmt.Errorf("ensuring ExternalSecret %s: %w", esKey, err)
+		}
+		return inProgress(fmt.Sprintf("PushSecret %s pushed the admin password; waiting for ExternalSecret %s to read it back",
+			ps.Name, esKey.Name))
+	}
+	if !esReady {
+		return inProgress(fmt.Sprintf("waiting for ExternalSecret %s to read the admin password back from OpenBao", esKey.Name))
+	}
+
+	ps := &esov1alpha1.PushSecret{}
+	psKey := types.NamespacedName{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}
+	switch err := r.Get(ctx, psKey, ps); {
+	case apierrors.IsNotFound(err):
+		// The takeover finished on an earlier pass whose status write was lost.
+	case err != nil:
+		return ctrl.Result{}, false, fmt.Errorf("reading PushSecret %s: %w", psKey, err)
+	default:
+		synced, err := secrets.GetSecretValue(ctx, r.Client, esKey, "password")
+		if client.IgnoreNotFound(err) != nil && !errors.Is(err, secrets.ErrKeyNotFound) {
+			return ctrl.Result{}, false, fmt.Errorf("reading Secret %s: %w", esKey, err)
+		}
+		if err != nil || synced != userPassword {
+			return inProgress(fmt.Sprintf("waiting for Secret %s to hold the password of Secret %s", esKey.Name, ref.Name))
+		}
+		if err := r.deleteControlledArtifacts(ctx, cp, ps); err != nil {
+			return ctrl.Result{}, false, err
+		}
+	}
+	cp.Status.Adoption.AdminPasswordInOpenBao = true
+	return ctrl.Result{}, true, nil
+}
+
+// pushSecretMessage returns the message of ps's Ready condition, or a note
+// that ESO has not reported on it yet.
+func pushSecretMessage(ps *esov1alpha1.PushSecret) string {
+	for _, c := range ps.Status.Conditions {
+		if c.Type == esov1alpha1.PushSecretReady && c.Message != "" {
+			return c.Message
+		}
+	}
+	return "External Secrets has not reported a sync yet"
 }
 
 // reconcileStopCheck runs the stop check before the release of the key
@@ -567,13 +727,15 @@ func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c
 }
 
 // deleteAdoptionArtifacts deletes everything an adoption creates beside the
-// Keystone child: the attach-check artifacts and the stop-check Job.
+// Keystone child: the attach-check artifacts, the stop-check Job and the
+// takeover PushSecret.
 func (r *ControlPlaneReconciler) deleteAdoptionArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
 	if err := r.deleteAttachCheckArtifacts(ctx, cp); err != nil {
 		return err
 	}
 	return r.deleteControlledArtifacts(ctx, cp,
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: stopCheckJobName(cp)}})
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: stopCheckJobName(cp)}},
+		&esov1alpha1.PushSecret{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}})
 }
 
 // deleteAttachCheckArtifacts deletes the two attach-check Jobs and the derived
