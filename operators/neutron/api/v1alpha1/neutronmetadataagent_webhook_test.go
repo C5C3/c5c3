@@ -87,6 +87,76 @@ func TestNeutronMetadataAgentDefault_NovaMetadata(t *testing.T) {
 	g.Expect(caExplicit.Spec.NovaMetadata.CABundleSecretRef.Key).To(gomega.Equal("bundle.pem"))
 }
 
+// The CA key of a spec.messaging.tls block is filled the way the Neutron
+// webhook fills it, and only there: a nil spec.messaging and a nil tls block
+// stay nil, and the brownfield secretRef key is left for the reconciler to
+// resolve.
+func TestNeutronMetadataAgentDefault_MessagingCAKey(t *testing.T) {
+	tests := []struct {
+		name  string
+		input *commonv1.MessagingSpec
+		check func(g gomega.Gomega, m *commonv1.MessagingSpec)
+	}{
+		{
+			name: "an empty CA key becomes ca.crt",
+			input: &commonv1.MessagingSpec{
+				ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
+				TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
+			},
+			check: func(g gomega.Gomega, m *commonv1.MessagingSpec) {
+				g.Expect(m.TLS.CABundleSecretRef.Key).To(gomega.Equal("ca.crt"))
+			},
+		},
+		{
+			name: "an explicit CA key is kept",
+			input: &commonv1.MessagingSpec{
+				ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
+				TLS: &commonv1.MessagingTLSSpec{
+					CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+				},
+			},
+			check: func(g gomega.Gomega, m *commonv1.MessagingSpec) {
+				g.Expect(m.TLS.CABundleSecretRef.Key).To(gomega.Equal("bundle.pem"))
+			},
+		},
+		{
+			name: "a nil spec.messaging stays nil",
+			check: func(g gomega.Gomega, m *commonv1.MessagingSpec) {
+				g.Expect(m).To(gomega.BeNil())
+			},
+		},
+		{
+			name:  "a bus without tls keeps tls nil",
+			input: &commonv1.MessagingSpec{ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"}},
+			check: func(g gomega.Gomega, m *commonv1.MessagingSpec) {
+				g.Expect(m.TLS).To(gomega.BeNil())
+			},
+		},
+		{
+			name: "the brownfield secretRef key stays empty",
+			input: &commonv1.MessagingSpec{
+				SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
+				TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
+			},
+			check: func(g gomega.Gomega, m *commonv1.MessagingSpec) {
+				g.Expect(m.SecretRef.Key).To(gomega.BeEmpty())
+				g.Expect(m.TLS.CABundleSecretRef.Key).To(gomega.Equal("ca.crt"))
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validNeutronMetadataAgent()
+			obj.Spec.Messaging = tc.input
+
+			g.Expect((&NeutronMetadataAgentWebhook{}).Default(context.Background(), obj)).To(gomega.Succeed())
+
+			tc.check(g, obj.Spec.Messaging)
+		})
+	}
+}
+
 // spec.logging is materialized so downstream reconciler code dereferences it
 // unconditionally.
 func TestNeutronMetadataAgentDefault_MaterializesLogging(t *testing.T) {
@@ -145,6 +215,17 @@ func TestNeutronMetadataAgentValidateCreate_AcceptedShapes(t *testing.T) {
 			mutate: func(o *NeutronMetadataAgent) {
 				o.Spec.Messaging = &commonv1.MessagingSpec{
 					SecretRef: &commonv1.SecretRefSpec{Name: "neutron-transport-url", Key: "transport_url"},
+				}
+			},
+		},
+		{
+			name: "brownfield messaging with a named CA bundle",
+			mutate: func(o *NeutronMetadataAgent) {
+				o.Spec.Messaging = &commonv1.MessagingSpec{
+					SecretRef: &commonv1.SecretRefSpec{Name: "neutron-transport-url", Key: "transport_url"},
+					TLS: &commonv1.MessagingTLSSpec{
+						CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+					},
 				}
 			},
 		},
@@ -266,6 +347,17 @@ func TestNeutronMetadataAgentValidateCreate_RejectionTable(t *testing.T) {
 			name:    "neither messaging mode set rejected",
 			mutate:  func(o *NeutronMetadataAgent) { o.Spec.Messaging = &commonv1.MessagingSpec{} },
 			wantSub: "exactly one of clusterRef or secretRef must be set",
+		},
+		{
+			name: "messaging tls without a CA bundle name rejected",
+			mutate: func(o *NeutronMetadataAgent) {
+				o.Spec.Messaging = &commonv1.MessagingSpec{
+					ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
+					TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Key: "ca.crt"}},
+				}
+			},
+			wantSub: "spec.messaging.tls.caBundleSecretRef.name: Required value: " +
+				"caBundleSecretRef.name must be set when spec.messaging.tls is configured",
 		},
 		{
 			name:    "zero novaMetadata port rejected",
