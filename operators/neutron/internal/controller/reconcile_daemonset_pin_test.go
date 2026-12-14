@@ -786,9 +786,210 @@ status:
   numberReady: 0
 `
 
+// pinMessagingTLSAgent names a brownfield bus that uses TLS, the configuration
+// in which the agent container mounts the broker CA bundle the rendered
+// ssl_ca_file names.
+func pinMessagingTLSAgent() *neutronv1alpha1.NeutronMetadataAgent {
+	cr := validAgent()
+	cr.Spec.Messaging = &commonv1.MessagingSpec{
+		SecretRef: &commonv1.SecretRefSpec{Name: "external-bus", Key: "transport_url"},
+		TLS: &commonv1.MessagingTLSSpec{
+			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		},
+	}
+	return cr
+}
+
+// pinMessagingTLSDaemonSetGolden is the agent whose bus uses TLS: the
+// transport-URL env var and annotation, and the rabbitmq-ca volume mounted
+// read-only at /etc/rabbitmq-ca on the agent container alone.
+const pinMessagingTLSDaemonSetGolden = `metadata:
+  labels:
+    app.kubernetes.io/component: metadata-agent
+    app.kubernetes.io/instance: neutron-metadata
+    app.kubernetes.io/managed-by: neutronmetadataagent-operator
+    app.kubernetes.io/name: neutronmetadataagent
+  name: neutron-metadata-metadata-agent
+  namespace: openstack
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: metadata-agent
+      app.kubernetes.io/instance: neutron-metadata
+      app.kubernetes.io/name: neutronmetadataagent
+  template:
+    metadata:
+      annotations:
+        neutron.c5c3.io/transport-url-hash: c3d4e5
+      labels:
+        app.kubernetes.io/component: metadata-agent
+        app.kubernetes.io/instance: neutron-metadata
+        app.kubernetes.io/managed-by: neutronmetadataagent-operator
+        app.kubernetes.io/name: neutronmetadataagent
+    spec:
+      containers:
+      - command:
+        - neutron-ovn-metadata-agent
+        - --config-file
+        - /etc/neutron/neutron_ovn_metadata_agent.ini
+        env:
+        - name: OS_DEFAULT__TRANSPORT_URL
+          valueFrom:
+            secretKeyRef:
+              key: transport_url
+              name: neutron-metadata-transport-url
+        image: ghcr.io/c5c3/neutron:2026.1
+        imagePullPolicy: Always
+        name: metadata-agent
+        readinessProbe:
+          exec:
+            command:
+            - test
+            - -S
+            - /var/lib/neutron/metadata_proxy
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 5
+        resources:
+          limits:
+            memory: 2Gi
+          requests:
+            cpu: 230m
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: true
+          privileged: true
+          readOnlyRootFilesystem: true
+          runAsNonRoot: false
+          runAsUser: 0
+        volumeMounts:
+        - mountPath: /run/openvswitch
+          name: run-ovs
+        - mountPath: /run/netns
+          mountPropagation: Bidirectional
+          name: run-netns
+        - mountPath: /etc/neutron
+          name: config
+          readOnly: true
+        - mountPath: /etc/ovn/tls
+          name: ovn-tls
+          readOnly: true
+        - mountPath: /var/lib/neutron
+          name: state
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /etc/rabbitmq-ca
+          name: rabbitmq-ca
+          readOnly: true
+      dnsPolicy: ClusterFirstWithHostNet
+      hostNetwork: true
+      initContainers:
+      - command:
+        - /bin/sh
+        - -c
+        - |
+          if [ -z "${OVN_SB_CONNECTION:-}" ]; then
+            echo "OVN_SB_CONNECTION is not set" >&2
+            exit 1
+          fi
+          ovs_query='["Open_vSwitch",{"op":"select","table":"Open_vSwitch","where":[],"columns":["external_ids"]}]'
+          last=
+          say() { if [ "$1" != "$last" ]; then echo "$1"; last=$1; fi; }
+          while :; do
+            id=$(ovsdb-client --timeout=5 transact unix:/run/openvswitch/db.sock "$ovs_query" 2>/dev/null |
+              sed -n 's/.*\["system-id", *"\([0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}\)"\].*/\1/p')
+            if [ -z "$id" ]; then
+              say "waiting for the chassis to write its system-id into the local Open vSwitch database"
+            elif ovsdb-client --timeout=5 --no-leader-only -p /etc/ovn/tls/tls.key -c /etc/ovn/tls/tls.crt -C /etc/ovn/tls/ca.crt \
+              transact "$OVN_SB_CONNECTION" \
+              '["OVN_Southbound",{"op":"select","table":"Chassis_Private","where":[["name","==","'"$id"'"]],"columns":["name"]}]' \
+              2>/dev/null | grep -q "\"name\": *\"$id\""; then
+              echo "chassis $id is registered in the Southbound database"
+              exit 0
+            else
+              say "waiting for chassis $id to register in the Southbound database"
+            fi
+            sleep 2
+          done
+        env:
+        - name: OVN_SB_CONNECTION
+          value: ssl:10.96.0.21:6642
+        image: ghcr.io/c5c3/neutron:2026.1
+        imagePullPolicy: Always
+        name: wait-for-chassis
+        resources:
+          limits:
+            memory: 2Gi
+          requests:
+            cpu: 230m
+            memory: 2Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsGroup: 42424
+          runAsNonRoot: true
+          runAsUser: 42424
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /run/openvswitch
+          name: run-ovs
+        - mountPath: /etc/ovn/tls
+          name: ovn-tls
+          readOnly: true
+      nodeSelector:
+        openstack.c5c3.io/chassis: "true"
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      tolerations:
+      - effect: NoSchedule
+        key: openstack.c5c3.io/network
+        operator: Exists
+      volumes:
+      - hostPath:
+          path: /run/openvswitch
+          type: DirectoryOrCreate
+        name: run-ovs
+      - hostPath:
+          path: /run/netns
+          type: DirectoryOrCreate
+        name: run-netns
+      - configMap:
+          name: neutron-metadata-config-abcdef12
+        name: config
+      - name: ovn-tls
+        secret:
+          secretName: ovn-client
+      - emptyDir: {}
+        name: state
+      - emptyDir: {}
+        name: tmp
+      - name: rabbitmq-ca
+        secret:
+          defaultMode: 292
+          items:
+          - key: ca.crt
+            path: ca.crt
+          secretName: rabbitmq-ca
+  updateStrategy:
+    rollingUpdate:
+      maxUnavailable: 1
+    type: RollingUpdate
+status:
+  currentNumberScheduled: 0
+  desiredNumberScheduled: 0
+  numberMisscheduled: 0
+  numberReady: 0
+`
+
 // TestPinAgentDaemonSet pins the metadata-agent DaemonSet across the defaulted
 // CR, the one that names both optional blocks, the one that names its own
-// resources, and the one that sets spec.bgp.
+// resources, the one that sets spec.bgp, and the one whose bus uses TLS.
 func TestPinAgentDaemonSet(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -816,6 +1017,12 @@ func TestPinAgentDaemonSet(t *testing.T) {
 			name:   "bgp",
 			cr:     pinBGPAgent,
 			golden: pinBGPAgentDaemonSetGolden,
+		},
+		{
+			name:   "messaging-tls",
+			cr:     pinMessagingTLSAgent,
+			digest: "c3d4e5",
+			golden: pinMessagingTLSDaemonSetGolden,
 		},
 	}
 
