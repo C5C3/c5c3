@@ -49,6 +49,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/cinder/internal/testutil"
@@ -236,6 +237,7 @@ func eventuallyExists(
 	timeout time.Duration,
 ) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for %s %s", what, key.Name))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() error {
@@ -260,6 +262,7 @@ func waitForCinderCondition(t testing.TB, ctx context.Context, c client.Client, 
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Cinder condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -302,6 +305,7 @@ func waitForBackendCondition(t testing.TB, ctx context.Context, c client.Client,
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for backend condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -330,6 +334,7 @@ func waitForBackupBackendCondition(t testing.TB, ctx context.Context, c client.C
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for backup backend condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -584,6 +589,7 @@ func waitForCinderReadyWithWorkloads(t testing.TB, ctx context.Context, mgmt, ch
 	cinderKey types.NamespacedName, keys []client.ObjectKey, timeout time.Duration,
 ) {
 	t.Helper()
+	defer timing.Track(t, "wait for Cinder Ready with workloads")()
 	g := NewGomegaWithT(t)
 
 	var observed []metav1.Condition
@@ -1250,6 +1256,7 @@ func waitForUpgradePhase(t testing.TB, ctx context.Context, c client.Client, key
 	expected commonv1.UpgradePhase,
 ) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for upgrade phase %s", expected))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() commonv1.UpgradePhase {

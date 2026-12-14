@@ -19,6 +19,12 @@ endif
 # controller-gen generates deepcopy functions, CRD manifests, and webhook configs.
 CONTROLLER_GEN ?= controller-gen
 
+# test-integration keeps its go test -v logs here; test-timing-report renders
+# them, with the chainsaw reports under _output/reports, as md or html.
+TEST_TIMING_DIR ?= _output/test-timing
+TEST_TIMING_FORMAT ?= md
+TEST_TIMING_TOP ?= 20
+
 # setup-envtest downloads kubebuilder assets for envtest integration tests.
 # Default resolves via GOPATH so local runs work without manually exporting GOBIN.
 SETUP_ENVTEST ?= $(shell go env GOPATH)/bin/setup-envtest
@@ -1527,12 +1533,22 @@ install-test-deps:
 # test-integration timeout-minutes) so a hung suite panics with a goroutine
 # dump instead of being killed silently by the runner. The c5c3 controller
 # envtest suite alone runs ~22m.
+# go test runs with -v, and its output is also kept in
+# $(TEST_TIMING_DIR)/integration-<operator>.log for make test-timing-report:
+# the test durations and the [timing] task lines of
+# internal/common/testutil/timing. The exit code passes through a file
+# because a pipeline returns the status of tee.
 test-integration:
 	@KUBEBUILDER_ASSETS=$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path) && export KUBEBUILDER_ASSETS && \
 	echo "KUBEBUILDER_ASSETS=$$KUBEBUILDER_ASSETS" && \
+	mkdir -p $(TEST_TIMING_DIR) && \
 	for op in $(OPERATORS); do \
 		echo "Integration-testing operators/$$op module..."; \
-		go test -tags=integration -timeout=30m -coverprofile=cover-integration-$$op.out ./operators/$$op/... || exit 1; \
+		log="$(TEST_TIMING_DIR)/integration-$$op.log"; \
+		{ go test -v -tags=integration -timeout=30m -coverprofile=cover-integration-$$op.out ./operators/$$op/... 2>&1; \
+		  echo $$? >"$$log.rc"; } | tee "$$log"; \
+		rc=$$(cat "$$log.rc"); rm -f "$$log.rc"; \
+		[ "$$rc" -eq 0 ] || exit "$$rc"; \
 	done
 
 .PHONY: test-integration-common
@@ -1543,4 +1559,23 @@ test-integration-common:
 	@KUBEBUILDER_ASSETS=$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path) && export KUBEBUILDER_ASSETS && \
 	echo "KUBEBUILDER_ASSETS=$$KUBEBUILDER_ASSETS" && \
 	echo "Integration-testing internal/common module..." && \
-	go test -tags=integration -timeout=20m -coverprofile=cover-integration-common.out ./internal/common/...
+	mkdir -p $(TEST_TIMING_DIR) && \
+	log="$(TEST_TIMING_DIR)/integration-common.log" && \
+	{ go test -v -tags=integration -timeout=20m -coverprofile=cover-integration-common.out ./internal/common/... 2>&1; \
+	  echo $$? >"$$log.rc"; } | tee "$$log"; \
+	rc=$$(cat "$$log.rc"); rm -f "$$log.rc"; exit "$$rc"
+
+.PHONY: test-timing-report
+# test-timing-report renders the execution times of the last integration and
+# e2e runs by test and task: the go test -v logs make test-integration and
+# make test-integration-common keep under $(TEST_TIMING_DIR), and the chainsaw
+# JUnit reports the e2e suites write to _output/reports. JUNIT-STEP reports
+# break a test down by step. Overlapping tasks are not added up.
+# Usage: make test-timing-report [TEST_TIMING_FORMAT=html] [TEST_TIMING_TOP=0]
+test-timing-report:
+	@inputs="$(wildcard $(TEST_TIMING_DIR)/*.log _output/reports)"; \
+	[ -n "$$inputs" ] || { echo "no go test logs in $(TEST_TIMING_DIR) and no _output/reports; run make test-integration or an e2e suite first" >&2; exit 1; }; \
+	mkdir -p $(TEST_TIMING_DIR) && \
+	python3 hack/test-timing-report.py --format $(TEST_TIMING_FORMAT) --top $(TEST_TIMING_TOP) \
+		--output $(TEST_TIMING_DIR)/report.$(TEST_TIMING_FORMAT) $$inputs && \
+	echo "Wrote $(TEST_TIMING_DIR)/report.$(TEST_TIMING_FORMAT)"

@@ -45,6 +45,8 @@ spec:
     parallel: 1
 
   # ── Report ──────────────────────────────────────────────────────────────
+  # JUNIT-TEST, not the JUNIT-STEP of the other suites: hack/ci-junit-failed-suites.py
+  # reads the suite directory out of the testsuite name this format writes.
   report:
     format: JUNIT-TEST
     name: chainsaw-chaos-report

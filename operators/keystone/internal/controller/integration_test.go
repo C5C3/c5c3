@@ -53,6 +53,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -346,6 +347,7 @@ func createPrerequisites(t testing.TB, ctx context.Context, c client.Client, ns 
 // expected status, or the timeout is reached. Returns the condition.
 func waitForCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expectedStatus metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Keystone condition %s=%s", condType, expectedStatus))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -3120,6 +3122,7 @@ func TestIntegration_FinalizerBrownfieldDeletion(t *testing.T) {
 // fails the Eventually assertion.
 func eventuallyFindKeystoneEvent(t testing.TB, ctx context.Context, c client.Client, ks *keystonev1alpha1.Keystone, reason, eventType string) corev1.Event {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Keystone event %s", reason))()
 	g := NewGomegaWithT(t)
 
 	var match corev1.Event
@@ -5332,6 +5335,7 @@ func TestIntegration_PasswordRotation_DisableTearsDownAllResources(t *testing.T)
 // reaches the expected status, returning the condition.
 func waitForBackendCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expectedStatus metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for backend condition %s=%s", condType, expectedStatus))()
 	g := NewGomegaWithT(t)
 	var match *metav1.Condition
 	g.Eventually(func() bool {
@@ -5884,6 +5888,7 @@ func integrationFernetImport(t testing.TB, ns string) *corev1.Secret {
 // waitForConditionReason polls the Keystone until condType carries reason.
 func waitForConditionReason(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType, reason string) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Keystone condition %s reason %s", condType, reason))()
 	NewGomegaWithT(t).Eventually(func() string {
 		ks := &keystonev1alpha1.Keystone{}
 		if err := c.Get(ctx, key, ks); err != nil {

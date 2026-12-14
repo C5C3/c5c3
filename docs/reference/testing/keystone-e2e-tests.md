@@ -86,7 +86,7 @@ All tests use the shared configuration at `tests/e2e/chainsaw-config.yaml`:
 | `timeouts.exec` | 30s | Script execution timeout |
 | `execution.parallel` | 4 | Maximum concurrent test suites |
 | `execution.failFast` | true | Stop on first failure |
-| `report.format` | JUNIT-TEST | JUnit XML output for CI |
+| `report.format` | JUNIT-STEP | JUnit XML output for CI, one testcase per step with its duration |
 | `report.path` | `_output/reports` | Report directory |
 
 Individual test suites override the assert timeout to 5 minutes (`5m`) to accommodate

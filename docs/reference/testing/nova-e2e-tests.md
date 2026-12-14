@@ -356,7 +356,7 @@ use their own configuration at `tests/e2e-nova-libvirt/chainsaw-config.yaml`.
 | `timeouts.exec` | 30s | Script execution timeout |
 | `execution.parallel` | 4 | Maximum concurrent test suites; CI passes `--parallel 2` |
 | `execution.failFast` | true | Stop on first failure |
-| `report.format` | JUNIT-TEST | JUnit XML output for CI |
+| `report.format` | JUNIT-STEP | JUnit XML output for CI, one testcase per step with its duration |
 | `report.path` | `_output/reports` | Report directory |
 
 Most suites that wait for a Nova to become Ready set `timeouts.assert` to

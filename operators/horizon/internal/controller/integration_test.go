@@ -39,6 +39,7 @@ import (
 
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/horizon/internal/testutil"
@@ -210,6 +211,7 @@ func createTestNamespace(t testing.TB, ctx context.Context, c client.Client) str
 // the expected status, or the timeout is reached. Returns the condition.
 func waitForCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expectedStatus metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Horizon condition %s=%s", condType, expectedStatus))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
