@@ -34,7 +34,12 @@
 #     namespace-scoped OpenBao paths by COPYING the shared standalone values, then
 #     provisions this namespace's per-tenant store via setup-eso-tenant.sh.
 #
-#   - Zero-PSS-violation event scan (Step 5): the parent controller emits a
+#   - Manual db-clean run (Step 5): the clean-up CronJob fires once a day, so
+#     the step checks that its pod template carries the three TCP keepalive
+#     sysctls and runs it by hand; the pod it admits is the one the schedule
+#     would have produced.
+#
+#   - Zero-PSS-violation event scan (Step 6): the parent controller emits a
 #     `FailedCreate` event with the violation listed verbatim when PSS rejects
 #     a Pod, so a zero-match scan on `violates PodSecurity "restricted:latest"`
 #     is the explicit regression net for any future reconciler that forgets the
@@ -217,7 +222,7 @@ spec:
           metadata:
             name: barbican-pss
             namespace: barbican-pss-restricted-test
-    catch:
+    catch: &pss-dump
     - script:
         content: |
           NS=barbican-pss-restricted-test
@@ -239,7 +244,41 @@ spec:
           done
           echo "=== Operator pod logs ==="
           kubectl logs -n barbican-system -l app.kubernetes.io/name=barbican-operator --all-containers --tail=100 2>&1 || true
-  # ── Step 5: Assert zero PSS-violation FailedCreate events ──────────────
+  # ── Step 5: Run the db-clean CronJob by hand under the profile ─────────
+  # The clean-up runs daily at 00:01, so a scheduled firing would never fall
+  # inside a test run. `kubectl create job --from=cronjob` copies the jobTemplate
+  # the operator rendered, so the pod that is admitted here is the one the
+  # schedule would have produced. The script first compares the template's
+  # sysctls with the three TCP keepalive entries every database Job pod
+  # carries, which Pod Security admits from policy version 1.29 on; the
+  # FailedCreate scan in Step 6 then covers this pod too.
+  - try:
+    - script:
+        shell: bash
+        timeout: 3m
+        content: |
+          set -euo pipefail
+          NS=barbican-pss-restricted-test
+          WANT='[{"name":"net.ipv4.tcp_keepalive_time","value":"60"},{"name":"net.ipv4.tcp_keepalive_intvl","value":"10"},{"name":"net.ipv4.tcp_keepalive_probes","value":"6"}]'
+          GOT=$(kubectl get cronjob barbican-pss-db-clean -n "$NS" -o json \
+            | jq -c '.spec.jobTemplate.spec.template.spec.securityContext.sysctls')
+          if [ "$GOT" != "$WANT" ]; then
+            echo "FAIL: the db-clean pod template carries the sysctls $GOT, want $WANT"
+            exit 1
+          fi
+          kubectl create job barbican-pss-clean-now \
+            --from=cronjob/barbican-pss-db-clean -n "$NS"
+    - assert:
+        resource:
+          apiVersion: batch/v1
+          kind: Job
+          metadata:
+            name: barbican-pss-clean-now
+            namespace: barbican-pss-restricted-test
+          status:
+            succeeded: 1
+    catch: *pss-dump
+  # ── Step 6: Assert zero PSS-violation FailedCreate events ──────────────
   # PSS admission rejection emits a `FailedCreate` event on the Pod's parent
   # (Deployment/Job) with the violation listed verbatim. A zero-match scan on
   # `violates PodSecurity "restricted:latest"` is the explicit regression net
