@@ -956,7 +956,9 @@ const (
 // every password comes from a secretKeyRef. freeze and catchup run one pod
 // (backoffLimit 0): a retry of either is the human's decision. The cutover
 // Jobs carry a deadline: databaseMoveCutoverDeadlineSeconds for freeze and
-// catchup, databaseMoveCopyDeadlineSeconds for the seed of DumpRestore.
+// catchup, databaseMoveCopyDeadlineSeconds for the seed of DumpRestore. Every
+// step's script opens a MariaDB connection, so every pod carries the
+// keepalive sysctls of a pod with a database connection.
 func (r *ControlPlaneReconciler) databaseMoveJob(cp *c5c3v1alpha1.ControlPlane, in *databaseMoveInputs, step string) *batchv1.Job {
 	script, env := databaseMoveScriptAndEnv(cp, in, step)
 	backoff := attachCheckBackoffLimit
@@ -971,6 +973,7 @@ func (r *ControlPlaneReconciler) databaseMoveJob(cp *c5c3v1alpha1.ControlPlane, 
 	case step == databaseMoveStepSeed && in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore:
 		j.Spec.ActiveDeadlineSeconds = ptr.To(databaseMoveCopyDeadlineSeconds)
 	}
+	database.ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
 	return j
 }
 
