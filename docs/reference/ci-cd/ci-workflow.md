@@ -58,6 +58,7 @@ them, the matrix and the sizing flag of the `changes` job.
 | [`e2e-controlplane-sso`](#e2e-controlplane-sso) | `.github/workflows/ci-e2e-controlplane-sso.yaml` | yes |
 | [`e2e-autoscaling`](#e2e-autoscaling) | `.github/workflows/ci-e2e-autoscaling.yaml` | yes |
 | [`e2e-external-keystone`](#e2e-external-keystone) | `.github/workflows/ci-e2e-external-keystone.yaml` | yes |
+| [`e2e-external-keystone-dumprestore`](#e2e-external-keystone-dumprestore) | `.github/workflows/ci-e2e-external-keystone.yaml` | yes |
 | [`e2e-brownfield-kolla`](#e2e-brownfield-kolla) | `.github/workflows/ci-e2e-brownfield-kolla.yaml` | no |
 | [`e2e-multicluster`](#e2e-multicluster) | `.github/workflows/ci-e2e-multicluster.yaml` | yes |
 | [`e2e-orders-multicluster`](#e2e-orders-multicluster) | `.github/workflows/ci-e2e-orders-multicluster.yaml` | yes |
@@ -132,12 +133,16 @@ images and charts are published regardless of which files the tagged commit touc
 A scheduled or dispatched run is the nightly run of #1388. It runs `changes`,
 `test-shell`, `build-e2e-images`, the seven [`e2e-chaos`](#e2e-chaos) matrix entries,
 the random chaos run [`e2e-chaos-random`](#e2e-chaos-random) of #1395, the
-brownfield Kolla job [`e2e-brownfield-kolla`](#e2e-brownfield-kolla) of #1951 and
-`cleanup-e2e-tags`. On a schedule [`report-nightly-chaos`](#report-nightly-chaos)
-files what went red in the chaos jobs, and
+brownfield Kolla job [`e2e-brownfield-kolla`](#e2e-brownfield-kolla) of #1951, the
+`DumpRestore` job
+[`e2e-external-keystone-dumprestore`](#e2e-external-keystone-dumprestore) of #1950
+and `cleanup-e2e-tags`. On a schedule [`report-nightly-chaos`](#report-nightly-chaos)
+files what went red in the chaos jobs,
 [`report-nightly-brownfield-kolla`](#report-nightly-brownfield-kolla) files a red
-brownfield Kolla job. Every other job keeps its `pull_request` or `push` guard and
-skips.
+brownfield Kolla job, and
+[`report-nightly-external-keystone-dumprestore`](#report-nightly-external-keystone-dumprestore)
+files a red `DumpRestore` job. Every other job keeps its `pull_request` or `push`
+guard and skips.
 
 The operator upgrade suites run after a push to `main` from a workflow of their own.
 When the CI or the Build Images run of such a push succeeds,
@@ -293,9 +298,10 @@ same permissions at its top level; it can lower them, never raise them:
 | Job | Additional Permissions | Reason |
 | --- | --- | --- |
 | `build-e2e-images` | `packages: write` | Push the E2E images to GHCR under run-scoped tags |
-| `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-brownfield-kolla`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` | `packages: read` | Pull the E2E images from GHCR |
+| `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-external-keystone-dumprestore`, `e2e-brownfield-kolla`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` | `packages: read` | Pull the E2E images from GHCR |
 | `report-nightly-chaos` | `issues: write`, `actions: read` | List the jobs of the nightly chaos run and file what went red on tracking issues |
 | `report-nightly-brownfield-kolla` | `issues: write`, `actions: read` | List the jobs of the nightly run and file a red `e2e-brownfield-kolla` job on its tracking issue |
+| `report-nightly-external-keystone-dumprestore` | `issues: write` | File a red `e2e-external-keystone-dumprestore` job on its tracking issue |
 | `cleanup-e2e-tags` | `packages: write` | Delete the run-scoped tags from GHCR |
 | `build-and-push` | `packages: write` | Push per-platform operator image digests to GHCR |
 | `merge-operator-images` | `packages: write`, `id-token: write` | Push final multi-arch operator image manifest list; sign its digest with cosign keyless signing through Sigstore OIDC |
@@ -305,19 +311,20 @@ same permissions at its top level; it can lower them, never raise them:
 
 ## Job Dependency DAG
 
-The workflow defines 46 jobs. `changes` and `test-shell` run on every event. The
+The workflow defines 48 jobs. `changes` and `test-shell` run on every event. The
 gate, test and E2E jobs carry a `github.event_name == 'pull_request'` guard.
-`build-e2e-images`, `e2e-chaos`, `e2e-chaos-random` and `e2e-brownfield-kolla`
-also run on a `schedule` or `workflow_dispatch` event, the nightly run, and
-`report-nightly-chaos` and `report-nightly-brownfield-kolla` run on a `schedule`
-event alone. `cleanup-e2e-tags` follows `build-e2e-images`. The publish and release jobs
+`build-e2e-images`, `e2e-chaos`, `e2e-chaos-random`, `e2e-brownfield-kolla` and
+`e2e-external-keystone-dumprestore` also run on a `schedule` or
+`workflow_dispatch` event, the nightly run, and `report-nightly-chaos`,
+`report-nightly-brownfield-kolla` and `report-nightly-external-keystone-dumprestore`
+run on a `schedule` event alone. `cleanup-e2e-tags` follows `build-e2e-images`. The publish and release jobs
 run on push events only.
 
 The figure groups the jobs into stages and draws the order of the stages. The
 table lists every job with its stage and its `needs:` list, and links the
 section that describes the job.
 
-![The jobs of the CI workflow, grouped into stages. The job changes works out what a run has to do, and every job of the two events needs it. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-brownfield-kolla, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure, and report-nightly-brownfield-kolla follows e2e-brownfield-kolla on a schedule only. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a push to main or of a v* tag, build-and-push and merge-operator-images publish the operator images, helm-push and helm-push-target-cluster publish the charts, and github-release follows both for a v* tag.](../../diagrams/ci-stage-overview.svg)
+![The jobs of the CI workflow, grouped into stages. The job changes works out what a run has to do, and every job of the two events needs it. test-shell needs no job and runs on every event. On a pull request the gates come first: lint, shellcheck, test, test-integration, verify-codegen, verify-invalid-cr-fixtures and chainsaw-lint. The image build, build-e2e-images, needs each of them. The E2E fan-out needs the image build: e2e-operator, e2e-operator-upgrade, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-external-keystone-dumprestore, e2e-brownfield-kolla, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt and keystone-pressure. On a schedule only, report-nightly-brownfield-kolla follows e2e-brownfield-kolla and report-nightly-external-keystone-dumprestore follows e2e-external-keystone-dumprestore. e2e-chaos follows e2e-operator, the random chaos run e2e-chaos-random follows the image build, and report-nightly-chaos follows both on a schedule only. The infrastructure suites e2e-infra and e2e-bgp-fabric need only changes. tempest follows e2e-chaos and e2e-infra, and cleanup-e2e-tags runs last. No other job needs the checks format-check, feature-ids, review-markers, actionlint, zizmor, test-race, govulncheck, docs, docs-overlay and helm-validate. On a push to main or of a v* tag, build-and-push and merge-operator-images publish the operator images, helm-push and helm-push-target-cluster publish the charts, and github-release follows both for a v* tag.](../../diagrams/ci-stage-overview.svg)
 
 | Job | Stage | `needs` |
 | --- | --- | --- |
@@ -352,6 +359,8 @@ section that describes the job.
 | [`e2e-controlplane-sso`](#e2e-controlplane-sso) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`e2e-autoscaling`](#e2e-autoscaling) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`e2e-external-keystone`](#e2e-external-keystone) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
+| [`e2e-external-keystone-dumprestore`](#e2e-external-keystone-dumprestore) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
+| [`report-nightly-external-keystone-dumprestore`](#report-nightly-external-keystone-dumprestore) | E2E fan-out | `changes`, `build-e2e-images`, `e2e-external-keystone-dumprestore` |
 | [`e2e-brownfield-kolla`](#e2e-brownfield-kolla) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`report-nightly-brownfield-kolla`](#report-nightly-brownfield-kolla) | E2E fan-out | `changes`, `build-e2e-images`, `e2e-brownfield-kolla` |
 | [`e2e-multicluster`](#e2e-multicluster) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
@@ -361,7 +370,7 @@ section that describes the job.
 | [`e2e-bgp-fabric`](#e2e-bgp-fabric) | Infrastructure suite | `changes` |
 | [`keystone-pressure`](#keystone-pressure) | E2E fan-out | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `chainsaw-lint`, `build-e2e-images` |
 | [`tempest`](#tempest) | Tempest | `changes`, `build-e2e-images`, `e2e-infra`, `e2e-operator`, `e2e-chaos`, `e2e-prometheus` |
-| [`cleanup-e2e-tags`](#cleanup-e2e-tags) | Cleanup | `changes`, `build-e2e-images`, `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-brownfield-kolla`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` |
+| [`cleanup-e2e-tags`](#cleanup-e2e-tags) | Cleanup | `changes`, `build-e2e-images`, `e2e-operator`, `e2e-operator-upgrade`, `e2e-chaos`, `e2e-chaos-random`, `e2e-prometheus`, `e2e-controlplane`, `e2e-controlplane-sso`, `e2e-autoscaling`, `e2e-external-keystone`, `e2e-external-keystone-dumprestore`, `e2e-brownfield-kolla`, `e2e-multicluster`, `e2e-orders-multicluster`, `e2e-ovn-overlay`, `e2e-nova-libvirt`, `keystone-pressure`, `tempest` |
 | [`build-and-push`](#build-and-push) | Publish images | `changes` |
 | [`merge-operator-images`](#merge-operator-images) | Publish images | `changes`, `build-and-push` |
 | [`helm-push`](#helm-push) | Publish charts | `changes` |
@@ -410,8 +419,8 @@ only the `ci:measure-sizing` label sets it. On a push to `main` the script sets
 `go_common` or `publish_legacy` class changed, otherwise the operators whose own
 class or `image_<op>` class changed. A `schedule` or `workflow_dispatch` event
 ignores every class and label: `e2e-chaos`, `e2e-chaos-random`,
-`e2e-brownfield-kolla` and `build-e2e-images` are `true`, every other flag is
-`false`, the change sets are `[]`, and the three matrices
+`e2e-brownfield-kolla`, `e2e-external-keystone-dumprestore` and
+`build-e2e-images` are `true`, every other flag is `false`, the change sets are `[]`, and the three matrices
 hold `__none__`. That case runs last, so neither a tag ref nor the push case
 undoes it.
 [Change classes and labels](#change-classes-and-labels) describes the classes
@@ -438,6 +447,7 @@ The flags come first. Each one is `true` or `false`:
 | `e2e-controlplane` | Gates `e2e-controlplane` |
 | `e2e-controlplane-sso` | Gates `e2e-controlplane-sso` |
 | `e2e-external-keystone` | Gates `e2e-external-keystone` |
+| `e2e-external-keystone-dumprestore` | Gates `e2e-external-keystone-dumprestore`. Only the night, `ci:full` and a `v*` tag push set it |
 | `e2e-autoscaling` | Gates `e2e-autoscaling` |
 | `e2e-multicluster` | Gates `e2e-multicluster` |
 | `e2e-orders-multicluster` | Gates `e2e-orders-multicluster` |
@@ -1639,9 +1649,10 @@ job listing and the JUnit reports of the entries and the random run.
 **Condition:** `always() && github.event_name == 'schedule'`. It runs on a green
 night too, for the step summary, and never on a dispatch, as in `flux-path.yaml`.
 **Permissions:** `contents: read`, `issues: write`, `actions: read`. It and
-[report-nightly-brownfield-kolla](#report-nightly-brownfield-kolla) are the only
-jobs of the workflow that hold `issues: write`, and both run on `ubuntu-latest`,
-so no `self-hosted` job can write an issue.
+[report-nightly-brownfield-kolla](#report-nightly-brownfield-kolla) and
+[report-nightly-external-keystone-dumprestore](#report-nightly-external-keystone-dumprestore)
+are the only jobs of the workflow that hold `issues: write`, and all three run on
+`ubuntu-latest`, so no `self-hosted` job can write an issue.
 
 The job runs on `ubuntu-latest` with `timeout-minutes: 10`.
 
@@ -1681,7 +1692,11 @@ the `multinode` entry, `e2e-chaos (multinode, ...`, and its artifact
 `e2e-chaos-junit-report-multinode` reach the report like every entry's. The job
 `e2e-brownfield-kolla` runs on the night as well, and the script leaves every job
 named `e2e-brownfield-kolla / <job>` out of the total and the table
-(`BUDGET_EXEMPT_RE`), so its minutes count against no budget.
+(`BUDGET_EXEMPT_RE`), so its minutes count against no budget. The `DumpRestore`
+job `e2e-external-keystone-dumprestore` of #1950 has no such exemption. The job
+does not wait for it, so its job
+`e2e-external-keystone-dumprestore / e2e-external-keystone` counts against the 780
+minutes when it completed before the listing.
 
 ### e2e-ovn-overlay
 
@@ -2197,11 +2212,67 @@ upstream rebuild, the same digests at a regression.
 `hack/keystone-preflight.py`, which Block 2c of the suite runs against the
 fixture, `operators/keystone/**`, because Block 10 deploys a Keystone that
 adopts the fixture's database and keys, and `tests/e2e-brownfield-kolla/load.py`,
-the load generator Block 11 runs through the takeover. The rest of
+the load generator Blocks 11 and 12 run through the takeover and the database
+move. The rest of
 `tests/e2e-brownfield-kolla/**` stays out of the class. `internal/common/**` is not in the
 class, so a shared Go change does not schedule this job, as it does not
 schedule the other ControlPlane jobs. The `ci:controlplane` label also
 schedules the job, and `ci:full` forces it on.
+
+Block 12 of the suite moves the database of the taken-over Keystone into a
+managed MariaDB and its cache to a managed Memcached (#1950). The called workflow
+takes the input `database-move-method`, `Replication` by default, and hands it to
+the suite as `DATABASE_MOVE_METHOD`. This job passes no input and so moves by
+replication; [e2e-external-keystone-dumprestore](#e2e-external-keystone-dumprestore)
+passes `DumpRestore`. The JUnit report of `Replication` uploads as
+`e2e-external-keystone-junit-report`, and that of `DumpRestore` as
+`e2e-external-keystone-dumprestore-junit-report`, so the two jobs of one run keep
+their reports apart.
+
+### e2e-external-keystone-dumprestore
+
+Runs the suite of [e2e-external-keystone](#e2e-external-keystone) again with the
+input `database-move-method: DumpRestore` (#1950). Block 12 then moves the
+unchanged fixture by a dump of the frozen source and a restore into the managed
+MariaDB, where `e2e-external-keystone` moves it by replication. The runner, the
+wall of 90 minutes, the images and the steps are those of `e2e-external-keystone`.
+
+**Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
+**Condition:** Runs on a `pull_request`, `schedule` or `workflow_dispatch` event
+when `e2e-external-keystone-dumprestore == 'true'`, the upstream
+`build-e2e-images` job succeeded, and no dependency failed or was cancelled.
+**Permissions:** `contents: read`, `packages: read`.
+
+No path and no label but `ci:full` set the flag; the night and a `v*` tag push set
+it too. On the night `e2e-external-keystone` does not run, so this job is the
+night's only run of the suite, and
+[report-nightly-external-keystone-dumprestore](#report-nightly-external-keystone-dumprestore)
+files a red night of it. It runs on `self-hosted`, and when it completed before
+[report-nightly-chaos](#report-nightly-chaos) lists the run's jobs, its minutes
+count against that job's runner budget.
+
+### report-nightly-external-keystone-dumprestore
+
+Files a red night of
+[e2e-external-keystone-dumprestore](#e2e-external-keystone-dumprestore) on one
+tracking issue.
+
+**Dependencies:** `needs: [changes, build-e2e-images, e2e-external-keystone-dumprestore]`
+**Condition:** `always() && github.event_name == 'schedule' && needs.e2e-external-keystone-dumprestore.result != 'success'`.
+A green night and a dispatch file nothing, as in `flux-path.yaml`.
+**Permissions:** `contents: read`, `issues: write`. It runs on `ubuntu-latest`
+with `timeout-minutes: 5`.
+
+| Step | Action | Details |
+| --- | --- | --- |
+| 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
+| 2 | `Report the red night` | Runs `hack/ci-report-red-run.sh` with `REPORT_TITLE: Nightly External Keystone DumpRestore run is red`, `REPORT_RESULT` (the result of `e2e-external-keystone-dumprestore`), `RUN_URL` and `REPORT_SHA` |
+
+The script comments on the open `github-actions[bot]` issue of that title or
+opens one. The job writes no summary, so the body names the result, the run and
+the commit and points at the run log. The job runs without `continue-on-error`,
+so its result is its conclusion; one that a red `build-e2e-images` skipped
+reads `skipped` and is filed too.
 
 ### e2e-brownfield-kolla
 
@@ -2608,8 +2679,8 @@ intact for `merge-operator-images` (GH-312).
 **Dependencies:** `needs: [changes, build-e2e-images, e2e-operator,
 e2e-operator-upgrade, e2e-chaos, e2e-chaos-random, e2e-prometheus,
 e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone,
-e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt,
-keystone-pressure, tempest]`
+e2e-external-keystone-dumprestore, e2e-multicluster, e2e-orders-multicluster,
+e2e-ovn-overlay, e2e-nova-libvirt, keystone-pressure, tempest]`
 **Permissions:** `contents: read`, `packages: write`
 
 The job is `continue-on-error`: pruning is housekeeping, and a package whose only

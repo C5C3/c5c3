@@ -23,9 +23,16 @@
 #     10-minute wall, contents: read, issues: write and actions: read, the
 #     JUnit reports downloaded without failing the job, and the seven inputs
 #     of hack/ci-report-nightly-chaos.sh with a budget of 780 minutes;
-#   - no self-hosted job of ci.yaml holds issues: write, and the two report
-#     jobs, report-nightly-chaos and report-nightly-brownfield-kolla (#1951),
-#     are the only holders;
+#   - job report-nightly-external-keystone-dumprestore (#1950): after changes,
+#     build-e2e-images and e2e-external-keystone-dumprestore, only on a
+#     scheduled run whose leg did not succeed, on ubuntu-latest with a
+#     5-minute wall, contents: read and issues: write, and the six inputs of
+#     hack/ci-report-red-run.sh; the leg passes DumpRestore and uploads its
+#     JUnit report under a name of its own;
+#   - no self-hosted job of ci.yaml holds issues: write, and the three report
+#     jobs, report-nightly-chaos, report-nightly-external-keystone-dumprestore
+#     (#1950) and report-nightly-brownfield-kolla (#1951), are the only
+#     holders;
 #   - a copy whose concurrency group drops the event, a copy whose e2e-chaos job
 #     grants itself issues: write, and a copy whose report job runs on
 #     self-hosted fail the checks.
@@ -55,8 +62,10 @@ setup() {
 }
 
 REPORT_JOB="report-nightly-chaos"
+DUMPRESTORE_JOB="e2e-external-keystone-dumprestore"
+DUMPRESTORE_REPORT_JOB="report-nightly-external-keystone-dumprestore"
 # The jobs of ci.yaml that hold issues: write, in file order.
-ISSUE_WRITERS="$REPORT_JOB report-nightly-brownfield-kolla"
+ISSUE_WRITERS="$REPORT_JOB report-nightly-external-keystone-dumprestore report-nightly-brownfield-kolla"
 NIGHT_EVENTS="(github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&"
 
 # ---------------------------------------------------------------------------
@@ -225,6 +234,38 @@ check_report_job() {
           BUDGET_MINUTES: "780"' "$(step_env "$wf" "$REPORT_JOB" "Report the night")"
 }
 
+check_dumprestore_report_job() {
+  local wf="$1" job step
+  job="$(CI_YAML="$wf" job_block "$DUMPRESTORE_REPORT_JOB")"
+  assert_not_empty "the job exists" "$job"
+  assert_contains "it runs after the image build and the leg" "$job" \
+    "    needs: [changes, build-e2e-images, $DUMPRESTORE_JOB]"
+  assert_eq "on a scheduled run whose leg did not succeed, and on nothing else" \
+    "    if: always() && github.event_name == 'schedule' && needs.$DUMPRESTORE_JOB.result != 'success'" \
+    "$(grep -E '^    if:' <<<"$job")"
+  assert_contains "on ubuntu-latest" "$job" "    runs-on: ubuntu-latest"
+  assert_contains "with a 5-minute wall" "$job" "    timeout-minutes: 5"
+  assert_eq "it holds contents: read and issues: write" \
+    "      contents: read
+      issues: write" "$(permissions_of "$wf" "$DUMPRESTORE_REPORT_JOB")"
+
+  step="$(CI_YAML="$wf" job_step "$DUMPRESTORE_REPORT_JOB" "Report the red night")"
+  assert_contains "the report runs ci-report-red-run.sh" "$step" "run: hack/ci-report-red-run.sh"
+  assert_eq "with the six inputs of the script" \
+    '          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPORT_TITLE: Nightly External Keystone DumpRestore run is red
+          REPORT_RESULT: ${{ needs.e2e-external-keystone-dumprestore.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT_SHA: ${{ github.sha }}' "$(step_env "$wf" "$DUMPRESTORE_REPORT_JOB" "Report the red night")"
+
+  assert_contains "the leg moves the database with DumpRestore" "$(CI_YAML="$wf" job_block "$DUMPRESTORE_JOB")" \
+    "      database-move-method: DumpRestore"
+  assert_contains "and uploads its JUnit report under a name of its own" \
+    "$(CI_YAML="$wf" job_step "$DUMPRESTORE_JOB" "Upload JUnit report")" \
+    "name: \${{ inputs.database-move-method == 'Replication' && 'e2e-external-keystone-junit-report' || 'e2e-external-keystone-dumprestore-junit-report' }}"
+}
+
 check_issue_writers() {
   local wf="$1" job block writers=""
   for job in $(CI_YAML="$wf" job_names); do
@@ -237,8 +278,8 @@ check_issue_writers() {
         "$(grep -E '^    runs-on: self-hosted' <<<"$block")"
     fi
   done
-  assert_eq "the two report jobs alone hold issues: write" "$ISSUE_WRITERS" "$writers"
-  assert_eq "issues: write appears twice in ci.yaml" "2" "$(grep -cE '^ +issues: write$' "$wf" | tr -d ' ')"
+  assert_eq "the three report jobs alone hold issues: write" "$ISSUE_WRITERS" "$writers"
+  assert_eq "issues: write appears three times in ci.yaml" "3" "$(grep -cE '^ +issues: write$' "$wf" | tr -d ' ')"
 }
 
 # ---------------------------------------------------------------------------
@@ -258,6 +299,9 @@ check_issue_writers() {
 
   echo "Test: job $REPORT_JOB"
   check_report_job "$WORKFLOW"
+
+  echo "Test: job $DUMPRESTORE_REPORT_JOB"
+  check_dumprestore_report_job "$WORKFLOW"
 
   echo "Test: no self-hosted job writes issues"
   check_issue_writers "$WORKFLOW"

@@ -12,11 +12,13 @@ name: CI
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
   # The night: the nightly chaos run (#1388), every e2e-chaos leg and
-  # e2e-chaos-random (#1395), and the brownfield Kolla job e2e-brownfield-kolla
-  # (#1951) against main, and nothing else; it ends before Performance (01:30)
-  # and the Flux path (02:45). report-nightly-chaos files a red scheduled
-  # chaos night and report-nightly-brownfield-kolla a red brownfield Kolla
-  # job; a dispatch (gh workflow run ci.yaml --ref main) files nothing.
+  # e2e-chaos-random (#1395), the brownfield Kolla job e2e-brownfield-kolla
+  # (#1951) and the DumpRestore leg e2e-external-keystone-dumprestore (#1950)
+  # against main, and nothing else; it ends before Performance (01:30) and the
+  # Flux path (02:45). report-nightly-chaos files a red scheduled chaos night,
+  # report-nightly-brownfield-kolla a red brownfield Kolla job and
+  # report-nightly-external-keystone-dumprestore a red DumpRestore leg; a
+  # dispatch (gh workflow run ci.yaml --ref main) files nothing.
   schedule:
     - cron: "0 22 * * *"
   workflow_dispatch:
@@ -78,6 +80,7 @@ jobs:
       e2e-controlplane: ${{ steps.result.outputs.e2e-controlplane }}
       e2e-controlplane-sso: ${{ steps.result.outputs.e2e-controlplane-sso }}
       e2e-external-keystone: ${{ steps.result.outputs.e2e-external-keystone }}
+      e2e-external-keystone-dumprestore: ${{ steps.result.outputs.e2e-external-keystone-dumprestore }}
       e2e-autoscaling: ${{ steps.result.outputs.e2e-autoscaling }}
       e2e-multicluster: ${{ steps.result.outputs.e2e-multicluster }}
       e2e-orders-multicluster: ${{ steps.result.outputs.e2e-orders-multicluster }}
@@ -1111,6 +1114,52 @@ jobs:
     with:
       image-map: ${{ needs.build-e2e-images.outputs.image-map }}
 
+  # The same suite with a DumpRestore database move in Block 12 (#1950), on
+  # the night and under ci:full. e2e-external-keystone runs Replication.
+  e2e-external-keystone-dumprestore:
+    needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]
+    if: |
+      always() &&
+      (github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
+      github.event.pull_request.head.repo.fork != true &&
+      needs.changes.outputs.e2e-external-keystone-dumprestore == 'true' &&
+      needs.build-e2e-images.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/ci-e2e-external-keystone.yaml
+    with:
+      image-map: ${{ needs.build-e2e-images.outputs.image-map }}
+      database-move-method: DumpRestore
+
+  # Files a red scheduled night of e2e-external-keystone-dumprestore through
+  # hack/ci-report-red-run.sh on the issue "Nightly External Keystone
+  # DumpRestore run is red". The job leaves no summary, so the issue points at
+  # the run log. It runs on a GitHub-hosted runner; a dispatch never reports.
+  report-nightly-external-keystone-dumprestore:
+    needs: [changes, build-e2e-images, e2e-external-keystone-dumprestore]
+    if: always() && github.event_name == 'schedule' && needs.e2e-external-keystone-dumprestore.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Report the red night
+        run: hack/ci-report-red-run.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPORT_TITLE: Nightly External Keystone DumpRestore run is red
+          REPORT_RESULT: ${{ needs.e2e-external-keystone-dumprestore.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT_SHA: ${{ github.sha }}
+
   # An External ControlPlane adopting a Keystone that Kolla-Ansible deployed,
   # under a continuous load (#1951, ci-e2e-brownfield-kolla.yaml): every night,
   # on a change to its own files and under ci:full, gating like the random
@@ -1302,7 +1351,7 @@ jobs:
   # that might pull them has finished; cleanup-images.yaml catches the tags of
   # a cancelled run.
   cleanup-e2e-tags:
-    needs: [changes, build-e2e-images, e2e-operator, e2e-operator-upgrade, e2e-chaos, e2e-chaos-random, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-brownfield-kolla, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt, keystone-pressure, tempest]
+    needs: [changes, build-e2e-images, e2e-operator, e2e-operator-upgrade, e2e-chaos, e2e-chaos-random, e2e-prometheus, e2e-controlplane, e2e-controlplane-sso, e2e-autoscaling, e2e-external-keystone, e2e-external-keystone-dumprestore, e2e-brownfield-kolla, e2e-multicluster, e2e-orders-multicluster, e2e-ovn-overlay, e2e-nova-libvirt, keystone-pressure, tempest]
     if: |
       always() &&
       needs.build-e2e-images.result == 'success'

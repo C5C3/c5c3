@@ -841,8 +841,10 @@ in one consolidated script:
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-external-keystone`, and add
 `DATABASE_MOVE_METHOD=DumpRestore` for the other method of Block 12. It has its own
-dedicated `e2e-external-keystone` CI job (see the
-[CI workflow reference](../ci-cd/ci-workflow.md)).
+dedicated `e2e-external-keystone` CI job, which moves by `Replication`, and
+`e2e-external-keystone-dumprestore` runs it with `DumpRestore` on the night and
+under `ci:full` (see the
+[CI workflow reference](../ci-cd/ci-workflow.md#e2e-external-keystone-dumprestore)).
 
 ### deletion-orchestration
 
