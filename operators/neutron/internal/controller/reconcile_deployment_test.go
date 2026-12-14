@@ -727,21 +727,24 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 	g.Expect(blocking.Spec.Selector).To(Equal(unset.Spec.Selector))
 }
 
+// neutronWorkloadPodSpecs builds the pod spec of every workload the operator
+// renders from a Neutron, keyed by workload name. The tests that pin a contract
+// every pod has to honour iterate over it.
+func neutronWorkloadPodSpecs(o *neutronv1alpha1.Neutron) map[string]corev1.PodSpec {
+	return map[string]corev1.PodSpec{
+		"api":              buildNeutronDeployment(o, deploymentConfigMapName, "", "", "", "", "").Spec.Template.Spec,
+		"periodic-workers": buildWorkerDeployment(o, componentPeriodicWorkers, nil, deploymentConfigMapName, "", "", "", "", "").Spec.Template.Spec,
+		"ovn-db-sync":      buildOVNDBSyncCronJob(o, deploymentConfigMapName).Spec.JobTemplate.Spec.Template.Spec,
+		"db-sync":          database.SyncJob(neutronJobSetParams(o, deploymentConfigMapName)).Spec.Template.Spec,
+		"db-expand":        database.BuildJob(neutronJobSetParams(o, deploymentConfigMapName), o.Spec.Image.Repository+":2026.2", "db-expand", nil, 4).Spec.Template.Spec,
+	}
+}
+
 // TestNeutronWorkloads_ImagePullPolicy pins the pull policy of every container and init
 // container of every workload the operator renders from spec.image:
 // a tag without pullPolicy resolves to Always, a digest to IfNotPresent,
 // and an explicit pullPolicy wins over both.
 func TestNeutronWorkloads_ImagePullPolicy(t *testing.T) {
-	podSpecs := func(o *neutronv1alpha1.Neutron) map[string]corev1.PodSpec {
-		return map[string]corev1.PodSpec{
-			"api":              buildNeutronDeployment(o, deploymentConfigMapName, "", "", "", "", "").Spec.Template.Spec,
-			"periodic-workers": buildWorkerDeployment(o, componentPeriodicWorkers, nil, deploymentConfigMapName, "", "", "", "", "").Spec.Template.Spec,
-			"ovn-db-sync":      buildOVNDBSyncCronJob(o, deploymentConfigMapName).Spec.JobTemplate.Spec.Template.Spec,
-			"db-sync":          database.SyncJob(neutronJobSetParams(o, deploymentConfigMapName)).Spec.Template.Spec,
-			"db-expand":        database.BuildJob(neutronJobSetParams(o, deploymentConfigMapName), o.Spec.Image.Repository+":2026.2", "db-expand", nil, 4).Spec.Template.Spec,
-		}
-	}
-
 	for _, tc := range []struct {
 		name   string
 		mutate func(*commonv1.ImageSpec)
@@ -760,7 +763,7 @@ func TestNeutronWorkloads_ImagePullPolicy(t *testing.T) {
 			o := validNeutron()
 			tc.mutate(&o.Spec.Image)
 
-			specs := podSpecs(o)
+			specs := neutronWorkloadPodSpecs(o)
 			g.Expect(specs).To(HaveLen(5))
 			for name, spec := range specs {
 				containers := append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...)
@@ -771,4 +774,70 @@ func TestNeutronWorkloads_ImagePullPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNeutronWorkloads_MountTheBrokerCA guards the broker CA bundle. While
+// spec.messaging.tls is set, the rendered config's ssl_ca_file names
+// /etc/rabbitmq-ca/ca.crt, so every pod that mounts the config carries exactly
+// one rabbitmq-ca volume and every container that mounts the config mounts it
+// read-only there. Without tls no pod carries it. A workload added later that
+// mounts the config without the bundle fails here. Every pod in the map mounts
+// the config, and the guard checks that too, so a renamed config volume fails
+// it instead of taking the pods out of its scope.
+func TestNeutronWorkloads_MountTheBrokerCA(t *testing.T) {
+	volumesNamed := func(spec corev1.PodSpec, name string) int {
+		n := 0
+		for _, v := range spec.Volumes {
+			if v.Name == name {
+				n++
+			}
+		}
+		return n
+	}
+	mounts := func(c corev1.Container, name string) bool {
+		for _, m := range c.VolumeMounts {
+			if m.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("tls set", func(t *testing.T) {
+		g := NewWithT(t)
+		o := validNeutron()
+		o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		}
+
+		specs := neutronWorkloadPodSpecs(o)
+		g.Expect(specs).To(HaveLen(5))
+		checked := 0
+		for name, spec := range specs {
+			if volumesNamed(spec, configVolumeName) == 0 {
+				continue
+			}
+			checked++
+			g.Expect(volumesNamed(spec, "rabbitmq-ca")).To(Equal(1), name)
+			for _, c := range append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...) {
+				if !mounts(c, configVolumeName) {
+					continue
+				}
+				g.Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+					Name: "rabbitmq-ca", MountPath: "/etc/rabbitmq-ca", ReadOnly: true,
+				}), "%s/%s", name, c.Name)
+			}
+		}
+		g.Expect(checked).To(Equal(len(specs)), "every workload in the map mounts the config")
+	})
+
+	t.Run("tls unset", func(t *testing.T) {
+		g := NewWithT(t)
+
+		specs := neutronWorkloadPodSpecs(validNeutron())
+		g.Expect(specs).To(HaveLen(5))
+		for name, spec := range specs {
+			g.Expect(volumesNamed(spec, "rabbitmq-ca")).To(BeZero(), name)
+		}
+	})
 }
