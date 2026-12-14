@@ -437,7 +437,7 @@ shared directory plus the overlays it alone may see.
 | `/var/lib/cinder/backup_mount/<md5>` | The backup target's NFS export | The backup pod, when the target is NFS |
 | `/tmp` | Writable scratch beside the read-only root filesystem | All rendered processes |
 | `/etc/cinder-db-tls/` | `ca.crt`, `tls.crt`, `tls.key` | Only while `spec.database.tls` is enabled |
-| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set |
+| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set, every pod that mounts `/etc/cinder/cinder.conf.d`: the rendered processes, the migration Jobs, the `service-remove` Jobs and the `db-purge` CronJob |
 
 The figure shows the two NFS rows of the table: which pod mounts which export.
 
