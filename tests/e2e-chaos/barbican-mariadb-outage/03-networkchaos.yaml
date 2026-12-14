@@ -27,7 +27,9 @@
 # carry the same name and instance labels and reach the same database, so
 # partitioning them would put a second failure under one verdict. The three
 # labels are what the operator puts on the API pod template
-# (naming.ComponentLabels("barbican", <cr>, "api")).
+# (naming.ComponentLabels("barbican", <cr>, "api")). After the verdict, Step 8
+# partitions a probe pod built from the db-clean pod template with
+# 04-networkchaos-dead-peer.yaml.
 #
 # Duration is a safety net for auto-expiry if the test does not explicitly
 # delete the CR; the suite lifts the partition explicitly. It must exceed the

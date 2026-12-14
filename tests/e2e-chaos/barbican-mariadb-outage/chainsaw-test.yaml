@@ -23,10 +23,15 @@
 #     AppRole credentials against OpenBao on its own cadence
 #   - after the partition is lifted the failed write is absent from a listing
 #     by its name, and a fresh write succeeds again
+#   - after the verdict, a second partition (04-networkchaos-dead-peer.yaml)
+#     cuts a probe Job built from the db-clean pod template while it waits on
+#     SELECT SLEEP(600), and the read ends with PyMySQL's error 2013 within
+#     180 s: the pod's TCP keepalive sysctls detect the dead peer
 #
 # Blast radius: the partition drops traffic between the MariaDB pods and the
-# API pods of barbican-db-chaos alone (03-networkchaos.yaml). Keystone, OpenBao
-# and the other services keep their database.
+# API pods of barbican-db-chaos alone (03-networkchaos.yaml), the second one
+# between the MariaDB pods and the probe pod alone. Keystone, OpenBao and the
+# other services keep their database.
 #
 # Workload, on the network leg: the token and secret streams of
 # ../lib/workload.sh against keystone-barbican-db-chaos and barbican-db-chaos.
@@ -119,18 +124,24 @@ spec:
           --streams token,secret
           --keystone http://keystone-barbican-db-chaos.openstack.svc:5000/v3
           --barbican http://barbican-db-chaos.openstack.svc:9311
+    # The items carry anchors of their own, so Step 8 can extend the dump: an
+    # alias cannot append to a sequence.
     catch: &barbican-db-dump
-    - script:
+    - &barbican-db-diagnostics
+      script:
         timeout: 3m
         content: ../diagnostics.sh chaos barbican-db-chaos --cr-kind=barbican --dep-label=app.kubernetes.io/name=mariadb --dep-ns=openstack --log-label=app.kubernetes.io/instance=barbican-db-chaos
-    - script:
+    - &barbican-db-networkchaos
+      script:
         timeout: 1m
         content: kubectl get networkchaos -n openstack -o yaml 2>&1 || true
-    - podLogs:
+    - &barbican-db-operator-logs
+      podLogs:
         namespace: barbican-system
         selector: app.kubernetes.io/name=barbican-operator
         tail: 100
-    - script:
+    - &barbican-db-workload-dump
+      script:
         timeout: 1m
         content: ../lib/workload.sh dump barbican-mariadb-outage
     cleanup:
@@ -430,3 +441,123 @@ spec:
         timeout: 15m
         content: ../lib/workload.sh verify barbican-mariadb-outage
     catch: *barbican-db-dump
+  # ── Step 8: A read on a partitioned connection ends with error 2013 ───────
+  # Every Job and CronJob pod with a database connection carries three TCP
+  # keepalive sysctls (60 s idle, then 6 probes 10 s apart), so the kernel ends
+  # a read from a peer that no longer answers 120 s after the last segment it
+  # received. The step runs after the verdict, so its partition does not count
+  # against the workload budget.
+  #
+  # The probe Job is the db-clean CronJob's pod template with another command:
+  # it connects, starts SELECT SLEEP(600) and waits for the result. The script
+  # deletes the owner reference, so reconcileDBClean, which counts only Jobs
+  # the CronJob controls, does not take the failed probe for a failed clean-up,
+  # and DBCleanReady stays True. 04-networkchaos-dead-peer.yaml then cuts the
+  # connection without a FIN or RST, and the read has to end with PyMySQL's
+  # error 2013 within 180 s: 120 s of keepalive plus the time the Job
+  # controller needs to mark the Job failed. Without the sysctls the read
+  # would wait for the kernel's default of 7875 s.
+  - try:
+    - script:
+        shell: bash
+        timeout: 3m
+        content: |
+          set -euo pipefail
+          WANT='[{"name":"net.ipv4.tcp_keepalive_time","value":"60"},{"name":"net.ipv4.tcp_keepalive_intvl","value":"10"},{"name":"net.ipv4.tcp_keepalive_probes","value":"6"}]'
+          GOT=$(kubectl get cronjob barbican-db-chaos-db-clean -n openstack -o json \
+            | jq -c '.spec.jobTemplate.spec.template.spec.securityContext.sysctls')
+          if [ "$GOT" != "$WANT" ]; then
+            echo "FAIL: the db-clean pod template carries the sysctls $GOT, want $WANT"
+            exit 1
+          fi
+
+          kubectl delete job barbican-db-chaos-dead-peer -n openstack --ignore-not-found
+          PROBE='import os, time
+          import sqlalchemy as sa
+          conn = sa.create_engine(os.environ["OS_DATABASE__CONNECTION"]).connect()
+          print("CONNECTED", flush=True)
+          start = time.monotonic()
+          try:
+              conn.execute(sa.text("SELECT SLEEP(600)"))
+          except Exception as exc:
+              print("READ-ENDED after %d s: %s" % (time.monotonic() - start, exc), flush=True)
+              os._exit(1)
+          print("SLEEP-RETURNED after %d s" % (time.monotonic() - start), flush=True)
+          '
+          kubectl create job barbican-db-chaos-dead-peer \
+            --from=cronjob/barbican-db-chaos-db-clean -n openstack --dry-run=client -o json \
+            | jq --arg probe "$PROBE" '
+                del(.metadata.ownerReferences)
+                | .spec.backoffLimit = 0
+                | .spec.template.spec.restartPolicy = "Never"
+                | .spec.template.metadata.labels["chaos.c5c3.io/probe"] = "dead-peer"
+                | .spec.template.spec.containers[0].command = ["python3", "-c", $probe]' \
+            | kubectl create -f -
+
+          # Read the log into a variable before grep sees it: grep -q exits at
+          # the first match, and kubectl would then fail on the closed pipe.
+          log=""
+          for _ in $(seq 1 60); do
+            log="$(kubectl logs job/barbican-db-chaos-dead-peer -n openstack 2>/dev/null || true)"
+            grep -qx CONNECTED <<<"$log" && break
+            sleep 2
+          done
+          if ! grep -qx CONNECTED <<<"$log"; then
+            echo "FAIL: the probe did not connect within 120 s"
+            exit 1
+          fi
+          echo "the probe is connected and waits on SELECT SLEEP(600)"
+    # The script applies the partition, not an apply operation: Chainsaw deletes
+    # what an apply operation created before the step cleanup runs, and that
+    # deletion can only finish after the cleanup has removed the probe pod.
+    - script:
+        shell: bash
+        timeout: 6m
+        content: |
+          set -euo pipefail
+          kubectl apply -f 04-networkchaos-dead-peer.yaml
+          kubectl wait networkchaos/partition-mariadb-barbican-dead-peer -n openstack \
+            --for=condition=AllInjected --timeout=120s
+          if ! kubectl wait --for=condition=failed job/barbican-db-chaos-dead-peer \
+            -n openstack --timeout=180s; then
+            echo "FAIL: the probe was still reading 180 s after the partition"
+            exit 1
+          fi
+
+          LOG="$(kubectl logs job/barbican-db-chaos-dead-peer -n openstack 2>&1 || true)"
+          LINE="$(grep -m1 '^READ-ENDED after ' <<<"$LOG" || true)"
+          if [[ -z "$LINE" || "$LINE" != *'(2013, '* || "$LINE" != *'Lost connection to MySQL server during query'* ]]; then
+            echo "FAIL: the probe ended without error 2013: $LOG"
+            exit 1
+          fi
+
+          if ! kubectl wait --for=condition=DBCleanReady barbican/barbican-db-chaos \
+            -n openstack --timeout=60s; then
+            echo "FAIL: DBCleanReady is not True after the probe"
+            exit 1
+          fi
+          echo "OK: the read on the partitioned connection ended with error 2013 ($LINE)"
+    catch:
+    - *barbican-db-diagnostics
+    - *barbican-db-networkchaos
+    - *barbican-db-operator-logs
+    - *barbican-db-workload-dump
+    - script:
+        timeout: 1m
+        content: |
+          kubectl describe job barbican-db-chaos-dead-peer -n openstack 2>&1 || true
+          kubectl logs job/barbican-db-chaos-dead-peer -n openstack --tail=100 2>&1 || true
+    # direction: both puts rules into the probe pod as well, and Chaos Mesh
+    # cannot take them out of a container that has exited, so the NetworkChaos
+    # keeps its finalizer for as long as the probe pod exists. The Job goes
+    # first, with its pod. The --timeout flags end a stuck deletion: a kubectl
+    # that outlives the script timeout keeps Chainsaw waiting on its output.
+    cleanup:
+    - script:
+        timeout: 2m
+        content: |
+          set -eu
+          kubectl delete job barbican-db-chaos-dead-peer -n openstack \
+            --ignore-not-found --cascade=foreground --wait=true --timeout=60s
+          kubectl delete -f 04-networkchaos-dead-peer.yaml --ignore-not-found --timeout=45s
+          echo "OK: the probe Job and the dead-peer partition are gone"
