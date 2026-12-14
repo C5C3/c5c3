@@ -523,7 +523,7 @@ shared directory and, where it owns one, an overlay directory of its own.
 | `/var/lib/nova` | `[DEFAULT] state_path`, an `emptyDir`; the `[oslo_concurrency] lock_path` directory `tmp` lives below it | Every process |
 | `/tmp` | Writable scratch beside the read-only root filesystem | Every process and every Job |
 | `/etc/nova-db-tls/api/`, `/etc/nova-db-tls/cell/` | `ca.crt`, `tls.crt`, `tls.key` of one schema each | Only while that block's `tls` is enabled |
-| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set |
+| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set, every pod that mounts `/etc/nova/nova.conf.d`: the five processes, the migration Jobs, the `discover-hosts` Job and the archive CronJob |
 
 The two db-tls directories sit outside `/etc/nova` rather than under it: the
 config mount occupies `/etc/nova/nova.conf.d` read-only, and a mount nested
