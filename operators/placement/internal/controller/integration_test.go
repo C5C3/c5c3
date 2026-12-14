@@ -41,6 +41,7 @@ import (
 
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
@@ -169,6 +170,7 @@ func integrationPlacement(name, ns string) *placementv1alpha1.Placement {
 // reaches the expected status. Returns the condition.
 func waitForPlacementCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expected metav1.ConditionStatus) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Placement condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition

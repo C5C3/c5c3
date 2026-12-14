@@ -532,6 +532,27 @@ jobs:
           else
             make test-integration OPERATOR="${MATRIX_TARGET}"
           fi
+      # Renders the test durations and the [timing] tasks of the go test -v
+      # log into the job summary (hack/test-timing-report.py) and keeps the
+      # log. It reports and never fails the job.
+      - name: Report test timing
+        if: always()
+        continue-on-error: true
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: |
+          log="_output/test-timing/integration-${MATRIX_TARGET}.log"
+          if [ -f "${log}" ]; then
+            python3 -I hack/test-timing-report.py --title "Integration test timing: ${MATRIX_TARGET}" "${log}" >>"${GITHUB_STEP_SUMMARY}"
+          fi
+      - name: Upload test timing log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-timing-${{ matrix.target }}
+          path: _output/test-timing/
+          retention-days: 14
+          if-no-files-found: ignore
       - name: Upload coverage
         if: always()
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7

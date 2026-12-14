@@ -464,6 +464,18 @@ jobs:
           name: e2e-${{ matrix.operator }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}-junit-report
           path: _output/reports/
           retention-days: 14
+      # Renders the test and step durations of the chainsaw JUNIT-STEP report
+      # into the job summary (hack/test-timing-report.py). It reports and
+      # never fails the job.
+      - name: Report test timing
+        if: always()
+        continue-on-error: true
+        env:
+          OPERATOR: ${{ matrix.operator }}
+        run: |
+          if ls _output/reports/*.xml >/dev/null 2>&1; then
+            python3 -I hack/test-timing-report.py --title "E2E test timing: ${OPERATOR}" _output/reports >>"${GITHUB_STEP_SUMMARY}"
+          fi
       # Scales the coverage-instrumented operators to 0 so each flushes its
       # counters once more, copies the counters off the kind nodes and merges
       # them into one profile per operator, with the totals in the job summary

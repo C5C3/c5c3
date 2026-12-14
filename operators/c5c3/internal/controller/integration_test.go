@@ -58,6 +58,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
@@ -563,6 +564,7 @@ func waitForControlPlaneCondition(
 	key types.NamespacedName, condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for ControlPlane condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -992,6 +994,7 @@ func waitForBuiltinRegistration(
 	t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey,
 ) *c5c3v1alpha1.KeystoneService {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for builtin registration %s", key.Name))()
 	g := NewGomegaWithT(t)
 
 	ks := &c5c3v1alpha1.KeystoneService{}
@@ -8313,6 +8316,7 @@ func simulateJobFailed(ctx context.Context, c client.Client, key client.ObjectKe
 // notUID, and returns it.
 func waitForJob(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey, notUID types.UID) *batchv1.Job {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Job %s", key.Name))()
 	g := NewGomegaWithT(t)
 	j := &batchv1.Job{}
 	g.Eventually(func() error {
@@ -8333,6 +8337,7 @@ func waitForAdoptionReason(
 	t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, reason string,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for adoption reason %s", reason))()
 	g := NewGomegaWithT(t)
 	var cond *metav1.Condition
 	g.Eventually(func() error {

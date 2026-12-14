@@ -19,6 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 )
 
 // ManagedEnvTestConfig configures StartManagedEnvTest. It captures the only
@@ -77,10 +79,13 @@ func StartManagedEnvTest(t testing.TB, cfg ManagedEnvTestConfig) (client.Client,
 		},
 	}
 
+	started := timing.Track(t, cfg.Name+" envtest start")
 	restCfg, err := env.Start()
 	if err != nil {
 		t.Fatalf("failed to start %s envtest environment: %v", cfg.Name, err)
 	}
+	started()
+	managerReady := timing.Track(t, cfg.Name+" manager start")
 
 	newManager := cfg.BuildManager
 	if newManager == nil {
@@ -150,8 +155,10 @@ func StartManagedEnvTest(t testing.TB, cfg ManagedEnvTestConfig) (client.Client,
 		stopEnv(t, env)
 		t.Fatalf("failed to create %s direct client: %v", cfg.Name, err)
 	}
+	managerReady()
 
 	t.Cleanup(func() {
+		defer timing.Track(t, cfg.Name+" envtest stop")()
 		cancel()
 		<-mgrStopped // ensure the manager has fully stopped and ports are released
 		if err := env.Stop(); err != nil {
@@ -211,10 +218,12 @@ func SetupUnstartedManager(t testing.TB, cfg UnstartedManagerConfig) (ctrl.Manag
 		ErrorIfCRDPathMissing: true,
 	}
 
+	started := timing.Track(t, "envtest start")
 	restCfg, err := env.Start()
 	if err != nil {
 		t.Fatalf("failed to start envtest environment for unstarted manager: %v", err)
 	}
+	started()
 
 	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
 		Scheme:                 cfg.Scheme,
@@ -228,6 +237,7 @@ func SetupUnstartedManager(t testing.TB, cfg UnstartedManagerConfig) (ctrl.Manag
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
+		defer timing.Track(t, "envtest stop")()
 		cancel()
 		if err := env.Stop(); err != nil {
 			t.Errorf("failed to stop envtest environment for unstarted manager: %v", err)

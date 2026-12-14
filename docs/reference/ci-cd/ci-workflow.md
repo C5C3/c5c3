@@ -841,7 +841,9 @@ counts the unit flags alone.
 | 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` |
 | 3 | `go install setup-envtest@release-0.23` | Installs envtest asset downloader (pinned to release branch). The assets stay on the runner's disk, so the job has no cache step for them |
 | 4 | `make test-integration-common` or `make test-integration` | Runs integration tests for the matrix target |
-| 5 | `codecov/codecov-action@v7` | Uploads coverage with `integration-<target>` flag |
+| 5 | Report test timing (always, `continue-on-error`) | `hack/test-timing-report.py` renders the test durations and `[timing]` tasks of the log into the job summary; see [Test timing](#test-timing) |
+| 6 | Upload test timing log (always) | Uploads `_output/test-timing/` as the `integration-timing-<target>` artifact (14-day retention) |
+| 7 | `codecov/codecov-action@v7` | Uploads coverage with `integration-<target>` flag |
 
 **Matrix strategy:**
 
@@ -864,6 +866,39 @@ The `common` leg runs `make test-integration-common` (producing
 The c5c3 job has a 50-minute limit and gives each Go test package 45 minutes.
 The other jobs have a 35-minute limit. Their Go test timeouts are 30 minutes
 for operators and 20 minutes for `common`.
+
+#### Test timing
+
+Both integration targets run `go test -v` and write its output to
+`_output/test-timing/integration-<target>.log`, so the log keeps every test's
+duration. The shared helper `internal/common/testutil/timing` adds task-level
+lines of the form `[timing] <task>: <seconds>s` to it:
+
+- the envtest helpers of `internal/common/testutil/envtest` time the envtest
+  start and stop, the manager start of `StartManagedEnvTest` and every
+  `WaitForObservedGeneration`;
+- each operator's integration wait helpers (condition, Job, upgrade-phase and
+  object waits) call `defer timing.Track(t, "wait for ...")()`.
+
+The task labels carry no random namespace, so the same task adds up across
+tests and runs. A new wait helper adds its own `timing.Track` call.
+
+The e2e suites write a chainsaw `JUNIT-STEP` report, one testcase per step with
+its duration. The chaos suite keeps `JUNIT-TEST`, because
+`hack/ci-junit-failed-suites.py` reads one testsuite per directory.
+
+`hack/test-timing-report.py` renders both inputs, a `go test -v` log and a
+chainsaw JUnit report (`JUNIT-STEP`, `JUNIT-OPERATION` or `JUNIT-TEST`), as
+Markdown or HTML: a summary per package or report, the slowest tests, the task
+totals by name and a per-test breakdown into subtests, tasks and steps. Tasks
+nest and overlap, so the report never sums them. The `test-integration` job and
+the `e2e-operator` job append its Markdown to the job summary. Locally:
+
+```bash
+make test-integration OPERATOR=placement
+make test-timing-report TEST_TIMING_FORMAT=html   # _output/test-timing/report.html
+python3 hack/test-timing-report.py _output/reports --format md --top 10
+```
 
 ### test-race
 
@@ -1235,9 +1270,10 @@ Chainsaw E2E test suites.
 | 12 | `hack/ci-rbac-usage-report.sh` (always, `continue-on-error`) | Diffs the requests of the operator's ServiceAccount in the kube-apiserver audit log against the ClusterRole its markers render and prints the [RBAC usage report](../testing/rbac-usage-audit.md); never fails the job |
 | 13 | Upload RBAC usage report (always) | Uploads `_output/rbac-usage/` as the `rbac-usage-<operator>` artifact, `rbac-usage-nova-<shard>` on a `nova` shard (14-day retention) |
 | 14 | Upload JUnit report | Uploads test results as the `e2e-<operator>-junit-report` artifact, `e2e-nova-<shard>-junit-report` on a `nova` shard (14-day retention) |
-| 15 | Collect operator coverage (always, `continue-on-error`) | `hack/ci-collect-e2e-coverage.sh e2e`: final flush, one profile per operator, the totals in the job summary |
-| 16 | Upload operator coverage | Only when step 15 found a profile. Uploads the profiles to Codecov under `e2e-<op>` and `e2e-common` |
-| 17 | `hack/ci-delete-kind-cluster.sh` (always) | Deletes the kind cluster; a cluster that survives is a warning, never a job failure |
+| 15 | Report test timing (always, `continue-on-error`) | `hack/test-timing-report.py` renders the test and step durations of the JUnit report into the job summary; see [Test timing](#test-timing) |
+| 16 | Collect operator coverage (always, `continue-on-error`) | `hack/ci-collect-e2e-coverage.sh e2e`: final flush, one profile per operator, the totals in the job summary |
+| 17 | Upload operator coverage | Only when step 16 found a profile. Uploads the profiles to Codecov under `e2e-<op>` and `e2e-common` |
+| 18 | `hack/ci-delete-kind-cluster.sh` (always) | Deletes the kind cluster; a cluster that survives is a warning, never a job failure |
 
 **Matrix strategy:**
 
@@ -3724,8 +3760,9 @@ make test-integration [OPERATOR=keystone]
 ```
 
 Sets `KUBEBUILDER_ASSETS` via `setup-envtest use <pinned-k8s-version> -p path`, then runs
-`go test -tags=integration` for each operator module. Produces
-`cover-integration-<operator>.out` files. Without `OPERATOR`, runs for all operators in
+`go test -v -tags=integration` for each operator module. Produces
+`cover-integration-<operator>.out` files and the log
+`_output/test-timing/integration-<operator>.log`. Without `OPERATOR`, runs for all operators in
 the `OPERATORS` list.
 
 ### test-integration-common
@@ -3737,8 +3774,22 @@ make test-integration-common
 ```
 
 Sets `KUBEBUILDER_ASSETS` via `setup-envtest use <pinned-k8s-version> -p path`, then runs
-`go test -tags=integration ./internal/common/...`. Produces `cover-integration-common.out`.
+`go test -v -tags=integration ./internal/common/...`. Produces `cover-integration-common.out`
+and the log `_output/test-timing/integration-common.log`.
 Used by the `common` matrix leg in CI to meet the 80% codecov target for `internal/common/`.
+
+### test-timing-report
+
+Renders the test and task durations of the integration logs under
+`_output/test-timing/` and the chainsaw JUnit reports under `_output/reports/`
+with `hack/test-timing-report.py` (see [Test timing](#test-timing)).
+
+```
+make test-timing-report [TEST_TIMING_FORMAT=md|html] [TEST_TIMING_TOP=20]
+```
+
+Writes `_output/test-timing/report.<format>`. `TEST_TIMING_TOP=0` lists every
+test and task total. Fails when neither input exists.
 
 ## Dependencies on Prior Features
 
