@@ -465,7 +465,7 @@ func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName stri
 		mounts = append(mounts, tlsMount)
 	}
 	if neutron.Spec.Messaging.TLS != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(neutron)
+		caVol, caMount := rabbitmqCAVolumeAndMount(neutron.Spec.Messaging.TLS.CABundleSecretRef)
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}
@@ -602,18 +602,24 @@ func neutronDBTLSVolumeAndMount(neutron *neutronv1alpha1.Neutron) (corev1.Volume
 	return volume, mount
 }
 
-// rabbitmqCAVolumeAndMount projects the broker's CA bundle at
-// rabbitmqCAMountPath under the fixed file name rabbitmqCAFilePath ends in,
-// which is what [oslo_messaging_rabbit] ssl_ca_file points at. The projection
-// renames whichever key the CR names to that file, so a bundle stored under any
-// key lands where the rendered config expects it. Callers must only invoke it
-// when spec.messaging.tls is set.
-func rabbitmqCAVolumeAndMount(neutron *neutronv1alpha1.Neutron) (corev1.Volume, corev1.VolumeMount) {
-	ref := neutron.Spec.Messaging.TLS.CABundleSecretRef
-	key := ref.Key
-	if key == "" {
-		key = database.TLSCAFileName
+// rabbitmqCAKey returns the Secret data key the broker CA bundle is read from,
+// database.TLSCAFileName ("ca.crt") for an empty key.
+func rabbitmqCAKey(ref commonv1.SecretRefSpec) string {
+	if ref.Key == "" {
+		return database.TLSCAFileName
 	}
+	return ref.Key
+}
+
+// rabbitmqCAVolumeAndMount projects the broker's CA bundle named by ref, the
+// caBundleSecretRef of a spec.messaging.tls block, at rabbitmqCAMountPath under
+// the fixed file name rabbitmqCAFilePath ends in, which is what
+// [oslo_messaging_rabbit] ssl_ca_file points at. The projection renames the key
+// rabbitmqCAKey resolves to that file, so a bundle stored under any key lands
+// where the rendered config expects it. The Neutron workloads, the migration
+// Jobs and the NeutronMetadataAgent DaemonSet all mount it through this one
+// function.
+func rabbitmqCAVolumeAndMount(ref commonv1.SecretRefSpec) (corev1.Volume, corev1.VolumeMount) {
 	volume := corev1.Volume{
 		Name: rabbitmqCAVolumeName,
 		VolumeSource: corev1.VolumeSource{
@@ -621,7 +627,7 @@ func rabbitmqCAVolumeAndMount(neutron *neutronv1alpha1.Neutron) (corev1.Volume, 
 				SecretName:  ref.Name,
 				DefaultMode: ptr.To(int32(0o444)),
 				Items: []corev1.KeyToPath{
-					{Key: key, Path: database.TLSCAFileName},
+					{Key: rabbitmqCAKey(ref), Path: database.TLSCAFileName},
 				},
 			},
 		},
