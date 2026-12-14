@@ -329,6 +329,16 @@ func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resol
 		}})
 	}
 
+	// The broker CA bundle the rendered ssl_ca_file names reaches the agent
+	// container alone: the init container reads no config file. The volume
+	// carries no subPath, so a rotated bundle reaches the running pods without
+	// a rollout, and the pod template carries no digest of it.
+	if ref := agentMessagingCARef(cr); ref != nil {
+		caVol, caMount := rabbitmqCAVolumeAndMount(*ref)
+		containers[0].VolumeMounts = append(containers[0].VolumeMounts, caMount)
+		volumes = append(volumes, caVol)
+	}
+
 	return deployment.BuildDaemonSet(deployment.DaemonSetParams{
 		Namespace:      cr.Namespace,
 		Name:           agentDaemonSetName(cr),
