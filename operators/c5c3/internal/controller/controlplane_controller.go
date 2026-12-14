@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
@@ -137,7 +138,14 @@ const (
 	// literal keeps the value readable for the docs tests that resolve the
 	// constants of subConditionTypes.
 	conditionTypeAdoptionReady = "AdoptionReady"
-	conditionTypeReady         = "Ready"
+	// conditionTypeDatabaseMoveReady reports the move of an adopted Keystone's
+	// database to the managed MariaDB that
+	// services.keystone.adoption.databaseMove declares. The validating webhook
+	// reads it as the gate of a revert under
+	// c5c3v1alpha1.ConditionTypeDatabaseMoveReady;
+	// TestConditionTypeDatabaseMoveReady_MatchesAPI pins the two to one value.
+	conditionTypeDatabaseMoveReady = "DatabaseMoveReady"
+	conditionTypeReady             = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -175,6 +183,7 @@ var subConditionTypes = []string{
 	conditionTypeRegistrationTenantStoresReady,
 	conditionTypeNamespaceAssignmentsReady,
 	conditionTypeAdoptionReady,
+	conditionTypeDatabaseMoveReady,
 }
 
 // ControlPlaneReconciler reconciles a ControlPlane object.
@@ -215,6 +224,10 @@ type ControlPlaneReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe for
 	// programmatically constructed reconcilers.
 	MaxConcurrentReconciles int
+
+	// Now is the clock the Keystone database move reads for the times it
+	// records and the bucket of its channel check; nil means time.Now.
+	Now func() time.Time
 
 	// BarbicanOperatorNamespace and BarbicanOperatorServiceAccount identify the
 	// barbican-operator's own Pod identity. The dedicated OpenBao instance grants
@@ -675,10 +688,10 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// genuinely feeds the next: a later step applying before its predecessor
 	// converged would fail or wedge.
 	//
-	// The tail is a RunSequentialGroup of fifteen members (Adoption, Horizon,
-	// KORC, AdminCredential, Catalog, Glance, Placement, Barbican, OVN, Neutron,
-	// Cinder, Nova, ServiceAccounts, RegistrationTenantStores,
-	// NamespaceAssignments).
+	// The tail is a RunSequentialGroup of sixteen members (Adoption,
+	// DatabaseMove, Horizon, KORC, AdminCredential, Catalog, Glance, Placement,
+	// Barbican, OVN, Neutron, Cinder, Nova, ServiceAccounts,
+	// RegistrationTenantStores, NamespaceAssignments).
 	// Running every member on every pass is safe: every member runs each pass, its
 	// condition always persists, the members' requeues aggregate to the shortest
 	// member interval, and one member's failure no longer suppresses its peers
@@ -690,13 +703,20 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// consumes rather than on its position in the chain — the prefix's
 	// short-circuit is gone, so a member that assumed an unreachable peer had
 	// blocked it would now run against unverified state. Every member except
-	// Adoption, KORC, ServiceAccounts, RegistrationTenantStores and
+	// Adoption, DatabaseMove, KORC, ServiceAccounts, RegistrationTenantStores and
 	// NamespaceAssignments opens with an in-memory conditions.AllTrue gate and
 	// returns before touching the API; KORC and the three ungated members after
 	// it run their full body every pass, which is what dominates the group's
 	// steady-state API cost. Adoption gates on KeystoneReady in Managed mode
 	// only: its External-mode attach check consumes no condition this chain
 	// produces, and without services.keystone.adoption it only reads the cache.
+	// DatabaseMove consumes no chain condition and reads the Keystone child
+	// itself: the tail runs only once the prefix passed, which provisioned the
+	// target MariaDB and the database credential and holds the child on the
+	// move source. It never replaces its own reason with a waiting reason
+	// either, because CutoverFailed is the record of a stopped cutover; without
+	// services.keystone.adoption.databaseMove and its status it makes no API
+	// call.
 	// ServiceAccounts is ungated because it only reads the KeystoneService
 	// children the service legs applied earlier in the same pass, so there is no
 	// projection it could defer. NamespaceAssignments is ungated because no
@@ -769,6 +789,12 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				// the catalog imports.
 				{Name: "Adoption", Fn: func(ctx context.Context) (ctrl.Result, error) {
 					return r.reconcileAdoption(ctx, &cp)
+				}},
+				// DatabaseMove drives DatabaseMoveReady for
+				// services.keystone.adoption.databaseMove. It follows Adoption,
+				// which clears status.adoption without an adoption.
+				{Name: "DatabaseMove", Fn: func(ctx context.Context) (ctrl.Result, error) {
+					return r.reconcileDatabaseMove(ctx, &cp)
 				}},
 				// Horizon is gated on KeystoneReady (the dashboard
 				// authenticates against the Keystone child).

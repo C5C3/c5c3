@@ -420,7 +420,8 @@ func (r *ControlPlaneReconciler) replaceUnlabelledCheckJob(ctx context.Context, 
 // a database that is reachable, accepts the credentials and sits at the schema
 // head of the image's release.
 func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
-	return adoptionCheckJob(cp, attachDBCheckJobName(cp), image, attachCheckBackoffLimit,
+	return adoptionCheckJob(cp, attachDBCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
+		attachCheckBackoffLimit,
 		[]string{"keystone-manage", "db_sync", "--check"},
 		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp))})
 }
@@ -428,7 +429,8 @@ func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *
 // attachCacheCheckJob builds <cp>-keystone-attach-cache-check, which runs
 // attachCacheCheckScript against spec.infrastructure.cache.servers.
 func attachCacheCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
-	return adoptionCheckJob(cp, attachCacheCheckJobName(cp), image, attachCheckBackoffLimit,
+	return adoptionCheckJob(cp, attachCacheCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
+		attachCheckBackoffLimit,
 		[]string{"python3", "-c", attachCacheCheckScript},
 		[]corev1.EnvVar{{Name: "CACHE_SERVERS", Value: strings.Join(cp.Spec.Infrastructure.Cache.Servers, ",")}})
 }
@@ -437,7 +439,7 @@ func attachCacheCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec
 // against services.keystone.adoption.existingBackends. Its backoffLimit is 0:
 // one pod answers, and a failed check runs again after stopCheckRetryDelay.
 func stopCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
-	return adoptionCheckJob(cp, stopCheckJobName(cp), image, 0,
+	return adoptionCheckJob(cp, stopCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(), 0,
 		[]string{"python3", "-c", stopCheckScript},
 		[]corev1.EnvVar{{
 			Name:  "EXISTING_BACKENDS",
@@ -446,13 +448,14 @@ func stopCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batc
 }
 
 // adoptionCheckJob builds a check Job of the adoption in the ControlPlane's
-// namespace: one container in the Keystone image under the restricted
-// security context, no service account token, and an emptyDir at /tmp as the
-// only writable path and the only volume. It carries adoptionCheckLabel, the
-// label the operator's Job cache selects on, and no TTL; the reconciler
-// deletes it.
-func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name string, image commonv1.ImageSpec, backoffLimit int32,
-	command []string, env []corev1.EnvVar,
+// namespace: one container in image, pulled with pullPolicy, under the
+// restricted security context, no service account token, and an emptyDir at
+// /tmp as the only writable path and the only volume. The attach and stop
+// checks run in the Keystone image, the Jobs of a database move in the image
+// of the target MariaDB. It carries adoptionCheckLabel, the label the
+// operator's Job cache selects on, and no TTL; the reconciler deletes it.
+func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name, image string, pullPolicy corev1.PullPolicy,
+	backoffLimit int32, command []string, env []corev1.EnvVar,
 ) *batchv1.Job {
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -468,8 +471,8 @@ func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name string, image commonv1
 					AutomountServiceAccountToken: ptr.To(false),
 					Containers: []corev1.Container{{
 						Name:            "check",
-						Image:           image.Reference(),
-						ImagePullPolicy: image.EffectivePullPolicy(),
+						Image:           image,
+						ImagePullPolicy: pullPolicy,
 						Command:         command,
 						Env:             env,
 						SecurityContext: deployment.RestrictedSecurityContext(),
@@ -728,10 +731,13 @@ func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c
 }
 
 // deleteAdoptionArtifacts deletes everything an adoption creates beside the
-// Keystone child: the attach-check artifacts, the stop-check Job and the
-// takeover PushSecret.
+// Keystone child: the attach-check artifacts, the Jobs of a database move, the
+// stop-check Job and the takeover PushSecret.
 func (r *ControlPlaneReconciler) deleteAdoptionArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
 	if err := r.deleteAttachCheckArtifacts(ctx, cp); err != nil {
+		return err
+	}
+	if err := r.deleteDatabaseMoveJobs(ctx, cp); err != nil {
 		return err
 	}
 	return r.deleteControlledArtifacts(ctx, cp,

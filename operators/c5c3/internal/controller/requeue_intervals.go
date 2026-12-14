@@ -95,6 +95,22 @@ const (
 	// before the check probes the existing Keystone's backends again.
 	stopCheckRetryDelay = 30 * time.Second
 
+	// databaseMoveRetryDelay is how long a failed Job of a database move that
+	// runs before the freeze (prereq, seed, channel-check), the unfreeze or the
+	// channel removal stays in place before it runs again.
+	databaseMoveRetryDelay = time.Minute
+
+	// databaseMoveChannelCheckBucket is how often the channel check of a
+	// Replication move runs while the move waits at ReadyForCutover: its rerun
+	// key carries the start of the current bucket.
+	databaseMoveChannelCheckBucket = 5 * time.Minute
+
+	// databaseMoveCutoverJobKeep is the retry delay of the cutover Jobs
+	// (freeze, catchup, and the seed of DumpRestore), so a failed one keeps its
+	// log for the human. It does not block a rerun: the CutoverFailed latch
+	// does.
+	databaseMoveCutoverJobKeep = 24 * time.Hour
+
 	// rabbitMQVhostRequeueAfter is the backoff the RabbitMQVhost reconciler uses
 	// while the managed bus, the tenant store, a topology child or the backup
 	// PushSecret has not converged yet.
