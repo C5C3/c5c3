@@ -1,0 +1,188 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for docs/guides/build-a-custom-service-image.md. It runs
+# the guide's deploy and verification steps on the Quick Start (ControlPlane)
+# devstack:
+#   - the ControlPlane controlplane in openstack reports KeystoneReady;
+#   - 00-patch-image.yaml points services.keystone.image at
+#     localhost/keystone:2026.1-custom1 with pullPolicy IfNotPresent;
+#   - the Deployment controlplane-keystone rolls out that image, no pod of
+#     the Deployment runs another keystone image, and KeystoneReady is True;
+#   - the running keystone container carries Werkzeug 3.1.8, the pin of
+#     constraints.txt.
+# The cleanup of the patch step sets services.keystone.image back to unset
+# and waits for the rollout, whether the suite passed or failed, so a local
+# run leaves the devstack on the published image.
+#
+# The suite expects the custom image in the kind node. The build job of
+# .github/workflows/custom-image.yaml builds it with the guide's commands and
+# the e2e job loads it; locally, follow the guide up to its kind load.
+#
+# ── devstack-named, concurrent: false ─────────────────────────────────
+# The suite patches the devstack's own ControlPlane, so it uses the names
+# that devstack produces. It lives outside tests/e2e/, runs alone on a
+# cluster of its own and never joins the parallel suite pool.
+#
+# Every script sets its own timeout, because the configuration's exec
+# timeout of 30s would cut the waits short. Chainsaw runs a script in the
+# suite directory, and the rollout script sources its helper from there as
+# ./lib.sh.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: custom-image-constraint-override
+spec:
+  namespace: openstack
+  concurrent: false
+  timeouts:
+    cleanup: 12m
+  steps:
+  # ── Step 1: The devstack's Keystone is ready ─────────────────────────
+  # A cluster without the ControlPlane fails here, before anything is
+  # patched; the script says so at once instead of after the assert's wait.
+  - name: devstack
+    try:
+    - script:
+        timeout: 30s
+        content: |
+          kubectl get controlplane controlplane -n openstack >/dev/null || {
+            echo "ERROR: the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first"
+            exit 1
+          }
+    - assert:
+        timeout: 15m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+  # ── Step 2: Point Keystone at the custom image ───────────────────────
+  # Chainsaw's patch registers nothing for deletion, because the ControlPlane
+  # belongs to the devstack. The cleanup runs when the test ends and is the
+  # guide's "Go back to the published image". It waits for the Deployment to
+  # leave the custom image before the rollout, so the rollout status cannot
+  # read the old ReplicaSet as done. A failed read is no answer and is read
+  # again. Both waits share one budget of 600 s, inside the script's timeout.
+  - name: patch-image
+    try:
+    - patch:
+        file: 00-patch-image.yaml
+    cleanup:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl patch controlplane controlplane -n openstack --type merge \
+            -p '{"spec":{"services":{"keystone":{"image":null}}}}'
+          budget=600
+          deadline=$((SECONDS + budget))
+          remaining() {
+            local left=$((deadline - SECONDS))
+            [ "$left" -gt 0 ] || left=1
+            echo "$left"
+          }
+          until img="$(kubectl get deploy controlplane-keystone -n openstack \
+              -o jsonpath='{.spec.template.spec.containers[?(@.name=="keystone")].image}')" &&
+            [ -n "$img" ] && [ "$img" != localhost/keystone:2026.1-custom1 ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "ERROR: deploy/controlplane-keystone has not left the custom image after ${budget} s"
+              exit 1
+            fi
+            sleep 5
+          done
+          kubectl rollout status deploy/controlplane-keystone -n openstack --timeout="$(remaining)s"
+  # ── Step 3: The Deployment runs the custom image ─────────────────────
+  # kubectl rollout status alone could pass on the old ReplicaSet before the
+  # operators wrote the new image, so the script first waits for the image
+  # in the pod template. It then waits until no pod of a ReplicaSet of the
+  # Deployment runs another keystone image, so that the kubectl exec of
+  # step 4 cannot pick an old pod that is still terminating. A Failed or
+  # Succeeded pod, such as an evicted one, runs nothing and does not count
+  # (old_keystone_pods of lib.sh), and a failed listing is no answer. A
+  # missing image shows in the catch as ErrImagePull or ImagePullBackOff.
+  - name: rollout
+    try:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          want=localhost/keystone:2026.1-custom1
+          budget=600
+          deadline=$((SECONDS + budget))
+          remaining() {
+            local left=$((deadline - SECONDS))
+            [ "$left" -gt 0 ] || left=1
+            echo "$left"
+          }
+          image() {
+            kubectl get deploy controlplane-keystone -n openstack \
+              -o jsonpath='{.spec.template.spec.containers[?(@.name=="keystone")].image}'
+          }
+          until [ "$(image)" = "$want" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "ERROR: deploy/controlplane-keystone names '$(image)', not $want, after ${budget} s"
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "OK: deploy/controlplane-keystone names $want"
+          kubectl rollout status deploy/controlplane-keystone -n openstack --timeout="$(remaining)s"
+          old_pods() {
+            local pods
+            if ! pods="$(kubectl get pods -n openstack -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name} {.status.phase} {.spec.containers[?(@.name=="keystone")].image}{"\n"}{end}')"; then
+              echo "(kubectl get pods failed)"
+              return
+            fi
+            old_keystone_pods "$want" <<<"$pods"
+          }
+          until [ -z "$(old_pods)" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "ERROR: pods of deploy/controlplane-keystone still run another image after ${budget} s: $(old_pods | tr '\n' ' ')"
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "OK: every pod of deploy/controlplane-keystone runs $want"
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+    catch:
+    - script:
+        content: |
+          kubectl get pods -n openstack -o wide 2>&1 || true
+          kubectl describe deploy/controlplane-keystone -n openstack 2>&1 || true
+          kubectl get events -n openstack --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+  # ── Step 4: The running image carries the changed pin ────────────────
+  # The proof command of the guide's Verification section.
+  - name: proof
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          want=3.1.8
+          got="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            python -c "import importlib.metadata as m; print(m.version('werkzeug'))")"
+          if [ "$got" != "$want" ]; then
+            echo "ERROR: controlplane-keystone carries Werkzeug $got, not $want"
+            exit 1
+          fi
+          echo "OK: controlplane-keystone carries Werkzeug $want"

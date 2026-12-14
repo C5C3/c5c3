@@ -130,6 +130,13 @@ edit the numbered fixtures by hand; change the generator and re-run it.
   needs libvirtd on an amd64 node and runs in the non-blocking
   `e2e-nova-libvirt` job, so neither `make e2e` nor the blocking nova
   leg of `e2e-operator` may sweep it up.
+- `tests/e2e-custom-image/` — the suites of the custom service image
+  examples live **outside** `tests/e2e/` on purpose: each patches the
+  image of the Quick Start (ControlPlane)'s own ControlPlane
+  `controlplane`, so it runs alone on that devstack. The nightly
+  `.github/workflows/custom-image.yaml` builds the images and runs the
+  suites, `make e2e-custom-image` runs them locally, and `make e2e` must
+  not sweep them up.
 - `tests/e2e-bgp-fabric/` — the suite that peers a kind node with two
   FRR Pods through frr-k8s lives **outside** `tests/e2e/` on purpose: it
   needs the frr-k8s overlay (`WITH_FRR_K8S=true make deploy-infra`) and
