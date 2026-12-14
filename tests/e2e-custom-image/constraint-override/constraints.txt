@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The constraint override of the example in
+# docs/guides/build-a-custom-service-image.md. apply.sh appends the region
+# below to overrides/2026.1/constraints.txt.
+
+# region override
+# The pin stands in for the security fix of one dependency.
+Werkzeug===3.1.8
+# endregion override
