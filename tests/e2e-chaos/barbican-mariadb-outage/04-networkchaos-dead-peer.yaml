@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# NetworkChaos CR to partition the dead-peer probe of Step 8 from MariaDB.
+#
+# The partition is enforced on the MariaDB (server) side for the reason
+# 03-networkchaos.yaml gives: the probe connects through the ClusterIP
+# Service, so a rule in the probe's network namespace would never match.
+# direction 'both' drops the probe's keepalive probes and every answer, so no
+# FIN, RST or ACK reaches it and the probe's kernel has to find the dead peer
+# on its own.
+#
+# The target selects the probe pod alone, by the label
+# chaos.c5c3.io/probe: dead-peer that Step 8 puts on its pod template. It
+# leaves out the db-clean component on purpose: the suite's Barbican sets no
+# spec.dbClean, so its CronJob fires at 00:01 UTC, and the nightly run that
+# starts at 22:00 UTC can reach this step at that minute. A scheduled run that
+# the partition cut would fail and turn DBCleanReady False.
+#
+# Duration is a safety net for auto-expiry if the test does not explicitly
+# delete the CR; the step's cleanup deletes it. 600s exceeds the step's
+# 180 s wait for the probe to fail with margin.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: partition-mariadb-barbican-dead-peer
+  namespace: openstack
+spec:
+  action: partition
+  mode: all
+  selector:
+    namespaces:
+      - openstack
+    labelSelectors:
+      app.kubernetes.io/name: mariadb
+  direction: both
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - openstack
+      labelSelectors:
+        app.kubernetes.io/name: barbican
+        app.kubernetes.io/instance: barbican-db-chaos
+        chaos.c5c3.io/probe: dead-peer
+  duration: "600s"
