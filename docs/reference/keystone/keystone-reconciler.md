@@ -1583,9 +1583,16 @@ schema matches the expected Alembic migration head. See
 
 **Adopted Keystone (schema gate):** an adopted Keystone (see
 [AdoptionSpec](./keystone-crd.md#adoptionspec)) runs on a database the existing
-Keystone initialized. Until its first `db_sync` completes
-(`status.installedRelease` empty), `reconcileDatabase` gates that `db_sync`
-on a check of the existing schema:
+Keystone initialized. `reconcileDatabase` gates its database Jobs on a check
+of the schema on the current route, which `adoptedDatabaseRoute` writes as
+`host/<host>:<port>/<database>` (port `3306` when unset) or
+`cluster/<clusterRef.name>/<database>`. The gate runs until the first
+`db_sync` completes (`status.installedRelease` empty), and again whenever
+`status.adoptedDatabaseRoute` names another route than `spec.database`, which
+happens once the c5c3 `ControlPlane` moves the Keystone from `spec.database.host`
+to `spec.database.clusterRef`. An empty `status.adoptedDatabaseRoute` counts
+as another route in the managed mode only: a brownfield Keystone adopted
+before the field existed gets the field without a Job.
 
 1. The release of `spec.image.tag` must equal `spec.adoption.installedRelease`
    (`ValidateAdoptionRelease`, the rule the webhook holds). An object that
@@ -1594,19 +1601,28 @@ on a check of the existing schema:
    `RequeueDatabaseWait`.
 2. The Job `{name}-adoption-schema-check` runs
    `keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync --check`
-   with a `backoffLimit` of 2. While it runs, the reason is
+   with a `backoffLimit` of 2, through `job.RunJobWithRerunKey` with the key
+   `<route>@<pod-template hash>`. A Job that completed on another route, or
+   under another image, is replaced. While it runs, the reason is
    `AdoptedSchemaCheckInProgress`.
 3. A failed Job sets reason `AdoptedSchemaMismatch`, emits a Warning event of
    that reason when the condition turns to it, and returns the wrapped
-   `job.ErrJobFailed`. No `db_sync` Job and no Deployment exist. To run the
-   check again, for example after the database has been restored, delete the
-   Job `{name}-adoption-schema-check`.
-4. A completed Job lets the pass continue to the `db_sync` Job, which runs a
+   `job.ErrJobFailed`. The pipeline stops before the Deployment: before the
+   first `db_sync` no Deployment exists, and after a route change the running
+   pods stay as they are. To run the check again, for example after the
+   database has been restored, delete the Job `{name}-adoption-schema-check`.
+4. A completed Job records the route in `status.adoptedDatabaseRoute` and lets
+   the pass continue. Before the first `db_sync`, that Job runs a
    plain `keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ db_sync`
    without the `db_sync_reset.py` wrapper of a fresh database. Then the
    schema-check Job runs, and `status.installedRelease` takes the release of
-   the tag. The gate never runs again, and a deleted gate Job is not created
-   again.
+   the tag. The gate runs again only on a new route, and a deleted gate Job is
+   not created again on the recorded one.
+
+The connection Secret switches to the new route in `DBConnectionSecret`, before
+the gate runs. The `ControlPlane` changes the mode only after it has copied
+the data and frozen the source, so a pod that restarts in that window reads a
+complete database.
 
 **Managed Mode Resources:**
 
@@ -1693,8 +1709,8 @@ reads `False/DBSyncInProgress` until the Job completes.
 | `False` | `SchemaDriftDetected` | "schema-check job failed: {error}" | — (error returned) |
 | `True` | `DatabaseSynced` | "Database schema is up to date (revision verified)" | — |
 | `False` | `AdoptedReleaseMismatch` | "spec.image.tag {tag} does not name spec.adoption.installedRelease {release}: {detail}; no database Job runs" | 30s |
-| `False` | `AdoptedSchemaCheckInProgress` | "Job {name}-adoption-schema-check checks the schema of the database against the image" | 30s |
-| `False` | `AdoptedSchemaMismatch` | "Job {name}-adoption-schema-check failed: the database {database} on {host} is not at the schema heads of the image {image}, or it was not reachable; delete the Job to run the check again" | — (error returned) |
+| `False` | `AdoptedSchemaCheckInProgress` | "Job {name}-adoption-schema-check checks the schema of the database on route {route} against the image" | 30s |
+| `False` | `AdoptedSchemaMismatch` | "Job {name}-adoption-schema-check failed: the database on route {route} is not at the schema heads of the image {image}, or it was not reachable; delete the Job to run the check again" | — (error returned) |
 
 **Error handling:** Errors from the shared provisioning and sync flows —
 `database.ReconcileProvision()` and `database.ReconcileSyncJobs()`, which run

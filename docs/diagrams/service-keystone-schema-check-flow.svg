@@ -10,7 +10,7 @@
 <rect x="130" y="180" width="364" height="48" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="312" y="211.92" font-size="22" font-weight="700" fill="#2B3440" text-anchor="middle">adoption schema-check Job</text>
 <polyline points="90,204 130,204" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="510" y="211.2" font-size="20" font-weight="400" fill="#55606E">adopted Keystone, installedRelease empty</text>
+<text x="510" y="211.2" font-size="20" font-weight="400" fill="#55606E">adopted Keystone: installedRelease empty, or a new database route</text>
 <polyline points="160,263 188,263" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="200" y="270.2" font-size="20" font-weight="400" fill="#2B3440">tag names another release</text>
 <rect x="484" y="249" width="480" height="28" rx="25" fill="#FDFCF9" stroke="#17202B" stroke-width="2"/>
@@ -27,7 +27,7 @@
 <text x="757" y="337.48" font-size="18" font-weight="700" fill="#17202B" text-anchor="middle">DatabaseReady=False/AdoptedSchemaCheckInProgress</text>
 <text x="1044" y="338.2" font-size="20" font-weight="400" fill="#55606E">requeue 30s</text>
 <polyline points="160,365 188,365" fill="none" stroke="#7D8794" stroke-width="2"/>
-<text x="200" y="372.2" font-size="20" font-weight="700" fill="#2B3440">done: proceed to the upgrade hand-off</text>
+<text x="200" y="372.2" font-size="20" font-weight="700" fill="#2B3440">done: record adoptedDatabaseRoute, proceed to the upgrade hand-off</text>
 <polyline points="160,228 160,365" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polyline points="90,413 118,413" fill="none" stroke="#7D8794" stroke-width="2"/>
 <text x="130" y="420.2" font-size="20" font-weight="400" fill="#2B3440">upgrade path?</text>

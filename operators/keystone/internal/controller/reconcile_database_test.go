@@ -3937,12 +3937,14 @@ func adoptedDBKeystone() *keystonev1alpha1.Keystone {
 }
 
 // adoptionCheckJob returns the adoption schema-check Job of ks in the given
-// terminal state (JobComplete or JobFailed), carrying the pod-spec hash RunJob
-// compares.
+// terminal state (JobComplete or JobFailed), carrying the re-run key of the
+// route of ks that the gate compares.
 func adoptionCheckJob(ks *keystonev1alpha1.Keystone, state batchv1.JobConditionType) *batchv1.Job {
 	desired := buildAdoptionSchemaCheckJob(ks, "keystone-config-abc123", "")
 	j := desired.DeepCopy()
-	j.Annotations = map[string]string{job.PodSpecHashAnnotation: job.PodSpecHash(&desired.Spec.Template)}
+	j.Annotations = map[string]string{
+		job.PodSpecHashAnnotation: adoptionSchemaCheckRerunKey(adoptedDatabaseRoute(&ks.Spec), desired),
+	}
 	j.Status.Conditions = []batchv1.JobCondition{{Type: state, Status: corev1.ConditionTrue}}
 	if state == batchv1.JobComplete {
 		now := metav1.Now()
@@ -4001,12 +4003,13 @@ func TestReconcileDatabase_Adopted_SchemaCheckFailed(t *testing.T) {
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("AdoptedSchemaMismatch"))
 	g.Expect(cond.Message).To(ContainSubstring("test-keystone-adoption-schema-check"))
-	g.Expect(cond.Message).To(ContainSubstring("database keystone on db.example.com"))
+	g.Expect(cond.Message).To(ContainSubstring("the database on route host/db.example.com:3306/keystone"))
 	g.Expect(cond.Message).To(ContainSubstring("ghcr.io/c5c3/keystone:2026.1"))
 	g.Expect(cond.Message).To(ContainSubstring("delete the Job to run the check again"))
 	expectEvent(g, r, "Warning AdoptedSchemaMismatch")
 	expectNoEvent(g, r)
 	g.Expect(ks.Status.InstalledRelease).To(BeEmpty())
+	g.Expect(ks.Status.AdoptedDatabaseRoute).To(BeEmpty(), "a failed gate records no route")
 	jobAbsent(g, r.Client, "test-keystone-db-sync")
 
 	failed := &batchv1.Job{}
@@ -4061,6 +4064,8 @@ func TestReconcileDatabase_Adopted_SchemaCheckComplete(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
 	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady").Reason).To(Equal(database.ReasonDBSyncInProgress))
+	g.Expect(ks.Status.AdoptedDatabaseRoute).To(Equal("host/db.example.com:3306/keystone"),
+		"the passed gate records its route")
 
 	sync := &batchv1.Job{}
 	g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-db-sync"}, sync)).To(Succeed())
@@ -4086,6 +4091,124 @@ func TestReconcileDatabase_Adopted_SchemaCheckComplete(t *testing.T) {
 	_, err = r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
 	g.Expect(err).NotTo(HaveOccurred())
 	jobAbsent(g, r.Client, "test-keystone-adoption-schema-check")
+}
+
+// TestAdoptedDatabaseRoute pins both route forms, with the default port 3306
+// for a brownfield database without a port.
+func TestAdoptedDatabaseRoute(t *testing.T) {
+	g := NewGomegaWithT(t)
+	g.Expect(adoptedDatabaseRoute(&brownfieldKeystone().Spec)).To(Equal("host/db.example.com:3306/keystone"))
+
+	noPort := brownfieldKeystone()
+	noPort.Spec.Database.Host = "mariadb.kolla.svc"
+	noPort.Spec.Database.Port = 0
+	g.Expect(adoptedDatabaseRoute(&noPort.Spec)).To(Equal("host/mariadb.kolla.svc:3306/keystone"))
+
+	otherPort := brownfieldKeystone()
+	otherPort.Spec.Database.Port = 3307
+	g.Expect(adoptedDatabaseRoute(&otherPort.Spec)).To(Equal("host/db.example.com:3307/keystone"))
+
+	g.Expect(adoptedDatabaseRoute(&managedKeystone().Spec)).To(Equal("cluster/mariadb/keystone"))
+}
+
+// movedAdoptedKeystone returns adoptedDBKeystone after its first db_sync on
+// the brownfield route, moved to the managed MariaDB "mariadb" with its key
+// rotation Released, as the ControlPlane leaves it after a database move.
+func movedAdoptedKeystone() *keystonev1alpha1.Keystone {
+	ks := adoptedDBKeystone()
+	ks.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
+	ks.Status.InstalledRelease = "2026.1"
+	ks.Status.AdoptedDatabaseRoute = "host/db.example.com:3306/keystone"
+	ks.Spec.Database = managedKeystone().Spec.Database
+	return ks
+}
+
+// TestReconcileDatabase_Adopted_RouteChanged covers the move of an adopted
+// Keystone to a managed database: the Job that completed on the brownfield
+// route is replaced under the new key, the route is recorded only after the
+// new Job completed, and the sync flow then continues on the new route.
+func TestReconcileDatabase_Adopted_RouteChanged(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	ks := movedAdoptedKeystone()
+	onSource := adoptedDBKeystone()
+	r := newDBTestReconciler(dbTestScheme(), ks, readyMariaDBCluster(ks), readyDatabase(ks), readyUser(ks), readyGrant(ks),
+		adoptionCheckJob(onSource, batchv1.JobComplete), completedDBSyncJob(ks), completedSchemaCheckJob(ks))
+
+	result, err := r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")
+	g.Expect(cond.Reason).To(Equal("AdoptedSchemaCheckInProgress"))
+	g.Expect(cond.Message).To(ContainSubstring("on route cluster/mariadb/keystone"))
+	g.Expect(ks.Status.AdoptedDatabaseRoute).To(Equal("host/db.example.com:3306/keystone"),
+		"the route is recorded only after the gate passed on it")
+
+	rerun := &batchv1.Job{}
+	g.Expect(r.Client.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-adoption-schema-check"}, rerun)).To(Succeed())
+	g.Expect(rerun.Status.Conditions).To(BeEmpty(), "the Job of the old route is replaced")
+	g.Expect(rerun.Annotations[job.PodSpecHashAnnotation]).To(HavePrefix("cluster/mariadb/keystone@"))
+
+	g.Expect(r.Client.Delete(ctx, rerun)).To(Succeed())
+	g.Expect(r.Client.Create(ctx, adoptionCheckJob(ks, batchv1.JobComplete))).To(Succeed())
+	result, err = r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{}))
+	g.Expect(ks.Status.AdoptedDatabaseRoute).To(Equal("cluster/mariadb/keystone"))
+	g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady").Reason).To(Equal(database.ReasonDatabaseSynced))
+}
+
+// TestReconcileDatabase_Adopted_NewRouteMismatch covers a managed database that
+// is not at the schema heads: the gate holds with a message naming the new
+// route, returns the error that stops the pipeline before the Deployment, and
+// keeps the recorded route of the source.
+func TestReconcileDatabase_Adopted_NewRouteMismatch(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	ks := movedAdoptedKeystone()
+	r := newDBTestReconciler(dbTestScheme(), ks, readyMariaDBCluster(ks), readyDatabase(ks), readyUser(ks), readyGrant(ks),
+		adoptionCheckJob(ks, batchv1.JobFailed))
+
+	_, err := r.reconcileDatabase(ctx, r.Client, ks, "keystone-config-abc123", "")
+	g.Expect(errors.Is(err, job.ErrJobFailed)).To(BeTrue(), "got %v", err)
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("AdoptedSchemaMismatch"))
+	g.Expect(cond.Message).To(ContainSubstring("the database on route cluster/mariadb/keystone is not at the schema heads"))
+	g.Expect(ks.Status.AdoptedDatabaseRoute).To(Equal("host/db.example.com:3306/keystone"))
+	expectEvent(g, r, "Warning AdoptedSchemaMismatch")
+	jobAbsent(g, r.Client, "test-keystone-db-sync")
+}
+
+// TestReconcileDatabase_Adopted_RouteFieldFilledWithoutJob pins the operator
+// upgrade: an adopted brownfield Keystone whose first db_sync completed before
+// status.adoptedDatabaseRoute existed gets the field and runs no Job, while a
+// managed one with the same empty field runs the gate.
+func TestReconcileDatabase_Adopted_RouteFieldFilledWithoutJob(t *testing.T) {
+	t.Run("brownfield", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := adoptedDBKeystone()
+		ks.Status.InstalledRelease = "2026.1"
+		r := newDBTestReconciler(dbTestScheme(), ks, completedDBSyncJob(ks), completedSchemaCheckJob(ks))
+
+		_, err := r.reconcileDatabase(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ks.Status.AdoptedDatabaseRoute).To(Equal("host/db.example.com:3306/keystone"))
+		jobAbsent(g, r.Client, "test-keystone-adoption-schema-check")
+	})
+
+	t.Run("managed", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := movedAdoptedKeystone()
+		ks.Status.AdoptedDatabaseRoute = ""
+		r := newDBTestReconciler(dbTestScheme(), ks, readyMariaDBCluster(ks), readyDatabase(ks), readyUser(ks), readyGrant(ks))
+
+		result, err := r.reconcileDatabase(context.Background(), r.Client, ks, "keystone-config-abc123", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: RequeueDatabaseWait}))
+		g.Expect(meta.FindStatusCondition(ks.Status.Conditions, "DatabaseReady").Reason).To(Equal("AdoptedSchemaCheckInProgress"))
+		g.Expect(ks.Status.AdoptedDatabaseRoute).To(BeEmpty())
+	})
 }
 
 // TestReconcileDatabase_Adopted_ReleaseMismatch covers an adopted Keystone whose

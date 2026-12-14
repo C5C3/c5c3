@@ -145,12 +145,18 @@ func (r *KeystoneReconciler) reconcileDatabase(ctx context.Context, children cli
 	}
 
 	// An adopted Keystone checks the database of the existing Keystone against
-	// its image before the first Job that writes to it. Once the first db_sync
-	// recorded status.installedRelease, the gate is skipped.
-	if isAdopted(keystone) && keystone.Status.InstalledRelease == "" {
-		if passed, res, err := r.gateAdoptedSchema(ctx, children, keystone, configMapName, domainsSecretName); !passed {
-			return res, err
+	// its image before the first Job that writes to it, and checks it again on
+	// a new route, the managed database the ControlPlane copied the data into.
+	// Otherwise the gate is skipped.
+	if isAdopted(keystone) {
+		route := adoptedDatabaseRoute(&keystone.Spec)
+		if adoptedSchemaGateDue(keystone, route) {
+			passed, res, err := r.gateAdoptedSchema(ctx, children, keystone, configMapName, domainsSecretName, route)
+			if !passed {
+				return res, err
+			}
 		}
+		keystone.Status.AdoptedDatabaseRoute = route
 	}
 
 	// Active upgrade: the shared flow handles the abort (#468) and the phase
@@ -234,6 +240,34 @@ const (
 	conditionReasonAdoptedSchemaMismatch        = "AdoptedSchemaMismatch"
 )
 
+// adoptedDatabaseRoute returns the database route of spec:
+// host/<host>:<port>/<database> in the brownfield mode, with port 3306 when
+// unset, and cluster/<clusterRef.name>/<database> in the managed mode.
+func adoptedDatabaseRoute(spec *keystonev1alpha1.KeystoneSpec) string {
+	db := &spec.Database
+	if db.ClusterRef != nil {
+		return keystonev1alpha1.ManagedDatabaseRoute(db.ClusterRef.Name, db.Database)
+	}
+	return fmt.Sprintf("host/%s:%d/%s", db.Host, database.Port(db), db.Database)
+}
+
+// adoptedSchemaGateDue reports whether an adopted Keystone runs its schema gate
+// on route: before its first db_sync recorded status.installedRelease, and
+// whenever status.adoptedDatabaseRoute names another route. An empty recorded
+// route counts as another route in the managed mode only: a brownfield
+// Keystone adopted before the field existed passed the gate on the route it
+// still uses, so it gets the field without a Job.
+func adoptedSchemaGateDue(keystone *keystonev1alpha1.Keystone, route string) bool {
+	if keystone.Status.InstalledRelease == "" {
+		return true
+	}
+	recorded := keystone.Status.AdoptedDatabaseRoute
+	if recorded == "" {
+		return keystone.Spec.Database.ClusterRef != nil
+	}
+	return recorded != route
+}
+
 // adoptionReleaseMismatch returns the detail of the finding of
 // ValidateAdoptionRelease for keystone, or "" when the release of its image
 // tag equals spec.adoption.installedRelease. The finding is a state the
@@ -245,10 +279,16 @@ func adoptionReleaseMismatch(keystone *keystonev1alpha1.Keystone) string {
 	return ""
 }
 
-// gateAdoptedSchema runs the schema gate of an adopted Keystone whose first
-// db_sync has not completed. passed is true once the Job
-// {name}-adoption-schema-check completed; the caller then continues with the
-// sync flow in the same pass. Otherwise the caller returns res and err.
+// gateAdoptedSchema runs the schema gate of an adopted Keystone on route, the
+// value of adoptedDatabaseRoute. passed is true once the Job
+// {name}-adoption-schema-check completed; the caller then records the route
+// and continues with the sync flow in the same pass. Otherwise the caller
+// returns res and err, which holds the pipeline before the Deployment: a
+// Keystone pointed at a database without the schema keeps its running pods.
+//
+// The Job runs under the re-run key adoptionSchemaCheckRerunKey, so a Job that
+// completed on an earlier route, or under an earlier pod template, is replaced
+// by a new one.
 //
 // The declared release is checked first: the alembic heads of two releases can
 // be equal, so the schema alone cannot tell them apart. A spec that fails
@@ -257,10 +297,11 @@ func adoptionReleaseMismatch(keystone *keystonev1alpha1.Keystone) string {
 // the check Job runs, the reason is AdoptedSchemaCheckInProgress. A failed Job
 // sets reason AdoptedSchemaMismatch, emits a Warning event of that reason when
 // the condition turns to it, and returns the wrapped job.ErrJobFailed; deleting
-// the Job runs the check again. Any other error of job.RunJob is returned with
-// the same wrap and leaves the condition as it was.
+// the Job runs the check again. Both messages name the route. Any other error
+// of job.RunJobWithRerunKey is returned with the same wrap and leaves the
+// condition as it was.
 func (r *KeystoneReconciler) gateAdoptedSchema(ctx context.Context, children client.Client,
-	keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string,
+	keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName, route string,
 ) (passed bool, res ctrl.Result, err error) {
 	if mismatch := adoptionReleaseMismatch(keystone); mismatch != "" {
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
@@ -276,12 +317,13 @@ func (r *KeystoneReconciler) gateAdoptedSchema(ctx context.Context, children cli
 	}
 
 	checkJob := buildAdoptionSchemaCheckJob(keystone, configMapName, domainsSecretName)
-	done, _, err := job.RunJob(ctx, children, r.Scheme, keystone, checkJob)
+	done, _, err := job.RunJobWithRerunKey(ctx, children, r.Scheme, keystone, checkJob,
+		adoptionSchemaCheckRerunKey(route, checkJob))
 	if err != nil {
 		if errors.Is(err, job.ErrJobFailed) {
-			msg := fmt.Sprintf("Job %s failed: the database %s on %s is not at the schema heads of the image %s, "+
+			msg := fmt.Sprintf("Job %s failed: the database on route %s is not at the schema heads of the image %s, "+
 				"or it was not reachable; delete the Job to run the check again",
-				checkJob.Name, keystone.Spec.Database.Database, keystone.Spec.Database.Host, keystone.Spec.Image.Reference())
+				checkJob.Name, route, keystone.Spec.Image.Reference())
 			prior := meta.FindStatusCondition(keystone.Status.Conditions, "DatabaseReady")
 			if prior == nil || prior.Reason != conditionReasonAdoptedSchemaMismatch {
 				r.Recorder.Event(keystone, corev1.EventTypeWarning, conditionReasonAdoptedSchemaMismatch, msg)
@@ -302,7 +344,7 @@ func (r *KeystoneReconciler) gateAdoptedSchema(ctx context.Context, children cli
 			Status:             metav1.ConditionFalse,
 			ObservedGeneration: keystone.Generation,
 			Reason:             conditionReasonAdoptedSchemaCheckInProgress,
-			Message:            fmt.Sprintf("Job %s checks the schema of the database against the image", checkJob.Name),
+			Message:            fmt.Sprintf("Job %s checks the schema of the database on route %s against the image", checkJob.Name, route),
 		})
 		return false, ctrl.Result{RequeueAfter: RequeueDatabaseWait}, nil
 	}
