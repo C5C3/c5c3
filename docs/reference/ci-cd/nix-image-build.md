@@ -841,6 +841,32 @@ The creation date of every image is `1970-01-01T00:00:01Z`.
 and fails when the two outputs differ; the same holds for every other image
 attribute.
 
+## Downstream builds
+
+A team that builds an OpenStack service image of its own does so on a fork
+of this repository. A downstream branch edits the build inputs, regenerates
+the derived locks with `hack/nix-lock.sh`, and runs the `nix build` that CI
+runs. This is the one supported path, and
+[Build a Custom OpenStack Service Image](../../guides/build-a-custom-service-image.md)
+walks it from a changed input to a running pod. Two other paths are not
+supported:
+
+- A container build on top of a published image. The images carry no pip and
+  no package manager, so such a layer cannot add a Python package or apply a
+  source patch, and the upstream unit tests never run against it.
+- A downstream flake that takes this repository as an input. `flake.nix`
+  exports the finished images as `packages` only, and
+  `nix/lib/python-env.nix` reads the lock from `nix/locks/<release>/<name>`
+  and the patches from paths relative to the root of this repository, so
+  such a flake cannot supply a lock or patches of its own.
+
+Supported means tested and documented. `.github/workflows/custom-image.yaml`
+runs the flow of the guide every night and on a pull request that changes
+the build, and a change that breaks the flow updates the guide and its
+example in the same pull request. The project makes no compatibility promise
+for the input files across commits of `main`. The repository has no release
+and no tag, so a fork follows `main`.
+
 ## Renovate
 
 Renovate's `nix` manager re-locks the five inputs of `flake.lock` through
