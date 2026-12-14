@@ -73,7 +73,9 @@ type JobSetParams struct {
 // BuildJob constructs a migration Job with the shared container spec, config
 // mount, extra volumes, and restricted security context. It is the single
 // builder every db_sync variant (db-sync, schema-check, expand/migrate/contract)
-// delegates to, so those Jobs never drift from one another.
+// delegates to, so those Jobs never drift from one another. Its pod carries the
+// KeepaliveSysctls, so a read on a connection whose database peer vanished
+// fails after 120 s instead of the kernel's 7875 s.
 //
 // image is the fully-qualified reference the Job runs: the steady-state Jobs use
 // p.Image (which honors a pinned digest), while the upgrade phases pass a
@@ -83,7 +85,7 @@ type JobSetParams struct {
 // nameSuffix is both the Job-name suffix ("<InstanceName>-<suffix>")
 // and the single container's name.
 func BuildJob(p JobSetParams, image, nameSuffix string, command []string, backoffLimit int32) *batchv1.Job {
-	return job.BuildMigrationJob(job.MigrationJobParams{
+	j := job.BuildMigrationJob(job.MigrationJobParams{
 		Name:              p.InstanceName + "-" + nameSuffix,
 		Namespace:         p.Namespace,
 		Image:             image,
@@ -100,6 +102,8 @@ func BuildJob(p JobSetParams, image, nameSuffix string, command []string, backof
 		BackoffLimit:      backoffLimit,
 		SecurityContext:   deployment.RestrictedSecurityContext(),
 	})
+	ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
+	return j
 }
 
 // SyncJob builds the schema-migration Job ("<InstanceName>-db-sync") that runs

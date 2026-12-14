@@ -65,6 +65,9 @@ func TestSyncJob(t *testing.T) {
 	spec := j.Spec.Template.Spec
 	g.Expect(spec.RestartPolicy).To(Equal(corev1.RestartPolicyNever))
 	g.Expect(spec.PriorityClassName).To(Equal("keystone-critical"))
+	// A db-sync on a connection whose peer vanished fails after 120 s.
+	g.Expect(spec.SecurityContext).NotTo(BeNil())
+	g.Expect(spec.SecurityContext.Sysctls).To(Equal(KeepaliveSysctls()))
 	g.Expect(spec.Containers).To(HaveLen(1))
 
 	c := spec.Containers[0]
@@ -103,6 +106,8 @@ func TestSchemaCheckJob(t *testing.T) {
 	g.Expect(*j.Spec.BackoffLimit).To(Equal(schemaCheckJobBackoffLimit))
 	// TTLSecondsAfterFinished is deliberately unset (#415).
 	g.Expect(j.Spec.TTLSecondsAfterFinished).To(BeNil())
+	g.Expect(j.Spec.Template.Spec.SecurityContext).NotTo(BeNil())
+	g.Expect(j.Spec.Template.Spec.SecurityContext.Sysctls).To(Equal(KeepaliveSysctls()))
 }
 
 func TestBuildJob_upgradePhasePinsImageAndSuffix(t *testing.T) {
@@ -122,6 +127,10 @@ func TestBuildJob_upgradePhasePinsImageAndSuffix(t *testing.T) {
 	g.Expect(c.ImagePullPolicy).To(Equal(p.ImagePullPolicy))
 	g.Expect(c.Command).To(Equal([]string{"keystone-manage", "db_sync", "--expand"}))
 	g.Expect(*j.Spec.BackoffLimit).To(Equal(int32(4)))
+	// An upgrade phase has no deadline, so keepalive is its only bound on a
+	// dead connection.
+	g.Expect(j.Spec.Template.Spec.SecurityContext).NotTo(BeNil())
+	g.Expect(j.Spec.Template.Spec.SecurityContext.Sysctls).To(Equal(KeepaliveSysctls()))
 
 	// An empty policy renders none on the phase Job either.
 	p.ImagePullPolicy = ""
