@@ -191,6 +191,10 @@ func TestReconcileDBPurge_CreatesCronJobWithDefaults(t *testing.T) {
 	g.Expect(podTemplate.Spec.RestartPolicy).To(Equal(corev1.RestartPolicyOnFailure))
 	g.Expect(podTemplate.Spec.PriorityClassName).To(BeEmpty(),
 		"glance's own migration Jobs set no priority class either")
+	// A run whose database peer vanished fails after 120 s instead of waiting
+	// out the deadline.
+	g.Expect(podTemplate.Spec.SecurityContext).NotTo(BeNil())
+	g.Expect(podTemplate.Spec.SecurityContext.Sysctls).To(Equal(database.KeepaliveSysctls()))
 
 	g.Expect(podTemplate.Spec.Containers).To(HaveLen(1))
 	container := podTemplate.Spec.Containers[0]
