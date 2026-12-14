@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -728,6 +729,35 @@ func TestBuildServiceRemoveJob_MountsTheBrokerCA(t *testing.T) {
 	caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
 	g.Expect(withTLS.Volumes).To(ContainElement(caVol))
 	g.Expect(withTLS.Containers[0].VolumeMounts).To(ContainElement(caMount))
+}
+
+// TestBuildServiceRemoveJob_SetsTheKeepaliveSysctls covers the dead-peer bound:
+// the Job keeps its backend's finalizer until cinder-manage returns, so a read
+// on a connection whose database peer vanished has to fail after 120 s, with
+// and without the database TLS keypair, instead of after the kernel's 7875 s.
+func TestBuildServiceRemoveJob_SetsTheKeepaliveSysctls(t *testing.T) {
+	cinder := workloadCinder()
+	withTLS := workloadCinder()
+	withTLS.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
+		Mode:                "verify-full",
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
+
+	for _, tc := range []struct {
+		name   string
+		cinder *cinderv1alpha1.Cinder
+	}{
+		{name: "plain", cinder: cinder},
+		{name: "database TLS", cinder: withTLS},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			removeJob := buildServiceRemoveJob(tc.cinder, "nfs", workloadArtifacts())
+			g.Expect(removeJob.Spec.Template.Spec.SecurityContext).To(Equal(
+				&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}))
+		})
+	}
 }
 
 // TestBuildVolumeDeployment_RendersResourceDefaults verifies that a

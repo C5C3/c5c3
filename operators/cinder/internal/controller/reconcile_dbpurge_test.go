@@ -23,6 +23,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -200,6 +201,10 @@ func TestReconcileDBPurge_CreatesCronJobWithDefaults(t *testing.T) {
 	podTemplate := cronJob.Spec.JobTemplate.Spec.Template
 	g.Expect(podTemplate.Labels).To(Equal(componentLabels(cinder, "db-purge")))
 	g.Expect(podTemplate.Spec.RestartPolicy).To(Equal(corev1.RestartPolicyOnFailure))
+	// A run whose database peer vanished fails after 120 s instead of waiting
+	// out the deadline.
+	g.Expect(podTemplate.Spec.SecurityContext).NotTo(BeNil())
+	g.Expect(podTemplate.Spec.SecurityContext.Sysctls).To(Equal(database.KeepaliveSysctls()))
 
 	g.Expect(podTemplate.Spec.Containers).To(HaveLen(1))
 	container := podTemplate.Spec.Containers[0]

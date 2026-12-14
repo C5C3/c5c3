@@ -268,6 +268,14 @@ spec:
           name: config
           readOnly: true
       restartPolicy: Never
+      securityContext:
+        sysctls:
+        - name: net.ipv4.tcp_keepalive_time
+          value: "60"
+        - name: net.ipv4.tcp_keepalive_intvl
+          value: "10"
+        - name: net.ipv4.tcp_keepalive_probes
+          value: "6"
       volumes:
       - configMap:
           name: cinder-config-abc123

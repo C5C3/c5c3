@@ -28,6 +28,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -650,5 +651,6 @@ func buildServiceRemoveJob(cinder *cinderv1alpha1.Cinder, name string, art confi
 	// NetworkPolicy that lets this Cinder's pods reach the database covers the Job
 	// pod as well.
 	removeJob.Spec.Template.Labels = componentLabels(cinder, componentServiceRemove)
+	database.ApplyKeepaliveSysctls(&removeJob.Spec.Template.Spec)
 	return removeJob
 }
