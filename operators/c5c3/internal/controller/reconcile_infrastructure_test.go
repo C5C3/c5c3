@@ -285,7 +285,7 @@ func TestEnsureMariaDB_OwnedReconcilesReplicas(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, ownedMariaDB).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace())
+	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var mariadb mariadbv1alpha1.MariaDB
@@ -330,7 +330,7 @@ func TestEnsureMariaDB_OwnedReconcilesGaleraState(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, ownedMariaDB).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace())
+	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var mariadb mariadbv1alpha1.MariaDB
@@ -372,7 +372,7 @@ func TestEnsureMariaDB_ReplicasFromSpec(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-			_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace())
+			_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
 			g.Expect(err).NotTo(HaveOccurred())
 
 			var mariadb mariadbv1alpha1.MariaDB
@@ -415,7 +415,7 @@ func TestEnsureMariaDB_StorageSizeFromSpec(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-			_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace())
+			_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
 			g.Expect(err).NotTo(HaveOccurred())
 
 			var mariadb mariadbv1alpha1.MariaDB
@@ -1169,7 +1169,7 @@ func TestEnsureMariaDB_RefusesToReshapeAForeignInstance(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, "identity")
+	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, "identity", false)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var live mariadbv1alpha1.MariaDB
@@ -2934,7 +2934,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database,
-			databaseSizing(minimalWithPlacement()), cp.Namespace)
+			databaseSizing(minimalWithPlacement()), cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		m := getMariaDB(g, c, cp.Namespace)
 		g.Expect(m.Spec.Replicas).To(Equal(int32(1)))
@@ -2953,7 +2953,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace)
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		m := getMariaDB(g, c, cp.Namespace)
 		g.Expect(m.Spec.Replicas).To(Equal(infraMariaDBReplicasDefault))
@@ -2974,7 +2974,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database,
-			databaseSizing(minimalWithPlacement()), cp.Namespace)
+			databaseSizing(minimalWithPlacement()), cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		m := getMariaDB(g, c, cp.Namespace)
 		g.Expect(m.Spec.Replicas).To(Equal(int32(3)))
@@ -3011,7 +3011,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		sizing := databaseSizing(minimalWithPlacement())
 
-		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, sizing, cp.Namespace)
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, sizing, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(updates).To(Equal(1))
 		m := getMariaDB(g, c, cp.Namespace)
@@ -3019,12 +3019,12 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		g.Expect(m.Spec.NodeSelector).To(Equal(map[string]string{"pool": "infra"}))
 
 		// A second pass finds nothing to change and writes nothing.
-		_, err = r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, sizing, cp.Namespace)
+		_, err = r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, sizing, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(updates).To(Equal(1))
 
 		// Clearing the sizing clears the owned MariaDB's resources and placement.
-		_, err = r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace)
+		_, err = r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(updates).To(Equal(2))
 		m = getMariaDB(g, c, cp.Namespace)
@@ -3045,7 +3045,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database,
-			databaseSizing(minimalWithPlacement()), cp.Namespace)
+			databaseSizing(minimalWithPlacement()), cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(updates).To(BeZero())
 		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.Resources.Limits.Memory().String()).To(Equal("2Gi"))
@@ -3063,7 +3063,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		ready, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database,
-			databaseSizing(minimalWithPlacement()), cp.Namespace)
+			databaseSizing(minimalWithPlacement()), cp.Namespace, false)
 		g.Expect(ready).To(BeFalse())
 		g.Expect(err).To(HaveOccurred())
 		g.Expect(err.Error()).To(HavePrefix(`updating owned MariaDB "openstack-db": `))
@@ -3150,7 +3150,7 @@ func newEnsureMariaDBPass(
 		WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, updateErr)).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 	pass := func() (bool, error) {
-		return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, sizing, cp.Namespace)
+		return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, sizing, cp.Namespace, false)
 	}
 	return r, c, cp, &updates, pass
 }
@@ -3209,7 +3209,7 @@ func TestEnsureMariaDB_RestrictedSecurity(t *testing.T) {
 		g.Expect(galera.SST).To(Equal(mariadbv1alpha1.SSTMariaBackup), "spec.galera is updated in place")
 		g.Expect(galera.Enabled).To(BeTrue())
 
-		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace)
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(*updates).To(Equal(1), "a Galera cluster carrying its init context finds nothing to change")
 		g.Expect(getMariaDB(g, c, cp.Namespace).ResourceVersion).To(Equal(live.ResourceVersion))
@@ -3246,7 +3246,7 @@ func TestEnsureMariaDB_RestrictedSecurity(t *testing.T) {
 		defaulted := *updates
 
 		// The next pass adds the init context beside the defaulted image.
-		_, err := r.ensureMariaDB(ctx, c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace)
+		_, err := r.ensureMariaDB(ctx, c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(*updates).To(Equal(defaulted+1), "the pass writes the init context once")
 		live := getMariaDB(g, c, cp.Namespace)
@@ -3258,7 +3258,7 @@ func TestEnsureMariaDB_RestrictedSecurity(t *testing.T) {
 		again := live.DeepCopy()
 		g.Expect(again.SetDefaults(env)).To(Succeed())
 		g.Expect(again.Spec).To(Equal(live.Spec), "the mariadb-operator finds nothing left to default")
-		_, err = r.ensureMariaDB(ctx, c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace)
+		_, err = r.ensureMariaDB(ctx, c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(*updates).To(Equal(defaulted+1), "a settled Galera cluster is not written again")
 	})
@@ -3287,7 +3287,7 @@ func TestEnsureMariaDB_RestrictedSecurity(t *testing.T) {
 		g.Expect(m.Spec.PodSecurityContext).To(Equal(wantMariaDBPodSecurityContext()))
 		g.Expect(m.Spec.SecurityContext).To(Equal(wantMariaDBContainerSecurityContext()))
 
-		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace)
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(*updates).To(Equal(1), "a second pass finds nothing to change")
 		g.Expect(getMariaDB(g, c, cp.Namespace).ResourceVersion).To(Equal(m.ResourceVersion))
@@ -3616,7 +3616,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).
 			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
-		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace)
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(updates).To(BeZero())
 		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal("[mariadb]\nmax_connections=151\n")))
@@ -3643,7 +3643,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 			}).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		pass := func() (bool, error) {
-			return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace)
+			return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace, false)
 		}
 		_, err := pass()
 		g.Expect(err).To(MatchError(cause))
@@ -3674,7 +3674,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 			}).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		pass := func() (bool, error) {
-			return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace)
+			return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace, false)
 		}
 		_, err := pass()
 		g.Expect(err).To(MatchError(cause))
@@ -3685,6 +3685,257 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
 	})
+}
+
+// TestMariaDBMyCnf_DatabaseMove pins the spec.myCnf of the target of a
+// Keystone database move: server_id on every topology, the binlog options on a
+// Galera cluster only, each next to the sizing's connection limit, and nil when
+// neither a limit nor a move asks for a line.
+func TestMariaDBMyCnf_DatabaseMove(t *testing.T) {
+	limit := &c5c3v1alpha1.DatabaseSizingSpec{MaxConnections: ptr.To(int32(1000))}
+	for _, tc := range []struct {
+		name       string
+		sizing     *c5c3v1alpha1.DatabaseSizingSpec
+		moveTarget bool
+		galera     bool
+		want       *string
+	}{
+		{name: "no limit and no move", sizing: &c5c3v1alpha1.DatabaseSizingSpec{}, galera: true},
+		{name: "a nil sizing and no move"},
+		{
+			name: "a limit and no move", sizing: limit, galera: true,
+			want: ptr.To("[mariadb]\nmax_connections=1000\n"),
+		},
+		{
+			name: "a single-instance move target without a limit", moveTarget: true,
+			want: ptr.To("[mariadb]\nserver_id=4201\nskip_slave_start\n"),
+		},
+		{
+			name: "a single-instance move target with a limit", sizing: limit, moveTarget: true,
+			want: ptr.To("[mariadb]\nmax_connections=1000\nserver_id=4201\nskip_slave_start\n"),
+		},
+		{
+			name: "a Galera move target without a limit", moveTarget: true, galera: true,
+			want: ptr.To("[mariadb]\nserver_id=4201\nskip_slave_start\nlog_bin\nlog_slave_updates=ON\nbinlog_expire_logs_seconds=86400\n"),
+		},
+		{
+			name: "a Galera move target with a limit", sizing: limit, moveTarget: true, galera: true,
+			want: ptr.To("[mariadb]\nmax_connections=1000\nserver_id=4201\nskip_slave_start\nlog_bin\nlog_slave_updates=ON\nbinlog_expire_logs_seconds=86400\n"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			got := mariaDBMyCnf(tc.sizing, tc.moveTarget, tc.galera)
+			if tc.want == nil {
+				g.Expect(got).To(BeNil())
+				return
+			}
+			g.Expect(got).To(HaveValue(Equal(*tc.want)))
+			g.Expect(myCnfCarriesMoveLines(got)).To(Equal(tc.moveTarget))
+		})
+	}
+
+	t.Run("only the exact server_id line marks a move target", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		g.Expect(myCnfCarriesMoveLines(nil)).To(BeFalse())
+		g.Expect(myCnfCarriesMoveLines(ptr.To("[mariadb]\nserver_id=42010\n"))).To(BeFalse())
+		g.Expect(myCnfCarriesMoveLines(ptr.To("[mariadb]\nserver_id=1\n"))).To(BeFalse())
+		g.Expect(myCnfCarriesMoveLines(ptr.To("[mariadb]\n  server_id=4201  \n"))).To(BeTrue())
+	})
+}
+
+// TestEnsureMariaDB_DatabaseMoveTarget pins the life of the replication
+// options on an owned MariaDB: written while it is the target of a declared
+// move, kept without a further Update while the block stays, and taken back to
+// the sizing-only spec.myCnf, or to none together with the ConfigMap reference
+// the mariadb-operator defaulted, once the block is gone.
+func TestEnsureMariaDB_DatabaseMoveTarget(t *testing.T) {
+	const (
+		limitOnly  = "[mariadb]\nmax_connections=1000\n"
+		galeraMove = "[mariadb]\nmax_connections=1000\nserver_id=4201\nskip_slave_start\nlog_bin\nlog_slave_updates=ON\nbinlog_expire_logs_seconds=86400\n"
+	)
+	limit := &c5c3v1alpha1.DatabaseSizingSpec{MaxConnections: ptr.To(int32(1000))}
+	newPass := func(t *testing.T, g Gomega, replicas int32, sizing *c5c3v1alpha1.DatabaseSizingSpec,
+		seed *mariadbv1alpha1.MariaDB, moveTarget *bool,
+	) (client.Client, *c5c3v1alpha1.ControlPlane, *int, func() (bool, error)) {
+		t.Helper()
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = replicas
+		objs := []client.Object{cp}
+		if seed != nil {
+			seed.Namespace = cp.Namespace
+			g.Expect(controllerutil.SetControllerReference(cp, seed, s)).To(Succeed())
+			objs = append(objs, seed)
+		}
+		updates := 0
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		return c, cp, &updates, func() (bool, error) {
+			return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database,
+				sizing, cp.Namespace, *moveTarget)
+		}
+	}
+
+	t.Run("a Galera target is created with the replication options", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		move := true
+		c, cp, _, pass := newPass(t, g, 3, limit, nil, &move)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(galeraMove)))
+	})
+
+	t.Run("a single-instance target gets server_id and skip_slave_start alone", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		move := true
+		c, cp, _, pass := newPass(t, g, 1, nil, nil, &move)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal("[mariadb]\nserver_id=4201\nskip_slave_start\n")))
+	})
+
+	t.Run("the options come with one Update, stay while the block does, and go with one Update", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		seed := ownedGaleraMariaDB("img:1")
+		seed.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		seed.Spec.MyCnf = ptr.To(limitOnly)
+		move := true
+		c, cp, updates, pass := newPass(t, g, 3, limit, seed, &move)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(1))
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(galeraMove)))
+
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(1), "the options stay while the block is declared, so the MariaDB does not restart")
+
+		move = false
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(2))
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(limitOnly)))
+
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(2), "the sizing-only my.cnf finds nothing to change")
+	})
+
+	t.Run("without a limit a former target loses spec.myCnf and the defaulted ConfigMap reference", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		seed := ownedGaleraMariaDB("img:1")
+		seed.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		seed.Spec.MyCnf = ptr.To("[mariadb]\nserver_id=4201\nlog_bin\nlog_slave_updates=ON\nbinlog_expire_logs_seconds=86400\n")
+		seed.Spec.MyCnfConfigMapKeyRef = ptr.To(seed.MyCnfConfigMapKeyRef())
+		move := false
+		c, cp, updates, pass := newPass(t, g, 3, &c5c3v1alpha1.DatabaseSizingSpec{}, seed, &move)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(1))
+		live := getMariaDB(g, c, cp.Namespace)
+		g.Expect(live.Spec.MyCnf).To(BeNil())
+		g.Expect(live.Spec.MyCnfConfigMapKeyRef).To(BeNil(),
+			"the rendered ConfigMap is no longer updated, so the pods must stop mounting it")
+
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(1))
+	})
+
+	t.Run("a ConfigMap reference of another name stays when spec.myCnf goes", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		seed := ownedGaleraMariaDB("img:1")
+		seed.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		seed.Spec.MyCnf = ptr.To("[mariadb]\nserver_id=4201\n")
+		seed.Spec.MyCnfConfigMapKeyRef = &mariadbv1alpha1.ConfigMapKeySelector{
+			LocalObjectReference: mariadbv1alpha1.LocalObjectReference{Name: "hand-made"},
+			Key:                  "my.cnf",
+		}
+		move := false
+		c, cp, updates, pass := newPass(t, g, 3, nil, seed, &move)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(1))
+		live := getMariaDB(g, c, cp.Namespace)
+		g.Expect(live.Spec.MyCnf).To(BeNil())
+		g.Expect(live.Spec.MyCnfConfigMapKeyRef).To(HaveValue(HaveField("Name", "hand-made")))
+	})
+
+	t.Run("a my.cnf without the move line stays untouched when the sizing has no limit", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		own := "[mariadb]\nserver_id=7\nlog_bin\n"
+		seed := ownedGaleraMariaDB("img:1")
+		seed.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		seed.Spec.MyCnf = ptr.To(own)
+		move := false
+		c, cp, updates, pass := newPass(t, g, 3, nil, seed, &move)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(BeZero())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(own)))
+	})
+}
+
+// TestReconcileInfrastructure_DatabaseMoveTargetIsKeystoneOnly pins the
+// wiring of managedInfraInstances: the Keystone database of a ControlPlane that
+// declares a move is created with the replication options, the same database
+// without the block is not, and a service database with its own MariaDB never
+// is.
+func TestReconcileInfrastructure_DatabaseMoveTargetIsKeystoneOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		declare bool
+		want    bool
+	}{
+		{name: "declared move", declare: true, want: true},
+		{name: "adoption without a move"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := infraTestScheme(t)
+			cp := managedInfraControlPlane()
+			cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{
+				Adoption: &c5c3v1alpha1.KeystoneAdoptionSpec{},
+			}
+			if tc.declare {
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = &c5c3v1alpha1.KeystoneDatabaseMoveSpec{
+					Method: c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication,
+				}
+			}
+			cp.Spec.Services.Glance = &c5c3v1alpha1.ServiceGlanceSpec{
+				DedicatedBackingServices: &c5c3v1alpha1.GlanceDedicatedBackingServicesSpec{
+					Database: &commonv1.DatabaseSpec{
+						ClusterRef: &corev1.LocalObjectReference{Name: "glance-db"},
+						Database:   "glance",
+						SecretRef:  commonv1.SecretRefSpec{Name: "glance-db"},
+					},
+				},
+			}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+			_, err := r.reconcileInfrastructure(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			var keystoneDB mariadbv1alpha1.MariaDB
+			g.Expect(c.Get(context.Background(), types.NamespacedName{
+				Name: "openstack-db", Namespace: cp.KeystoneNamespace(),
+			}, &keystoneDB)).To(Succeed())
+			g.Expect(myCnfCarriesMoveLines(keystoneDB.Spec.MyCnf)).To(Equal(tc.want))
+			if tc.want {
+				g.Expect(*keystoneDB.Spec.MyCnf).To(ContainSubstring("log_slave_updates=ON"),
+					"the default three replicas make the target a Galera cluster")
+			}
+
+			var glanceDB mariadbv1alpha1.MariaDB
+			g.Expect(c.Get(context.Background(), types.NamespacedName{
+				Name: "glance-db", Namespace: cp.GlanceNamespace(),
+			}, &glanceDB)).To(Succeed())
+			g.Expect(myCnfCarriesMoveLines(glanceDB.Spec.MyCnf)).To(BeFalse())
+		})
+	}
 }
 
 // TestReconcileInfrastructure_OwnedMariaDBUpdateErrorSurfacesMariaDBError

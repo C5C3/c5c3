@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -368,7 +369,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 		return true
 	}
 
-	addDatabase := func(db *commonv1.DatabaseSpec, namespace, declaredAt string) {
+	addDatabase := func(db *commonv1.DatabaseSpec, namespace, declaredAt string, moveTarget bool) {
 		if db == nil || db.ClusterRef == nil {
 			return // absent, or brownfield: nothing to provision.
 		}
@@ -383,7 +384,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 			errorReason: "MariaDBError",
 			waitReason:  "WaitingForDatabase",
 			ensure: func(ctx context.Context, c client.Client) (bool, error) {
-				return r.ensureMariaDB(ctx, c, cp, db, dbSizing, namespace)
+				return r.ensureMariaDB(ctx, c, cp, db, dbSizing, namespace, moveTarget)
 			},
 		})
 	}
@@ -428,7 +429,10 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 
 	keystoneNS := cp.KeystoneNamespace()
 
-	addDatabase(effectiveKeystoneDatabase(cp), keystoneNS, keystoneDatabaseDeclaredAt(cp))
+	// The Keystone database is the target of a declared move: it carries the
+	// replication options of mariaDBMyCnf until the block is gone.
+	addDatabase(effectiveKeystoneDatabase(cp), keystoneNS, keystoneDatabaseDeclaredAt(cp),
+		cp.KeystoneDatabaseMove() != nil)
 	addCache(effectiveKeystoneCache(cp), keystoneNS, keystoneCacheDeclaredAt(cp))
 
 	// The dashboard's cache is enumerated only when the dashboard is DECLARED.
@@ -453,7 +457,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 	// then hold InfrastructureReady behind them.
 	if cp.Spec.Services.Glance != nil {
 		glanceNS := cp.GlanceNamespace()
-		addDatabase(effectiveGlanceDatabase(cp), glanceNS, glanceDatabaseDeclaredAt(cp))
+		addDatabase(effectiveGlanceDatabase(cp), glanceNS, glanceDatabaseDeclaredAt(cp), false)
 		addCache(effectiveGlanceCache(cp), glanceNS, glanceCacheDeclaredAt(cp))
 	}
 
@@ -461,7 +465,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 	// no-consumer-no-instance reason as Glance's above.
 	if cp.Spec.Services.Placement != nil {
 		placementNS := cp.PlacementNamespace()
-		addDatabase(effectivePlacementDatabase(cp), placementNS, placementDatabaseDeclaredAt(cp))
+		addDatabase(effectivePlacementDatabase(cp), placementNS, placementDatabaseDeclaredAt(cp), false)
 		addCache(effectivePlacementCache(cp), placementNS, placementCacheDeclaredAt(cp))
 	}
 
@@ -469,7 +473,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 	// no-consumer-no-instance reason as Placement's above.
 	if cp.Spec.Services.Barbican != nil {
 		barbicanNS := cp.BarbicanNamespace()
-		addDatabase(effectiveBarbicanDatabase(cp), barbicanNS, barbicanDatabaseDeclaredAt(cp))
+		addDatabase(effectiveBarbicanDatabase(cp), barbicanNS, barbicanDatabaseDeclaredAt(cp), false)
 		addCache(effectiveBarbicanCache(cp), barbicanNS, barbicanCacheDeclaredAt(cp))
 	}
 
@@ -477,7 +481,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 	// no-consumer-no-instance reason as Barbican's above.
 	if cp.Spec.Services.Neutron != nil {
 		neutronNS := cp.NeutronNamespace()
-		addDatabase(effectiveNeutronDatabase(cp), neutronNS, neutronDatabaseDeclaredAt(cp))
+		addDatabase(effectiveNeutronDatabase(cp), neutronNS, neutronDatabaseDeclaredAt(cp), false)
 		addCache(effectiveNeutronCache(cp), neutronNS, neutronCacheDeclaredAt(cp))
 	}
 
@@ -485,7 +489,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 	// no-consumer-no-instance reason as Neutron's above.
 	if cp.Spec.Services.Cinder != nil {
 		cinderNS := cp.CinderNamespace()
-		addDatabase(effectiveCinderDatabase(cp), cinderNS, cinderDatabaseDeclaredAt(cp))
+		addDatabase(effectiveCinderDatabase(cp), cinderNS, cinderDatabaseDeclaredAt(cp), false)
 		addCache(effectiveCinderCache(cp), cinderNS, cinderCacheDeclaredAt(cp))
 	}
 
@@ -495,7 +499,7 @@ func (r *ControlPlaneReconciler) managedInfraInstances(
 	// schema are separate logical databases on it, not separate clusters.
 	if cp.Spec.Services.Nova != nil {
 		novaNS := cp.NovaNamespace()
-		addDatabase(effectiveNovaDatabase(cp), novaNS, novaDatabaseDeclaredAt(cp))
+		addDatabase(effectiveNovaDatabase(cp), novaNS, novaDatabaseDeclaredAt(cp), false)
 		addCache(effectiveNovaCache(cp), novaNS, novaCacheDeclaredAt(cp))
 	}
 
@@ -669,6 +673,14 @@ func novaCacheDeclaredAt(cp *c5c3v1alpha1.ControlPlane) string {
 // thread. A sizing with a connection limit also writes spec.myCnf with that
 // max_connections (mariaDBMyCnf); without one spec.myCnf stays as it is.
 //
+// moveTarget marks the Keystone database while
+// spec.services.keystone.adoption.databaseMove is declared: spec.myCnf then
+// also carries the replication options of a move target (mariaDBMyCnf), and
+// they stay for as long as the block does, so no restart happens between the
+// seed and the cutover. Once the block is gone, an owned MariaDB whose
+// spec.myCnf still carries them gets the sizing-only value back, or none, and
+// the mariadb-operator rolls it once.
+//
 // Every MariaDB it owns also carries the restricted security contexts of
 // applyMariaDBSecurity, so its pods are admitted in a namespace that enforces
 // the restricted Pod Security profile.
@@ -691,6 +703,7 @@ func novaCacheDeclaredAt(cp *c5c3v1alpha1.ControlPlane) string {
 func (r *ControlPlaneReconciler) ensureMariaDB(
 	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane,
 	db *commonv1.DatabaseSpec, sizing *c5c3v1alpha1.DatabaseSizingSpec, namespace string,
+	moveTarget bool,
 ) (bool, error) {
 	key := types.NamespacedName{
 		Name:      db.ClusterRef.Name,
@@ -712,7 +725,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 	}
 	galeraEnabled := replicas > 1
 	threads := mariaDBApplierThreads(sizing)
-	myCnf := mariaDBMyCnf(sizing)
+	myCnf := mariaDBMyCnf(sizing, moveTarget, galeraEnabled)
 
 	// Derive the projected volume size the same way. Storage is immutable on the
 	// mariadb-operator CR, so this value is honoured on fresh create only and
@@ -793,7 +806,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 			currentGalera := mariadb.Spec.Galera != nil && mariadb.Spec.Galera.Enabled
 			if mariadb.Spec.Replicas != replicas || currentGalera != galeraEnabled ||
 				!mariaDBApplierThreadsMatch(mariadb, galeraEnabled, threads) ||
-				!mariaDBMaxConnectionsMatch(mariadb, myCnf) ||
+				!mariaDBMyCnfMatch(mariadb, myCnf) ||
 				!mariaDBPodMatches(mariadb, pod) || !mariaDBSecurityMatches(mariadb, galeraEnabled) ||
 				!mariaDBAvailabilityMatches(mariadb, av) {
 				mariadb.Spec.Replicas = replicas
@@ -809,10 +822,22 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 				if galeraEnabled {
 					mariadb.Spec.Galera.ReplicaThreads = threads
 				}
-				// spec.myCnfConfigMapKeyRef stays: the mariadb-operator defaults it
-				// to the ConfigMap it renders spec.myCnf into.
-				if myCnf != nil {
+				// spec.myCnfConfigMapKeyRef stays while spec.myCnf is set: the
+				// mariadb-operator defaults it to the ConfigMap it renders
+				// spec.myCnf into. A nil myCnf reaches this write only for a
+				// former move target (mariaDBMyCnfMatch): spec.myCnf
+				// goes, and so does a reference to that rendered ConfigMap,
+				// which the mariadb-operator no longer updates and whose
+				// replication options the pods would otherwise keep mounting.
+				switch {
+				case myCnf != nil:
 					mariadb.Spec.MyCnf = myCnf
+				case myCnfCarriesMoveLines(mariadb.Spec.MyCnf):
+					mariadb.Spec.MyCnf = nil
+					if ref := mariadb.Spec.MyCnfConfigMapKeyRef; ref != nil &&
+						ref.Name == mariadb.MyCnfConfigMapKeyRef().Name {
+						mariadb.Spec.MyCnfConfigMapKeyRef = nil
+					}
 				}
 				applyMariaDBPod(mariadb, pod)
 				applyMariaDBSecurity(mariadb, galeraEnabled)
@@ -847,21 +872,69 @@ func mariaDBApplierThreadsMatch(m *mariadbv1alpha1.MariaDB, galeraEnabled bool, 
 	return m.Spec.Galera != nil && m.Spec.Galera.ReplicaThreads == threads
 }
 
-// mariaDBMyCnf returns the spec.myCnf of sizing: a [mariadb] section that sets
-// max_connections to the sizing's connection limit, or nil for a nil sizing
-// and a sizing without a limit. The CRD and the webhook bound the limit, so it
-// is not bounded here.
-func mariaDBMyCnf(sizing *c5c3v1alpha1.DatabaseSizingSpec) *string {
-	if sizing == nil || sizing.MaxConnections == nil {
+// databaseMoveTargetServerID is the server_id of a Keystone database move
+// target. A replication channel stops with error 1593 when both ends share a
+// server id, so the prereq Job of the move rejects a source that runs with
+// this one. Its line in spec.myCnf is also the marker by which
+// myCnfCarriesMoveLines recognizes a former move target.
+const databaseMoveTargetServerID = 4201
+
+// databaseMoveTargetServerIDLine is the spec.myCnf line of
+// databaseMoveTargetServerID.
+var databaseMoveTargetServerIDLine = fmt.Sprintf("server_id=%d", databaseMoveTargetServerID)
+
+// mariaDBMyCnf returns the spec.myCnf of a MariaDB: a [mariadb] section that
+// sets max_connections to the sizing's connection limit and, for the target
+// of a Keystone database move, the replication options of that target. The
+// target gets server_id=databaseMoveTargetServerID and skip_slave_start, and
+// as a Galera cluster also log_bin, log_slave_updates=ON and
+// binlog_expire_logs_seconds=86400. The channel's replicate_do_db filter
+// lives in memory only, so a restarted pod leaves the channel stopped until
+// the channel check gives the filter back. A Galera node that applies the
+// channel hands its rows to its peers only with log_slave_updates=ON, and the
+// mariadb-operator renders these options only in multi-cluster mode. It
+// returns nil when there is nothing to render.
+// The CRD and the webhook bound the limit, so it is not bounded here.
+func mariaDBMyCnf(sizing *c5c3v1alpha1.DatabaseSizingSpec, moveTarget, galera bool) *string {
+	var lines []string
+	if sizing != nil && sizing.MaxConnections != nil {
+		lines = append(lines, fmt.Sprintf("max_connections=%d", *sizing.MaxConnections))
+	}
+	if moveTarget {
+		lines = append(lines, databaseMoveTargetServerIDLine, "skip_slave_start")
+		if galera {
+			lines = append(lines, "log_bin", "log_slave_updates=ON", "binlog_expire_logs_seconds=86400")
+		}
+	}
+	if len(lines) == 0 {
 		return nil
 	}
-	return ptr.To(fmt.Sprintf("[mariadb]\nmax_connections=%d\n", *sizing.MaxConnections))
+	return ptr.To("[mariadb]\n" + strings.Join(lines, "\n") + "\n")
 }
 
-// mariaDBMaxConnectionsMatch reports whether m already carries the spec.myCnf
-// want. A nil want leaves spec.myCnf to whoever set it, so it always matches.
-func mariaDBMaxConnectionsMatch(m *mariadbv1alpha1.MariaDB, want *string) bool {
-	return want == nil || (m.Spec.MyCnf != nil && *m.Spec.MyCnf == *want)
+// mariaDBMyCnfMatch reports whether m already carries the spec.myCnf
+// want. A nil want leaves spec.myCnf to whoever set it, so it matches unless
+// the live spec.myCnf still carries the options of a move target that is no
+// longer one (myCnfCarriesMoveLines).
+func mariaDBMyCnfMatch(m *mariadbv1alpha1.MariaDB, want *string) bool {
+	if want == nil {
+		return !myCnfCarriesMoveLines(m.Spec.MyCnf)
+	}
+	return m.Spec.MyCnf != nil && *m.Spec.MyCnf == *want
+}
+
+// myCnfCarriesMoveLines reports whether myCnf holds the server_id line that
+// mariaDBMyCnf renders for the target of a Keystone database move.
+func myCnfCarriesMoveLines(myCnf *string) bool {
+	if myCnf == nil {
+		return false
+	}
+	for line := range strings.SplitSeq(*myCnf, "\n") {
+		if strings.TrimSpace(line) == databaseMoveTargetServerIDLine {
+			return true
+		}
+	}
+	return false
 }
 
 // applyMariaDBPod writes the container resources and the placement of p onto
