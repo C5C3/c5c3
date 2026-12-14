@@ -211,7 +211,7 @@ govulncheck:
 # POSIX sh setup.sh of every box under tests/lab/bgp-fabric/), the POSIX sh
 # fixture scripts of the BGP fabric suite (tests/e2e-bgp-fabric/), the
 # fixture scripts of the OVN overlay suites (tests/e2e-ovn-overlay/) and the
-# apply scripts of the custom image examples (tests/e2e-custom-image/).
+# scripts of the custom image examples (tests/e2e-custom-image/).
 shellcheck:
 	@echo "Linting hack/*.sh..."
 	@shellcheck --severity=warning hack/*.sh
@@ -1210,6 +1210,24 @@ e2e-nova-libvirt:
 	@kubectl get svc nfs-server -n openstack >/dev/null 2>&1 || { echo "the guest suite's volume backend is the kind NFS server; run WITH_NFS=true make deploy-infra first" >&2; exit 1; }
 	@img="$${TEMPEST_IMAGE:-ghcr.io/c5c3/tempest:2026.1}"; docker image inspect "$$img" >/dev/null 2>&1 || { echo "the guest suite runs Tempest from $$img; pull or build it first" >&2; exit 1; }
 	chainsaw test --config tests/e2e-nova-libvirt/chainsaw-config.yaml tests/e2e-nova-libvirt/
+
+.PHONY: e2e-custom-image
+# e2e-custom-image runs the suites of tests/e2e-custom-image/, one per worked
+# example of docs/guides/build-a-custom-service-image.md. Each suite patches
+# services.keystone.image of the ControlPlane controlplane in openstack to the
+# example's custom image, proves the change in the running pod, and patches
+# the override away again. The suites live OUTSIDE tests/e2e/ because they
+# patch the devstack's own ControlPlane and so must not join the parallel
+# suite pool of make e2e. .github/workflows/custom-image.yaml builds the
+# images and runs the suites every night; locally, follow the guide up to its
+# kind load first.
+#
+# The preflights are kept separate so each failure names its own cause: no
+# reachable cluster, and a cluster without the Quick Start (ControlPlane).
+e2e-custom-image:
+	@kubectl version --request-timeout=2s >/dev/null 2>&1 || { echo 'kubectl is not configured or no cluster is reachable' >&2; exit 1; }
+	@kubectl get controlplane controlplane -n openstack >/dev/null 2>&1 || { echo 'the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first' >&2; exit 1; }
+	chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-custom-image/
 
 .PHONY: tempest-test
 # tempest-test runs Tempest API tests against a deployed OpenStack service.
