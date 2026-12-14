@@ -647,15 +647,9 @@ func novaWorkloadVolumes(nova *novav1alpha1.Nova, art configArtifacts,
 		corev1.VolumeMount{Name: stateVolumeName, MountPath: novaStatePath},
 		corev1.VolumeMount{Name: tmpVolumeName, MountPath: tmpMountPath})
 
-	tlsVolumes, tlsMounts := novaDBTLSVolumesAndMounts(nova)
+	tlsVolumes, tlsMounts := novaTLSVolumesAndMounts(nova)
 	volumes = append(volumes, tlsVolumes...)
 	mounts = append(mounts, tlsMounts...)
-
-	if nova.Spec.Messaging.TLS != nil {
-		caVolume, caMount := rabbitmqCAVolumeAndMount(nova)
-		volumes = append(volumes, caVolume)
-		mounts = append(mounts, caMount)
-	}
 	return volumes, mounts
 }
 

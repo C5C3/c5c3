@@ -59,7 +59,8 @@ func hostDiscoveryJobName(novaName string) string {
 //
 // The pod is the archive CronJob's nova-manage pod (dbArchiveCronJob): the
 // whole config ConfigMap the API Deployment mounts, /tmp, the database TLS
-// projections, the nova-manage environment, FSGroup and the Job pod settings.
+// projections, the broker CA bundle while spec.messaging.tls is set, the
+// nova-manage environment, FSGroup and the Job pod settings.
 // Its container runs image, the API Deployment's: that Deployment rolls to
 // spec.image only once the Nova has migrated its schemas, so the code, the
 // config and the schemas match during an upgrade too. Its pull policy is
@@ -72,7 +73,7 @@ func hostDiscoveryJob(nova *novav1alpha1.Nova, configMapName, image string) *bat
 		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 	}}
 	mounts := []corev1.VolumeMount{{Name: tmpVolumeName, MountPath: tmpMountPath}}
-	tlsVolumes, tlsMounts := novaDBTLSVolumesAndMounts(nova)
+	tlsVolumes, tlsMounts := novaTLSVolumesAndMounts(nova)
 	volumes = append(volumes, tlsVolumes...)
 	mounts = append(mounts, tlsMounts...)
 

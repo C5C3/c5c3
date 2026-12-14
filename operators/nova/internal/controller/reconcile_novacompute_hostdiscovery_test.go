@@ -219,6 +219,28 @@ func TestHostDiscoveryJob(t *testing.T) {
 		g.Expect(pod.Volumes).To(HaveLen(4), "config, tmp and one TLS projection per schema")
 		g.Expect(pod).To(Equal(archivePod(nova)))
 	})
+
+	// The mounted config names the broker CA bundle in ssl_ca_file while the
+	// bus uses TLS, so the pod carries it then, and neither volume nor mount
+	// without tls.
+	t.Run("the pod is the archive pod with messaging TLS", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		nova := novaWithMessagingTLS()
+		pod := hostDiscoveryJob(nova, testNovaConfigMap, nova.Spec.Image.Reference()).Spec.Template.Spec
+
+		caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+		g.Expect(pod.Volumes).To(ContainElement(caVol))
+		g.Expect(pod.Containers[0].VolumeMounts).To(ContainElement(caMount))
+		g.Expect(pod).To(Equal(archivePod(nova)))
+
+		plain := hostDiscoveryJob(validNova(), testNovaConfigMap, nova.Spec.Image.Reference()).Spec.Template.Spec
+		for _, v := range plain.Volumes {
+			g.Expect(v.Name).NotTo(Equal(rabbitmqCAVolumeName))
+		}
+		for _, m := range plain.Containers[0].VolumeMounts {
+			g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
+		}
+	})
 }
 
 func TestEnsureHostDiscovery(t *testing.T) {

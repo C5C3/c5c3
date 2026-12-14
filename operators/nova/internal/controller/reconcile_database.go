@@ -696,6 +696,22 @@ func novaDBTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []core
 	return volumes, mounts
 }
 
+// novaTLSVolumesAndMounts returns the TLS projections every pod that mounts the
+// rendered config carries, in this order: the per-schema db-tls keypairs of
+// novaDBTLSVolumesAndMounts and, while spec.messaging.tls is set, the broker CA
+// bundle [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
+// migration Jobs, the discover-hosts Job and the db-archive CronJob all take
+// them from here, so no pod reads a config that names a file it does not carry.
+func novaTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []corev1.VolumeMount) {
+	volumes, mounts := novaDBTLSVolumesAndMounts(nova)
+	if nova.Spec.Messaging.TLS != nil {
+		caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+		volumes = append(volumes, caVol)
+		mounts = append(mounts, caMount)
+	}
+	return volumes, mounts
+}
+
 // novaJobPod resolves the pod settings of every Nova Job and CronJob:
 // spec.jobs, with spec.api.deployment as the fallback.
 func novaJobPod(nova *novav1alpha1.Nova) job.PodSettings {
@@ -703,16 +719,17 @@ func novaJobPod(nova *novav1alpha1.Nova) job.PodSettings {
 }
 
 // novaJobSetParams derives the shared migration-Job inputs from the Nova CR: the
-// config mount, the two db-tls keypairs, the nova-manage environment, the Job
-// pod settings, and the db-sync script. The steady-state sync flow (database.ReconcileSyncJobs) and
-// the upgrade-phase builders (upgradeFlowParams.BuildPhaseJob) both consume it,
-// so a seeded Job carries the same pod spec as the desired one.
+// config mount, the two db-tls keypairs, the broker CA bundle, the nova-manage
+// environment, the Job pod settings, and the db-sync script. The steady-state
+// sync flow (database.ReconcileSyncJobs) and the upgrade-phase builders
+// (upgradeFlowParams.BuildPhaseJob) both consume it, so a seeded Job carries the
+// same pod spec as the desired one.
 //
 // The whole ConfigMap is mounted at novaConfigDir rather than a per-key subset:
 // the Jobs need no file selection, and the role overlays they see beside
 // nova.conf set worker counts and listen addresses nova-manage does not read.
 func novaJobSetParams(nova *novav1alpha1.Nova, configMapName string) database.JobSetParams {
-	extraVolumes, extraMounts := novaDBTLSVolumesAndMounts(nova)
+	extraVolumes, extraMounts := novaTLSVolumesAndMounts(nova)
 	return database.JobSetParams{
 		InstanceName:      nova.Name,
 		Namespace:         nova.Namespace,

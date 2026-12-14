@@ -311,8 +311,9 @@ func dbArchiveCronJob(nova *novav1alpha1.Nova, art configArtifacts) *batchv1.Cro
 	// The DSNs the archive injects name ssl_ca/ssl_cert/ssl_key paths under the
 	// per-schema mount points while database TLS is on, so without the projection
 	// nova-manage fails to open them on every run. The gate is the one the
-	// workloads use, so both decide identically.
-	tlsVolumes, tlsMounts := novaDBTLSVolumesAndMounts(nova)
+	// workloads use, so both decide identically. The broker CA bundle comes from
+	// the same helper; it is projected at mode 0444, so it needs no FSGroup.
+	tlsVolumes, tlsMounts := novaTLSVolumesAndMounts(nova)
 	volumes = append(volumes, tlsVolumes...)
 	mounts = append(mounts, tlsMounts...)
 
