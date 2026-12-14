@@ -663,13 +663,13 @@ is the override for a store you manage yourself. See the
 
 ## Step 6: Watch the chain reconcile
 
-The aggregate `Ready` flips to `True` once all 22 sub-conditions are met. They
+The aggregate `Ready` flips to `True` once all 23 sub-conditions are met. They
 do not form one line. The first seven are a blocking prefix, and each waits for
 the one before it. The others belong to steps that all run on every pass, so
 several of them can be `False` at once, and each waits only for what the figure
 draws an arrow from.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the fifteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate.](./diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](./diagrams/controlplane-gate-graph.svg)
 
 The conditions in call order, with what each waits for on this devstack:
 
@@ -683,6 +683,7 @@ The conditions in call order, with what each waits for on this devstack:
 | `AdminPasswordReady` | `DBCredentialsReady`, then the admin password from OpenBao |
 | `KeystoneReady` | `AdminPasswordReady`, then the Keystone child `controlplane-keystone` |
 | `AdoptionReady` | Nothing. Reads `True/NotAdopting` here: the ControlPlane takes over no existing Keystone |
+| `DatabaseMoveReady` | Nothing. Reads `True/NotMoving` here: no Keystone database moves |
 | `HorizonReady` | `KeystoneReady` |
 | `KORCReady` | The prefix. It has no gate of its own |
 | `AdminCredentialReady` | `KORCReady` |

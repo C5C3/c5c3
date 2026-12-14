@@ -392,13 +392,15 @@ cluster-scoped `namespaces` verbs as well, which is why the markers add
 
 ## Reconciliation Flow
 
-A pass runs a blocking prefix of seven steps and then one group of fifteen
+A pass runs a blocking prefix of seven steps and then one group of sixteen
 members that all run. The figure draws an arrow only where one condition gates
 another. No step waits for `AdoptionReady`, the first member of the group: the
 validating webhook reads it as the gate of the switch to Managed (see
-[reconcileAdoption](#reconcileadoption)).
+[reconcileAdoption](#reconcileadoption)). No step waits for
+`DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
+[reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the fifteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -455,14 +457,14 @@ One pass, in order:
    resolves. A pass that installs one ends with a requeue.
 6. Runs the blocking prefix through `RunPipeline`, rows 1 to 7 below. The first
    step that returns a requeue or an error ends the pass.
-7. Runs the tail group through `RunSequentialGroup`, rows 8 to 22. Every member
+7. Runs the tail group through `RunSequentialGroup`, rows 8 to 23. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
 8. Calls `updateStatus()` on every exit path of steps 6 and 7: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 22 sub-reconcilers, in call order. The Gate column names the conditions a
+The 23 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
 runs only after the step before it has converged.
 
@@ -476,20 +478,21 @@ runs only after the step before it has converged.
 | 6 | `reconcileAdminPassword` | `AdminPasswordReady` | the secret store | Projects the admin-password `ExternalSecret` | 10s while it has not synced |
 | 7 | `reconcileKeystone` | `KeystoneReady` | `InfrastructureReady` | Projects the Keystone child, with `spec.adoption` for an adopting ControlPlane | 5s gated, 15s while the child is not Ready |
 | 8 | `reconcileAdoption` | `AdoptionReady` | nothing in External mode, `KeystoneReady` in Managed mode | Without `services.keystone.adoption` reports `True/NotAdopting`. In External mode runs the attach check; in Managed mode follows the adopted Keystone child, runs the stop check and moves the admin password into OpenBao | 10s while a check or the takeover runs; a failed attach check runs again after 5m, a failed stop check after 30s |
-| 9 | `reconcileHorizon` | `HorizonReady` | `KeystoneReady` | Projects the Horizon child | 5s gated, 15s child |
-| 10 | `reconcileKORC` | `KORCReady` | no condition. The admin-password Secret, and the Keystone CA bundle when one is referenced | Writes the password-based `clouds.yaml`, has K-ORC mint the admin `ApplicationCredential`, and drives a re-mint | 10s |
-| 11 | `reconcileAdminCredential` | `AdminCredentialReady` | `KORCReady` | Assembles the credential Secret, pushes it to OpenBao and waits until `k-orc-clouds-yaml` carries it | 10s |
-| 12 | `reconcileCatalog` | `CatalogReady` | `AdminCredentialReady` | Managed mode: registers the identity `Service`, its public `Endpoint` and the adopted `Region`. External mode: imports the catalog. An adopting ControlPlane in Managed mode keeps the imports until `adoption.catalogManagement` is `Managed`, then promotes them to managed CRs | 10s |
-| 13 | `reconcileGlance` | `GlanceReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the `KeystoneService` registration, the DB credential, the Glance child and its backends | 5s gated, 10s registration or DB credential, 15s child |
-| 14 | `reconcilePlacement` | `PlacementReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the registration, the DB credential and the Placement child | 5s gated, 10s registration or DB credential, 15s child |
-| 15 | `reconcileBarbican` | `BarbicanReady` | `KeystoneReady`. Then its registration's `AccountReady`, its DB credential, and on a dedicated secret store the OpenBao instance serving (`WaitingForOpenBaoInstance`) | Projects the registration, the DB credential, the dedicated OpenBao instance, the secret store and the Barbican child | 5s gated, 10s registration or DB credential, 15s instance or child |
-| 16 | `reconcileOVN` | `OVNReady` | nothing | Reads the `OVNCentral` that `services.neutron.ovn.centralRef` names and mirrors its readiness. Writes nothing | 15s while the central is not usable |
-| 17 | `reconcileNeutron` | `NeutronReady` | `KeystoneReady`, `OVNReady`. Then the message bus delivered into its namespace, its registration's `AccountReady` (and the notifier's while Nova is set) and its DB credential | Delivers the bus, projects the registrations, the DB credential and the Neutron child | 5s gated, 15s bus or child, 10s registration or DB credential |
-| 18 | `reconcileCinder` | `CinderReady` | `KeystoneReady`. Then the bus, its registration's `AccountReady` and its DB credential | Delivers the bus, projects the registration, the DB credential, the `CinderBackend` and `CinderBackupBackend` satellites and the Cinder child | 5s gated, 15s bus or child, 10s registration or DB credential |
-| 19 | `reconcileNova` | `NovaReady` | `KeystoneReady`, `PlacementReady`. Then the bus, its registration's `AccountReady` and its two DB credentials | Delivers the bus and the endpoint CA bundle, projects the registration, the two DB credentials, the metadata shared secret and the Nova child, then the hypervisor operator's account when it is set | 5s gated, 15s bus or child, 10s registration or DB credential |
-| 20 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
-| 21 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
-| 22 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
+| 9 | `reconcileDatabaseMove` | `DatabaseMoveReady` | no condition. It reads the Keystone child itself | Without `services.keystone.adoption.databaseMove` and without a move status reports `True/NotMoving`. Otherwise runs the prerequisites check, the seed and the channel check, and after `cutover: Proceed` the freeze, the catch-up or copy, and the switch of the Keystone child to `spec.database.clusterRef`; on a revert removes the channel | 10s while a Job runs; the channel check every 5m at `ReadyForCutover`; a failed check runs again after 1m; a failed cutover Job stays until `cutover` returns to `Hold` |
+| 10 | `reconcileHorizon` | `HorizonReady` | `KeystoneReady` | Projects the Horizon child | 5s gated, 15s child |
+| 11 | `reconcileKORC` | `KORCReady` | no condition. The admin-password Secret, and the Keystone CA bundle when one is referenced | Writes the password-based `clouds.yaml`, has K-ORC mint the admin `ApplicationCredential`, and drives a re-mint | 10s |
+| 12 | `reconcileAdminCredential` | `AdminCredentialReady` | `KORCReady` | Assembles the credential Secret, pushes it to OpenBao and waits until `k-orc-clouds-yaml` carries it | 10s |
+| 13 | `reconcileCatalog` | `CatalogReady` | `AdminCredentialReady` | Managed mode: registers the identity `Service`, its public `Endpoint` and the adopted `Region`. External mode: imports the catalog. An adopting ControlPlane in Managed mode keeps the imports until `adoption.catalogManagement` is `Managed`, then promotes them to managed CRs | 10s |
+| 14 | `reconcileGlance` | `GlanceReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the `KeystoneService` registration, the DB credential, the Glance child and its backends | 5s gated, 10s registration or DB credential, 15s child |
+| 15 | `reconcilePlacement` | `PlacementReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the registration, the DB credential and the Placement child | 5s gated, 10s registration or DB credential, 15s child |
+| 16 | `reconcileBarbican` | `BarbicanReady` | `KeystoneReady`. Then its registration's `AccountReady`, its DB credential, and on a dedicated secret store the OpenBao instance serving (`WaitingForOpenBaoInstance`) | Projects the registration, the DB credential, the dedicated OpenBao instance, the secret store and the Barbican child | 5s gated, 10s registration or DB credential, 15s instance or child |
+| 17 | `reconcileOVN` | `OVNReady` | nothing | Reads the `OVNCentral` that `services.neutron.ovn.centralRef` names and mirrors its readiness. Writes nothing | 15s while the central is not usable |
+| 18 | `reconcileNeutron` | `NeutronReady` | `KeystoneReady`, `OVNReady`. Then the message bus delivered into its namespace, its registration's `AccountReady` (and the notifier's while Nova is set) and its DB credential | Delivers the bus, projects the registrations, the DB credential and the Neutron child | 5s gated, 15s bus or child, 10s registration or DB credential |
+| 19 | `reconcileCinder` | `CinderReady` | `KeystoneReady`. Then the bus, its registration's `AccountReady` and its DB credential | Delivers the bus, projects the registration, the DB credential, the `CinderBackend` and `CinderBackupBackend` satellites and the Cinder child | 5s gated, 15s bus or child, 10s registration or DB credential |
+| 20 | `reconcileNova` | `NovaReady` | `KeystoneReady`, `PlacementReady`. Then the bus, its registration's `AccountReady` and its two DB credentials | Delivers the bus and the endpoint CA bundle, projects the registration, the two DB credentials, the metadata shared secret and the Nova child, then the hypervisor operator's account when it is set | 5s gated, 15s bus or child, 10s registration or DB credential |
+| 21 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
+| 22 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
+| 23 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -513,17 +516,18 @@ in `instrumenter.Instrument` (see
 [Metrics Instrumentation](#metrics-instrumentation)) so a duration sample and an
 error counter are emitted under a stable `sub_reconciler` label.
 
-**Phase 2 — the tail group.** Adoption, Horizon, KORC, AdminCredential,
-Catalog, Glance, Placement, Barbican, OVN, Neutron, Cinder, Nova,
-ServiceAccounts, RegistrationTenantStores and NamespaceAssignments are the
-fifteen named members of one `commonreconcile.RunSequentialGroup`,
+**Phase 2 — the tail group.** Adoption, DatabaseMove, Horizon, KORC,
+AdminCredential, Catalog, Glance, Placement, Barbican, OVN, Neutron, Cinder,
+Nova, ServiceAccounts, RegistrationTenantStores and NamespaceAssignments are the
+sixteen named members of one `commonreconcile.RunSequentialGroup`,
 embedded as the pipeline's final **bare (unnamed)** `Step`. The group members
 self-instrument through `instrumenter.Instrument` — following the keystone
 self-instrumenting-group convention — which is why the enclosing group step
 carries no `sub_reconciler` name of its own. `RunSequentialGroup` attempts
 **every** member on **every** pass and never short-circuits: each member
 self-gates on the conditions it needs (Adoption on `KeystoneReady` in Managed
-mode only; Horizon on `KeystoneReady`; KORC until the
+mode only; DatabaseMove on none, since it reads the Keystone child itself;
+Horizon on `KeystoneReady`; KORC until the
 admin-password Secret is readable; AdminCredential on `KORCReady`; Catalog on
 `AdminCredentialReady`; Glance, Placement, Barbican, Neutron, Cinder and Nova on
 `KeystoneReady` and on the `AccountReady` of the `KeystoneService` registration
@@ -655,7 +659,7 @@ The aggregated sub-condition types (the source-of-truth `subConditionTypes`
 slice in `controlplane_controller.go`) are:
 
 ```text
-SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, KeystoneReady, HorizonReady, GlanceReady, PlacementReady, BarbicanReady, OVNReady, NeutronReady, CinderReady, NovaReady, KORCReady, AdminCredentialReady, AdminPasswordReady, CatalogReady, ServiceAccountsReady, RegistrationTenantStoresReady, NamespaceAssignmentsReady, AdoptionReady
+SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, KeystoneReady, HorizonReady, GlanceReady, PlacementReady, BarbicanReady, OVNReady, NeutronReady, CinderReady, NovaReady, KORCReady, AdminCredentialReady, AdminPasswordReady, CatalogReady, ServiceAccountsReady, RegistrationTenantStoresReady, NamespaceAssignmentsReady, AdoptionReady, DatabaseMoveReady
 ```
 
 `AdoptionReady` is `True/NotAdopting` on a ControlPlane without
@@ -1873,6 +1877,126 @@ undone there, and an ExternalSecret without the takeover PushSecret
 records a finished takeover. A pass that starts from an empty
 `status.adoption` therefore neither projects `Paused` onto a released child
 nor runs the takeover again.
+
+### reconcileDatabaseMove
+
+| Aspect | Value |
+| --- | --- |
+| File | `reconcile_database_move.go` |
+| Condition | `DatabaseMoveReady` |
+| Gate | no condition. It reads the Keystone child itself |
+| Projects / Owns | in the ControlPlane's namespace: the Jobs `{name}-keystone-dbmove-prereq`, `-seed`, `-channel-check`, `-freeze`, `-catchup`, `-unfreeze` and `-channel-remove`, each only while its stage runs |
+| Requeue | `adoptionPollInterval` = **10s** while a Job runs; at `ReadyForCutover` the channel check runs again every `databaseMoveChannelCheckBucket` = **5m**; a failed check runs again after `databaseMoveRetryDelay` = **1m**; a failed cutover Job stays for `databaseMoveCutoverJobKeep` = **24h** or until `cutover` returns to `Hold` |
+
+`reconcileDatabaseMove` moves the database of an adopted Keystone from the
+brownfield source to the managed MariaDB that
+`spec.infrastructure.database.clusterRef` names, as
+[`services.keystone.adoption.databaseMove`](./controlplane-crd.md#keystoneadoptionspec)
+declares. It is the member after `Adoption` in the tail group and gates on no
+condition: the prefix has provisioned the target MariaDB and the managed
+database credential before it runs, and it reads the Keystone child to learn
+which database the child uses. While the move has not switched,
+`reconcileKeystone` keeps the child on the source (see
+[reconcileKeystone](#reconcilekeystone)).
+
+Every Job is built by `adoptionCheckJob`: it carries the label
+`c5c3.io/adoption-check`, runs under the restricted security context without a
+service account token, with an `emptyDir` at `/tmp` as its only writable path,
+and runs through `runAdoptionCheckJob`. The image and the pull policy are
+`spec.image` and `spec.imagePullPolicy` of the target MariaDB CR, which the
+mariadb-operator fills in. The scripts are Bash constants in the same file.
+They read every password from an environment variable bound by
+`secretKeyRef`, hand it to the client as `MYSQL_PWD` or inside SQL piped from
+`printf`, and never print one. Every client of the source passes
+`--skip-ssl`. The target is reached as `root` with the Secret `{target}-root`
+(key `password`) on `{target}-0.{target}-internal.{namespace}.svc:3306`, with
+`--skip-ssl-verify-server-cert`. Every script is safe to run twice.
+
+| Job | Runs | `backoffLimit` |
+| --- | --- | --- |
+| `prereq` | On every source node, with the admin account: its grants, a base table in the database, every `user@host` entry of the Keystone account with exactly `ALL PRIVILEGES` on the database, no `GRANT OPTION`, no table or column grant, no role and no global privilege beyond `USAGE`; for `Replication` `log_bin=ON`, `binlog_format=ROW`, a `server_id` other than 4201 and, on a Galera node, `wsrep_gtid_mode=ON` and `log_slave_updates=ON`. One `FAIL: <node>: <finding>` line per finding | 2 |
+| `seed` | Removes a channel `keystone-move` left on the target, drops the target database and pipes `mariadb-dump --single-transaction` of the database into it. For `Replication` the dump carries the GTID position, and the channel starts from it with `master_ssl=0`, restricted to the database | 2 |
+| `channel-check` | `Replication`: the channel exists, both threads run and `Seconds_Behind_Master` is at most 30 | 2 |
+| `freeze` | For every entry of the Keystone account `REVOKE ALL PRIVILEGES` and `GRANT SELECT` on the database; a fresh session of the account must get `ERROR 1142` for a write. Then on every source node it ends the account's sessions from before the revoke: an idle one without a transaction at once, the rest after 30 s | 0 |
+| `catchup` | `Replication`: `MASTER_GTID_WAIT` for the source position (120 s), no channel error, then `STOP SLAVE` and `RESET SLAVE ... ALL`, and no channel left on any target pod | 0 |
+| `unfreeze` | For every entry `REVOKE SELECT` (a missing grant is fine) and `GRANT ALL PRIVILEGES` on the database | 2 |
+| `channel-remove` | The removal half of `catchup`, for a revert | 2 |
+
+**Rerun keys.** The base key is a digest over the method, the source host,
+port and nodes, the names and `resourceVersion`s of both source Secrets, the
+target and its image. `prereq` and the `Replication` seed use it.
+`channel-check` adds the five-minute bucket of the reconciler's clock while
+the move waits at `ReadyForCutover`, and the generation once `cutover` is
+`Proceed`. `freeze`, `catchup`, the `DumpRestore` copy and `unfreeze` add
+`sourceFrozenAt`, so a new attempt never reuses the Jobs of the last one.
+
+**Hold.**
+
+1. The pass that first sees the block records
+   `status.adoption.databaseMove.targetCluster` and creates no Job, so no move
+   Job exists before the status block does.
+2. Both source Secrets must exist in the ControlPlane's namespace and hold a
+   `username` and a `password` key (`SourceSecretMissing`); the target MariaDB
+   must exist and carry `spec.image` (`WaitingForTargetDatabase`). Any other
+   read error is returned and leaves the condition as it was.
+3. `prereq` runs; for `Replication` then `seed` while `seededAt` is unset,
+   which records `seededAt`, and the channel check. The move reports
+   `True/ReadyForCutover`; for `DumpRestore` right after `prereq`.
+4. A pass at `Hold` deletes the failed cutover Jobs. With `sourceFrozenAt`
+   set it waits until no `freeze`, `catchup` or copy Job runs, then runs
+   `unfreeze` and clears `sourceFrozenAt`, for `DumpRestore` also `seededAt`.
+
+**Cutover.** Once `cutover` is `Proceed`:
+
+1. For `Replication` the channel check runs again under the generation. A
+   failure reports `ReplicationNotHealthy` and the source is not frozen.
+2. One pass records `sourceFrozenAt` and creates no Job, so the record of a
+   freeze always precedes the freeze.
+3. `freeze` runs, then `catchup` for `Replication` or the copy (`seed`) for
+   `DumpRestore`. Their success records `switchedAt`, for `DumpRestore` also
+   `seededAt`, and the next pass of `reconcileKeystone` projects
+   `spec.database.clusterRef` onto the child.
+4. Once the child is `Ready` at its generation and its
+   `status.adoptedDatabaseRoute` is `cluster/{target}/{database}`, the move
+   records `completedAt`, deletes its Jobs and reports `True/Completed`. A
+   `Ready` from before the switch never completes it.
+
+**The latch.** A failed `freeze`, `catchup` or copy reports `CutoverFailed`
+at once and runs `unfreeze`. While the reason is `CutoverFailed` or a failed
+cutover Job exists and `cutover` is `Proceed`, the only Job is that
+`unfreeze`, a finding is appended to the message, and no cutover Job runs
+again until a pass saw `cutover: Hold`. The operator never retries a freeze
+on its own.
+
+**Revert and removal.** Without the block and with a status block whose
+`switchedAt` is unset, the step runs `channel-remove` against
+`targetCluster` when `seededAt` is set and that MariaDB still exists with an
+image, deletes the Jobs and clears the status block. The MariaDB and its
+volume stay for a person to delete. Once `switchedAt` is set it clears the
+status block without a Job. `deleteAdoptionArtifacts` also deletes the Jobs.
+
+| Status | Reason | Message | Requeue |
+| --- | --- | --- | --- |
+| `True` | `NotMoving` | "services.keystone.adoption.databaseMove is not set; the Keystone database stays where spec.infrastructure.database names it" | none |
+| `False` | `SourceSecretMissing` | Names the Secret `{ns}/{name}` and its field, or the key it lacks | 10s |
+| `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, or has no `spec.image` yet | 10s |
+| `False` | `PrerequisitesCheckInProgress` | The target is recorded, or Job `prereq` runs | 10s |
+| `False` | `PrerequisitesCheckFailed` | "Job {name} failed; inspect it with kubectl logs -n {ns} job/{name}" | the rest of 1m, then the check runs again |
+| `False` | `SeedInProgress` | Job `seed` runs, or the first channel check after it | 10s |
+| `False` | `SeedFailed` | The failed Job and its `kubectl logs` command | the rest of 1m |
+| `False` | `ReplicationNotHealthy` | The failed channel check; no freeze runs from this state | the rest of 1m, at most the next bucket |
+| `True` | `ReadyForCutover` | Set `cutover` to `Proceed` to freeze the source | the next bucket |
+| `False` | `FreezeInProgress` | `sourceFrozenAt` is recorded, Job `freeze` or the cutover channel check runs, or `unfreeze` runs after a return to `Hold` | 10s |
+| `False` | `CatchUpInProgress` | Job `catchup` or the `DumpRestore` copy runs | 10s |
+| `False` | `CutoverFailed` | The failed cutover Job and its `kubectl logs` command; the source is unfrozen; set `cutover` to `Hold`, then to `Proceed` | 10s while `unfreeze` runs, none after |
+| `False` | `SwitchingKeystone` | Waiting for the Keystone child to be `Ready` on the target | 10s |
+| `True` | `Completed` | The Keystone reads and writes the target since `completedAt`; remove the block | none |
+| `False` | `RemovingReplication` | Job `channel-remove` runs after a revert | 10s |
+
+**Recovery from a lost status.** A pass that finds the child already on
+`spec.database.clusterRef` records `switchedAt` and runs no Job: the child's
+database mode is the durable record of the switch. A failed cutover Job holds
+the latch without the reason.
 
 ### reconcileHorizon
 
@@ -5004,6 +5128,7 @@ The `condition_type` label is resolved from the package-private
 | `RegistrationTenantStores` | `RegistrationTenantStoresReady` |
 | `NamespaceAssignments` | `NamespaceAssignmentsReady` |
 | `Adoption` | `AdoptionReady` |
+| `DatabaseMove` | `DatabaseMoveReady` |
 
 The map carries two further entries, `KeystoneServiceCatalog` and
 `KeystoneServiceAccount`, which belong to the `KeystoneService` controller rather

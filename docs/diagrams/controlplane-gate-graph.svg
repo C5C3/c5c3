@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1164" viewBox="0 0 1808 1164" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="ControlPlane gate graph">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1190" viewBox="0 0 1808 1190" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="ControlPlane gate graph">
 <title>ControlPlane gate graph</title>
-<rect width="1808" height="1164" fill="#F6F5F1"/>
+<rect width="1808" height="1190" fill="#F6F5F1"/>
 <rect x="40" y="40" width="640" height="880" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="59" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Blocking prefix</text>
 <text x="59" y="117.2" font-size="20" font-weight="400" fill="#55606E">one step after another: a step that requeues or fails ends the pass</text>
@@ -36,7 +36,7 @@
 <polygon points="104,840 96.8,825 111.2,825" fill="#3A4452"/>
 <rect x="730" y="40" width="1038" height="1000" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="749" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Tail group</text>
-<text x="891" y="80.2" font-size="20" font-weight="400" fill="#55606E">15 members, all run on every pass, each gates itself</text>
+<text x="891" y="80.2" font-size="20" font-weight="400" fill="#55606E">16 members, all run on every pass, each gates itself</text>
 <rect x="754" y="120" width="190" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="849" y="156.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">KORCReady</text>
 <text x="754" y="203.2" font-size="20" font-weight="400" fill="#55606E">no condition gate</text>
@@ -101,6 +101,10 @@
 <text x="854" y="446.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">AdoptionReady</text>
 <text x="754" y="493.2" font-size="20" font-weight="400" fill="#55606E">gated in Managed mode</text>
 <text x="754" y="519.2" font-size="20" font-weight="400" fill="#55606E">with an adoption only</text>
+<rect x="1344" y="410" width="280" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="1484" y="446.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseMoveReady</text>
+<text x="1344" y="493.2" font-size="20" font-weight="400" fill="#55606E">no condition gate</text>
+<text x="1344" y="519.2" font-size="20" font-weight="400" fill="#55606E">reads the Keystone child</text>
 <polyline points="354,868 705,868 705,438 743.5,438" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="754,438 739,445.2 739,430.8" fill="#3A4452"/>
 <polyline points="209,920 209,1000 719.5,1000" fill="none" stroke="#3A4452" stroke-width="3"/>
@@ -108,4 +112,5 @@
 <text x="300" y="985.2" font-size="20" font-weight="400" fill="#2B3440">the prefix passed</text>
 <text x="40" y="1091.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane name. {svc}: glance, placement, barbican, neutron, cinder or nova. {central}: the OVNCentral that spec.services.neutron.ovn.centralRef names.</text>
 <text x="40" y="1117.2" font-size="20" font-weight="400" fill="#55606E">A service block that is not set reports its condition True with a NotManaged reason, and AdoptionReady without services.keystone.adoption True with NotAdopting.</text>
+<text x="40" y="1143.2" font-size="20" font-weight="400" fill="#55606E">DatabaseMoveReady without services.keystone.adoption.databaseMove reports True with NotMoving.</text>
 </svg>

@@ -4275,13 +4275,13 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-two sub-reconcilers, one condition
+The ControlPlane status is driven by twenty-three sub-reconcilers, one condition
 type each. An aggregate `Ready` condition comes on top. The condition-type
 constants in `controlplane_controller.go` (`subConditionTypes`) are the single
 source of truth; call sites reference the constants rather than inline literals.
 
 The sub-reconcilers run in two phases. The first seven are a blocking prefix: a
-step that has not converged requeues and ends the pass. The other fifteen run
+step that has not converged requeues and ends the pass. The other sixteen run
 as one group on every pass, and none of them stops another. Ten steps gate
 **explicitly** on an earlier condition being `True` (`reconcileKeystone` on
 `InfrastructureReady`, `reconcileHorizon` on `KeystoneReady`, `reconcileGlance`,
@@ -4292,22 +4292,24 @@ registration, `reconcileCinder` on `KeystoneReady` plus its own registration,
 `reconcileNova` on `KeystoneReady` and `PlacementReady` plus its own
 registration, `reconcileAdminCredential` on `KORCReady`, `reconcileCatalog` on
 `AdminCredentialReady`). `reconcileAdoption` gates on `KeystoneReady` in
-Managed mode only.
+Managed mode only. `reconcileDatabaseMove` gates on no condition: it reads the
+Keystone child itself.
 
 The figure shows which condition waits for which. No other condition waits
-for [`AdoptionReady`](#adoptionready).
+for [`AdoptionReady`](#adoptionready) or
+[`DatabaseMoveReady`](#databasemoveready).
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the fifteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `InfrastructureReady`, `ESOTenantStoreReady`, `DBCredentialsReady`,
-`AdminPasswordReady`, `KeystoneReady`, `AdoptionReady`, `HorizonReady`,
-`KORCReady`, `AdminCredentialReady`, `CatalogReady`, `GlanceReady`,
-`PlacementReady`, `BarbicanReady`, `OVNReady`, `NeutronReady`, `CinderReady`,
-`NovaReady`, `ServiceAccountsReady`, `RegistrationTenantStoresReady` and
-`NamespaceAssignmentsReady`.
+`AdminPasswordReady`, `KeystoneReady`, `AdoptionReady`, `DatabaseMoveReady`,
+`HorizonReady`, `KORCReady`, `AdminCredentialReady`, `CatalogReady`,
+`GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`, `NeutronReady`,
+`CinderReady`, `NovaReady`, `ServiceAccountsReady`,
+`RegistrationTenantStoresReady` and `NamespaceAssignmentsReady`.
 
 `SizingReady` runs first because every later stage projects its children from
 the resolved sizing: a `SizingProfile` that cannot be read stops the pass before
@@ -4868,13 +4870,41 @@ the Jobs and the requeue intervals.
 | `False` | `AdminPasswordTakeoverInProgress` | Managed mode, released: the admin password moves into OpenBao. The message names the user Secret it waits for, the PushSecret and its Ready message, or the ExternalSecret. |
 | `True` | `KeyRotationReleased` | Managed mode: the adopted Keystone rotates its keys, and its admin password is read from OpenBao. For an admin identity other than `admin`/`admin`/`Default` the message says the password stays in the user's Secret. |
 
+### DatabaseMoveReady
+
+Set by `reconcileDatabaseMove`, the member after `Adoption` in the tail group.
+It reports the move that
+[`services.keystone.adoption.databaseMove`](#keystoneadoptionspec) declares,
+and the validating webhook reads it on the old object as the gate of a
+revert. It gates on no condition. The
+[reconciler reference](./controlplane-reconciler.md#reconciledatabasemove)
+names the Jobs and the requeue intervals.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NotMoving` | `databaseMove` is unset and `status.adoption.databaseMove` is cleared. |
+| `False` | `SourceSecretMissing` | A source Secret does not exist, or lacks the `username` or `password` key. The message names the Secret and the key. |
+| `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, or has no `spec.image` yet. |
+| `False` | `PrerequisitesCheckInProgress` | The target is recorded, or the prerequisites check runs. |
+| `False` | `PrerequisitesCheckFailed` | The prerequisites check failed. The message names the Job and the `kubectl logs` command; each `FAIL:` line of the log names a node and a finding. The check runs again after 1 minute. |
+| `False` | `SeedInProgress` | The seed copies the database into the target, or the first channel check after it runs. |
+| `False` | `SeedFailed` | The seed failed. The message names the Job. |
+| `False` | `ReplicationNotHealthy` | `Replication`: the channel check failed. No freeze runs from this state. |
+| `True` | `ReadyForCutover` | The move waits for `cutover: Proceed`. For `Replication` the channel check runs again every 5 minutes. |
+| `False` | `FreezeInProgress` | The source is frozen, or after a return to `Hold` unfrozen. |
+| `False` | `CatchUpInProgress` | `Replication`: the target catches up and the channel is removed. `DumpRestore`: the frozen source is copied. |
+| `False` | `CutoverFailed` | A cutover Job failed. The source is unfrozen, and no cutover Job runs until `cutover` was `Hold`. |
+| `False` | `SwitchingKeystone` | `switchedAt` is set, and the Keystone child is not `Ready` on the target yet. |
+| `True` | `Completed` | `completedAt` is set. The block can be removed. |
+| `False` | `RemovingReplication` | The block was removed before the switch, and the channel is removed from the target. |
+
 ### Ready (aggregate)
 
 Set by `setReadyCondition`.
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `True` | `AllReady` | All twenty-two sub-conditions are `True` at the current generation, and the pass succeeded. |
+| `True` | `AllReady` | All twenty-three sub-conditions are `True` at the current generation, and the pass succeeded. |
 | `False` | `NotAllReady` | One or more sub-conditions are missing, not `True`, or observed at an earlier generation. The message names the first. |
 | `False` | `ReconcileError` | Every sub-condition is `True` at the current generation, but the pass returned an error. |
 
