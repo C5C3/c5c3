@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
@@ -213,6 +214,9 @@ func TestBuildOVNDBSyncCronJob_PodReadsTheOVNClientSecret(t *testing.T) {
 	podSpec := cronJob.Spec.JobTemplate.Spec.Template.Spec
 	g.Expect(podSpec.SecurityContext).NotTo(BeNil())
 	g.Expect(podSpec.SecurityContext.FSGroup).To(Equal(ptr.To(deployment.OpenStackUID)))
+	// The utility also holds a MariaDB connection; a read on it whose peer
+	// vanished fails after 120 s instead of waiting out the deadline.
+	g.Expect(podSpec.SecurityContext.Sysctls).To(Equal(database.KeepaliveSysctls()))
 }
 
 // TestReconcileOVNDBSync_SuspendPausesTheSchedule covers the maintenance-window

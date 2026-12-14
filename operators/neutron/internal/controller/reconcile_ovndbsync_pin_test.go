@@ -98,6 +98,13 @@ spec:
           restartPolicy: Never
           securityContext:
             fsGroup: 42424
+            sysctls:
+            - name: net.ipv4.tcp_keepalive_time
+              value: "60"
+            - name: net.ipv4.tcp_keepalive_intvl
+              value: "10"
+            - name: net.ipv4.tcp_keepalive_probes
+              value: "6"
           volumes:
           - configMap:
               name: neutron-config-abc
@@ -192,6 +199,13 @@ spec:
           restartPolicy: Never
           securityContext:
             fsGroup: 42424
+            sysctls:
+            - name: net.ipv4.tcp_keepalive_time
+              value: "60"
+            - name: net.ipv4.tcp_keepalive_intvl
+              value: "10"
+            - name: net.ipv4.tcp_keepalive_probes
+              value: "6"
           volumes:
           - configMap:
               name: neutron-config-abc
@@ -286,6 +300,13 @@ spec:
           restartPolicy: Never
           securityContext:
             fsGroup: 42424
+            sysctls:
+            - name: net.ipv4.tcp_keepalive_time
+              value: "60"
+            - name: net.ipv4.tcp_keepalive_intvl
+              value: "10"
+            - name: net.ipv4.tcp_keepalive_probes
+              value: "6"
           volumes:
           - configMap:
               name: neutron-config-abc
