@@ -19,7 +19,9 @@
 # ci:chaos, which runs the e2e-chaos legs and not the random chaos run
 # e2e-chaos-random: that one runs on a change to its own files and under
 # ci:full. The brownfield Kolla job e2e-brownfield-kolla (#1951) does the same
-# and adds the night; ci:controlplane and a c5c3 change leave it out.
+# and adds the night; ci:controlplane and a c5c3 change leave it out. The
+# DumpRestore leg of the External-mode suite, e2e-external-keystone-dumprestore
+# (#1950), runs on the night and under ci:full alone.
 # ci:measure-sizing, the seventh label, adds the VPA sizing measurement to
 # e2e-controlplane, e2e-controlplane-sso and every Tempest leg.
 #
@@ -46,7 +48,8 @@
 #                       null and any non-array all mean "no labels"
 #   EVENT_NAME        — github.event_name (default pull_request); schedule and
 #                       workflow_dispatch resolve to the night: the e2e-chaos
-#                       legs, e2e-chaos-random and e2e-brownfield-kolla
+#                       legs, e2e-chaos-random, e2e-brownfield-kolla and
+#                       e2e-external-keystone-dumprestore
 #   EVENT_ACTION      — github.event.action, for the labeled no-op
 #   EVENT_LABEL       — github.event.label.name, for the labeled no-op
 #
@@ -208,7 +211,7 @@ if [[ "${noop}" == "true" ]]; then
   emit noop true
   for out in go docs helm target-cluster-chart has-e2e-operators e2e-infra \
     e2e-chaos e2e-chaos-random e2e-brownfield-kolla e2e-prometheus e2e-controlplane e2e-controlplane-sso \
-    e2e-external-keystone e2e-autoscaling e2e-multicluster \
+    e2e-external-keystone e2e-external-keystone-dumprestore e2e-autoscaling e2e-multicluster \
     e2e-orders-multicluster e2e-ovn-overlay e2e-nova-libvirt e2e-bgp-fabric e2e-operator-upgrade tempest measure-sizing changed-tempest \
     changed-proxy changed-ovn changed-libvirt build-e2e-images actionlint keystone-pressure; do
     emit "$out" false
@@ -367,6 +370,11 @@ e2e_controlplane_sso=$(or_force "$cond")
 cond="$cp_common"
 if filter_on tests_external_keystone; then cond=true; fi
 e2e_external_keystone=$(or_force "$cond")
+
+# The DumpRestore leg of the External-mode suite (#1950) repeats a 55-minute
+# suite for the second method of its database move. No path and no label but
+# ci:full asks for it; e2e-external-keystone runs the suite with Replication.
+e2e_external_keystone_dumprestore=$(or_force false)
 
 cond="$cp_common"
 if filter_on tests_autoscaling; then cond=true; fi
@@ -591,6 +599,7 @@ if [[ "$has_e2e_operators" == "true" || "$e2e_chaos" == "true" || "$e2e_chaos_ra
   "$e2e_brownfield_kolla" == "true" ||
   "$e2e_prometheus" == "true" || "$e2e_controlplane" == "true" ||
   "$e2e_controlplane_sso" == "true" || "$e2e_external_keystone" == "true" ||
+  "$e2e_external_keystone_dumprestore" == "true" ||
   "$e2e_autoscaling" == "true" ||
   "$e2e_multicluster" == "true" || "$e2e_orders_multicluster" == "true" ||
   "$e2e_ovn_overlay" == "true" ||
@@ -606,7 +615,8 @@ fi
 # 5. The night
 #
 # A scheduled or dispatched run is the night: every e2e-chaos leg, the random
-# chaos run and the brownfield Kolla job against the ref, on the images
+# chaos run, the brownfield Kolla job and the DumpRestore leg of the
+# External-mode suite against the ref, on the images
 # build-e2e-images builds. Paths and labels mean
 # nothing on it, so every FILTER_* and PR_LABELS value is ignored. This runs
 # last and overrides every flag above, the tag force and the push branch
@@ -625,6 +635,7 @@ if [[ "${EVENT_NAME}" == "schedule" || "${EVENT_NAME}" == "workflow_dispatch" ]]
   e2e_chaos=true
   e2e_chaos_random=true
   e2e_brownfield_kolla=true
+  e2e_external_keystone_dumprestore=true
   build_e2e_images=true
   changed_operators=""
   changed_services=""
@@ -650,6 +661,7 @@ emit e2e-prometheus "$e2e_prometheus"
 emit e2e-controlplane "$e2e_controlplane"
 emit e2e-controlplane-sso "$e2e_controlplane_sso"
 emit e2e-external-keystone "$e2e_external_keystone"
+emit e2e-external-keystone-dumprestore "$e2e_external_keystone_dumprestore"
 emit e2e-autoscaling "$e2e_autoscaling"
 emit e2e-multicluster "$e2e_multicluster"
 emit e2e-orders-multicluster "$e2e_orders_multicluster"

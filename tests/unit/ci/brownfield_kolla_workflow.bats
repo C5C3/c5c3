@@ -362,7 +362,7 @@ check_caller() {
   assert_contains "the changes job puts out the flag" "$(CI_YAML="$wf" job_block changes)" \
     '      e2e-brownfield-kolla: ${{ steps.result.outputs.e2e-brownfield-kolla }}'
   assert_contains "cleanup-e2e-tags waits for it" "$(CI_YAML="$wf" job_caller cleanup-e2e-tags)" \
-    "e2e-external-keystone, e2e-brownfield-kolla, e2e-multicluster"
+    "e2e-external-keystone, e2e-external-keystone-dumprestore, e2e-brownfield-kolla, e2e-multicluster"
 }
 
 check_report_job() {

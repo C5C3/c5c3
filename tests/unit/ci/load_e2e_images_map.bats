@@ -105,9 +105,15 @@ run_step() {
   # Every consumer line in ci.yaml and the workflows it calls, whatever its
   # indentation, spacing, quoting, trailing slash or trailing comment, must be
   # one the scan judged; a form the scan does not know would otherwise pass
-  # unseen.
+  # unseen. The scan judges a called workflow once per job that calls it
+  # (e2e-external-keystone and e2e-external-keystone-dumprestore share one), so
+  # each called workflow counts once per caller here.
   local total
-  total=$(ci_workflows | xargs cat | grep -cE "^[[:space:]]+(-[[:space:]]+)?uses:[[:space:]]+[\"']?\./\.github/actions/load-e2e-images/?([\"'[:space:]#]|\$)" || true)
+  total=$({
+    cat "$CI_YAML"
+    sed -n 's|^    uses: \./\.github/workflows/\([^ ]*\)$|\1|p' "$CI_YAML" |
+      while read -r called; do cat "$(dirname "$CI_YAML")/$called"; done
+  } | grep -cE "^[[:space:]]+(-[[:space:]]+)?uses:[[:space:]]+[\"']?\./\.github/actions/load-e2e-images/?([\"'[:space:]#]|\$)" || true)
   assert_gte "the CI workflows have load-e2e-images consumers" "$total" 10
   assert_eq "the scan judges every load-e2e-images consumer" "$total" \
     "$(grep -c . <<<"$scan" || true)"
