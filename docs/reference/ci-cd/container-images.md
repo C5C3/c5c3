@@ -3583,7 +3583,8 @@ bash tests/container-images/verify_keystone.sh keystone:2026.1
 
 Every `<name>-<rel_>-image` attribute of
 [Nix Image Build](./nix-image-build.md#build-and-load-locally) works the same
-way.
+way. To build a changed image on a fork, follow
+[Build a Custom OpenStack Service Image](../../guides/build-a-custom-service-image.md).
 
 ### Building nova-compute locally
 
