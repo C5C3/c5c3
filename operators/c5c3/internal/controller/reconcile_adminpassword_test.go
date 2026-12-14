@@ -654,4 +654,78 @@ func TestReconcileAdminPassword_AdoptedFollowsTheTakeover(t *testing.T) {
 		g.Expect(cp.Status.Adoption).To(BeNil(), "a PushSecret in place means the takeover has not finished")
 		g.Expect(cond.Reason).To(Equal("BrownfieldUserSuppliedCredential"))
 	})
+
+	// A database move turns spec.infrastructure.database managed. The admin
+	// password keeps following the takeover: a skipped takeover keeps the
+	// user's Secret, and a finished one keeps the operator's.
+	moved := func(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.ControlPlane {
+		cp.Spec.Infrastructure.Database.Host = ""
+		cp.Spec.Infrastructure.Database.Port = 0
+		cp.Spec.Infrastructure.Database.ClusterRef = &corev1.LocalObjectReference{Name: "takeover-mariadb"}
+		return cp
+	}
+
+	t.Run("another admin identity after a database move", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := moved(adopted())
+		cp.Spec.KORC.AdminCredential.UserName = "cloud-admin"
+		cond := run(t, cp)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		g.Expect(cond.Reason).To(Equal("BrownfieldUserSuppliedCredential"),
+			"the managed database must not send the admin password to an OpenBao path nobody seeded")
+		g.Expect(cond.Message).To(ContainSubstring("the takeover into OpenBao is skipped"))
+		g.Expect(effectiveAdminPasswordSecretRef(cp).Name).To(Equal("keystone-admin"))
+		g.Expect(effectiveAdminPasswordSecretNamespace(cp)).To(Equal(cp.Namespace))
+	})
+
+	t.Run("after the takeover and a database move", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := moved(adopted())
+		cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{AdminPasswordInOpenBao: true}
+		cond := run(t, cp, readyClusterSecretStore(), readyTenantStoreFor(cp), readyAdminPwES(cp))
+		g.Expect(cond.Reason).To(Equal("AdminPasswordReady"))
+		g.Expect(effectiveAdminPasswordSecretRef(cp).Name).To(Equal(adminPasswordSecretName(cp)))
+		g.Expect(effectiveAdminPasswordSecretNamespace(cp)).To(Equal(cp.KeystoneNamespace()))
+	})
+}
+
+// TestManagedAdminPassword pins the source predicate of the admin password: a
+// ControlPlane without an adoption follows its database mode, an adopting one
+// its takeover alone.
+func TestManagedAdminPassword(t *testing.T) {
+	managed := managedInfraControlPlane
+	for _, tc := range []struct {
+		name string
+		cp   func() *c5c3v1alpha1.ControlPlane
+		want bool
+	}{
+		{name: "managed database without adoption", cp: managed, want: true},
+		{name: "brownfield database without adoption", cp: func() *c5c3v1alpha1.ControlPlane {
+			cp := managed()
+			cp.Spec.Infrastructure.Database.ClusterRef = nil
+			cp.Spec.Infrastructure.Database.Host = "db.example.com"
+			return cp
+		}},
+		{name: "no infrastructure", cp: func() *c5c3v1alpha1.ControlPlane {
+			cp := managed()
+			cp.Spec.Infrastructure = nil
+			return cp
+		}},
+		{name: "adopting with a managed database before the takeover", cp: func() *c5c3v1alpha1.ControlPlane {
+			cp := managed()
+			cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{Adoption: &c5c3v1alpha1.KeystoneAdoptionSpec{}}
+			return cp
+		}},
+		{name: "adopting with a managed database after the takeover", cp: func() *c5c3v1alpha1.ControlPlane {
+			cp := managed()
+			cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{Adoption: &c5c3v1alpha1.KeystoneAdoptionSpec{}}
+			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{AdminPasswordInOpenBao: true}
+			return cp
+		}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			g.Expect(managedAdminPassword(tc.cp())).To(Equal(tc.want))
+		})
+	}
 }
