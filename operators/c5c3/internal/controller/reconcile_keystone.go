@@ -180,7 +180,20 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	// the External branch above has already returned, so this only fires for a
 	// webhook-bypassed CR — reconcileInfrastructure halts the same CR with
 	// InfrastructureNotConfigured.
-	database := effectiveKeystoneDatabase(cp)
+	//
+	// A declared database move holds the child on the move source until the
+	// move switched (keystoneChildDatabase). The live child is read only while a
+	// move block exists, so every other ControlPlane projects as before without
+	// the extra read.
+	var liveChild *keystonev1alpha1.Keystone
+	if cp.KeystoneDatabaseMove() != nil {
+		live, err := r.liveKeystoneChild(ctx, cp)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		liveChild = live
+	}
+	database := keystoneChildDatabase(cp, liveChild)
 	cache := effectiveKeystoneCache(cp)
 	if database == nil || cache == nil {
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
@@ -380,6 +393,23 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 		mirrorAdoptedKeystoneFailure(cp, keystone)
 	}
 	return res, err
+}
+
+// liveKeystoneChild reads the Keystone child through the cache for its
+// database mode. A missing child yields nil; any other failure is returned
+// wrapped.
+func (r *ControlPlaneReconciler) liveKeystoneChild(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (*keystonev1alpha1.Keystone, error) {
+	live := &keystonev1alpha1.Keystone{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}, live)
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("reading Keystone %s/%s for its database mode: %w",
+			cp.KeystoneNamespace(), keystoneName(cp), err)
+	}
+	return live, nil
 }
 
 // projectedKeystoneAdoption returns the spec.adoption of the Keystone child
