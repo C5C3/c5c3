@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -376,5 +377,6 @@ func dbArchiveCronJob(nova *novav1alpha1.Nova, art configArtifacts) *batchv1.Cro
 		},
 	}
 	novaJobPod(nova).Apply(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
+	database.ApplyKeepaliveSysctls(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	return cronJob
 }

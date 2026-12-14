@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -240,9 +241,13 @@ func TestReconcileDBArchive_CreatesCronJobWithDefaults(t *testing.T) {
 	g.Expect(podTemplate.Labels).To(Equal(componentLabels(nova, componentDBArchive)))
 	g.Expect(podTemplate.Spec.RestartPolicy).To(Equal(corev1.RestartPolicyOnFailure))
 	// The projected database TLS files are mode 0400; without the openstack GID
-	// owning them the archive could not read its client key.
-	g.Expect(podTemplate.Spec.SecurityContext).To(Equal(
-		&corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}))
+	// owning them the archive could not read its client key. The keepalive
+	// sysctls end a read on a connection whose database peer vanished after
+	// 120 s instead of the deadline.
+	g.Expect(podTemplate.Spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+		FSGroup: ptr.To(deployment.OpenStackUID),
+		Sysctls: database.KeepaliveSysctls(),
+	}))
 
 	g.Expect(podTemplate.Spec.Containers).To(HaveLen(1))
 	container := podTemplate.Spec.Containers[0]
