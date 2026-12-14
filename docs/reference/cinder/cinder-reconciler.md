@@ -336,7 +336,10 @@ catches a run that wedges instead of failing: an unschedulable pod, or a
 state within the hour and surfaces as `DBPurgeReady=False` under
 `DBPurgeJobFailed` with a matching Warning event, instead of leaving the
 condition reporting a purge that never happened. A later successful run flips it
-back to `True`. A CronJob suspended through `spec.dbPurge.suspend` keeps
+back to `True`. A run whose database connection died fails sooner, about two
+minutes after the database stopped answering, on the TCP keepalive sysctls its
+pod carries; the service-remove Job carries them too
+([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)). A CronJob suspended through `spec.dbPurge.suspend` keeps
 `DBPurgeReady` at `True` under its own reason `DBPurgeSuspended`, because
 nothing else would report it: a suspended CronJob never fires, so no run fails
 and no event follows.

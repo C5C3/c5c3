@@ -237,12 +237,136 @@ section, so a ControlPlane that declares Placement rejects any global
 keeps its default until
 `spec.services.placement.extraConfig.placement_database` sets the key.
 
-Only the API front ends carry the bound. The db-sync Jobs, the CronJobs (purge
-and archive among them) and the RPC services (the Cinder scheduler, volume and
-backup services, the Nova conductor, scheduler and console proxy, and the
-Neutron RPC and maintenance workers) run their statements unbounded. pymysql's
-`read_timeout` caps the wait for a statement's first result packet, so a
-10-second bound would cut a long migration or bulk delete.
+Only the API front ends carry the bound. pymysql's `read_timeout` caps the wait
+for a statement's first result packet, so a 10-second bound would cut a long
+migration or bulk delete. The Jobs and CronJobs (db-sync, purge and archive
+among them) detect a dead database peer by TCP keepalive instead, as
+[Dead database peers in Jobs and CronJobs](#dead-database-peers) describes. The
+RPC services (the Cinder scheduler, volume and backup services, the Nova
+conductor, scheduler and console proxy, and the Neutron RPC and maintenance
+workers) have neither bound.
+
+### Dead database peers in Jobs and CronJobs {#dead-database-peers}
+
+Every Job and CronJob pod that holds a MariaDB connection sets three TCP
+keepalive sysctls in `spec.securityContext.sysctls`:
+
+| Sysctl | Value |
+| --- | --- |
+| `net.ipv4.tcp_keepalive_time` | `60` |
+| `net.ipv4.tcp_keepalive_intvl` | `10` |
+| `net.ipv4.tcp_keepalive_probes` | `6` |
+
+PyMySQL enables `SO_KEEPALIVE` on its socket, and so does the `mariadb` client
+the Jobs of a Keystone database move run. The kernel therefore probes a
+connection that has been idle for 60 seconds and gives up after six unanswered
+probes 10 seconds apart. A read from a database peer that vanished without a
+FIN or RST, after a killed node or in a network partition, ends 120 seconds
+after the last segment the pod received. With the kernel defaults that every pod
+network namespace starts with (7200 seconds idle, then nine probes 75 seconds
+apart), the same read waits 2 h 11 min 15 s, longer than any deadline these
+Jobs have.
+
+The read fails with
+`OperationalError(2013, 'Lost connection to MySQL server during query ([Errno 110] Connection timed out)')`,
+the container exits non-zero, and the Job's `restartPolicy` or `backoffLimit`
+starts the work again. The Barbican clean-up, for example, logs
+`Failed to clean up soft deletions in database. <n> entries were committed before the failure.`,
+prints `ERROR: ...` and exits 1. Its next run continues behind the batches the
+failed run committed.
+
+The sysctls bound two cases and leave three to other limits:
+
+| Case | Bound |
+| --- | --- |
+| A read on an idle connection to a dead peer | 120 seconds after the last received segment, plus the time the Job controller needs to react |
+| A statement on a live server behind a network partition | The same 120 seconds after the last received segment: a partition ends the read once it lasts 60 to 120 seconds, depending on when the server last answered. The server finishes the statement and learns of the lost connection only later |
+| A statement on a live server the pod can reach | None from the sysctls: the server's kernel answers the probes however long the statement runs. `activeDeadlineSeconds` stays the bound where the Job sets one |
+| A wait on a lock held on a live server | `activeDeadlineSeconds`, as before |
+| Data the pod sent that the dead peer never acknowledges | The retransmission limit `net.ipv4.tcp_retries2` (default 15, about 924 seconds). The kernel sends no keepalive probe while data is in flight, and the kubelet does not list `tcp_retries2` as a safe sysctl, so the operators leave it alone |
+
+A partition during a schema change of a db-sync Job or an upgrade-phase Job
+needs a person to recover. MariaDB commits each DDL statement on its own, and
+the migration tool records a revision in its version table only after every
+operation of that revision ran. The server finishes the statement in flight
+after the pod gave up, but the operations after it never run, so the revision
+record is never written. A step that is not idempotent, such as adding a column
+or creating a table, then fails on every retry with `Duplicate column name` or
+`Table '...' already exists` until `backoffLimit` runs out, and the Job stays
+failed. A data change in flight is lost as well: the server rolls back its open
+transaction once it learns of the lost connection. Its reply to the statement
+goes unacknowledged, so the server's kernel ends the connection at the
+retransmission limit `tcp_retries2`, about 924 seconds after the reply. A
+statement that never reached the server leaves its session idle until the
+server's keepalive ends it, 2 h 11 min 15 s with the kernel defaults. Until then
+the session keeps the transaction's row and metadata locks, the version table's
+row among them when the migration tool updated that row in the same
+transaction.
+
+To recover, first end that session. As the MariaDB root user, list the open
+transactions of the service's database user on each MariaDB member:
+
+```sql
+SELECT p.ID, p.COMMAND, t.trx_started
+  FROM information_schema.INNODB_TRX t
+  JOIN information_schema.PROCESSLIST p ON p.ID = t.trx_mysql_thread_id
+ WHERE p.USER = '<database user>';
+```
+
+A session in `Sleep` whose transaction started before the Job failed is the one
+the failed pod left. `KILL <ID>` ends it, and the server rolls its transaction
+back. While it stays, a by-hand change or `alembic stamp` that touches a row or
+table it locked waits for the lock and can fail with error 1205
+(`Lock wait timeout exceeded`).
+
+Then compare the database with the revisions after the one the version
+table records. For the first revision whose operations did not all run, either
+undo the operations that completed (for example, drop the added column) or run
+the remaining ones by hand. Then record the last revision whose operations all
+ran (with Alembic, `alembic stamp <revision>`), delete the failed Job, and the
+operator creates it again. A recorded revision with missing operations hides
+the gap: later revisions and the service run against a schema its version
+table does not describe.
+
+These pods carry the sysctls:
+
+- The Jobs of every service's database flow: db-sync, schema-check, and the
+  expand, migrate and contract phases of an upgrade.
+- The Barbican db-index Job, and the Keystone bootstrap, admin-password and
+  adoption-schema-check Jobs.
+- The Nova host discovery Job, the Cinder service-remove Job, the
+  ControlPlane's attach database check and the Jobs of its Keystone database
+  move.
+- Eight CronJobs: Keystone trust flush, fernet rotation and credential
+  rotation, Glance db-purge, Cinder db-purge, Nova db-archive, Neutron
+  ovn-db-sync and Barbican db-clean.
+
+The API Deployments and the RPC services do not carry them. No CR field,
+operator flag or Helm value turns the sysctls off.
+
+Pod Security admits the three names at the `baseline` level from policy version
+1.29 on, and `restricted` includes that level. The kubelet treats them as safe
+sysctls from Kubernetes 1.29 on. A cluster that refuses them fails closed. On a
+kubelet older than 1.29 the pod is scheduled and fails to launch. A namespace
+whose `pod-security.kubernetes.io/enforce-version` label is pinned below `v1.29`
+refuses the pod at creation, and the Job records a `FailedCreate` event.
+
+The operator release that adds the sysctls changes the pod template of these
+Jobs and CronJobs. The first reconcile after the operator upgrade therefore
+deletes and re-creates, once per CR, each completed Job the operator re-runs on
+a pod template change: db-sync, schema-check, the Barbican db-index Job, the
+Keystone adoption-schema-check Job and a Cinder service-remove Job that still
+exists. Every template change takes that path. The Keystone bootstrap and
+admin-password Jobs, the ControlPlane's adoption checks and the Jobs of its
+database move re-run on a key other than the pod template hash, so the upgrade
+does not run them again. A CronJob takes the new template in place: a run that
+is active during the upgrade keeps its old pod, and the next firing uses the new
+template.
+
+The
+[`barbican-mariadb-outage`](../reference/testing/chaos-e2e-tests.md#barbican-mariadb-outage)
+chaos suite partitions a probe built from the Barbican db-clean pod from
+MariaDB and checks that its read ends with error 2013 within 180 seconds.
 
 ### Horizon uses a flat settings map {#horizon-settings-are-flat-not-ini}
 
