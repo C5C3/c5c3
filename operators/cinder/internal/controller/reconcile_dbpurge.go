@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -259,5 +260,6 @@ func dbPurgeCronJob(cinder *cinderv1alpha1.Cinder, art configArtifacts) *batchv1
 	}
 
 	cinderJobPod(cinder).Apply(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
+	database.ApplyKeepaliveSysctls(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	return cronJob
 }
