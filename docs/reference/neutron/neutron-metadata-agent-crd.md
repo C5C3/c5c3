@@ -39,7 +39,7 @@ see [Target Clusters](../target-clusters.md).
 | `openStackRelease` | `string` (Pattern `^\d{4}\.[12]$`) | yes | none | The OpenStack release this agent runs. It selects the option catalog `spec.extraConfig` is validated against and nothing else: the agent installs no schema and tracks no installed release. The CRD pattern accepts only bare `YYYY.1` or `YYYY.2` values; `release.ParseRelease` also accepts a suffix, so its grammar is broader than the schema. For parseable releases, the webhook rejects a value below `2026.1`, the oldest supported release, on create and when changed, and warns on an unchanged one. A schema-valid year below 2010 is currently unparseable and passes the floor check; see the validation note below. |
 | `image` | [`commonv1.ImageSpec`](../keystone/keystone-crd.md#imagespec) | yes | none | The Neutron container image the agent runs from. Required with no operator-resolved fallback: the agent is deployed next to an `OVNChassis` whose image this operator does not resolve, so there is no tested pairing to fall back on |
 | `chassisRef` | [`OVNChassisRef`](#ovnchassisref) | yes | none | The `OVNChassis` this agent runs alongside. It supplies the node selector, the tolerations, the client Secret its pods mount (`status.clientSecretName`) and, through that chassis's `OVNCentral`, the Southbound address. Immutable, enforced by a CEL transition rule and by the webhook |
-| `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) pointer | no | `nil` | The RabbitMQ connection. Optional, because the agent opens no RPC and no notification connection of its own. It exists so a deployment can give the agent the same bus configuration the API pods carry: `config.init` calls `n_rpc.init` unconditionally, which parses oslo.messaging's default `rabbit://` URL without dialing it. When set, the agent gets the same `OS_DEFAULT__TRANSPORT_URL` override the API pods get, and the `[oslo_messaging_rabbit]` section is rendered |
+| `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) pointer | no | `nil` | The RabbitMQ connection. Optional, because the agent opens no RPC and no notification connection of its own. It exists so a deployment can give the agent the same bus configuration the API pods carry: `config.init` calls `n_rpc.init` unconditionally, which parses oslo.messaging's default `rabbit://` URL without dialing it. When set, the agent gets the same `OS_DEFAULT__TRANSPORT_URL` override the API pods get, and the `[oslo_messaging_rabbit]` section is rendered. With `tls` set, that section also carries `ssl = true` and `ssl_ca_file = /etc/rabbitmq-ca/ca.crt`, the agent container mounts the Secret `tls.caBundleSecretRef` names there (see [Node contract](#node-contract)), and the Secrets step waits for that Secret with reason `WaitingForMessagingCA` |
 | `novaMetadata` | [`NovaMetadataSpec`](#novametadataspec) pointer | no | `nil` | The Nova metadata API the agent proxies to. A nil block renders none of its four keys and the oslo defaults apply, which is what an agent standing beside a control plane that runs no compute service wants |
 | `metadataWorkers` | `*int32` (Minimum=0) | no | operator-resolved `4` | Rendered as `[DEFAULT] metadata_workers`. On every supported release it sizes the thread pool the agent serves metadata requests from, and `0` serves them one at a time in the main process, which is upstream's ML2/OVN default. The count does not follow the node's CPU count. The default is resolved when the config is rendered and never written into the CR |
 | `resources` | `corev1.ResourceRequirements` | no | `{}` | Requests and limits for the init container and the agent container, applied to both. The operator never writes defaults into this field; it resolves them per resource when it renders the pod: a CPU the block names neither as request nor as limit gets a 230m request and no limit, and a memory it names neither way gets 2Gi as both request and limit, which fits 32 networks on the node (see [CPU sizing](#cpu-sizing), [Memory sizing](#memory-sizing) and the [resource defaults](../keystone/keystone-crd.md#resource-defaults)). A resource the block names is used as written, and anything else it sets is kept. A CR that names none still lands in the Burstable QoS class instead of BestEffort. Before the per-resource rule, the operator rendered a block that named anything as written, so a block that names only CPU gains a memory request and limit on the upgrade |
@@ -246,7 +246,9 @@ pointer. Inside a present `spec.novaMetadata` it fills a zero `port` with 8775,
 an empty `protocol` with `http`, an empty `sharedSecretRef.key` with
 `shared_secret`, and an empty `caBundleSecretRef.key` with `ca.crt`. A nil
 `spec.novaMetadata` stays nil, because the agent then renders none of those
-keys.
+keys. Inside a present `spec.messaging.tls` it fills an empty
+`caBundleSecretRef.key` with `ca.crt`, as the `Neutron` webhook does. A nil
+`spec.messaging` and a nil `tls` block stay nil.
 
 Three defaults are resolved at reconcile time and never written into the stored
 CR: of the container resources, the CPU request and the memory fall back to the
@@ -271,8 +273,10 @@ The three transition rules are evaluated on UPDATE only. Beside them the schema
 carries the ordinary field markers: the `^\d{4}\.[12]$` pattern on
 `spec.openStackRelease`, `MinLength=1` on `spec.chassisRef.name`, the
 `Minimum=1` / `Maximum=65535` pair on `spec.novaMetadata.port`, the
-`http`/`https` enum on `spec.novaMetadata.protocol`, and `Minimum=0` on
-`spec.metadataWorkers`.
+`http`/`https` enum on `spec.novaMetadata.protocol`, `Minimum=0` on
+`spec.metadataWorkers`, and `MinLength=1` on
+`spec.messaging.tls.caBundleSecretRef.name`, which the shared `SecretRefSpec`
+carries.
 
 ### Webhook rules
 
@@ -295,13 +299,15 @@ The name bound, the chassis and the Nova metadata block:
 | `metadataWorkers must be non-negative` | `spec.metadataWorkers` is set below 0, mirroring the `Minimum=0` marker |
 | `the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on; spec.openStackRelease is %s` | `field.Forbidden` on `spec.bgp` when `spec.openStackRelease` names a release below 2026.2. Webhook-only, and the rule and message of the [Neutron CR](./neutron-crd.md#webhook-rules): it reads the spec, so an update that sets the block and moves the release together is admitted |
 
-Image, messaging and the target cluster, through the shared helpers:
+Image, messaging and the target cluster. Every rule but the CA bundle name
+comes from the shared helpers:
 
 | Message | Trigger |
 | --- | --- |
 | `repository must be set` | `spec.image.repository` is empty |
 | `at least one of image.tag or image.digest must be set` | Neither is set on `spec.image`, re-checked outside the schema |
 | `exactly one of clusterRef or secretRef must be set` | A present `spec.messaging` names both modes or neither. The block is optional here, so the check runs only once it is set |
+| `caBundleSecretRef.name must be set when spec.messaging.tls is configured` | A present `spec.messaging.tls` names a CA bundle Secret with an empty `name`. The webhook twin of the `MinLength=1` marker, with the message of the [Neutron CR](./neutron-crd.md#webhook-rules) |
 | `target cluster name must be set` | `spec.targetClusterRef` is present with an empty `name` |
 | `targetClusterRef is immutable (adding or removing it after creation is not permitted)` | An update adds or drops the ref. Both strand the children already created on the previously selected cluster |
 | `targetClusterRef is immutable (the children already exist on the previously named cluster)` | An update renames the ref |
@@ -487,9 +493,10 @@ no workload opts in and reports `VPANotRequired`. The aggregate `Ready` is
 | `ChassisReady` | False | `CentralNotExternallyReachable` | The central projects onto another cluster than the chassis and does not set `spec.southbound.externallyReachable`, or, while `spec.bgp` is set, `spec.northbound.externallyReachable`. The message names both clusters and the field. For the Southbound field no requeue: the fix is an edit to the central. The Northbound one polls |
 | `ChassisReady` | False | `CentralNotReady` | The central has published no Southbound address for the chassis's cluster yet, or, while `spec.bgp` is set, no Northbound address: the internal one on the same cluster, the one outside its cluster otherwise |
 | `ChassisReady` | False | `TargetClusterUnavailable` | `spec.targetClusterRef` names a cluster that does not resolve. This is the pipeline's first gate, so the failure lands on the condition the rest of the graph waits behind. A deleting CR waiting for its target cluster to come back reports the same reason here |
-| `SecretsReady` | True | `SecretsAvailable` | Every Secret selected through `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef` or `spec.messaging` is available. If none is set, no Secret lookup is needed. The chassis client Secret name is resolved through `ChassisReady`; this condition does not check that Secret object |
+| `SecretsReady` | True | `SecretsAvailable` | Every Secret selected through `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef`, `spec.messaging` or `spec.messaging.tls.caBundleSecretRef` is available. If none is set, no Secret lookup is needed. The chassis client Secret name is resolved through `ChassisReady`; this condition does not check that Secret object |
 | `SecretsReady` | False | `WaitingForNovaSharedSecret` | The Secret named by `spec.novaMetadata.sharedSecretRef` is missing, or carries no value under the configured key. The message distinguishes a missing ExternalSecret from one that has not synced and from a Secret missing keys |
 | `SecretsReady` | False | `WaitingForNovaMetadataCA` | The Secret named by `spec.novaMetadata.caBundleSecretRef` is missing, or carries no value under the configured key, which the message names. It is gated after the shared secret. The Config and DaemonSet steps wait, so no pod is started with a volume that never mounts |
+| `SecretsReady` | False | `WaitingForMessagingCA` | The Secret named by `spec.messaging.tls.caBundleSecretRef` is missing on the cluster the pods run on, or carries no value under the configured key, which the message names. It is gated after the Nova metadata CA and before the transport URL is derived. The Config and DaemonSet steps wait, so the running pods keep their template and keep serving |
 | `SecretsReady` | False | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL |
 | `SecretsReady` | False | `ConfigError` | Rendering or pruning the config ConfigMap failed. Config artefacts gate the same downstream step as the credentials, so they share this condition and there is no separate one for them |
 | `DaemonSetReady` | True | `DaemonSetReady` | The DaemonSet runs a ready pod on every node it schedules. The message counts the nodes |
@@ -561,6 +568,22 @@ metadata API and does not get this mount. The path lies outside the read-only
 `/etc/neutron` config mount. Neutron opens the file on every proxied request
 and the volume has no `subPath`, so a rotated bundle reaches the running pods
 without a rollout.
+
+With `spec.messaging.tls` set, the agent container mounts the Secret
+`tls.caBundleSecretRef` names read-only at `/etc/rabbitmq-ca`, mode `0444`,
+projecting the configured key as `ca.crt`, the file the rendered `ssl_ca_file`
+names. The Secret is read from the agent's namespace on the cluster its pods
+run on. The init container reads no config file and does not get this mount.
+The volume has no `subPath`, so a rotated bundle reaches the running pods
+without a rollout, and the pod template carries no digest of it.
+
+Upgrading the operator changes the pod template of every agent whose CR sets
+`spec.messaging.tls`, so those DaemonSets replace their pods once, one node at
+a time. An agent without `tls` keeps its template. An agent that sets `tls`
+and whose CA Secret does not exist on its pods' cluster reports
+`SecretsReady=False` with reason `WaitingForMessagingCA`, and `Ready=False`,
+after the upgrade. Its pods keep running on their previous template until the
+Secret exists.
 
 The agent container runs privileged and pinned to uid 0, with
 `runAsNonRoot: false`. It creates network namespaces, moves interfaces into them
