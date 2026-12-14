@@ -635,6 +635,45 @@ func TestReconcileDBArchive_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	}
 }
 
+// The archive pod mounts the config whose ssl_ca_file names the broker CA
+// bundle while the bus uses TLS, so the CronJob carries the bundle then, and
+// neither volume nor mount without tls.
+func TestReconcileDBArchive_ProjectsTheBrokerCAWhenTLSIsSet(t *testing.T) {
+	podSpecOf := func(g Gomega, nova *novav1alpha1.Nova) corev1.PodSpec {
+		r := newNovaTestReconciler(nova)
+		_, err := r.reconcileDBArchive(context.Background(), r.Client, nova, workloadArtifacts())
+		g.Expect(err).NotTo(HaveOccurred())
+
+		var cronJob batchv1.CronJob
+		g.Expect(r.Get(context.Background(), objectKey(testNovaName+"-db-archive"), &cronJob)).To(Succeed())
+		return cronJob.Spec.JobTemplate.Spec.Template.Spec
+	}
+
+	t.Run("tls set", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		nova := novaWithMessagingTLS()
+
+		podSpec := podSpecOf(g, nova)
+
+		caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+		g.Expect(podSpec.Volumes).To(ContainElement(caVol))
+		g.Expect(podSpec.Containers[0].VolumeMounts).To(ContainElement(caMount))
+	})
+
+	t.Run("tls unset", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+
+		podSpec := podSpecOf(g, validNova())
+
+		for _, v := range podSpec.Volumes {
+			g.Expect(v.Name).NotTo(Equal(rabbitmqCAVolumeName))
+		}
+		for _, m := range podSpec.Containers[0].VolumeMounts {
+			g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
+		}
+	})
+}
+
 // An apply the API server refuses is an infrastructure failure, not a status
 // signal: it surfaces as a wrapped error and sets no condition, so the aggregate
 // Ready stays False and the pipeline attributes the failure to this step.

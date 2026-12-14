@@ -843,6 +843,28 @@ func TestNovaWorkloadEnv_PerRole(t *testing.T) {
 	})
 }
 
+// TestNovaJobSetParams_BrokerCA pins the broker CA bundle in the migration
+// Jobs: while the bus uses TLS the mounted config's ssl_ca_file names it, so the
+// Jobs carry the volume and the mount the workloads carry. Without tls they
+// carry neither.
+func TestNovaJobSetParams_BrokerCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	plain := novaJobSetParams(validNova(), testConfigMapName)
+	for _, v := range plain.ExtraVolumes {
+		g.Expect(v.Name).NotTo(Equal(rabbitmqCAVolumeName))
+	}
+	for _, m := range plain.ExtraVolumeMounts {
+		g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
+	}
+
+	nova := novaWithMessagingTLS()
+	params := novaJobSetParams(nova, testConfigMapName)
+	caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+	g.Expect(params.ExtraVolumes).To(ContainElement(caVol))
+	g.Expect(params.ExtraVolumeMounts).To(ContainElement(caMount))
+}
+
 // TestNovaJobSetParams_DatabaseTLS covers the encrypted database connections:
 // each schema's DSN names ssl_ca/ssl_cert/ssl_key paths under its own mount
 // point, so without both projected keypairs nova-manage cannot open them and
