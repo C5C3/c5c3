@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The brownfield transport-URL Secret the agent of
+# 05-neutronmetadataagent-https.yaml names in spec.messaging.secretRef, under
+# the key the operator resolves an empty secretRef.key to. The lab has no TLS
+# broker to point at: the ControlPlane forbids tls on a managed bus.
+# rabbitmq.example.test resolves nowhere, as nova-metadata.example.test does,
+# so step 7, which waits for the agent to become ready, also checks that the
+# agent does not dial the bus.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: neutron-agent-bus
+  namespace: openstack
+stringData:
+  transport_url: rabbit://agent:unused@rabbitmq.example.test:5671/

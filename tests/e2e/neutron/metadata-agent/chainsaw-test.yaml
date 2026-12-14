@@ -25,15 +25,29 @@
 # all) was until now pinned only by the operator's unit tests.
 #
 # Steps 6 to 8 re-point the agent at a Nova metadata API behind a gateway, the
-# shape of an agent on a compute cluster (#1064):
+# shape of an agent on a compute cluster (#1064), and at a message bus that
+# uses TLS (#1988):
 #   - with spec.novaMetadata.caBundleSecretRef naming a Secret that does not
 #     exist yet, SecretsReady=False with reason WaitingForNovaMetadataCA
-#   - once the Secret exists, all three sub-conditions and Ready are True again
+#   - once that Secret exists, SecretsReady=False with reason
+#     WaitingForMessagingCA, because spec.messaging.tls.caBundleSecretRef names
+#     a Secret that does not exist yet either
+#   - once both Secrets exist, all three sub-conditions and Ready are True again
 #   - the rendered ini carries the https host, port and protocol and
 #     auth_ca_cert = /etc/nova-metadata-ca/ca.crt, and no shared secret; the
 #     shared secret reaches the agent container as an env var sourced from its
 #     Secret, and the file the container reads at /etc/nova-metadata-ca/ca.crt
 #     is the Secret's ca.crt, byte for byte
+#   - the rendered ini carries ssl = true and
+#     ssl_ca_file = /etc/rabbitmq-ca/ca.crt and no transport_url line; the
+#     transport URL reaches the agent container as an env var sourced from the
+#     derived neutron-agent-transport-url Secret, the file the container reads
+#     at /etc/rabbitmq-ca/ca.crt is the bus CA Secret's ca.crt, byte for byte,
+#     and the wait-for-chassis init container does not mount it
+# The bus host resolves nowhere and the lab has no TLS broker. Step 8 also
+# fails when the agent container logs a connection attempt to the bus:
+# readiness alone does not show a connection the agent retries in the
+# background.
 #
 # Steps 9 to 11 measure the memory of the agent container with networks on its
 # node (#1173). The operator's memory default is sized for 32 networks, and no
@@ -411,10 +425,14 @@ spec:
   # The agent now proxies over https and names a CA bundle whose Secret does
   # not exist yet. The gate holds the pass before the Config and DaemonSet
   # steps, so the running pod keeps its previous template rather than one
-  # whose volume never mounts.
+  # whose volume never mounts. The agent also names a TLS bus whose CA bundle
+  # does not exist yet; the Nova metadata CA gate runs first, so its reason is
+  # the one reported.
   - try:
     - apply:
         file: 04-nova-metadata-shared-secret.yaml
+    - apply:
+        file: 08-agent-bus-transport-url.yaml
     - apply:
         file: 05-neutronmetadataagent-https.yaml
     - assert:
@@ -447,14 +465,30 @@ spec:
           kubectl logs -n neutron-system -l app.kubernetes.io/name=neutron-operator --all-containers --tail=60 2>&1 || true
           echo "=== Events ==="
           kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
-  # ── Step 7: Publish the CA bundle and assert the agent converges ────────
-  # The Secret event reaches the agent through the Secret-name index, which
-  # carries the CA ref's name. The new template mounts the bundle, so the
-  # DaemonSet rolls, and DaemonSetReady turns True only once the new pod is
-  # ready.
+  # ── Step 7: Publish the CA bundles and assert the agent converges ───────
+  # Once the Nova metadata CA exists, the pass waits on the bus CA. Each
+  # Secret event reaches the agent through the Secret-name index, which
+  # carries both CA refs' names. The new template mounts both bundles, so the
+  # DaemonSet rolls once, and DaemonSetReady turns True only once the new pod
+  # is ready. The bus host resolves nowhere: an agent that dialed it while
+  # starting would not reach Ready here. Step 8 reads the agent's log for a
+  # connection it retries in the background.
   - try:
     - apply:
         file: 06-nova-metadata-ca.yaml
+    - assert:
+        resource:
+          apiVersion: neutron.openstack.c5c3.io/v1alpha1
+          kind: NeutronMetadataAgent
+          metadata:
+            name: neutron-agent
+            namespace: openstack
+          status:
+            (conditions[?type == 'SecretsReady']):
+            - status: "False"
+              reason: WaitingForMessagingCA
+    - apply:
+        file: 09-agent-bus-ca.yaml
     - assert:
         resource:
           apiVersion: neutron.openstack.c5c3.io/v1alpha1
@@ -491,11 +525,15 @@ spec:
           kubectl logs -n neutron-system -l app.kubernetes.io/name=neutron-operator --all-containers --tail=60 2>&1 || true
           echo "=== Events ==="
           kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
-  # ── Step 8: Assert the https config, the env and the mounted bundle ─────
+  # ── Step 8: Assert the https and bus config, the env and the bundles ────
   # The rollout is awaited first, so the exec below reaches a pod of the
-  # template that mounts the bundle. The shared secret must not appear in the
-  # ConfigMap every agent pod mounts: it reaches the container as the
-  # OS_DEFAULT__METADATA_PROXY_SHARED_SECRET override, sourced from its Secret.
+  # template that mounts the bundles. The shared secret and the transport URL
+  # must not appear in the ConfigMap every agent pod mounts: they reach the
+  # container as the OS_DEFAULT__METADATA_PROXY_SHARED_SECRET and
+  # OS_DEFAULT__TRANSPORT_URL overrides, each sourced from its Secret. The
+  # agent's log must carry none of the lines oslo.messaging logs when it
+  # connects or retries: the bus host, "AMQP server on", or the
+  # "Connection failed: ... (retrying in" line of a failed first connect.
   - try:
     - script:
         timeout: 4m
@@ -510,7 +548,9 @@ spec:
           for line in 'nova_metadata_host = nova-metadata.example.test' \
                       'nova_metadata_port = 443' \
                       'nova_metadata_protocol = https' \
-                      'auth_ca_cert = /etc/nova-metadata-ca/ca.crt'; do
+                      'auth_ca_cert = /etc/nova-metadata-ca/ca.crt' \
+                      'ssl = true' \
+                      'ssl_ca_file = /etc/rabbitmq-ca/ca.crt'; do
             if ! grep -Fxq "$line" /tmp/neutron-agent-https.ini; then
               echo "FAIL: $CM carries no line '$line'"
               exit 1
@@ -520,7 +560,11 @@ spec:
             echo "FAIL: $CM carries a metadata_proxy_shared_secret line"
             exit 1
           fi
-          echo "OK: $CM renders the https Nova metadata keys and auth_ca_cert, and no shared secret"
+          if grep -q '^transport_url' /tmp/neutron-agent-https.ini; then
+            echo "FAIL: $CM carries a transport_url line"
+            exit 1
+          fi
+          echo "OK: $CM renders the https Nova metadata keys, auth_ca_cert and the bus ssl keys, and no shared secret or transport_url"
 
           POD=""
           for pod in $(kubectl get pods -n openstack \
@@ -551,6 +595,40 @@ spec:
             exit 1
           fi
           echo "OK: $POD reads the Secret's ca.crt at /etc/nova-metadata-ca/ca.crt"
+
+          TRANSPORT=$(kubectl get "$POD" -n openstack -o \
+            'jsonpath={.spec.containers[?(@.name=="metadata-agent")].env[?(@.name=="OS_DEFAULT__TRANSPORT_URL")].valueFrom.secretKeyRef.name}')
+          if [ "$TRANSPORT" != "neutron-agent-transport-url" ]; then
+            echo "FAIL: $POD sources OS_DEFAULT__TRANSPORT_URL from '$TRANSPORT', want neutron-agent-transport-url"
+            exit 1
+          fi
+          echo "OK: $POD sources the transport URL from neutron-agent-transport-url"
+
+          kubectl get secret neutron-agent-bus-ca -n openstack \
+            -o 'jsonpath={.data.ca\.crt}' | base64 -d > /tmp/agent-bus-ca.expected
+          kubectl exec -n openstack "$POD" -c metadata-agent -- \
+            cat /etc/rabbitmq-ca/ca.crt > /tmp/agent-bus-ca.mounted
+          if ! cmp -s /tmp/agent-bus-ca.expected /tmp/agent-bus-ca.mounted; then
+            echo "FAIL: /etc/rabbitmq-ca/ca.crt in $POD differs from the Secret's ca.crt"
+            exit 1
+          fi
+          echo "OK: $POD reads the bus CA Secret's ca.crt at /etc/rabbitmq-ca/ca.crt"
+
+          INIT_MOUNT=$(kubectl get "$POD" -n openstack -o \
+            'jsonpath={.spec.initContainers[?(@.name=="wait-for-chassis")].volumeMounts[?(@.name=="rabbitmq-ca")].name}')
+          if [ -n "$INIT_MOUNT" ]; then
+            echo "FAIL: the wait-for-chassis init container of $POD mounts rabbitmq-ca"
+            exit 1
+          fi
+          echo "OK: the wait-for-chassis init container of $POD does not mount rabbitmq-ca"
+
+          kubectl logs -n openstack "$POD" -c metadata-agent > /tmp/agent-bus.log
+          if grep -Eq 'rabbitmq\.example\.test|AMQP server on|Connection failed: .* \(retrying in ' /tmp/agent-bus.log; then
+            echo "FAIL: $POD tried to reach the message bus"
+            grep -E 'rabbitmq\.example\.test|AMQP server on|Connection failed: .* \(retrying in ' /tmp/agent-bus.log | head -5
+            exit 1
+          fi
+          echo "OK: $POD logged no attempt to reach the message bus"
     catch:
     - script:
         content: |

@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The CA bundle the agent of 05-neutronmetadataagent-https.yaml verifies the
+# message bus with, under the key the webhook defaults caBundleSecretRef.key to.
+# It is one self-signed certificate for rabbitmq.example.test, generated once
+# with
+#   openssl req -x509 -newkey rsa:2048 -nodes -keyout /dev/null \
+#     -subj /CN=rabbitmq.example.test -days 3650
+# The suite compares the bytes the pod mounts with these and never parses them.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: neutron-agent-bus-ca
+  namespace: openstack
+stringData:
+  ca.crt: |
+    -----BEGIN CERTIFICATE-----
+    MIIDITCCAgmgAwIBAgIUBOwW0IFmLticjaHjx9Q1Jjc/vswwDQYJKoZIhvcNAQEL
+    BQAwIDEeMBwGA1UEAwwVcmFiYml0bXEuZXhhbXBsZS50ZXN0MB4XDTI2MTIxNDIx
+    NDUxMFoXDTM2MTIxMTIxNDUxMFowIDEeMBwGA1UEAwwVcmFiYml0bXEuZXhhbXBs
+    ZS50ZXN0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmzDPkuup7NxT
+    RzT37vpiMHVrCgFGgrncQ9ZzEqkvRm/lFvC88qzNxIqQDIs1IpJx53IEoZlTB21Z
+    lQzvvmN3tZKzaLFrqWY29DEjrGfhOJzeLavwYsfz+TUq+1DHAhjrtknJYZ52F1Te
+    2iF8Hcrs+aA3FSeVMWRtXg/RlRwTO9L8mIFIrRV1QkFksMrNJfGmmXFLw1BbAiSV
+    4fS3PgHOZH4uKwA9jr+ybAVs6QhW027aqrJQtrRoGByfyo4L3qT7TwSTRrLm/BLD
+    8EX90PVvC76XUMbXmjJ0bflyHmQzr3/hIilDcgnp7EAHFMYyVx/7n3enA2CM01JQ
+    HNAi9YBITwIDAQABo1MwUTAdBgNVHQ4EFgQUwIG3TUDlwB0P/IUfsZnWPcJI5WIw
+    HwYDVR0jBBgwFoAUwIG3TUDlwB0P/IUfsZnWPcJI5WIwDwYDVR0TAQH/BAUwAwEB
+    /zANBgkqhkiG9w0BAQsFAAOCAQEAPpz3JE4HE/fldk/Bk39C6JA1PJq7tQsg0ZPE
+    opZYxGR/Vm5+Ly85A9/7055wBGW4sNvYu9Y9vWP1KaRMnzMMFqk/zZZDTtOkgCU0
+    dih9DMKeS9eoqaVfTDQrHwIZ5v4pZPq6pU0ALhudjFfg0m7+4RylaTZ1Q35hRaqk
+    +Zaik8m3/aeKW0cmSL5yBOdG1+Fo9mGsXqZmZF+4UZoXDcbpCuh2IykI1qs9Im4H
+    rGNglJog8idtyxgSKZ1lvSf01fC2V4Ggh0+2PkaFe55DhTuXaJCrgqgXaMBjrePl
+    Ng/XODd7GVFk2kJs8FfylUz9klJs0dYv19Lqnl9KewmVAlDUxw==
+    -----END CERTIFICATE-----
