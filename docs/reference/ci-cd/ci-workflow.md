@@ -856,6 +856,13 @@ The `common` leg runs `make test-integration-common` (producing
 `cover-integration-<operator>.out`). Both targets set `KUBEBUILDER_ASSETS` via
 `$(SETUP_ENVTEST) use <pinned-k8s-version> -p path`.
 
+The Nova leg runs with verbose Go test output, including test and subtest
+durations and `[timing]` logs for envtest setup and teardown and reconciliation
+waits. Nested timings overlap and should not be added together.
+The controller tests request additional reconciliations while simulating
+database provisioning and host discovery, rather than exercising their
+production polling delays. The event-free API health re-probe remains separate.
+
 Timeout: 35 minutes (longer than unit tests to account for envtest startup).
 
 ### test-race

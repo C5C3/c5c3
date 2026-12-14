@@ -102,7 +102,10 @@ func TestIntegration_Multicluster_NovaTargetCluster(t *testing.T) {
 	// at a CR this API server cannot resolve, and envtest runs no garbage
 	// collector to act on that.
 	targetScheme := commonenvtest.BuildScheme(commonenvtest.CommonExternalSchemes()...)
-	targetClient, targetCfg := commonenvtest.StartEnvTestWithConfig(t, targetScheme, commonenvtest.CommonFakeCRDDirs())
+	targetClient, targetCfg := func() (client.Client, *rest.Config) {
+		defer testutil.TrackEnvTest(t, "target envtest")()
+		return commonenvtest.StartEnvTestWithConfig(t, targetScheme, commonenvtest.CommonFakeCRDDirs())
+	}()
 
 	// --- Environment A: the management cluster, hosting the manager and the Nova
 	// kind it reconciles.
@@ -125,42 +128,45 @@ func TestIntegration_Multicluster_NovaTargetCluster(t *testing.T) {
 	poolAPI := computeapitest.New()
 
 	var mcMgr mcmanager.Manager
-	mgmtClient, ctx, _ := commonenvtest.StartManagedEnvTest(t, commonenvtest.ManagedEnvTestConfig{
-		Name:              "Nova-multicluster",
-		Scheme:            mgmtScheme,
-		CRDDirectoryPaths: append([]string{crdDir}, commonenvtest.CommonFakeCRDDirs()...),
-		WebhookDir:        webhookDir,
-		BuildManager: func(cfg *rest.Config, opts ctrl.Options) (ctrl.Manager, error) {
-			m, err := mcmanager.New(cfg, provider, opts)
-			if err != nil {
-				return nil, err
-			}
-			mcMgr = m
-			// The multicluster manager is not a ctrl.Manager (its Add takes the
-			// multicluster Runnable), so the helper hosts and starts the local one.
-			// That is the same thing: the multicluster manager's Start adds a
-			// runnable provider to the local manager and then starts it, and the
-			// kubeconfig provider is not a runnable one. Its Secret watch is an
-			// ordinary controller on the local manager, registered by
-			// SetupWithManager below.
-			return m.GetLocalManager(), nil
-		},
-		RegisterWebhooks: registerNovaWebhooks,
-		RegisterController: func(mgr ctrl.Manager) error {
-			// The provider's engagement machinery has to be registered before the
-			// controller, exactly as internal/common/bootstrap does it, so
-			// engagement precedes the first reconcile.
-			if err := provider.SetupWithManager(context.Background(), mcMgr); err != nil {
-				return err
-			}
-			// The multicluster manager is the Resolver: it turns
-			// spec.targetClusterRef into the client the children are written with.
-			if err := registerNovaController(mgr, mcMgr, mcMgr); err != nil {
-				return err
-			}
-			return registerNovaComputeController(mgr, mcMgr, mcMgr, poolAPI)
-		},
-	})
+	mgmtClient, ctx, _ := func() (client.Client, context.Context, context.CancelFunc) {
+		defer testutil.TrackEnvTest(t, "management envtest")()
+		return commonenvtest.StartManagedEnvTest(t, commonenvtest.ManagedEnvTestConfig{
+			Name:              "Nova-multicluster",
+			Scheme:            mgmtScheme,
+			CRDDirectoryPaths: append([]string{crdDir}, commonenvtest.CommonFakeCRDDirs()...),
+			WebhookDir:        webhookDir,
+			BuildManager: func(cfg *rest.Config, opts ctrl.Options) (ctrl.Manager, error) {
+				m, err := mcmanager.New(cfg, provider, opts)
+				if err != nil {
+					return nil, err
+				}
+				mcMgr = m
+				// The multicluster manager is not a ctrl.Manager (its Add takes the
+				// multicluster Runnable), so the helper hosts and starts the local one.
+				// That is the same thing: the multicluster manager's Start adds a
+				// runnable provider to the local manager and then starts it, and the
+				// kubeconfig provider is not a runnable one. Its Secret watch is an
+				// ordinary controller on the local manager, registered by
+				// SetupWithManager below.
+				return m.GetLocalManager(), nil
+			},
+			RegisterWebhooks: registerNovaWebhooks,
+			RegisterController: func(mgr ctrl.Manager) error {
+				// The provider's engagement machinery has to be registered before the
+				// controller, exactly as internal/common/bootstrap does it, so
+				// engagement precedes the first reconcile.
+				if err := provider.SetupWithManager(context.Background(), mcMgr); err != nil {
+					return err
+				}
+				// The multicluster manager is the Resolver: it turns
+				// spec.targetClusterRef into the client the children are written with.
+				if err := registerNovaController(mgr, mcMgr, mcMgr); err != nil {
+					return err
+				}
+				return registerNovaComputeController(mgr, mcMgr, mcMgr, poolAPI)
+			},
+		})
+	}()
 
 	// The provider watches this namespace for registration Secrets.
 	multiclusterEnsureNamespace(t, ctx, mgmtClient, clustersNamespace)
@@ -213,8 +219,8 @@ func TestIntegration_Multicluster_NovaTargetCluster(t *testing.T) {
 
 		// Both schemas are provisioned on the target too: a placed CR projects its
 		// MariaDB CRs beside the workloads that query them.
-		driveDatabaseCRs(t, ctx, targetClient, integrationNovaName, targetNamespace)
-		completeDBSync(t, ctx, targetClient, integrationNovaName, targetNamespace)
+		driveDatabaseCRs(t, ctx, mgmtClient, targetClient, integrationNovaName, targetNamespace)
+		completeDBSync(t, ctx, mgmtClient, targetClient, integrationNovaName, targetNamespace)
 		waitForNovaCondition(t, ctx, mgmtClient, novaKey, "DatabaseReady",
 			metav1.ConditionTrue, eventuallyLongTimeout)
 
@@ -346,7 +352,10 @@ func TestIntegration_Multicluster_NovaTargetCluster(t *testing.T) {
 			"Nova", integrationNovaName, targetNamespace)
 		multiclusterExpectAbsent(t, ctx, mgmtClient, jobKey, &batchv1.Job{}, "host discovery Job")
 
+		// The fake API does not emit an event when discovery maps the host.
 		poolAPI.SetHostMapped(nodeName, true)
+		g.Expect(wakeReconciler(ctx, mgmtClient, poolKey, &novav1alpha1.NovaCompute{})).To(Succeed(),
+			"wake the pool after simulating host discovery")
 		g.Eventually(func(ig Gomega) {
 			got := &novav1alpha1.NovaCompute{}
 			ig.Expect(mgmtClient.Get(ctx, poolKey, got)).To(Succeed())

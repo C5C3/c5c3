@@ -1506,7 +1506,8 @@ test-integration:
 	echo "KUBEBUILDER_ASSETS=$$KUBEBUILDER_ASSETS" && \
 	for op in $(OPERATORS); do \
 		echo "Integration-testing operators/$$op module..."; \
-		go test -tags=integration -timeout=30m -coverprofile=cover-integration-$$op.out ./operators/$$op/... || exit 1; \
+		verbose=""; if [ "$$op" = nova ]; then verbose="-v"; fi; \
+		go test $$verbose -tags=integration -timeout=30m -coverprofile=cover-integration-$$op.out ./operators/$$op/... || exit 1; \
 	done
 
 .PHONY: test-integration-common

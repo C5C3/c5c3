@@ -12,14 +12,14 @@
 // has to be produced by the test: the RabbitMQ Cluster Operator publishing its
 // default user, the MariaDB operator turning the eight Database/User/Grant CRs
 // of the two schemas ready, the Job controller completing the migration, and the
-// Deployment controller counting ready pods for five workloads. Between those
-// writes the pipeline advances on its own wait intervals (RequeueDatabaseWait is
-// 30s), so a budget sized to the happy path alone turns an ordinary requeue into
-// a flake.
+// Deployment controller counting ready pods for five workloads. The database
+// simulation wakes the Nova CR while waiting for the next resource, rather than
+// waiting for each production requeue interval.
 package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -64,7 +64,7 @@ const (
 	// waiting out one of its own requeue intervals, RequeueDatabaseWait above all.
 	eventuallyLongTimeout = 2 * RequeueDatabaseWait
 	// pollInterval is the polling interval for Eventually assertions.
-	pollInterval = 500 * time.Millisecond
+	pollInterval = 200 * time.Millisecond
 )
 
 // The object names and fixture values the integration suites share.
@@ -228,11 +228,47 @@ func eventuallyExists(
 	timeout time.Duration,
 ) {
 	t.Helper()
+	eventuallyExistsWithWake(t, ctx, c, key, obj, what, timeout, nil)
+}
+
+func eventuallyExistsWithWake(
+	t testing.TB,
+	ctx context.Context,
+	c client.Client,
+	key client.ObjectKey,
+	obj client.Object,
+	what string,
+	timeout time.Duration,
+	wake func() error,
+) {
+	t.Helper()
+	defer testutil.TrackDuration(t, fmt.Sprintf("wait for %s %s", what, key))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() error {
-		return c.Get(ctx, key, obj)
+		err := c.Get(ctx, key, obj)
+		if apierrors.IsNotFound(err) && wake != nil {
+			if wakeErr := wake(); wakeErr != nil {
+				return fmt.Errorf("waking reconciler while waiting for %s: %w", what, wakeErr)
+			}
+		}
+		return err
 	}, timeout, pollInterval).Should(Succeed(), "%s %s should exist", what, key)
+}
+
+// wakeReconciler requests another pass without changing the CR's spec or status.
+func wakeReconciler(ctx context.Context, c client.Client, key client.ObjectKey, obj client.Object) error {
+	if err := c.Get(ctx, key, obj); err != nil {
+		return err
+	}
+	before := obj.DeepCopyObject().(client.Object)
+	annotations := obj.GetAnnotations()
+	if annotations == nil {
+		annotations = make(map[string]string)
+	}
+	annotations["test.c5c3.io/reconcile"] = time.Now().Format(time.RFC3339Nano)
+	obj.SetAnnotations(annotations)
+	return c.Patch(ctx, obj, client.MergeFrom(before))
 }
 
 // waitForNovaCondition polls the Nova CR until the named condition reaches the
@@ -241,6 +277,7 @@ func waitForNovaCondition(t testing.TB, ctx context.Context, c client.Client, ke
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer testutil.TrackDuration(t, fmt.Sprintf("wait for Nova condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -265,6 +302,7 @@ func waitForUpgradePhase(t testing.TB, ctx context.Context, c client.Client, key
 	expected commonv1.UpgradePhase,
 ) {
 	t.Helper()
+	defer testutil.TrackDuration(t, fmt.Sprintf("wait for upgrade phase %s", expected))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() commonv1.UpgradePhase {
@@ -338,6 +376,7 @@ func integrationNovaCR(name, ns string, targetRef *commonv1.TargetClusterRefSpec
 // on the cluster the children do, which is the target cluster for a placed CR.
 func createNovaPrerequisites(t testing.TB, ctx context.Context, c client.Client, ns string) {
 	t.Helper()
+	defer testutil.TrackDuration(t, "create Nova prerequisites")()
 	g := NewGomegaWithT(t)
 
 	ensureReadyClusterSecretStore(t, ctx, c)
@@ -443,9 +482,15 @@ func novaDatabaseBlocks(name, ns string) []novaDatabaseBlock {
 // additional Grants: a Grant can only be issued once both the schema and the SQL
 // user exist. Marking the cell user ready before cell0's Database would deadlock,
 // because the flow does not reach the user until cell0's schema reports ready.
-func driveDatabaseCRs(t testing.TB, ctx context.Context, childClient client.Client, name, ns string) {
+// Simulated status writes do not necessarily wake the Nova, so each wait
+// requests another pass instead of depending on the 30-second production poll.
+func driveDatabaseCRs(t testing.TB, ctx context.Context, mgmtClient, childClient client.Client, name, ns string) {
 	t.Helper()
+	defer testutil.TrackDuration(t, "drive database CRs")()
 
+	wake := func() error {
+		return wakeReconciler(ctx, mgmtClient, client.ObjectKey{Namespace: ns, Name: name}, &novav1alpha1.Nova{})
+	}
 	apiKey := client.ObjectKey{Namespace: ns, Name: name + "-api"}
 	cellKey := client.ObjectKey{Namespace: ns, Name: name}
 	cell0Key := client.ObjectKey{
@@ -454,46 +499,46 @@ func driveDatabaseCRs(t testing.TB, ctx context.Context, childClient client.Clie
 	}
 
 	// The nova_api block: the global half of nova's state, on a user of its own.
-	markDatabaseReady(t, ctx, childClient, apiKey, integrationAPISchema)
-	markUserReady(t, ctx, childClient, apiKey)
-	markGrantReady(t, ctx, childClient, apiKey)
+	markDatabaseReady(t, ctx, childClient, apiKey, integrationAPISchema, wake)
+	markUserReady(t, ctx, childClient, apiKey, wake)
+	markGrantReady(t, ctx, childClient, apiKey, wake)
 
 	// The cell block, with cell0 as an additional schema on the same user.
-	markDatabaseReady(t, ctx, childClient, cellKey, integrationCellSchema)
-	markDatabaseReady(t, ctx, childClient, cell0Key, integrationCell0Schema)
-	markUserReady(t, ctx, childClient, cellKey)
-	markGrantReady(t, ctx, childClient, cellKey)
-	markGrantReady(t, ctx, childClient, cell0Key)
+	markDatabaseReady(t, ctx, childClient, cellKey, integrationCellSchema, wake)
+	markDatabaseReady(t, ctx, childClient, cell0Key, integrationCell0Schema, wake)
+	markUserReady(t, ctx, childClient, cellKey, wake)
+	markGrantReady(t, ctx, childClient, cellKey, wake)
+	markGrantReady(t, ctx, childClient, cell0Key, wake)
 }
 
 // markDatabaseReady waits for the MariaDB Database at key, checks it provisions
 // the expected SQL schema, and marks it ready.
-func markDatabaseReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey, schema string) {
+func markDatabaseReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey, schema string, wake func() error) {
 	t.Helper()
 	g := NewGomegaWithT(t)
 
 	db := &mariadbv1alpha1.Database{}
-	eventuallyExists(t, ctx, c, key, db, "MariaDB Database", eventuallyLongTimeout)
+	eventuallyExistsWithWake(t, ctx, c, key, db, "MariaDB Database", eventuallyLongTimeout, wake)
 	g.Expect(db.Spec.Name).To(Equal(schema),
 		"MariaDB Database %s should provision schema %s", key, schema)
 	g.Expect(simulators.SimulateDatabaseReady(ctx, c, key)).To(Succeed(), "mark the Database %s ready", key)
 }
 
 // markUserReady waits for the MariaDB User at key and marks it ready.
-func markUserReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
+func markUserReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey, wake func() error) {
 	t.Helper()
 	g := NewGomegaWithT(t)
 
-	eventuallyExists(t, ctx, c, key, &mariadbv1alpha1.User{}, "MariaDB User", eventuallyLongTimeout)
+	eventuallyExistsWithWake(t, ctx, c, key, &mariadbv1alpha1.User{}, "MariaDB User", eventuallyLongTimeout, wake)
 	g.Expect(simulators.SimulateUserReady(ctx, c, key)).To(Succeed(), "mark the User %s ready", key)
 }
 
 // markGrantReady waits for the MariaDB Grant at key and marks it ready.
-func markGrantReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey) {
+func markGrantReady(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey, wake func() error) {
 	t.Helper()
 	g := NewGomegaWithT(t)
 
-	eventuallyExists(t, ctx, c, key, &mariadbv1alpha1.Grant{}, "MariaDB Grant", eventuallyLongTimeout)
+	eventuallyExistsWithWake(t, ctx, c, key, &mariadbv1alpha1.Grant{}, "MariaDB Grant", eventuallyLongTimeout, wake)
 	g.Expect(simulators.SimulateGrantReady(ctx, c, key)).To(Succeed(), "mark the Grant %s ready", key)
 }
 
@@ -504,13 +549,15 @@ func markGrantReady(t testing.TB, ctx context.Context, c client.Client, key clie
 // The order is what the report depends on. reportCells reads the message once per
 // Job UID, on the pass that first observes the Job terminal, so a pod written
 // afterwards would never be read.
-func completeDBSync(t testing.TB, ctx context.Context, childClient client.Client, name, ns string) {
+func completeDBSync(t testing.TB, ctx context.Context, mgmtClient, childClient client.Client, name, ns string) {
 	t.Helper()
 	g := NewGomegaWithT(t)
 
 	dbSyncKey := client.ObjectKey{Namespace: ns, Name: name + "-" + dbSyncJobSuffix}
 	dbSync := &batchv1.Job{}
-	eventuallyExists(t, ctx, childClient, dbSyncKey, dbSync, "db-sync Job", eventuallyLongTimeout)
+	eventuallyExistsWithWake(t, ctx, childClient, dbSyncKey, dbSync, "db-sync Job", eventuallyLongTimeout, func() error {
+		return wakeReconciler(ctx, mgmtClient, client.ObjectKey{Namespace: ns, Name: name}, &novav1alpha1.Nova{})
+	})
 
 	writeCellsReport(t, ctx, childClient, dbSync)
 	g.Expect(simulators.SimulateJobComplete(ctx, childClient, dbSyncKey)).
@@ -663,7 +710,7 @@ func TestIntegrationNova_Lifecycle(t *testing.T) {
 			To(Succeed(), "create the Nova CR")
 
 		waitForNovaCondition(t, ctx, c, novaKey, "SecretsReady", metav1.ConditionTrue, eventuallyTimeout)
-		driveDatabaseCRs(t, ctx, c, integrationNovaName, ns)
+		driveDatabaseCRs(t, ctx, c, c, integrationNovaName, ns)
 
 		// cell0 is provisioned as an additional schema of the cell block, so its
 		// Grant names the cell block's user: a separate user would leave the
@@ -681,9 +728,11 @@ func TestIntegrationNova_Lifecycle(t *testing.T) {
 		g := NewGomegaWithT(t)
 
 		job := &batchv1.Job{}
-		eventuallyExists(t, ctx, c, client.ObjectKey{
+		eventuallyExistsWithWake(t, ctx, c, client.ObjectKey{
 			Namespace: ns, Name: integrationNovaName + "-" + dbSyncJobSuffix,
-		}, job, "db-sync Job", eventuallyLongTimeout)
+		}, job, "db-sync Job", eventuallyLongTimeout, func() error {
+			return wakeReconciler(ctx, c, novaKey, &novav1alpha1.Nova{})
+		})
 
 		// One Job migrates both schemas, so it carries both connection URLs.
 		env := containerEnv(&job.Spec.Template.Spec)
@@ -700,7 +749,7 @@ func TestIntegrationNova_Lifecycle(t *testing.T) {
 	t.Run("the completed Job publishes the cell map it recorded", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		completeDBSync(t, ctx, c, integrationNovaName, ns)
+		completeDBSync(t, ctx, c, c, integrationNovaName, ns)
 		waitForNovaCondition(t, ctx, c, novaKey, "DatabaseReady", metav1.ConditionTrue, eventuallyLongTimeout)
 
 		// The UUIDs are generated at map time and read back out of the Job's
@@ -990,9 +1039,18 @@ func TestIntegrationNova_Lifecycle(t *testing.T) {
 			"the Nova is held until the MariaDB CRs of both schemas have been issued a Delete")
 		g.Expect(c.Delete(ctx, nova)).To(Succeed(), "delete the Nova CR")
 
-		g.Eventually(func() bool {
-			return apierrors.IsNotFound(c.Get(ctx, novaKey, &novav1alpha1.Nova{}))
-		}, eventuallyLongTimeout, pollInterval).Should(BeTrue(),
+		// envtest has no MariaDB controller; wake the next finalizer pass instead
+		// of waiting for the production database requeue.
+		g.Eventually(func() error {
+			err := wakeReconciler(ctx, c, novaKey, &novav1alpha1.Nova{})
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("Nova %s is still present", novaKey)
+		}, eventuallyLongTimeout, pollInterval).Should(Succeed(),
 			"the CR should leave etcd once the finalizer is released")
 
 		// The eight MariaDB CRs are the children the operator deletes by name,
@@ -1073,6 +1131,7 @@ func waitForComputeConfigReason(t testing.TB, ctx context.Context, c client.Clie
 	reason string,
 ) {
 	t.Helper()
+	defer testutil.TrackDuration(t, fmt.Sprintf("wait for ComputeConfigReady reason %s", reason))()
 	NewGomegaWithT(t).Eventually(func() string {
 		var cr novav1alpha1.Nova
 		if err := c.Get(ctx, key, &cr); err != nil {
@@ -1168,8 +1227,8 @@ func TestIntegrationNova_UpgradeCycle_ExpandMigrateContract(t *testing.T) {
 
 	// Drive the 2026.1 install to Ready, which is the state an upgrade starts
 	// from: five workloads on the old image and two schemas at the old release.
-	driveDatabaseCRs(t, ctx, c, integrationNovaName, ns)
-	completeDBSync(t, ctx, c, integrationNovaName, ns)
+	driveDatabaseCRs(t, ctx, c, c, integrationNovaName, ns)
+	completeDBSync(t, ctx, c, c, integrationNovaName, ns)
 	for _, key := range workloads {
 		markDeploymentReady(t, ctx, c, key)
 	}
@@ -1373,8 +1432,10 @@ func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
 		ig.Expect(discovery.Spec.Template.Spec.Containers[0].Image).To(Equal(nova.Spec.Image.Reference()))
 	}, eventuallyLongTimeout, pollInterval).Should(Succeed())
 
-	// The discovery mapped the host.
+	// Simulate discovery and wake the pool instead of waiting for its poll.
 	api.SetHostMapped(nodeName, true)
+	g.Expect(wakeReconciler(ctx, c, poolKey, &novav1alpha1.NovaCompute{})).To(Succeed(),
+		"wake the pool after simulating host discovery")
 	g.Eventually(func(ig Gomega) {
 		// Every template change bumps the generation, so the rollout is marked
 		// complete on every poll; a DaemonSet not created yet is simply retried.
