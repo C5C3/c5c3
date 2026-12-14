@@ -406,3 +406,122 @@ func TestReconcileAgentSecrets_CAGateErrorPropagates(t *testing.T) {
 	g.Expect(res.IsZero()).To(BeTrue())
 	g.Expect(digest).To(BeEmpty())
 }
+
+// testAgentMessagingCASecretName is the Secret holding the bundle the agent
+// verifies the message bus with.
+const testAgentMessagingCASecretName = "rabbitmq-ca"
+
+// withMessagingCA returns a brownfield agent fixture whose bus uses TLS, with
+// the broker CA bundle under the given key. The upstream transport-URL Secret
+// is returned beside it, so the broker CA is the only Secret a test leaves out.
+func withMessagingCA(key string) (*neutronv1alpha1.NeutronMetadataAgent, *corev1.Secret) {
+	cr := validAgent()
+	cr.Spec.Messaging = &commonv1.MessagingSpec{
+		SecretRef: &commonv1.SecretRefSpec{Name: "external-bus", Key: commonv1.DefaultTransportURLSecretKey},
+		TLS: &commonv1.MessagingTLSSpec{
+			CABundleSecretRef: commonv1.SecretRefSpec{Name: testAgentMessagingCASecretName, Key: key},
+		},
+	}
+	upstream := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "external-bus", Namespace: testNamespace},
+		Data: map[string][]byte{
+			commonv1.DefaultTransportURLSecretKey: []byte("rabbit://neutron:pw@bus.example.com:5671/"),
+		},
+	}
+	return cr, upstream
+}
+
+// The broker CA bundle is gated before the transport URL is derived: the
+// DaemonSet projects it as the file ssl_ca_file names, and a pod started
+// without the Secret never leaves ContainerCreating. A Secret without the
+// configured key is the same wait, and the message names the key. No derived
+// transport-URL Secret is written while the pass waits.
+func TestReconcileAgentSecrets_WaitsForTheMessagingCA(t *testing.T) {
+	tests := []struct {
+		name   string
+		secret *corev1.Secret
+	}{
+		{name: "the CA Secret has not been created yet"},
+		{
+			name: "the CA Secret exists without the configured key",
+			secret: &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: testAgentMessagingCASecretName, Namespace: testNamespace},
+				Data:       map[string][]byte{"ca.crt": []byte("-----BEGIN CERTIFICATE-----")},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			cr, upstream := withMessagingCA("bundle.pem")
+			objs := []client.Object{cr, upstream}
+			if tc.secret != nil {
+				objs = append(objs, tc.secret)
+			}
+			r := newAgentTestReconciler(objs...)
+
+			res, digest, _, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			g.Expect(digest).To(BeEmpty())
+
+			cond := agentCondition(cr, "SecretsReady")
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal("WaitingForMessagingCA"))
+			g.Expect(cond.Message).To(ContainSubstring("Messaging CA bundle"))
+			g.Expect(cond.Message).To(ContainSubstring(`"bundle.pem"`))
+
+			key := client.ObjectKey{Namespace: testNamespace, Name: messaging.TransportURLSecretName(cr.Name)}
+			g.Expect(r.Get(ctx, key, &corev1.Secret{})).NotTo(Succeed(),
+				"no derived Secret is written while the broker CA bundle is missing")
+		})
+	}
+}
+
+// An empty key on the ref (a CR that bypassed the defaulting webhook) gates on
+// ca.crt, the key the DaemonSet volume projects in that case.
+func TestReconcileAgentSecrets_MessagingCAEmptyKeyGatesOnCACrt(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr, upstream := withMessagingCA("")
+	ca := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testAgentMessagingCASecretName, Namespace: testNamespace},
+		Data:       map[string][]byte{"ca.crt": []byte("-----BEGIN CERTIFICATE-----")},
+	}
+	r := newAgentTestReconciler(cr, upstream, ca)
+
+	res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(digest).NotTo(BeEmpty())
+	g.Expect(agentCondition(cr, "SecretsReady").Reason).To(Equal("SecretsAvailable"))
+	g.Expect(rabbitmqCAKey(*agentMessagingCARef(cr))).To(Equal("ca.crt"))
+}
+
+// A backend failure reading the broker CA Secret fails the pass: the gate
+// returns the error rather than a wait, so no transport URL is derived and
+// nothing downstream renders.
+func TestReconcileAgentSecrets_MessagingCAGateErrorPropagates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr, upstream := withMessagingCA("ca.crt")
+	c := neutronFakeClientBuilder(cr, upstream).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey,
+				obj client.Object, opts ...client.GetOption,
+			) error {
+				if _, isSecret := obj.(*corev1.Secret); isSecret && key.Name == testAgentMessagingCASecretName {
+					return apierrors.NewServiceUnavailable("cache not started")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
+
+	res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+
+	g.Expect(apierrors.IsServiceUnavailable(err)).To(BeTrue())
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(digest).To(BeEmpty())
+}
