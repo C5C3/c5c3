@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -469,5 +470,6 @@ func keystoneManagePodTemplate(keystone *keystonev1alpha1.Keystone, p keystoneMa
 		},
 	}
 	keystoneJobPod(keystone).Apply(&tpl.Spec)
+	database.ApplyKeepaliveSysctls(&tpl.Spec)
 	return tpl
 }

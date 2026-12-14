@@ -786,7 +786,8 @@ func TestReconcileCredentialKeys_CronJobSpec(t *testing.T) {
 // the kubelet group-owns mounted Secret volumes by the openstack GID. Combined
 // with DefaultMode 0o400 this lets keystone-manage read keys and keeps them
 // unreadable for others, which is what the patched Keystone "key_repository
-// is world readable" check (keystone patch 0005) tests. All other
+// is world readable" check (keystone patch 0005) tests. Sysctls carries the
+// TCP keepalive settings of a pod with a database connection. All other
 // PodSecurityContext fields must
 // remain nil — Pod-level FSGroup is orthogonal to the container-level
 // PSS-Restricted SecurityContext on the rotate container.
@@ -812,7 +813,8 @@ func TestCredentialRotationCronJob_PodSecurityContextSetsFSGroup(t *testing.T) {
 	g.Expect(psc.SupplementalGroups).To(BeNil(), "SupplementalGroups must remain unset")
 	g.Expect(psc.SELinuxOptions).To(BeNil(), "SELinuxOptions must remain unset")
 	g.Expect(psc.WindowsOptions).To(BeNil(), "WindowsOptions must remain unset")
-	g.Expect(psc.Sysctls).To(BeNil(), "Sysctls must remain unset")
+	g.Expect(psc.Sysctls).To(Equal(database.KeepaliveSysctls()),
+		"Sysctls must carry the keepalive settings that end a read on a dead database connection")
 	g.Expect(psc.AppArmorProfile).To(BeNil(), "AppArmorProfile must remain unset")
 }
 

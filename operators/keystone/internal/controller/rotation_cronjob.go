@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/rotation"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -206,11 +207,13 @@ func keyRotationCronJob(keystone *keystonev1alpha1.Keystone, configMapName, scri
 		},
 	}
 	// Append the per-domain identity-backend volume/mount when a backend is
-	// projected, apply the Job pod settings, then wrap the pod spec in the
-	// shared CronJob boilerplate.
+	// projected, apply the Job pod settings and the keepalive sysctls of a pod
+	// with a database connection, then wrap the pod spec in the shared CronJob
+	// boilerplate.
 	podSpec.Volumes = append(podSpec.Volumes, extraVolumes...)
 	podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, extraMounts...)
 	keystoneJobPod(keystone).Apply(&podSpec)
+	database.ApplyKeepaliveSysctls(&podSpec)
 
 	cronJob := rotation.BuildCronJob(rotation.CronJobParams{
 		Name:      name,

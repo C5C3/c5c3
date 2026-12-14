@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -506,6 +507,10 @@ func TestTrustFlushCronJob_SecurityContext(t *testing.T) {
 
 	container := findContainerByName(cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers, "trust-flush")
 	expectRestrictedSecurityContext(g, container)
+	// The trust flush has no deadline: the keepalive sysctls are its only bound
+	// on a connection whose database peer vanished.
+	g.Expect(cronJob.Spec.JobTemplate.Spec.Template.Spec.SecurityContext).To(Equal(
+		&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}))
 }
 
 // TestTrustFlushCronJob_DBConnectionEnv verifies that the trust-flush container
