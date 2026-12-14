@@ -1467,6 +1467,177 @@ func TestReconcileKeystone_NoAdoptionProjectsNone(t *testing.T) {
 	g.Expect(getProjectedKeystone(t, c, cp).Spec.Adoption).To(BeNil())
 }
 
+// databaseMoveControlPlane is adoptedManagedControlPlane after the declare of
+// a database move: spec.infrastructure.database names the managed target
+// takeover-mariadb, and databaseMove.source repeats the brownfield coordinates
+// that left it.
+func databaseMoveControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := adoptedManagedControlPlane()
+	cp.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+	db := &cp.Spec.Infrastructure.Database
+	cp.Spec.Services.Keystone.Adoption.DatabaseMove = &c5c3v1alpha1.KeystoneDatabaseMoveSpec{
+		Method:  c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication,
+		Cutover: c5c3v1alpha1.KeystoneDatabaseMoveCutoverHold,
+		Source: c5c3v1alpha1.KeystoneDatabaseMoveSourceSpec{
+			Host:           db.Host,
+			Port:           3307,
+			SecretRef:      db.SecretRef,
+			AdminSecretRef: commonv1.SecretRefSpec{Name: "kolla-db-admin"},
+		},
+	}
+	db.Host = ""
+	db.Port = 0
+	db.ClusterRef = &corev1.LocalObjectReference{Name: "takeover-mariadb"}
+	return cp
+}
+
+// TestKeystoneChildDatabase pins the projection hold of a database move: the
+// child stays on the move source until switchedAt is set or the live child
+// already carries clusterRef, and every other ControlPlane gets
+// effectiveKeystoneDatabase.
+func TestKeystoneChildDatabase(t *testing.T) {
+	source := &commonv1.DatabaseSpec{
+		Host:      "mariadb.brownfield.svc",
+		Port:      3307,
+		Database:  "keystone",
+		SecretRef: commonv1.SecretRefSpec{Name: "kolla-database"},
+	}
+	onClusterRef := func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+		k := adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)
+		k.Spec.Database = commonv1.DatabaseSpec{
+			ClusterRef: &corev1.LocalObjectReference{Name: "takeover-mariadb"},
+			Database:   "keystone",
+		}
+		return k
+	}
+	onHost := func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+		k := adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)
+		k.Spec.Database = *source.DeepCopy()
+		return k
+	}
+	for _, tc := range []struct {
+		name       string
+		cp         func() *c5c3v1alpha1.ControlPlane
+		live       func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone
+		wantSource bool
+	}{
+		{name: "no adoption", cp: keystoneControlPlane},
+		{name: "adoption without a move", cp: adoptedManagedControlPlane},
+		{name: "declared move without a child", cp: databaseMoveControlPlane, wantSource: true},
+		{name: "declared move with the child on the source", cp: databaseMoveControlPlane, live: onHost, wantSource: true},
+		{name: "declared move before the switch", cp: func() *c5c3v1alpha1.ControlPlane {
+			cp := databaseMoveControlPlane()
+			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{
+				DatabaseMove: &c5c3v1alpha1.KeystoneDatabaseMoveStatus{
+					TargetCluster: "takeover-mariadb", SourceFrozenAt: &metav1.Time{Time: time.Now()},
+				},
+			}
+			return cp
+		}, live: onHost, wantSource: true},
+		{name: "declared move after the switch", cp: func() *c5c3v1alpha1.ControlPlane {
+			cp := databaseMoveControlPlane()
+			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{
+				DatabaseMove: &c5c3v1alpha1.KeystoneDatabaseMoveStatus{
+					TargetCluster: "takeover-mariadb", SwitchedAt: &metav1.Time{Time: time.Now()},
+				},
+			}
+			return cp
+		}, live: onHost},
+		{name: "declared move with a lost status and the child on clusterRef", cp: databaseMoveControlPlane, live: onClusterRef},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := tc.cp()
+			var live *keystonev1alpha1.Keystone
+			if tc.live != nil {
+				live = tc.live(cp)
+			}
+			got := keystoneChildDatabase(cp, live)
+			if tc.wantSource {
+				g.Expect(got).To(Equal(source))
+				return
+			}
+			g.Expect(got).To(BeIdenticalTo(effectiveKeystoneDatabase(cp)))
+		})
+	}
+}
+
+// TestReconcileKeystone_DatabaseMoveHoldsTheSource pins the projection of a
+// declared database move: the child keeps the source host and the user's
+// database Secret until the move switched, and takes clusterRef, the operator's
+// database credential and the credentials mode in the pass after. A failed read
+// of the live child stops the pass with a wrapped error.
+func TestReconcileKeystone_DatabaseMoveHoldsTheSource(t *testing.T) {
+	run := func(t *testing.T, g Gomega, cp *c5c3v1alpha1.ControlPlane, objs ...client.Object) *keystonev1alpha1.Keystone {
+		t.Helper()
+		s := keystoneTestScheme(t)
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(append([]client.Object{cp}, objs...)...).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		_, err := r.reconcileKeystone(context.Background(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		return getProjectedKeystone(t, c, cp)
+	}
+
+	t.Run("declared and not switched", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		k := run(t, g, databaseMoveControlPlane())
+		g.Expect(k.Spec.Database.ClusterRef).To(BeNil())
+		g.Expect(k.Spec.Database.Host).To(Equal("mariadb.brownfield.svc"))
+		g.Expect(k.Spec.Database.Port).To(Equal(int32(3307)))
+		g.Expect(k.Spec.Database.SecretRef).To(Equal(commonv1.SecretRefSpec{Name: "kolla-database"}))
+		g.Expect(k.Spec.Database.CredentialsMode).To(BeEmpty())
+	})
+
+	t.Run("switched", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := databaseMoveControlPlane()
+		cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{
+			DatabaseMove: &c5c3v1alpha1.KeystoneDatabaseMoveStatus{
+				TargetCluster: "takeover-mariadb", SwitchedAt: &metav1.Time{Time: time.Now()},
+			},
+		}
+		k := run(t, g, cp)
+		g.Expect(k.Spec.Database.Host).To(BeEmpty())
+		g.Expect(k.Spec.Database.ClusterRef).To(Equal(&corev1.LocalObjectReference{Name: "takeover-mariadb"}))
+		g.Expect(k.Spec.Database.SecretRef).To(Equal(commonv1.SecretRefSpec{Name: dbCredentialSecretName(cp), Key: "password"}))
+		g.Expect(k.Spec.Database.CredentialsMode).NotTo(BeEmpty())
+	})
+
+	t.Run("a child that already moved keeps clusterRef without a status", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := databaseMoveControlPlane()
+		child := adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)
+		child.Spec.Database = commonv1.DatabaseSpec{
+			ClusterRef: &corev1.LocalObjectReference{Name: "takeover-mariadb"},
+			Database:   "keystone",
+		}
+		k := run(t, g, cp, child)
+		g.Expect(k.Spec.Database.ClusterRef).To(Equal(&corev1.LocalObjectReference{Name: "takeover-mariadb"}))
+		g.Expect(k.Spec.Database.Host).To(BeEmpty())
+	})
+
+	t.Run("a failed read of the child", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := databaseMoveControlPlane()
+		s := keystoneTestScheme(t)
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*keystonev1alpha1.Keystone); ok {
+						return apierrors.NewServiceUnavailable("cache not synced")
+					}
+					return cl.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		_, err := r.reconcileKeystone(context.Background(), cp)
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(HavePrefix("reading Keystone " + cp.KeystoneNamespace() + "/" + keystoneName(cp) +
+			" for its database mode: "))
+		g.Expect(apierrors.IsServiceUnavailable(err)).To(BeTrue())
+	})
+}
+
 // TestReconcileKeystone_MirrorsAdoptedChildFailure pins the failure mirror: a
 // child that refuses the existing installation's keys or database, or cannot
 // apply its admin password, reports its reason and message on KeystoneReady,

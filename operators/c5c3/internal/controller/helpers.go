@@ -15,6 +15,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
+	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
 // The effective-* resolvers below answer the one question every consumer of a
@@ -47,6 +48,38 @@ func effectiveKeystoneDatabase(cp *c5c3v1alpha1.ControlPlane) *commonv1.Database
 		return &cp.Spec.Infrastructure.Database
 	}
 	return nil
+}
+
+// keystoneChildDatabase resolves the spec.database that reconcileKeystone
+// projects onto the Keystone child. While
+// services.keystone.adoption.databaseMove is declared, the move has not
+// switched (status.adoption.databaseMove.switchedAt unset) and the live child
+// does not already carry spec.database.clusterRef, the child stays on the move
+// source: the brownfield form of source.host, source.port and source.secretRef
+// with the database name of the effective database. In every other case it is
+// effectiveKeystoneDatabase(cp). live is the live child, nil when it does not
+// exist. Reading the child makes its own mode the durable record of the
+// switch: a ControlPlane whose status was lost never projects the source onto
+// a child that already moved, because the Keystone resource admits no way back
+// from clusterRef to host.
+func keystoneChildDatabase(cp *c5c3v1alpha1.ControlPlane, live *keystonev1alpha1.Keystone) *commonv1.DatabaseSpec {
+	effective := effectiveKeystoneDatabase(cp)
+	move := cp.KeystoneDatabaseMove()
+	if move == nil || effective == nil {
+		return effective
+	}
+	if st := cp.KeystoneDatabaseMoveStatus(); st != nil && st.SwitchedAt != nil {
+		return effective
+	}
+	if live != nil && live.Spec.Database.ClusterRef != nil {
+		return effective
+	}
+	return &commonv1.DatabaseSpec{
+		Host:      move.Source.Host,
+		Port:      move.Source.Port,
+		Database:  effective.Database,
+		SecretRef: move.Source.SecretRef,
+	}
 }
 
 // effectiveKeystoneCache resolves the cache instance the Keystone service
