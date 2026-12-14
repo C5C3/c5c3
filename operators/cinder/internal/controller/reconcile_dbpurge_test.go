@@ -528,6 +528,48 @@ func TestReconcileDBPurge_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	g.Expect(podSpec.Containers[0].VolumeMounts).To(ContainElement(tlsMount))
 }
 
+// The purge pod mounts the config whose ssl_ca_file names the broker CA bundle
+// while the bus uses TLS, so the CronJob carries the bundle then, and neither
+// volume nor mount without tls.
+func TestReconcileDBPurge_ProjectsTheBrokerCAWhenTLSIsSet(t *testing.T) {
+	podSpecOf := func(g Gomega, cinder *cinderv1alpha1.Cinder) corev1.PodSpec {
+		r := newCinderTestReconciler(cinder)
+		_, err := r.reconcileDBPurge(context.Background(), r.Client, cinder, workloadArtifacts())
+		g.Expect(err).NotTo(HaveOccurred())
+
+		var cronJob batchv1.CronJob
+		g.Expect(r.Get(context.Background(), objectKey(testCinderName+"-db-purge"), &cronJob)).To(Succeed())
+		return cronJob.Spec.JobTemplate.Spec.Template.Spec
+	}
+
+	t.Run("tls set", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cinder := validCinder()
+		cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		}
+
+		podSpec := podSpecOf(g, cinder)
+
+		caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
+		g.Expect(podSpec.Volumes).To(ContainElement(caVol))
+		g.Expect(podSpec.Containers[0].VolumeMounts).To(ContainElement(caMount))
+	})
+
+	t.Run("tls unset", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+
+		podSpec := podSpecOf(g, validCinder())
+
+		for _, v := range podSpec.Volumes {
+			g.Expect(v.Name).NotTo(Equal(rabbitmqCAVolumeName))
+		}
+		for _, m := range podSpec.Containers[0].VolumeMounts {
+			g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
+		}
+	})
+}
+
 // An apply the API server refuses is an infrastructure failure, not a status
 // signal: it surfaces as a wrapped error and sets no condition, so the aggregate
 // Ready stays False and the pipeline attributes the failure to this step.

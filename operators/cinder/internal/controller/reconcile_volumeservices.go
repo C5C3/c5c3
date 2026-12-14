@@ -622,13 +622,7 @@ func buildVolumeDeployment(cinder *cinderv1alpha1.Cinder, backend backendProject
 // service. It runs the same image and the same environment the volume service
 // does, because it talks to the same database through the same rendered config.
 func buildServiceRemoveJob(cinder *cinderv1alpha1.Cinder, name string, art configArtifacts) *batchv1.Job {
-	var extraVolumes []corev1.Volume
-	var extraMounts []corev1.VolumeMount
-	if cinder.Spec.Database.TLS.IsEnabled() {
-		volume, mount := cinderDBTLSVolumeAndMount(cinder)
-		extraVolumes = append(extraVolumes, volume)
-		extraMounts = append(extraMounts, mount)
-	}
+	extraVolumes, extraMounts := cinderTLSVolumesAndMounts(cinder)
 
 	removeJob := job.BuildMigrationJob(job.MigrationJobParams{
 		Name:            serviceRemoveJobName(cinder, name),

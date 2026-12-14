@@ -706,6 +706,30 @@ func TestBuildServiceRemoveJob_MountsTheDatabaseTLSKeypair(t *testing.T) {
 	g.Expect(mounts[len(mounts)-1].MountPath).To(Equal(dbTLSMountPath))
 }
 
+// TestBuildServiceRemoveJob_MountsTheBrokerCA covers the broker CA bundle: the
+// Job mounts the config whose ssl_ca_file names it while the bus uses TLS, so
+// it carries the bundle then, and neither volume nor mount without tls.
+func TestBuildServiceRemoveJob_MountsTheBrokerCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cinder := workloadCinder()
+
+	plain := buildServiceRemoveJob(cinder, "nfs", workloadArtifacts()).Spec.Template.Spec
+	for _, v := range plain.Volumes {
+		g.Expect(v.Name).NotTo(Equal(rabbitmqCAVolumeName))
+	}
+	for _, m := range plain.Containers[0].VolumeMounts {
+		g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
+	}
+
+	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+	}
+	withTLS := buildServiceRemoveJob(cinder, "nfs", workloadArtifacts()).Spec.Template.Spec
+	caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
+	g.Expect(withTLS.Volumes).To(ContainElement(caVol))
+	g.Expect(withTLS.Containers[0].VolumeMounts).To(ContainElement(caMount))
+}
+
 // TestBuildVolumeDeployment_RendersResourceDefaults verifies that a
 // cinder-volume, one single-threaded process, renders 368Mi as memory request
 // and limit beside a 70m CPU request and no CPU limit when its block names
