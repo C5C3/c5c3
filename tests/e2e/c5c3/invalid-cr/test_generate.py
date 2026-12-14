@@ -52,7 +52,7 @@ _CHART_WEBHOOK_TEMPLATE = (
 # Number of fixtures emitted by _generate.py. Bumping this value requires adding
 # the matching Fixture entry AND the matching `file: <name>` line in
 # chainsaw-test.yaml.
-_EXPECTED_FIXTURE_COUNT = 202
+_EXPECTED_FIXTURE_COUNT = 211
 
 
 def _load_generator() -> types.ModuleType:
@@ -204,6 +204,29 @@ class TestFixtures(unittest.TestCase):
             removed = [line for line in plain if line not in update]
             added = [line for line in update if line not in plain]
             self.assertEqual((removed, added), expected, filename)
+
+    def test_database_move_declares_change_one_aspect(self) -> None:
+        # c5c3-invalid-cr-database-move expects 209 and 210 to draw the rule under
+        # test on top of 208's mode change: each adds the move block to it and
+        # differs in exactly one further line.
+        by_name = {fixture.filename: fixture for fixture in self.generator.FIXTURES}
+
+        def body(filename: str) -> list[str]:
+            return [line for line in by_name[filename].render().splitlines() if not line.startswith("#")]
+
+        plain = body("208-transition-database-mode-without-move.yaml")
+        move = [line for line in self.generator.VALID_DATABASE_MOVE.splitlines()]
+        for filename, expected in (
+            (
+                "209-transition-database-move-foreign-host.yaml",
+                ([], [line.replace("host: db.example.com", "host: db-other.example.com") for line in move]),
+            ),
+            ("210-transition-database-move-cache-changed.yaml", (["      - mc:11211"], move + ["      - mc-2:11211"])),
+        ):
+            update = body(filename)
+            removed = [line for line in plain if line not in update]
+            added = [line for line in update if line not in plain]
+            self.assertEqual((removed, sorted(added)), (expected[0], sorted(expected[1])), filename)
 
     def test_webhook_name_matches_deployed_chart(self) -> None:
         # The negative arms on the CEL steps assert the rejection carries NO

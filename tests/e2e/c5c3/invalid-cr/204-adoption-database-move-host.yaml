@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# services.keystone.adoption.databaseMove beside a brownfield
+# spec.infrastructure.database is rejected by the webhook: the block names where
+# the data comes from, spec.infrastructure.database.clusterRef where it goes.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-adoption-database-move-host
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+  services:
+    keystone:
+      mode: Managed
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        keyRotation: Released
+        existingBackends:
+        - keystone.kolla:5000
+        databaseMove:
+          method: Replication
+          source:
+            host: db.example.com
+            secretRef:
+              name: db-creds
+            adminSecretRef:
+              name: db-admin
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

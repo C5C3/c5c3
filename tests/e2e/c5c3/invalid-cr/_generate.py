@@ -353,6 +353,50 @@ ADOPTING_MANAGED_KEYSTONE = "      mode: Managed\n" + VALID_ADOPTION
 ADOPTION_FLIP_KEYSTONE = "      mode: Managed\n      external: null\n" + VALID_ADOPTION
 
 
+# A database move block (indent 8, inside the adoption block) whose source
+# repeats MANAGED_INFRA's database coordinates. The database-move fixtures
+# below mutate exactly one aspect of it or of the body around it.
+VALID_DATABASE_MOVE = (
+    "        databaseMove:\n"
+    "          method: Replication\n"
+    "          source:\n"
+    "            host: db.example.com\n"
+    "            secretRef:\n"
+    "              name: db-creds\n"
+    "            adminSecretRef:\n"
+    "              name: db-admin\n"
+)
+
+# The released key rotation a database move requires (indent 8).
+RELEASED_KEY_ROTATION = (
+    "        keyRotation: Released\n"
+    "        existingBackends:\n"
+    "        - keystone.kolla:5000\n"
+)
+
+# The managed database a move declares, with MANAGED_INFRA's cache (indent 2,
+# trailing newline). The update form nulls the brownfield host, because
+# Chainsaw applies an UPDATE as a JSON merge patch.
+DATABASE_MOVE_INFRA = (
+    "  infrastructure:\n"
+    "    database:\n"
+    "      clusterRef:\n"
+    "        name: takeover-mariadb\n"
+    "      database: openstack\n"
+    "      secretRef:\n"
+    "        name: db-creds\n"
+    "      replicas: 1\n"
+    "      storageSize: 512Mi\n"
+    "    cache:\n"
+    "      backend: dogpile.cache.pymemcache\n"
+    "      servers:\n"
+    "      - mc:11211\n"
+)
+DATABASE_MOVE_INFRA_UPDATE = DATABASE_MOVE_INFRA.replace(
+    "        name: takeover-mariadb\n", "        name: takeover-mariadb\n      host: null\n"
+)
+
+
 @dataclass(frozen=True)
 class Fixture:
     """One generated fixture (a rejection case or a transition base)."""
@@ -4027,6 +4071,117 @@ FIXTURES: tuple[Fixture, ...] = (
             + "        tag: dev\n"
         ),
         infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="202-adoption-database-move-external.yaml",
+        comment=(
+            "services.keystone.adoption.databaseMove in External mode is rejected by the\n"
+            "webhook: the move copies the data of a Keystone the ControlPlane already runs\n"
+            "in Managed mode."
+        ),
+        name="cp-adoption-database-move-external",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE + VALID_DATABASE_MOVE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="203-adoption-database-move-paused.yaml",
+        comment=(
+            "services.keystone.adoption.databaseMove while keyRotation is Paused is rejected\n"
+            "by the webhook: the existing Keystone must be stopped before its database moves.\n"
+            "The create is Managed, so the webhook also reports that an adoption starts in\n"
+            "External mode."
+        ),
+        name="cp-adoption-database-move-paused",
+        keystone=ADOPTING_MANAGED_KEYSTONE + VALID_DATABASE_MOVE,
+        infrastructure=DATABASE_MOVE_INFRA,
+    ),
+    Fixture(
+        filename="204-adoption-database-move-host.yaml",
+        comment=(
+            "services.keystone.adoption.databaseMove beside a brownfield\n"
+            "spec.infrastructure.database is rejected by the webhook: the block names where\n"
+            "the data comes from, spec.infrastructure.database.clusterRef where it goes."
+        ),
+        name="cp-adoption-database-move-host",
+        keystone=ADOPTING_MANAGED_KEYSTONE + RELEASED_KEY_ROTATION + VALID_DATABASE_MOVE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="205-adoption-database-move-node-pattern.yaml",
+        comment=(
+            "services.keystone.adoption.databaseMove.source.nodes entry db-0.example.com\n"
+            "without a port violates the CRD items pattern: the freeze ends sessions and the\n"
+            "prerequisites check reads options on each node, so each names host:port."
+        ),
+        name="cp-adoption-database-move-nodes",
+        keystone=(
+            ADOPTING_EXTERNAL_KEYSTONE
+            + VALID_DATABASE_MOVE
+            + "            nodes:\n"
+            + "            - db-0.example.com\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="206-adoption-database-move-shared-glance.yaml",
+        comment=(
+            "services.glance without a dedicated database beside a database move is\n"
+            "rejected by the webhook: only Keystone's data moves, so a service on the shared\n"
+            "database would be repointed at an empty one."
+        ),
+        name="cp-adoption-database-move-glance",
+        keystone=ADOPTING_MANAGED_KEYSTONE + RELEASED_KEY_ROTATION + VALID_DATABASE_MOVE,
+        infrastructure=DATABASE_MOVE_INFRA,
+        glance=VALID_GLANCE,
+    ),
+    # --- transition wave K: the declare of a database move
+    #     (Test: c5c3-invalid-cr-database-move) ---
+    Fixture(
+        filename="207-transition-base-database-move.yaml",
+        comment=(
+            "Accepted base for the database-move test: an External ControlPlane with the\n"
+            "adoption attached and the brownfield database and cache it names, as in\n"
+            "196-transition-base-external-adoption.yaml. No Managed adoption can be reached\n"
+            "without a real attach check, so each update below also switches to Managed;\n"
+            "the webhook judges the database change of that update all the same."
+        ),
+        name="cp-transition-k",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="208-transition-database-mode-without-move.yaml",
+        comment=(
+            "UPDATE replacing spec.infrastructure.database.host with clusterRef without\n"
+            "services.keystone.adoption.databaseMove is rejected by the webhook's database\n"
+            "freeze: only a declared move changes the mode."
+        ),
+        name="cp-transition-k",
+        keystone=ADOPTION_FLIP_KEYSTONE,
+        infrastructure=DATABASE_MOVE_INFRA_UPDATE,
+    ),
+    Fixture(
+        filename="209-transition-database-move-foreign-host.yaml",
+        comment=(
+            "UPDATE declaring a database move whose source.host differs from the former\n"
+            "spec.infrastructure.database.host is rejected by the webhook: the block repeats\n"
+            "the coordinates that left spec.infrastructure.database."
+        ),
+        name="cp-transition-k",
+        keystone=ADOPTION_FLIP_KEYSTONE
+        + VALID_DATABASE_MOVE.replace("            host: db.example.com\n", "            host: db-other.example.com\n"),
+        infrastructure=DATABASE_MOVE_INFRA_UPDATE,
+    ),
+    Fixture(
+        filename="210-transition-database-move-cache-changed.yaml",
+        comment=(
+            "UPDATE declaring a database move while it changes the cache servers is rejected\n"
+            "by the webhook: the declare changes nothing but spec.infrastructure.database and\n"
+            "services.keystone.adoption.databaseMove."
+        ),
+        name="cp-transition-k",
+        keystone=ADOPTION_FLIP_KEYSTONE + VALID_DATABASE_MOVE,
+        infrastructure=DATABASE_MOVE_INFRA_UPDATE.replace("      - mc:11211\n", "      - mc-2:11211\n"),
     ),
 )
 
