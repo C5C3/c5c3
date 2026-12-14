@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# services.keystone.adoption.databaseMove.source.nodes entry db-0.example.com
+# without a port violates the CRD items pattern: the freeze ends sessions and the
+# prerequisites check reads options on each node, so each names host:port.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-adoption-database-move-nodes
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+  services:
+    keystone:
+      mode: External
+      external:
+        authURL: https://keystone.example.com/v3
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        databaseMove:
+          method: Replication
+          source:
+            host: db.example.com
+            secretRef:
+              name: db-creds
+            adminSecretRef:
+              name: db-admin
+            nodes:
+            - db-0.example.com
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

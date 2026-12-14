@@ -685,3 +685,753 @@ func TestValidateUpdate_ManagedAdoptionTransitions(t *testing.T) {
 		})
 	}
 }
+
+// releasedControlPlane returns an adopting Managed ControlPlane whose key
+// rotation is Released and whose AdoptionReady reports KeyRotationReleased for
+// its generation: the state a database move is declared on.
+func releasedControlPlane(t *testing.T) *ControlPlane {
+	t.Helper()
+	cp := adoptingManagedControlPlane(t)
+	cp.Spec.Services.Keystone.Adoption.KeyRotation = KeystoneAdoptionKeyRotationReleased
+	cp.Spec.Services.Keystone.Adoption.ExistingBackends = []string{"keystone-backend.kolla:5000"}
+	return withAdoptionReady(cp, metav1.ConditionTrue, AdoptionReasonKeyRotationReleased, cp.Generation)
+}
+
+// declaredMove returns the update of old that declares a database move: the
+// brownfield database is replaced by the managed takeover-mariadb, and the
+// block repeats the coordinates that left spec.infrastructure.database.
+func declaredMove(old *ControlPlane, method KeystoneDatabaseMoveMethod) *ControlPlane {
+	cp := old.DeepCopy()
+	cp.Status = ControlPlaneStatus{}
+	db := old.Spec.Infrastructure.Database
+	cp.Spec.Infrastructure.Database = commonv1.DatabaseSpec{
+		ClusterRef:  &corev1.LocalObjectReference{Name: "takeover-mariadb"},
+		Database:    db.Database,
+		SecretRef:   db.SecretRef,
+		Replicas:    1,
+		StorageSize: "512Mi",
+	}
+	cp.Spec.Services.Keystone.Adoption.DatabaseMove = &KeystoneDatabaseMoveSpec{
+		Method:  method,
+		Cutover: KeystoneDatabaseMoveCutoverHold,
+		Source: KeystoneDatabaseMoveSourceSpec{
+			Host:           db.Host,
+			Port:           db.Port,
+			SecretRef:      db.SecretRef,
+			AdminSecretRef: commonv1.SecretRefSpec{Name: "takeover-db-admin"},
+		},
+	}
+	return cp
+}
+
+// movingControlPlane returns the stored object after a declare: generation 4,
+// AdoptionReady still KeyRotationReleased, and DatabaseMoveReady with the
+// status block the reconciler wrote for that generation.
+func movingControlPlane(t *testing.T, move *KeystoneDatabaseMoveStatus) *ControlPlane {
+	t.Helper()
+	cp := declaredMove(releasedControlPlane(t), KeystoneDatabaseMoveMethodReplication)
+	cp.Generation = 4
+	withAdoptionReady(cp, metav1.ConditionTrue, AdoptionReasonKeyRotationReleased, 4)
+	meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{
+		Type: ConditionTypeDatabaseMoveReady, Status: metav1.ConditionTrue,
+		Reason: DatabaseMoveReasonReadyForCutover, ObservedGeneration: 4,
+	})
+	if move != nil {
+		cp.Status.Adoption = &KeystoneAdoptionStatus{DatabaseMove: move}
+	}
+	return cp
+}
+
+// revertedMove returns the update of old that returns the database to the
+// source and removes the block.
+func revertedMove(old *ControlPlane) *ControlPlane {
+	cp := old.DeepCopy()
+	cp.Status = ControlPlaneStatus{}
+	src := old.Spec.Services.Keystone.Adoption.DatabaseMove.Source
+	cp.Spec.Infrastructure.Database = commonv1.DatabaseSpec{
+		Host:      src.Host,
+		Port:      src.Port,
+		Database:  old.Spec.Infrastructure.Database.Database,
+		SecretRef: src.SecretRef,
+	}
+	cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+	return cp
+}
+
+// TestValidateKeystoneAdoption_DatabaseMove covers the single-object rules of
+// services.keystone.adoption.databaseMove.
+func TestValidateKeystoneAdoption_DatabaseMove(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	moving := func(t *testing.T) *ControlPlane {
+		return declaredMove(releasedControlPlane(t), KeystoneDatabaseMoveMethodReplication)
+	}
+
+	t.Run("accepted", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		g.Expect(w.validate(moving(t))).To(BeEmpty())
+		cp := moving(t)
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Method = KeystoneDatabaseMoveMethodDumpRestore
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Nodes = []string{"mariadb-0.kolla:3306", "mariadb-1.kolla:3306"}
+		g.Expect(w.validate(cp)).To(BeEmpty())
+	})
+
+	for _, tc := range []struct {
+		name    string
+		cp      func(t *testing.T) *ControlPlane
+		wantSub string
+	}{
+		{
+			name: "External mode",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := adoptingExternalControlPlane(t)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = moving(t).Spec.Services.Keystone.Adoption.DatabaseMove
+				return cp
+			},
+			wantSub: "services.keystone.adoption.databaseMove requires services.keystone.mode Managed",
+		},
+		{
+			name: "key rotation Paused",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := declaredMove(adoptingManagedControlPlane(t), KeystoneDatabaseMoveMethodReplication)
+				return cp
+			},
+			wantSub: "services.keystone.adoption.databaseMove requires services.keystone.adoption.keyRotation Released",
+		},
+		{
+			name: "brownfield database",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := moving(t)
+				cp.Spec.Infrastructure.Database = releasedControlPlane(t).Spec.Infrastructure.Database
+				return cp
+			},
+			wantSub: "spec.infrastructure.database.clusterRef: Required value: services.keystone.adoption.databaseMove requires spec.infrastructure.database.clusterRef",
+		},
+		{
+			name: "empty source host",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := moving(t)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Host = ""
+				return cp
+			},
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.host: Required value",
+		},
+		{
+			name: "empty source secretRef",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := moving(t)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.SecretRef.Name = ""
+				return cp
+			},
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.secretRef.name: Required value",
+		},
+		{
+			name: "empty source adminSecretRef",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := moving(t)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.AdminSecretRef.Name = ""
+				return cp
+			},
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.adminSecretRef.name: Required value",
+		},
+		{
+			name: "node without a port",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := moving(t)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Nodes = []string{"mariadb-0.kolla"}
+				return cp
+			},
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.nodes[0]: Invalid value",
+		},
+		{
+			name: "seventeen nodes",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := moving(t)
+				for i := range 17 {
+					cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Nodes = append(
+						cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Nodes, fmt.Sprintf("10.0.0.%d:3306", i))
+				}
+				return cp
+			},
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.nodes: Too many: 17: must have at most 16 items",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			g.Expect(w.validate(tc.cp(t)).ToAggregate()).To(MatchError(ContainSubstring(tc.wantSub)))
+		})
+	}
+
+	dedicated := &commonv1.DatabaseSpec{
+		ClusterRef: &corev1.LocalObjectReference{Name: "service-db"},
+		Database:   "service",
+		SecretRef:  commonv1.SecretRefSpec{Name: "service-db"},
+	}
+	// other lists the fields of the errors the minimal service block carries
+	// beside the move rule.
+	for _, svc := range []struct {
+		name    string
+		shared  func(cp *ControlPlane)
+		ownDB   func(cp *ControlPlane)
+		wantSub string
+		other   []string
+	}{
+		{
+			"glance",
+			func(cp *ControlPlane) { cp.Spec.Services.Glance = &ServiceGlanceSpec{} },
+			func(cp *ControlPlane) {
+				cp.Spec.Services.Glance = &ServiceGlanceSpec{DedicatedBackingServices: &GlanceDedicatedBackingServicesSpec{Database: dedicated}}
+			},
+			"spec.services.glance: Forbidden: services.glance shares spec.infrastructure.database",
+			[]string{"spec.services.glance.backends"},
+		},
+		{
+			"placement",
+			func(cp *ControlPlane) { cp.Spec.Services.Placement = &ServicePlacementSpec{} },
+			func(cp *ControlPlane) {
+				cp.Spec.Services.Placement = &ServicePlacementSpec{DedicatedBackingServices: &PlacementDedicatedBackingServicesSpec{Database: dedicated}}
+			},
+			"spec.services.placement: Forbidden: services.placement shares spec.infrastructure.database",
+			[]string{},
+		},
+		{
+			"barbican",
+			func(cp *ControlPlane) { cp.Spec.Services.Barbican = &ServiceBarbicanSpec{} },
+			func(cp *ControlPlane) {
+				cp.Spec.Services.Barbican = &ServiceBarbicanSpec{DedicatedBackingServices: &BarbicanDedicatedBackingServicesSpec{Database: dedicated}}
+			},
+			"spec.services.barbican: Forbidden: services.barbican shares spec.infrastructure.database",
+			[]string{"spec.services.barbican.secretStore"},
+		},
+		{
+			"neutron",
+			func(cp *ControlPlane) { cp.Spec.Services.Neutron = &ServiceNeutronSpec{} },
+			func(cp *ControlPlane) {
+				cp.Spec.Services.Neutron = &ServiceNeutronSpec{DedicatedBackingServices: &NeutronDedicatedBackingServicesSpec{Database: dedicated}}
+			},
+			"spec.services.neutron: Forbidden: services.neutron shares spec.infrastructure.database",
+			[]string{"spec.services.neutron.ovn.centralRef.name", "spec.infrastructure.messaging"},
+		},
+		{
+			"cinder",
+			func(cp *ControlPlane) { cp.Spec.Services.Cinder = &ServiceCinderSpec{} },
+			func(cp *ControlPlane) {
+				cp.Spec.Services.Cinder = &ServiceCinderSpec{DedicatedBackingServices: &CinderDedicatedBackingServicesSpec{Database: dedicated}}
+			},
+			"spec.services.cinder: Forbidden: services.cinder shares spec.infrastructure.database",
+			[]string{"spec.services.cinder.backends", "spec.infrastructure.messaging"},
+		},
+		{
+			"nova",
+			func(cp *ControlPlane) { cp.Spec.Services.Nova = &ServiceNovaSpec{} },
+			func(cp *ControlPlane) {
+				cp.Spec.Services.Nova = &ServiceNovaSpec{DedicatedBackingServices: &NovaDedicatedBackingServicesSpec{Database: dedicated}}
+			},
+			"spec.services.nova: Forbidden: services.nova shares spec.infrastructure.database",
+			[]string{
+				"spec.services.placement", "spec.services.neutron", "spec.services.glance", "spec.infrastructure.messaging",
+			},
+		},
+	} {
+		t.Run(svc.name+" shares the database", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := moving(t)
+			svc.shared(cp)
+			err := w.validate(cp).ToAggregate()
+			g.Expect(err).To(MatchError(ContainSubstring(svc.wantSub)))
+			g.Expect(err.Error()).To(ContainSubstring("because only Keystone's data moves"))
+		})
+		t.Run(svc.name+" with a dedicated database", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := moving(t)
+			svc.ownDB(cp)
+			var fields []string
+			for _, e := range w.validate(cp) {
+				fields = append(fields, e.Field)
+			}
+			g.Expect(fields).To(ConsistOf(svc.other), "a dedicated database leaves only the errors of the minimal block")
+		})
+	}
+}
+
+// TestValidateDatabaseMoveTransition covers every rule of the database move on
+// update, one rejected case each, and the admitted declare, cutover, revert and
+// removal.
+func TestValidateDatabaseMoveTransition(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	const gate3 = "declaring a database move requires AdoptionReady=True/KeyRotationReleased for generation 3"
+	declare := func(old *ControlPlane) *ControlPlane {
+		return declaredMove(old, KeystoneDatabaseMoveMethodReplication)
+	}
+	seeded := &KeystoneDatabaseMoveStatus{TargetCluster: "takeover-mariadb", SeededAt: &metav1.Time{}}
+	frozen := &KeystoneDatabaseMoveStatus{TargetCluster: "takeover-mariadb", SeededAt: &metav1.Time{}, SourceFrozenAt: &metav1.Time{}}
+	switched := &KeystoneDatabaseMoveStatus{
+		TargetCluster: "takeover-mariadb", SeededAt: &metav1.Time{}, SourceFrozenAt: &metav1.Time{}, SwitchedAt: &metav1.Time{},
+	}
+	completed := &KeystoneDatabaseMoveStatus{
+		TargetCluster: "takeover-mariadb", SwitchedAt: &metav1.Time{}, CompletedAt: &metav1.Time{},
+	}
+	proceed := func(cp *ControlPlane) *ControlPlane {
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Cutover = KeystoneDatabaseMoveCutoverProceed
+		return cp
+	}
+
+	rejected := []struct {
+		name    string
+		old     func(t *testing.T) *ControlPlane
+		update  func(old *ControlPlane) *ControlPlane
+		wantSub []string
+	}{
+		{
+			name: "mode change without databaseMove",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+				return cp
+			},
+			wantSub: []string{"spec.infrastructure.database", "database mode (managed clusterRef vs brownfield host) is immutable"},
+		},
+		{
+			name: "declare without AdoptionReady",
+			old: func(t *testing.T) *ControlPlane {
+				cp := releasedControlPlane(t)
+				cp.Status = ControlPlaneStatus{}
+				return cp
+			},
+			update:  declare,
+			wantSub: []string{gate3},
+		},
+		{
+			name: "declare while AdoptionReady reports an older generation",
+			old: func(t *testing.T) *ControlPlane {
+				return withAdoptionReady(releasedControlPlane(t), metav1.ConditionTrue, AdoptionReasonKeyRotationReleased, 2)
+			},
+			update:  declare,
+			wantSub: []string{gate3},
+		},
+		{
+			name: "declare while the takeover is in progress",
+			old: func(t *testing.T) *ControlPlane {
+				return withAdoptionReady(releasedControlPlane(t), metav1.ConditionFalse, "AdminPasswordTakeoverInProgress", 3)
+			},
+			update:  declare,
+			wantSub: []string{gate3},
+		},
+		{
+			name: "declare with another source host",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Host = "mariadb-other.brownfield.svc"
+				return cp
+			},
+			wantSub: []string{
+				"spec.services.keystone.adoption.databaseMove.source.host",
+				`must equal the former spec.infrastructure.database.host "mariadb.brownfield.svc"`,
+			},
+		},
+		{
+			name: "declare with another source port",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Port = 3307
+				return cp
+			},
+			wantSub: []string{
+				"spec.services.keystone.adoption.databaseMove.source.port",
+				"must equal the former spec.infrastructure.database.port 0",
+			},
+		},
+		{
+			name: "declare with another source secretRef",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.SecretRef.Name = "other-database"
+				return cp
+			},
+			wantSub: []string{
+				"spec.services.keystone.adoption.databaseMove.source.secretRef",
+				`must equal the former spec.infrastructure.database.secretRef "kolla-database"`,
+			},
+		},
+		{
+			name: "declare from a database with tls",
+			old: func(t *testing.T) *ControlPlane {
+				cp := releasedControlPlane(t)
+				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
+				return cp
+			},
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Infrastructure.Database.TLS = nil
+				return cp
+			},
+			wantSub: []string{"spec.infrastructure.database.tls", "a database move is not supported from a database with spec.infrastructure.database.tls enabled"},
+		},
+		{
+			name: "declare that also changes the cache",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Infrastructure.Cache.Servers = []string{"memcached-2.brownfield.svc:11211"}
+				return cp
+			},
+			wantSub: []string{"the update that declares a database move changes nothing but spec.infrastructure.database " +
+				"and services.keystone.adoption.databaseMove"},
+		},
+		{
+			name: "declare that renames the database",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Infrastructure.Database.Database = "identity"
+				return cp
+			},
+			wantSub: []string{"spec.infrastructure.database.database", "database name is immutable"},
+		},
+		{
+			name: "block added on a managed database",
+			old: func(t *testing.T) *ControlPlane {
+				cp := movingControlPlane(t, completed)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+				return cp
+			},
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = movingControlPlane(t, nil).Spec.Services.Keystone.Adoption.DatabaseMove
+				return cp
+			},
+			wantSub: []string{"services.keystone.adoption.databaseMove cannot be added to a ControlPlane whose database is already managed"},
+		},
+		{
+			name: "method changed",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Method = KeystoneDatabaseMoveMethodDumpRestore
+				return cp
+			},
+			wantSub: []string{"spec.services.keystone.adoption.databaseMove.method", "is immutable while the block exists"},
+		},
+		{
+			name: "source changed",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.AdminSecretRef.Name = "other-admin"
+				return cp
+			},
+			wantSub: []string{"spec.services.keystone.adoption.databaseMove.source", "is immutable while the block exists"},
+		},
+		{
+			name: "cutover back to Hold after the switch",
+			old:  func(t *testing.T) *ControlPlane { return proceed(movingControlPlane(t, switched)) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Cutover = KeystoneDatabaseMoveCutoverHold
+				return cp
+			},
+			wantSub: []string{"services.keystone.adoption.databaseMove.cutover cannot return to Hold once status.adoption.databaseMove.switchedAt is set"},
+		},
+		{
+			name:    "revert while the source is frozen",
+			old:     func(t *testing.T) *ControlPlane { return movingControlPlane(t, frozen) },
+			update:  revertedMove,
+			wantSub: []string{"the source is frozen (status.adoption.databaseMove.sourceFrozenAt is set)"},
+		},
+		{
+			name:    "revert after the switch",
+			old:     func(t *testing.T) *ControlPlane { return movingControlPlane(t, switched) },
+			update:  revertedMove,
+			wantSub: []string{"the move cannot be reverted"},
+		},
+		{
+			name:    "revert while Proceed",
+			old:     func(t *testing.T) *ControlPlane { return proceed(movingControlPlane(t, nil)) },
+			update:  revertedMove,
+			wantSub: []string{"a database move is reverted only while services.keystone.adoption.databaseMove.cutover is Hold"},
+		},
+		{
+			name: "revert while DatabaseMoveReady reports an older generation",
+			old: func(t *testing.T) *ControlPlane {
+				cp := movingControlPlane(t, seeded)
+				cp.Generation = 5
+				return cp
+			},
+			update:  revertedMove,
+			wantSub: []string{"DatabaseMoveReady has not observed generation 5; wait for it before the revert"},
+		},
+		{
+			name: "revert to another host",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := revertedMove(old)
+				cp.Spec.Infrastructure.Database.Host = "mariadb-other.brownfield.svc"
+				return cp
+			},
+			wantSub: []string{
+				"spec.infrastructure.database.host",
+				`must equal services.keystone.adoption.databaseMove.source.host "mariadb.brownfield.svc" to revert the move`,
+			},
+		},
+		{
+			name: "revert to another port",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := revertedMove(old)
+				cp.Spec.Infrastructure.Database.Port = 3307
+				return cp
+			},
+			wantSub: []string{
+				"spec.infrastructure.database.port",
+				"must equal services.keystone.adoption.databaseMove.source.port 0 to revert the move",
+			},
+		},
+		{
+			name: "revert with another secretRef",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := revertedMove(old)
+				cp.Spec.Infrastructure.Database.SecretRef = commonv1.SecretRefSpec{Name: "other-database"}
+				return cp
+			},
+			wantSub: []string{
+				"spec.infrastructure.database.secretRef",
+				`must equal services.keystone.adoption.databaseMove.source.secretRef "kolla-database" to revert the move`,
+			},
+		},
+		{
+			name: "revert with another database name",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := revertedMove(old)
+				cp.Spec.Infrastructure.Database.Database = "keystone_other"
+				return cp
+			},
+			wantSub: []string{"spec.infrastructure.database.database", "database name is immutable"},
+		},
+		{
+			name: "block removed before completedAt",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, switched) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+				return cp
+			},
+			wantSub: []string{"services.keystone.adoption.databaseMove can be removed from a managed database only after " +
+				"status.adoption.databaseMove.completedAt is set"},
+		},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := tc.old(t)
+			_, err := w.ValidateUpdate(context.Background(), old, tc.update(old))
+			g.Expect(err).To(HaveOccurred())
+			for _, sub := range tc.wantSub {
+				g.Expect(err.Error()).To(ContainSubstring(sub))
+			}
+		})
+	}
+
+	admitted := []struct {
+		name   string
+		old    func(t *testing.T) *ControlPlane
+		update func(old *ControlPlane) *ControlPlane
+	}{
+		{name: "declare Replication", old: releasedControlPlane, update: declare},
+		{
+			name: "declare DumpRestore with nodes",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declaredMove(old, KeystoneDatabaseMoveMethodDumpRestore)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Nodes = []string{"mariadb-0.kolla:3306"}
+				return cp
+			},
+		},
+		{
+			name: "cutover Proceed",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				return proceed(old.DeepCopy())
+			},
+		},
+		{
+			name: "cutover back to Hold before the switch",
+			old:  func(t *testing.T) *ControlPlane { return proceed(movingControlPlane(t, frozen)) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Cutover = KeystoneDatabaseMoveCutoverHold
+				return cp
+			},
+		},
+		{
+			name:   "revert after the seed",
+			old:    func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: revertedMove,
+		},
+		{
+			name: "revert on an old object without a status block",
+			old: func(t *testing.T) *ControlPlane {
+				// The prefix never let the tail run: DatabaseMoveReady still
+				// reports the generation before the declare.
+				cp := movingControlPlane(t, nil)
+				meta.SetStatusCondition(&cp.Status.Conditions, metav1.Condition{
+					Type: ConditionTypeDatabaseMoveReady, Status: metav1.ConditionTrue,
+					Reason: DatabaseMoveReasonNotMoving, ObservedGeneration: 3,
+				})
+				return cp
+			},
+			update: revertedMove,
+		},
+		{
+			name: "block removed after completedAt",
+			old:  func(t *testing.T) *ControlPlane { return proceed(movingControlPlane(t, completed)) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+				return cp
+			},
+		},
+		{
+			name: "unrelated edit while moving",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Services.Keystone.ExtraConfig = map[string]map[string]string{"token": {"expiration": "7200"}}
+				return cp
+			},
+		},
+	}
+	for _, tc := range admitted {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := tc.old(t)
+			_, err := w.ValidateUpdate(context.Background(), old, tc.update(old))
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+}
+
+// TestValidateCacheMoveTransition covers the move of the cache from servers to
+// clusterRef on an adopting ControlPlane, and the freeze that still holds for
+// every other cache mode change.
+func TestValidateCacheMoveTransition(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	const freeze = "cache mode (managed clusterRef vs brownfield servers) is immutable"
+	completedMove := func(t *testing.T) *ControlPlane {
+		return movingControlPlane(t, &KeystoneDatabaseMoveStatus{
+			TargetCluster: "takeover-mariadb", SwitchedAt: &metav1.Time{}, CompletedAt: &metav1.Time{},
+		})
+	}
+	toClusterRef := func(old *ControlPlane) *ControlPlane {
+		cp := old.DeepCopy()
+		cp.Status = ControlPlaneStatus{}
+		cp.Spec.Infrastructure.Cache = commonv1.CacheSpec{
+			Backend:    old.Spec.Infrastructure.Cache.Backend,
+			ClusterRef: &corev1.LocalObjectReference{Name: "takeover-memcached"},
+		}
+		return cp
+	}
+
+	rejected := []struct {
+		name    string
+		old     func(t *testing.T) *ControlPlane
+		update  func(old *ControlPlane) *ControlPlane
+		wantSub string
+	}{
+		{
+			name: "while the database move is declared and not completed",
+			old: func(t *testing.T) *ControlPlane {
+				return movingControlPlane(t, &KeystoneDatabaseMoveStatus{TargetCluster: "takeover-mariadb"})
+			},
+			update:  toClusterRef,
+			wantSub: "the cache moves to clusterRef only after the database move completed",
+		},
+		{
+			name:    "on a brownfield database",
+			old:     releasedControlPlane,
+			update:  toClusterRef,
+			wantSub: "the cache moves to clusterRef only after spec.infrastructure.database moved to clusterRef",
+		},
+		{
+			name: "while AdoptionReady reports an older generation",
+			old: func(t *testing.T) *ControlPlane {
+				return withAdoptionReady(completedMove(t), metav1.ConditionTrue, AdoptionReasonKeyRotationReleased, 3)
+			},
+			update:  toClusterRef,
+			wantSub: "moving the cache requires AdoptionReady=True/KeyRotationReleased for generation 4",
+		},
+		{
+			name: "with another change",
+			old:  completedMove,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := toClusterRef(old)
+				cp.Spec.Services.Keystone.ExtraConfig = map[string]map[string]string{"token": {"expiration": "7200"}}
+				return cp
+			},
+			wantSub: "the update that moves the cache to clusterRef changes nothing but spec.infrastructure.cache",
+		},
+		{
+			name: "without an adoption",
+			old: func(t *testing.T) *ControlPlane {
+				cp := validControlPlane()
+				cp.Spec.Infrastructure.Database = commonv1.DatabaseSpec{
+					ClusterRef: &corev1.LocalObjectReference{Name: "openstack-db"},
+					Database:   "keystone", SecretRef: commonv1.SecretRefSpec{Name: "db-creds"},
+				}
+				return cp
+			},
+			update:  toClusterRef,
+			wantSub: freeze,
+		},
+		{
+			name: "together with the switch to Managed mode",
+			old:  adoptingExternalControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := toClusterRef(old)
+				cp.Spec.Services.Keystone.Mode = KeystoneModeManaged
+				cp.Spec.Services.Keystone.External = nil
+				return cp
+			},
+			wantSub: "the cache of an adopted Keystone moves to clusterRef only in Managed mode",
+		},
+		{
+			name: "back to servers",
+			old:  func(t *testing.T) *ControlPlane { return toClusterRef(completedMove(t)) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := old.DeepCopy()
+				cp.Spec.Infrastructure.Cache = commonv1.CacheSpec{Servers: []string{"memcached.brownfield.svc:11211"}}
+				return cp
+			},
+			wantSub: freeze,
+		},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := tc.old(t)
+			_, err := w.ValidateUpdate(context.Background(), old, tc.update(old))
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring(tc.wantSub))
+		})
+	}
+
+	t.Run("after the database move completed", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		old := completedMove(t)
+		_, err := w.ValidateUpdate(context.Background(), old, toClusterRef(old))
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+
+	t.Run("after the block was removed", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		old := completedMove(t)
+		old.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+		old.Status.Adoption = nil
+		_, err := w.ValidateUpdate(context.Background(), old, toClusterRef(old))
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+}

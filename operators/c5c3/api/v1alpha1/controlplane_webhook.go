@@ -4741,9 +4741,13 @@ func validateKeystoneMode(cp *ControlPlane) field.ErrorList {
 // KeystoneAdoptionSpec.ExistingBackends.
 const maxAdoptionExistingBackends = 16
 
-// adoptionBackendRegexp mirrors the items:Pattern marker on
-// KeystoneAdoptionSpec.ExistingBackends.
+// adoptionBackendRegexp mirrors the items:Pattern markers on
+// KeystoneAdoptionSpec.ExistingBackends and KeystoneDatabaseMoveSourceSpec.Nodes.
 var adoptionBackendRegexp = regexp.MustCompile(`^[A-Za-z0-9.-]+:[0-9]{1,5}$`)
+
+// hostPortMessage is the message of a host:port entry adoptionBackendRegexp
+// rejects.
+var hostPortMessage = "must be a host:port address (" + adoptionBackendRegexp.String() + ")"
 
 // adoptionPlacementMessage is the message of the rule that keeps an adopted
 // Keystone in the namespace and on the cluster of its ControlPlane.
@@ -4820,8 +4824,7 @@ func validateKeystoneAdoption(cp *ControlPlane) field.ErrorList {
 	}
 	for i, b := range a.ExistingBackends {
 		if !adoptionBackendRegexp.MatchString(b) {
-			allErrs = append(allErrs, field.Invalid(aPath.Child("existingBackends").Index(i), b,
-				"must be a host:port address (^[A-Za-z0-9.-]+:[0-9]{1,5}$)"))
+			allErrs = append(allErrs, field.Invalid(aPath.Child("existingBackends").Index(i), b, hostPortMessage))
 		}
 	}
 	if strings.Contains(a.IdentityServiceName, ",") {
@@ -4841,6 +4844,9 @@ func validateKeystoneAdoption(cp *ControlPlane) field.ErrorList {
 	}
 	if ks.DedicatedBackingServices != nil {
 		allErrs = append(allErrs, field.Forbidden(ksPath.Child("dedicatedBackingServices"), adoptionPlacementMessage))
+	}
+	if a.DatabaseMove != nil {
+		allErrs = append(allErrs, validateDatabaseMoveStatic(cp, a, aPath.Child("databaseMove"))...)
 	}
 
 	if !cp.IsExternalKeystone() {
@@ -4917,6 +4923,79 @@ func validateKeystoneAdoption(cp *ControlPlane) field.ErrorList {
 	if infra.Messaging != nil {
 		allErrs = append(allErrs, field.Forbidden(infraPath.Child("messaging"),
 			"forbidden"+whileAttachedExternal+": Keystone consumes no message bus"))
+	}
+	return allErrs
+}
+
+// maxDatabaseMoveSourceNodes mirrors the MaxItems marker on
+// KeystoneDatabaseMoveSourceSpec.Nodes.
+const maxDatabaseMoveSourceNodes = 16
+
+// validateDatabaseMoveStatic holds services.keystone.adoption.databaseMove to
+// the rules of a single object: the move runs on a Managed adoption whose key
+// rotation is Released, into the managed database
+// spec.infrastructure.database.clusterRef names; the source names a host and
+// both Secrets, and lists at most 16 host:port nodes. Only Keystone's data
+// moves, so no other declared service may resolve to the shared database: its
+// block would be repointed at an empty one.
+func validateDatabaseMoveStatic(cp *ControlPlane, a *KeystoneAdoptionSpec, mvPath *field.Path) field.ErrorList {
+	mv := a.DatabaseMove
+	var allErrs field.ErrorList
+	if cp.IsExternalKeystone() {
+		allErrs = append(allErrs, field.Forbidden(mvPath,
+			"services.keystone.adoption.databaseMove requires services.keystone.mode Managed"))
+	}
+	if !adoptionKeyRotationReleased(a) {
+		allErrs = append(allErrs, field.Forbidden(mvPath,
+			"services.keystone.adoption.databaseMove requires services.keystone.adoption.keyRotation Released: "+
+				"the existing Keystone must be stopped before its database moves"))
+	}
+	if infra := cp.Spec.Infrastructure; infra == nil || infra.Database.ClusterRef == nil {
+		allErrs = append(allErrs, field.Required(field.NewPath("spec", "infrastructure", "database", "clusterRef"),
+			"services.keystone.adoption.databaseMove requires spec.infrastructure.database.clusterRef, "+
+				"the managed MariaDB the data moves into"))
+	}
+
+	srcPath := mvPath.Child("source")
+	if mv.Source.Host == "" {
+		allErrs = append(allErrs, field.Required(srcPath.Child("host"), "names the existing database"))
+	}
+	if mv.Source.SecretRef.Name == "" {
+		allErrs = append(allErrs, field.Required(srcPath.Child("secretRef", "name"),
+			"names the Secret of Keystone's account on the existing database"))
+	}
+	if mv.Source.AdminSecretRef.Name == "" {
+		allErrs = append(allErrs, field.Required(srcPath.Child("adminSecretRef", "name"),
+			"names the Secret of the account that freezes the existing database"))
+	}
+	if n := len(mv.Source.Nodes); n > maxDatabaseMoveSourceNodes {
+		allErrs = append(allErrs, field.TooMany(srcPath.Child("nodes"), n, maxDatabaseMoveSourceNodes))
+	}
+	for i, node := range mv.Source.Nodes {
+		if !adoptionBackendRegexp.MatchString(node) {
+			allErrs = append(allErrs, field.Invalid(srcPath.Child("nodes").Index(i), node, hostPortMessage))
+		}
+	}
+
+	servicesPath := field.NewPath("spec", "services")
+	for _, svc := range []struct {
+		name      string
+		declared  bool
+		dedicated *commonv1.DatabaseSpec
+	}{
+		{"glance", cp.Spec.Services.Glance != nil, cp.DedicatedGlanceDatabase()},
+		{"placement", cp.Spec.Services.Placement != nil, cp.DedicatedPlacementDatabase()},
+		{"barbican", cp.Spec.Services.Barbican != nil, cp.DedicatedBarbicanDatabase()},
+		{"neutron", cp.Spec.Services.Neutron != nil, cp.DedicatedNeutronDatabase()},
+		{"cinder", cp.Spec.Services.Cinder != nil, cp.DedicatedCinderDatabase()},
+		{"nova", cp.Spec.Services.Nova != nil, cp.DedicatedNovaDatabase()},
+	} {
+		if svc.declared && svc.dedicated == nil {
+			allErrs = append(allErrs, field.Forbidden(servicesPath.Child(svc.name), fmt.Sprintf(
+				"services.%[1]s shares spec.infrastructure.database; declare "+
+					"services.%[1]s.dedicatedBackingServices.database before a database move, "+
+					"because only Keystone's data moves", svc.name)))
+		}
 	}
 	return allErrs
 }
@@ -5038,10 +5117,23 @@ func validateImmutable(oldObj, newObj *ControlPlane) field.ErrorList {
 	// messaging itself is what validateMessagingImmutable freezes. The
 	// cloudCredentialsRef.secretName and region immutability checks below are
 	// mode-independent and always run.
+	//
+	// The database and cache moves of an adopted Keystone are the admitted mode
+	// changes: validateDatabaseMoveTransition and validateCacheMoveTransition
+	// judge them, and report through their bool that the freeze of the mode
+	// does not apply to the update.
 	if oldInfra, newInfra := oldObj.Spec.Infrastructure, newObj.Spec.Infrastructure; !bothExternal && oldInfra != nil && newInfra != nil {
 		specPath := field.NewPath("spec", "infrastructure")
-		allErrs = append(allErrs, validateDatabaseImmutable(specPath.Child("database"), &oldInfra.Database, &newInfra.Database)...)
-		allErrs = append(allErrs, validateCacheImmutable(specPath.Child("cache"), &oldInfra.Cache, &newInfra.Cache)...)
+		moveErrs, databaseMove := validateDatabaseMoveTransition(oldObj, newObj)
+		allErrs = append(allErrs, moveErrs...)
+		if !databaseMove {
+			allErrs = append(allErrs, validateDatabaseImmutable(specPath.Child("database"), &oldInfra.Database, &newInfra.Database)...)
+		}
+		cacheErrs, cacheMove := validateCacheMoveTransition(oldObj, newObj)
+		allErrs = append(allErrs, cacheErrs...)
+		if !cacheMove {
+			allErrs = append(allErrs, validateCacheImmutable(specPath.Child("cache"), &oldInfra.Cache, &newInfra.Cache)...)
+		}
 		allErrs = append(allErrs, validateMessagingImmutable(specPath.Child("messaging"), oldInfra.Messaging, newInfra.Messaging)...)
 	}
 
@@ -5187,6 +5279,240 @@ func validateKeystoneAdoptionTransition(oldObj, newObj *ControlPlane) field.Erro
 	frozen("endpointType", effectiveAdoptionEndpointType(oldA) != effectiveAdoptionEndpointType(newA), newA.EndpointType)
 	frozen("identityServiceName", oldA.IdentityServiceName != newA.IdentityServiceName, newA.IdentityServiceName)
 	return allErrs
+}
+
+// databaseMoveCutoverOf returns the cutover of mv, an empty value counting as
+// its default Hold.
+func databaseMoveCutoverOf(mv *KeystoneDatabaseMoveSpec) KeystoneDatabaseMoveCutover {
+	if mv.Cutover == "" {
+		return KeystoneDatabaseMoveCutoverHold
+	}
+	return mv.Cutover
+}
+
+// keyRotationReleaseObserved reports whether the AdoptionReady condition of
+// cp is True with reason KeyRotationReleased for the generation of cp: the
+// existing Keystone stopped, so the managed Keystone is the only writer of
+// its data.
+func keyRotationReleaseObserved(cp *ControlPlane) bool {
+	cond := apimeta.FindStatusCondition(cp.Status.Conditions, ConditionTypeAdoptionReady)
+	return cond != nil && cond.Status == metav1.ConditionTrue &&
+		cond.Reason == AdoptionReasonKeyRotationReleased && cond.ObservedGeneration == cp.Generation
+}
+
+// keyRotationReleasedMessage is the message of the gate that requires
+// keyRotationReleaseObserved on the old object of an update.
+func keyRotationReleasedMessage(what string, generation int64) string {
+	return fmt.Sprintf("%s requires AdoptionReady=True/%s for generation %d: "+
+		"the existing Keystone must be stopped so that the managed Keystone is the only writer",
+		what, AdoptionReasonKeyRotationReleased, generation)
+}
+
+// validateDatabaseMoveTransition judges the updates of
+// spec.infrastructure.database and services.keystone.adoption.databaseMove.
+// Its bool is true for the two admitted mode changes, which the caller then
+// keeps away from validateDatabaseImmutable:
+//
+//   - the declare, host to clusterRef with the block added: the old object is
+//     a Managed adoption whose AdoptionReady is True/KeyRotationReleased at its
+//     generation, its database carries no enabled tls, the block's
+//     source.host, source.port and source.secretRef equal the old database,
+//     the database name stays, and nothing else changes;
+//   - the revert, clusterRef back to host with the block removed: the new
+//     host, port and secretRef equal the old source, the old cutover is Hold,
+//     the database name stays, and either the old object carries no
+//     status.adoption.databaseMove or its DatabaseMoveReady reports the old
+//     generation and neither sourceFrozenAt nor switchedAt is set.
+//
+// Every other update keeps the mode and gets no bool: the block cannot be
+// added to a database that is already managed; method and source are
+// immutable while the block exists; cutover cannot return to Hold once
+// switchedAt is set; and the block leaves a managed database only after
+// completedAt is set. The caller runs it only while spec.infrastructure is
+// present on both objects.
+func validateDatabaseMoveTransition(oldObj, newObj *ControlPlane) (field.ErrorList, bool) {
+	oldDB, newDB := &oldObj.Spec.Infrastructure.Database, &newObj.Spec.Infrastructure.Database
+	oldMv, newMv := oldObj.KeystoneDatabaseMove(), newObj.KeystoneDatabaseMove()
+	oldManaged, newManaged := oldDB.ClusterRef != nil, newDB.ClusterRef != nil
+	switch {
+	case !oldManaged && newManaged && oldMv == nil && newMv != nil:
+		return validateDatabaseMoveDeclare(oldObj, newObj), true
+	case oldManaged && !newManaged && oldMv != nil && newMv == nil:
+		return validateDatabaseMoveRevert(oldObj, newObj), true
+	}
+
+	mvPath := field.NewPath("spec", "services", "keystone", "adoption", "databaseMove")
+	var allErrs field.ErrorList
+	switch {
+	case oldMv == nil && newMv != nil && oldManaged:
+		allErrs = append(allErrs, field.Forbidden(mvPath,
+			"services.keystone.adoption.databaseMove cannot be added to a ControlPlane whose database is already managed"))
+	case oldMv != nil && newMv != nil:
+		if oldMv.Method != newMv.Method {
+			allErrs = append(allErrs, field.Invalid(mvPath.Child("method"), newMv.Method,
+				"services.keystone.adoption.databaseMove.method is immutable while the block exists"))
+		}
+		if !equality.Semantic.DeepEqual(oldMv.Source, newMv.Source) {
+			allErrs = append(allErrs, field.Invalid(mvPath.Child("source"), newMv.Source.Host,
+				"services.keystone.adoption.databaseMove.source is immutable while the block exists"))
+		}
+		if st := oldObj.KeystoneDatabaseMoveStatus(); st != nil && st.SwitchedAt != nil &&
+			databaseMoveCutoverOf(oldMv) == KeystoneDatabaseMoveCutoverProceed &&
+			databaseMoveCutoverOf(newMv) == KeystoneDatabaseMoveCutoverHold {
+			allErrs = append(allErrs, field.Invalid(mvPath.Child("cutover"), newMv.Cutover,
+				"services.keystone.adoption.databaseMove.cutover cannot return to Hold once "+
+					"status.adoption.databaseMove.switchedAt is set"))
+		}
+	case oldMv != nil && newMv == nil && oldManaged && newManaged:
+		if st := oldObj.KeystoneDatabaseMoveStatus(); st == nil || st.CompletedAt == nil {
+			allErrs = append(allErrs, field.Forbidden(mvPath,
+				"services.keystone.adoption.databaseMove can be removed from a managed database only after "+
+					"status.adoption.databaseMove.completedAt is set; return spec.infrastructure.database to "+
+					"the source host in the same update to revert the move"))
+		}
+	}
+	return allErrs, false
+}
+
+// validateDatabaseMoveDeclare holds the declare of a database move to the
+// rules validateDatabaseMoveTransition lists.
+func validateDatabaseMoveDeclare(oldObj, newObj *ControlPlane) field.ErrorList {
+	dbPath := field.NewPath("spec", "infrastructure", "database")
+	srcPath := field.NewPath("spec", "services", "keystone", "adoption", "databaseMove", "source")
+	oldDB, newDB := &oldObj.Spec.Infrastructure.Database, &newObj.Spec.Infrastructure.Database
+	src := newObj.KeystoneDatabaseMove().Source
+	var allErrs field.ErrorList
+
+	if oldObj.IsExternalKeystone() || !oldObj.IsAdoptingKeystone() {
+		allErrs = append(allErrs, field.Forbidden(dbPath,
+			"a database move is declared only on a ControlPlane that adopts its Keystone in Managed mode"))
+	}
+	if !keyRotationReleaseObserved(oldObj) {
+		allErrs = append(allErrs, field.Invalid(dbPath.Child("clusterRef"), newDB.ClusterRef.Name,
+			keyRotationReleasedMessage("declaring a database move", oldObj.Generation)))
+	}
+	if oldDB.TLS != nil && oldDB.TLS.IsEnabled() {
+		allErrs = append(allErrs, field.Forbidden(dbPath.Child("tls"),
+			"a database move is not supported from a database with spec.infrastructure.database.tls enabled: "+
+				"the move Jobs and the replication channel carry no TLS material"))
+	}
+	if src.Host != oldDB.Host {
+		allErrs = append(allErrs, field.Invalid(srcPath.Child("host"), src.Host,
+			fmt.Sprintf("must equal the former spec.infrastructure.database.host %q", oldDB.Host)))
+	}
+	if src.Port != oldDB.Port {
+		allErrs = append(allErrs, field.Invalid(srcPath.Child("port"), src.Port,
+			fmt.Sprintf("must equal the former spec.infrastructure.database.port %d", oldDB.Port)))
+	}
+	if src.SecretRef != oldDB.SecretRef {
+		allErrs = append(allErrs, field.Invalid(srcPath.Child("secretRef"), src.SecretRef,
+			fmt.Sprintf("must equal the former spec.infrastructure.database.secretRef %q", oldDB.SecretRef.Name)))
+	}
+	if oldDB.Database != newDB.Database {
+		allErrs = append(allErrs, field.Invalid(dbPath.Child("database"), newDB.Database, "database name is immutable"))
+	}
+
+	rest := newObj.Spec.DeepCopy()
+	rest.Infrastructure.Database = *oldDB
+	rest.Services.Keystone.Adoption.DatabaseMove = nil
+	if !equality.Semantic.DeepEqual(&oldObj.Spec, rest) {
+		allErrs = append(allErrs, field.Forbidden(dbPath, "the update that declares a database move changes "+
+			"nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove"))
+	}
+	return allErrs
+}
+
+// validateDatabaseMoveRevert holds the revert of a database move to the rules
+// validateDatabaseMoveTransition lists.
+func validateDatabaseMoveRevert(oldObj, newObj *ControlPlane) field.ErrorList {
+	dbPath := field.NewPath("spec", "infrastructure", "database")
+	oldDB, newDB := &oldObj.Spec.Infrastructure.Database, &newObj.Spec.Infrastructure.Database
+	mv := oldObj.KeystoneDatabaseMove()
+	var allErrs field.ErrorList
+
+	if newDB.Host != mv.Source.Host {
+		allErrs = append(allErrs, field.Invalid(dbPath.Child("host"), newDB.Host,
+			fmt.Sprintf("must equal services.keystone.adoption.databaseMove.source.host %q to revert the move", mv.Source.Host)))
+	}
+	if newDB.Port != mv.Source.Port {
+		allErrs = append(allErrs, field.Invalid(dbPath.Child("port"), newDB.Port,
+			fmt.Sprintf("must equal services.keystone.adoption.databaseMove.source.port %d to revert the move", mv.Source.Port)))
+	}
+	if newDB.SecretRef != mv.Source.SecretRef {
+		allErrs = append(allErrs, field.Invalid(dbPath.Child("secretRef"), newDB.SecretRef,
+			fmt.Sprintf("must equal services.keystone.adoption.databaseMove.source.secretRef %q to revert the move",
+				mv.Source.SecretRef.Name)))
+	}
+	if oldDB.Database != newDB.Database {
+		allErrs = append(allErrs, field.Invalid(dbPath.Child("database"), newDB.Database, "database name is immutable"))
+	}
+	if databaseMoveCutoverOf(mv) != KeystoneDatabaseMoveCutoverHold {
+		allErrs = append(allErrs, field.Forbidden(dbPath,
+			"a database move is reverted only while services.keystone.adoption.databaseMove.cutover is Hold"))
+	}
+	st := oldObj.KeystoneDatabaseMoveStatus()
+	if st == nil {
+		return allErrs
+	}
+	switch cond := apimeta.FindStatusCondition(oldObj.Status.Conditions, ConditionTypeDatabaseMoveReady); {
+	case st.SwitchedAt != nil:
+		allErrs = append(allErrs, field.Forbidden(dbPath,
+			"the Keystone switched to the managed database at status.adoption.databaseMove.switchedAt; the move cannot be reverted"))
+	case st.SourceFrozenAt != nil:
+		allErrs = append(allErrs, field.Forbidden(dbPath,
+			"the source is frozen (status.adoption.databaseMove.sourceFrozenAt is set); "+
+				"wait for DatabaseMoveReady with cutover Hold before the revert"))
+	case cond == nil || cond.ObservedGeneration != oldObj.Generation:
+		allErrs = append(allErrs, field.Forbidden(dbPath, fmt.Sprintf(
+			"DatabaseMoveReady has not observed generation %d; wait for it before the revert", oldObj.Generation)))
+	}
+	return allErrs
+}
+
+// validateCacheMoveTransition judges the move of spec.infrastructure.cache
+// from servers to clusterRef on a ControlPlane that adopts its Keystone. Its
+// bool is true for that update, which the caller then keeps away from
+// validateCacheImmutable. The move is admitted when the ControlPlane adopts
+// its Keystone in Managed mode, AdoptionReady of the old object is
+// True/KeyRotationReleased at its generation, the old
+// spec.infrastructure.database.clusterRef is set, databaseMove is absent or
+// its completedAt is set, and the update changes nothing but
+// spec.infrastructure.cache. Every other update, including the reverse
+// direction and the move on a ControlPlane without an adoption, gets no bool.
+func validateCacheMoveTransition(oldObj, newObj *ControlPlane) (field.ErrorList, bool) {
+	oldCache, newCache := &oldObj.Spec.Infrastructure.Cache, &newObj.Spec.Infrastructure.Cache
+	if oldCache.ClusterRef != nil || newCache.ClusterRef == nil ||
+		!oldObj.IsAdoptingKeystone() || !newObj.IsAdoptingKeystone() {
+		return nil, false
+	}
+	cachePath := field.NewPath("spec", "infrastructure", "cache")
+	var allErrs field.ErrorList
+	if oldObj.IsExternalKeystone() || newObj.IsExternalKeystone() {
+		allErrs = append(allErrs, field.Forbidden(cachePath,
+			"the cache of an adopted Keystone moves to clusterRef only in Managed mode"))
+	}
+	if !keyRotationReleaseObserved(oldObj) {
+		allErrs = append(allErrs, field.Invalid(cachePath.Child("clusterRef"), newCache.ClusterRef.Name,
+			keyRotationReleasedMessage("moving the cache", oldObj.Generation)))
+	}
+	if oldObj.Spec.Infrastructure.Database.ClusterRef == nil {
+		allErrs = append(allErrs, field.Forbidden(cachePath,
+			"the cache moves to clusterRef only after spec.infrastructure.database moved to clusterRef"))
+	}
+	if mv := oldObj.KeystoneDatabaseMove(); mv != nil {
+		if st := oldObj.KeystoneDatabaseMoveStatus(); st == nil || st.CompletedAt == nil {
+			allErrs = append(allErrs, field.Forbidden(cachePath,
+				"the cache moves to clusterRef only after the database move completed "+
+					"(status.adoption.databaseMove.completedAt)"))
+		}
+	}
+	rest := newObj.Spec.DeepCopy()
+	rest.Infrastructure.Cache = *oldCache
+	if !equality.Semantic.DeepEqual(&oldObj.Spec, rest) {
+		allErrs = append(allErrs, field.Forbidden(cachePath,
+			"the update that moves the cache to clusterRef changes nothing but spec.infrastructure.cache"))
+	}
+	return allErrs, true
 }
 
 // validateDatabaseImmutable freezes the create-only leaves of ONE database

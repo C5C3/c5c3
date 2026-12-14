@@ -1767,6 +1767,54 @@ spec:
             ($error != null): true
             (contains($error, 'spec.infrastructure.database.tls')): true
             (contains($error, 'the attach check connects with the DSN alone')): true
+  # ── Database move (services.keystone.adoption.databaseMove, #1950) ─────
+  # A database move in External mode must be rejected (webhook).
+  - try:
+    - apply:
+        file: 202-adoption-database-move-external.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.databaseMove')): true
+            (contains($error, 'services.keystone.adoption.databaseMove requires services.keystone.mode Managed')): true
+  # A database move while keyRotation is Paused must be rejected (webhook).
+  - try:
+    - apply:
+        file: 203-adoption-database-move-paused.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.databaseMove')): true
+            (contains($error, 'services.keystone.adoption.databaseMove requires services.keystone.adoption.keyRotation Released')): true
+  # A database move beside a brownfield database must be rejected (webhook).
+  - try:
+    - apply:
+        file: 204-adoption-database-move-host.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.database.clusterRef')): true
+            (contains($error, 'services.keystone.adoption.databaseMove requires spec.infrastructure.database.clusterRef')): true
+  # A source.nodes entry without a port must be rejected by the CRD items
+  # pattern (schema).
+  - try:
+    - apply:
+        file: 205-adoption-database-move-node-pattern.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.databaseMove.source.nodes[0]')): true
+            (contains($error, 'should match')): true
+  # services.glance on the shared database beside a database move must be
+  # rejected (webhook).
+  - try:
+    - apply:
+        file: 206-adoption-database-move-shared-glance.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.glance')): true
+            (contains($error, 'services.glance shares spec.infrastructure.database')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
@@ -2070,3 +2118,43 @@ spec:
             (contains($error, 'services.keystone.image is forbidden while services.keystone.adoption.keyRotation is Paused')): true
             (contains($error, 'admission webhook')): false
             (contains($error, 'vcontrolplane.kb.io')): false
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  # Own ephemeral namespace so the accepted base persists (see the sibling
+  # transition waves).
+  name: c5c3-invalid-cr-database-move
+spec:
+  steps:
+  - try:
+    # Base CR (External, adoption attached, brownfield database and cache) must
+    # be admitted. Its attach check parks on AttachInputsMissing, as for 196.
+    - apply:
+        file: 207-transition-base-database-move.yaml
+    # A mode change of spec.infrastructure.database without a declared move is
+    # rejected by the database freeze (webhook).
+    - apply:
+        file: 208-transition-database-mode-without-move.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.database')): true
+            (contains($error, 'database mode (managed clusterRef vs brownfield host) is immutable')): true
+    # A declare whose source.host differs from the former host is rejected
+    # (webhook).
+    - apply:
+        file: 209-transition-database-move-foreign-host.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.databaseMove.source.host')): true
+            (contains($error, 'must equal the former spec.infrastructure.database.host')): true
+    # A declare that also changes the cache is rejected (webhook).
+    - apply:
+        file: 210-transition-database-move-cache-changed.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.database')): true
+            (contains($error, 'the update that declares a database move changes nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove')): true
