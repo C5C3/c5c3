@@ -23,8 +23,8 @@
 #
 # Both rules hold for ci.yaml and every workflow it calls (the ci-<job>.yaml
 # workflows of its E2E jobs and e2e-operator-upgrade.yaml, which
-# operator-upgrade.yaml calls too), and for the two nightlies flux-path.yaml
-# and performance.yaml.
+# operator-upgrade.yaml calls too), and for the three nightlies
+# flux-path.yaml, performance.yaml and custom-image.yaml.
 #
 # No workflow pins the kind version: the action installs the KIND_VERSION of
 # hack/install-test-deps.sh, the one pin local development installs too.
@@ -35,6 +35,7 @@ load '../../lib/bats/common'
 
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 FLUX_PATH_YAML="$PROJECT_ROOT/.github/workflows/flux-path.yaml"
+CUSTOM_IMAGE_YAML="$PROJECT_ROOT/.github/workflows/custom-image.yaml"
 PERF_YAML="$PROJECT_ROOT/.github/workflows/performance.yaml"
 INSTALL_DEPS_SH="$PROJECT_ROOT/hack/install-test-deps.sh"
 ACTION_YAML="$PROJECT_ROOT/.github/actions/create-kind-cluster/action.yaml"
@@ -48,10 +49,10 @@ ACTION_REF="./.github/actions/create-kind-cluster"
 source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
 
 # Every workflow whose jobs create a kind cluster: ci.yaml and the workflows it
-# calls, then the two nightlies.
+# calls, then the three nightlies.
 CI_WORKFLOWS=()
 while IFS= read -r wf; do CI_WORKFLOWS+=("$wf"); done < <(ci_workflows)
-WORKFLOWS=("${CI_WORKFLOWS[@]}" "$FLUX_PATH_YAML" "$PERF_YAML")
+WORKFLOWS=("${CI_WORKFLOWS[@]}" "$FLUX_PATH_YAML" "$PERF_YAML" "$CUSTOM_IMAGE_YAML")
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -280,6 +281,8 @@ expected_kind_config() {
     "$report" "flux-path.yaml:controlplane 1 1 1 1 1"
   assert_contains "the job of the performance nightly is among them" \
     "$report" "performance.yaml:baseline 1 1 1 1 1"
+  assert_contains "the job of the custom image nightly is among them" \
+    "$report" "custom-image.yaml:e2e 1 1 1 1 1"
 }
 
 # ---------------------------------------------------------------------------

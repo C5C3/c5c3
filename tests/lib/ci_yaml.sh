@@ -225,3 +225,76 @@ workflow_triggers() {
     in_on && /^  [a-z_]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }
   ' "$1"
 }
+
+# ---------------------------------------------------------------------------
+# Any workflow file: the tests of the nightlies and other standalone
+# workflows read the file they get as <file>. The job and step helpers set
+# CI_YAML to it, so they fail like job_block and job_step on a missing job or
+# step. pull_request_paths and top_level_permissions echo nothing when the
+# file has no such block; the tests compare their whole output.
+# ---------------------------------------------------------------------------
+
+# step_heads <file> <job> — Echo each step of the job in order: the name of a
+# named step, the action without its pin of an unnamed `- uses:` step.
+step_heads() {
+  CI_YAML="$1" job_block "$2" | sed -n -e 's/^      - name: //p' -e 's/^      - uses: \([^@]*\)@.*/\1/p'
+}
+
+# step_env <file> <job> <step> — Echo the entries of the step's env block.
+# The awk reads its input to the end, so job_step never writes into a closed
+# pipe under pipefail.
+step_env() {
+  CI_YAML="$1" job_step "$2" "$3" | awk '
+    done { next }
+    /^        env:$/ { in_env = 1; next }
+    in_env && /^          / { print; next }
+    in_env { done = 1 }
+  '
+}
+
+# uses_step <file> <job> <action> — Echo the unnamed `- uses: <action>@...`
+# step of the job, its uses line included.
+uses_step() {
+  CI_YAML="$1" job_block "$2" | awk -v key="      - uses: $3@" '
+    done { next }
+    index($0, key) == 1 { in_block = 1; print; next }
+    in_block && /^      [-#]/ { done = 1; next }
+    in_block { print }
+  '
+}
+
+# pull_request_paths <file> — Echo the paths filter of the pull_request trigger.
+pull_request_paths() {
+  awk '
+    /^  pull_request:$/ { in_pr = 1; next }
+    in_pr && /^    paths:$/ { in_paths = 1; next }
+    in_paths && /^      - / { print; next }
+    in_pr && /^  [^ ]/ { exit }
+    in_paths { exit }
+  ' "$1"
+}
+
+# top_level_permissions <file> — Echo the entries of the workflow's
+# permissions block.
+top_level_permissions() {
+  awk '/^permissions:$/ { p = 1; next } p && /^[^ ]/ { exit } p' "$1"
+}
+
+# fails_on <check> <file> — Run the check against <file> on counters of its
+# own, quietly, and echo how many of its assertions failed. fail, which every
+# assertion of tests/lib/bats/common.bash calls when it fails, counts instead
+# of reporting. Called in $( ), so errexit is off and the check runs to its
+# end.
+fails_on() {
+  (
+    failed="$BATS_TEST_TMPDIR/fails_on.failed"
+    : >"$failed"
+    fail() {
+      [ "$#" -gt 0 ] || cat >/dev/null
+      echo x >>"$failed"
+      return 1
+    }
+    "$1" "$2" >/dev/null
+    wc -l <"$failed" | tr -d ' '
+  )
+}
