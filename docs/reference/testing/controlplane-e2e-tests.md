@@ -782,7 +782,7 @@ in one consolidated script:
 12. **Database move**: `controlplane-takeover` moves the adopted Keystone's
     database from the fixture's MariaDB to the managed MariaDB
     `takeover-mariadb` through
-    [`services.keystone.adoption.databaseMove`](../c5c3/controlplane-crd.md#keystoneadoptionspec),
+    [`services.keystone.adoption.databaseMove`](../c5c3/controlplane-crd.md#keystonedatabasemovespec),
     then its cache to the managed Memcached `takeover-memcached`. The method
     comes from `DATABASE_MOVE_METHOD`: `Replication` when it is unset, or
     `DumpRestore`; the suite stops at once on any other value. The pod

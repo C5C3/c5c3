@@ -5,7 +5,7 @@ quadrant: operator
 
 # Brownfield Keystone Adoption
 
-> **Status: phases 1 to 3 are implemented.** The service-less, External-mode
+> **Status: phases 1 to 4 are implemented.** The service-less, External-mode
 > ControlPlane described below exists. Use the
 > [Adopt an External Keystone](../guides/keystone/adopt-external-keystone.md) guide to run
 > it, and the [ControlPlane CRD](../reference/c5c3/controlplane-crd.md#externalkeystonespec)
@@ -14,9 +14,11 @@ quadrant: operator
 > [`services.keystone.adoption`](../reference/c5c3/controlplane-crd.md#keystoneadoptionspec)
 > on the same ControlPlane, which projects
 > [`spec.adoption`](../reference/keystone/keystone-crd.md#adoptionspec) onto its
-> Keystone resource. **Phase 4 is a sketch** and is not implemented. The order
-> and the decisions under [Decisions](#decisions) were settled on 2026-12-10,
-> and [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the work.
+> Keystone resource. Phase 4 runs through
+> [`services.keystone.adoption.databaseMove`](../reference/c5c3/controlplane-crd.md#the-database-move)
+> and a gated change of `spec.infrastructure.cache`. The order and the
+> decisions under [Decisions](#decisions) were settled on 2026-12-10, and
+> [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the work.
 
 ## Motivation
 
@@ -115,12 +117,12 @@ are closed by phase 1**:
 
 Each phase is a spec transition on the same `ControlPlane` CR. The attach of
 phase 2 can be removed while the mode is External; every step from the switch
-to Managed on is one-way. The sketch proposes that an operator can stop at any
-phase and remain in a supported steady state; phases 1 to 3 are implemented,
-each transition behind its own admission gate. The move to phase 4 needs a
-migration gate of its own.
+to Managed on is one-way, except that a database move returns to the source
+until its switch. The sketch proposes that an operator can stop at any phase
+and remain in a supported steady state; all four phases are implemented, each
+transition behind its own admission gate.
 
-![Four phases of brownfield Keystone adoption: identity-only management, infrastructure attach and the Keystone takeover are implemented; the database and cache move is a sketch.](../diagrams/brownfield-keystone-adoption-phases.svg)
+![Four phases of brownfield Keystone adoption, all implemented: identity-only management, infrastructure attach, the Keystone takeover, and the database and cache move.](../diagrams/brownfield-keystone-adoption-phases.svg)
 
 For instructions on implementing phase 1, see the
 [Adopt an External Keystone guide](../guides/keystone/adopt-external-keystone.md).
@@ -130,7 +132,7 @@ For instructions on implementing phase 1, see the
 | 1 | Identity-only (service-less) | **Implemented** | App credentials, service accounts, catalog entries, secret rotation via K-ORC + OpenBao | Keystone API, database, admin password, all data |
 | 2 | Infrastructure attach | **Implemented** | Phase 1 and the coordinates of the existing database and cache (brownfield `host`/`servers` mode). Nothing is deployed | Keystone API, database, cache, admin password, key rotation |
 | 3 | Service takeover | **Implemented** | Phase 2 and the Keystone deployment on the existing database and cache with the existing Fernet keys, then key rotation and the admin password | Database, cache |
-| 4 | Database and cache move | Sketch | Everything. After this phase the ControlPlane does not differ from a greenfield one | Nothing |
+| 4 | Database and cache move | **Implemented** | Everything. After this phase the ControlPlane does not differ from a greenfield one | Nothing |
 
 Messaging (RabbitMQ) is modeled in the ControlPlane CRD, at
 [`spec.infrastructure.messaging`](../reference/c5c3/controlplane-crd.md#messagingspec)
@@ -410,36 +412,50 @@ single Keystone:
 
 ## Phase 4: database and cache move
 
-- **4a, database.** The database moves by replication: the `keystone` database
-  replicates into the managed MariaDB, its writes on the source stop, the
-  replica catches up, and Keystone switches to the new database. Before the
-  switch, the replication channel is stopped and removed by its connection
-  name (`STOP SLAVE '<conn>'; RESET SLAVE '<conn>' ALL`), on a direct
-  connection to the managed MariaDB pod that runs it. The managed MariaDB is a
-  Galera cluster and the channel exists on that one node only. Through MaxScale
-  or a cluster Service the statements can reach another node, and without the
-  name of a named channel they act on the default connection. In both cases
-  they succeed and the channel keeps running. A check follows:
-  `SHOW ALL SLAVES STATUS` returns no rows on every node of the managed
-  cluster, and 4b removes nothing on the source before that check passes, so
-  no later statement on the source reaches the managed copy. By default a
+**Implemented.** The database moves through
+[`services.keystone.adoption.databaseMove`](../reference/c5c3/controlplane-crd.md#the-database-move),
+which
+[reconcileDatabaseMove](../reference/c5c3/controlplane-reconciler.md#reconciledatabasemove)
+runs and reports on `DatabaseMoveReady`, and the cache through one gated
+change of `spec.infrastructure.cache`.
+
+- **4a, database.** One update replaces `spec.infrastructure.database.host`
+  with `clusterRef` and declares the move. Its `source` keeps the old
+  coordinates and names an account of the source MariaDB that may freeze it.
+  The webhook admits the declare only after the release of phase 3, when the
+  managed Keystone is the only writer. While the prefix provisions the managed
+  MariaDB, the Keystone child stays on the source. Both methods ship.
+  `Replication` seeds the managed MariaDB with a dump, replicates the
+  `keystone` database through a named GTID channel and freezes the source only
+  for the catch-up. `DumpRestore` freezes the source for the whole copy. A
+  person starts the cutover with `cutover: Proceed`. By default a
   Kolla-Ansible deployment runs one MariaDB cluster for the databases of all
-  its services, so the freeze covers the `keystone` database alone. The server-wide
-  `read_only` setting would stop the writes of every other service as well.
-  Token issue and validation continue through the short write freeze, as long
-  as the installation does not write to the database on login. Dump and restore
-  with a maintenance window is the simpler first step. The Keystone CRD and the
-  ControlPlane webhook both reject the change from `database.host` to
-  `database.clusterRef` today (see the
-  [ControlPlane validation rules](../reference/c5c3/controlplane-crd.md#validation-rules)),
-  so the cutover needs a gate. The database cutover is the second point where
-  going back ends.
+  its services, so the freeze takes the write access of Keystone's account on
+  the `keystone` database alone, where the server-wide `read_only` setting
+  would stop every other service as well, and it ends the account's sessions
+  from before the revoke. Token issue and validation continue through the
+  freeze as long as the installation does not write to the database on login.
+  After the catch-up the channel is stopped and removed by its connection name
+  (`STOP SLAVE '<conn>'; RESET SLAVE '<conn>' ALL`) on a direct connection to
+  the managed MariaDB pod that runs it, since through MaxScale or a cluster
+  Service the statements can reach another node, and `SHOW ALL SLAVES STATUS`
+  must return no rows on every pod. Only then does the reconciler record
+  `switchedAt`, the second point where going back ends, and move the Keystone
+  child to the managed database. The Keystone resource admits that change of
+  its database mode only for an adopted Keystone and runs its schema check
+  again on the new route. Before the switch, a return of
+  `spec.infrastructure.database` to the source undoes the move.
 - **4b, cache.** The cache holds no state that has to outlast the move, so
-  `cache.servers` changes to `cache.clusterRef` in one step. The ControlPlane
-  webhook rejects that change today. Afterwards, with the replication channel
-  gone, the existing Keystone and its `keystone` database are removed. A
-  MariaDB cluster or memcached that other services of the installation still
-  use stays.
+  `cache.servers` changes to `cache.clusterRef` in one update, which the
+  webhook admits once the database move completed. Afterwards the existing
+  Keystone and its `keystone` database can be removed; until then the source
+  keeps the frozen grant. A MariaDB cluster or memcached that other services
+  of the installation still use stays.
+
+Block 12 of the
+[`external-keystone` suite](../reference/testing/controlplane-e2e-tests.md#external-keystone)
+moves a Kolla-shaped fixture under load, by `Replication` on every run and by
+`DumpRestore` on the night.
 
 After phase 4 the ControlPlane does not differ from a greenfield one: it runs
 managed infrastructure and a managed Keystone, with scheduled key and password
@@ -475,5 +491,5 @@ here because phases 2–4 inherit them.
 The order of phases 2 to 4 and the decisions under [Decisions](#decisions)
 are settled, and [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the
 implementation. Phases 2 and 3 exist as `services.keystone.adoption` on the
-ControlPlane and `spec.adoption` on the Keystone resource. The API shape of the
-database cutover of phase 4 is still open.
+ControlPlane and `spec.adoption` on the Keystone resource, and phase 4 as the
+`databaseMove` block of that adoption and a gated change of the cache.

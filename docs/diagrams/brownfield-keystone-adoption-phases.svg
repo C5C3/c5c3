@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="380" viewBox="0 0 1600 380" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Four phases of brownfield Keystone adoption">
 <title>Brownfield Keystone adoption phases</title>
-<desc>Phase 1 identity-only management, phase 2 infrastructure attach and phase 3 Keystone takeover are implemented. Phase 4 database and cache move remains a sketch. Adoption runs on the same ControlPlane: the attach of phase 2 can be removed while the mode is External, and every step from the switch to Managed on is one-way; an operator can stop after any phase.</desc>
+<desc>Phase 1 identity-only management, phase 2 infrastructure attach, phase 3 Keystone takeover and phase 4 database and cache move are implemented. Adoption runs on the same ControlPlane: the attach of phase 2 can be removed while the mode is External, and every step from the switch to Managed on is one-way, except that a database move returns to the source until its switch; an operator can stop after any phase.</desc>
 <rect width="1600" height="380" fill="#F6F5F1"/>
 <text x="48" y="58" font-size="30" font-weight="700" fill="#2B3440">Brownfield Keystone adoption</text>
 <rect x="48" y="105" width="330" height="190" rx="12" fill="#E4F0E8" stroke="#4F8064" stroke-width="2"/>
@@ -21,17 +21,17 @@
 <text x="850" y="215" font-size="18" fill="#55606E">Run Keystone on the existing</text>
 <text x="850" y="240" font-size="18" fill="#55606E">database and keys, move the</text>
 <text x="850" y="265" font-size="18" fill="#55606E">traffic, stop the old Keystone.</text>
-<rect x="1218" y="105" width="330" height="190" rx="12" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="1240" y="142" font-size="18" font-weight="700" fill="#55606E">PHASE 4 · SKETCH</text>
+<rect x="1218" y="105" width="330" height="190" rx="12" fill="#E4F0E8" stroke="#4F8064" stroke-width="2"/>
+<text x="1240" y="142" font-size="18" font-weight="700" fill="#2B3440">PHASE 4 · IMPLEMENTED</text>
 <text x="1240" y="180" font-size="25" font-weight="700" fill="#2B3440">Database and cache</text>
-<text x="1240" y="215" font-size="18" fill="#55606E">Replicate the database, switch</text>
-<text x="1240" y="240" font-size="18" fill="#55606E">under a short write freeze,</text>
-<text x="1240" y="265" font-size="18" fill="#55606E">then move the cache.</text>
+<text x="1240" y="215" font-size="18" fill="#55606E">Move the database by replication</text>
+<text x="1240" y="240" font-size="18" fill="#55606E">or by dump and restore under a</text>
+<text x="1240" y="265" font-size="18" fill="#55606E">write freeze, then the cache.</text>
 <line x1="380" y1="200" x2="424" y2="200" stroke="#3A4452" stroke-width="3"/>
 <polygon points="438,200 422,192 422,208" fill="#3A4452"/>
 <line x1="770" y1="200" x2="814" y2="200" stroke="#3A4452" stroke-width="3"/>
 <polygon points="828,200 812,192 812,208" fill="#3A4452"/>
 <line x1="1160" y1="200" x2="1204" y2="200" stroke="#3A4452" stroke-width="3"/>
 <polygon points="1218,200 1202,192 1202,208" fill="#3A4452"/>
-<text x="48" y="342" font-size="18" fill="#55606E">Transitions on the same ControlPlane, one-way from the switch to Managed on. Each phase leaves a supported state; adoption can stop after any phase.</text>
+<text x="48" y="342" font-size="18" fill="#55606E">Transitions on the same ControlPlane, one-way from the switch to Managed on, except a database move before its switch. Adoption can stop after any phase.</text>
 </svg>
