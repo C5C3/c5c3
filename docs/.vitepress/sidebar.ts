@@ -38,6 +38,7 @@ const sidebar: DefaultTheme.Sidebar = [
       { text: 'Order Resources from a ControlPlane', link: '/guides/order-resources-from-a-controlplane' },
       { text: 'End-to-End SSO', link: '/guides/end-to-end-sso' },
       { text: 'Deploy to a Target Cluster', link: '/guides/deploy-to-a-target-cluster' },
+      { text: 'Build a Custom OpenStack Service Image', link: '/guides/build-a-custom-service-image' },
       {
         text: 'Keystone',
         collapsed: true,
