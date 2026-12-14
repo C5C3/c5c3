@@ -24,6 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -176,6 +178,18 @@ func TestHostDiscoveryJob(t *testing.T) {
 			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
 				LocalObjectReference: corev1.LocalObjectReference{Name: testNovaConfigMap},
 			}},
+		}))
+	})
+
+	// The pod security context is replaced after the shared builder ran, so
+	// the sysctls have to come after that replacement, beside the fsGroup.
+	t.Run("the pod carries the openstack fsGroup and the keepalive sysctls", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		discovery := hostDiscoveryJob(validNova(), testNovaConfigMap, "ghcr.io/c5c3/nova:running")
+
+		g.Expect(discovery.Spec.Template.Spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+			FSGroup: ptr.To(deployment.OpenStackUID),
+			Sysctls: database.KeepaliveSysctls(),
 		}))
 	})
 

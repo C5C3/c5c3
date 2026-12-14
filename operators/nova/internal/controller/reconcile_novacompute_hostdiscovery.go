@@ -18,6 +18,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
@@ -101,6 +102,8 @@ func hostDiscoveryJob(nova *novav1alpha1.Nova, configMapName, image string) *bat
 	discovery.Spec.ActiveDeadlineSeconds = ptr.To(hostDiscoveryDeadlineSeconds)
 	discovery.Spec.Template.Labels = componentLabels(nova, componentHostDiscovery)
 	discovery.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}
+	// After the line above, which replaces the whole pod security context.
+	database.ApplyKeepaliveSysctls(&discovery.Spec.Template.Spec)
 	return discovery
 }
 
