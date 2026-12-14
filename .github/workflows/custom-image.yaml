@@ -1,0 +1,291 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+---
+name: Custom image
+
+# Runs docs/guides/build-a-custom-service-image.md the way a downstream team
+# runs it on a fork: change a build input, regenerate the lock, build the
+# image, check it, and deploy it on the Quick Start (ControlPlane). Every row
+# of the matrix is one worked example under tests/e2e-custom-image/<example>/,
+# with an apply.sh that makes the change and a Chainsaw suite that deploys
+# the image.
+#
+# The build job runs the guide's commands on a GitHub-hosted runner, with the
+# Nix setup of the nix-lock-check job of build-images.yaml. It does not reuse
+# the unprivileged nixos/nix container of build-e2e-images, because
+# hack/nix-lock.sh has never run there. It regenerates the lock, checks that
+# the lock pins the example's version, builds the image, runs the image
+# contract check, the option catalog check and the upstream unit tests,
+# proves the version in the image, and hands the image tagged
+# localhost/<service>:<tag> to the e2e job as an artifact kept one day. A
+# lock regeneration or a check that fails fails the job before the upload,
+# and the e2e job does not run.
+#
+# The e2e job brings up the Quick Start (ControlPlane) on its own kind
+# cluster, on self-hosted like every e2e job: deploy-infra runs with
+# WITH_CONTROLPLANE=true and WITH_CONTROLPLANE_CR=true and nothing else, so
+# the operators come from the charts and images main published, what a
+# downstream team runs, and the bundled ControlPlane controlplane is applied.
+# The job loads the image into Docker and then into the kind node with the
+# guide's kind load docker-image. It runs the example's suite, which patches
+# services.keystone.image and patches it away again. It does not log in to
+# GHCR, because the published images pull anonymously.
+#
+# The night starts at 04:30 UTC, after flux-path.yaml's 02:45 start and
+# 90-minute wall. A red scheduled night files one tracking issue, "Scheduled
+# custom image run is red", or comments on the open one
+# (hack/ci-report-red-run.sh). Only the report job may write issues, and it
+# runs on a GitHub-hosted runner. A dispatch or pull request run never
+# reports.
+#
+# The pull_request trigger runs the flow for a change to the workflow, the
+# examples, the guide, the scripts it runs, or a build input of the keystone
+# image of 2026.1, so a change that breaks a fork turns its own pull request
+# red and updates the guide and the example in the same pull request. A
+# fork's pull request does not run the jobs.
+#
+# A workflow of its own rather than a job of ci.yaml, for the reason
+# flux-path.yaml gives: every ci.yaml job gates on pull_request or on the
+# changes resolver, and the night of ci.yaml runs the chaos jobs.
+# docs/reference/testing/custom-image-e2e-tests.md describes the run.
+
+"on":
+  schedule:
+    # Nightly at 04:30 UTC
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/custom-image.yaml'
+      - 'tests/e2e-custom-image/**'
+      - 'docs/guides/build-a-custom-service-image.md'
+      - 'hack/nix-lock.sh'
+      - 'scripts/apply-constraint-overrides.sh'
+      - 'hack/gen-option-catalog.sh'
+      - 'hack/ci-report-red-run.sh'
+      - 'hack/install-test-deps.sh'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'nix/lib/**'
+      - 'nix/base-requirements.txt'
+      - 'images/keystone/**'
+      - 'nix/locks/2026.1/keystone/**'
+      - 'patches/keystone/2026.1/**'
+      - 'releases/2026.1/**'
+      - 'overrides/2026.1/**'
+      - 'tests/container-images/verify_keystone.sh'
+      - 'tests/lib/assertions.sh'
+      - 'tests/lib/build_tools.sh'
+      - 'tests/lib/pymemcache.sh'
+      - 'tests/lib/uwsgi.sh'
+
+permissions:
+  contents: read
+
+# A newer push supersedes a pull request run. GitHub replaces a pending run
+# with the next one queued in its group, so a night has a group of its own: in
+# a shared one, a second dispatch would cancel a night waiting behind the first.
+concurrency:
+  group: custom-image-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# bash -eo pipefail, so a failed ./result in front of a pipe fails its step.
+defaults:
+  run:
+    shell: bash
+
+env:
+  # Kind cluster name, as in the e2e workflows ci.yaml calls.
+  KIND_CLUSTER: cobaltcore
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        include:
+          - example: constraint-override
+            service: keystone
+            release: "2026.1"
+            tag: 2026.1-custom1
+            distribution: werkzeug
+            version: 3.1.8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The GitHub token lifts the API rate limit of the source prefetches.
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      # The flake sees tracked or staged files only.
+      - name: Apply the example
+        env:
+          MATRIX_EXAMPLE: ${{ matrix.example }}
+        run: |
+          bash "tests/e2e-custom-image/${MATRIX_EXAMPLE}/apply.sh"
+          git add -A
+      - name: Regenerate the lock
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+        run: |
+          nix develop .#lock-tools --command bash hack/nix-lock.sh "$MATRIX_SERVICE" "$MATRIX_RELEASE"
+          git add -A
+      - name: Check the lock
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+          MATRIX_DISTRIBUTION: ${{ matrix.distribution }}
+          MATRIX_VERSION: ${{ matrix.version }}
+        run: |
+          got="$(awk -v name="name = \"${MATRIX_DISTRIBUTION}\"" '$0 == name { getline; print; exit }' \
+            "nix/locks/${MATRIX_RELEASE}/${MATRIX_SERVICE}/uv.lock")"
+          if [ "$got" != "version = \"${MATRIX_VERSION}\"" ]; then
+            echo "::error::the regenerated lock does not pin ${MATRIX_DISTRIBUTION} ${MATRIX_VERSION}"
+            exit 1
+          fi
+          echo "nix/locks/${MATRIX_RELEASE}/${MATRIX_SERVICE}/uv.lock pins ${MATRIX_DISTRIBUTION} ${MATRIX_VERSION}"
+      - name: Build and load the image
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+        run: |
+          nix build ".#${MATRIX_SERVICE}-${MATRIX_RELEASE//./_}-image" --print-build-logs
+          ./result | docker load
+      - name: Verify the image contract
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+        run: bash "tests/container-images/verify_${MATRIX_SERVICE}.sh" "${MATRIX_SERVICE}:${MATRIX_RELEASE}"
+      - name: Check the option catalog
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+        run: hack/gen-option-catalog.sh --check "$MATRIX_SERVICE" "$MATRIX_RELEASE" "${MATRIX_SERVICE}:${MATRIX_RELEASE}"
+      - name: Run the unit tests
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+        run: nix build ".#checks.x86_64-linux.${MATRIX_SERVICE}-${MATRIX_RELEASE//./_}-tests" --print-build-logs
+      - name: Prove the change in the image
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+          MATRIX_DISTRIBUTION: ${{ matrix.distribution }}
+          MATRIX_VERSION: ${{ matrix.version }}
+        run: |
+          got="$(docker run --rm "${MATRIX_SERVICE}:${MATRIX_RELEASE}" \
+            python -c "import importlib.metadata as m; print(m.version('${MATRIX_DISTRIBUTION}'))")"
+          if [ "$got" != "$MATRIX_VERSION" ]; then
+            echo "::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} carries ${MATRIX_DISTRIBUTION} ${got}, not ${MATRIX_VERSION}"
+            exit 1
+          fi
+          echo "${MATRIX_SERVICE}:${MATRIX_RELEASE} carries ${MATRIX_DISTRIBUTION} ${MATRIX_VERSION}"
+      - name: Tag and save the image
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+          MATRIX_TAG: ${{ matrix.tag }}
+        run: |
+          docker tag "${MATRIX_SERVICE}:${MATRIX_RELEASE}" "localhost/${MATRIX_SERVICE}:${MATRIX_TAG}"
+          docker save -o custom-image.tar "localhost/${MATRIX_SERVICE}:${MATRIX_TAG}"
+      - name: Upload the image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: custom-image-${{ matrix.example }}
+          path: custom-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  e2e:
+    needs: build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork != true
+    runs-on: self-hosted
+    timeout-minutes: 75
+    strategy:
+      matrix:
+        include:
+          - example: constraint-override
+            service: keystone
+            release: "2026.1"
+            tag: 2026.1-custom1
+            distribution: werkzeug
+            version: 3.1.8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Create kind cluster
+        uses: ./.github/actions/create-kind-cluster
+        with:
+          cluster-name: ${{ env.KIND_CLUSTER }}
+          config: hack/kind-config.yaml
+      # The Quick Start (ControlPlane) on port 443, with its bundled CR. The
+      # operator path is deploy-infra's default, the one a downstream team
+      # runs.
+      - name: Setup E2E infrastructure
+        uses: ./.github/actions/setup-e2e-infra
+        env:
+          WITH_CONTROLPLANE: "true"
+          WITH_CONTROLPLANE_CR: "true"
+      - name: Download the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: custom-image-${{ matrix.example }}
+      - name: Load the image into kind
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_TAG: ${{ matrix.tag }}
+        run: |
+          docker load -i custom-image.tar
+          kind load docker-image "localhost/${MATRIX_SERVICE}:${MATRIX_TAG}" --name "${KIND_CLUSTER}"
+      - name: Run the suite
+        env:
+          MATRIX_EXAMPLE: ${{ matrix.example }}
+        run: |
+          mkdir -p _output/reports
+          chainsaw test --config tests/e2e/chainsaw-config.yaml "tests/e2e-custom-image/${MATRIX_EXAMPLE}/"
+      - name: Dump diagnostic info
+        if: failure()
+        run: hack/ci-dump-diagnostics.sh
+        env:
+          OPERATOR: c5c3
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: custom-image-${{ matrix.example }}-junit-report
+          path: _output/reports/
+          retention-days: 14
+      # Last step of the job, so the dump above still had a cluster to read.
+      # Never fails the job (see hack/ci-delete-kind-cluster.sh).
+      - name: Delete kind cluster
+        if: always()
+        run: hack/ci-delete-kind-cluster.sh
+
+  report:
+    needs: [build, e2e]
+    if: always() && github.event_name == 'schedule' && (needs.build.result != 'success' || needs.e2e.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # No summary file: the body points at the run log.
+      - name: Report the red night
+        run: hack/ci-report-red-run.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPORT_TITLE: Scheduled custom image run is red
+          REPORT_RESULT: build ${{ needs.build.result }}, e2e ${{ needs.e2e.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT_SHA: ${{ github.sha }}

@@ -45,61 +45,6 @@ SETUP_STEP="Setup E2E infrastructure"
 REPORT_STEP="Report the red night"
 
 # ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-# step_heads <file> <job> — Echo each step of the job in order: the name of a
-# named step, the action without its pin of an unnamed `- uses:` step.
-step_heads() {
-  CI_YAML="$1" job_block "$2" | sed -n -e 's/^      - name: //p' -e 's/^      - uses: \([^@]*\)@.*/\1/p'
-}
-
-# step_env <file> <job> <step> — Echo the entries of the step's env block.
-step_env() {
-  CI_YAML="$1" job_step "$2" "$3" | awk '
-    /^        env:$/ { in_env = 1; next }
-    in_env && /^          / { print; next }
-    in_env { exit }
-  '
-}
-
-# pull_request_paths <file> — Echo the paths filter of the pull_request trigger.
-pull_request_paths() {
-  awk '
-    /^  pull_request:$/ { in_pr = 1; next }
-    in_pr && /^    paths:$/ { in_paths = 1; next }
-    in_paths && /^      - / { print; next }
-    in_pr && /^  [^ ]/ { exit }
-    in_paths { exit }
-  ' "$1"
-}
-
-# top_level_permissions <file> — Echo the entries of the workflow's
-# permissions block.
-top_level_permissions() {
-  awk '/^permissions:$/ { p = 1; next } p && /^[^ ]/ { exit } p' "$1"
-}
-
-# fails_on <check> <file> — Run the check against <file> on counters of its
-# own, quietly, and echo how many of its assertions failed. fail, which every
-# assertion of tests/lib/bats/common.bash calls when it fails, counts instead
-# of reporting. Called in $( ), so errexit is off and the check runs to its
-# end.
-fails_on() {
-  (
-    failed="$BATS_TEST_TMPDIR/fails_on.failed"
-    : >"$failed"
-    fail() {
-      [ "$#" -gt 0 ] || cat >/dev/null
-      echo x >>"$failed"
-      return 1
-    }
-    "$1" "$2" >/dev/null
-    wc -l <"$failed" | tr -d ' '
-  )
-}
-
-# ---------------------------------------------------------------------------
 # Checks: each takes the workflow file, so it runs on the real file and on
 # the scratch copies below.
 # ---------------------------------------------------------------------------
