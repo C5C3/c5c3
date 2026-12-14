@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Update of the adoption-fields CR after 52 that moves spec.database back from
+# the managed clusterRef mode to the brownfield host mode. The CEL transition
+# rule on KeystoneSpec answers before the validating webhook with "database
+# mode is immutable; only an adopted Keystone moves from spec.database.host to
+# spec.database.clusterRef".
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: adoption-fields
+spec:
+  deployment:
+    replicas: 3
+  image:
+    repository: ghcr.io/c5c3/keystone
+    tag: "2026.1"
+  database:
+    clusterRef: null
+    host: db.example.com
+    port: 3306
+    database: keystone
+    secretRef:
+      name: keystone-db
+  cache:
+    backend: dogpile.cache.pymemcache
+    servers:
+    - "mc:11211"
+  fernet:
+    rotationSchedule: "0 0 * * 0"
+    maxActiveKeys: 3
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+  adoption:
+    installedRelease: "2026.1"
+    fernetKeysSecretRef:
+      name: kolla-fernet-keys

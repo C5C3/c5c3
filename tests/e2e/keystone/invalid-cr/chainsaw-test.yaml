@@ -553,15 +553,15 @@ spec:
             (contains($error, 'spec.podDisruptionBudget.minAvailable')): true
             (contains($error, 'allows no voluntary eviction')): true
   # ── Adoption (spec.adoption, #1948) ────────────────────────────────────
-  # An adopted Keystone on a managed database must be rejected by the CEL rule
-  # on KeystoneSpec, which answers before the webhook twin.
+  # An adopted Keystone created on a managed database must be rejected by the
+  # validating webhook (webhook-only).
   - try:
     - apply:
         file: 44-adoption-managed-database.yaml
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'spec')): true
+            (contains($error, 'spec.database.clusterRef')): true
             (contains($error, 'adoption requires the brownfield database mode (spec.database.host)')): true
   # An image tag whose release differs from spec.adoption.installedRelease
   # while key rotation is Paused must be rejected by the validating webhook
@@ -597,9 +597,11 @@ spec:
   # The adopted base CR (48) is admitted, then three UPDATEs of it are
   # rejected: a changed installedRelease (49) and the removal of spec.adoption
   # (50) by the CEL transition rules, and enabling password rotation while the
-  # key rotation is Paused (51) by the validating webhook. The base names no
-  # existing import Secret, so the operator holds it on KeyImportPending with
-  # no Job and no PushSecret, and the ephemeral namespace tears down cleanly.
+  # key rotation is Paused (51) by the validating webhook. The move of its
+  # database to clusterRef (52) is admitted and the move back (53) is rejected
+  # by the CEL transition rule on KeystoneSpec. The base names no existing
+  # import Secret, so the operator holds it on KeyImportPending with no Job
+  # and no PushSecret, and the ephemeral namespace tears down cleanly.
   - try:
     # Base CR must be admitted (no expect → success expected).
     - apply:
@@ -625,3 +627,14 @@ spec:
             ($error != null): true
             (contains($error, 'spec.passwordRotation.enabled')): true
             (contains($error, 'requires spec.adoption.keyRotation Released')): true
+    # The move to the managed database must be admitted (no expect → success
+    # expected).
+    - apply:
+        file: 52-adoption-database-moved.yaml
+    - apply:
+        file: 53-adoption-database-returned.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec')): true
+            (contains($error, 'database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef')): true

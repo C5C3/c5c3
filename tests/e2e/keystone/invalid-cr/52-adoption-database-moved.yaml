@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Update of the adoption-fields base CR that moves spec.database from the
+# brownfield host mode to the managed clusterRef mode. An adopted Keystone is
+# the one Keystone whose database mode may change, in this direction only, so
+# the update must be ADMITTED. The Secret keystone-db does not exist, so the
+# operator creates no MariaDB Database, User or Grant for the new mode.
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: adoption-fields
+spec:
+  deployment:
+    replicas: 3
+  image:
+    repository: ghcr.io/c5c3/keystone
+    tag: "2026.1"
+  database:
+    clusterRef:
+      name: openstack-db
+    host: null
+    port: null
+    database: keystone
+    secretRef:
+      name: keystone-db
+  cache:
+    backend: dogpile.cache.pymemcache
+    servers:
+    - "mc:11211"
+  fernet:
+    rotationSchedule: "0 0 * * 0"
+    maxActiveKeys: 3
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+  adoption:
+    installedRelease: "2026.1"
+    fernetKeysSecretRef:
+      name: kolla-fernet-keys

@@ -1733,28 +1733,43 @@ func adoptionUpdateOnly(
 	return c.Update(ctx, got)
 }
 
-// TestIntegration_CRD_CELOnly_AdoptionRequiresHostDatabase pins the rule that
-// keeps an adopted Keystone off a managed database: adoption runs on the
-// database the existing Keystone owns, which spec.database.host names.
-func TestIntegration_CRD_CELOnly_AdoptionRequiresHostDatabase(t *testing.T) {
+// TestIntegration_CRD_CELOnly_AdoptedDatabaseMove pins the database-mode
+// transition rule on KeystoneSpec against an API server with NO validating
+// webhook: an adopted Keystone moves from spec.database.host to
+// spec.database.clusterRef, and the move back is rejected. Without the webhook
+// the API server admits an adopted Keystone created with clusterRef, which is
+// the base of the rejected direction.
+func TestIntegration_CRD_CELOnly_AdoptedDatabaseMove(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
-	g := NewGomegaWithT(t)
 	c, ctx, _ := setupEnvTestNoWebhook(t)
 
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-celonly-adoption-db-"}}
-	g.Expect(c.Create(ctx, ns)).To(Succeed())
+	toClusterRef := func(k *Keystone) {
+		k.Spec.Database.Host = ""
+		k.Spec.Database.Port = 0
+		k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+	}
 
-	k := validIntegrationAdoptedKeystone("adopted-managed", ns.Name)
-	k.Spec.Database.Host = ""
-	k.Spec.Database.Port = 0
-	k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
-	err := c.Create(ctx, k)
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got: %v", err)
-	g.Expect(err.Error()).To(ContainSubstring("adoption requires the brownfield database mode (spec.database.host)"))
+	t.Run("host to clusterRef", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		err := adoptionUpdateOnly(t, ctx, c, "test-celonly-adoption-db-",
+			validIntegrationAdoptedKeystone("adopted", ""), toClusterRef)
+		g.Expect(err).NotTo(HaveOccurred(), "an adopted Keystone moves to a managed database")
+	})
 
-	host := validIntegrationAdoptedKeystone("adopted-host", ns.Name)
-	g.Expect(c.Create(ctx, host)).To(Succeed(), "an adopted Keystone on spec.database.host is admitted")
+	t.Run("clusterRef to host", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		base := validIntegrationAdoptedKeystone("adopted", "")
+		toClusterRef(base)
+		err := adoptionUpdateOnly(t, ctx, c, "test-celonly-adoption-db-", base, func(k *Keystone) {
+			k.Spec.Database.ClusterRef = nil
+			k.Spec.Database.Host = "mariadb.example.com"
+			k.Spec.Database.Port = 3306
+		})
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got: %v", err)
+		g.Expect(err.Error()).To(ContainSubstring(
+			"database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef"))
+	})
 }
 
 // TestIntegration_CRD_CELOnly_AdoptionKeyRotationDefaultsToPaused pins the
@@ -1920,6 +1935,42 @@ func TestIntegration_WebhookRejectsAdoptionTransitions(t *testing.T) {
 		g.Expect(err).To(HaveOccurred())
 		g.Expect(err.Error()).To(ContainSubstring(
 			"the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused"))
+	})
+
+	t.Run("managed database on create", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-webhook-adoption-"}}
+		g.Expect(c.Create(ctx, ns)).To(Succeed())
+		k := validIntegrationAdoptedKeystone("adopted", ns.Name)
+		k.Spec.Database.Host = ""
+		k.Spec.Database.Port = 0
+		k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+		err := c.Create(ctx, k)
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring("adoption requires the brownfield database mode (spec.database.host)"))
+	})
+
+	t.Run("database moves and stays", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-webhook-adoption-"}}
+		g.Expect(c.Create(ctx, ns)).To(Succeed())
+		k := validIntegrationAdoptedKeystone("adopted", ns.Name)
+		g.Expect(c.Create(ctx, k)).To(Succeed())
+
+		got := &Keystone{}
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: "adopted", Namespace: ns.Name}, got)).To(Succeed())
+		got.Spec.Database.Host = ""
+		got.Spec.Database.Port = 0
+		got.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+		g.Expect(c.Update(ctx, got)).To(Succeed(), "an adopted Keystone moves to a managed database")
+
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: "adopted", Namespace: ns.Name}, got)).To(Succeed())
+		got.Spec.Database.ClusterRef = nil
+		got.Spec.Database.Host = "mariadb.example.com"
+		got.Spec.Database.Port = 3306
+		err := c.Update(ctx, got)
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring("database mode is immutable"))
 	})
 
 	t.Run("released then paused", func(t *testing.T) {

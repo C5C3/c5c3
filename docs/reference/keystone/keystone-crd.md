@@ -156,7 +156,7 @@ status:
 | `fernet` | [`FernetSpec`](#fernetspec) | No | See below | Fernet key rotation configuration. |
 | `credentialKeys` | [`CredentialKeysSpec`](#credentialkeysspec) | No | See below | Credential-key rotation configuration. Drives the per-CR CronJob that rotates and `credential_migrate`s the credential keys used for encrypting application credentials. |
 | `passwordRotation` | [`*PasswordRotationSpec`](#passwordrotationspec) | No | `nil` (feature off) | Optionally enables scheduled rotation of the admin password. Day-2 rotation lives at the spec root beside the fernet/credential key rotation config. Nil leaves the feature off and the PasswordRotation sub-reconciler is a clean no-op. |
-| `adoption` | [`*AdoptionSpec`](#adoptionspec) | No | `nil` | Takes over the database and the keys of an existing Keystone, such as one Kolla-Ansible deployed. Requires the brownfield database mode (`spec.database.host`). Set at creation or never: the API server rejects an update that adds or removes the block. While its `keyRotation` is `Paused` the operator imports the keys, gates the first `db_sync` on a schema check, and runs no bootstrap Job. |
+| `adoption` | [`*AdoptionSpec`](#adoptionspec) | No | `nil` | Takes over the database and the keys of an existing Keystone, such as one Kolla-Ansible deployed. Created on the brownfield database mode (`spec.database.host`); an update may move it to `spec.database.clusterRef` once, never back. Set at creation or never: the API server rejects an update that adds or removes the block. While its `keyRotation` is `Paused` the operator imports the keys, gates the first `db_sync` on a schema check, and runs no bootstrap Job. |
 | `trustFlush` | [`*TrustFlushSpec`](#trustflushspec) | No | `{schedule: "0 * * * *", suspend: false}` (materialized by the defaulting webhook) | Trust flush CronJob configuration. Default-on: when the field is omitted, the defaulting webhook populates an hourly schedule so `keystone-manage trust_flush` runs by default; there is no nil-back path on a webhook-enabled cluster (a `kubectl patch ... 'spec/trustFlush'='null'` round-trips through admission and is re-materialized). To pause without deleting the CronJob, set `suspend: true` — the resource and `TrustFlushReady=True` condition are preserved. |
 | `federation` | [`*FederationSpec`](#federationspec) | No | `nil` | Federation sidecar knobs (the proxy image and its resources). Federation activates by attaching an OIDC [`KeystoneIdentityBackend`](./identity-backend-crd.md), not by this block. |
 | `bootstrap` | [`BootstrapSpec`](#bootstrapspec) | Yes | — | Initial Keystone bootstrap parameters. |
@@ -282,7 +282,6 @@ validating webhook is unavailable.
 | `spec.database` | `!has(self.credentialsMode) \|\| self.credentialsMode != 'Dynamic' \|\| has(self.clusterRef)` | "credentialsMode Dynamic requires clusterRef (managed mode)" |
 | `spec.database` | `!has(self.tls) \|\| self.tls.mode == '' \|\| self.tls.mode == 'disabled' \|\| (self.tls.caBundleSecretRef.name != '' && self.tls.clientCertSecretRef.name != '')` | "when database.tls is enabled (mode is neither empty nor 'disabled'), both database.tls.caBundleSecretRef.name and database.tls.clientCertSecretRef.name must be set" |
 | `spec.database` | `self.database == oldSelf.database` (UPDATE only) | "database name is immutable" |
-| `spec.database` | `has(self.clusterRef) == has(oldSelf.clusterRef)` (UPDATE only) | "database mode (managed clusterRef vs brownfield host) is immutable" |
 | `spec.database.tls.mode` | Enum: `disabled`, `prefer`, `require`, `verify-ca`, `verify-full` | — |
 | `spec.bootstrap.adminUser` | `self == oldSelf` (UPDATE only) | "bootstrap.adminUser is immutable" |
 | `spec.bootstrap.region` | `self == oldSelf` (UPDATE only) | "bootstrap.region is immutable" |
@@ -305,7 +304,7 @@ validating webhook is unavailable.
 | `spec` | `has(self.targetClusterRef) == has(oldSelf.targetClusterRef)` (UPDATE only) | "targetClusterRef is immutable" |
 | `spec` | `!has(self.targetClusterRef) \|\| !has(oldSelf.targetClusterRef) \|\| self.targetClusterRef.name == oldSelf.targetClusterRef.name` (UPDATE only) | "targetClusterRef is immutable" |
 | `spec` | `has(self.adoption) == has(oldSelf.adoption)` (UPDATE only) | "adoption cannot be added or removed after creation" |
-| `spec` | `!has(self.adoption) \|\| !has(self.database.clusterRef)` | "adoption requires the brownfield database mode (spec.database.host)" |
+| `spec` | `has(self.database.clusterRef) == has(oldSelf.database.clusterRef) \|\| (has(self.adoption) && has(self.database.clusterRef))` (UPDATE only) | "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef" |
 | `spec.adoption` | `self.installedRelease == oldSelf.installedRelease` (UPDATE only) | "adoption.installedRelease is immutable" |
 | `spec.adoption` | `self.fernetKeysSecretRef == oldSelf.fernetKeysSecretRef` (UPDATE only) | "adoption.fernetKeysSecretRef is immutable" |
 | `spec.adoption` | `has(self.credentialKeysSecretRef) == has(oldSelf.credentialKeysSecretRef) && (!has(self.credentialKeysSecretRef) \|\| self.credentialKeysSecretRef == oldSelf.credentialKeysSecretRef)` (UPDATE only) | "adoption.credentialKeysSecretRef is immutable" |
@@ -1723,6 +1722,7 @@ the database. An adopted Keystone that bypassed the webhook with
 | `observedGeneration` | `int64` | The `.metadata.generation` the controller last reconciled, so a stale status is distinguishable from one reflecting the current spec without scanning conditions. |
 | `endpoint` | `string` | Keystone API endpoint URL (set by the controller when ready). Defaults to `http://{name}.{namespace}.svc.cluster.local:5000/v3`. |
 | `installedRelease` | `string` | OpenStack release version currently deployed. Set by the controller after a successful `db_sync`; reflects the value extracted from `spec.image.tag`. An image without a tag leaves it untouched, because a digest alone names no release. |
+| `adoptedDatabaseRoute` | `string` | The database route on which the schema check of an adopted Keystone last passed: `host/<host>:<port>/<database>` in the brownfield mode, `cluster/<clusterRef.name>/<database>` in the managed mode. The controller runs the check again when the route of `spec.database` differs from it. Empty for a Keystone without `spec.adoption`. |
 | `installedImage` | `string` | The `spec.image` reference whose `db_sync` last completed: `repository:tag`, or `repository@digest` when a digest is pinned. Set after every completed `db_sync` and schema check and in the pass whose contract Job completes an upgrade; an aborted upgrade leaves it. A release bump of `spec.image.tag` that leaves `spec.image` equal to it is refused with `ImageReleaseMismatch` (see [Pinning the Image by Digest](./keystone-upgrade-flow.md#pinning-the-image-by-digest)). |
 | `targetRelease` | `string` | Upgrade target release during an active upgrade. Set while `upgradePhase` is one of `Expanding`/`Migrating`/`RollingUpdate`/`Contracting`; cleared after `Contracting` completes. |
 | `upgradePhase` | [`UpgradePhase`](#upgradephase) | Current phase of an active database upgrade. Empty outside upgrades. |
@@ -1864,7 +1864,11 @@ and Jobs; changing the operator default has it on every CR that names no
 
 Exactly one of `clusterRef` or `host` must be set (enforced by CEL validation).
 The database name and the `clusterRef` ↔ `host` mode are immutable after create
-(CEL transition rules, evaluated only on UPDATE).
+(CEL transition rules, evaluated only on UPDATE), with one exception: an adopted
+Keystone moves from `host` to `clusterRef`, never back. The c5c3 `ControlPlane`
+makes that change once it has copied the data into the managed MariaDB, and the
+controller then runs the adopted schema check on the new route before the
+Deployment rolls.
 
 #### Managed database routes
 
@@ -2287,7 +2291,8 @@ single `apierrors.NewInvalid` error. It does **not** short-circuit on the first 
 | Jobs node placement | `spec.jobs.nodeSelector`, `spec.jobs.tolerations[i]` | as above | The node selector and toleration rules above, applied to `spec.jobs`. |
 | Federation proxy request exceeds limit | `spec.federation.proxyResources.requests.<resource>` | `field.Invalid` | A request of the `federation-proxy` sidecar exceeds its limit. |
 | Release floor | `spec.image.tag` | `field.Invalid` | The tag parses as an OpenStack release below `2026.1`, the oldest this operator version supports, on create or when an update changes the tag: `must be 2026.1 or later: this operator version no longer supports OpenStack releases below 2026.1`. An update that keeps a below-floor tag is admitted with the warning `spec.image.tag "2025.2" is below 2026.1, the oldest OpenStack release this operator version supports; the unchanged value is admitted, but the operator renders the 2026.1 configuration for it. Set spec.image.tag to 2026.1 or later.` A digest-only image or a tag that names no release (`latest`) is skipped. Webhook-only: the floor moves with the operator version, so no CRD pattern carries it. |
-| Adoption database mode | `spec.database.clusterRef` | `field.Invalid` | `spec.adoption` is set together with `spec.database.clusterRef` (`adoption requires the brownfield database mode (spec.database.host)`). Defense-in-depth alongside the CEL XValidation rule on the spec root. |
+| Adoption database mode | `spec.database.clusterRef` | `field.Invalid` | Create only: `spec.adoption` is set together with `spec.database.clusterRef` (`adoption requires the brownfield database mode (spec.database.host)`). **Webhook-only.** An update reaches the managed mode through the database-mode transition rule. |
+| Database mode transition | `spec.database` | `field.Forbidden` | Update only: the mode changes from `spec.database.clusterRef` to `spec.database.host`, or from `host` to `clusterRef` on a Keystone without `spec.adoption` (`database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef`). Defense-in-depth alongside the CEL transition rule on the spec root. |
 | Adoption starts Paused | `spec.adoption.keyRotation` | `field.Invalid` | Create only: `keyRotation` is `Released` (`an adopted Keystone starts with key rotation Paused`). Webhook-only: an update to `Released` is the release itself. |
 | Adoption release | `spec.image.tag` | `field.Invalid` | While `spec.adoption.keyRotation` is `Paused`, on create and on every update: the tag is missing, names no release (`latest`, a digest alone), or names a release other than `spec.adoption.installedRelease` (`the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused`). The tag is parsed with `release.ParseRelease`, so `2026.1-p1` matches `2026.1`. Webhook-only. The exported `ValidateAdoptionRelease` holds the rule, and the reconciler repeats it before the schema check (`AdoptedReleaseMismatch`). After the release, the existing upgrade rules apply. |
 | Adoption password rotation | `spec.passwordRotation.enabled` | `field.Forbidden` | `spec.adoption` is set, `spec.adoption.keyRotation` is not `Released`, and `enabled` is `true` (`password rotation on an adopted Keystone requires spec.adoption.keyRotation Released: the adopted Keystone applies a changed admin password only after the release`). Webhook-only. The reconciler creates no rotation resource for such an object and sets `PasswordRotationReady=False` with reason `AdoptedKeystone`. |
@@ -2374,7 +2379,7 @@ All integration tests use the `//go:build integration` tag and call
 | `TestIntegration_CELRejectsMaxActiveKeysBelowMinimum` | Minimum constraint | `fernet.maxActiveKeys = 1` (below minimum of 3; 0 is defaulted to 3 by webhook) | Invalid/Forbidden |
 | `TestIntegration_CELRejectsPolicyOverridesEmpty` | Policy source required | `policyOverrides` set with neither `rules` nor `configMapRef` | Invalid/Forbidden containing "policyOverrides" |
 | `TestIntegration_CELRejectsPolicyRuleEmptyValue` | Non-empty rule values | `policyOverrides.rules` with a rule whose value is the empty string | Invalid/Forbidden containing "policyOverrides" |
-| `TestIntegration_CRD_CELOnly_AdoptionRequiresHostDatabase` | Adoption needs host mode | `spec.adoption` with `database.clusterRef`, on an API server without the webhook | Invalid containing "adoption requires the brownfield database mode (spec.database.host)" |
+| `TestIntegration_CRD_CELOnly_AdoptedDatabaseMove` | Adopted database move | An adopted Keystone moves from `database.host` to `database.clusterRef` and back, on an API server without the webhook | The move is admitted; the move back is Invalid containing "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef" |
 | `TestIntegration_CRD_CELOnly_AdoptionTransitions` | Adoption transitions | Adding or removing `spec.adoption`, changing `installedRelease`, `fernetKeysSecretRef` or `credentialKeysSecretRef`, and `keyRotation` from `Released` to `Paused`, without the webhook; `Paused` to `Released` is admitted | Invalid containing the message of each rule |
 
 **Admission pipeline note:** In Kubernetes, the admission order is: mutating webhooks
@@ -2403,7 +2408,7 @@ exercise the CRD schema constraints.
 | `TestIntegration_ResourcesRequestExceedsLimitRejected` | Request must not exceed limit | `spec.deployment.resources` with CPU request 1000m > limit 500m | Invalid/Forbidden containing "resources". |
 | `TestIntegration_UWSGIProcessesBelowMinimumRejected` | Processes minimum | `spec.uwsgi.processes` below minimum (bypassing defaulting) | Invalid/Forbidden containing "uwsgi". |
 | `TestIntegration_UWSGIThreadsBelowMinimumRejected` | Threads minimum | `spec.uwsgi.threads` below minimum (bypassing defaulting) | Invalid/Forbidden containing "uwsgi". |
-| `TestIntegration_WebhookRejectsAdoptionTransitions` | Adoption webhook rules | `keyRotation: Released` at creation, a tag release other than `installedRelease`, and `keyRotation` from `Released` back to `Paused` | Invalid containing the message of each rule. |
+| `TestIntegration_WebhookRejectsAdoptionTransitions` | Adoption webhook rules | `keyRotation: Released` at creation, a tag release other than `installedRelease`, `database.clusterRef` at creation, `keyRotation` from `Released` back to `Paused`, and the database moved back from `clusterRef` to `host` | Invalid containing the message of each rule; the move from `host` to `clusterRef` is admitted. |
 
 ### Chainsaw E2E Tests
 
@@ -2440,7 +2445,7 @@ is pinned by a Chainsaw step.
 | `policy-overrides-empty-rule-value-rejected` | `13-policy-overrides-empty-rule-value.yaml` | Non-empty rule values | Error containing "spec.policyOverrides" and "policy rule value must not be empty" |
 | `immutable-base-accepted` | `13-immutable-base.yaml` | Valid base CR for the update-rejection cases (applied first) | None (must succeed) |
 | `immutable-database-name-rejected` | `14-immutable-database-name.yaml` | `spec.database.database` immutable on UPDATE | Error containing "database" and "immutable" |
-| `immutable-database-mode-rejected` | `15-immutable-database-mode.yaml` | `spec.database` mode (clusterRef ↔ host) immutable on UPDATE | Error containing "database mode" and "immutable" |
+| `immutable-database-mode-rejected` | `15-immutable-database-mode.yaml` | `spec.database` mode (host to clusterRef) immutable on UPDATE without `spec.adoption` | Error containing "database mode" and "immutable" |
 | `immutable-adminuser-rejected` | `16-immutable-adminuser.yaml` | `spec.bootstrap.adminUser` immutable on UPDATE | Error containing "adminUser" and "immutable" |
 | `immutable-region-rejected` | `17-immutable-region.yaml` | `spec.bootstrap.region` immutable on UPDATE | Error containing "region" and "immutable" |
 | `image-empty-tag-rejected` | `13-image-empty-tag.yaml` | ImageSpec.Tag Pattern | Error containing "image.tag" |
@@ -2469,7 +2474,7 @@ is pinned by a Chainsaw step.
 | `pdb-both-set-rejected` | `41-pdb-both-set.yaml` | `podDisruptionBudget` sets one field (CEL) | Error containing "spec.podDisruptionBudget" and "exactly one of minAvailable or maxUnavailable must be set" |
 | `pdb-malformed-value-rejected` | `42-pdb-malformed-value.yaml` | `podDisruptionBudget` value (webhook-only) | Error containing "spec.podDisruptionBudget.maxUnavailable" and "must be a non-negative integer or a percentage" |
 | `pdb-blocks-drain-rejected` | `43-pdb-blocks-drain.yaml` | `podDisruptionBudget` allows an eviction at the lower replica bound (webhook-only) | Error containing "spec.podDisruptionBudget.minAvailable" and "allows no voluntary eviction" |
-| `adoption-managed-database-rejected` | `44-adoption-managed-database.yaml` | Adoption requires the brownfield database mode (CEL) | Error containing "spec" and "adoption requires the brownfield database mode (spec.database.host)" |
+| `adoption-managed-database-rejected` | `44-adoption-managed-database.yaml` | An adopted Keystone is created on the brownfield database mode (webhook-only) | Error containing "spec.database.clusterRef" and "adoption requires the brownfield database mode (spec.database.host)" |
 | `adoption-release-mismatch-rejected` | `45-adoption-release-mismatch.yaml` | Tag release equals `installedRelease` while `Paused` (webhook-only) | Error containing "spec.image.tag" and "the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused" |
 | `adoption-starts-released-rejected` | `46-adoption-starts-released.yaml` | An adopted Keystone starts `Paused` (webhook-only) | Error containing "spec.adoption.keyRotation" and "an adopted Keystone starts with key rotation Paused" |
 | `adoption-password-rotation-rejected` | `47-adoption-password-rotation.yaml` | No password rotation on an adopted Keystone while `Paused` (webhook-only) | Error containing "spec.passwordRotation.enabled" and "requires spec.adoption.keyRotation Released" |
@@ -2477,6 +2482,8 @@ is pinned by a Chainsaw step.
 | `immutable-adoption-installedrelease-rejected` | `49-immutable-adoption-installedrelease.yaml` | `installedRelease` is immutable (CEL transition rule) | Error containing "spec.adoption" and "adoption.installedRelease is immutable" |
 | `adoption-removed-rejected` | `50-adoption-removed.yaml` | `spec.adoption` cannot be removed (CEL transition rule) | Error containing "spec" and "adoption cannot be added or removed after creation" |
 | `adoption-paused-password-rotation-rejected` | `51-adoption-paused-password-rotation.yaml` | An update of `48-adoption-base.yaml` that enables password rotation while `Paused` (webhook-only) | Error containing "spec.passwordRotation.enabled" and "requires spec.adoption.keyRotation Released" |
+| `adoption-database-moved-admitted` | `52-adoption-database-moved.yaml` | An update of `48-adoption-base.yaml` that moves `spec.database` from `host` to `clusterRef` | No error |
+| `adoption-database-returned-rejected` | `53-adoption-database-returned.yaml` | The move back from `clusterRef` to `host` (CEL transition rule) | Error containing "spec" and "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef" |
 
 Steps `14`-`17` reuse the `immutable-fields` name from `13-immutable-base.yaml`,
 so each is applied as an UPDATE of the base CR and is rejected by the
@@ -2485,10 +2492,11 @@ The base CR is brownfield (host mode), so the operator creates no MariaDB CRs
 and pushes no OpenBao secrets; its finalizer cleanup is a no-op and the
 ephemeral namespace tears down cleanly.
 
-Steps `49` and `50` reuse the `adoption-fields` name from `48-adoption-base.yaml`
+Steps `49` to `53` reuse the `adoption-fields` name from `48-adoption-base.yaml`
 the same way. Chainsaw sends an UPDATE of an existing object as a JSON merge
 patch, so `50-adoption-removed.yaml` carries `adoption: null` to delete the
-block. The base names an import Secret that does not exist, so the operator
+block, and `52-adoption-database-moved.yaml` and
+`53-adoption-database-returned.yaml` carry `null` for the mode they leave. The base names an import Secret that does not exist, so the operator
 holds it on `KeyImportPending` with no Job and no PushSecret.
 
 Each step uses `apply` with `expect` to assert that the `$error` variable is non-null

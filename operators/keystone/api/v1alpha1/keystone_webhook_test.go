@@ -4407,6 +4407,16 @@ func TestValidateUpdate_AdoptionTransitions(t *testing.T) {
 		k.Spec.Adoption.CredentialKeysSecretRef = &commonv1.SecretRefSpec{Name: "kolla-credential-keys"}
 		return k
 	}
+	toClusterRef := func(k *Keystone) {
+		k.Spec.Database.Host = ""
+		k.Spec.Database.Port = 0
+		k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+	}
+	adoptedOnClusterRef := func() *Keystone {
+		k := released()
+		toClusterRef(k)
+		return k
+	}
 	for _, tc := range []struct {
 		name     string
 		old      func() *Keystone
@@ -4414,6 +4424,15 @@ func TestValidateUpdate_AdoptionTransitions(t *testing.T) {
 		wantPath string
 		wantSub  string
 	}{
+		{
+			"database mode change without adoption", validKeystone, toClusterRef,
+			"spec.database: Forbidden", "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef",
+		},
+		{"adopted database back to host", adoptedOnClusterRef, func(k *Keystone) {
+			k.Spec.Database.ClusterRef = nil
+			k.Spec.Database.Host = "db.example.com"
+			k.Spec.Database.Port = 3306
+		}, "spec.database: Forbidden", "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef"},
 		{
 			"adoption added", validKeystone, func(k *Keystone) { k.Spec.Adoption = validAdoption() },
 			"spec.adoption", "adoption cannot be added or removed after creation",
@@ -4484,6 +4503,9 @@ func TestValidateUpdate_AdoptionTransitions(t *testing.T) {
 		}},
 		{"patch build while Paused", validAdoptedKeystone, func(k *Keystone) { k.Spec.Image.Tag = "2026.1-p1" }},
 		{"unrelated edit", withCredentialRef, func(k *Keystone) { k.Spec.Deployment.Replicas = 1 }},
+		{"adopted database moves to clusterRef", released, toClusterRef},
+		{"adopted database moves to clusterRef while Paused", validAdoptedKeystone, toClusterRef},
+		{"unrelated edit on a moved database", adoptedOnClusterRef, func(k *Keystone) { k.Spec.Deployment.Replicas = 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)

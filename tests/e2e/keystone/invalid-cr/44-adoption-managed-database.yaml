@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# An adopted Keystone on a managed database (spec.database.clusterRef). The
-# adoption reads the schema of the existing Keystone's database, which only
-# the brownfield host mode reaches. The CEL rule on KeystoneSpec answers first
-# with "adoption requires the brownfield database mode (spec.database.host)";
-# the webhook twin repeats it on spec.database.clusterRef.
+# An adopted Keystone created on a managed database (spec.database.clusterRef).
+# The adoption reads the schema of the existing Keystone's database, which
+# only the brownfield host mode reaches at creation; the managed mode follows
+# as an update (52). The validating webhook (webhook-only) rejects the create
+# on spec.database.clusterRef with "adoption requires the brownfield database
+# mode (spec.database.host)".
 apiVersion: keystone.openstack.c5c3.io/v1alpha1
 kind: Keystone
 metadata:

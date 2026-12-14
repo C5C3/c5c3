@@ -115,6 +115,31 @@ DATABASE_CLUSTERREF_ONLY = """\
       name: keystone-db
 """
 
+# Managed clusterRef mode written as a JSON merge patch of a brownfield base:
+# the explicit nulls delete spec.database.host and spec.database.port, which an
+# omitted key would keep. Used by the admitted move of the adopted base (52).
+DATABASE_CLUSTERREF_MOVED = """\
+    clusterRef:
+      name: openstack-db
+    host: null
+    port: null
+    database: keystone
+    secretRef:
+      name: keystone-db
+"""
+
+# The brownfield host mode written as a JSON merge patch of a managed object:
+# the explicit null deletes spec.database.clusterRef. Used by the rejected move
+# back of the adopted base (53).
+DATABASE_HOST_RETURNED = """\
+    clusterRef: null
+    host: db.example.com
+    port: 3306
+    database: keystone
+    secretRef:
+      name: keystone-db
+"""
+
 CACHE_SERVERS_ONLY = """\
     backend: dogpile.cache.pymemcache
     servers:
@@ -521,11 +546,12 @@ FIXTURES: list[Fixture] = [
         database=DATABASE_CLUSTERREF_ONLY,
         comment="""\
 # Update of the immutable-fields base CR that flips spec.database from
-# brownfield host mode to managed clusterRef mode. The CEL transition
-# rule on KeystoneSpec.Database (has(self.clusterRef) ==
-# has(oldSelf.clusterRef), keystone_types.go) rejects the mode change on
-# UPDATE. Admission must reject this UPDATE with an $error referencing the
-# substrings "database mode" and "immutable".""",
+# brownfield host mode to managed clusterRef mode. The base declares no
+# spec.adoption, so the CEL transition rule on KeystoneSpec
+# (has(self.database.clusterRef) == has(oldSelf.database.clusterRef) ||
+# (has(self.adoption) && has(self.database.clusterRef)), keystone_types.go)
+# rejects the mode change on UPDATE. Admission must reject this UPDATE with
+# an $error referencing the substrings "database mode" and "immutable".""",
     ),
     Fixture(
         filename="16-immutable-adminuser.yaml",
@@ -1026,11 +1052,12 @@ FIXTURES: list[Fixture] = [
         database=DATABASE_CLUSTERREF_ONLY,
         trailing=ADOPTION,
         comment="""\
-# An adopted Keystone on a managed database (spec.database.clusterRef). The
-# adoption reads the schema of the existing Keystone's database, which only
-# the brownfield host mode reaches. The CEL rule on KeystoneSpec answers first
-# with "adoption requires the brownfield database mode (spec.database.host)";
-# the webhook twin repeats it on spec.database.clusterRef.""",
+# An adopted Keystone created on a managed database (spec.database.clusterRef).
+# The adoption reads the schema of the existing Keystone's database, which
+# only the brownfield host mode reaches at creation; the managed mode follows
+# as an update (52). The validating webhook (webhook-only) rejects the create
+# on spec.database.clusterRef with "adoption requires the brownfield database
+# mode (spec.database.host)".""",
     ),
     Fixture(
         filename="45-adoption-release-mismatch.yaml",
@@ -1076,7 +1103,7 @@ FIXTURES: list[Fixture] = [
         name="adoption-fields",
         trailing=ADOPTION,
         comment="""\
-# Valid adopted base CR, admitted at creation. Fixtures 49 to 51 share the
+# Valid adopted base CR, admitted at creation. Fixtures 49 to 53 share the
 # name "adoption-fields" and are applied as UPDATEs of this object. The import
 # Secret kolla-fernet-keys does not exist, so the operator holds the Keystone
 # on KeyImportPending and creates no Job, no Deployment and no PushSecret.""",
@@ -1116,6 +1143,30 @@ FIXTURES: list[Fixture] = [
 # (webhook-only) rejects the update on spec.passwordRotation.enabled with
 # "password rotation on an adopted Keystone requires spec.adoption.keyRotation
 # Released", as it rejects the same spec at creation (47).""",
+    ),
+    Fixture(
+        filename="52-adoption-database-moved.yaml",
+        name="adoption-fields",
+        database=DATABASE_CLUSTERREF_MOVED,
+        trailing=ADOPTION,
+        comment="""\
+# Update of the adoption-fields base CR that moves spec.database from the
+# brownfield host mode to the managed clusterRef mode. An adopted Keystone is
+# the one Keystone whose database mode may change, in this direction only, so
+# the update must be ADMITTED. The Secret keystone-db does not exist, so the
+# operator creates no MariaDB Database, User or Grant for the new mode.""",
+    ),
+    Fixture(
+        filename="53-adoption-database-returned.yaml",
+        name="adoption-fields",
+        database=DATABASE_HOST_RETURNED,
+        trailing=ADOPTION,
+        comment="""\
+# Update of the adoption-fields CR after 52 that moves spec.database back from
+# the managed clusterRef mode to the brownfield host mode. The CEL transition
+# rule on KeystoneSpec answers before the validating webhook with "database
+# mode is immutable; only an adopted Keystone moves from spec.database.host to
+# spec.database.clusterRef".""",
     ),
 ]
 

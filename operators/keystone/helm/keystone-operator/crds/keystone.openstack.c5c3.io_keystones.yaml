@@ -67,8 +67,14 @@ spec:
               the HPA scales on, so the two are rejected together.
               An adopted Keystone takes over the database and keys of an existing
               Keystone, so the adoption block cannot be added to a Keystone that generated
-              its own keys or removed from one that imported them. Adoption runs on a
-              database the existing Keystone owns, which the brownfield mode names.
+              its own keys or removed from one that imported them.
+              The database mode (managed clusterRef vs brownfield host) re-targets the
+              whole connection, so it is frozen after creation with one exception: an
+              adopted Keystone moves from spec.database.host to spec.database.clusterRef
+              once its data was copied into the managed MariaDB. The reverse direction
+              and a move of a Keystone without spec.adoption stay rejected. An adopted
+              Keystone starts on the database the existing Keystone owns; the validating
+              webhook rejects a create with spec.adoption and spec.database.clusterRef.
             properties:
               adoption:
                 description: |-
@@ -526,14 +532,15 @@ spec:
                   itself, so it is inherited here without per-field duplication. The TLS
                   rule below stays field-level because it is keystone-specific.
 
-                  The database name and the connection mode are immutable after create.
-                  Renaming spec.database.database re-points db_sync at a fresh, empty schema:
-                  Keystone silently "loses" every user/project while the old data is orphaned
-                  (data-loss class). Flipping the managed (clusterRef) ↔ brownfield (host) mode
-                  likewise re-targets the whole connection. The transition rules below
-                  (self == oldSelf, evaluated only on UPDATE) are enforced by the API server
-                  itself, so they keep protecting the field even when the validating webhook
-                  is unavailable (#466).
+                  The database name is immutable after create. Renaming
+                  spec.database.database re-points db_sync at a fresh, empty schema:
+                  Keystone silently "loses" every user/project while the old data is
+                  orphaned (data-loss class). The transition rule below (self == oldSelf,
+                  evaluated only on UPDATE) is enforced by the API server itself, so it
+                  keeps protecting the field even when the validating webhook is
+                  unavailable (#466). The connection mode (managed clusterRef vs brownfield
+                  host) is frozen by a rule on KeystoneSpec, because the one admitted
+                  change depends on spec.adoption.
                 properties:
                   clusterRef:
                     description: ClusterRef references a MariaDB CR in the cluster
@@ -719,9 +726,6 @@ spec:
                     self.tls.clientCertSecretRef.name != '''')'
                 - message: database name is immutable
                   rule: self.database == oldSelf.database
-                - message: database mode (managed clusterRef vs brownfield host) is
-                    immutable
-                  rule: has(self.clusterRef) == has(oldSelf.clusterRef)
                 - message: exactly one of clusterRef or host must be set
                   rule: has(self.clusterRef) != has(self.host)
                 - message: credentialsMode Dynamic requires clusterRef (managed mode)
@@ -4221,11 +4225,22 @@ spec:
               rule: '!(has(self.autoscaling) && has(self.deployment) && has(self.deployment.verticalAutoscaling))'
             - message: adoption cannot be added or removed after creation
               rule: has(self.adoption) == has(oldSelf.adoption)
-            - message: adoption requires the brownfield database mode (spec.database.host)
-              rule: '!has(self.adoption) || !has(self.database.clusterRef)'
+            - message: database mode is immutable; only an adopted Keystone moves
+                from spec.database.host to spec.database.clusterRef
+              rule: has(self.database.clusterRef) == has(oldSelf.database.clusterRef)
+                || (has(self.adoption) && has(self.database.clusterRef))
           status:
             description: KeystoneStatus defines the observed state of Keystone.
             properties:
+              adoptedDatabaseRoute:
+                description: |-
+                  AdoptedDatabaseRoute is the database route on which the schema check of
+                  an adopted Keystone last passed: host/<host>:<port>/<database> in the
+                  brownfield mode, cluster/<clusterRef.name>/<database> in the managed
+                  mode. The reconciler runs the check again whenever the route of
+                  spec.database differs from it. Empty for a Keystone without
+                  spec.adoption.
+                type: string
               conditions:
                 description: |-
                   Conditions represent the latest available observations of the Keystone
