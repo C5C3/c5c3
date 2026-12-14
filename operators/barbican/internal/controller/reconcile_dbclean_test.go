@@ -285,6 +285,10 @@ func TestReconcileDBClean_CreatesCronJobWithDefaults(t *testing.T) {
 	g.Expect(podTemplate.Labels).To(Equal(componentLabels(barbican, dbCleanComponent)))
 	g.Expect(podTemplate.Labels).To(HaveKeyWithValue(naming.LabelKeyComponent, "db-clean"))
 	g.Expect(podTemplate.Spec.RestartPolicy).To(Equal(corev1.RestartPolicyOnFailure))
+	// A run whose database peer vanished fails after 120 s instead of waiting
+	// out the deadline.
+	g.Expect(podTemplate.Spec.SecurityContext).NotTo(BeNil())
+	g.Expect(podTemplate.Spec.SecurityContext.Sysctls).To(Equal(database.KeepaliveSysctls()))
 
 	g.Expect(podTemplate.Spec.Containers).To(HaveLen(1))
 	container := podTemplate.Spec.Containers[0]
