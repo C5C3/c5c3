@@ -62,7 +62,10 @@ const defaultDBCleanSchedule = "1 0 * * *"
 // barbican-manage blocked on a database lock reaches none on its own — the run
 // would stay active forever while DBCleanReady kept reporting a healthy
 // schedule. The deadline turns every such wedge into a JobFailed within the
-// hour, surfacing it as DBCleanReady=False plus a Warning event.
+// hour, surfacing it as DBCleanReady=False plus a Warning event. A run whose
+// database connection died fails on its own after about two minutes, on the
+// pod's keepalive sysctls (database.KeepaliveSysctls); the deadline remains the
+// bound for a pod that never starts and for a statement that waits on a lock.
 const dbCleanActiveDeadlineSeconds int64 = 3600
 
 // dbCleanNameSuffix names the clean-up CronJob after its Barbican. The api
@@ -472,5 +475,6 @@ func dbCleanCronJob(barbican *barbicanv1alpha1.Barbican, configSecretName string
 		podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, tlsMount)
 	}
 	barbicanJobPod(barbican).Apply(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
+	database.ApplyKeepaliveSysctls(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	return cronJob
 }
