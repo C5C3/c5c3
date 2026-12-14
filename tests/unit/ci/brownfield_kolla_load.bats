@@ -4,18 +4,24 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify tests/e2e-brownfield-kolla/load.py, the load of the brownfield Kolla
-# leg (#1951):
+# leg (#1951) and of the External Keystone suite's database move (#1950):
 #   1. load.py run, against a stub Keystone on 127.0.0.1: the three streams
 #      reach READY, the validate stream issues one token before it validates
 #      it, and the stop file ends the run with DONE; a 401 to the application
 #      credential, and a closed port, are records and no exit; any other
 #      exception ends the run with exit 1, its traceback and no DONE; a
 #      missing password or secret exits 2 before any request; no line
-#      carries the password, the secret or an issued token, even when an
-#      error body echoes the secret.
+#      carries the password, the secret, an issued token or the secret of a
+#      created application credential, even when an error body echoes the
+#      secret. With --write-stream a fourth stream creates one named
+#      application credential a cycle with one token, which it issues again
+#      after a 401, and names each ok create.
 #   2. load.py evaluate, on hand-written logs: a clean log exits 0 and writes
 #      the summary, each violation exits 1 with its FAIL line, and each input
-#      error exits 2.
+#      error exits 2. A log of three streams reads as before; a write record
+#      adds the write line and the refusal window, --write-window-max passes
+#      failed writes within its bound, and --acknowledged lists the ok
+#      creates.
 #
 # The stub is written to the scratch directory and run with the runner's
 # python3, which is also the interpreter load.py runs with here.
@@ -34,16 +40,21 @@ setup() {
   TMP_DIR="$BATS_TEST_TMPDIR"
   STUB_PID=""
   RUN_PID=""
+  RUN_FLAGS=()
 
   cat >"$TMP_DIR/stub_keystone.py" <<'PY'
 """A stub of the two Keystone calls load.py makes.
 
 POST /v3/auth/tokens answers 201 with a fresh X-Subject-Token for the right
-password or application credential secret, and 401 otherwise; with
-STUB_APPCRED_STATUS=401 it answers 401 to every application credential login,
-with the secret it got in the body. GET /v3/auth/tokens answers 200 when both
-headers name one token it issued. Every request is appended to requests.log,
-a GET with the token it validates, and every token it issued to tokens.log.
+password or application credential secret, and the user id in the body, and
+401 otherwise; with STUB_APPCRED_STATUS=401 it answers 401 to every
+application credential login, with the secret it got in the body. GET
+/v3/auth/tokens answers 200 when both headers name one token it issued. POST
+/v3/users/<id>/application_credentials answers 401 without an issued token,
+else STUB_WRITE_STATUS (201 by default); a 201 carries a fresh secret. Every
+request is appended to requests.log, a GET and a create with the token they
+carry, every token and credential secret it issued to tokens.log and every
+name a create asked for to names.log.
 """
 import json
 import os
@@ -55,6 +66,9 @@ DIR = os.path.dirname(os.path.abspath(sys.argv[1]))
 PASSWORD = os.environ["STUB_PASSWORD"]
 SECRET = os.environ["STUB_SECRET"]
 APPCRED_STATUS = int(os.environ.get("STUB_APPCRED_STATUS", "201"))
+WRITE_STATUS = int(os.environ.get("STUB_WRITE_STATUS", "201"))
+USER_ID = "4f1c0a9d2b7e4e2f9a1b3c5d7e9f0a1b"
+CREATE_PATH = f"/v3/users/{USER_ID}/application_credentials"
 ISSUED = set()
 
 
@@ -77,6 +91,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == CREATE_PATH:
+            self.create(data["application_credential"]["name"])
+            return
         identity = data["auth"]["identity"]
         method = identity["methods"][0]
         log("requests.log", f"POST {self.path} {method}")
@@ -95,7 +112,23 @@ class Handler(BaseHTTPRequestHandler):
         token = "tok-" + uuid.uuid4().hex
         ISSUED.add(token)
         log("tokens.log", token)
-        self.answer(201, b"{}", {"X-Subject-Token": token})
+        body = json.dumps({"token": {"user": {"id": USER_ID}}})
+        self.answer(201, body.encode(), {"X-Subject-Token": token})
+
+    def create(self, name):
+        auth = self.headers.get("X-Auth-Token")
+        log("requests.log", f"POST {self.path} {auth}")
+        log("names.log", name)
+        status = WRITE_STATUS if auth in ISSUED else 401
+        if status != 201:
+            body = json.dumps({"error": {"code": status, "message": "no"}})
+            self.answer(status, body.encode())
+            return
+        secret = "acs-" + uuid.uuid4().hex
+        log("tokens.log", secret)
+        body = json.dumps({"application_credential": {
+            "id": uuid.uuid4().hex, "name": name, "secret": secret}})
+        self.answer(201, body.encode())
 
     def do_GET(self):
         auth = self.headers.get("X-Auth-Token")
@@ -145,8 +178,8 @@ closed_port() {
 }
 
 # start_run <keystone> [VAR=value...] — start load.py run in the background
-# with the password and the secret; RUN_OUT, RUN_ERR, RUN_STOP and RUN_PID
-# name its files and process.
+# with the password, the secret and the options in RUN_FLAGS; RUN_OUT,
+# RUN_ERR, RUN_STOP and RUN_PID name its files and process.
 start_run() {
   local keystone="$1"
   shift
@@ -159,7 +192,7 @@ start_run() {
     --user brownfield-user --user-domain brownfield \
     --project brownfield-app --project-domain brownfield \
     --app-credential brownfield-load --stop-file "$RUN_STOP" \
-    >"$RUN_OUT" 2>"$RUN_ERR" 3>&- &
+    ${RUN_FLAGS[@]+"${RUN_FLAGS[@]}"} >"$RUN_OUT" 2>"$RUN_ERR" 3>&- &
   RUN_PID=$!
 }
 
@@ -228,6 +261,41 @@ ok_record() { # <stream> <op> <code>
   printf '{"t": 1.0, "s": "%s", "op": "%s", "ok": true, "code": %s, "ms": 5, "msg": ""}' "$1" "$2" "$3"
 }
 
+write_record() { # <t> <ms> <ok> <code> <msg>
+  printf '{"t": %s, "s": "write", "op": "create", "ok": %s, "code": %s, "ms": %s, "msg": "%s"}' \
+    "$1" "$3" "$4" "$2" "$5"
+}
+
+# the three streams of a clean log, without DONE
+read_records() {
+  ok_record password login 201
+  echo
+  ok_record appcred login 201
+  echo
+  ok_record validate issue 201
+  echo
+  ok_record validate validate 200
+  echo
+}
+
+# write_stream_ops — the ops of the write records of RUN_OUT in log order,
+# one per line.
+write_stream_ops() {
+  python3 -I -c '
+import json, sys
+for line in open(sys.argv[1]):
+    if line.startswith("{"):
+        r = json.loads(line)
+        if r["s"] == "write":
+            print(r["op"])
+' "$RUN_OUT"
+}
+
+# create_tokens — the distinct tokens the stub's creates carried.
+create_tokens() {
+  awk '$2 ~ /application_credentials$/ { print $3 }' "$TMP_DIR/requests.log" | sort -u | wc -l | tr -d ' '
+}
+
 # ---------------------------------------------------------------------------
 # run
 # ---------------------------------------------------------------------------
@@ -268,7 +336,88 @@ for line in open(sys.argv[1]):
   soft assert_eq "DONE is the last line" "DONE" "$(tail -n 1 "$RUN_OUT")"
   soft assert_eq "one token validated throughout" "1" \
     "$(awk '$1 == "GET" { print $3 }' "$TMP_DIR/requests.log" | sort -u | wc -l | tr -d ' ')"
+  soft assert_eq "no write record without --write-stream" "0" "$(count_records 'r["s"] == "write"')"
+  soft assert_file_not_exists "$TMP_DIR/names.log"
   soft assert_eq "nothing on stderr" "" "$(cat "$RUN_ERR")"
+}
+
+@test "run --write-stream reaches READY on four streams and creates one named credential a cycle with one token" {
+  start_stub
+  RUN_FLAGS=(--write-stream)
+  local before after
+  before="$(date +%s)"
+  start_run "$KEYSTONE"
+  wait_for "four READY lines" 30 bash -c \
+    "grep -qx 'READY password' '$RUN_OUT' && grep -qx 'READY appcred' '$RUN_OUT' && grep -qx 'READY validate' '$RUN_OUT' && grep -qx 'READY write' '$RUN_OUT'"
+  wait_for "three ok creates" 30 at_least 3 'r["op"] == "create" and r["ok"]'
+  finish_run
+  after="$(date +%s)"
+
+  assert_eq "run exits 0" "0" "$RUN_RC"
+  soft assert_eq "one READY line for write" "1" "$(grep -cx 'READY write' "$RUN_OUT")"
+  soft assert_eq "no failed record" "0" "$(count_records 'not r["ok"]')"
+  soft assert_eq "one issue on the write stream" "1" "$(count_records 'r["s"] == "write" and r["op"] == "issue"')"
+  soft assert_eq "the issue is the write stream's first record" "issue" "$(write_stream_ops | head -n 1)"
+  soft assert_eq "creates answered 201" "0" \
+    "$(count_records 'r["op"] == "create" and r["code"] != 201')"
+  soft assert_eq "one token for every create" "1" "$(create_tokens)"
+  soft assert_eq "each ok create names the credential the stub created" "$(cat "$TMP_DIR/names.log")" \
+    "$(python3 -I -c '
+import json, sys
+for line in open(sys.argv[1]):
+    if line.startswith("{"):
+        r = json.loads(line)
+        if r["op"] == "create" and r["ok"]:
+            print(r["msg"])
+' "$RUN_OUT")"
+  local epoch in_run
+  epoch="$(head -n 1 "$TMP_DIR/names.log" | sed -E 's/^load-write-([0-9]+)-1$/\1/')"
+  soft assert_eq "the first name ends in -1" "load-write-$epoch-1" "$(head -n 1 "$TMP_DIR/names.log")"
+  in_run="$(test "$epoch" -ge "$before" && test "$epoch" -le "$after" && echo yes || echo no)"
+  soft assert_eq "the name carries the epoch the run started" "yes" "$in_run"
+  soft assert_eq "the names count up by one" "" \
+    "$(awk -v e="$epoch" '$0 != "load-write-" e "-" NR' "$TMP_DIR/names.log")"
+  soft assert_eq "DONE is the last line" "DONE" "$(tail -n 1 "$RUN_OUT")"
+  soft assert_eq "nothing on stderr" "" "$(cat "$RUN_ERR")"
+}
+
+@test "a 401 to a create is a record and the write stream issues its token again" {
+  start_stub STUB_WRITE_STATUS=401
+  RUN_FLAGS=(--write-stream)
+  start_run "$KEYSTONE"
+  wait_for "three failed creates" 30 at_least 3 'r["op"] == "create" and not r["ok"]'
+  finish_run
+
+  assert_eq "run exits 0" "0" "$RUN_RC"
+  soft assert_eq "every create failed with 401" "0" \
+    "$(count_records 'r["op"] == "create" and (r["ok"], r["code"]) != (False, 401)')"
+  soft assert_eq "an issue before every create" "" \
+    "$(write_stream_ops | paste -d ' ' - - | grep -vx 'issue create' || true)"
+  soft assert_eq "a new token for every create" "$(count_records 'r["op"] == "create"')" "$(create_tokens)"
+  soft assert_eq "no READY on write" "0" "$(grep -cx 'READY write' "$RUN_OUT" || true)"
+  soft assert_eq "the read streams failed nothing" "0" "$(count_records 'r["s"] != "write" and not r["ok"]')"
+  soft assert_eq "DONE is the last line" "DONE" "$(tail -n 1 "$RUN_OUT")"
+}
+
+@test "a refused create keeps the token and the next attempt takes the next name" {
+  start_stub STUB_WRITE_STATUS=500
+  RUN_FLAGS=(--write-stream)
+  start_run "$KEYSTONE"
+  wait_for "three failed creates" 30 at_least 3 'r["op"] == "create" and not r["ok"]'
+  finish_run
+
+  assert_eq "run exits 0" "0" "$RUN_RC"
+  soft assert_eq "every create failed with 500" "0" \
+    "$(count_records 'r["op"] == "create" and (r["ok"], r["code"]) != (False, 500)')"
+  soft assert_eq "one issue" "1" "$(count_records 'r["s"] == "write" and r["op"] == "issue"')"
+  soft assert_eq "one token for every create" "1" "$(create_tokens)"
+  soft assert_eq "a failed create carries the answer, not the name" "0" \
+    "$(count_records 'r["op"] == "create" and r["msg"].startswith("load-write-")')"
+  local epoch
+  epoch="$(head -n 1 "$TMP_DIR/names.log" | sed -E 's/^load-write-([0-9]+)-1$/\1/')"
+  soft assert_eq "every attempt takes the next name" "" \
+    "$(awk -v e="$epoch" '$0 != "load-write-" e "-" NR' "$TMP_DIR/names.log")"
+  soft assert_eq "no READY on write" "0" "$(grep -cx 'READY write' "$RUN_OUT" || true)"
 }
 
 @test "a 401 to the application credential is a record and the other streams go on" {
@@ -344,12 +493,14 @@ for line in open(sys.argv[1]):
   soft assert_file_not_exists "$TMP_DIR/requests.log"
 }
 
-@test "no line of a run holds the password, the secret or an issued token" {
+@test "no line of a run holds the password, the secret, an issued token or a created secret" {
   # The 401 body echoes the secret it got, so the run has to keep it out.
   start_stub STUB_APPCRED_STATUS=401
+  RUN_FLAGS=(--write-stream)
   start_run "$KEYSTONE"
   wait_for "two validate records" 30 at_least 2 'r["op"] == "validate"'
   wait_for "two failed appcred records" 30 at_least 2 'r["s"] == "appcred" and not r["ok"]'
+  wait_for "two ok creates" 30 at_least 2 'r["op"] == "create" and r["ok"]'
   finish_run
 
   assert_eq "run exits 0" "0" "$RUN_RC"
@@ -397,6 +548,76 @@ validate	2	0" "$(cat "$TMP_DIR/load.tsv")"
   soft assert_contains "the summary row" "$(cat "$TMP_DIR/load.tsv")" "validate	2	1"
 }
 
+@test "evaluate with --write-window-max passes failed writes within the bound and prints the window" {
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    '{"t": 9.0, "s": "write", "op": "issue", "ok": true, "code": 201, "ms": 5, "msg": ""}' \
+    "$(write_record 9.5 40 true 201 load-write-9-1)" \
+    "$(write_record 10.0 500 false 500 'HTTP 500')" \
+    "$(write_record 12.0 1500 false null 'TimeoutError()')" \
+    "$(write_record 14.0 40 true 201 load-write-9-4)" "DONE"
+
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --summary "$TMP_DIR/load.tsv" \
+    --write-window-max 300 --acknowledged "$TMP_DIR/ack.txt"
+  assert_eq "exit status" "0" "$status"
+  assert_eq "the stream lines and the window" "stream password: 1 ok, 0 failed
+stream appcred: 1 ok, 0 failed
+stream validate: 2 ok, 0 failed
+stream write: 3 ok, 2 failed
+write refusal window: 3.5 s (2 failed)" "$output"
+  soft assert_eq "the summary" "password	1	0
+appcred	1	0
+validate	2	0
+write	3	2" "$(cat "$TMP_DIR/load.tsv")"
+  soft assert_eq "the acknowledged names" "load-write-9-1
+load-write-9-4" "$(cat "$TMP_DIR/ack.txt")"
+}
+
+@test "evaluate fails a refusal window over the bound" {
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    "$(write_record 9.5 40 true 201 load-write-9-1)" \
+    "$(write_record 10.0 500 false 500 'HTTP 500')" \
+    "$(write_record 12.0 1500 false 500 'HTTP 500')" "DONE"
+
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --write-window-max 3
+  assert_eq "exit status" "1" "$status"
+  soft assert_contains "the window" "$output" "write refusal window: 3.5 s (2 failed)"
+  soft assert_contains "the FAIL line" "$output" "FAIL: write refusal window: 3.5 s exceeds 3 s"
+  soft assert_eq "one FAIL line" "1" "$(grep -c '^FAIL:' <<<"$output")"
+
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --write-window-max 3.5
+  soft assert_eq "a window at the bound passes" "0" "$status"
+}
+
+@test "evaluate fails --write-window-max on a log without a write record" {
+  write_log "$TMP_DIR/load.log" "$(read_records)" "DONE"
+
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --summary "$TMP_DIR/load.tsv" \
+    --write-window-max 300 --acknowledged "$TMP_DIR/ack.txt"
+  assert_eq "exit status" "1" "$status"
+  soft assert_contains "the stream line" "$output" "stream write: 0 ok, 0 failed"
+  soft assert_contains "the window" "$output" "write refusal window: 0.0 s (0 failed)"
+  soft assert_contains "the FAIL line" "$output" "FAIL: stream write: no record"
+  soft assert_eq "one FAIL line" "1" "$(grep -c '^FAIL:' <<<"$output")"
+  soft assert_contains "the summary row" "$(cat "$TMP_DIR/load.tsv")" "write	0	0"
+  soft assert_eq "no acknowledged name" "" "$(cat "$TMP_DIR/ack.txt")"
+}
+
+@test "evaluate without --write-window-max fails a failed write record" {
+  local bad
+  bad="$(write_record 10.0 500 false 500 'HTTP 500')"
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    "$(write_record 9.5 40 true 201 load-write-9-1)" "$bad" "DONE"
+
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --summary "$TMP_DIR/load.tsv"
+  assert_eq "exit status" "1" "$status"
+  soft assert_contains "the stream line" "$output" "stream write: 1 ok, 1 failed"
+  soft assert_contains "the window" "$output" "write refusal window: 0.5 s (1 failed)"
+  soft assert_contains "the FAIL line" "$output" "FAIL: stream write: 1 failed record(s)"
+  soft assert_eq "one FAIL line" "1" "$(grep -c '^FAIL:' <<<"$output")"
+  soft assert_eq "one offending line" "offending: $bad" "$(grep '^offending:' <<<"$output")"
+  soft assert_contains "the summary row" "$(cat "$TMP_DIR/load.tsv")" "write	1	1"
+}
+
 @test "evaluate fails a log without an appcred record" {
   write_log "$TMP_DIR/load.log" "$(ok_record password login 201)" \
     "$(ok_record validate issue 201)" "$(ok_record validate validate 200)" "DONE"
@@ -432,4 +653,20 @@ validate	2	0" "$(cat "$TMP_DIR/load.tsv")"
   soft assert_eq "no record: exit 2" "2" "$status"
   soft assert_eq "no record: message" "evaluate: line 2 of $TMP_DIR/bad.log is not a load record" "$output"
   soft assert_file_not_exists "$TMP_DIR/bad.tsv"
+
+  # The window needs t and ms of a write record, the acknowledged list its msg.
+  local field
+  for field in t ms msg; do
+    write_log "$TMP_DIR/bad.log" "$(read_records)" \
+      "$(write_record 10.0 500 false 500 x | python3 -I -c "import json, sys; r = json.load(sys.stdin); del r['$field']; print(json.dumps(r))")" "DONE"
+    run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/bad.log" --acknowledged "$TMP_DIR/bad.ack"
+    soft assert_eq "write record without $field: exit 2" "2" "$status"
+    soft assert_eq "write record without $field: message" "evaluate: line 5 of $TMP_DIR/bad.log is not a load record" "$output"
+  done
+  soft assert_file_not_exists "$TMP_DIR/bad.ack"
+
+  write_log "$TMP_DIR/load.log" "$(read_records)" "DONE"
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --write-window-max=-1
+  soft assert_eq "negative bound: exit 2" "2" "$status"
+  soft assert_eq "negative bound: message" "evaluate: --write-window-max -1.0 is no number of seconds" "$output"
 }
