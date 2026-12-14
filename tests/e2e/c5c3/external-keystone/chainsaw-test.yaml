@@ -68,7 +68,23 @@
 #                         release waits until the fixture's Keystone stops, the
 #                         admin password moves into OpenBao, and the catalog
 #                         promotion keeps every id and URL. Block 11 stops the
-#                         fixture's Keystone, so it runs last.
+#                         fixture's Keystone, so only Block 12 follows it.
+#   - Database move      : the takeover ControlPlane moves the adopted Keystone's
+#                         database from the fixture's MariaDB to the managed
+#                         MariaDB takeover-mariadb (Block 12, #1950) by the
+#                         method in DATABASE_MOVE_METHOD (Replication when
+#                         unset), then its cache to the managed Memcached
+#                         takeover-memcached, while load.py creates one
+#                         application credential a second through the Service
+#                         keystone. A Replication move first fails its
+#                         prerequisites check on the two missing Galera options
+#                         and passes once the fixture's mariadbd restarted with
+#                         them. The cutover leaves the fixture's keystone
+#                         account SELECT only, the tables of both databases
+#                         match, every acknowledged write is a row on the
+#                         target, and writes were refused for at most 300 s.
+#                         Block 12 freezes the fixture's database, so it runs
+#                         last.
 #
 # ── DECISION: belt-and-braces presence guard + single consolidated script ────
 # Mirrors the sibling full-controlplane-keystone suite. The External chain needs
@@ -105,20 +121,20 @@ spec:
   # paths and imports are addressable by literal name; chainsaw owns and cleans up
   # that namespace. The fixture, the three negative ControlPlanes, the adopted
   # Keystones of Block 10 (brownfield-adopted) and the takeover ControlPlane of
-  # Block 11 (brownfield-takeover) live in their own namespaces, created and
-  # torn down inside the script.
+  # Blocks 11 and 12 (brownfield-takeover) live in their own namespaces, created
+  # and torn down inside the script.
   namespace: brownfield
   # The step budget carries the four ControlPlanes plus the Block 6 nova
   # registration, which adds waits of its own: a 600s Ready wait, two verify
   # Jobs, a rotation poll of up to 300s, and a finalizer teardown awaited
-  # before Block 7 starts.
+  # before Block 7 starts. The database move of Block 12 adds about 15 minutes.
   timeouts:
     assert: 5m
-    exec: 40m
+    exec: 55m
   steps:
   - try:
     - script:
-        timeout: 40m
+        timeout: 55m
         # Chainsaw defaults to `sh`, which rejects `set -o pipefail`; every c5c3
         # e2e script pins bash for the same reason.
         shell: bash
@@ -138,6 +154,14 @@ spec:
           NOVA_SECRET="nova-credentials"
           IMG=ghcr.io/c5c3/tempest:2026.1
           WORK="$(mktemp -d)"
+
+          # The method of the database move in Block 12. The nightly
+          # e2e-external-keystone-dumprestore leg sets DumpRestore.
+          MOVE_METHOD="${DATABASE_MOVE_METHOD:-Replication}"
+          case "${MOVE_METHOD}" in
+            Replication | DumpRestore) ;;
+            *) echo "ERROR: DATABASE_MOVE_METHOD is '${MOVE_METHOD}'; it takes Replication or DumpRestore"; exit 1 ;;
+          esac
 
           # ── Presence guard ──────────────────────────────────────────────────
           REQUIRE_STACK="${E2E_REQUIRE_CONTROLPLANE_STACK:-false}"
@@ -186,7 +210,7 @@ spec:
           # deploying the sibling operators. External mode never projects a
           # Keystone child, but a running keystone-operator is still the
           # discriminator between that CRDs-only leg and the full-stack jobs
-          # this 40-minute, service-image-pulling suite is scoped to (its own
+          # this 55-minute, service-image-pulling suite is scoped to (its own
           # e2e-external-keystone job deploys the operator even though External
           # mode leaves it idle).
           if ! kubectl get pods -A -l app.kubernetes.io/name=keystone-operator --no-headers 2>/dev/null | grep -q .; then
@@ -296,6 +320,28 @@ spec:
               fi
               if [ "$(date +%s)" -ge "$deadline" ]; then
                 echo "ERROR: ${ns}/${name} ${ctype} not ${want} with reason in{${reasons}} within ${timeout}s (last: status='${st:-<none>}' reason='${rs:-<none>}')"; return 1
+              fi
+              sleep 5
+            done
+          }
+          # Poll until a condition reaches <want-status> at the ControlPlane's
+          # current generation, with a reason in a set when one is given. A
+          # condition left from before the last spec change never matches.
+          wait_cp_cond_at_generation() { # <name> <ns> <ctype> <want> <timeout> [<reason>...]
+            local name="$1" ns="$2" ctype="$3" want="$4" timeout="$5"; shift 5
+            local reasons=" $* " wanted="" deadline got st rs at
+            if [ "$#" -gt 0 ]; then wanted=" with a reason in{${reasons}}"; fi
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              got="$(kubectl get controlplane "$name" -n "$ns" -o json 2>/dev/null | jq -r --arg t "$ctype" '
+                .metadata.generation as $g | .status.conditions[]? | select(.type == $t)
+                | "\(.status) \(.reason) \(if .observedGeneration == $g then "current" else "stale" end)"' 2>/dev/null || true)"
+              read -r st rs at <<<"${got}" || true
+              if [ "${st:-}" = "$want" ] && [ "${at:-}" = current ] && { [ "$#" = 0 ] || grep -q " ${rs} " <<<"${reasons}"; }; then
+                echo "OK: ${ns}/${name} ${ctype}=${want} reason=${rs} at the current generation"; return 0
+              fi
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "ERROR: ${ns}/${name} ${ctype} not ${want}${wanted} at the current generation within ${timeout}s (last: '${got:-<none>}': $(cp_message "$name" "$ns" "$ctype"))"; return 1
               fi
               sleep 5
             done
@@ -1550,7 +1596,7 @@ spec:
           # password takeover and the catalog promotion, as phases 2 and 3 of
           # docs/future/brownfield-keystone-adoption.md describe, while
           # takeover-load authenticates through the Service keystone. The block
-          # stops the fixture's Keystone, so it runs last.
+          # stops the fixture's Keystone, so only Block 12 follows it.
           B11_START="$(date +%s)"
           B11_START_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "Block 11 starts at ${B11_START_AT}"
@@ -1616,6 +1662,48 @@ spec:
             done
           }
 
+          # wait_load_ready waits up to 120 s for one READY line per stream in
+          # the log of a load pod in ${FIX_NS}, and fails with the log's tail
+          # when the pod ends first.
+          wait_load_ready() { # <pod> <stream...>
+            local pod="$1" deadline log missing stream phase
+            shift
+            deadline=$(( $(date +%s) + 120 ))
+            while true; do
+              log="$(kubectl logs "${pod}" -n "${FIX_NS}" 2>/dev/null || true)"
+              missing=""
+              for stream in "$@"; do
+                grep -qx "READY ${stream}" <<<"${log}" || missing="${missing} ${stream}"
+              done
+              [ -z "${missing}" ] && return 0
+              phase="$(kubectl get pod "${pod}" -n "${FIX_NS}" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+              case "${phase}" in
+                Succeeded | Failed)
+                  printf '%s\n' "${log}" | tail -n 40
+                  echo "ERROR: the load pod ${pod} reached ${phase} before READY on:${missing}"; return 1 ;;
+              esac
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                printf '%s\n' "${log}" | tail -n 40
+                echo "ERROR: the load of ${pod} is not READY on:${missing} within 120s (pod phase '${phase:-<none>}')"; return 1
+              fi
+              sleep 2
+            done
+          }
+          # stop_load creates the stop file in a load pod of ${FIX_NS}, waits
+          # up to 60 s for DONE and writes the pod's log to <file>.
+          stop_load() { # <pod> <file>
+            local deadline
+            if ! kubectl exec "$1" -n "${FIX_NS}" -- python3 -c 'open("/tmp/load.stop", "w").close()'; then
+              echo "WARN: the stop file could not be created in $1; the load may have ended"
+            fi
+            deadline=$(( $(date +%s) + 60 ))
+            until kubectl logs "$1" -n "${FIX_NS}" 2>/dev/null | grep -qx DONE; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then echo "WARN: the load of $1 printed no DONE within 60s"; break; fi
+              sleep 2
+            done
+            kubectl logs "$1" -n "${FIX_NS}" >"$2"
+          }
+
           # 11a: the takeover ControlPlane in External mode with a
           # registration, the baseline, and the load.
           if kubectl get controlplane -n "${TK_NS}" -o name 2>/dev/null | grep -q .; then
@@ -1648,26 +1736,7 @@ spec:
           kubectl create configmap takeover-load -n "${FIX_NS}" --from-file=load.py="${LOAD_PY}" \
             --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           kubectl apply -f 15-takeover-load-pod.yaml
-          deadline=$(( $(date +%s) + 120 ))
-          while true; do
-            log="$(kubectl logs takeover-load -n "${FIX_NS}" 2>/dev/null || true)"
-            missing=""
-            for stream in password appcred validate; do
-              grep -qx "READY ${stream}" <<<"${log}" || missing="${missing} ${stream}"
-            done
-            [ -z "${missing}" ] && break
-            phase="$(kubectl get pod takeover-load -n "${FIX_NS}" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
-            case "${phase}" in
-              Succeeded | Failed)
-                printf '%s\n' "${log}" | tail -n 40
-                echo "ERROR: the load pod reached ${phase} before READY on:${missing}"; exit 1 ;;
-            esac
-            if [ "$(date +%s)" -ge "${deadline}" ]; then
-              printf '%s\n' "${log}" | tail -n 40
-              echo "ERROR: the load is not READY on:${missing} within 120s (pod phase '${phase:-<none>}')"; exit 1
-            fi
-            sleep 2
-          done
+          wait_load_ready takeover-load password appcred validate
           echo "OK: 11a recorded the baseline of ${TK}, and the load is READY on password, appcred and validate"
 
           # 11b: the attach check fails on a wrong database password, and the
@@ -1726,8 +1795,8 @@ spec:
           # 11d: the move of the address clients use. The Services keystone
           # and keystone-internal reach the managed Keystone's pods beside
           # the fixture's pod. A loop keeps the slices on the Ready pods until
-          # the load stops, so a roll of the managed Deployment never leaves
-          # a slice on a pod that is gone.
+          # the load of Block 12 stops, so a roll of the managed Deployment
+          # never leaves a slice on a pod that is gone.
           sync_takeover_slices
           SLICE_SYNC_STOP="${WORK}/slice-sync.stop"
           ( while [ ! -e "${SLICE_SYNC_STOP}" ]; do sync_takeover_slices >/dev/null 2>&1 || true; sleep 2; done ) &
@@ -1871,24 +1940,292 @@ spec:
           done
           echo "OK: the inventory after the promotion equals the baseline"
 
-          # 11h: the load stops and is judged.
-          if ! kubectl exec takeover-load -n "${FIX_NS}" -- python3 -c 'open("/tmp/load.stop", "w").close()'; then
-            echo "WARN: the stop file could not be created; the load may have ended"
+          # 11h: the load stops and is judged. The slice sync goes on for the
+          # load of Block 12.
+          stop_load takeover-load "${WORK}/takeover-load.log"
+          python3 "${LOAD_PY}" evaluate --log "${WORK}/takeover-load.log" --summary "${WORK}/takeover-load.tsv"
+          echo "OK: load.py evaluate found no failed request in the three streams"
+          B11_END="$(date +%s)"
+          echo "Block 11 took $(( B11_END - B11_START )) s (start ${B11_START_AT}, end $(date -u +%Y-%m-%dT%H:%M:%SZ))"
+
+          # ── Block 12: the takeover moves its database and cache ─────────────
+          # controlplane-takeover moves the adopted Keystone's database from
+          # the fixture's MariaDB to the managed MariaDB ${MOVE_TARGET} with
+          # services.keystone.adoption.databaseMove, by ${MOVE_METHOD}, and
+          # then its cache to the managed Memcached ${MOVE_CACHE}, as phase 4
+          # of docs/future/brownfield-keystone-adoption.md describes, while
+          # dbmove-load writes through the Service keystone. The block
+          # freezes the fixture's keystone database, so it runs last.
+          B12_START="$(date +%s)"
+          B12_START_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Block 12 starts at ${B12_START_AT} (method ${MOVE_METHOD})"
+          MOVE_TARGET="takeover-mariadb"
+          MOVE_CACHE="takeover-memcached"
+          MOVE_JOB="${TK_CHILD}-dbmove"
+          FIX_DB_HOST="mariadb.${FIX_NS}.svc"
+
+          # target_sql runs one statement as root against the managed MariaDB
+          # ${MOVE_TARGET} and prints the rows tab-separated, without a
+          # header. The root password comes from the Secret the MariaDB CR
+          # names in spec.rootPasswordSecretKeyRef, the one
+          # setup-database-tenant.sh reads. A failed exec prints an ERROR line
+          # naming the statement and returns 1.
+          target_sql() { # <statement>
+            local ref pw
+            ref="$(kubectl get mariadb "${MOVE_TARGET}" -n "${TK_NS}" -o json \
+              | jq -r '.spec.rootPasswordSecretKeyRef | "\(.name) \(.key)"')" || return 1
+            pw="$(kubectl get secret "${ref% *}" -n "${TK_NS}" -o json \
+              | jq -r --arg k "${ref#* }" '.data[$k] | @base64d')" || return 1
+            kubectl exec -n "${TK_NS}" "${MOVE_TARGET}-0" -c mariadb -- \
+              env MYSQL_PWD="${pw}" mariadb -uroot -h127.0.0.1 --skip-ssl-verify-server-cert -N -B -e "$1" \
+              || { echo "ERROR: the managed MariaDB ${MOVE_TARGET} did not answer: $1" >&2; return 1; }
+          }
+          # move_status prints a jq filter over status.adoption.databaseMove
+          # of ${TK}.
+          move_status() { # <filter>
+            kubectl get controlplane "${TK}" -n "${TK_NS}" -o json | jq -r ".status.adoption.databaseMove // {} | $1"
+          }
+          # child_database prints the host and the clusterRef name of the
+          # child's spec.database.
+          child_database() {
+            kubectl get keystone "${TK_CHILD}" -n "${TK_NS}" -o json \
+              | jq -r '"\(.spec.database.host // "-") \(.spec.database.clusterRef.name // "-")"'
+          }
+          # declare_move prints the merge patch that declares the move from
+          # <source host>.
+          declare_move() { # <source host>
+            jq -cn --arg host "$1" --arg method "${MOVE_METHOD}" --arg target "${MOVE_TARGET}" '{spec: {
+              infrastructure: {database: {host: null, port: null, clusterRef: {name: $target},
+                replicas: 1, storageSize: "512Mi"}},
+              services: {keystone: {adoption: {databaseMove: {method: $method, cutover: "Hold",
+                source: {host: $host, port: 3306, secretRef: {name: "takeover-db"},
+                  adminSecretRef: {name: "takeover-db-admin"}}}}}}}}'
+          }
+
+          # 12a: the API server rejects a mode change of the database without
+          # databaseMove, and a declare whose source is not the database the
+          # ControlPlane names.
+          rc=0
+          out="$(kubectl patch controlplane "${TK}" -n "${TK_NS}" --type merge -p \
+            "$(declare_move "${FIX_DB_HOST}" | jq -c 'del(.spec.services)')" 2>&1)" || rc=$?
+          if [ "${rc}" = "0" ]; then echo "ERROR: a mode change of the database without databaseMove was admitted"; exit 1; fi
+          assert_contains "the rejection of a mode change without databaseMove" "${out}" \
+            "database mode (managed clusterRef vs brownfield host) is immutable"
+          rc=0
+          out="$(kubectl patch controlplane "${TK}" -n "${TK_NS}" --type merge -p \
+            "$(declare_move "mariadb.elsewhere.svc")" 2>&1)" || rc=$?
+          if [ "${rc}" = "0" ]; then echo "ERROR: a declare from a foreign host was admitted"; exit 1; fi
+          assert_contains "the rejection of a declare from a foreign host" "${out}" \
+            "must equal the former spec.infrastructure.database.host \"${FIX_DB_HOST}\""
+          assert_eq "the database of ${TK} after both rejections" "${FIX_DB_HOST}" \
+            "$(kubectl get controlplane "${TK}" -n "${TK_NS}" -o jsonpath='{.spec.infrastructure.database.host}')"
+
+          # 12b: the declare. The managed MariaDB comes up, its tenant is
+          # onboarded in OpenBao, and the prerequisites check runs against the
+          # fixture with its root account. A Replication move needs two Galera
+          # options the fixture lacks: the check names both, and passes once
+          # mariadbd restarted in place with them.
+          kubectl create secret generic takeover-db-admin -n "${TK_NS}" \
+            --from-literal=username=root --from-literal="password=${DB_ROOT_PW}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl patch controlplane "${TK}" -n "${TK_NS}" --type merge -p "$(declare_move "${FIX_DB_HOST}")"
+          wait_cp_cond_at_generation "${TK}" "${TK_NS}" InfrastructureReady True 900
+          kubectl wait "mariadb/${MOVE_TARGET}" -n "${TK_NS}" --for=condition=Ready --timeout=300s
+          BAO_TOKEN="${BAO_TOKEN}" ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${TK_NS}" "${TK}"
+          echo "OK: the OpenBao database-engine role of ${TK_NS} is onboarded"
+          if [ "${MOVE_METHOD}" = Replication ]; then
+            wait_cp_cond_at_generation "${TK}" "${TK_NS}" DatabaseMoveReady False 900 PrerequisitesCheckFailed
+            # The reconciler runs a failed check again after a minute, so the
+            # log may belong to a run that has not printed its findings yet.
+            deadline=$(( $(date +%s) + 120 ))
+            until prereq_log="$(kubectl logs -n "${TK_NS}" "job/${MOVE_JOB}-prereq" 2>&1)" \
+                && grep -q '^the prerequisites check found ' <<<"${prereq_log}"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                printf '%s\n' "${prereq_log:-}" | tail -n 40
+                echo "ERROR: the log of job/${MOVE_JOB}-prereq holds no findings within 120s"; exit 1
+              fi
+              sleep 5
+            done
+            grep '^FAIL:' <<<"${prereq_log}" || true
+            assert_contains "the finding on wsrep_gtid_mode" "${prereq_log}" \
+              "FAIL: ${FIX_DB_HOST}:3306: wsrep_gtid_mode is OFF; a Galera source needs wsrep_gtid_mode=ON"
+            assert_contains "the finding on log_slave_updates" "${prereq_log}" \
+              "FAIL: ${FIX_DB_HOST}:3306: log_slave_updates is OFF; a Galera source needs log_slave_updates=ON"
+            assert_eq "the findings of the prerequisites check" "2" "$(grep -c '^FAIL:' <<<"${prereq_log}" || true)"
+            kubectl get secret mariadb-fixture-config -n "${FIX_NS}" -o json \
+              | jq '.data["galera.cnf"] |= (@base64d
+                  | sub("\nbinlog_format=ROW\n"; "\nbinlog_format=ROW\nwsrep_gtid_mode=ON\nlog_slave_updates=ON\n")
+                  | @base64)' >"${WORK}/mariadb-fixture-config.json"
+            jq -r '.data["galera.cnf"] | @base64d' "${WORK}/mariadb-fixture-config.json" >"${WORK}/galera.cnf"
+            assert_line "the patched galera.cnf" "${WORK}/galera.cnf" "wsrep_gtid_mode=ON"
+            assert_line "the patched galera.cnf" "${WORK}/galera.cnf" "log_slave_updates=ON"
+            kubectl replace -f "${WORK}/mariadb-fixture-config.json" >/dev/null
+            deadline=$(( $(date +%s) + 180 ))
+            until kubectl exec -n "${FIX_NS}" deploy/mariadb -c mariadb -- sh -c \
+                'grep -qx wsrep_gtid_mode=ON "$0" && grep -qx log_slave_updates=ON "$0"' \
+                /var/lib/kolla/config_files/galera.cnf 2>/dev/null; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "ERROR: the mounted galera.cnf of the fixture does not carry both options within 180s"; exit 1
+              fi
+              sleep 5
+            done
+            echo "OK: the mounted galera.cnf of the fixture carries wsrep_gtid_mode=ON and log_slave_updates=ON"
+            fix_pod="$(kubectl get pods -n "${FIX_NS}" -l app.kubernetes.io/name=mariadb-fixture -o jsonpath='{.items[0].metadata.name}')"
+            fixture_pod_state() {
+              kubectl get pod "${fix_pod}" -n "${FIX_NS}" -o json | jq -r '[.metadata.uid,
+                (.status.containerStatuses[] | select(.name == "mariadb") | .restartCount, .ready)] | map(tostring) | join(" ")'
+            }
+            read -r fix_uid fix_restarts _ <<<"$(fixture_pod_state)"
+            # kolla_start copies the mounted file into place when the container
+            # starts. The exec ends with the server, so its status says nothing.
+            kubectl exec -n "${FIX_NS}" "${fix_pod}" -c mariadb -- \
+              env MYSQL_PWD="${DB_ROOT_PW}" mariadb-admin -uroot -h127.0.0.1 shutdown 2>&1 || true
+            deadline=$(( $(date +%s) + 300 ))
+            until [ "$(fixture_pod_state)" = "${fix_uid} $(( fix_restarts + 1 )) true" ]; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "ERROR: the fixture's mariadb container did not restart once in pod ${fix_uid} within 300s (now: $(fixture_pod_state))"; exit 1
+              fi
+              sleep 5
+            done
+            echo "OK: the fixture's mariadb container restarted once in the same pod ${fix_uid}"
+            deadline=$(( $(date +%s) + 120 ))
+            until gtid="$(fixture_sql 'SELECT @@global.wsrep_gtid_mode, @@global.log_slave_updates' 2>/dev/null)"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then echo "ERROR: the fixture MariaDB does not answer within 120s of the restart"; exit 1; fi
+              sleep 5
+            done
+            assert_eq "wsrep_gtid_mode and log_slave_updates of the fixture" "1	1" "${gtid}"
+            # A failed check is deleted, so the reconciler runs it again at
+            # once instead of after its retry delay. A run that started before
+            # the restart can still fail; it is deleted the same way.
+            deadline=$(( $(date +%s) + 600 ))
+            while true; do
+              prereq="$(kubectl get job "${MOVE_JOB}-prereq" -n "${TK_NS}" -o json 2>/dev/null \
+                | jq -r '[.status.conditions[]? | select(.status == "True") | .type] | join(" ")' || true)"
+              case " ${prereq} " in *" Complete "*) break ;; esac
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                kubectl logs -n "${TK_NS}" "job/${MOVE_JOB}-prereq" --tail=40 2>&1 || true
+                echo "ERROR: the prerequisites check did not pass within 600s of the restart"; exit 1
+              fi
+              case " ${prereq} " in
+                *" Failed "*) kubectl delete job "${MOVE_JOB}-prereq" -n "${TK_NS}" --ignore-not-found >/dev/null ;;
+              esac
+              sleep 5
+            done
           fi
+          wait_job "${MOVE_JOB}-prereq" "${TK_NS}" 900
+          assert_contains "the log of the prerequisites check" \
+            "$(kubectl logs -n "${TK_NS}" "job/${MOVE_JOB}-prereq" 2>&1 || true)" \
+            "the prerequisites check passed on ${FIX_DB_HOST}:3306"
+
+          # 12c: the load that writes.
+          kubectl apply -f 17-dbmove-load-pod.yaml
+          wait_load_ready dbmove-load password appcred validate write
+          echo "OK: 12c the load is READY on password, appcred, validate and write"
+
+          # 12d: the move is ready for the cutover, and the child still runs on
+          # the fixture's database.
+          wait_cp_cond_at_generation "${TK}" "${TK_NS}" DatabaseMoveReady True 900 ReadyForCutover
+          assert_eq "the database of ${TK_CHILD} before the cutover" "${FIX_DB_HOST} -" "$(child_database)"
+          assert_eq "status.adoption.databaseMove.targetCluster" "${MOVE_TARGET}" "$(move_status '.targetCluster // ""')"
+          if [ "${MOVE_METHOD}" = Replication ]; then
+            assert_eq "status.adoption.databaseMove.seededAt is set" "yes" "$(move_status 'if .seededAt then "yes" else "no" end')"
+          else
+            assert_empty "status.adoption.databaseMove.seededAt of a DumpRestore move" "$(move_status '.seededAt // ""')"
+          fi
+
+          # 12e: the cutover. The child moves to the managed MariaDB, the
+          # fixture's keystone account keeps SELECT alone, the target holds no
+          # channel and no move Job is left.
+          kubectl patch controlplane "${TK}" -n "${TK_NS}" --type merge -p \
+            '{"spec":{"services":{"keystone":{"adoption":{"databaseMove":{"cutover":"Proceed"}}}}}}'
+          wait_cp_cond_at_generation "${TK}" "${TK_NS}" DatabaseMoveReady True 1200 Completed
+          read -r t_seed t_frozen t_switch t_done <<<"$(move_status \
+            '[.seededAt, .sourceFrozenAt, .switchedAt, .completedAt] | map(if . then fromdateiso8601 else -1 end) | map(tostring) | join(" ")')"
+          echo "status.adoption.databaseMove: $(move_status 'tostring')"
+          if [ "${MOVE_METHOD}" = Replication ]; then
+            order_ok="$([ "${t_seed}" -ge 0 ] && [ "${t_seed}" -lt "${t_frozen}" ] && [ "${t_frozen}" -lt "${t_switch}" ] && [ "${t_switch}" -lt "${t_done}" ] && echo yes || echo no)"
+            assert_eq "seededAt < sourceFrozenAt < switchedAt < completedAt" "yes" "${order_ok}"
+          else
+            order_ok="$([ "${t_frozen}" -ge 0 ] && [ "${t_frozen}" -le "${t_seed}" ] && [ "${t_seed}" -le "${t_switch}" ] && [ "${t_switch}" -lt "${t_done}" ] && echo yes || echo no)"
+            assert_eq "sourceFrozenAt <= seededAt <= switchedAt < completedAt" "yes" "${order_ok}"
+          fi
+          assert_eq "the database of ${TK_CHILD} after the cutover" "- ${MOVE_TARGET}" "$(child_database)"
+          grants="$(fixture_sql "SHOW GRANTS FOR 'keystone'@'%'")" || exit 1
+          assert_eq "the grants of keystone@% on the keystone database of the fixture" \
+            'GRANT SELECT ON `keystone`.* TO `keystone`@`%`' "$(grep -F 'ON `keystone`.*' <<<"${grants}" || true)"
+          assert_empty "SHOW ALL SLAVES STATUS on ${MOVE_TARGET}" "$(target_sql 'SHOW ALL SLAVES STATUS')"
           deadline=$(( $(date +%s) + 60 ))
-          until kubectl logs takeover-load -n "${FIX_NS}" 2>/dev/null | grep -qx DONE; do
-            if [ "$(date +%s)" -ge "${deadline}" ]; then echo "WARN: the load printed no DONE within 60s"; break; fi
-            sleep 2
+          while true; do
+            left="$(kubectl get jobs -n "${TK_NS}" -l c5c3.io/adoption-check -o name)"
+            [ -z "${left}" ] && break
+            if [ "$(date +%s)" -ge "${deadline}" ]; then echo "ERROR: Jobs with the label c5c3.io/adoption-check are left 60s after the move completed: ${left}"; exit 1; fi
+            sleep 5
           done
+          echo "OK: no Job with the label c5c3.io/adoption-check is left in ${TK_NS}"
+
+          # 12f: the data. Every table of keystone but the two the write stream
+          # grows on the target alone has the same checksum on both sides,
+          # and every row of those two on the fixture is on the target.
+          # Keystone adds one application_credential_role row per role of the
+          # project-scoped token to each application credential it creates.
+          tables_sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'keystone' AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME"
+          fixture_sql "${tables_sql}" >"${WORK}/fixture.tables" || exit 1
+          target_sql "${tables_sql}" >"${WORK}/target.tables" || exit 1
+          if ! diff "${WORK}/fixture.tables" "${WORK}/target.tables" >/dev/null; then
+            echo "ERROR: the tables of keystone differ between the fixture and ${MOVE_TARGET}:"
+            diff "${WORK}/fixture.tables" "${WORK}/target.tables" || true; exit 1
+          fi
+          list="$(grep -vx -e application_credential -e application_credential_role "${WORK}/fixture.tables" | sed 's/^/keystone./' | paste -sd, -)"
+          [ -n "${list}" ] || { echo "ERROR: the fixture's keystone database lists no table"; exit 1; }
+          fixture_sql "CHECKSUM TABLE ${list}" >"${WORK}/fixture.checksum" || exit 1
+          target_sql "CHECKSUM TABLE ${list}" >"${WORK}/target.checksum" || exit 1
+          if ! diff "${WORK}/fixture.checksum" "${WORK}/target.checksum" >/dev/null; then
+            echo "ERROR: CHECKSUM TABLE differs between the fixture and ${MOVE_TARGET}:"
+            diff "${WORK}/fixture.checksum" "${WORK}/target.checksum" || true; exit 1
+          fi
+          echo "OK: CHECKSUM TABLE of $(wc -l <"${WORK}/fixture.checksum" | tr -d ' ') tables of keystone is equal on the fixture and ${MOVE_TARGET}"
+          for pair in "application_credential:id" "application_credential_role:application_credential_id, role_id"; do
+            table="${pair%%:*}"; cols="${pair#*:}"
+            fixture_sql "SELECT ${cols} FROM keystone.${table}" | LC_ALL=C sort >"${WORK}/fixture.${table}" || exit 1
+            target_sql "SELECT ${cols} FROM keystone.${table}" | LC_ALL=C sort >"${WORK}/target.${table}" || exit 1
+            assert_empty "the rows of ${table} on the fixture that ${MOVE_TARGET} lacks" \
+              "$(LC_ALL=C comm -23 "${WORK}/fixture.${table}" "${WORK}/target.${table}")"
+            echo "OK: ${MOVE_TARGET} holds all $(wc -l <"${WORK}/fixture.${table}" | tr -d ' ') rows of ${table} of the fixture, and $(wc -l <"${WORK}/target.${table}" | tr -d ' ') in all"
+          done
+
+          # 12g: the cache moves to the managed Memcached while the load runs.
+          kubectl patch controlplane "${TK}" -n "${TK_NS}" --type merge -p \
+            "{\"spec\":{\"infrastructure\":{\"cache\":{\"servers\":null,\"clusterRef\":{\"name\":\"${MOVE_CACHE}\"}}}}}"
+          wait_cp_cond_at_generation "${TK}" "${TK_NS}" Ready True 900
+          assert_eq "the cache of ${TK_CHILD}" "${MOVE_CACHE}" \
+            "$(kubectl get keystone "${TK_CHILD}" -n "${TK_NS}" -o jsonpath='{.spec.cache.clusterRef.name}')"
+          assert_eq "the phase of dbmove-load after the cache move" "Running" \
+            "$(kubectl get pod dbmove-load -n "${FIX_NS}" -o jsonpath='{.status.phase}')"
+          if kubectl logs dbmove-load -n "${FIX_NS}" | grep -qx DONE; then
+            echo "ERROR: the load printed DONE before it was stopped"; exit 1
+          fi
+
+          # 12h: the load stops and is judged. The read streams fail nothing,
+          # writes were refused for at most 300 s, and every write the load saw
+          # acknowledged is a row on the target.
+          stop_load dbmove-load "${WORK}/dbmove-load.log"
           touch "${SLICE_SYNC_STOP}"
           kill "${SLICE_SYNC_PID}" 2>/dev/null || true
           wait "${SLICE_SYNC_PID}" 2>/dev/null || true
           trap - EXIT
-          kubectl logs takeover-load -n "${FIX_NS}" >"${WORK}/takeover-load.log"
-          python3 "${LOAD_PY}" evaluate --log "${WORK}/takeover-load.log" --summary "${WORK}/takeover-load.tsv"
-          echo "OK: load.py evaluate found no failed request in the three streams"
+          python3 "${LOAD_PY}" evaluate --log "${WORK}/dbmove-load.log" --summary "${WORK}/dbmove-load.tsv" \
+            --write-window-max 300 --acknowledged "${WORK}/dbmove-acknowledged.txt" | tee "${WORK}/dbmove-evaluate.txt"
+          window="$(grep '^write refusal window: ' "${WORK}/dbmove-evaluate.txt")"
+          acknowledged="$(wc -l <"${WORK}/dbmove-acknowledged.txt" | tr -d ' ')"
+          [ "${acknowledged}" -gt 0 ] || { echo "ERROR: the load saw no write acknowledged"; exit 1; }
+          target_sql "SELECT name FROM keystone.application_credential WHERE name LIKE 'load-write-%'" \
+            | LC_ALL=C sort >"${WORK}/target.writes" || exit 1
+          assert_empty "the acknowledged writes that are no row on ${MOVE_TARGET}" \
+            "$(LC_ALL=C sort "${WORK}/dbmove-acknowledged.txt" | LC_ALL=C comm -23 - "${WORK}/target.writes")"
+          echo "OK: all ${acknowledged} acknowledged writes are rows on ${MOVE_TARGET}"
+          echo "OK: ${MOVE_METHOD} move, ${window}"
 
-          # 11i: deleting the registration and the ControlPlane leaves the
+          # 12i: deleting the registration and the ControlPlane leaves the
           # adopted rows in the fixture's database.
           kubectl delete keystoneservice takeover -n "${TK_NS}" --timeout=300s
           kubectl delete controlplane "${TK}" -n "${TK_NS}" --wait=false
@@ -1899,10 +2236,10 @@ spec:
             diff <(printf '%s\n' "${TK0_ROWS}") <(printf '%s\n' "${out}") || true; exit 1
           fi
           echo "OK: the identity service, its endpoints and the region equal the baseline after ${TK} is gone"
-          B11_END="$(date +%s)"
-          echo "Block 11 took $(( B11_END - B11_START )) s (start ${B11_START_AT}, end $(date -u +%Y-%m-%dT%H:%M:%SZ))"
+          B12_END="$(date +%s)"
+          echo "Block 12 took $(( B12_END - B12_START )) s (start ${B12_START_AT}, end $(date -u +%Y-%m-%dT%H:%M:%SZ))"
 
-          echo "OK: External-mode ControlPlane suite passed — preflight, converge, imports, credential, no-pollution, brownfield registration, drift, rotation, endpoint_type detection, negative paths, zero-blast-radius deletion, adoption and takeover all verified."
+          echo "OK: External-mode ControlPlane suite passed — preflight, converge, imports, credential, no-pollution, brownfield registration, drift, rotation, endpoint_type detection, negative paths, zero-blast-radius deletion, adoption, takeover and the database and cache move all verified."
     catch:
     - script:
         shell: bash
@@ -1972,8 +2309,23 @@ spec:
           echo "=== Events (brownfield-takeover, last 40) ==="
           kubectl get events -n brownfield-takeover --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
           kubectl logs -n brownfield-takeover deploy/controlplane-takeover-keystone --all-containers --tail=120 2>&1 || true
-          echo "=== takeover-load log (last 60) and the EndpointSlices of brownfield-keystone ==="
+          for step in prereq seed channel-check freeze catchup unfreeze channel-remove; do
+            echo "=== Job controlplane-takeover-keystone-dbmove-${step} logs ==="
+            kubectl logs -n brownfield-takeover "job/controlplane-takeover-keystone-dbmove-${step}" --tail=60 2>&1 || true
+          done
+          echo "=== MariaDB brownfield-takeover/takeover-mariadb and its replication channels ==="
+          kubectl describe mariadb takeover-mariadb -n brownfield-takeover 2>&1 | tail -40 || true
+          ref="$(kubectl get mariadb takeover-mariadb -n brownfield-takeover -o json 2>/dev/null \
+            | jq -r '.spec.rootPasswordSecretKeyRef // empty | "\(.name) \(.key)"' 2>/dev/null || true)"
+          if [ -n "${ref}" ]; then
+            pw="$(kubectl get secret "${ref% *}" -n brownfield-takeover -o json 2>/dev/null \
+              | jq -r --arg k "${ref#* }" '.data[$k] // empty | @base64d' 2>/dev/null || true)"
+            kubectl exec -n brownfield-takeover takeover-mariadb-0 -c mariadb -- \
+              env MYSQL_PWD="${pw}" mariadb -uroot -h127.0.0.1 --skip-ssl-verify-server-cert -e 'SHOW ALL SLAVES STATUS\G' 2>&1 || true
+          fi
+          echo "=== takeover-load and dbmove-load logs (last 60) and the EndpointSlices of brownfield-keystone ==="
           kubectl logs takeover-load -n brownfield-keystone --tail=60 2>&1 || true
+          kubectl logs dbmove-load -n brownfield-keystone --tail=60 2>&1 || true
           kubectl get endpointslices -n brownfield-keystone -o wide 2>&1 || true
           echo "=== keystone-operator logs (last 200) ==="
           kubectl logs -n keystone-system -l app.kubernetes.io/name=keystone-operator --tail=200 --all-containers 2>&1 || true

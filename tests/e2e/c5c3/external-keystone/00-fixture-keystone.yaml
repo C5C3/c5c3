@@ -28,8 +28,10 @@
 # The database and the Fernet keys live in emptyDir volumes. A container restart
 # keeps them, a replaced pod loses them, and the fixture is then built again from
 # an empty namespace. No suite may delete the pods of mariadb or keystone. The
-# one exception is Block 11 of the external-keystone suite, its last block,
-# which stops the Keystone once the ControlPlane took it over.
+# two last blocks of the external-keystone suite are the exceptions: Block 11
+# stops the Keystone once the ControlPlane took it over, and Block 12 freezes
+# the keystone database and, for a Replication move, restarts the mariadb
+# container in its pod, so the data stays.
 #
 # The catalog holds the identity endpoints Kolla-Ansible registers, without a
 # /v3 suffix and without an admin endpoint:
@@ -112,7 +114,10 @@ stringData:
   #     the kind node);
   #   - wsrep_node_name is a fixed name instead of the host name.
   # The file sets no gtid_*, wsrep_gtid_*, server_id or log_slave_updates
-  # option. That absence is the shape the database takeover (#1950) relies on.
+  # option. That absence is the shape the database takeover (#1950) relies on:
+  # a Replication move in Block 12 of the external-keystone suite finds the two
+  # Galera options missing, adds wsrep_gtid_mode and log_slave_updates to this
+  # Secret at run time and restarts mariadbd.
   #
   # SYNC: the password in wsrep_sst_auth must equal root-password of
   # keystone-fixture-database.

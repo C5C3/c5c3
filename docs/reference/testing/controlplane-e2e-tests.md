@@ -107,7 +107,7 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [pod-security-restricted](#pod-security-restricted) | `cp` (ephemeral namespace) | A managed plane in a namespace labelled `enforce=restricted`, `enforce-version=latest` reaches `Ready=True/AllReady`: the owned MariaDB and Memcached carry the projected restricted security contexts, their pods run, and no event carries a PodSecurity violation |
 | [keystone-user](#keystone-user) | `cp` (ephemeral namespace) + `KeystoneUser` `workflow` / `outsider` + `KeystoneProject` `workflow-project` + `KeystoneRoleAssignment` `workflow-member` + `KeystoneCatalogEntry` `workflow-dns` + `KeystoneApplicationCredential` `workflow-appcred` + `MariaDBDatabase` `workflow-db` | Keystone and database orders: a user order from an assigned namespace gets its Secret beside it with nothing that reaches OpenBao there, and a Job authenticates with it; an edited or deleted Secret returns, raising `passwordGeneration` rotates and a one-minute schedule rotates once more before it is turned off; a project is provisioned, a role and a catalog entry are refused until the entry admits them, a Job scopes a token to the project and reads the entry out of the catalog, a duplicate assignment and a colliding entry are refused; an application credential is refused without the role, then created as the user and delivered, rotated on its schedule and by hand, and the superseded credential stops working after its grace period; a database order gets its Secret, a Job writes a row with it, and a forced ESO refresh delivers a new user; an unassigned namespace holds at `NamespaceNotAssigned`, withdrawing the assignment freezes every order, and deletion revokes the database order's leases and keeps or drops its schema by `deletionPolicy`, holds the assignment on the credential order and the user on the assignment, and removes everything down to the OpenBao paths |
 | [orders-target-cluster](#orders-target-cluster) | `cp` (ephemeral namespace) + the seven orders `workflow`, `workflow-project`, `workflow-member`, `workflow-dns`, `workflow-appcred`, `workflow-db`, `workflow-bus` in `orders-tenant` and `unassigned` in `orders-outsider` on the registered target `cobaltcore-target` | Orders from a namespace on a target cluster: the plane publishes Keystone, the database and the bus on NodePorts of the management node, each order on the target is delivered beside it with those addresses and nothing on the management cluster, and Jobs on the target issue a token, scope one to the project and read the catalog entry, authenticate with the application credential, write a row and open an AMQP connection; an order no entry assigns holds at `NamespaceNotAssigned`, a database order without a published address at `DatabaseNotPublished`, and the teardown follows the holds |
-| [external-keystone](#external-keystone) | `controlplane-external` (+ 3 negative CRs) | External mode against an operator-free, Kolla-shaped Keystone: convergence with zero children, imports, the app-credential round-trip, no catalog pollution, a brownfield registration's round-trip, rotation and teardown, drift + rotation, `endpoint_type` detection, and zero-blast-radius deletion |
+| [external-keystone](#external-keystone) | `controlplane-external` (+ 3 negative CRs) | External mode against an operator-free, Kolla-shaped Keystone: convergence with zero children, imports, the app-credential round-trip, no catalog pollution, a brownfield registration's round-trip, rotation and teardown, drift + rotation, `endpoint_type` detection, and zero-blast-radius deletion; then an adoption, a takeover, and the move of the taken-over Keystone's database and cache to managed backing services under a writing load |
 | [federated-controlplane](#federated-controlplane) | `controlplane-sso` | The end-user SSO experience: websso projection, the login page's SSO choice and domain field, the websso round trip through the gateway, and a ControlPlane-declared domain dropdown |
 | [e2e-autoscaling](#e2e-autoscaling) | `cp-autoscaling` | The API autoscaler with metrics-server and the VPA: token load scales Keystone from one pod to its HPA maximum and back within 240 s, the budget admits an eviction at the minimum, every database-backed API fits its SQL connection cap at its maximum, and the opted-in workloads get their VerticalPodAutoscalers |
 | [deletion-orchestration](#deletion-orchestration) | `deletion-orch` (ephemeral namespace) | ORC-teardown finalizer sequencing; deletion completes even when Keystone is already gone, and the projected Barbican registration and its label-owned K-ORC CRs leave no residue |
@@ -739,8 +739,9 @@ in one consolidated script:
     through
     [`services.keystone.adoption`](../c5c3/controlplane-crd.md#keystoneadoptionspec),
     while the pod `takeover-load` (`15-takeover-load-pod.yaml`) runs
-    `tests/e2e-brownfield-kolla/load.py` against the Service `keystone`. The
-    block runs last, because it stops the fixture's Keystone. It asserts that:
+    `tests/e2e-brownfield-kolla/load.py` against the Service `keystone`. Only
+    Block 12 follows it, because it stops the fixture's Keystone. It asserts
+    that:
     - the External ControlPlane (`12-controlplane-takeover-external.yaml`) and
       its `KeystoneService` `takeover` (`16-keystoneservice-takeover.yaml`)
       reach `Ready`, the baseline of the identity rows and the K-ORC CRs is
@@ -758,7 +759,8 @@ in one consolidated script:
       baseline (11c);
     - the Services `keystone` and `keystone-internal` reach the managed
       Keystone's pods beside the fixture's pod, and a background loop keeps
-      their EndpointSlices on the Ready pods until the load stops (11d);
+      their EndpointSlices on the Ready pods until the load of Block 12 stops
+      (11d);
     - `keyRotation: Released` with the fixture's `keystone-backend` as the
       existing backend fails the stop check, whose message reads `still
       accepts connections` and whose Job log names `keystone-backend`, and
@@ -774,14 +776,71 @@ in one consolidated script:
       both Endpoints into managed CRs with `onDelete: detach` and the ids of
       the baseline, empties `status.catalog.imports`, and leaves the inventory
       at the baseline (11g);
-    - `load.py evaluate` finds no failed request in the three streams (11h);
-    - deleting the registration and the ControlPlane leaves the identity
-      service, its endpoints and the region at the baseline (11i).
+    - `load.py evaluate` finds no failed request in the three streams (11h).
 
     The block prints its start time, its end time and its duration.
+12. **Database move**: `controlplane-takeover` moves the adopted Keystone's
+    database from the fixture's MariaDB to the managed MariaDB
+    `takeover-mariadb` through
+    [`services.keystone.adoption.databaseMove`](../c5c3/controlplane-crd.md#keystoneadoptionspec),
+    then its cache to the managed Memcached `takeover-memcached`. The method
+    comes from `DATABASE_MOVE_METHOD`: `Replication` when it is unset, or
+    `DumpRestore`; the suite stops at once on any other value. The pod
+    `dbmove-load` (`17-dbmove-load-pod.yaml`) runs `load.py` with its `write`
+    stream, which creates one application credential a second (see
+    [Brownfield Kolla E2E Tests](./brownfield-kolla-e2e-tests.md#the-load)).
+    The block freezes the fixture's `keystone` database, so it runs last. It
+    asserts that:
+    - the API server rejects a change of `spec.infrastructure.database` from
+      `host` to `clusterRef` without `databaseMove`, and a declare whose
+      `source.host` is not the host the ControlPlane names (12a);
+    - after the declare with `cutover: Hold`, `replicas: 1` and
+      `storageSize: 512Mi`, and the onboarding of the namespace's OpenBao
+      database-engine role with `setup-database-tenant.sh`, the prerequisites
+      check runs against the fixture with its root account in the Secret
+      `takeover-db-admin`. For `Replication` it reports
+      `PrerequisitesCheckFailed` with exactly two `FAIL:` lines, for
+      `wsrep_gtid_mode` and `log_slave_updates`. The suite then adds both
+      options to `mariadb-fixture-config`, waits until the mounted
+      `galera.cnf` carries them, and stops `mariadbd` with
+      `mariadb-admin shutdown`. The container restarts once in the same pod,
+      both variables read `1`, and the check passes. For `DumpRestore` the
+      check passes on the unchanged fixture (12b);
+    - the load is ready on its four streams (12c);
+    - `DatabaseMoveReady` reports `True/ReadyForCutover` while the child still
+      carries `spec.database.host`, with `seededAt` set for `Replication` and
+      unset for `DumpRestore` (12d);
+    - `cutover: Proceed` ends at `True/Completed` with the status times in
+      order (`seededAt < sourceFrozenAt < switchedAt < completedAt`, or
+      `sourceFrozenAt <= seededAt <= switchedAt < completedAt` for
+      `DumpRestore`), the child on `spec.database.clusterRef`
+      `takeover-mariadb`, a `SELECT`-only grant of `keystone@%` on the
+      fixture's `keystone` database, an empty `SHOW ALL SLAVES STATUS` on the
+      target and, within 60 s, no Job with the label `c5c3.io/adoption-check`
+      in the namespace (12e);
+    - `CHECKSUM TABLE` is equal on the fixture and the target for every table
+      of `keystone` except `application_credential` and
+      `application_credential_role`, and every row of those two on the fixture
+      is on the target. Both grow on the target alone: the write stream keeps
+      creating application credentials after the switch, and Keystone adds one
+      `application_credential_role` row per role of the token to each (12f);
+    - the cache moves to `clusterRef: takeover-memcached`: the ControlPlane is
+      `Ready`, the child carries `spec.cache.clusterRef`, and the load still
+      runs (12g);
+    - `load.py evaluate --write-window-max 300` finds no failed request in the
+      three read streams and a write refusal window within 300 s, which the
+      suite prints, and every name `--acknowledged` lists is a row of
+      `keystone.application_credential` on the target (12h);
+    - deleting the registration and the ControlPlane leaves the identity
+      service, its endpoints and the region in the fixture's database at the
+      baseline (12i).
+
+    The block prints its method, its start time, its end time and its
+    duration. It adds about 15 minutes, so the script's budget is 55 minutes.
 
 Run it locally against a full ControlPlane stack with
-`E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-external-keystone`. It has its own
+`E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-external-keystone`, and add
+`DATABASE_MOVE_METHOD=DumpRestore` for the other method of Block 12. It has its own
 dedicated `e2e-external-keystone` CI job (see the
 [CI workflow reference](../ci-cd/ci-workflow.md)).
 
@@ -1845,7 +1904,8 @@ tests/e2e/c5c3/
 │   ├── 13-controlplane-takeover-attach.yaml    The same with the adoption and the attach block (11b)
 │   ├── 14-controlplane-takeover-managed.yaml   The switch to Managed (11c)
 │   ├── 15-takeover-load-pod.yaml       load.py against the Service keystone (Block 11)
-│   └── 16-keystoneservice-takeover.yaml  Registration kept across the takeover (Block 11)
+│   ├── 16-keystoneservice-takeover.yaml  Registration kept across the takeover (Block 11)
+│   └── 17-dbmove-load-pod.yaml         load.py with the write stream during the move (Block 12)
 ├── full-controlplane-keystone/
 │   ├── chainsaw-test.yaml              Full chain, link by link
 │   ├── 00-controlplane-cr.yaml         ControlPlane CR (controlplane-keystone)

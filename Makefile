@@ -919,6 +919,8 @@ e2e-controlplane:
 # target satisfies CI-to-Makefile parity so developers can reproduce the
 # e2e-external-keystone CI job locally. Set E2E_REQUIRE_CONTROLPLANE_STACK=true to
 # make the suite's presence guard fail loudly (as the CI job does) rather than SKIP.
+# Set DATABASE_MOVE_METHOD=DumpRestore to run the database move of Block 12 with
+# DumpRestore instead of Replication.
 e2e-external-keystone:
 	@kubectl version --request-timeout=2s >/dev/null 2>&1 || { echo 'kubectl is not configured or no cluster is reachable' >&2; exit 1; }
 	@kubectl get crd controlplanes.c5c3.io >/dev/null 2>&1 || { echo 'the c5c3 ControlPlane stack is not installed; run `WITH_CONTROLPLANE=true CONTROLPLANE_OPERATORS=external make deploy-infra` (and deploy K-ORC + the operators) first' >&2; exit 1; }

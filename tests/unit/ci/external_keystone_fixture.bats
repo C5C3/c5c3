@@ -35,7 +35,10 @@
 #     mode and the external block alone;
 #   - the takeover load pod (15-takeover-load-pod.yaml) takes every password
 #     and secret through secretKeyRef and runs the Kolla leg's load.py with
-#     the arguments of its load pod against the fixture's Service keystone.
+#     the arguments of its load pod against the fixture's Service keystone;
+#   - the load pod of the database move (17-dbmove-load-pod.yaml, #1950) is
+#     the takeover load pod with its own name and label and --write-stream,
+#     and Block 12 waits for its four READY lines.
 #
 # The checks read the files with mikefarah yq; nothing here runs a cluster.
 #
@@ -53,6 +56,7 @@ ADOPTED_EMPTY="$SUITE/11-keystone-adopted-empty.yaml"
 TAKEOVER_ATTACH="$SUITE/13-controlplane-takeover-attach.yaml"
 TAKEOVER_MANAGED="$SUITE/14-controlplane-takeover-managed.yaml"
 TAKEOVER_LOAD="$SUITE/15-takeover-load-pod.yaml"
+DBMOVE_LOAD="$SUITE/17-dbmove-load-pod.yaml"
 KOLLA_LOAD_POD="$PROJECT_ROOT/tests/e2e-brownfield-kolla/01-load-pod.yaml"
 KOLLA_SEED_JOB="$PROJECT_ROOT/tests/e2e-brownfield-kolla/00-seed-job.yaml"
 
@@ -174,6 +178,12 @@ pod_secret_env_leaks() {
 load_args() {
   yq -N 'select(.kind == "Pod") | .spec.containers[0].command | join(" ")' "$1" |
     sed -e 's/^python3 \/load\/load.py run //' -e 's/--keystone [^ ]*/--keystone KEYSTONE/'
+}
+
+# pod_rest <file> — the load pod without its name, its labels and its
+# command, as JSON.
+pod_rest() {
+  yq -N -o json 'select(.kind == "Pod") | del(.metadata.name, .metadata.labels, .spec.containers[0].command)' "$1"
 }
 
 # ---------------------------------------------------------------------------
@@ -385,4 +395,26 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
   yq '(select(.kind == "Pod") | .spec.containers[0].env[0]) = {"name": "LOAD_PASSWORD", "value": "literal"}' \
     "$TAKEOVER_LOAD" >"$copy"
   soft assert_eq "a copy with a literal password fails the check" "LOAD_PASSWORD" "$(pod_secret_env_leaks "$copy")"
+}
+
+@test "the load pod of the database move is the takeover load pod with the write stream and a name of its own" {
+  soft assert_eq "the env entries of the move's load pod that leak a password or secret" "" \
+    "$(pod_secret_env_leaks "$DBMOVE_LOAD")"
+  soft assert_eq "the name and the label of the move's load pod" "dbmove-load dbmove-load" \
+    "$(yq -N 'select(.kind == "Pod") | .metadata.name + " " + .metadata.labels["app.kubernetes.io/name"]' "$DBMOVE_LOAD")"
+  soft assert_eq "the load arguments are those of the takeover load and --write-stream" \
+    "$(load_args "$TAKEOVER_LOAD") --write-stream" "$(load_args "$DBMOVE_LOAD")"
+  soft assert_eq "the pod equals the takeover load pod apart from the name, the label and the command" \
+    "$(pod_rest "$TAKEOVER_LOAD")" "$(pod_rest "$DBMOVE_LOAD")"
+  soft assert_contains "Block 12 waits for the four READY lines of the pod" \
+    "$(cat "$SUITE/chainsaw-test.yaml")" "wait_load_ready dbmove-load password appcred validate write"
+
+  local copy="$BATS_TEST_TMPDIR/dbmove.yaml"
+  yq '(select(.kind == "Pod") | .spec.containers[0].command) |= map(select(. != "--write-stream"))' \
+    "$DBMOVE_LOAD" >"$copy"
+  soft assert_eq "a copy without --write-stream fails the argument check" "differ" \
+    "$([ "$(load_args "$copy")" = "$(load_args "$TAKEOVER_LOAD") --write-stream" ] && echo equal || echo differ)"
+  yq '(select(.kind == "Pod") | .spec.volumes[0].configMap.name) = "dbmove-load"' "$DBMOVE_LOAD" >"$copy"
+  soft assert_eq "a copy that reads another ConfigMap fails the comparison" "differ" \
+    "$([ "$(pod_rest "$copy")" = "$(pod_rest "$TAKEOVER_LOAD")" ] && echo equal || echo differ)"
 }
