@@ -196,6 +196,12 @@ func dbPurgeCronJob(cinder *cinderv1alpha1.Cinder, art configArtifacts) *batchv1
 	purge := effectiveDBPurge(cinder.Spec.DBPurge)
 	age := strconv.Itoa(int(*purge.RetentionDays))
 	configVol, configMount := configVolumeAndMount(art)
+	// Project the db-tls client keypair and the broker CA bundle while their spec
+	// blocks are set. With database TLS on, the DSN the purge injects names
+	// ssl_ca/ssl_cert/ssl_key paths under dbTLSMountPath, so without the keypair
+	// cinder-manage fails to open them on every run. The workloads take their
+	// projections from the same helper, so both decide identically.
+	tlsVolumes, tlsMounts := cinderTLSVolumesAndMounts(cinder)
 
 	cronJob := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{
@@ -242,9 +248,9 @@ func dbPurgeCronJob(cinder *cinderv1alpha1.Cinder, art configArtifacts) *batchv1
 								// purge reads the database URL from the derived Secret instead
 								// of the placeholder in the mounted config.
 								Env:          cinderWorkloadEnv(cinder),
-								VolumeMounts: []corev1.VolumeMount{configMount},
+								VolumeMounts: append([]corev1.VolumeMount{configMount}, tlsMounts...),
 							}},
-							Volumes: []corev1.Volume{configVol},
+							Volumes: append([]corev1.Volume{configVol}, tlsVolumes...),
 						},
 					},
 				},
@@ -252,16 +258,6 @@ func dbPurgeCronJob(cinder *cinderv1alpha1.Cinder, art configArtifacts) *batchv1
 		},
 	}
 
-	// Project the db-tls client keypair when database TLS is enabled: the DSN the
-	// purge injects then names ssl_ca/ssl_cert/ssl_key paths under dbTLSMountPath,
-	// so without the mount cinder-manage fails to open them on every run. The gate
-	// is the one the workloads use, so both decide identically.
-	if cinder.Spec.Database.TLS.IsEnabled() {
-		tlsVol, tlsMount := cinderDBTLSVolumeAndMount(cinder)
-		podSpec := &cronJob.Spec.JobTemplate.Spec.Template.Spec
-		podSpec.Volumes = append(podSpec.Volumes, tlsVol)
-		podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, tlsMount)
-	}
 	cinderJobPod(cinder).Apply(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	return cronJob
 }

@@ -340,27 +340,22 @@ func cinderJobPod(cinder *cinderv1alpha1.Cinder) job.PodSettings {
 }
 
 // cinderJobSetParams derives the shared migration-Job inputs from the Cinder CR:
-// the config mount, the db-tls keypair, the workload environment, the Job pod
-// settings, and the cinder-manage db sync command. The steady-state sync flow
-// (database.ReconcileSyncJobs) and the upgrade-phase builders
-// (upgradeFlowParams.BuildPhaseJob) both consume it, so a seeded Job carries the
-// same pod spec as the desired one.
+// the config mount, the db-tls keypair, the broker CA bundle, the workload
+// environment, the Job pod settings, and the cinder-manage db sync command. The
+// steady-state sync flow (database.ReconcileSyncJobs) and the upgrade-phase
+// builders (upgradeFlowParams.BuildPhaseJob) both consume it, so a seeded Job
+// carries the same pod spec as the desired one.
 //
 // The whole ConfigMap is mounted at cinderConfigDir rather than a per-key
 // subset: the Jobs need no file selection, and the one extra file they see is
 // scheduler.conf, which sets a host identity cinder-manage does not read.
 func cinderJobSetParams(cinder *cinderv1alpha1.Cinder, configMapName string) database.JobSetParams {
-	// Project the db-tls client keypair into the migration Jobs when database TLS
-	// is enabled. The DSN in the derived <name>-db-connection Secret carries
-	// ssl_ca/ssl_cert/ssl_key paths under dbTLSMountPath, so without the mount
-	// cinder-manage cannot open them and every migration fails.
-	var extraVolumes []corev1.Volume
-	var extraMounts []corev1.VolumeMount
-	if cinder.Spec.Database.TLS.IsEnabled() {
-		volume, mount := cinderDBTLSVolumeAndMount(cinder)
-		extraVolumes = append(extraVolumes, volume)
-		extraMounts = append(extraMounts, mount)
-	}
+	// Project the db-tls client keypair and the broker CA bundle into the
+	// migration Jobs while their spec blocks are set. The DSN in the derived
+	// <name>-db-connection Secret carries ssl_ca/ssl_cert/ssl_key paths under
+	// dbTLSMountPath, so without the keypair cinder-manage cannot open them and
+	// every migration fails.
+	extraVolumes, extraMounts := cinderTLSVolumesAndMounts(cinder)
 	return database.JobSetParams{
 		InstanceName:      cinder.Name,
 		Namespace:         cinder.Namespace,

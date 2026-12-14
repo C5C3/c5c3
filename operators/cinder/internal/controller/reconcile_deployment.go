@@ -463,6 +463,22 @@ func cinderWorkloadVolumes(cinder *cinderv1alpha1.Cinder, art configArtifacts) (
 		{Name: tmpVolumeName, MountPath: tmpMountPath},
 	}
 
+	tlsVolumes, tlsMounts := cinderTLSVolumesAndMounts(cinder)
+	volumes = append(volumes, tlsVolumes...)
+	mounts = append(mounts, tlsMounts...)
+	return volumes, mounts
+}
+
+// cinderTLSVolumesAndMounts returns the TLS projections every pod that mounts
+// the rendered config carries, in this order: the db-tls client keypair while
+// spec.database.tls is enabled, whose files the DSN names as
+// ssl_ca/ssl_cert/ssl_key, and the broker CA bundle while spec.messaging.tls is
+// set, which [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
+// migration Jobs, the service-remove Job and the db-purge CronJob all take
+// them from here, so no pod reads a config that names a file it does not carry.
+func cinderTLSVolumesAndMounts(cinder *cinderv1alpha1.Cinder) ([]corev1.Volume, []corev1.VolumeMount) {
+	var volumes []corev1.Volume
+	var mounts []corev1.VolumeMount
 	if cinder.Spec.Database.TLS.IsEnabled() {
 		tlsVol, tlsMount := cinderDBTLSVolumeAndMount(cinder)
 		volumes = append(volumes, tlsVol)

@@ -437,6 +437,31 @@ func TestCinderJobSetParams_DatabaseTLS(t *testing.T) {
 	g.Expect(cinderJobSetParams(cinder, testConfigMapName).ExtraVolumes).To(BeEmpty())
 }
 
+// TestCinderJobSetParams_BrokerCA pins the broker CA bundle in the migration
+// Jobs: while the bus uses TLS the mounted config's ssl_ca_file names it, so
+// the Jobs carry the volume and the mount the workloads carry. Without tls they
+// carry neither.
+func TestCinderJobSetParams_BrokerCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cinder := validCinder()
+
+	plain := cinderJobSetParams(cinder, testConfigMapName)
+	for _, v := range plain.ExtraVolumes {
+		g.Expect(v.Name).NotTo(Equal(rabbitmqCAVolumeName))
+	}
+	for _, m := range plain.ExtraVolumeMounts {
+		g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
+	}
+
+	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+	}
+	params := cinderJobSetParams(cinder, testConfigMapName)
+	caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
+	g.Expect(params.ExtraVolumes).To(ContainElement(caVol))
+	g.Expect(params.ExtraVolumeMounts).To(ContainElement(caMount))
+}
+
 // TestBuildPhaseJob covers the four phases of the upgrade walk. Cinder has no
 // expand/contract verbs of its own: the expand phase re-runs the idempotent
 // sync, the migrate phase runs the readiness check, and the contract phase runs
