@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
@@ -274,5 +275,6 @@ func buildOVNDBSyncCronJob(neutron *neutronv1alpha1.Neutron, configMapName strin
 	}
 	job.ResolvePodSettingsWithRequestFloor(neutron.Spec.Jobs, &neutron.Spec.Deployment).
 		Apply(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
+	database.ApplyKeepaliveSysctls(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	return cronJob
 }
