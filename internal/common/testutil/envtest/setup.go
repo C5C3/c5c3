@@ -26,6 +26,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 )
 
 // SetupEnvTest starts an envtest API server with etcd, installs fake CRDs, and
@@ -71,11 +73,14 @@ func StartEnvTestWithConfig(t testing.TB, scheme *k8sruntime.Scheme, crdDirs []s
 		ErrorIfCRDPathMissing: true,
 	}
 
+	started := timing.Track(t, "envtest start")
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatalf("failed to start envtest environment: %v", err)
 	}
+	started()
 	t.Cleanup(func() {
+		defer timing.Track(t, "envtest stop")()
 		if err := env.Stop(); err != nil {
 			t.Errorf("failed to stop envtest environment: %v", err)
 		}

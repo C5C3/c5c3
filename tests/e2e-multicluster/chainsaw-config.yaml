@@ -45,7 +45,8 @@ spec:
     parallel: 1
 
   # ── Report ──────────────────────────────────────────────────────────────
+  # JUNIT-STEP times every step (hack/test-timing-report.py).
   report:
-    format: JUNIT-TEST
+    format: JUNIT-STEP
     name: chainsaw-multicluster-report
     path: _output/reports

@@ -5,10 +5,11 @@
 # Chainsaw v0.2.14 E2E test configuration.
 # Reference: https://kyverno.github.io/chainsaw/latest/configuration/
 #
-# DECISION: report format JUNIT-TEST vs XML
-# Ambiguity: requirement says "JUnit XML output" without specifying format value.
-# Chose: JUNIT-TEST because the legacy "XML" format was deprecated in v0.2.10.
-# Reviewer: please verify.
+# DECISION: report format JUNIT-STEP
+# The legacy "XML" format was deprecated in v0.2.10. JUNIT-STEP writes one
+# <testsuite> per test (its directory in the package attribute) with one timed
+# <testcase> per step, so hack/test-timing-report.py can break a slow test down
+# by step. JUNIT-TEST would only time the whole test.
 apiVersion: chainsaw.kyverno.io/v1alpha2
 kind: Configuration
 metadata:
@@ -40,8 +41,8 @@ spec:
     parallel: 4
 
   # ── Report ──────────────────────────────────────────────────────────────
-  # Produce JUnit XML reports for CI integration.
+  # Produce JUnit XML reports, timed per step, for CI integration.
   report:
-    format: JUNIT-TEST
+    format: JUNIT-STEP
     name: chainsaw-report
     path: _output/reports
