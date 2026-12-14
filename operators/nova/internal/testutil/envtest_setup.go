@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
@@ -25,6 +26,32 @@ import (
 // SkipIfEnvTestUnavailable re-exports the common skip guard for envtest-based
 // integration tests. Call as the first statement in each integration test function.
 var SkipIfEnvTestUnavailable = commonenvtest.SkipIfEnvTestUnavailable
+
+// TrackDuration logs a phase's elapsed time, including on test failure.
+func TrackDuration(t testing.TB, phase string) func() {
+	t.Helper()
+	start := time.Now()
+	return func() {
+		t.Helper()
+		t.Logf("[timing] %s: %s", phase, time.Since(start))
+	}
+}
+
+// TrackEnvTest measures startup and the cleanup registered by an envtest helper.
+func TrackEnvTest(t testing.TB, name string) func() {
+	t.Helper()
+	setupDone := TrackDuration(t, name+" setup")
+	var cleanupStart time.Time
+	t.Cleanup(func() {
+		if !cleanupStart.IsZero() {
+			t.Logf("[timing] %s teardown: %s", name, time.Since(cleanupStart))
+		}
+	})
+	return func() {
+		setupDone()
+		t.Cleanup(func() { cleanupStart = time.Now() })
+	}
+}
 
 // SetupNovaEnvTest starts an envtest API server with the Nova CRD installed, the
 // webhook server configured and running, and the caller-registered
@@ -49,6 +76,7 @@ func SetupNovaEnvTest(
 	registerWebhooks func(ctrl.Manager) error,
 ) (client.Client, context.Context, context.CancelFunc) {
 	t.Helper()
+	defer TrackEnvTest(t, "webhook envtest")()
 
 	crdDir, webhookDir := novaPaths()
 
@@ -81,6 +109,7 @@ func SetupNovaEnvTestNoWebhook(
 	addToScheme func(*k8sruntime.Scheme) error,
 ) (client.Client, context.Context, context.CancelFunc) {
 	t.Helper()
+	defer TrackEnvTest(t, "CRD-only envtest")()
 
 	crdDir, _ := novaPaths()
 	return commonenvtest.SetupEnvTestWithCRDs(t, commonenvtest.BuildScheme(addToScheme), []string{crdDir})
@@ -107,6 +136,7 @@ func SetupNovaEnvTestWithController(
 	registerController func(ctrl.Manager) error,
 ) (client.Client, context.Context, context.CancelFunc) {
 	t.Helper()
+	defer TrackEnvTest(t, "controller envtest")()
 
 	crdDir, webhookDir := novaPaths()
 
