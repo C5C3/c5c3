@@ -152,19 +152,30 @@ each kind back and exits 1, naming the kind, when one is missing.
 
 `load.py run` runs in the pod `brownfield-load` on the Tempest image, with the
 standard library only. It runs three streams, one thread each, one request per
-second with a 15 s timeout, until `/tmp/load.stop` exists:
+second with a 15 s timeout, until `/tmp/load.stop` exists, and a fourth with
+`--write-stream`:
 
 | Stream | Request | Ok when |
 | --- | --- | --- |
 | `password` | `POST /auth/tokens` with the password of `brownfield-user`, scoped to `brownfield-app` (op `login`) | 201 with `X-Subject-Token` |
 | `appcred` | `POST /auth/tokens` with the application credential `brownfield-load` by name, with the user and its domain (op `login`) | 201 with `X-Subject-Token` |
 | `validate` | `GET /auth/tokens` with one token as `X-Auth-Token` and `X-Subject-Token` (op `validate`) | 200 |
+| `write`, only with `--write-stream` | `POST /users/{user_id}/application_credentials` with the name `load-write-<epoch the run started>-<n>` (op `create`) | 201 |
 
 Before its first validation the `validate` stream issues that one token with the
 password (op `issue`) and validates it for the rest of the run, so it checks a
 token issued before the adoption. Kolla-Ansible's token lifetime of 86400 s
 outlasts the job. The password and the secret come from `LOAD_PASSWORD` and
 `LOAD_APP_CREDENTIAL_SECRET`; without either, `run` exits 2 before any request.
+
+The `write` stream runs only in the database move of the External Keystone
+suite (Block 12 in [ControlPlane E2E Tests](./controlplane-e2e-tests.md)), which
+measures with it how long Keystone refuses writes. This suite does not start it.
+Before its first create, and again after a create answered 401, the stream
+issues a token with the password (op `issue`) and takes the user id from the
+token's body. `n` counts every attempt, so each create asks for a new name. The
+ok record of a create carries that name in `msg`; the secret of the new
+credential in the answer is never read.
 
 Each request writes one JSON line, the record format of the chaos workload
 (`tests/e2e-chaos/lib/workload.py`):
@@ -175,12 +186,12 @@ Each request writes one JSON line, the record format of the chaos workload
 
 `msg` holds at most 200 characters, and the program replaces the password, the
 secret and every token it got with `***` in it. A stream prints
-`READY <stream>` after its first ok `login` or `validate` record, and `run`
-prints `DONE` once the stop file exists and every stream has ended. A request
-that fails is a record and never ends the run: an HTTP error records its status
-as `code`, and a connection error, a timeout or a broken answer records
-`code: null` with the exception's text. An exception of any other class ends
-the run with its traceback and exit 1.
+`READY <stream>` after its first ok `login`, `validate` or `create` record, and
+`run` prints `DONE` once the stop file exists and every stream has ended. A
+request that fails is a record and never ends the run: an HTTP error records
+its status as `code`, and a connection error, a timeout or a broken answer
+records `code: null` with the exception's text. An exception of any other class
+ends the run with its traceback and exit 1.
 
 `load.py evaluate --log <file> [--summary <file>]` prints
 `stream <s>: <ok> ok, <failed> failed` per stream and writes the same counts as
@@ -192,6 +203,18 @@ Otherwise it exits 1 with one `FAIL:` line per violation
 `offending:` lines. It exits 2 when it cannot read the log, when the log is
 empty, or when a line that starts with `{` is no load record. The start step
 waits for `READY`, so no request has a warm-up exemption.
+
+A log with a `write` record, or the option `--write-window-max <seconds>`, adds
+the line and the summary row of the `write` stream and the line
+`write refusal window: <s> s (<n> failed)`. The window runs from the start of
+the first failed `write` record to the end of the last, and is 0 without one.
+Without the option, a failed `write` record fails the run like any other. With
+it, the log must hold a `write` record and the window must not exceed the bound;
+failed `write` records inside it pass and are no `offending:` lines. A bound
+below 0 exits 2, and so does a `write` record without a number in `t` and `ms`
+or a string in `msg`. `--acknowledged <file>` writes the name of every ok
+create, one per line, even when the evaluation fails. Logs of the three streams
+read as before.
 
 `tests/unit/ci/brownfield_kolla_load.bats` runs both commands against a stub
 Keystone on 127.0.0.1, and `tests/unit/ci/brownfield_kolla_suite.bats` checks
