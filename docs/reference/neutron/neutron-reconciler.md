@@ -132,7 +132,7 @@ The figure draws the steps in call order.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Chassis | Resolves the `OVNChassis` into its node selector and tolerations, and that chassis's `OVNCentral` into the Southbound address, the Northbound one while `spec.bgp` is set, and the client Secret name | `ChassisReady` |
-| Secrets | Gates on the Nova metadata shared secret and the Nova metadata CA bundle, digests the shared secret, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
+| Secrets | Gates on the Nova metadata shared secret, the Nova metadata CA bundle and the broker CA bundle, digests the shared secret, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
 | Config | Renders `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, into an immutable content-addressed ConfigMap. The history is pruned to three only once the DaemonSet runs a ready pod of the current template on every node. Reports failures through `SecretsReady` | `SecretsReady` |
 | DaemonSet | Projects the `{name}-metadata-agent` DaemonSet onto the chassis's nodes, mirrors its node counters into status, and stamps `status.installedImage` | `DaemonSetReady` |
 | AgentVPA | Applies or removes the VerticalPodAutoscaler of the DaemonSet through the shared VPA flow | `VPAReady` |
@@ -171,7 +171,7 @@ aggregates twelve, a `NeutronMetadataAgent` four.
 | `VPAReady` | `Neutron` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `Neutron` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | none (errors propagate) |
 | `ChassisReady` | `NeutronMetadataAgent` | `ChassisResolved` | `ChassisNotFound`, `ChassisReadError`, `ChassisOnAnotherCluster`, `ChassisNotReady`, `ChassisNotAttachedToFabric`, `CentralNotFound`, `CentralReadError`, `CentralNotExternallyReachable`, `CentralNotReady`, `TargetClusterUnavailable` |
-| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCredentials`, `ConfigError` |
+| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForMessagingCredentials`, `ConfigError` |
 | `DaemonSetReady` | `NeutronMetadataAgent` | `DaemonSetReady` | `DaemonSetProgressing`, `DaemonSetError` |
 | `VPAReady` | `NeutronMetadataAgent` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 
@@ -538,6 +538,17 @@ and patch bumps stay on the single-pass `{name}-db-sync` Job, which runs
 upgrade is idempotent and a second read-only run would assert nothing.
 [Phase Transitions](../keystone/keystone-upgrade-flow.md#phase-transitions)
 draws the machine with its failure states and the abort.
+
+**The broker CA bundle.** The migration Jobs mount the rendered config, whose
+`[oslo_messaging_rabbit] ssl_ca_file` names `/etc/rabbitmq-ca/ca.crt` while
+`spec.messaging.tls` is set, and source `OS_DEFAULT__TRANSPORT_URL`. While that
+block is set, `neutronJobSetParams` adds the `rabbitmq-ca` volume the API pods
+mount, read-only at `/etc/rabbitmq-ca`, beside the OVN client keypair and the
+database TLS projection. `job.RunJob` re-runs a completed Job when the hash of
+its pod template changes, so a `Neutron` that sets `spec.messaging.tls` runs
+its idempotent `{name}-db-sync` once more after an operator upgrade that adds
+the mount. The step does not gate on the CA Secret: when it is missing, the Job
+pod waits in `ContainerCreating`, as the API pods do.
 
 **Condition Contract:**
 
@@ -974,10 +985,12 @@ digests of the transport URL and the shared secret for the DaemonSet's
 pod-template annotations. Both blocks
 it gates on are optional: an agent without `spec.novaMetadata` proxies nowhere,
 and one without `spec.messaging` opens no broker connection, so a CR that sets
-neither reaches `SecretsAvailable` without reading anything. Inside
-`spec.novaMetadata` one `GateCredentials` call checks the shared secret first
-and the CA bundle `caBundleSecretRef` names second, each only while it is
-referenced. The shared secret
+neither reaches `SecretsAvailable` without reading anything. One
+`GateCredentials` call checks, each only while it is referenced, the shared
+secret first, the CA bundle `spec.novaMetadata.caBundleSecretRef` names
+second, and the broker CA bundle `spec.messaging.tls.caBundleSecretRef` names
+third. Only once all of them pass does the step derive the transport URL. The
+shared secret
 reaches the process as `OS_DEFAULT__METADATA_PROXY_SHARED_SECRET` and the
 transport URL as `OS_DEFAULT__TRANSPORT_URL`, so neither enters the ConfigMap
 every agent pod mounts. The kubelet resolves both only when a container starts,
@@ -990,6 +1003,7 @@ and `neutron.c5c3.io/transport-url-hash`, and a rotated value rolls the pods.
 | --- | --- | --- | --- |
 | `False` | `WaitingForNovaSharedSecret` | The gate's attribution: the ExternalSecret is absent, it has not synced, or the Secret is missing the configured key | `RequeueSecretPolling` |
 | `False` | `WaitingForNovaMetadataCA` | The same attribution for the CA bundle, under the noun `Nova metadata CA bundle (key "<key>")`, so the message names the key the gate checks | `RequeueSecretPolling` |
+| `False` | `WaitingForMessagingCA` | The same attribution for the broker CA bundle, under the noun `Messaging CA bundle (key "<key>")`. The reason is the one the Nova operator sets for the same Secret | `RequeueSecretPolling` |
 | `False` | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL | `RequeueSecretPolling` |
 | `True` | `SecretsAvailable` | none | none |
 
@@ -997,10 +1011,12 @@ and `neutron.c5c3.io/transport-url-hash`, and a rotated value rolls the pods.
 environment resolve the shared secret's data key through one function, so a pod
 never sources a key the gate did not check, and the gate and the DaemonSet's CA
 volume resolve the bundle's key the same way (`agentNovaMetadataCAKey`, `ca.crt`
-for an empty key). Nova rejects an unsigned request when it carries a secret of
-its own, so the gate holds `False` until the shared secret exists. A wait on
-either returns before the Config and DaemonSet steps run, so no pod is started
-with a volume that never mounts.
+for an empty key). The broker CA gate and the `rabbitmq-ca` volume share
+`rabbitmqCAKey` in the same way, again with `ca.crt` for an empty key. Nova
+rejects an unsigned request when it carries a secret of its own, so the gate
+holds `False` until the shared secret exists. A wait on any of them returns
+before the Config and DaemonSet steps run, so no pod is started with a volume
+that never mounts, and the running pods keep their template.
 
 ### reconcileAgentConfig
 
@@ -1067,6 +1083,12 @@ While `spec.novaMetadata.caBundleSecretRef` is set, the `nova-metadata-ca`
 Secret volume projects the configured key as `ca.crt`, mode `0444`, read-only at
 `/etc/nova-metadata-ca` on the agent container alone. Neutron reads the file on
 every proxied request, so a rotated bundle rolls no pod.
+While `spec.messaging.tls` is set, the `rabbitmq-ca` Secret volume that
+`rabbitmqCAVolumeAndMount` builds, the one the `Neutron` workloads mount,
+projects the configured key as `ca.crt`, mode `0444`, read-only at
+`/etc/rabbitmq-ca` on the agent container alone, where the rendered
+`ssl_ca_file` points. The volume has no `subPath`, so a rotated bundle rolls no
+pod either.
 See [Node contract](./neutron-metadata-agent-crd.md#node-contract).
 
 **Condition Contract:**
@@ -1176,8 +1198,8 @@ manager's own cache, so the ovn-operator that owns the kind neither has to
 register it nor conflicts with it. The controller adds three watches:
 
 - **Secrets**, over the two shared legs alone: the agents that name a Secret in
-  `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef` or
-  `spec.messaging.secretRef`, and the
+  `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef`,
+  `spec.messaging.secretRef` or `spec.messaging.tls.caBundleSecretRef`, and the
   agents that own the derived transport-URL Secret. Both are namespace-scoped, as
   an agent only ever references Secrets beside itself.
 - **OVNChassis**, mapped through the `spec.chassisRef.name` index to the agents
