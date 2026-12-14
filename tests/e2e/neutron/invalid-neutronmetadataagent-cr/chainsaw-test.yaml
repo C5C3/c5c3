@@ -245,3 +245,14 @@ spec:
             ($error != null): true
             (contains($error, 'ovn_nb_connection is managed via spec.chassisRef')): true
             (contains($error, 'points the ovn-bgp extension at routers of another deployment')): true
+  # spec.messaging.tls with an empty caBundleSecretRef.name must be rejected by
+  # the MinLength=1 marker on the shared SecretRefSpec, which answers before
+  # the validating webhook's field.Required twin.
+  - try:
+    - apply:
+        file: 20-messaging-tls-without-cabundle-name.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'messaging.tls.caBundleSecretRef.name')): true
+            (contains($error, 'should be at least 1 chars long')): true

@@ -383,6 +383,23 @@ FIXTURES: tuple[Fixture, ...] = (
             '      ovn_nb_connection: "ssl:1.2.3.4:6641"\n'
         ),
     ),
+    Fixture(
+        filename="20-messaging-tls-without-cabundle-name.yaml",
+        comment=(
+            "spec.messaging.tls with an unnamed CA bundle Secret has nothing to verify\n"
+            "the broker against. The schema answers: the name carries the MinLength=1\n"
+            "marker of the shared SecretRefSpec, so the empty name is rejected before\n"
+            "the webhook's field.Required twin runs."
+        ),
+        extra=(
+            "  messaging:\n"
+            "    clusterRef:\n"
+            "      name: openstack-rabbitmq\n"
+            "    tls:\n"
+            "      caBundleSecretRef:\n"
+            '        name: ""\n'
+        ),
+    ),
 )
 
 
