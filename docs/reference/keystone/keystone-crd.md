@@ -1071,7 +1071,10 @@ mode (`spec.database.host`).
   against the existing database. A failed check stops the Keystone on
   `AdoptedSchemaMismatch` before any Job writes to the database. A passed
   check runs a plain `keystone-manage db_sync`, which is a no-op on a schema
-  at the heads of the image.
+  at the heads of the image, and records the route in
+  `status.adoptedDatabaseRoute`. When `spec.database` later moves from `host`
+  to `clusterRef`, the Job runs again on the new route before the Deployment
+  rolls.
 - **Bootstrap.** No bootstrap Job and no admin password Job runs; see
   [BootstrapSpec](#bootstrapspec).
 

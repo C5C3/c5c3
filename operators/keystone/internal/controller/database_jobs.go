@@ -201,11 +201,21 @@ func buildSchemaCheckJob(keystone *keystonev1alpha1.Keystone, configMapName, dom
 const adoptionSchemaCheckBackoffLimit int32 = 2
 
 // buildAdoptionSchemaCheckJob constructs the {name}-adoption-schema-check Job an
-// adopted Keystone runs before its first db_sync. It runs the schema-check
-// command, keystone-manage db_sync --check, against the database the existing
-// Keystone serves from: the Job completes when the schema is at the heads of
-// the image and fails when it is not, or when the database is not reachable.
+// adopted Keystone runs before its first db_sync and again on a new database
+// route. It runs the schema-check command, keystone-manage db_sync --check,
+// against the database spec.database names: the Job completes when the schema
+// is at the heads of the image and fails when it is not, or when the database
+// is not reachable.
 func buildAdoptionSchemaCheckJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) *batchv1.Job {
 	p := keystoneJobSetParams(keystone, configMapName, domainsSecretName)
 	return database.BuildJob(p, p.Image, "adoption-schema-check", p.SchemaCheckCommand, adoptionSchemaCheckBackoffLimit)
+}
+
+// adoptionSchemaCheckRerunKey is the re-run key of the adoption schema-check
+// Job checkJob on route: the route, which the pod template does not carry
+// because the connection Secret keeps its name across a database move, and
+// the pod-template hash, so a changed image runs the check again as it would
+// under job.RunJob.
+func adoptionSchemaCheckRerunKey(route string, checkJob *batchv1.Job) string {
+	return route + "@" + job.PodSpecHash(&checkJob.Spec.Template)
 }
