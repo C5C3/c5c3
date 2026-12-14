@@ -43,7 +43,10 @@ const agentCABundleDefaultKey = "ca.crt"
 // proxies nowhere, and one without spec.messaging opens no broker connection, so
 // a CR that sets neither reports SecretsAvailable without reading anything.
 // Inside spec.novaMetadata it gates on the shared secret and then on the CA
-// bundle named by caBundleSecretRef, each only while it is referenced.
+// bundle named by caBundleSecretRef, each only while it is referenced. It then
+// gates on the broker CA bundle named by spec.messaging.tls.caBundleSecretRef
+// while that block is set, and only after every gate passes does it derive the
+// transport URL.
 //
 // The Secrets are read and written through the children client: they are
 // materialised beside the pods that consume them.
@@ -74,6 +77,22 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 			Reason:       "WaitingForNovaMetadataCA",
 			Noun:         fmt.Sprintf("Nova metadata CA bundle (key %q)", key),
 			WaitingMsg:   "Waiting for the CA bundle the agent verifies the Nova metadata API with",
+			ExpectedKeys: []string{key},
+		})
+	}
+	if ref := agentMessagingCARef(cr); ref != nil {
+		// The bundle the rendered ssl_ca_file names. The DaemonSet projects the
+		// key as a file, and a pod started without the Secret never leaves
+		// ContainerCreating; waiting here keeps the running pods on their
+		// current template instead. The volume resolves the key through the
+		// same rabbitmqCAKey, so a pod never projects a key this gate did not
+		// check.
+		key := rabbitmqCAKey(*ref)
+		gates = append(gates, secrets.CredentialGateSpec{
+			Key:          client.ObjectKey{Namespace: cr.Namespace, Name: ref.Name},
+			Reason:       "WaitingForMessagingCA",
+			Noun:         fmt.Sprintf("Messaging CA bundle (key %q)", key),
+			WaitingMsg:   "Waiting for the CA bundle the agent verifies the message bus with",
 			ExpectedKeys: []string{key},
 		})
 	}
@@ -172,4 +191,14 @@ func agentNovaMetadataCAKey(cr *neutronv1alpha1.NeutronMetadataAgent) string {
 		return ref.Key
 	}
 	return agentCABundleDefaultKey
+}
+
+// agentMessagingCARef returns the Secret reference holding the CA bundle the
+// agent verifies the message bus with, or nil when spec.messaging or its tls
+// block is unset.
+func agentMessagingCARef(cr *neutronv1alpha1.NeutronMetadataAgent) *commonv1.SecretRefSpec {
+	if cr.Spec.Messaging == nil || cr.Spec.Messaging.TLS == nil {
+		return nil
+	}
+	return &cr.Spec.Messaging.TLS.CABundleSecretRef
 }

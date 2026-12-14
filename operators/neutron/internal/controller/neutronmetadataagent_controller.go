@@ -51,7 +51,8 @@ const metadataAgentComponent = "metadata-agent"
 // NeutronMetadataAgentSecretNameIndexKey is the field-indexer key under which
 // NeutronMetadataAgent CRs are indexed by the union of their referenced Secret
 // names (spec.novaMetadata.sharedSecretRef.name,
-// spec.novaMetadata.caBundleSecretRef.name and spec.messaging.secretRef.name).
+// spec.novaMetadata.caBundleSecretRef.name, spec.messaging.secretRef.name and
+// spec.messaging.tls.caBundleSecretRef.name).
 // The Secret watch mapper resolves an event through it with an O(1) reverse
 // lookup instead of listing every agent in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
@@ -124,9 +125,10 @@ var NeutronMetadataAgentRemoteChildKinds = []schema.GroupVersionKind{
 // agentSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under NeutronMetadataAgentSecretNameIndexKey. It returns the deduplicated,
 // non-empty union of Secret names a NeutronMetadataAgent references. Both blocks
-// are optional, and spec.messaging.secretRef is nil in managed mode, where the
+// are optional, spec.messaging.secretRef is nil in managed mode, where the
 // transport URL is derived from a RabbitmqCluster instead of read from a Secret,
-// so an agent may index under no name at all.
+// and spec.messaging.tls is optional too, so an agent may index under no name at
+// all.
 func agentSecretNameExtractor(obj client.Object) []string {
 	agent, ok := obj.(*neutronv1alpha1.NeutronMetadataAgent)
 	if !ok {
@@ -144,6 +146,9 @@ func agentSecretNameExtractor(obj client.Object) []string {
 	}
 	if agent.Spec.Messaging != nil && agent.Spec.Messaging.SecretRef != nil {
 		referenced = append(referenced, agent.Spec.Messaging.SecretRef.Name)
+	}
+	if ref := agentMessagingCARef(agent); ref != nil {
+		referenced = append(referenced, ref.Name)
 	}
 
 	names := make([]string, 0, len(referenced))
@@ -487,9 +492,9 @@ func (r *NeutronMetadataAgentReconciler) setupWithOptions(mgr mcmanager.Manager,
 	}
 
 	// Watch Secrets and map to the agents that reference them by name or own
-	// them: the Nova shared secret, the Nova metadata CA bundle and the
-	// brownfield transport URL on the input side, the derived transport-URL
-	// Secret on the owned side.
+	// them: the Nova shared secret, the Nova metadata CA bundle, the brownfield
+	// transport URL and the broker CA bundle on the input side, the derived
+	// transport-URL Secret on the owned side.
 	b, err = commonmulticluster.AddInputWatch(b, local.GetScheme(), targets, &corev1.Secret{},
 		secretToAgentMapper(local.GetClient()))
 	if err != nil {

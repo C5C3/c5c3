@@ -24,7 +24,8 @@ import (
 // secretToAgentMapper returns a MapFunc that maps Secret events to reconcile
 // requests for the NeutronMetadataAgent CRs a Secret belongs to, over two legs:
 // the agents that reference it by name (spec.novaMetadata.sharedSecretRef.name,
-// spec.messaging.secretRef.name), resolved through the
+// spec.novaMetadata.caBundleSecretRef.name, spec.messaging.secretRef.name,
+// spec.messaging.tls.caBundleSecretRef.name), resolved through the
 // NeutronMetadataAgentSecretNameIndexKey field indexer, and the agents that own
 // it through an OwnerReference (the derived transport-URL Secret).
 //

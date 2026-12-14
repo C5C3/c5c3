@@ -63,6 +63,13 @@ func TestSecretToAgentMapper(t *testing.T) {
 		Protocol:          "https",
 		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "nova-metadata-ca", Key: "ca.crt"},
 	}
+	withBusCA := agentFor("bus-ca-verifier", testNamespace, testOVNChassisName)
+	withBusCA.Spec.Messaging = &commonv1.MessagingSpec{
+		ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
+		TLS: &commonv1.MessagingTLSSpec{
+			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		},
+	}
 
 	tests := []struct {
 		name   string
@@ -85,6 +92,11 @@ func TestSecretToAgentMapper(t *testing.T) {
 			want:   []reconcile.Request{agentReq(testNamespace, "ca-verifier")},
 		},
 		{
+			name:   "the broker CA bundle reference",
+			secret: "rabbitmq-ca",
+			want:   []reconcile.Request{agentReq(testNamespace, "bus-ca-verifier")},
+		},
+		{
 			name:   "a Secret nobody references",
 			secret: "unrelated",
 		},
@@ -92,7 +104,7 @@ func TestSecretToAgentMapper(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			c := neutronFakeClientBuilder(withNova, withBus, withCA).Build()
+			c := neutronFakeClientBuilder(withNova, withBus, withCA, withBusCA).Build()
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 				Name:      tc.secret,
 				Namespace: testNamespace,
@@ -263,6 +275,38 @@ func TestAgentIndexExtractors(t *testing.T) {
 					return cr
 				}(),
 				want: []string{testAgentSharedSecretName},
+			},
+			{
+				name: "the broker CA bundle is indexed beside the brownfield transport URL",
+				obj: func() client.Object {
+					cr := validAgent()
+					cr.Spec.Messaging = &commonv1.MessagingSpec{
+						SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
+						TLS: &commonv1.MessagingTLSSpec{
+							CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+						},
+					}
+					return cr
+				}(),
+				want: []string{"external-bus", "rabbitmq-ca"},
+			},
+			{
+				name: "one Secret carrying the transport URL and the broker CA bundle is indexed once",
+				obj: func() client.Object {
+					cr := validAgent()
+					cr.Spec.Messaging = &commonv1.MessagingSpec{
+						SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
+						TLS: &commonv1.MessagingTLSSpec{
+							CABundleSecretRef: commonv1.SecretRefSpec{Name: "external-bus"},
+						},
+					}
+					return cr
+				}(),
+				want: []string{"external-bus"},
+			},
+			{
+				name: "a bus without tls indexes no CA bundle",
+				obj:  withManagedMessaging(),
 			},
 			{
 				name: "an empty reference is skipped",
