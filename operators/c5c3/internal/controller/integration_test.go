@@ -8623,7 +8623,7 @@ func TestIntegration_KeystoneTakeover(t *testing.T) {
 			return fmt.Errorf("status.adoption.existingKeystoneStoppedAt is not set")
 		}
 		cond := meta.FindStatusCondition(live.Status.Conditions, conditionTypeAdoptionReady)
-		if cond == nil || cond.Reason != adoptionReasonKeyRotationReleased || !strings.Contains(cond.Message, "OpenBao") {
+		if cond == nil || cond.Reason != c5c3v1alpha1.AdoptionReasonKeyRotationReleased || !strings.Contains(cond.Message, "OpenBao") {
 			return fmt.Errorf("AdoptionReady is %v", cond)
 		}
 		return nil

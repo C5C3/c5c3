@@ -38,8 +38,10 @@ import (
 )
 
 // AdoptionReady reasons. AttachValidated is c5c3v1alpha1.AdoptionReasonAttachValidated,
-// the reason the validating webhook's flip gate reads, and a missing database
-// Secret reports database.ReasonWaitingForDBCredentials.
+// the reason the validating webhook's flip gate reads, KeyRotationReleased is
+// c5c3v1alpha1.AdoptionReasonKeyRotationReleased, the reason its database-move
+// and cache gates read, and a missing database Secret reports
+// database.ReasonWaitingForDBCredentials.
 const (
 	adoptionReasonNotAdopting           = "NotAdopting"
 	adoptionReasonAttachInputsMissing   = "AttachInputsMissing"
@@ -49,7 +51,6 @@ const (
 	adoptionReasonKeyRotationPaused     = "KeyRotationPaused"
 	adoptionReasonWaitingToStop         = "WaitingForExistingKeystoneToStop"
 	adoptionReasonTakeoverInProgress    = "AdminPasswordTakeoverInProgress"
-	adoptionReasonKeyRotationReleased   = "KeyRotationReleased"
 )
 
 // Name suffixes of the adoption's check artifacts, appended to
@@ -529,7 +530,7 @@ func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, c
 		return ctrl.Result{}, err
 	}
 	if skip := adminPasswordTakeoverSkip(cp); skip != "" {
-		setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationReleased,
+		setAdoptionCondition(cp, metav1.ConditionTrue, c5c3v1alpha1.AdoptionReasonKeyRotationReleased,
 			fmt.Sprintf("The adopted Keystone %s rotates its keys; the admin password stays in Secret %s: %s",
 				keystoneName(cp), cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name, skip))
 		return ctrl.Result{}, nil
@@ -537,7 +538,7 @@ func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, c
 	if res, done, err := r.reconcileAdminPasswordTakeover(ctx, cp); err != nil || !done {
 		return res, err
 	}
-	setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonKeyRotationReleased,
+	setAdoptionCondition(cp, metav1.ConditionTrue, c5c3v1alpha1.AdoptionReasonKeyRotationReleased,
 		fmt.Sprintf("The adopted Keystone %s rotates its keys and reads its admin password from OpenBao at %s",
 			keystoneName(cp), adminPasswordRemoteKeyFor(cp)))
 	return ctrl.Result{}, nil

@@ -245,6 +245,94 @@ func TestIntegration_CRD_CELOnly_ControlPlaneKeystoneExternalMode(t *testing.T) 
 	}
 }
 
+// TestIntegration_CRD_CELOnly_KeystoneDatabaseMove pins the schema markers of
+// services.keystone.adoption.databaseMove on an API server without the
+// webhook: the enum values of method and cutover, the default Hold of
+// cutover, and the bounds of source.nodes. The webhook rules (the mode, the
+// released key rotation, the managed database) are not part of the schema.
+//
+// Rules: the KeystoneDatabaseMoveSpec and KeystoneDatabaseMoveSourceSpec
+// field markers in controlplane_types.go
+func TestIntegration_CRD_CELOnly_KeystoneDatabaseMove(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	moving := func() *ControlPlane {
+		cp := adoptingManagedControlPlane(t)
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove = &KeystoneDatabaseMoveSpec{
+			Method: KeystoneDatabaseMoveMethodReplication,
+			Source: KeystoneDatabaseMoveSourceSpec{
+				Host:           "mariadb.brownfield.svc",
+				SecretRef:      commonv1.SecretRefSpec{Name: "kolla-database"},
+				AdminSecretRef: commonv1.SecretRefSpec{Name: "kolla-database-admin"},
+			},
+		}
+		return cp
+	}
+
+	for _, tc := range []struct {
+		name    string
+		mutate  func(mv *KeystoneDatabaseMoveSpec)
+		wantSub string // empty: the object must be admitted
+	}{
+		{name: "replication", mutate: func(*KeystoneDatabaseMoveSpec) {}},
+		{name: "dump-restore", mutate: func(mv *KeystoneDatabaseMoveSpec) { mv.Method = KeystoneDatabaseMoveMethodDumpRestore }},
+		{name: "proceed", mutate: func(mv *KeystoneDatabaseMoveSpec) { mv.Cutover = KeystoneDatabaseMoveCutoverProceed }},
+		{
+			name:    "unknown-method",
+			mutate:  func(mv *KeystoneDatabaseMoveSpec) { mv.Method = "Snapshot" },
+			wantSub: "spec.services.keystone.adoption.databaseMove.method: Unsupported value",
+		},
+		{
+			name:    "unknown-cutover",
+			mutate:  func(mv *KeystoneDatabaseMoveSpec) { mv.Cutover = "Now" },
+			wantSub: "spec.services.keystone.adoption.databaseMove.cutover: Unsupported value",
+		},
+		{
+			name:    "port-zero-host-node",
+			mutate:  func(mv *KeystoneDatabaseMoveSpec) { mv.Source.Nodes = []string{"mariadb-0.brownfield.svc"} },
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.nodes[0]",
+		},
+		{
+			name: "sixteen-nodes",
+			mutate: func(mv *KeystoneDatabaseMoveSpec) {
+				for i := range 16 {
+					mv.Source.Nodes = append(mv.Source.Nodes, fmt.Sprintf("10.0.0.%d:3306", i))
+				}
+			},
+		},
+		{
+			name: "seventeen-nodes",
+			mutate: func(mv *KeystoneDatabaseMoveSpec) {
+				for i := range 17 {
+					mv.Source.Nodes = append(mv.Source.Nodes, fmt.Sprintf("10.0.0.%d:3306", i))
+				}
+			},
+			wantSub: "must have at most 16 items",
+		},
+		{
+			name:    "port-above-range",
+			mutate:  func(mv *KeystoneDatabaseMoveSpec) { mv.Source.Port = 65536 },
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.port",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := stamp(moving(), "cp", newNamespace(t, ctx, c, "celonly-dbmove-"))
+			tc.mutate(cp.Spec.Services.Keystone.Adoption.DatabaseMove)
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+		})
+	}
+
+	t.Run("cutover-defaults-to-hold", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := stamp(moving(), "cp", newNamespace(t, ctx, c, "celonly-dbmove-"))
+		g.Expect(c.Create(ctx, cp)).To(Succeed())
+		got := &ControlPlane{}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), got)).To(Succeed())
+		g.Expect(got.Spec.Services.Keystone.Adoption.DatabaseMove.Cutover).To(Equal(KeystoneDatabaseMoveCutoverHold))
+	})
+}
+
 // TestIntegration_CRD_CELOnly_KeystoneAdoption pins the schema rules of
 // services.keystone.adoption: the single-object rules on create, and the
 // transition rules that hold an adoption still once the mode is Managed while
