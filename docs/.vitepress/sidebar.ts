@@ -309,6 +309,7 @@ const sidebar: DefaultTheme.Sidebar = [
           { text: 'ControlPlane E2E Tests', link: '/reference/testing/controlplane-e2e-tests' },
           { text: 'Brownfield Kolla E2E Tests', link: '/reference/testing/brownfield-kolla-e2e-tests' },
           { text: 'Operator Upgrade E2E Tests', link: '/reference/testing/operator-upgrade-e2e-tests' },
+          { text: 'Custom Image E2E Tests', link: '/reference/testing/custom-image-e2e-tests' },
           { text: 'Chaos E2E Tests', link: '/reference/testing/chaos-e2e-tests' },
           { text: 'dizzy Chaos Testing', link: '/reference/testing/dizzy-chaos-testing' },
           { text: 'Keystone Pressure Testing', link: '/reference/testing/keystone-pressure-testing' },

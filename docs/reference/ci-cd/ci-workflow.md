@@ -258,7 +258,8 @@ No workflow pins kind. The `create-kind-cluster` composite action installs the
 `KIND_VERSION` of `hack/install-test-deps.sh`, the version local development
 installs, for every E2E job, for the reusable
 `.github/workflows/e2e-operator-upgrade.yaml`, and for the nightlies
-`.github/workflows/performance.yaml` and `.github/workflows/flux-path.yaml`.
+`.github/workflows/performance.yaml`, `.github/workflows/flux-path.yaml` and
+`.github/workflows/custom-image.yaml`.
 `helm/kind-action` defaults to v0.31.0, whose kindnetd does not enforce NetworkPolicy
 egress against the post-DNAT destination; the one pin keeps CI on the enforcing build
 and in lockstep with local development. Renovate bumps it in
