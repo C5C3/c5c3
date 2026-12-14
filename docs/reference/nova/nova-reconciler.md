@@ -353,7 +353,10 @@ catches a run that wedges instead of failing, an unschedulable pod or a
 `nova-manage` blocked on a database lock. Either reaches a terminal `Failed`
 state within the hour and surfaces as `DBArchiveReady=False` under
 `DBArchiveJobFailed` with a matching Warning event. A later successful run flips
-it back to `True`.
+it back to `True`. A run whose database connection died fails sooner, about two
+minutes after the database stopped answering, on the TCP keepalive sysctls its
+pod carries beside the `fsGroup`; the host discovery Job carries them too
+([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)).
 
 The suspend arm outranks the failed arm. A suspended CronJob spawns no successor
 to supersede a failed run, so the failed Job stays the newest terminal one for

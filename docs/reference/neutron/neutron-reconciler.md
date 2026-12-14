@@ -457,7 +457,11 @@ on the cluster: the CronJob controller spawns one Job per firing and prunes them
 by history limit, so the step lists the Jobs carrying this CR's sync component
 labels, keeps the ones this CronJob controls, and reads the newest terminal one.
 `schedule` and `syncMode` are resolved here at reconcile time, so an unset field
-keeps tracking the operator default across upgrades.
+keeps tracking the operator default across upgrades. The pod carries the
+openstack `fsGroup` and the TCP keepalive sysctls, so a run whose database
+connection died fails about two minutes after the database stopped answering
+instead of waiting out its deadline
+([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)).
 See [ovnDBSync](./neutron-crd.md#ovndbsync).
 
 **Condition Contract:**

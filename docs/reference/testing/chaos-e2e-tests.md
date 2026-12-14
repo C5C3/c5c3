@@ -3236,7 +3236,9 @@ write that cannot reach it must not answer 2xx, and the record it would have cre
 must be absent once the database is back. The readiness probe GETs `/healthcheck`,
 which touches no table, and the operator's database condition reads the MariaDB CRs,
 which the partition leaves alone, so `BarbicanAPIReady=True/APIHealthy` holds while
-database-backed requests fail.
+database-backed requests fail. After the verdict, a second partition cuts a probe
+built from the db-clean pod template while it waits on a statement, and proves that
+the pod's TCP keepalive sysctls end the read with error 2013.
 
 **Steps:**
 
@@ -3249,9 +3251,11 @@ database-backed requests fail.
 | 5 | Lift the partition | `delete` + `script` (1m) | Removes `NetworkChaos/partition-mariadb-barbican`, then `workload.sh mark fault-end` |
 | 6 | Assert recovery | `script` (6m) | Pod `barbican-db-chaos-recovery-probe`: `GET /v1/secrets?name=db-outage-failclosed` lists nothing, and a fresh secret answers 201; the probe deletes what it created (`RECOVERY-OK`) |
 | 7 | Judge the workload | `script` (15m) | `workload.sh verify` waits out the recovery window, stops the workload and judges its records and consistency checks against the budget |
+| 8 | A read on a partitioned connection ends with error 2013 | `script` (3m) + `script` (6m) | The first script checks that CronJob `barbican-db-chaos-db-clean` carries `net.ipv4.tcp_keepalive_time=60`, `net.ipv4.tcp_keepalive_intvl=10` and `net.ipv4.tcp_keepalive_probes=6`, then creates Job `barbican-db-chaos-dead-peer` from it without the owner reference, with `backoffLimit: 0`, `restartPolicy: Never`, the pod label `chaos.c5c3.io/probe: dead-peer` and a Python command that connects through SQLAlchemy and runs `SELECT SLEEP(600)`; it waits for `CONNECTED` in the log. The second script applies `04-networkchaos-dead-peer.yaml`, which partitions that pod from MariaDB, waits for `AllInjected`, gives the Job 180 s to fail, requires a `READ-ENDED after <n> s:` line with `(2013, ` and `Lost connection to MySQL server during query`, and requires `DBCleanReady=True`. The step cleanup deletes the Job with its pod first and the NetworkChaos second: Chaos Mesh cannot take its rules out of the exited probe container, so the NetworkChaos keeps its finalizer while that pod exists |
 
 **Fixtures:** `00-keystone-cr.yaml`, `01-barbican-cr.yaml`,
-`02-barbican-secretstore.yaml`, `03-networkchaos.yaml`.
+`02-barbican-secretstore.yaml`, `03-networkchaos.yaml`,
+`04-networkchaos-dead-peer.yaml`.
 
 **Workload:** the `token` and `secret` streams against `keystone-barbican-db-chaos`
 and `barbican-db-chaos`, started before the partition and judged at the end against
@@ -3266,7 +3270,9 @@ workload in its catch block.
 barbican-db-chaos` with `--cr-kind=barbican`,
 `--dep-label=app.kubernetes.io/name=mariadb` and
 `--log-label=app.kubernetes.io/instance=barbican-db-chaos`, dumps every NetworkChaos
-and the operator logs, and dumps the workload.
+and the operator logs, and dumps the workload. Its four items carry anchors of their
+own, so Step 8 repeats them and adds `kubectl describe` and `kubectl logs` of the
+probe Job.
 
 **Design notes:**
 
@@ -3287,6 +3293,19 @@ and the operator logs, and dumps the workload.
   timeouts a request on a dead connection ends in a 500 within about 15 seconds
   (the 10-second read timeout, then the 5-second connect timeout of the fresh
   connection the pool tries) and the worker lives on.
+- Step 8 proves the kernel side of the
+  [dead-peer bound of Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)
+  on one pod. Each Job and CronJob builder applies the same three sysctls through
+  `database.ApplyKeepaliveSysctls`, and its unit test pins them. The probe Job has
+  no owner reference: `reconcileDBClean` reads only the Jobs the CronJob controls,
+  so the probe's failure leaves `DBCleanReady` and the db-clean metric and events
+  untouched. The partition selects the probe label alone.
+  The CR sets no `spec.dbClean`, so its CronJob fires at 00:01 UTC, and the nightly
+  run that starts at 22:00 UTC can reach this step at that minute; a scheduled run
+  the partition cut would fail. The 180 s limit
+  is the 120 s keepalive detection plus the time the Job controller needs to mark
+  the Job failed. On a Docker rig with `mariadb:12.3.3` and a blackhole route for
+  the client, the probe program ended after 124 s with that error.
 
 ---
 

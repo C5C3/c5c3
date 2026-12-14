@@ -133,7 +133,11 @@ The CronJob is also suspended for the length of a schema convergence, whatever
 `suspend` says: `barbican-manage db upgrade` takes DDL locks the clean-up's bulk
 `DELETE`s contend with. Each run carries an `activeDeadlineSeconds` of one hour
 and a `Forbid` concurrency policy, so a wedged run fails instead of accumulating
-one active Job per firing.
+one active Job per firing. A run whose database connection died fails about two
+minutes after the database stopped answering, on the TCP keepalive sysctls its
+pod carries ([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)); the deadline
+remains the bound for a pod that never starts and for a statement that waits on
+a lock.
 
 The clean-up of the Barbican image changes rows in batches and commits each
 batch, 500 rows per commit by default

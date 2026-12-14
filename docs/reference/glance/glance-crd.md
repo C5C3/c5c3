@@ -422,6 +422,7 @@ The CronJob renders as:
 | `spec.jobTemplate.spec.activeDeadlineSeconds` | `3600` |
 | `spec.jobTemplate.spec.template.metadata.labels` | `commonLabels` + `app.kubernetes.io/component=db-purge`, which keeps the pods out of the API Service |
 | `spec.jobTemplate.spec.template.spec.restartPolicy` | `OnFailure` |
+| `spec.jobTemplate.spec.template.spec.securityContext.sysctls` | `net.ipv4.tcp_keepalive_time=60`, `net.ipv4.tcp_keepalive_intvl=10`, `net.ipv4.tcp_keepalive_probes=6` ([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)) |
 | Container name | `db-purge` |
 | Container image | `spec.image` reference |
 | Container command | `glance-manage --config-dir /etc/glance/glance-api.conf.d/ db purge --age_in_days <retentionDays> --max_rows 1000`, with ` && glance-manage --config-dir /etc/glance/glance-api.conf.d/ db purge_images_table --age_in_days <retentionDays> --max_rows 1000` appended when `purgeImagesTable` is true |
@@ -457,7 +458,10 @@ is still active. Concurrent purges would contend while deleting the same rows,
 which the per-transaction cap also helps avoid. `activeDeadlineSeconds` bounds
 how long a single run may stay active, so a purge wedged on a database lock or
 an unschedulable pod reaches a terminal `Failed` state instead of staying
-active indefinitely with `DBPurgeReady` still reporting a healthy schedule.
+active indefinitely with `DBPurgeReady` still reporting a healthy schedule. A
+purge whose database connection died fails sooner: the TCP keepalive sysctls of
+its pod end the read about two minutes after the database stopped answering
+([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)).
 
 One run can still fail visibly. With `purgeImagesTable` enabled, an image row
 past its retention window can have a younger child row referencing it, an edge

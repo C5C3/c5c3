@@ -1803,6 +1803,7 @@ again rather than generated.
 | Suspend | `spec.fernet.suspend` (default `false`); set `true` to pause rotation during an incident without deleting the CronJob or changing its schedule |
 | Concurrency policy | `Forbid`: a scheduled run never starts while an earlier scheduled run is active; a manual Job (`kubectl create job --from=cronjob/...`) is not governed |
 | Active deadline | `activeDeadlineSeconds: 3600` on each Job: a Job still active after an hour fails, so a stuck run cannot block later scheduled runs under `Forbid` |
+| Dead peer | TCP keepalive sysctls on the pod (`net.ipv4.tcp_keepalive_time=60`, `net.ipv4.tcp_keepalive_intvl=10`, `net.ipv4.tcp_keepalive_probes=6`): a read on a connection whose database peer vanished fails after 120 s, so `OnFailure` restarts the run before the deadline ([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)) |
 | Retry | `restartPolicy: OnFailure` restarts the rotate container in place after a failed PATCH; the script restores the saved key set and repeats only the PATCH, or starts over when the production keys changed since it rotated |
 | ServiceAccount | `{name}-fernet-rotate` |
 | Command | `/scripts/fernet_rotate.sh` |
@@ -2026,6 +2027,7 @@ and generated when it does not.
 | Suspend | `spec.credentialKeys.suspend` (default `false`); set `true` to pause rotation during an incident without deleting the CronJob or changing its schedule |
 | Concurrency policy | `Forbid`: a scheduled run never starts while an earlier scheduled run is active; a manual Job (`kubectl create job --from=cronjob/...`) is not governed |
 | Active deadline | `activeDeadlineSeconds: 3600` on each Job: a Job still active after an hour fails, so a stuck run cannot block later scheduled runs under `Forbid` |
+| Dead peer | TCP keepalive sysctls on the pod (`net.ipv4.tcp_keepalive_time=60`, `net.ipv4.tcp_keepalive_intvl=10`, `net.ipv4.tcp_keepalive_probes=6`): a read on a connection whose database peer vanished fails after 120 s, so `OnFailure` restarts the run before the deadline ([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)) |
 | Retry | `restartPolicy: OnFailure` restarts the rotate container in place after a failed PATCH; the script restores the saved key set and repeats only the second `credential_migrate` and the PATCH, or starts over when the production keys changed since it rotated |
 | ServiceAccount | `{name}-credential-rotate` |
 | Command | `/scripts/credential_rotate.sh` |
@@ -3356,6 +3358,7 @@ delegations from the Keystone database. Three lifecycle paths:
 | Command | `["keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "trust_flush"]` + `spec.trustFlush.args` |
 | SecurityContext | `restrictedSecurityContext()` (PSS Restricted) |
 | RestartPolicy | `OnFailure` |
+| Dead peer | TCP keepalive sysctls on the pod (`net.ipv4.tcp_keepalive_time=60`, `net.ipv4.tcp_keepalive_intvl=10`, `net.ipv4.tcp_keepalive_probes=6`): the CronJob sets no deadline, so they are the bound on a read whose database peer vanished, which fails after 120 s and restarts under `OnFailure` ([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)) |
 
 **Volume Mounts:**
 
