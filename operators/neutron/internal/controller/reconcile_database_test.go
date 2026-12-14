@@ -380,6 +380,28 @@ func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
 	g.Expect(syncJob.Spec.Template.Spec.Containers[0].VolumeMounts).To(ContainElement(tlsMount))
 }
 
+// TestReconcileDatabase_SyncJobProjectsTheBrokerCA pins that the db-sync Job
+// carries the broker CA bundle the rendered ssl_ca_file names while the bus uses
+// TLS. Without tls the Job mounts only the config and the OVN keypair, which
+// TestReconcileDatabase_SyncJobCommandEnvAndMounts pins.
+func TestReconcileDatabase_SyncJobProjectsTheBrokerCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	neutron := validNeutron()
+	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+	}
+	r := newNeutronTestReconciler(neutron)
+
+	_, err := r.reconcileDatabase(context.Background(), r.Client, neutron, dbConfigMapName)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	syncJob := getJob(t, r, neutron, "db-sync")
+	caVol, caMount := rabbitmqCAVolumeAndMount(neutron.Spec.Messaging.TLS.CABundleSecretRef)
+	g.Expect(syncJob.Spec.Template.Spec.Volumes).To(ContainElement(caVol))
+	g.Expect(syncJob.Spec.Template.Spec.Containers[0].VolumeMounts).To(ContainElement(caMount))
+	g.Expect(caVol.Secret.Items).To(Equal([]corev1.KeyToPath{{Key: "bundle.pem", Path: "ca.crt"}}))
+}
+
 // TestReconcileDatabase_FailedJobIsAHardError covers the failure path: a
 // permanently failed db-sync surfaces as DBSyncFailed plus a returned error, so
 // the controller backs off instead of reporting a schema it never migrated.

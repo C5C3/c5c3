@@ -400,8 +400,10 @@ func checkImageReleaseMismatch(neutron *neutronv1alpha1.Neutron) (ctrl.Result, b
 
 // neutronJobSetParams derives the shared migration-Job inputs from the Neutron
 // CR: the config mount, the two credential env overrides, the projected TLS
-// material, the Job pod settings (spec.jobs, with spec.deployment as the
-// fallback), and the db-sync command. The steady-state sync flow
+// material (the OVN client keypair, the database client keypair and the broker
+// CA bundle, the last two while their spec blocks ask for them), the Job pod
+// settings (spec.jobs, with spec.deployment as the fallback), and the db-sync
+// command. The steady-state sync flow
 // (database.ReconcileSyncJobs) and the upgrade-phase builders
 // (upgradeFlowParams.BuildPhaseJob) both consume it; centralising it here lets
 // tests build the identical Job.
@@ -422,6 +424,16 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 		tlsVol, tlsMount := neutronDBTLSVolumeAndMount(neutron)
 		extraVolumes = append(extraVolumes, tlsVol)
 		extraMounts = append(extraMounts, tlsMount)
+	}
+
+	// Project the broker CA bundle while the bus uses TLS. neutron-db-manage
+	// loads the whole file, whose [oslo_messaging_rabbit] ssl_ca_file names it,
+	// so a revision that opens a bus connection would otherwise fail
+	// certificate verification against a file the pod does not carry.
+	if neutron.Spec.Messaging.TLS != nil {
+		caVol, caMount := rabbitmqCAVolumeAndMount(neutron.Spec.Messaging.TLS.CABundleSecretRef)
+		extraVolumes = append(extraVolumes, caVol)
+		extraMounts = append(extraMounts, caMount)
 	}
 
 	return database.JobSetParams{
