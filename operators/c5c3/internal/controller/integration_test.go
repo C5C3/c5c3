@@ -54,6 +54,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/apply"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
@@ -8786,4 +8787,433 @@ func TestIntegration_KeystoneTakeover_DeleteWhileImported(t *testing.T) {
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
 		"the ControlPlane deletes within %s, far inside orcTeardownDeadline (%s), and its catalog CRs stay "+
 			"unmanaged imports until they go", itEventuallyTimeout, orcTeardownDeadline)
+}
+
+// driveTakeoverToReleased creates an External ControlPlane in a new namespace,
+// takes the Keystone it points at over on the same CR and releases the key
+// rotation: the attach checks pass, the switch to Managed is admitted, the
+// adopted Keystone child turns Ready, the stop check passes and the admin
+// password moves into OpenBao. It returns the ControlPlane once AdoptionReady
+// reports KeyRotationReleased, the state a database move is declared from.
+func driveTakeoverToReleased(t testing.TB, ctx context.Context, c client.Client, name string) *c5c3v1alpha1.ControlPlane {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-dbmove-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create test namespace")
+
+	cp := integrationExternalControlPlane(name, ns.Name)
+	driveExternalControlPlaneToReady(t, ctx, c, cp)
+	cpKey := types.NamespacedName{Name: cp.Name, Namespace: ns.Name}
+
+	attachTakeoverAdoption(t, ctx, c, cp)
+	for _, name := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
+		key := client.ObjectKey{Namespace: ns.Name, Name: name}
+		waitForJob(t, ctx, c, key, "")
+		g.Expect(simulators.SimulateJobComplete(ctx, c, key)).To(Succeed())
+	}
+	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonAttachValidated)
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, flipTakeoverToManaged)).To(Succeed())
+
+	ksKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}
+	simulateKeystoneReadyWhenPresent(t, ctx, c, ksKey)
+	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeKeystoneReady, metav1.ConditionTrue, itEventuallyTimeout)
+	simulateCloudsYamlMaterializedWhenPresent(t, ctx, c, cp)
+	waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonKeyRotationPaused)
+
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+		live.Spec.Services.Keystone.Adoption.ExistingBackends = []string{"keystone.kolla.svc:5000"}
+	})).To(Succeed())
+	stopCheckKey := client.ObjectKey{Namespace: ns.Name, Name: stopCheckJobName(cp)}
+	waitForJob(t, ctx, c, stopCheckKey, "")
+	g.Expect(simulators.SimulateJobComplete(ctx, c, stopCheckKey)).To(Succeed())
+	ks := &keystonev1alpha1.Keystone{}
+	g.Eventually(func() (keystonev1alpha1.AdoptionKeyRotation, error) {
+		err := c.Get(ctx, ksKey, ks)
+		return ks.Spec.Adoption.KeyRotation, err
+	}, itEventuallyTimeout, itPollInterval).Should(Equal(keystonev1alpha1.AdoptionKeyRotationReleased))
+	simulateKeystoneReadyWhenPresent(t, ctx, c, ksKey)
+
+	waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonTakeoverInProgress)
+	simulatePushSecretSyncedWhenPresent(t, ctx, c, client.ObjectKey{Namespace: ns.Name, Name: adminTakeoverPushSecretName(cp)})
+	esKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: adminPasswordSecretName(cp)}
+	g.Eventually(func() error {
+		return simulators.SimulateExternalSecretSync(ctx, c, esKey)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the admin password ExternalSecret should be applied")
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: esKey.Name, Namespace: esKey.Namespace},
+		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
+	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
+	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonKeyRotationReleased)
+	return cp
+}
+
+// moveIntegrationTarget is the managed MariaDB a database move in envtest
+// moves to.
+const moveIntegrationTarget = "takeover-mariadb"
+
+// declareDatabaseMove declares a move of method on the released ControlPlane
+// cp: spec.infrastructure.database names the managed target, and
+// databaseMove.source repeats the brownfield coordinates attachTakeoverAdoption
+// set. The admin Secret of the source is created on first use.
+func declareDatabaseMove(
+	t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane,
+	method c5c3v1alpha1.KeystoneDatabaseMoveMethod,
+) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	admin := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "kolla-db-admin", Namespace: cp.Namespace},
+		Data:       map[string][]byte{"username": []byte("c5c3_move"), "password": []byte("move-admin-password")},
+	}
+	if err := c.Create(ctx, admin); !apierrors.IsAlreadyExists(err) {
+		g.Expect(err).NotTo(HaveOccurred(), "create the admin Secret of the move source")
+	}
+	cpKey := client.ObjectKeyFromObject(cp)
+	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonKeyRotationReleased)
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		db := &live.Spec.Infrastructure.Database
+		live.Spec.Services.Keystone.Adoption.DatabaseMove = &c5c3v1alpha1.KeystoneDatabaseMoveSpec{
+			Method:  method,
+			Cutover: c5c3v1alpha1.KeystoneDatabaseMoveCutoverHold,
+			Source: c5c3v1alpha1.KeystoneDatabaseMoveSourceSpec{
+				Host:           db.Host,
+				Port:           db.Port,
+				SecretRef:      db.SecretRef,
+				AdminSecretRef: commonv1.SecretRefSpec{Name: admin.Name},
+			},
+		}
+		live.Spec.Infrastructure.Database = commonv1.DatabaseSpec{
+			ClusterRef: &corev1.LocalObjectReference{Name: moveIntegrationTarget},
+			Database:   db.Database,
+		}
+	})).To(Succeed(), "the declare of a %s move is admitted on a released adoption", method)
+
+	// The prefix provisions the target: the MariaDB turns Ready with the image
+	// the mariadb-operator fills in, and the managed DB credential syncs.
+	targetKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: moveIntegrationTarget}
+	simulateMariaDBReadyWhenPresent(t, ctx, c, targetKey)
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		mdb := &mariadbv1alpha1.MariaDB{}
+		if err := c.Get(ctx, targetKey, mdb); err != nil {
+			return err
+		}
+		mdb.Spec.Image = "docker-registry1.mariadb.com/library/mariadb:12.3.3"
+		return c.Update(ctx, mdb)
+	})).To(Succeed(), "the mariadb-operator defaults spec.image")
+	g.Eventually(func() error {
+		return simulators.SimulateExternalSecretSync(ctx, c,
+			client.ObjectKey{Namespace: cp.Namespace, Name: dbCredentialSecretName(cp)})
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the managed DB credential ExternalSecret should be applied")
+	keepKeystoneReady(t, ctx, c, cp)
+}
+
+// keepKeystoneReady reports the Keystone child of cp Ready at whatever
+// generation it carries until KeystoneReady is True at the live generation of
+// cp, as the keystone-operator does after the child changes. The hold of a
+// move projects the source without the sizing fields of the brownfield block,
+// and a revert projects them again, so either changes the child once.
+func keepKeystoneReady(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	ksKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}
+	NewGomegaWithT(t).Eventually(func() error {
+		ks := &keystonev1alpha1.Keystone{}
+		if err := c.Get(ctx, ksKey, ks); err != nil {
+			return err
+		}
+		if !conditions.IsReadyAt(ks.Status.Conditions, ks.Generation) {
+			meta.SetStatusCondition(&ks.Status.Conditions, metav1.Condition{
+				Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: ks.Generation,
+				Reason: "AllReady", Message: "simulated ready",
+			})
+			if err := c.Status().Update(ctx, ks); err != nil {
+				return err
+			}
+		}
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cp), live); err != nil {
+			return err
+		}
+		if !conditions.IsTrueAt(live.Status.Conditions, conditionTypeKeystoneReady, live.Generation) {
+			return fmt.Errorf("KeystoneReady is not True at generation %d", live.Generation)
+		}
+		return nil
+	}, 2*itEventuallyTimeout, itPollInterval).Should(Succeed(), "the Keystone child should be Ready for the live ControlPlane")
+}
+
+// moveJobKey is the key of the Job of step of a move of cp.
+func moveJobKey(cp *c5c3v1alpha1.ControlPlane, step string) client.ObjectKey {
+	return client.ObjectKey{Namespace: cp.Namespace, Name: databaseMoveJobName(cp, step)}
+}
+
+// finishMoveJob waits for the Job of step that is not notUID and reports it
+// complete, or failed with fail. It returns the Job it finished.
+func finishMoveJob(
+	t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane, step string,
+	notUID types.UID, fail bool,
+) *batchv1.Job {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	key := moveJobKey(cp, step)
+	j := waitForJob(t, ctx, c, key, notUID)
+	if fail {
+		g.Expect(simulateJobFailed(ctx, c, key)).To(Succeed())
+	} else {
+		g.Expect(simulators.SimulateJobComplete(ctx, c, key)).To(Succeed())
+	}
+	return j
+}
+
+// waitForDatabaseMoveReason waits for DatabaseMoveReady to carry reason at the
+// live generation. While it waits it completes every channel-check Job that
+// runs, since the check runs again whenever the five-minute bucket turns. It
+// returns the ControlPlane it last read.
+func waitForDatabaseMoveReason(
+	t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, reason string,
+) *c5c3v1alpha1.ControlPlane {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	live := &c5c3v1alpha1.ControlPlane{}
+	g.Eventually(func() error {
+		if err := c.Get(ctx, key, live); err != nil {
+			return err
+		}
+		check := &batchv1.Job{}
+		checkKey := moveJobKey(live, databaseMoveStepChannelCheck)
+		if err := c.Get(ctx, checkKey, check); err == nil && job.TerminalCondition(check) == "" {
+			if err := simulators.SimulateJobComplete(ctx, c, checkKey); err != nil {
+				return err
+			}
+		}
+		cond := meta.FindStatusCondition(live.Status.Conditions, conditionTypeDatabaseMoveReady)
+		if cond == nil || cond.Reason != reason || cond.ObservedGeneration != live.Generation {
+			var others []string
+			for _, o := range live.Status.Conditions {
+				if o.Status != metav1.ConditionTrue {
+					others = append(others, fmt.Sprintf("%s=%s/%s: %s", o.Type, o.Status, o.Reason, o.Message))
+				}
+			}
+			return fmt.Errorf("DatabaseMoveReady is %v, want reason %s at generation %d; not True: %s",
+				cond, reason, live.Generation, strings.Join(others, "; "))
+		}
+		return nil
+	}, 2*itEventuallyTimeout, itPollInterval).Should(Succeed())
+	return live
+}
+
+// setMoveCutover sets databaseMove.cutover on the live ControlPlane.
+func setMoveCutover(
+	t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName,
+	cutover c5c3v1alpha1.KeystoneDatabaseMoveCutover,
+) {
+	t.Helper()
+	NewGomegaWithT(t).Expect(updateTakeoverControlPlane(ctx, c, key, func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Keystone.Adoption.DatabaseMove.Cutover = cutover
+	})).To(Succeed(), "cutover %s is admitted", cutover)
+}
+
+// switchKeystoneToMoveTarget waits for reconcileKeystone to project the
+// target onto the Keystone child, then reports the child Ready at its new
+// generation with the schema check passed on the target route.
+func switchKeystoneToMoveTarget(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	ksKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}
+	ks := &keystonev1alpha1.Keystone{}
+	g.Eventually(func() error {
+		if err := c.Get(ctx, ksKey, ks); err != nil {
+			return err
+		}
+		if ref := ks.Spec.Database.ClusterRef; ref == nil || ref.Name != moveIntegrationTarget {
+			return fmt.Errorf("the Keystone child is still on %s", ks.Spec.Database.Host)
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the Keystone child switches to the target")
+	g.Expect(ks.Spec.Database.Host).To(BeEmpty())
+	reportServiceChildReady(t, ctx, c, ksKey, "Keystone", &keystonev1alpha1.Keystone{},
+		func(ks *keystonev1alpha1.Keystone) *[]metav1.Condition { return &ks.Status.Conditions },
+		func(ks *keystonev1alpha1.Keystone) {
+			ks.Status.InstalledRelease = ks.Spec.Image.Tag
+			ks.Status.AdoptedDatabaseRoute = "cluster/" + moveIntegrationTarget + "/" + ks.Spec.Database.Database
+		})
+}
+
+// keystoneChildHost returns spec.database.host of the Keystone child of cp.
+func keystoneChildHost(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) string {
+	t.Helper()
+	ks := &keystonev1alpha1.Keystone{}
+	NewGomegaWithT(t).Expect(c.Get(ctx,
+		client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}, ks)).To(Succeed())
+	return ks.Spec.Database.Host
+}
+
+// TestIntegration_KeystoneDatabaseMove_Replication moves the database of an
+// adopted Keystone with Replication against a real API server, the Jobs
+// reported by the test:
+//
+//  1. The declare holds the child on the source while the prerequisites
+//     check, the seed and the channel check run, then ReadyForCutover.
+//  2. A failed catchup reports CutoverFailed, runs the unfreeze and starts
+//     no further cutover Job until cutover returns to Hold, which deletes
+//     the failed Job and returns to ReadyForCutover. The catchup may have
+//     removed the channel, so the seed runs again.
+//  3. A second Proceed freezes again, catches up, switches the child to
+//     the target and completes once it is Ready there; the Jobs go.
+//  4. Removing the block clears the move status and reports NotMoving.
+func TestIntegration_KeystoneDatabaseMove_Replication(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+	cp := driveTakeoverToReleased(t, ctx, c, "cp-dbmove-repl")
+	cpKey := client.ObjectKeyFromObject(cp)
+
+	// Step 1: the move waits at ReadyForCutover with the child on the source.
+	declareDatabaseMove(t, ctx, c, cp, c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+	waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonPrerequisitesCheckInProgress)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepPrereq, "", false)
+	seed := finishMoveJob(t, ctx, c, cp, databaseMoveStepSeed, "", false)
+	live := waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonReadyForCutover)
+	st := live.Status.Adoption.DatabaseMove
+	g.Expect(st.TargetCluster).To(Equal(moveIntegrationTarget))
+	g.Expect(st.SeededAt).NotTo(BeNil())
+	g.Expect(st.SourceFrozenAt).To(BeNil())
+	g.Expect(keystoneChildHost(t, ctx, c, cp)).To(Equal("mariadb.brownfield.svc"),
+		"the child stays on the source until the switch")
+	prereq := &batchv1.Job{}
+	g.Expect(c.Get(ctx, moveJobKey(cp, databaseMoveStepPrereq), prereq)).To(Succeed())
+	g.Expect(prereq.Spec.Template.Spec.Containers[0].Image).To(Equal("docker-registry1.mariadb.com/library/mariadb:12.3.3"))
+
+	// Step 2: a failed catchup.
+	check := &batchv1.Job{}
+	g.Expect(c.Get(ctx, moveJobKey(cp, databaseMoveStepChannelCheck), check)).To(Succeed())
+	setMoveCutover(t, ctx, c, cpKey, c5c3v1alpha1.KeystoneDatabaseMoveCutoverProceed)
+	check = finishMoveJob(t, ctx, c, cp, databaseMoveStepChannelCheck, check.UID, false)
+	freeze := finishMoveJob(t, ctx, c, cp, databaseMoveStepFreeze, "", false)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepCatchup, "", true)
+	waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonCutoverFailed)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepUnfreeze, "", false)
+	g.Eventually(func() error {
+		live = waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonCutoverFailed)
+		if live.Status.Adoption.DatabaseMove.SourceFrozenAt != nil {
+			return fmt.Errorf("sourceFrozenAt is still set")
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the unfreeze clears sourceFrozenAt")
+	cond := meta.FindStatusCondition(live.Status.Conditions, conditionTypeDatabaseMoveReady)
+	g.Expect(cond.Message).To(ContainSubstring(databaseMoveJobName(cp, databaseMoveStepCatchup) + " failed"))
+	g.Expect(cond.Message).To(ContainSubstring("the source is unfrozen"))
+	g.Expect(live.Status.Adoption.DatabaseMove.SeededAt).To(BeNil(), "the failed catchup may have removed the channel")
+	g.Consistently(func() (types.UID, error) {
+		j := &batchv1.Job{}
+		err := c.Get(ctx, moveJobKey(cp, databaseMoveStepFreeze), j)
+		return j.UID, err
+	}, 5*time.Second, itPollInterval).Should(Equal(freeze.UID), "the latch runs no freeze")
+
+	setMoveCutover(t, ctx, c, cpKey, c5c3v1alpha1.KeystoneDatabaseMoveCutoverHold)
+	reseed := finishMoveJob(t, ctx, c, cp, databaseMoveStepSeed, seed.UID, false)
+	live = waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonReadyForCutover)
+	g.Expect(live.Status.Adoption.DatabaseMove.SeededAt).NotTo(BeNil())
+	seededAt := live.Status.Adoption.DatabaseMove.SeededAt.DeepCopy()
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, moveJobKey(cp, databaseMoveStepCatchup), &batchv1.Job{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the pass at Hold deletes the failed catchup")
+
+	// Step 3: the second attempt switches the child.
+	g.Expect(c.Get(ctx, moveJobKey(cp, databaseMoveStepChannelCheck), check)).To(Succeed())
+	setMoveCutover(t, ctx, c, cpKey, c5c3v1alpha1.KeystoneDatabaseMoveCutoverProceed)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepChannelCheck, check.UID, false)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepFreeze, freeze.UID, false)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepCatchup, "", false)
+	again := &batchv1.Job{}
+	g.Expect(c.Get(ctx, moveJobKey(cp, databaseMoveStepSeed), again)).To(Succeed())
+	g.Expect(again.UID).To(Equal(reseed.UID), "the second attempt keeps the seed of the return to Hold")
+	switchKeystoneToMoveTarget(t, ctx, c, cp)
+	live = waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonCompleted)
+	st = live.Status.Adoption.DatabaseMove
+	g.Expect(st.SwitchedAt).NotTo(BeNil())
+	g.Expect(st.CompletedAt).NotTo(BeNil())
+	g.Expect(st.SeededAt.Equal(seededAt)).To(BeTrue(), "the second attempt keeps the seed")
+	for _, step := range databaseMoveSteps {
+		g.Eventually(func() bool {
+			return apierrors.IsNotFound(c.Get(ctx, moveJobKey(cp, step), &batchv1.Job{}))
+		}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the %s Job goes at Completed", step)
+	}
+
+	// Step 4: the block goes once the move completed.
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+	})).To(Succeed(), "the block can be removed once completedAt is set")
+	live = waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonNotMoving)
+	g.Expect(live.Status.Adoption.DatabaseMove).To(BeNil())
+	g.Expect(keystoneChildHost(t, ctx, c, cp)).To(BeEmpty(), "the child stays on the target")
+}
+
+// TestIntegration_KeystoneDatabaseMove_RevertThenDumpRestore reverts a seeded
+// Replication move against a real API server, then moves the database with
+// DumpRestore:
+//
+//  1. The revert removes the channel from the target, clears the move status
+//     and keeps the target MariaDB.
+//  2. A DumpRestore move needs only the prerequisites check before
+//     ReadyForCutover; the cutover freezes, copies, switches the child and
+//     completes once it is Ready on the target.
+func TestIntegration_KeystoneDatabaseMove_RevertThenDumpRestore(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+	cp := driveTakeoverToReleased(t, ctx, c, "cp-dbmove-revert")
+	cpKey := client.ObjectKeyFromObject(cp)
+
+	// Step 1: a seeded Replication move is reverted.
+	declareDatabaseMove(t, ctx, c, cp, c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepPrereq, "", false)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepSeed, "", false)
+	waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonReadyForCutover)
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		mv := live.Spec.Services.Keystone.Adoption.DatabaseMove
+		live.Spec.Infrastructure.Database = commonv1.DatabaseSpec{
+			Host:      mv.Source.Host,
+			Port:      mv.Source.Port,
+			Database:  live.Spec.Infrastructure.Database.Database,
+			SecretRef: mv.Source.SecretRef,
+		}
+		live.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+	})).To(Succeed(), "the revert is admitted at cutover Hold")
+	keepKeystoneReady(t, ctx, c, cp)
+	waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonRemovingReplication)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepChannelRemove, "", false)
+	live := waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonNotMoving)
+	g.Expect(live.Status.Adoption.DatabaseMove).To(BeNil())
+	for _, step := range databaseMoveSteps {
+		g.Eventually(func() bool {
+			return apierrors.IsNotFound(c.Get(ctx, moveJobKey(cp, step), &batchv1.Job{}))
+		}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the %s Job goes with the revert", step)
+	}
+	g.Expect(c.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: moveIntegrationTarget},
+		&mariadbv1alpha1.MariaDB{})).To(Succeed(), "the target MariaDB stays for a person to delete")
+	g.Expect(keystoneChildHost(t, ctx, c, cp)).To(Equal("mariadb.brownfield.svc"))
+
+	// Step 2: a DumpRestore move.
+	declareDatabaseMove(t, ctx, c, cp, c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepPrereq, "", false)
+	live = waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonReadyForCutover)
+	g.Expect(live.Status.Adoption.DatabaseMove.SeededAt).To(BeNil(), "DumpRestore copies at the cutover")
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, moveJobKey(cp, databaseMoveStepSeed), &batchv1.Job{}))).To(BeTrue())
+
+	setMoveCutover(t, ctx, c, cpKey, c5c3v1alpha1.KeystoneDatabaseMoveCutoverProceed)
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepFreeze, "", false)
+	waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonCatchUpInProgress)
+	g.Expect(keystoneChildHost(t, ctx, c, cp)).To(Equal("mariadb.brownfield.svc"),
+		"the child stays on the source while the frozen source is copied")
+	finishMoveJob(t, ctx, c, cp, databaseMoveStepSeed, "", false)
+	switchKeystoneToMoveTarget(t, ctx, c, cp)
+	live = waitForDatabaseMoveReason(t, ctx, c, cpKey, c5c3v1alpha1.DatabaseMoveReasonCompleted)
+	st := live.Status.Adoption.DatabaseMove
+	g.Expect(st.SeededAt).NotTo(BeNil())
+	g.Expect(st.SwitchedAt).NotTo(BeNil())
+	g.Expect(st.CompletedAt).NotTo(BeNil())
 }
