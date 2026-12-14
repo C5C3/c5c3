@@ -292,7 +292,7 @@ func TestEnsureMariaDB_Availability(t *testing.T) {
 			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
-		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace)
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(updates).To(BeZero(), "an adopted MariaDB is read-only")
 		m := getMariaDB(g, c, cp.Namespace)
