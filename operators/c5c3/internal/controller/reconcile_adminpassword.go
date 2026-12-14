@@ -97,13 +97,18 @@ func adminPasswordExternalSecret(cp *c5c3v1alpha1.ControlPlane) *esov1.ExternalS
 // mode has no infrastructure block, so inferring the identity mode from
 // Database.ClusterRef would couple two independent decisions.
 //
-// Managed mode (Database.ClusterRef != nil): the operator projects the admin
+// Managed mode (managedAdminPassword): the operator projects the admin
 // password from OpenBao into the per-ControlPlane Secret named
 // adminPasswordSecretName(cp), so the effective ref points at that Secret's
 // "password" key.
 //
 // Brownfield mode: the user supplies their own admin password Secret out-of-band,
 // so the ref is the user-declared PasswordSecretRef verbatim.
+//
+// An adopting ControlPlane follows its takeover and not its database mode: it
+// reads the user's Secret until the takeover moved the password into OpenBao,
+// and for good when the takeover is skipped, also after a database move made
+// spec.infrastructure.database managed.
 //
 // This NEVER mutates cp.Spec — it returns the ref by value so callers cannot alias
 // the user's spec.
@@ -112,15 +117,13 @@ func adminPasswordExternalSecret(cp *c5c3v1alpha1.ControlPlane) *esov1.ExternalS
 // beside the Keystone child, so it follows the Keystone service namespace. In
 // External and brownfield mode the Secret is the USER's, supplied out-of-band
 // against the ControlPlane they wrote — so it stays in the ControlPlane's own
-// namespace, where they put it.
+// namespace, where they put it. An adopting ControlPlane follows its takeover
+// (managedAdminPassword).
 func effectiveAdminPasswordSecretNamespace(cp *c5c3v1alpha1.ControlPlane) string {
 	if cp.IsExternalKeystone() {
 		return childNamespace(cp)
 	}
-	if adoptedAdminPasswordInOpenBao(cp) {
-		return cp.KeystoneNamespace()
-	}
-	if infra := cp.Spec.Infrastructure; infra != nil && infra.Database.ClusterRef != nil {
+	if managedAdminPassword(cp) {
 		return cp.KeystoneNamespace()
 	}
 	return childNamespace(cp)
@@ -131,14 +134,11 @@ func effectiveAdminPasswordSecretRef(cp *c5c3v1alpha1.ControlPlane) commonv1.Sec
 		return cp.Spec.KORC.AdminCredential.PasswordSecretRef
 	}
 	// An adopted Keystone reads the user's Secret until the takeover moved the
-	// password into OpenBao, then the operator's Secret.
-	if adoptedAdminPasswordInOpenBao(cp) {
-		return commonv1.SecretRefSpec{Name: adminPasswordSecretName(cp), Key: "password"}
-	}
-	// A nil spec.infrastructure on a non-External CR is a webhook-bypass shape; it
-	// reads as "no managed database", so the effective ref is the user-supplied
-	// passwordSecretRef — the same branch brownfield mode takes.
-	if infra := cp.Spec.Infrastructure; infra != nil && infra.Database.ClusterRef != nil {
+	// password into OpenBao, then the operator's Secret, whatever its database
+	// mode. A nil spec.infrastructure on a non-External CR is a webhook-bypass
+	// shape; it reads as "no managed database", so the effective ref is the
+	// user-supplied passwordSecretRef — the same branch brownfield mode takes.
+	if managedAdminPassword(cp) {
 		return commonv1.SecretRefSpec{Name: adminPasswordSecretName(cp), Key: "password"}
 	}
 	return cp.Spec.KORC.AdminCredential.PasswordSecretRef
@@ -159,9 +159,11 @@ func effectiveAdminPasswordSecretRef(cp *c5c3v1alpha1.ControlPlane) commonv1.Sec
 // (Database.ClusterRef == nil, i.e. Host-based brownfield mode), the user owns the
 // admin-password Secret out-of-band, so the operator projects NO ExternalSecret and
 // never references OpenBao / the ClusterSecretStore. AdminPasswordReady is reported
-// True immediately so the chain proceeds to Keystone. An adopted Keystone whose
-// admin password the takeover moved into OpenBao (adoptedAdminPasswordInOpenBao)
-// takes the Managed path instead.
+// True immediately so the chain proceeds to Keystone. An adopted Keystone
+// follows its takeover instead of its database mode (managedAdminPassword): it
+// takes the Managed path once the takeover moved the password into OpenBao, and
+// stays on this path for good when the takeover is skipped, also after a
+// database move made spec.infrastructure.database managed.
 //
 // Managed CONTROL: the per-CP ExternalSecret is create-or-updated (owner-referenced
 // to the ControlPlane for GC, ESO owning the materialised Secret via CreationPolicy
@@ -191,7 +193,7 @@ func (r *ControlPlaneReconciler) reconcileAdminPassword(ctx context.Context, cp 
 	}
 
 	// An adopted Keystone whose admin password moved into OpenBao follows the
-	// clusterRef path below, although its database is brownfield. A lost
+	// managed path below, whatever its database mode. A lost
 	// status.adoption.adminPasswordInOpenBao is restored first, so the Keystone
 	// child never falls back to the user's Secret.
 	if err := r.restoreAdminPasswordInOpenBao(ctx, cp); err != nil {
@@ -201,8 +203,9 @@ func (r *ControlPlaneReconciler) reconcileAdminPassword(ctx context.Context, cp 
 	// Brownfield early-exit: the user supplies their own admin-password Secret, so
 	// there is nothing for the operator to project or reference in OpenBao. A nil
 	// spec.infrastructure on a non-External CR is a webhook-bypass shape; treat it
-	// as brownfield rather than dereferencing it.
-	if infra := cp.Spec.Infrastructure; infra == nil || (infra.Database.ClusterRef == nil && !adoptedAdminPasswordInOpenBao(cp)) {
+	// as brownfield rather than dereferencing it. An adopting ControlPlane whose
+	// takeover is skipped stays here after a database move too.
+	if cp.Spec.Infrastructure == nil || !managedAdminPassword(cp) {
 		logger.Info("brownfield database (user-supplied credential), skipping admin password ExternalSecret projection")
 		message := "brownfield database: the user supplies the admin password Secret out-of-band; no ExternalSecret is projected"
 		if cp.IsAdoptingKeystone() {
@@ -317,6 +320,23 @@ func (r *ControlPlaneReconciler) reconcileAdminPassword(ctx context.Context, cp 
 func adoptedAdminPasswordInOpenBao(cp *c5c3v1alpha1.ControlPlane) bool {
 	return cp.IsAdoptingKeystone() && !cp.IsExternalKeystone() &&
 		cp.Status.Adoption != nil && cp.Status.Adoption.AdminPasswordInOpenBao
+}
+
+// managedAdminPassword reports whether the admin password of a ControlPlane
+// in Managed mode is the operator's Secret adminPasswordSecretName(cp),
+// projected from OpenBao, rather than the user's passwordSecretRef. A
+// ControlPlane that adopts a Keystone follows its takeover alone
+// (adoptedAdminPasswordInOpenBao): the database move of an adopted Keystone
+// turns spec.infrastructure.database managed, and a takeover that was skipped
+// for a non-default admin identity keeps the user's Secret for good. Any other
+// ControlPlane follows its database mode. External mode is the caller's to
+// handle first.
+func managedAdminPassword(cp *c5c3v1alpha1.ControlPlane) bool {
+	if cp.IsAdoptingKeystone() {
+		return adoptedAdminPasswordInOpenBao(cp)
+	}
+	infra := cp.Spec.Infrastructure
+	return infra != nil && infra.Database.ClusterRef != nil
 }
 
 // restoreAdminPasswordInOpenBao sets status.adoption.adminPasswordInOpenBao

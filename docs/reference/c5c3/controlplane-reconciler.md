@@ -1612,12 +1612,12 @@ rotation path in External mode. The field indexer
 (`controlPlaneSecretNameExtractor`) follows the same ref, so an edit to the
 user's Secret wakes the ControlPlane immediately.
 
-**Adopted Keystone.** An adopting ControlPlane in Managed mode has a
-brownfield database, so it takes the brownfield path and reads the user's
-`passwordSecretRef` until the admin password takeover of
-[reconcileAdoption](#reconcileadoption) sets
+**Adopted Keystone.** An adopting ControlPlane in Managed mode follows its
+takeover and not its database mode (`managedAdminPassword`). It takes the
+brownfield path and reads the user's `passwordSecretRef` until the admin
+password takeover of [reconcileAdoption](#reconcileadoption) sets
 `status.adoption.adminPasswordInOpenBao`. From then on it takes the managed
-path although `clusterRef` is unset: the ExternalSecret
+path, whether `clusterRef` is set or not: the ExternalSecret
 `{controlplane.Name}-keystone-admin-credentials` reads
 `bootstrap/{cp.Namespace}/{cp.Name}-keystone/admin`, and the effective ref,
 for K-ORC and for the Keystone child, is that Secret's `password` key. A pass
@@ -1628,12 +1628,14 @@ user's Secret. The ExternalSecret need not be Ready: the takeover applies it
 only after the PushSecret wrote the password to OpenBao, and while it does
 not sync, `AdminPasswordReady` reports `WaitingForAdminPasswordSecret`. When
 the admin identity is not user `admin` in project `admin` of domain `Default`,
-the takeover is skipped and the brownfield message says why.
+the takeover is skipped and the brownfield message says why. Such a
+ControlPlane keeps the user's Secret for good, also after a database move
+set `clusterRef`: no OpenBao path holds its password.
 
 | Path | Status | Reason | Notes |
 | --- | --- | --- | --- |
 | External keystone mode | True | `ExternallyManaged` | the admin password is read from the user-supplied `passwordSecretRef` Secret; no ExternalSecret is projected and no OpenBao bootstrap path is seeded |
-| Brownfield (`clusterRef == nil`) | True | `BrownfieldUserSuppliedCredential` | no ExternalSecret projected; user supplies the admin-password Secret out-of-band. An adopting ControlPlane takes this path until the takeover sets `status.adoption.adminPasswordInOpenBao`, and then the managed rows below |
+| Brownfield (`clusterRef == nil`) | True | `BrownfieldUserSuppliedCredential` | no ExternalSecret projected; user supplies the admin-password Secret out-of-band. An adopting ControlPlane takes this path until the takeover sets `status.adoption.adminPasswordInOpenBao`, whatever its database mode, and then the managed rows below; with a skipped takeover it stays here for good |
 | Keystone placed on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 10s; resolved before the store gate, so no ExternalSecret is projected and no store is read. The resolver's own message |
 | Selected secret store not Ready | False | `SecretStoreNotReady` | requeue 10s; managed mode only, checked before the ExternalSecret is projected. The message names the store's kind and name |
 | ExternalSecret create/update or read fails | False | `ExternalSecretError` | returns the error |
