@@ -42,13 +42,13 @@ _CHAINSAW_TEST = _HERE / "chainsaw-test.yaml"
 # fixtures (13-immutable-base and 14-17, #466), eight validation-marker
 # fixtures (13-image-empty-tag through 20-perloggerlevels-invalid-value), and
 # the two extraConfig option-catalog fixtures (24-extraconfig-unknown-option
-# and 25-extraconfig-unknown-section), and the eight adoption fixtures (44-47
-# rejected at creation, the base 48 and the updates 49 to 51 of it). The two
+# and 25-extraconfig-unknown-section), and the ten adoption fixtures (44-47
+# rejected at creation, the base 48 and the updates 49 to 53 of it). The two
 # hand-written fixtures (00-, 01-)
 # predate the generator and are intentionally NOT generated. Bumping this
 # value requires adding the matching Fixture entry AND the matching
 # `file: <name>` line in chainsaw-test.yaml.
-_EXPECTED_FIXTURE_COUNT = 55
+_EXPECTED_FIXTURE_COUNT = 57
 
 
 def _load_generator() -> types.ModuleType:

@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Update of the immutable-fields base CR that flips spec.database from
-# brownfield host mode to managed clusterRef mode. The CEL transition
-# rule on KeystoneSpec.Database (has(self.clusterRef) ==
-# has(oldSelf.clusterRef), keystone_types.go) rejects the mode change on
-# UPDATE. Admission must reject this UPDATE with an $error referencing the
-# substrings "database mode" and "immutable".
+# brownfield host mode to managed clusterRef mode. The base declares no
+# spec.adoption, so the CEL transition rule on KeystoneSpec
+# (has(self.database.clusterRef) == has(oldSelf.database.clusterRef) ||
+# (has(self.adoption) && has(self.database.clusterRef)), keystone_types.go)
+# rejects the mode change on UPDATE. Admission must reject this UPDATE with
+# an $error referencing the substrings "database mode" and "immutable".
 apiVersion: keystone.openstack.c5c3.io/v1alpha1
 kind: Keystone
 metadata:

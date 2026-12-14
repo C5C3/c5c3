@@ -251,6 +251,7 @@ func (w *KeystoneWebhook) ValidateCreate(ctx context.Context, obj *Keystone) (ad
 			"an adopted Keystone starts with key rotation Paused",
 		))
 	}
+	createErrs = append(createErrs, validateAdoptedDatabaseOnCreate(&obj.Spec)...)
 	return append(warnCleartextTrustedDashboards(obj), catalogWarnings...), w.validate(ctx, obj, createErrs)
 }
 
@@ -264,7 +265,8 @@ func (w *KeystoneWebhook) ValidateCreate(ctx context.Context, obj *Keystone) (ad
 //
 // spec.targetClusterRef is compared across both revisions here, the webhook-layer
 // twin of the two transition CEL rules on KeystoneSpec. spec.adoption is
-// compared the same way (validateAdoptionTransition).
+// compared the same way (validateAdoptionTransition), and so is the database
+// mode (validateDatabaseModeTransition).
 //
 // spec.image.tag is held to the release floor when it parses as a release: a
 // change to a release below release.MinimumSupported is rejected, and an
@@ -304,6 +306,7 @@ func (w *KeystoneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Ke
 		newObj.Spec.TargetClusterRef,
 	)...)
 	updateErrs = append(updateErrs, validateAdoptionTransition(oldObj.Spec.Adoption, newObj.Spec.Adoption)...)
+	updateErrs = append(updateErrs, validateDatabaseModeTransition(&oldObj.Spec, &newObj.Spec)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "image", "tag"), oldObj.Spec.Image.Tag, newObj.Spec.Image.Tag)
 	updateErrs = append(updateErrs, floorErrs...)
@@ -376,21 +379,13 @@ func ValidateAdoptionRelease(spec *KeystoneSpec) *field.Error {
 }
 
 // validateAdoption holds the spec rules of an adopted Keystone that create and
-// update share: the brownfield database mode (the twin of the CEL rule on
-// KeystoneSpec), no admin-password rotation while key rotation is Paused, and
+// update share: no admin-password rotation while key rotation is Paused, and
 // ValidateAdoptionRelease.
 func validateAdoption(spec *KeystoneSpec) field.ErrorList {
 	if spec.Adoption == nil {
 		return nil
 	}
 	var errs field.ErrorList
-	if spec.Database.ClusterRef != nil {
-		errs = append(errs, field.Invalid(
-			field.NewPath("spec", "database", "clusterRef"),
-			spec.Database.ClusterRef.Name,
-			"adoption requires the brownfield database mode (spec.database.host)",
-		))
-	}
 	if spec.PasswordRotation != nil && spec.PasswordRotation.Enabled &&
 		spec.Adoption.KeyRotation != AdoptionKeyRotationReleased {
 		errs = append(errs, field.Forbidden(
@@ -403,6 +398,43 @@ func validateAdoption(spec *KeystoneSpec) field.ErrorList {
 		errs = append(errs, err)
 	}
 	return errs
+}
+
+// adoptionManagedDatabaseMessage is the create rule of an adopted Keystone: it
+// starts on the database the existing Keystone owns.
+const adoptionManagedDatabaseMessage = "adoption requires the brownfield database mode (spec.database.host)"
+
+// databaseModeImmutableMessage is the message of the database-mode transition
+// rule on KeystoneSpec and of its webhook twin.
+const databaseModeImmutableMessage = "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef"
+
+// validateAdoptedDatabaseOnCreate rejects a Keystone created with spec.adoption
+// and spec.database.clusterRef. An adopted Keystone takes over the database of
+// an existing Keystone, which the brownfield mode names; it reaches a managed
+// database only through the update validateDatabaseModeTransition admits.
+func validateAdoptedDatabaseOnCreate(spec *KeystoneSpec) field.ErrorList {
+	if spec.Adoption == nil || spec.Database.ClusterRef == nil {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(
+		field.NewPath("spec", "database", "clusterRef"),
+		spec.Database.ClusterRef.Name,
+		adoptionManagedDatabaseMessage,
+	)}
+}
+
+// validateDatabaseModeTransition is the webhook-layer twin of the
+// database-mode transition rule on KeystoneSpec: the mode stays as it is,
+// except that an adopted Keystone moves from spec.database.host to
+// spec.database.clusterRef. A Keystone without spec.adoption and the
+// direction from clusterRef to host stay rejected.
+func validateDatabaseModeTransition(oldSpec, newSpec *KeystoneSpec) field.ErrorList {
+	oldManaged := oldSpec.Database.ClusterRef != nil
+	newManaged := newSpec.Database.ClusterRef != nil
+	if oldManaged == newManaged || (newSpec.Adoption != nil && newManaged) {
+		return nil
+	}
+	return field.ErrorList{field.Forbidden(field.NewPath("spec", "database"), databaseModeImmutableMessage)}
 }
 
 // validateAdoptionTransition is the webhook-layer twin of the transition CEL

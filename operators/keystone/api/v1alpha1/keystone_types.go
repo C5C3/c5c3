@@ -62,10 +62,16 @@ type KeystoneList struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.deployment) && has(self.deployment.verticalAutoscaling))",message="spec.deployment.verticalAutoscaling cannot be set while spec.autoscaling scales the same Deployment"
 // An adopted Keystone takes over the database and keys of an existing
 // Keystone, so the adoption block cannot be added to a Keystone that generated
-// its own keys or removed from one that imported them. Adoption runs on a
-// database the existing Keystone owns, which the brownfield mode names.
+// its own keys or removed from one that imported them.
 // +kubebuilder:validation:XValidation:rule="has(self.adoption) == has(oldSelf.adoption)",message="adoption cannot be added or removed after creation"
-// +kubebuilder:validation:XValidation:rule="!has(self.adoption) || !has(self.database.clusterRef)",message="adoption requires the brownfield database mode (spec.database.host)"
+// The database mode (managed clusterRef vs brownfield host) re-targets the
+// whole connection, so it is frozen after creation with one exception: an
+// adopted Keystone moves from spec.database.host to spec.database.clusterRef
+// once its data was copied into the managed MariaDB. The reverse direction
+// and a move of a Keystone without spec.adoption stay rejected. An adopted
+// Keystone starts on the database the existing Keystone owns; the validating
+// webhook rejects a create with spec.adoption and spec.database.clusterRef.
+// +kubebuilder:validation:XValidation:rule="has(self.database.clusterRef) == has(oldSelf.database.clusterRef) || (has(self.adoption) && has(self.database.clusterRef))",message="database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef"
 type KeystoneSpec struct {
 	// Deployment groups the pod-level knobs for the Keystone API Deployment
 	// (replicas, resources, rollout strategy, graceful-termination timings,
@@ -116,17 +122,17 @@ type KeystoneSpec struct {
 	// itself, so it is inherited here without per-field duplication. The TLS
 	// rule below stays field-level because it is keystone-specific.
 	//
-	// The database name and the connection mode are immutable after create.
-	// Renaming spec.database.database re-points db_sync at a fresh, empty schema:
-	// Keystone silently "loses" every user/project while the old data is orphaned
-	// (data-loss class). Flipping the managed (clusterRef) ↔ brownfield (host) mode
-	// likewise re-targets the whole connection. The transition rules below
-	// (self == oldSelf, evaluated only on UPDATE) are enforced by the API server
-	// itself, so they keep protecting the field even when the validating webhook
-	// is unavailable (#466).
+	// The database name is immutable after create. Renaming
+	// spec.database.database re-points db_sync at a fresh, empty schema:
+	// Keystone silently "loses" every user/project while the old data is
+	// orphaned (data-loss class). The transition rule below (self == oldSelf,
+	// evaluated only on UPDATE) is enforced by the API server itself, so it
+	// keeps protecting the field even when the validating webhook is
+	// unavailable (#466). The connection mode (managed clusterRef vs brownfield
+	// host) is frozen by a rule on KeystoneSpec, because the one admitted
+	// change depends on spec.adoption.
 	// +kubebuilder:validation:XValidation:rule="!has(self.tls) || self.tls.mode == '' || self.tls.mode == 'disabled' || (self.tls.caBundleSecretRef.name != '' && self.tls.clientCertSecretRef.name != '')",message="when database.tls is enabled (mode is neither empty nor 'disabled'), both database.tls.caBundleSecretRef.name and database.tls.clientCertSecretRef.name must be set"
 	// +kubebuilder:validation:XValidation:rule="self.database == oldSelf.database",message="database name is immutable"
-	// +kubebuilder:validation:XValidation:rule="has(self.clusterRef) == has(oldSelf.clusterRef)",message="database mode (managed clusterRef vs brownfield host) is immutable"
 	Database commonv1.DatabaseSpec `json:"database"`
 
 	// Cache defines the Memcached cache configuration.
@@ -629,6 +635,15 @@ type KeystoneStatus struct {
 	// InstalledRelease is the OpenStack release version currently deployed.
 	InstalledRelease string `json:"installedRelease,omitempty"`
 
+	// AdoptedDatabaseRoute is the database route on which the schema check of
+	// an adopted Keystone last passed: host/<host>:<port>/<database> in the
+	// brownfield mode, cluster/<clusterRef.name>/<database> in the managed
+	// mode. The reconciler runs the check again whenever the route of
+	// spec.database differs from it. Empty for a Keystone without
+	// spec.adoption.
+	// +optional
+	AdoptedDatabaseRoute string `json:"adoptedDatabaseRoute,omitempty"`
+
 	// InstalledImage is the spec.image reference whose db_sync last completed.
 	InstalledImage string `json:"installedImage,omitempty"`
 
@@ -637,6 +652,13 @@ type KeystoneStatus struct {
 
 	// UpgradePhase is the current phase of a database upgrade.
 	UpgradePhase UpgradePhase `json:"upgradePhase,omitempty"`
+}
+
+// ManagedDatabaseRoute is the status.adoptedDatabaseRoute of an adopted
+// Keystone whose spec.database names the MariaDB cluster by clusterRef and
+// the database name database.
+func ManagedDatabaseRoute(cluster, database string) string {
+	return "cluster/" + cluster + "/" + database
 }
 
 // LoggingSpec is aliased to the shared commonv1 definition (see the
