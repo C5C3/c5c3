@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -1288,9 +1289,9 @@ func TestReconcileDatabaseMove_Revert(t *testing.T) {
 
 // TestDatabaseMoveJob_Shape pins every Job of a move: the adoption-check
 // label, the target's image and pull policy, the restricted security context,
-// no service account token, backoffLimit 0 for freeze and catchup, the
-// deadline of the cutover Jobs, and every password bound through a
-// secretKeyRef.
+// the keepalive sysctls on the pod, no service account token, backoffLimit 0
+// for freeze and catchup, the deadline of the cutover Jobs, and every password
+// bound through a secretKeyRef.
 func TestDatabaseMoveJob_Shape(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
@@ -1308,6 +1309,8 @@ func TestDatabaseMoveJob_Shape(t *testing.T) {
 		g.Expect(AdoptionCheckJobSelector().Matches(labels.Set(j.Labels))).To(BeTrue())
 		pod := j.Spec.Template.Spec
 		g.Expect(*pod.AutomountServiceAccountToken).To(BeFalse())
+		g.Expect(pod.SecurityContext).To(Equal(
+			&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}), step)
 		ctr := pod.Containers[0]
 		g.Expect(ctr.Image).To(Equal(in.image))
 		g.Expect(ctr.ImagePullPolicy).To(Equal(corev1.PullAlways))

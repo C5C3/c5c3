@@ -418,12 +418,16 @@ func (r *ControlPlaneReconciler) replaceUnlabelledCheckJob(ctx context.Context, 
 // attachDBCheckJob builds <cp>-keystone-attach-db-check: keystone-manage
 // db_sync --check against the derived connection Secret. It exits 0 only for
 // a database that is reachable, accepts the credentials and sits at the schema
-// head of the image's release.
+// head of the image's release. Its pod carries the keepalive sysctls of a pod
+// with a database connection; the cache and stop checks open none and carry
+// no sysctls.
 func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
-	return adoptionCheckJob(cp, attachDBCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
+	j := adoptionCheckJob(cp, attachDBCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
 		attachCheckBackoffLimit,
 		[]string{"keystone-manage", "db_sync", "--check"},
 		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp))})
+	database.ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
+	return j
 }
 
 // attachCacheCheckJob builds <cp>-keystone-attach-cache-check, which runs
