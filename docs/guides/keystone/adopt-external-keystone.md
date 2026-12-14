@@ -28,8 +28,9 @@ Adoption has four phases. This guide covers the first one, External mode. The
 second and third, the attach of the existing database and cache and the
 takeover of the Keystone service on the same ControlPlane, run through
 [`services.keystone.adoption`](../../reference/c5c3/controlplane-crd.md#keystoneadoptionspec);
-the fourth, the move of the database and cache, is a sketch. You can stop after
-any phase. See
+the fourth moves the database and cache through
+[its `databaseMove` block](../../reference/c5c3/controlplane-crd.md#the-database-move).
+You can stop after any phase. See
 [Brownfield Keystone Adoption](../../future/brownfield-keystone-adoption.md)
 for details.
 

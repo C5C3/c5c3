@@ -26,9 +26,9 @@ Pages in this section are explicitly **not**:
   existing OpenStack Keystone installation incrementally. **Phase 1 has
   graduated**: the service-less, External-mode ControlPlane is implemented, and
   running it is documented in
-  [Adopt an External Keystone](../guides/keystone/adopt-external-keystone.md). The page
-  keeps the later phases
-  (infrastructure attach, service takeover, database and cache move) as sketches.
+  [Adopt an External Keystone](../guides/keystone/adopt-external-keystone.md). The
+  later phases (infrastructure attach, service takeover, database and cache
+  move) are implemented as well, and the page keeps their design record.
 - [Service Accounts on Application Credentials](./service-account-application-credentials.md):
   switch the Glance, Placement, Barbican, Cinder, Nova, and Neutron service
   accounts from passwords to Keystone application credentials, repeating the
