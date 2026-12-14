@@ -4019,6 +4019,119 @@ spec:
                             required:
                             - name
                             type: object
+                          databaseMove:
+                            description: |-
+                              DatabaseMove declares the move of the adopted Keystone's database from
+                              the existing MariaDB, which source names, to the managed MariaDB
+                              spec.infrastructure.database.clusterRef names. It is added in the same
+                              update that replaces spec.infrastructure.database.host with clusterRef,
+                              and removed after status.adoption.databaseMove.completedAt is set, or
+                              together with the return to host before the switch.
+                            properties:
+                              cutover:
+                                default: Hold
+                                description: |-
+                                  Cutover is Hold until the human starts the cutover with Proceed. It
+                                  cannot return to Hold once status.adoption.databaseMove.switchedAt is
+                                  set.
+                                enum:
+                                - Hold
+                                - Proceed
+                                type: string
+                              method:
+                                description: |-
+                                  Method selects Replication or DumpRestore. Immutable while the block
+                                  exists.
+                                enum:
+                                - Replication
+                                - DumpRestore
+                                type: string
+                              source:
+                                description: |-
+                                  Source repeats the coordinates of the existing database that left
+                                  spec.infrastructure.database in the declaring update, and names the
+                                  account that freezes it. Immutable while the block exists.
+                                properties:
+                                  adminSecretRef:
+                                    description: |-
+                                      AdminSecretRef names the Secret of the account that checks, freezes and
+                                      unfreezes the source, in the ControlPlane's namespace. Keys username and
+                                      password. The account needs ALL PRIVILEGES WITH GRANT OPTION on the
+                                      Keystone database, SELECT on mysql.*, and CONNECTION ADMIN and PROCESS;
+                                      Replication also needs REPLICATION SLAVE and BINLOG MONITOR.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  host:
+                                    description: |-
+                                      Host is the address Keystone reached the existing database on, the
+                                      former spec.infrastructure.database.host.
+                                    minLength: 1
+                                    pattern: ^[a-zA-Z0-9._:-]+$
+                                    type: string
+                                  nodes:
+                                    description: |-
+                                      Nodes lists the host:port address of every source node. The freeze ends
+                                      sessions and the prerequisites check reads options per node, so a Galera
+                                      source behind a virtual address lists each node. Empty means the one
+                                      address host:port.
+                                    items:
+                                      maxLength: 261
+                                      pattern: ^[A-Za-z0-9.-]+:[0-9]{1,5}$
+                                      type: string
+                                    maxItems: 16
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                  port:
+                                    description: Port is the former spec.infrastructure.database.port.
+                                      Unset means 3306.
+                                    format: int32
+                                    maximum: 65535
+                                    minimum: 1
+                                    type: integer
+                                  secretRef:
+                                    description: |-
+                                      SecretRef names the Secret of Keystone's own account on the source,
+                                      the former spec.infrastructure.database.secretRef, in the
+                                      ControlPlane's namespace. Keys username and password.
+                                    properties:
+                                      key:
+                                        type: string
+                                      name:
+                                        description: |-
+                                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                          database.secretRef / messaging / TLS cert refs and the c5c3
+                                          passwordSecretRef — so an empty name no longer slips through "required".
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                required:
+                                - adminSecretRef
+                                - host
+                                - secretRef
+                                type: object
+                            required:
+                            - method
+                            - source
+                            type: object
                           endpointType:
                             default: public
                             description: |-
@@ -13460,6 +13573,43 @@ spec:
                       database Secret, the cache servers and the Keystone image.
                     maxLength: 64
                     type: string
+                  databaseMove:
+                    description: |-
+                      DatabaseMove reports the progress of
+                      services.keystone.adoption.databaseMove. The reconciler writes it before
+                      the first move Job exists and clears it after a revert.
+                    properties:
+                      completedAt:
+                        description: |-
+                          CompletedAt is the time the Keystone child turned Ready on the managed
+                          MariaDB.
+                        format: date-time
+                        type: string
+                      seededAt:
+                        description: |-
+                          SeededAt is the time the copy completed: the seed of Replication, or the
+                          dump and restore of DumpRestore during the cutover.
+                        format: date-time
+                        type: string
+                      sourceFrozenAt:
+                        description: |-
+                          SourceFrozenAt is the time the reconciler started the freeze of the
+                          source. It is written before the freeze Job exists and cleared once the
+                          source is unfrozen again.
+                        format: date-time
+                        type: string
+                      switchedAt:
+                        description: |-
+                          SwitchedAt is the time the copy was verified and the Keystone child was
+                          pointed at the managed MariaDB. From here on the move cannot go back.
+                        format: date-time
+                        type: string
+                      targetCluster:
+                        description: |-
+                          TargetCluster is the name of the managed MariaDB the move copies into,
+                          recorded when the reconciler first sees the move.
+                        type: string
+                    type: object
                   existingKeystoneStoppedAt:
                     description: |-
                       ExistingKeystoneStoppedAt is the time the stop check found every

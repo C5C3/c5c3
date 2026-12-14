@@ -750,7 +750,7 @@ func TestReconcileAdoption_ManagedFollowsTheChild(t *testing.T) {
 			takenOver:    true,
 			readyAt:      5,
 			wantStatus:   metav1.ConditionTrue,
-			wantReason:   adoptionReasonKeyRotationReleased,
+			wantReason:   c5c3v1alpha1.AdoptionReasonKeyRotationReleased,
 			wantRotation: c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased,
 		},
 	} {
@@ -930,7 +930,7 @@ func TestReconcileAdoption_StopCheckBeforeTheRelease(t *testing.T) {
 	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
 	cond = adoptionCondition(t, cp)
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(cond.Reason).To(Equal(c5c3v1alpha1.AdoptionReasonKeyRotationReleased))
 	g.Expect(cp.Status.Adoption.KeyRotation).To(Equal(c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased))
 	g.Expect(adoptionJobExists(t, c, cp, stopCheckJobName(cp))).To(BeFalse(), "the stop-check Job goes after the release")
 }
@@ -1085,13 +1085,13 @@ func TestReconcileAdoption_AdminPasswordTakeover(t *testing.T) {
 	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
 	cond = adoptionCondition(t, cp)
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(cond.Reason).To(Equal(c5c3v1alpha1.AdoptionReasonKeyRotationReleased))
 	g.Expect(cond.Message).To(ContainSubstring("bootstrap/default/cp-keystone/admin"))
 	g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
 	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse(), "the PushSecret goes once the value is back")
 
 	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
-	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(c5c3v1alpha1.AdoptionReasonKeyRotationReleased))
 	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse(), "the flag keeps the PushSecret from coming back")
 }
 
@@ -1142,7 +1142,7 @@ func TestReconcileAdoption_NoPushSecretOnceTheExternalSecretExists(t *testing.T)
 	es.Status.Conditions = []esov1.ExternalSecretStatusCondition{{Type: esov1.ExternalSecretReady, Status: corev1.ConditionTrue}}
 	g.Expect(c.Status().Update(context.Background(), es)).To(Succeed())
 	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
-	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(c5c3v1alpha1.AdoptionReasonKeyRotationReleased))
 	g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
 	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse())
 }
@@ -1159,7 +1159,7 @@ func TestReconcileAdoption_TakeoverSkippedForAnotherAdmin(t *testing.T) {
 	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
 	cond := adoptionCondition(t, cp)
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(Equal(adoptionReasonKeyRotationReleased))
+	g.Expect(cond.Reason).To(Equal(c5c3v1alpha1.AdoptionReasonKeyRotationReleased))
 	g.Expect(cond.Message).To(ContainSubstring("the admin password stays in Secret keystone-admin"))
 	g.Expect(cond.Message).To(ContainSubstring(`domain "Operators"`))
 	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse())

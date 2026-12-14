@@ -1025,6 +1025,105 @@ type KeystoneAdoptionSpec struct {
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:Pattern=`^[^,]+$`
 	IdentityServiceName string `json:"identityServiceName,omitempty"`
+
+	// DatabaseMove declares the move of the adopted Keystone's database from
+	// the existing MariaDB, which source names, to the managed MariaDB
+	// spec.infrastructure.database.clusterRef names. It is added in the same
+	// update that replaces spec.infrastructure.database.host with clusterRef,
+	// and removed after status.adoption.databaseMove.completedAt is set, or
+	// together with the return to host before the switch.
+	// +optional
+	DatabaseMove *KeystoneDatabaseMoveSpec `json:"databaseMove,omitempty"`
+}
+
+// KeystoneDatabaseMoveMethod selects how the data of an adopted Keystone
+// reaches the managed MariaDB.
+// +kubebuilder:validation:Enum=Replication;DumpRestore
+type KeystoneDatabaseMoveMethod string
+
+const (
+	// KeystoneDatabaseMoveMethodReplication seeds the managed MariaDB with a
+	// dump, replicates from the source through a GTID channel, and freezes the
+	// source only for the catch-up. The source needs log_bin, binlog_format
+	// ROW and, on Galera, wsrep_gtid_mode and log_slave_updates.
+	KeystoneDatabaseMoveMethodReplication KeystoneDatabaseMoveMethod = "Replication"
+	// KeystoneDatabaseMoveMethodDumpRestore freezes the source for the whole
+	// copy, a dump piped into the managed MariaDB. The source needs no binlog
+	// option.
+	KeystoneDatabaseMoveMethodDumpRestore KeystoneDatabaseMoveMethod = "DumpRestore"
+)
+
+// KeystoneDatabaseMoveCutover is the switch the human sets to start the
+// cutover of a database move.
+// +kubebuilder:validation:Enum=Hold;Proceed
+type KeystoneDatabaseMoveCutover string
+
+const (
+	// KeystoneDatabaseMoveCutoverHold prepares the move and waits. Returning to
+	// Hold before the switch unfreezes the source.
+	KeystoneDatabaseMoveCutoverHold KeystoneDatabaseMoveCutover = "Hold"
+	// KeystoneDatabaseMoveCutoverProceed freezes the source, completes the
+	// copy and switches the Keystone child to the managed MariaDB.
+	KeystoneDatabaseMoveCutoverProceed KeystoneDatabaseMoveCutover = "Proceed"
+)
+
+// KeystoneDatabaseMoveSpec declares the move of an adopted Keystone's
+// database into the managed MariaDB.
+type KeystoneDatabaseMoveSpec struct {
+	// Method selects Replication or DumpRestore. Immutable while the block
+	// exists.
+	Method KeystoneDatabaseMoveMethod `json:"method"`
+
+	// Cutover is Hold until the human starts the cutover with Proceed. It
+	// cannot return to Hold once status.adoption.databaseMove.switchedAt is
+	// set.
+	// +kubebuilder:default=Hold
+	// +optional
+	Cutover KeystoneDatabaseMoveCutover `json:"cutover,omitempty"`
+
+	// Source repeats the coordinates of the existing database that left
+	// spec.infrastructure.database in the declaring update, and names the
+	// account that freezes it. Immutable while the block exists.
+	Source KeystoneDatabaseMoveSourceSpec `json:"source"`
+}
+
+// KeystoneDatabaseMoveSourceSpec names the existing MariaDB a database move
+// reads from and the accounts the move Jobs use on it.
+type KeystoneDatabaseMoveSourceSpec struct {
+	// Host is the address Keystone reached the existing database on, the
+	// former spec.infrastructure.database.host.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._:-]+$`
+	Host string `json:"host"`
+
+	// Port is the former spec.infrastructure.database.port. Unset means 3306.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
+
+	// SecretRef names the Secret of Keystone's own account on the source,
+	// the former spec.infrastructure.database.secretRef, in the
+	// ControlPlane's namespace. Keys username and password.
+	SecretRef commonv1.SecretRefSpec `json:"secretRef"`
+
+	// AdminSecretRef names the Secret of the account that checks, freezes and
+	// unfreezes the source, in the ControlPlane's namespace. Keys username and
+	// password. The account needs ALL PRIVILEGES WITH GRANT OPTION on the
+	// Keystone database, SELECT on mysql.*, and CONNECTION ADMIN and PROCESS;
+	// Replication also needs REPLICATION SLAVE and BINLOG MONITOR.
+	AdminSecretRef commonv1.SecretRefSpec `json:"adminSecretRef"`
+
+	// Nodes lists the host:port address of every source node. The freeze ends
+	// sessions and the prerequisites check reads options per node, so a Galera
+	// source behind a virtual address lists each node. Empty means the one
+	// address host:port.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MaxLength=261
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9.-]+:[0-9]{1,5}$`
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 // ServiceHorizonSpec is a CURATED LOCAL subset of the knobs the ControlPlane
@@ -3593,6 +3692,41 @@ type KeystoneAdoptionStatus struct {
 	// replaced the user's Secret as the source.
 	// +optional
 	AdminPasswordInOpenBao bool `json:"adminPasswordInOpenBao,omitempty"`
+
+	// DatabaseMove reports the progress of
+	// services.keystone.adoption.databaseMove. The reconciler writes it before
+	// the first move Job exists and clears it after a revert.
+	// +optional
+	DatabaseMove *KeystoneDatabaseMoveStatus `json:"databaseMove,omitempty"`
+}
+
+// KeystoneDatabaseMoveStatus records the steps a database move passed.
+type KeystoneDatabaseMoveStatus struct {
+	// TargetCluster is the name of the managed MariaDB the move copies into,
+	// recorded when the reconciler first sees the move.
+	// +optional
+	TargetCluster string `json:"targetCluster,omitempty"`
+
+	// SeededAt is the time the copy completed: the seed of Replication, or the
+	// dump and restore of DumpRestore during the cutover.
+	// +optional
+	SeededAt *metav1.Time `json:"seededAt,omitempty"`
+
+	// SourceFrozenAt is the time the reconciler started the freeze of the
+	// source. It is written before the freeze Job exists and cleared once the
+	// source is unfrozen again.
+	// +optional
+	SourceFrozenAt *metav1.Time `json:"sourceFrozenAt,omitempty"`
+
+	// SwitchedAt is the time the copy was verified and the Keystone child was
+	// pointed at the managed MariaDB. From here on the move cannot go back.
+	// +optional
+	SwitchedAt *metav1.Time `json:"switchedAt,omitempty"`
+
+	// CompletedAt is the time the Keystone child turned Ready on the managed
+	// MariaDB.
+	// +optional
+	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 }
 
 // CatalogImportStatus reports the observed state of a single unmanaged catalog
@@ -3677,6 +3811,24 @@ func (cp *ControlPlane) IsAdoptingKeystone() bool {
 	return ks != nil && ks.Adoption != nil
 }
 
+// KeystoneDatabaseMove returns services.keystone.adoption.databaseMove, or nil
+// when the ControlPlane declares no database move.
+func (cp *ControlPlane) KeystoneDatabaseMove() *KeystoneDatabaseMoveSpec {
+	if !cp.IsAdoptingKeystone() {
+		return nil
+	}
+	return cp.Spec.Services.Keystone.Adoption.DatabaseMove
+}
+
+// KeystoneDatabaseMoveStatus returns status.adoption.databaseMove, or nil when
+// the ControlPlane records no database move.
+func (cp *ControlPlane) KeystoneDatabaseMoveStatus() *KeystoneDatabaseMoveStatus {
+	if cp.Status.Adoption == nil {
+		return nil
+	}
+	return cp.Status.Adoption.DatabaseMove
+}
+
 // ConditionTypeAdoptionReady is the condition the ControlPlane reports the
 // takeover of its Keystone on. The validating webhook reads it on the old
 // object to gate the switch from External to Managed.
@@ -3686,6 +3838,37 @@ const ConditionTypeAdoptionReady = "AdoptionReady"
 // check. The switch from External to Managed requires it for the generation of
 // the old object.
 const AdoptionReasonAttachValidated = "AttachValidated"
+
+// AdoptionReasonKeyRotationReleased is the AdoptionReady reason of a takeover
+// whose existing Keystone stopped and whose key rotation was released. The
+// declare of a database move and the move of the cache require it for the
+// generation of the old object, because the managed Keystone is then the only
+// writer.
+const AdoptionReasonKeyRotationReleased = "KeyRotationReleased"
+
+// ConditionTypeDatabaseMoveReady is the condition the ControlPlane reports
+// services.keystone.adoption.databaseMove on. The validating webhook reads it
+// on the old object to admit a revert.
+const ConditionTypeDatabaseMoveReady = "DatabaseMoveReady"
+
+// DatabaseMoveReady reasons, one per state of the move.
+const (
+	DatabaseMoveReasonNotMoving                    = "NotMoving"
+	DatabaseMoveReasonSourceSecretMissing          = "SourceSecretMissing"
+	DatabaseMoveReasonWaitingForTargetDatabase     = "WaitingForTargetDatabase"
+	DatabaseMoveReasonPrerequisitesCheckInProgress = "PrerequisitesCheckInProgress"
+	DatabaseMoveReasonPrerequisitesCheckFailed     = "PrerequisitesCheckFailed"
+	DatabaseMoveReasonSeedInProgress               = "SeedInProgress"
+	DatabaseMoveReasonSeedFailed                   = "SeedFailed"
+	DatabaseMoveReasonReplicationNotHealthy        = "ReplicationNotHealthy"
+	DatabaseMoveReasonReadyForCutover              = "ReadyForCutover"
+	DatabaseMoveReasonFreezeInProgress             = "FreezeInProgress"
+	DatabaseMoveReasonCatchUpInProgress            = "CatchUpInProgress"
+	DatabaseMoveReasonCutoverFailed                = "CutoverFailed"
+	DatabaseMoveReasonSwitchingKeystone            = "SwitchingKeystone"
+	DatabaseMoveReasonCompleted                    = "Completed"
+	DatabaseMoveReasonRemovingReplication          = "RemovingReplication"
+)
 
 // keystoneDedicatedBlock / horizonDedicatedBlock are the single nil-safe walk of
 // the per-service dedicated BLOCK, shared by the webhook (defaulting, collision
