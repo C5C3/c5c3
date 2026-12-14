@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -187,6 +188,57 @@ func lowerASCII(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// KeepaliveSysctls returns the namespaced TCP keepalive sysctls of a Job or
+// CronJob pod with a database connection, net.ipv4.tcp_keepalive_time=60,
+// net.ipv4.tcp_keepalive_intvl=10 and net.ipv4.tcp_keepalive_probes=6 in this
+// order, as a fresh slice on every call.
+//
+// They affect only sockets with SO_KEEPALIVE, which PyMySQL sets in connect().
+// On such a socket the kernel ends a read from a peer that no longer answers
+// 120 s after the last segment it received: 60 s idle, then 6 probes 10 s
+// apart. The read fails with PyMySQL's OperationalError 2013 and the container
+// exits non-zero, so the Job's restart policy or backoff limit starts the work
+// again. With the defaults of a pod network namespace (7200 s idle, then 9
+// probes 75 s apart) the same read ends after 7875 s. A statement on a live
+// server the pod can reach is not bounded: the server's kernel answers the
+// probes however long the statement runs. That is why Jobs get keepalive and
+// no read_timeout: the per-read cap of socketTimeoutParameters would cut a long
+// migration or bulk delete. A partition from a live server that outlasts the
+// probes ends the read like a dead peer, and the server, which never learns of
+// it, still finishes the statement.
+func KeepaliveSysctls() []corev1.Sysctl {
+	return []corev1.Sysctl{
+		{Name: "net.ipv4.tcp_keepalive_time", Value: "60"},
+		{Name: "net.ipv4.tcp_keepalive_intvl", Value: "10"},
+		{Name: "net.ipv4.tcp_keepalive_probes", Value: "6"},
+	}
+}
+
+// ApplyKeepaliveSysctls sets KeepaliveSysctls on ps.SecurityContext. A nil
+// SecurityContext becomes one that carries only the sysctls; an existing one
+// keeps every other field. An entry with one of the three names takes the
+// value of KeepaliveSysctls, so a second call adds nothing (the API server
+// rejects duplicate sysctl names), and entries with other names stay in front
+// of the appended ones. A nil ps and a ps with HostNetwork stay unchanged: the
+// API server refuses net.* sysctls on a host-network pod.
+func ApplyKeepaliveSysctls(ps *corev1.PodSpec) {
+	if ps == nil || ps.HostNetwork {
+		return
+	}
+	if ps.SecurityContext == nil {
+		ps.SecurityContext = &corev1.PodSecurityContext{}
+	}
+	sc := ps.SecurityContext
+	for _, want := range KeepaliveSysctls() {
+		i := slices.IndexFunc(sc.Sysctls, func(s corev1.Sysctl) bool { return s.Name == want.Name })
+		if i >= 0 {
+			sc.Sysctls[i].Value = want.Value
+			continue
+		}
+		sc.Sysctls = append(sc.Sysctls, want)
+	}
 }
 
 // TLSFilePaths returns the in-pod file paths consumed by the ssl_ca/ssl_cert/

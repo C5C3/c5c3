@@ -17,6 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -228,6 +229,108 @@ func TestSocketTimeoutEnvVars(t *testing.T) {
 		g.Expect(SocketTimeoutEnvVars(nil, "placement_database")).To(Equal([]corev1.EnvVar{
 			{Name: "OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS", Value: value},
 		}))
+	})
+}
+
+func TestKeepaliveSysctls(t *testing.T) {
+	want := []corev1.Sysctl{
+		{Name: "net.ipv4.tcp_keepalive_time", Value: "60"},
+		{Name: "net.ipv4.tcp_keepalive_intvl", Value: "10"},
+		{Name: "net.ipv4.tcp_keepalive_probes", Value: "6"},
+	}
+
+	t.Run("three entries detect a dead peer after 120 s, in a fixed order", func(t *testing.T) {
+		g := NewWithT(t)
+		g.Expect(KeepaliveSysctls()).To(Equal(want))
+	})
+
+	t.Run("a caller that changes the returned slice does not change the next call", func(t *testing.T) {
+		g := NewWithT(t)
+		got := KeepaliveSysctls()
+		got[0].Value = "7200"
+		got[2].Name = "net.ipv4.ip_local_port_range"
+		g.Expect(KeepaliveSysctls()).To(Equal(want))
+	})
+}
+
+func TestApplyKeepaliveSysctls(t *testing.T) {
+	const fsGroup int64 = 42424
+	portRange := corev1.Sysctl{Name: "net.ipv4.ip_local_port_range", Value: "1024 65000"}
+
+	tests := []struct {
+		name string
+		spec corev1.PodSpec
+		// want is the pod security context after the call. Every other field
+		// of the pod spec must stay as it was.
+		want *corev1.PodSecurityContext
+	}{
+		{
+			name: "a nil security context becomes one that carries only the sysctls",
+			spec: corev1.PodSpec{},
+			want: &corev1.PodSecurityContext{Sysctls: KeepaliveSysctls()},
+		},
+		{
+			name: "an fsGroup with nil sysctls keeps the fsGroup",
+			spec: corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(fsGroup)}},
+			want: &corev1.PodSecurityContext{FSGroup: ptr.To(fsGroup), Sysctls: KeepaliveSysctls()},
+		},
+		{
+			name: "an fsGroup with empty sysctls keeps the fsGroup",
+			spec: corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{
+				FSGroup: ptr.To(fsGroup),
+				Sysctls: []corev1.Sysctl{},
+			}},
+			want: &corev1.PodSecurityContext{FSGroup: ptr.To(fsGroup), Sysctls: KeepaliveSysctls()},
+		},
+		{
+			name: "another sysctl stays first, in front of the three",
+			spec: corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{
+				Sysctls: []corev1.Sysctl{portRange},
+			}},
+			want: &corev1.PodSecurityContext{Sysctls: append([]corev1.Sysctl{portRange}, KeepaliveSysctls()...)},
+		},
+		{
+			// The API server rejects a pod with two entries of one name.
+			name: "an existing keepalive time takes the value 60 and is not duplicated",
+			spec: corev1.PodSpec{SecurityContext: &corev1.PodSecurityContext{
+				Sysctls: []corev1.Sysctl{{Name: "net.ipv4.tcp_keepalive_time", Value: "7200"}},
+			}},
+			want: &corev1.PodSecurityContext{Sysctls: KeepaliveSysctls()},
+		},
+		{
+			// The API server refuses net.* sysctls on a host-network pod.
+			name: "a host-network pod without a security context stays unchanged",
+			spec: corev1.PodSpec{HostNetwork: true},
+			want: nil,
+		},
+		{
+			name: "a host-network pod with a security context stays unchanged",
+			spec: corev1.PodSpec{
+				HostNetwork:     true,
+				SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(fsGroup)},
+			},
+			want: &corev1.PodSecurityContext{FSGroup: ptr.To(fsGroup)},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			wantSpec := tt.spec.DeepCopy()
+			wantSpec.SecurityContext = tt.want
+
+			ps := tt.spec.DeepCopy()
+			ApplyKeepaliveSysctls(ps)
+			g.Expect(ps).To(Equal(wantSpec))
+
+			first := ps.DeepCopy()
+			ApplyKeepaliveSysctls(ps)
+			g.Expect(ps).To(Equal(first), "a second call must leave the pod spec as the first left it")
+		})
+	}
+
+	t.Run("a nil pod spec is a no-op", func(t *testing.T) {
+		g := NewWithT(t)
+		g.Expect(func() { ApplyKeepaliveSysctls(nil) }).NotTo(Panic())
 	})
 }
 
