@@ -11,6 +11,13 @@
 # nova-metadata.example.test resolves nowhere. The agent dials the Nova metadata
 # API only when an instance asks it something, and the suite starts none, so the
 # rendered config, the environment and the mounted bundle are what it asserts.
+#
+# The agent also names a message bus that uses TLS: the transport URL of
+# 08-agent-bus-transport-url.yaml and the CA bundle of 09-agent-bus-ca.yaml.
+# The OVN metadata agent opens no RPC and no notification connection, so a bus
+# whose host resolves nowhere does not keep it from becoming ready; the suite
+# checks that assumption and asserts the rendered ssl lines and the mounted
+# bundle.
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: NeutronMetadataAgent
 metadata:
@@ -31,3 +38,9 @@ spec:
       name: neutron-agent-nova-metadata
     caBundleSecretRef:
       name: neutron-agent-nova-metadata-ca
+  messaging:
+    secretRef:
+      name: neutron-agent-bus
+    tls:
+      caBundleSecretRef:
+        name: neutron-agent-bus-ca
