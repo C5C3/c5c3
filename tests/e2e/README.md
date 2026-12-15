@@ -137,6 +137,14 @@ edit the numbered fixtures by hand; change the generator and re-run it.
   `.github/workflows/custom-image.yaml` builds the images and runs the
   suites, `make e2e-custom-image` runs them locally, and `make e2e` must
   not sweep them up.
+- `tests/e2e-custom-image-registry/` — the suite of
+  `docs/guides/run-a-custom-service-image.md` lives **outside** `tests/e2e/`
+  and `tests/e2e-custom-image/` on purpose: it pushes the image of the
+  custom image nightly to a registry on the devstack and points the
+  ControlPlane `controlplane` at it, so it runs alone on that devstack, and
+  it is no worked example with a matrix row. The step `Run the registry
+  suite` of `.github/workflows/custom-image.yaml` runs it; neither
+  `make e2e` nor `make e2e-custom-image` does.
 - `tests/e2e-bgp-fabric/` — the suite that peers a kind node with two
   FRR Pods through frr-k8s lives **outside** `tests/e2e/` on purpose: it
   needs the frr-k8s overlay (`WITH_FRR_K8S=true make deploy-infra`) and
