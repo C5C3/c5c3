@@ -8611,6 +8611,7 @@ func TestIntegration_KeystoneTakeover(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: esKey.Name, Namespace: esKey.Namespace},
 		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
 	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
+	keepKeystoneReadyAfterTakeover(t, ctx, c, cp)
 
 	g.Eventually(func() error {
 		live := &c5c3v1alpha1.ControlPlane{}
@@ -8844,8 +8845,31 @@ func driveTakeoverToReleased(t testing.TB, ctx context.Context, c client.Client,
 		ObjectMeta: metav1.ObjectMeta{Name: esKey.Name, Namespace: esKey.Namespace},
 		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
 	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
+	keepKeystoneReadyAfterTakeover(t, ctx, c, cp)
 	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonKeyRotationReleased)
 	return cp
+}
+
+// keepKeystoneReadyAfterTakeover waits for status.adoption.adminPasswordInOpenBao
+// on cp, then reports the Keystone child Ready with keepKeystoneReady. The pass
+// that finds the read-back sets the flag and reports the release in one status
+// write. When that write is lost to a conflict, the next pass restores the
+// flag, switches the child to the operator's Secret and holds on the child
+// before it reports the release, so the child is reported Ready at the
+// generation it carries once the flag is set.
+func keepKeystoneReadyAfterTakeover(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	NewGomegaWithT(t).Eventually(func() error {
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cp), live); err != nil {
+			return err
+		}
+		if live.Status.Adoption == nil || !live.Status.Adoption.AdminPasswordInOpenBao {
+			return fmt.Errorf("status.adoption.adminPasswordInOpenBao is not set")
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the takeover moves the admin password into OpenBao")
+	keepKeystoneReady(t, ctx, c, cp)
 }
 
 // moveIntegrationTarget is the managed MariaDB a database move in envtest
