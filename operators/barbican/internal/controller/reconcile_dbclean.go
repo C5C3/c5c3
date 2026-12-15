@@ -436,6 +436,10 @@ func dbCleanCronJob(barbican *barbicanv1alpha1.Barbican, configSecretName string
 						},
 						Spec: corev1.PodSpec{
 							RestartPolicy: corev1.RestartPolicyOnFailure,
+							// The database TLS files are projected at mode 0400. Without the
+							// fsGroup they stay root:root, and barbican-manage, running as the
+							// openstack UID, cannot read the client key it connects with.
+							SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)},
 							Containers: []corev1.Container{{
 								Name:            dbCleanComponent,
 								Image:           barbican.Spec.Image.Reference(),

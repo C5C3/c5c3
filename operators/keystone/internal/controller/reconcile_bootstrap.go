@@ -12,6 +12,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -457,6 +458,10 @@ func keystoneManagePodTemplate(keystone *keystonev1alpha1.Keystone, p keystoneMa
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
+			// The database TLS files are projected at mode 0400. Without the
+			// fsGroup they stay root:root, and the container, running as the
+			// openstack UID, cannot read the client key it connects with.
+			SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)},
 			Containers: []corev1.Container{{
 				Name:            "bootstrap",
 				Image:           keystone.Spec.Image.Reference(),

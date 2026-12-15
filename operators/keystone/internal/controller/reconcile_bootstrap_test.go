@@ -22,11 +22,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -464,8 +466,9 @@ func TestReconcileBootstrap_JobComplete_ConditionMessageAndGeneration(t *testing
 
 // TestBuildBootstrapJob_SecurityContext verifies that the bootstrap container in the Job
 // returned by buildBootstrapJob() has a restricted SecurityContext with all four PSS
-// Restricted profile fields set correctly, and that the pod carries the keepalive
-// sysctls and no other pod-level field.
+// Restricted profile fields set correctly, and that the pod carries the openstack
+// fsGroup, without which the db-tls files projected at mode 0400 stay root:root,
+// the keepalive sysctls and no other pod-level field.
 func TestBuildBootstrapJob_SecurityContext(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()
@@ -474,8 +477,10 @@ func TestBuildBootstrapJob_SecurityContext(t *testing.T) {
 
 	container := findContainerByName(job.Spec.Template.Spec.Containers, "bootstrap")
 	expectRestrictedSecurityContext(g, container)
-	g.Expect(job.Spec.Template.Spec.SecurityContext).To(Equal(
-		&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}))
+	g.Expect(job.Spec.Template.Spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+		FSGroup: ptr.To(deployment.OpenStackUID),
+		Sysctls: database.KeepaliveSysctls(),
+	}))
 }
 
 func TestReconcileBootstrap_PublicEndpoint(t *testing.T) {
@@ -1394,8 +1399,10 @@ func TestBuildAdminPasswordJob_Shape(t *testing.T) {
 	g.Expect(adminPasswordScript).NotTo(ContainSubstring("--bootstrap-password"),
 		"the password must not reach keystone-manage's argv, which every user on the node can read")
 	g.Expect(container.SecurityContext).To(Equal(bootstrapJobSecurityContextForTest()))
-	g.Expect(j.Spec.Template.Spec.SecurityContext).To(Equal(
-		&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}))
+	g.Expect(j.Spec.Template.Spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+		FSGroup: ptr.To(deployment.OpenStackUID),
+		Sysctls: database.KeepaliveSysctls(),
+	}))
 
 	names := make([]string, 0, len(container.Env))
 	for _, e := range container.Env {
