@@ -193,8 +193,10 @@ func TestReconcileDBPurge_CreatesCronJobWithDefaults(t *testing.T) {
 		"glance's own migration Jobs set no priority class either")
 	// A run whose database peer vanished fails after 120 s instead of waiting
 	// out the deadline.
-	g.Expect(podTemplate.Spec.SecurityContext).NotTo(BeNil())
-	g.Expect(podTemplate.Spec.SecurityContext.Sysctls).To(Equal(database.KeepaliveSysctls()))
+	g.Expect(podTemplate.Spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+		FSGroup: ptr.To(deployment.OpenStackUID),
+		Sysctls: database.KeepaliveSysctls(),
+	}), "the fsGroup is not gated on database TLS")
 
 	g.Expect(podTemplate.Spec.Containers).To(HaveLen(1))
 	container := podTemplate.Spec.Containers[0]
@@ -423,6 +425,10 @@ func TestReconcileDBPurge_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	podSpec := cronJob.Spec.JobTemplate.Spec.Template.Spec
 	g.Expect(podSpec.Volumes).To(ContainElement(tlsVol))
 	g.Expect(podSpec.Containers[0].VolumeMounts).To(ContainElement(tlsMount))
+	g.Expect(podSpec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+		FSGroup: ptr.To(deployment.OpenStackUID),
+		Sysctls: database.KeepaliveSysctls(),
+	}), "the files are projected at mode 0400 and stay root:root without the fsGroup")
 }
 
 // TestReconcileDBPurge_FailedJobSetsConditionEventAndMetric covers the run-failure

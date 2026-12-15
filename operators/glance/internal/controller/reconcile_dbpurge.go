@@ -265,6 +265,10 @@ func dbPurgeCronJob(glance *glancev1alpha1.Glance, configMapName string) *batchv
 						},
 						Spec: corev1.PodSpec{
 							RestartPolicy: corev1.RestartPolicyOnFailure,
+							// The database TLS files are projected at mode 0400. Without the
+							// fsGroup they stay root:root, and glance-manage, running as the
+							// openstack UID, cannot read the client key it connects with.
+							SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)},
 							Containers: []corev1.Container{{
 								Name:            "db-purge",
 								Image:           glance.Spec.Image.Reference(),
