@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The change of docs/guides/add-a-private-ca-to-a-service-image.md, a diff a
+# downstream branch carries on nix/lib/. It adds the CA certificates of
+# nix/extra-ca-certificates.crt to the system bundle of every image that uses
+# the FHS facade and to the cacert.pem of certifi in every venv. apply.sh
+# beside this file applies it with git apply, which skips these lines and the
+# region markers; the guide imports the region.
+# tests/unit/ci/custom_image_private_ca_apply.bats fails when the diff no
+# longer applies to nix/lib/, and the pull request that changes nix/lib/
+# updates it.
+# region patch
+diff --git a/nix/lib/fhs-layout.nix b/nix/lib/fhs-layout.nix
+index 47ead7f89..6a5d0e317 100644
+--- a/nix/lib/fhs-layout.nix
++++ b/nix/lib/fhs-layout.nix
+@@ -82,6 +82,10 @@ pkgs.symlinkJoin {
+   paths = [
+     links
+     nss
+-    pkgs.dockerTools.caCertificates
++    # Downstream: the system bundle, with the CA certificates of
++    # nix/extra-ca-certificates.crt added.
++    (pkgs.dockerTools.override {
++      cacert = pkgs.cacert.override { extraCertificateFiles = [ ../extra-ca-certificates.crt ]; };
++    }).caCertificates
+   ];
+ }
+diff --git a/nix/lib/python-env.nix b/nix/lib/python-env.nix
+index 5a4c6f0a7..f948fd19c 100644
+--- a/nix/lib/python-env.nix
++++ b/nix/lib/python-env.nix
+@@ -152,6 +152,12 @@ let
+       ];
+       attrs.PYTHONDONTWRITEBYTECODE = "1";
+     };
++    # Downstream: requests, and keystoneauth1 through it, read certifi's
++    # bundle and never the system bundle, so the CA certificates of
++    # nix/extra-ca-certificates.crt are added there too.
++    certifi.attrs.postInstall = ''
++      cat ${../extra-ca-certificates.crt} >> "$out/${python.sitePackages}/certifi/cacert.pem"
++    '';
+     simplegeneric.buildSystem.setuptools = [ ];
+     testresources.buildSystem = {
+       pbr = [ ];
+# endregion patch
