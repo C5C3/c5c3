@@ -32,6 +32,14 @@ name: Custom image
 # services.keystone.image and patches it away again. It does not log in to
 # GHCR, because the published images pull anonymously.
 #
+# On the constraint-override row, the e2e job then runs the suite of
+# docs/guides/run-a-custom-service-image.md, tests/e2e-custom-image-registry/,
+# in the step "Run the registry suite". The suite starts a registry that
+# demands credentials in the cluster, pushes the image there, gives the pods
+# pull credentials through their ServiceAccounts, and runs the image pinned
+# by digest. The step runs only after a green example suite, and its report
+# chainsaw-report-registry lands beside the example's.
+#
 # The night starts at 04:30 UTC, after flux-path.yaml's 02:45 start and
 # 90-minute wall. A red scheduled night files one tracking issue, "Scheduled
 # custom image run is red", or comments on the open one
@@ -40,10 +48,10 @@ name: Custom image
 # reports.
 #
 # The pull_request trigger runs the flow for a change to the workflow, the
-# examples, the guide, the scripts it runs, or a build input of the keystone
-# image of 2026.1, so a change that breaks a fork turns its own pull request
-# red and updates the guide and the example in the same pull request. A
-# fork's pull request does not run the jobs.
+# examples, the registry suite, the two guides, the scripts it runs, or a
+# build input of the keystone image of 2026.1, so a change that breaks a
+# fork turns its own pull request red and updates the guide and the example
+# in the same pull request. A fork's pull request does not run the jobs.
 #
 # A workflow of its own rather than a job of ci.yaml, for the reason
 # flux-path.yaml gives: every ci.yaml job gates on pull_request or on the
@@ -60,6 +68,8 @@ name: Custom image
       - '.github/workflows/custom-image.yaml'
       - 'tests/e2e-custom-image/**'
       - 'docs/guides/build-a-custom-service-image.md'
+      - 'docs/guides/run-a-custom-service-image.md'
+      - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
       - 'hack/gen-option-catalog.sh'
@@ -249,6 +259,12 @@ jobs:
         run: |
           mkdir -p _output/reports
           chainsaw test --config tests/e2e/chainsaw-config.yaml "tests/e2e-custom-image/${MATRIX_EXAMPLE}/"
+      # The suite of docs/guides/run-a-custom-service-image.md, once per run.
+      # It reads localhost/keystone:2026.1-custom1 from the Docker of the
+      # runner. Its own report name keeps the example's report.
+      - name: Run the registry suite
+        if: matrix.example == 'constraint-override'
+        run: chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-report-registry tests/e2e-custom-image-registry/
       - name: Dump diagnostic info
         if: failure()
         run: hack/ci-dump-diagnostics.sh
