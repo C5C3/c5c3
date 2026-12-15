@@ -427,6 +427,7 @@ The CronJob renders as:
 | Container image | `spec.image` reference |
 | Container command | `glance-manage --config-dir /etc/glance/glance-api.conf.d/ db purge --age_in_days <retentionDays> --max_rows 1000`, with ` && glance-manage --config-dir /etc/glance/glance-api.conf.d/ db purge_images_table --age_in_days <retentionDays> --max_rows 1000` appended when `purgeImagesTable` is true |
 | Container securityContext | `RestrictedSecurityContext()` (PSS Restricted) |
+| Pod `fsGroup` | `42424`, the openstack GID, so that the container can read the db-tls files projected at mode `0400` |
 | Container volumes | The rendered config ConfigMap, plus the db-tls keypair when `spec.database.tls` is enabled |
 | `ownerReferences` | Points to the Glance CR (controller: true) |
 

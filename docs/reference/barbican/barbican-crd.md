@@ -139,6 +139,10 @@ pod carries ([Dead database peers in Jobs and CronJobs](../../guides/advanced-co
 remains the bound for a pod that never starts and for a statement that waits on
 a lock.
 
+The pod runs with `fsGroup: 42424`, the openstack GID, because the database TLS
+files are projected at mode 0400 and `barbican-manage` could not read the client
+key it connects with if they stayed `root:root`.
+
 The clean-up of the Barbican image changes rows in batches and commits each
 batch, 500 rows per commit by default
 ([source patches](../ci-cd/container-images.md#barbican)). On a Galera cluster

@@ -436,6 +436,42 @@ func RunJob(
   idempotent: calling it when the Job already exists and is complete returns
   `(true, nil)` without side effects.
 
+### BuildMigrationJob
+
+```go
+func BuildMigrationJob(p MigrationJobParams) *batchv1.Job
+```
+
+Builds the Job a database-backed service operator runs its migrations in. The
+function returns the object and sends nothing to the API server; most callers
+pass the Job on to `RunJob`. The db-sync, schema-check and upgrade-phase Jobs of
+`internal/common/database` all come from it.
+
+**Pod skeleton:**
+
+- One container with `restartPolicy: Never`, which runs `Command` under the
+  container `SecurityContext` the caller supplies.
+- The rendered config, mounted read-only at `ConfigMountPath` as the volume
+  `config`. Its source is the Secret `ConfigSecretName` when that is set, and the
+  ConfigMap `ConfigMapName` otherwise.
+- `ExtraVolumes` and `ExtraVolumeMounts`, appended after the config. The
+  database TLS files arrive this way.
+- `fsGroup: 42424`, the openstack GID, on every Job.
+- The pod settings in `Pod`, applied last: container resources, priority class
+  and node placement.
+
+The operators project the database TLS files at mode `0400`. With the `fsGroup`
+the kubelet makes them `0440 root:42424`, and the container, which runs as UID
+and GID 42424, reads them through its group. Without it they stay
+`0400 root:root`, and the container cannot open the client key. The `fsGroup`
+does not depend on database TLS, so `MigrationJobParams` has no field for it.
+
+The `fsGroup` is part of the pod template that `RunJob` hashes. After the
+upgrade to the operator version that introduces it, every finished Job that this
+builder built and `RunJob` gates is re-created and runs once more, with or
+without database TLS. The commands are idempotent, and a Job that is running at
+that moment finishes on its old template.
+
 ### EnsureCronJob
 
 ```go

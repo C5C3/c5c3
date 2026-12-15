@@ -328,6 +328,10 @@ lever on how much one run deletes; `spec.dbPurge.schedule` moves when a run
 fires and nothing else, so it is no help against a backlog a single run cannot
 finish.
 
+The pod runs with `fsGroup: 42424`, the openstack GID, because the database TLS
+files are projected at mode 0400 and `cinder-manage` could not read the client
+key it connects with if they stayed `root:root`.
+
 Two CronJob settings bound what that costs. `ConcurrencyPolicy: Forbid` keeps a
 run that outlasts its interval from being overtaken by the next firing, which is
 what a first pass over a long backlog invites. `activeDeadlineSeconds: 3600`
