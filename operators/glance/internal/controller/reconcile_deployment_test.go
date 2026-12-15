@@ -375,11 +375,7 @@ func TestBuildGlanceDeployment_DBTLSVolumeWhenEnabled(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	glance := deployGlance("2026.1")
-	glance.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
-		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "glance-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "glance-db-client"},
-	}
+	glance.Spec.Database.TLS = dbTLSSpec("verify-full")
 	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "")
 
 	var found bool
