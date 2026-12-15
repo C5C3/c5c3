@@ -8,6 +8,9 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 )
 
 // MigrationJobParams carries the inputs of BuildMigrationJob: the generic
@@ -16,7 +19,8 @@ import (
 // — the image, the command, the config mount path, the DB-connection env, and
 // any TLS/domain volumes — are supplied by the caller; the skeleton assembles a
 // single-container, RestartPolicy=Never Job with the config ConfigMap mounted
-// read-only.
+// read-only. The pod always runs with the openstack GID as fsGroup, so there is
+// no field for it; BuildMigrationJob says why.
 type MigrationJobParams struct {
 	// Name is the full Job name; Namespace is its namespace.
 	Name      string
@@ -65,6 +69,12 @@ type MigrationJobParams struct {
 // or from ConfigSecretName when the service renders its configuration into a
 // Secret — then appends any ExtraVolumes/ExtraVolumeMounts, so a caller with no
 // extras gets a plain config-mounted Job. It ends by applying p.Pod.
+//
+// The pod runs with the openstack GID as fsGroup. The operators project the
+// database TLS files at mode 0400, and without an fsGroup the kubelet leaves
+// them root:root, so the container, running as the openstack UID, cannot read
+// the client key it connects with. The fsGroup is set whether or not the Job
+// mounts such files, which keeps one pod shape for every caller.
 func BuildMigrationJob(p MigrationJobParams) *batchv1.Job {
 	backoffLimit := p.BackoffLimit
 	configSource := corev1.VolumeSource{
@@ -90,7 +100,8 @@ func BuildMigrationJob(p MigrationJobParams) *batchv1.Job {
 			TTLSecondsAfterFinished: p.TTLSecondsAfterFinished,
 			Template: corev1.PodTemplateSpec{
 				Spec: corev1.PodSpec{
-					RestartPolicy: corev1.RestartPolicyNever,
+					RestartPolicy:   corev1.RestartPolicyNever,
+					SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)},
 					Containers: []corev1.Container{{
 						Name:            p.ContainerName,
 						Image:           p.Image,

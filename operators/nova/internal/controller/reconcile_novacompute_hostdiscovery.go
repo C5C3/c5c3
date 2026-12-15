@@ -98,11 +98,10 @@ func hostDiscoveryJob(nova *novav1alpha1.Nova, configMapName, image string) *bat
 		TTLSecondsAfterFinished: ptr.To(hostDiscoveryTTLSeconds),
 		SecurityContext:         deployment.RestrictedSecurityContext(),
 	})
-	// The shared builder has no parameter for these three.
+	// The shared builder has no parameter for these two.
 	discovery.Spec.ActiveDeadlineSeconds = ptr.To(hostDiscoveryDeadlineSeconds)
 	discovery.Spec.Template.Labels = componentLabels(nova, componentHostDiscovery)
-	discovery.Spec.Template.Spec.SecurityContext = &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}
-	// After the line above, which replaces the whole pod security context.
+	// Beside the fsGroup, which the shared builder sets.
 	database.ApplyKeepaliveSysctls(&discovery.Spec.Template.Spec)
 	return discovery
 }

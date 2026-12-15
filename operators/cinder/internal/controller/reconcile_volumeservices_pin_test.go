@@ -269,6 +269,7 @@ spec:
           readOnly: true
       restartPolicy: Never
       securityContext:
+        fsGroup: 42424
         sysctls:
         - name: net.ipv4.tcp_keepalive_time
           value: "60"

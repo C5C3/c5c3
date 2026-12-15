@@ -155,12 +155,12 @@ func buildDBSyncJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsS
 // upgrade phases. All three phases run the NEW release image per the OpenStack
 // rolling-upgrade procedure, because the N+1 migration tree owns the schema
 // deltas for the upgrade. Upgrades only run when spec.image carries a tag. A
-// tag-only image runs "repository:imageTag", so its phase Jobs render
-// byte-identical and no completed Job re-runs across an operator upgrade. When
-// spec.image also pins a digest, the Job runs spec.image.Reference()
-// ("repository@digest") and imageTag is not used: the digest names the build
-// and the tag only its release. The Job takes the pull policy of spec.image,
-// because it runs an image of the same repository.
+// tag-only image runs "repository:imageTag". When spec.image also pins a
+// digest, the Job runs spec.image.Reference() ("repository@digest") and
+// imageTag is not used: the digest names the build and the tag only its
+// release. The Job takes the pull policy of spec.image, because it runs an
+// image of the same repository. A completed phase Job re-runs when an operator
+// upgrade changes its pod template; the db_sync phases are idempotent.
 func buildUpgradeJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName, imageTag, phase, flag string) *batchv1.Job {
 	image := keystone.Spec.Image.Repository + ":" + imageTag
 	if keystone.Spec.Image.Digest != "" {
