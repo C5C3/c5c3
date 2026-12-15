@@ -4,7 +4,11 @@
 
 package controller
 
-import "time"
+import (
+	"time"
+
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+)
 
 // Requeue intervals used by the ControlPlane sub-reconcilers while waiting on a
 // projected child CR to converge. Centralised here
@@ -42,46 +46,48 @@ const (
 	// KeystoneApplicationCredentials. The watch of the referencing kind normally
 	// wakes it first.
 	orderReferenceHoldRequeueAfter = time.Minute
+)
 
-	// infraRequeueAfter is the backoff used while a managed MariaDB/Memcached
-	// child is still converging to Ready.
-	infraRequeueAfter = 15 * time.Second
+// infraRequeueAfter is the backoff used while a managed MariaDB/Memcached
+// child is still converging to Ready.
+var infraRequeueAfter = commonreconcile.PollInterval(15 * time.Second)
 
-	// esoTenantStoreRequeueAfter is the backoff the ESO-tenant-store sub-reconciler
-	// uses while waiting for the per-ControlPlane SecretStore to reach Ready (the
-	// mTLS client cert to be issued and ESO to validate the OpenBao backend). It
-	// short-circuits the pipeline so the store-consuming sub-reconcilers do not
-	// run before the store they default onto exists.
-	esoTenantStoreRequeueAfter = 10 * time.Second
+// esoTenantStoreRequeueAfter is the backoff the ESO-tenant-store sub-reconciler
+// uses while waiting for the per-ControlPlane SecretStore to reach Ready (the
+// mTLS client cert to be issued and ESO to validate the OpenBao backend). It
+// short-circuits the pipeline so the store-consuming sub-reconcilers do not
+// run before the store they default onto exists.
+var esoTenantStoreRequeueAfter = commonreconcile.PollInterval(10 * time.Second)
 
-	// dbCredentialsRequeueAfter is the backoff the DB-credentials sub-reconciler
-	// uses while waiting for the per-ControlPlane DB-credential ExternalSecret to
-	// sync to Ready. DECISION: a dedicated named
-	// constant (rather than reusing korcRequeueAfter) matches the
-	// per-sub-reconciler naming convention already established here, so the wait
-	// cadence of each sub-reconciler is independently documented and tunable.
-	dbCredentialsRequeueAfter = 10 * time.Second
+// dbCredentialsRequeueAfter is the backoff the DB-credentials sub-reconciler
+// uses while waiting for the per-ControlPlane DB-credential ExternalSecret to
+// sync to Ready. DECISION: a dedicated named interval (rather than reusing
+// korcRequeueAfter) matches the
+// per-sub-reconciler naming convention already established here, so the wait
+// cadence of each sub-reconciler is independently documented and tunable.
+var dbCredentialsRequeueAfter = commonreconcile.PollInterval(10 * time.Second)
 
-	// adminPasswordRequeueAfter is the backoff the AdminPassword sub-reconciler
-	// uses while waiting for the per-ControlPlane admin-password ExternalSecret to
-	// sync to Ready. DECISION: a dedicated named constant
-	// (rather than reusing korcRequeueAfter) matches the per-sub-reconciler naming
-	// convention already established here, so the wait cadence of each
-	// sub-reconciler is independently documented and tunable.
-	adminPasswordRequeueAfter = 10 * time.Second
+// adminPasswordRequeueAfter is the backoff the AdminPassword sub-reconciler
+// uses while waiting for the per-ControlPlane admin-password ExternalSecret to
+// sync to Ready. DECISION: a dedicated named interval
+// (rather than reusing korcRequeueAfter) matches the per-sub-reconciler naming
+// convention already established here, so the wait cadence of each
+// sub-reconciler is independently documented and tunable.
+var adminPasswordRequeueAfter = commonreconcile.PollInterval(10 * time.Second)
 
-	// keystoneInfraGateRequeueAfter is the short backoff used while the Keystone
-	// sub-reconciler is gated on InfrastructureReady; it is small so the Keystone
-	// CR is projected promptly once the infrastructure converges.
-	keystoneInfraGateRequeueAfter = 5 * time.Second
+// keystoneInfraGateRequeueAfter is the short backoff used while the Keystone
+// sub-reconciler is gated on InfrastructureReady; it is small so the Keystone
+// CR is projected promptly once the infrastructure converges.
+var keystoneInfraGateRequeueAfter = commonreconcile.PollInterval(5 * time.Second)
 
-	// korcRequeueAfter is the backoff used by the K-ORC / admin-credential /
-	// catalog sub-reconcilers while waiting on a gate (KORCReady,
-	// AdminCredentialReady, the K-ORC clouds.yaml ExternalSecret) or on a K-ORC
-	// child CR (ApplicationCredential/Service/Endpoint) to converge, and while a
-	// missing K-ORC CRD keeps the sub-reconciler from making progress
-	korcRequeueAfter = 10 * time.Second
+// korcRequeueAfter is the backoff used by the K-ORC / admin-credential /
+// catalog sub-reconcilers while waiting on a gate (KORCReady,
+// AdminCredentialReady, the K-ORC clouds.yaml ExternalSecret) or on a K-ORC
+// child CR (ApplicationCredential/Service/Endpoint) to converge, and while a
+// missing K-ORC CRD keeps the sub-reconciler from making progress
+var korcRequeueAfter = commonreconcile.PollInterval(10 * time.Second)
 
+const (
 	// adoptionPollInterval is the cadence reconcileAdoption polls at while an
 	// adoption check Job runs or an input of the adoption is missing.
 	adoptionPollInterval = 10 * time.Second
@@ -110,12 +116,14 @@ const (
 	// log for the human. It does not block a rerun: the CutoverFailed latch
 	// does.
 	databaseMoveCutoverJobKeep = 24 * time.Hour
+)
 
-	// rabbitMQVhostRequeueAfter is the backoff the RabbitMQVhost reconciler uses
-	// while the managed bus, the tenant store, a topology child or the backup
-	// PushSecret has not converged yet.
-	rabbitMQVhostRequeueAfter = 10 * time.Second
+// rabbitMQVhostRequeueAfter is the backoff the RabbitMQVhost reconciler uses
+// while the managed bus, the tenant store, a topology child or the backup
+// PushSecret has not converged yet.
+var rabbitMQVhostRequeueAfter = commonreconcile.PollInterval(10 * time.Second)
 
+const (
 	// korcTransportUnlatchBackoff is the minimum interval between two clears of
 	// the same child's latched transport error, measured against the
 	// korcTransportUnlatchedAtAnnotation the unlatcher stamps on that child. The

@@ -30,7 +30,7 @@ const (
 
 // requeueHTTPRouteAccepted is the interval for requeuing while waiting for a
 // Gateway controller to report Accepted=True on the HTTPRoute's parent status.
-const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
+var requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 
 // glanceRouteRequestTimeout is the per-request route timeout rendered on the
 // Glance HTTPRoute. See buildGlanceHTTPRoute for why it is neither the

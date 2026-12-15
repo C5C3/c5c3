@@ -33,7 +33,7 @@ const (
 
 // requeueHTTPRouteAccepted is the interval for requeuing while waiting for a
 // Gateway controller to report Accepted=True on the HTTPRoute's parent status.
-const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
+var requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 
 // consoleRouteName returns the name of the console proxy's HTTPRoute. It is not
 // the name of the Deployment and Service behind it: those carry the process name

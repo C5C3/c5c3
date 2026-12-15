@@ -27,7 +27,7 @@ const (
 
 // requeueHTTPRouteAccepted is the interval for requeuing while waiting for a
 // Gateway controller to report Accepted=True on the HTTPRoute's parent status.
-const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
+var requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 
 // reconcileHTTPRoute ensures the HTTPRoute that exposes the Neutron API through
 // a Gateway matches the desired state, via the shared route flow. It keeps only

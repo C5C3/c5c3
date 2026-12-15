@@ -11,7 +11,7 @@ install_baseline() {
   tag=$(sed -n 's/^image_tag=//p' "${fetched}")
   chart=$(sed -n 's/^chart_dir=//p' "${fetched}")
   # Empty values would deploy :dev or the in-tree chart.
-  OPERATOR="${op}" IMAGE_REPO="${IMAGE_PREFIX:-ghcr.io/c5c3}/${op}-operator" NAMESPACE="${op}-system" \
+  POLL_INTERVAL_LIMIT="" OPERATOR="${op}" IMAGE_REPO="${IMAGE_PREFIX:-ghcr.io/c5c3}/${op}-operator" NAMESPACE="${op}-system" \
     IMAGE_TAG="${tag:?missing image_tag}" CHART_DIR="${chart:?missing chart_dir}" \
     hack/ci-deploy-operator.sh
 }

@@ -4,7 +4,11 @@
 
 package controller
 
-import "time"
+import (
+	"time"
+
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+)
 
 // RequeueRaftWait is the interval every OVN wait state polls at: a Raft cluster
 // that has not elected a leader yet, a per-pod endpoint whose Service or Pod
@@ -13,7 +17,7 @@ import "time"
 // the retries. It is short enough to follow a bootstrap that takes a few
 // seconds per member and long enough not to poll a wedged cluster into API
 // churn.
-const RequeueRaftWait = 15 * time.Second
+var RequeueRaftWait = commonreconcile.PollInterval(15 * time.Second)
 
 // RequeueRouteProbe is how often a fabric chassis runs its route probe Job,
 // and the pace of every pass of a fabric chassis that has nothing else to wait
