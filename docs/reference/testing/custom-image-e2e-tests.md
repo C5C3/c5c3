@@ -24,6 +24,12 @@ with that image: it pushes the image to a registry on the devstack that demands
 credentials, puts the pull secret on the ServiceAccounts, and runs the image
 pinned by digest.
 
+The row `private-ca` follows
+[Add a Private CA to an OpenStack Service Image](../../guides/add-a-private-ca-to-a-service-image.md):
+it builds the keystone image with the certificate of a stand-in CA in both CA
+stores, and proves in the running pod that the clients of Keystone trust an
+endpoint that CA signed.
+
 The deployment uses the operator charts and images `main` published, as the
 [Scheduled Flux path run](./controlplane-e2e-tests.md#scheduled-flux-path-run)
 does, because that is what a downstream team runs. Every e2e job of `ci.yaml`
@@ -35,7 +41,7 @@ installs operators built from the checkout instead.
 | --- | --- |
 | `schedule` | Every night at 04:30 UTC, after the 02:45 start and 90-minute wall of the Scheduled Flux path run |
 | `workflow_dispatch` | By hand, from the Actions tab or with `gh workflow run custom-image.yaml` |
-| `pull_request` | A pull request from a branch of this repository that changes the workflow, an example under `tests/e2e-custom-image/`, the registry suite under `tests/e2e-custom-image-registry/`, one of the two guides, a script the flow runs (`hack/nix-lock.sh`, `scripts/apply-constraint-overrides.sh`, `hack/gen-option-catalog.sh`, `hack/ci-report-red-run.sh` or `hack/install-test-deps.sh`, whose `KIND_VERSION` the e2e job creates its cluster with), or a build input of the keystone image of 2026.1: `flake.nix`, `flake.lock`, `nix/lib/`, `nix/base-requirements.txt`, `images/keystone/`, `nix/locks/2026.1/keystone/`, `patches/keystone/2026.1/`, `releases/2026.1/`, `overrides/2026.1/`, `tests/container-images/verify_keystone.sh` and the four helpers it sources, `tests/lib/assertions.sh`, `tests/lib/build_tools.sh`, `tests/lib/pymemcache.sh` and `tests/lib/uwsgi.sh`. A fork's pull request skips every job |
+| `pull_request` | A pull request from a branch of this repository that changes the workflow, an example under `tests/e2e-custom-image/`, the registry suite under `tests/e2e-custom-image-registry/`, one of the three guides, a script the flow runs (`hack/nix-lock.sh`, `scripts/apply-constraint-overrides.sh`, `hack/gen-option-catalog.sh`, `hack/ci-report-red-run.sh` or `hack/install-test-deps.sh`, whose `KIND_VERSION` the e2e job creates its cluster with), or a build input of the keystone image of 2026.1: `flake.nix`, `flake.lock`, `nix/lib/`, `nix/base-requirements.txt`, `images/keystone/`, `nix/locks/2026.1/keystone/`, `patches/keystone/2026.1/`, `releases/2026.1/`, `overrides/2026.1/`, `tests/container-images/verify_keystone.sh` and the four helpers it sources, `tests/lib/assertions.sh`, `tests/lib/build_tools.sh`, `tests/lib/pymemcache.sh` and `tests/lib/uwsgi.sh`. A fork's pull request skips every job |
 
 The concurrency group is `custom-image-<event>-<ref>`, so a night never shares
 a group with a dispatch, and a newer push cancels the run of a pull request.
@@ -44,7 +50,7 @@ front of a pipe fails its step.
 
 | Job | Runner | Wall | Permissions | Steps |
 | --- | --- | --- | --- | --- |
-| `build` | `ubuntu-latest` | 120 minutes | `contents: read` | Installs Nix with `cachix/install-nix-action` and the workflow token, as the `nix-lock-check` job of the build-images workflow does. Runs the example's `apply.sh` and `hack/nix-lock.sh <service> <release>` in the `lock-tools` shell, staging the result after each, and fails with `the regenerated lock does not pin <distribution> <version>` unless the regenerated `uv.lock` pins the example's version. Builds `.#<service>-<rel_>-image`, runs `verify_<service>.sh`, `hack/gen-option-catalog.sh --check` and `.#checks.x86_64-linux.<service>-<rel_>-tests`, and fails unless `docker run` reads the example's version in the image. Tags the image `localhost/<service>:<tag>` and uploads it as the artifact `custom-image-<example>`, kept for 1 day |
+| `build` | `ubuntu-latest` | 120 minutes | `contents: read` | Installs Nix with `cachix/install-nix-action` and the workflow token, as the `nix-lock-check` job of the build-images workflow does. Runs the example's `apply.sh` and stages the result. On a row with a `distribution`, runs `hack/nix-lock.sh <service> <release>` in the `lock-tools` shell, stages the result, and fails with `the regenerated lock does not pin <distribution> <version>` unless the regenerated `uv.lock` pins the example's version. Builds `.#<service>-<rel_>-image`, runs `verify_<service>.sh`, `hack/gen-option-catalog.sh --check` and `.#checks.x86_64-linux.<service>-<rel_>-tests`. On a row with a `distribution`, fails unless `docker run` reads the example's version in the image. On the row `private-ca`, the step `Prove the CA in the image` runs `stores.py` in the image on `nix/extra-ca-certificates.crt` and fails with `<service>:<release> does not carry nix/extra-ca-certificates.crt in both CA stores` unless both stores hold every certificate of the file. Tags the image `localhost/<service>:<tag>` and uploads it with the example's `stand-in/` as the artifact `custom-image-<example>`, kept for 1 day |
 | `e2e` | `self-hosted` | 75 minutes | `contents: read` | Runs after a green `build`. Creates the kind cluster from `hack/kind-config.yaml`, runs `setup-e2e-infra` with `WITH_CONTROLPLANE: "true"` and `WITH_CONTROLPLANE_CR: "true"` as its only env, loads the image into Docker and then into the kind node with the guide's `kind load docker-image`, and runs the example's suite with `tests/e2e/chainsaw-config.yaml`. On the row `constraint-override`, the step `Run the registry suite` then runs [the registry suite](#the-registry-suite) with the same configuration and the report name `chainsaw-report-registry`. On failure it dumps diagnostics with `OPERATOR: c5c3`. It always uploads the JUnit reports of `_output/reports/` as `custom-image-<example>-junit-report`, kept for 14 days, and its last step deletes the cluster under `always()` |
 | `report` | `ubuntu-latest` | 5 minutes | `contents: read`, `issues: write` | Runs after a scheduled run whose `build` or `e2e` did not succeed, and runs `hack/ci-report-red-run.sh` |
 
@@ -57,6 +63,10 @@ bundled ControlPlane `controlplane` of `deploy/overlays/kind/controlplane/`,
 with Keystone and Horizon at release 2026.1. deploy-infra does not wait for it
 to become ready; the first step of the suite does.
 
+Both jobs set `fail-fast: false`, so a red row cancels no other row of its
+job. `e2e` waits for every row of `build`, so a red build of one example skips
+the deployment of both.
+
 ## Example directories
 
 Each worked example is one directory under `tests/e2e-custom-image/` and one
@@ -68,15 +78,16 @@ row of the matrix that `build` and `e2e` share:
 | The fixture files | What `apply.sh` and the suite read; the guide imports them as regions |
 | `chainsaw-test.yaml` | The suite that deploys the image on the Quick Start (ControlPlane) and proves the change |
 | `lib.sh` | Helpers the suite's scripts source as `./lib.sh`, where an example needs them |
+| `stand-in/` | Files `apply.sh` writes where an example needs a throwaway key pair; `.gitignore` keeps them out of Git, and the artifact carries them to `e2e` |
 
-| Matrix key | Read by | `constraint-override` |
-| --- | --- | --- |
-| `example` | `apply.sh`, the artifact names and the suite directory | `constraint-override` |
-| `service` | The lock, the image attribute, the verify script, the catalog check, the unit tests and the tag | `keystone` |
-| `release` | The same steps as `service` | `"2026.1"` |
-| `tag` | The tag the image takes for kind | `2026.1-custom1` |
-| `distribution` | The lock check and the proof in the image | `werkzeug` |
-| `version` | The lock check and the proof in the image | `3.1.8` |
+| Matrix key | Read by | `constraint-override` | `private-ca` |
+| --- | --- | --- | --- |
+| `example` | `apply.sh`, the artifact names, the uploaded `stand-in/` and the suite directory | `constraint-override` | `private-ca` |
+| `service` | The lock, the image attribute, the verify script, the catalog check, the unit tests and the tag | `keystone` | `keystone` |
+| `release` | The same steps as `service` | `"2026.1"` | `"2026.1"` |
+| `tag` | The tag the image takes for kind | `2026.1-custom1` | `2026.1-ca1` |
+| `distribution` | Whether the lock steps run; the lock check and the proof in the image | `werkzeug` | not set |
+| `version` | The lock check and the proof in the image | `3.1.8` | not set |
 
 `tests/e2e-custom-image/constraint-override/` holds `constraints.txt`, whose
 region `override` is a comment and `Werkzeug===3.1.8`. Its `apply.sh` appends
@@ -90,6 +101,34 @@ of the `rollout` step, and the two waits on the Deployment
 `controlplane-keystone`: `wait_keystone_rollout` of the `rollout` step and
 `wait_keystone_left` of the cleanup of `patch-image`. The registry suite
 sources the same file for its own `rollout` step and cleanup.
+
+`tests/e2e-custom-image/private-ca/` holds `nix-lib.diff`, whose region `patch`
+is the diff on `nix/lib/fhs-layout.nix` and `nix/lib/python-env.nix` that adds
+`nix/extra-ca-certificates.crt` to the system bundle and to the `cacert.pem` of
+`certifi`. Its `apply.sh` takes the file of a CA certificate, or without an
+argument runs `stand-in.sh`, which writes a CA and an endpoint certificate it
+signed for `private-ca-endpoint.openstack.svc` to `stand-in/`, valid 30 days,
+and keeps no key of the CA. `apply.sh` copies the certificate to
+`nix/extra-ca-certificates.crt` and applies the diff. It exits 1 and changes
+nothing with `apply.sh: usage: apply.sh [<CA certificate file>]` on more than
+one argument, with `apply.sh: nix/extra-ca-certificates.crt already exists` on
+a second run, with the errors of `git apply` and
+`apply.sh: nix-lib.diff does not apply to nix/lib/` on library files the diff
+does not fit, with `apply.sh: openssl not found; it checks the certificate file`
+when `openssl` is not on `PATH`, and with `apply.sh: <file> not found`,
+`apply.sh: <file> holds a private key`,
+`apply.sh: <file> holds no PEM certificate` or
+`apply.sh: <file> holds a certificate block that does not parse` on a wrong
+file. `stores.py`
+(region `stores`) reads certificates on stdin and prints how many of them the
+system bundle and the `cacert.pem` of `certifi` hold. `clients.py` (region
+`clients`) calls a URL with `urllib`, `requests` and `keystoneauth1` and prints
+`<name> 200` or `<name> refused: <reason>` per client; it exits 1 when one is
+refused. `endpoint.yaml` holds the ConfigMap, Deployment and Service
+`private-ca-endpoint`, an HTTPS server of the standard library in the published
+keystone image, on port 8443 behind the Service port 443, with the certificate
+and key of the Secret `private-ca-endpoint-tls`. `00-patch-image.yaml` is the
+patch of `constraint-override` with the tag `2026.1-ca1`.
 
 ## The constraint-override suite
 
@@ -122,6 +161,42 @@ local run leaves the devstack on the published image. Both waits share one
 budget of 600 s, inside the script's timeout of 11 minutes, and a failed read
 of the Deployment is read again.
 Chainsaw's `patch` registers nothing for deletion, so the ControlPlane stays.
+
+## The private-ca suite
+
+The test `custom-image-private-ca` runs in `openstack` with
+`concurrent: false` and a cleanup timeout of 12 minutes, and uses the names of
+the Quick Start (ControlPlane), as the constraint-override suite does. Its
+`rollout` step and the cleanup of `patch-image` source
+`../constraint-override/lib.sh`. Every step that runs `clients.py` runs it with
+`kubectl exec` in the keystone container of `controlplane-keystone` against
+`https://private-ca-endpoint.openstack.svc/`, compares its stdout alone, and
+prints its stderr on a failure.
+
+| Step | What it does | Timeout |
+| --- | --- | --- |
+| `devstack` | Fails with the message of the constraint-override suite without the ControlPlane `controlplane`, and with `ERROR: stand-in/<file> is missing; run apply.sh and build the image first` when `ca.crt`, `endpoint.crt` or `endpoint.key` is missing from `stand-in/`, before anything is created or patched. Then waits for `KeystoneReady` | 30 s, then 15 minutes |
+| `endpoint` | Applies the Secret `private-ca-endpoint-tls` from the stand-in and `endpoint.yaml`, restarts the Deployment so its pod loads the current certificate, and waits 90 s for the rollout. Then waits up to 60 s inside `controlplane-keystone` for the Service to accept a connection, and fails with `ERROR: private-ca-endpoint.openstack.svc:443 accepted no connection from controlplane-keystone within 60 s:` and the error otherwise. On a failure it prints the pods, `kubectl describe` and the last 40 log lines of the endpoint | 3 minutes |
+| `refused` | Passes only when `clients.py` exits 1 with `<name> refused: unable to get local issuer certificate` for `urllib`, `requests` and `keystoneauth1`. Any other output fails with `ERROR: the running image did not refuse the endpoint for its unknown CA; go back to the published image first:` | 2 minutes |
+| `patch-image` | Patches the ControlPlane with `00-patch-image.yaml` | The configuration's |
+| `rollout` | Runs `wait_keystone_rollout localhost/keystone:2026.1-ca1 600`, then waits for `KeystoneReady`. On a failure it prints what the `rollout` step of the constraint-override suite prints | 600 s inside 11 minutes, then 5 minutes |
+| `proof` | Passes only when `clients.py` exits 0 with `<name> 200` for the three clients, and fails with `ERROR: controlplane-keystone does not trust the CA with every client:` otherwise | 2 minutes |
+| `stores` | Runs `clients.py` with `SSL_CERT_FILE=/dev/null`, where `urllib` alone must be refused, and with `REQUESTS_CA_BUNDLE=/dev/null`, where `requests` and `keystoneauth1` alone must be refused, each with exit code 1. Fails with `ERROR: the CA stores are not read as documented:` and the variable, exit code and output of the run | 2 minutes |
+
+`refused` passes on the refusal for the unknown CA alone: a resolution error,
+a refused connection, an expired certificate or a wrong host name proves
+nothing, and three `200` lines mean an earlier run left Keystone on a changed
+image. The wait of `endpoint` keeps a Service that the cluster DNS or
+kube-proxy does not route yet from reading as such a failure. The Deployment
+of the endpoint uses the `Recreate` strategy, so the restart never leaves two
+pods on two certificates.
+
+Chainsaw runs the cleanups when the test ends, in reverse step order. The
+cleanup of `patch-image` sets `services.keystone.image` back to unset and runs
+`wait_keystone_left localhost/keystone:2026.1-ca1 600` within 11 minutes, as
+the constraint-override suite does. The cleanup of `endpoint` then deletes
+`endpoint.yaml` and the Secret within 3 minutes, so Keystone is back on the
+published image before the endpoint goes.
 
 ## The registry suite
 
@@ -240,14 +315,29 @@ KIND_HOST_PORT=8443 WITH_CONTROLPLANE=true WITH_CONTROLPLANE_CR=true make deploy
 ```
 
 Then follow [the guide](../../guides/build-a-custom-service-image.md) from its
-first step up to the `kind load` of step 10, and run the suites:
+first step up to the `kind load` of step 10, and
+[the private CA guide](../../guides/add-a-private-ca-to-a-service-image.md)
+up to the `kind load` of step 7 without an argument to `apply.sh`, and run the
+suites:
 
 ```bash
 make e2e-custom-image
 ```
 
-Build on a branch or in a scratch worktree: `apply.sh` and `hack/nix-lock.sh`
-edit `overrides/` and `nix/locks/` of the checkout they run in. The target
+Build each example on a branch or in a scratch worktree of its own:
+`apply.sh` and `hack/nix-lock.sh` edit `overrides/`, `nix/lib/` and
+`nix/locks/` of the checkout they run in. The target runs both suites, so the
+node needs `localhost/keystone:2026.1-custom1` and
+`localhost/keystone:2026.1-ca1`, and the private-ca suite needs the
+`stand-in/` that `apply.sh` wrote. Copy that directory into
+`tests/e2e-custom-image/private-ca/` of the checkout that runs the target when
+it differs from the one that built the image. One suite runs alone with:
+
+```bash
+chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-custom-image/private-ca/
+```
+
+The target
 fails with `kubectl is not configured or no cluster is reachable` without a
 cluster, and with `the custom image suites patch the ControlPlane of the Quick
 Start (ControlPlane); bring that devstack up first` on a cluster without the
@@ -267,9 +357,12 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-rep
 ## Unit tests
 
 - `tests/unit/ci/custom_image_workflow.bats` pins the triggers, the
-  permissions, the concurrency group, the steps of the three jobs, the fork
-  guard and the `if:` of `report`. It pins the `if:`, the command and the
-  report name of `Run the registry suite`, which carries no
+  permissions, the concurrency group, the two matrix rows and `fail-fast`,
+  the thirteen steps of `build` with the `if:` of the three steps that need a
+  `distribution` and of `Prove the CA in the image`, the upload of
+  `stand-in/`, the steps of the other two jobs, the fork guard and the `if:`
+  of `report`. It pins the `if:`, the command and the report name of
+  `Run the registry suite`, which carries no
   `continue-on-error` and no status function in its `if:`. A copy with a
   top-level `issues: write`, a copy whose `e2e` job drops the fork guard, and a
   copy whose infrastructure step sets `CONTROLPLANE_OPERATORS: external` fail
@@ -286,6 +379,30 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-rep
   and `sleep`, with a budget that runs out and a pod listing that keeps
   failing, and the `proof` script against a stub `kubectl`. It runs
   shellcheck over every script of the suite and `lib.sh`.
+- `tests/unit/ci/custom_image_private_ca_apply.bats` checks that
+  `nix-lib.diff` holds the two library files inside its region and applies to
+  `nix/lib/` of the repository, and fails with
+  `.../nix-lib.diff does not apply to nix/lib/ any more: ...` once it does not.
+  It runs `apply.sh` in a scratch tree: the first run with the stand-in, a run
+  with a certificate of the caller, a run with a file of two certificates, and
+  the seven refusals. It checks the
+  certificates `stand-in.sh` writes with `openssl`, that no key of the CA
+  stays, and the output of an `openssl` that fails. On a branch that carries
+  the change, it reverses the diff in the scratch tree first, and a test
+  checks that the reversal gives back the files. On such a branch only the
+  check that the diff applies skips. Where the reversal fails, the tests that
+  need the library files of upstream skip as well.
+- `tests/unit/ci/custom_image_private_ca_suite.bats` pins the seven steps of
+  the private-ca suite in order, `endpoint.yaml` and `00-patch-image.yaml`,
+  and runs the scripts of `devstack`, `endpoint`, its cleanup, `refused`,
+  `proof` and `stores` against stubs of `kubectl`, with every refusal. It runs
+  shellcheck over every script of the suite.
+- `tests/unit/ci/custom_image_private_ca_stores.bats` runs `stores.py` with the
+  `python3` of the host, `SSL_CERT_FILE` as the system bundle and a fake
+  `certifi` module. It checks `1 of 1` and `2 of 2` for each store with exit 0
+  when both stores hold the certificates, `0 of 1` with exit 1 for a store
+  that lacks the CA and for a certificate that is no CA, and
+  `no certificate on stdin` with exit 1 on empty input.
 - `tests/unit/ci/custom_image_registry_suite.bats` pins the eight steps of the
   registry suite in order and the registry of `registry.yaml`, and fails with
   `registry.yaml and hack/deploy-infra.sh pin different registry images` on a
