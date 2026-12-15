@@ -130,6 +130,17 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
+        "/tests/e2e-custom-image-registry/registry\\.yaml$/"
+      ],
+      "matchStrings": [
+        "image: (?<depName>registry):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
         "/hack/install-test-deps\\.sh$/"
       ],
       "matchStrings": [
@@ -828,14 +839,14 @@
     },
     {
       "matchManagers": ["custom.regex"],
-      "matchFileNames": ["hack/deploy-infra.sh"],
+      "matchFileNames": ["hack/deploy-infra.sh", "tests/e2e-custom-image-registry/registry.yaml"],
       "matchPackageNames": ["registry"],
       "matchUpdateTypes": ["major"],
       "enabled": false
     },
     {
       "matchManagers": ["custom.regex"],
-      "matchFileNames": ["hack/deploy-infra.sh"],
+      "matchFileNames": ["hack/deploy-infra.sh", "tests/e2e-custom-image-registry/registry.yaml"],
       "matchPackageNames": ["registry"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "automerge": true,
