@@ -27,8 +27,8 @@
 #
 # Every script sets its own timeout, because the configuration's exec
 # timeout of 30s would cut the waits short. Chainsaw runs a script in the
-# suite directory, and the rollout script sources its helper from there as
-# ./lib.sh.
+# suite directory, and the rollout script and the cleanup of patch-image
+# source their helpers from there as ./lib.sh.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
@@ -67,8 +67,9 @@ spec:
   # belongs to the devstack. The cleanup runs when the test ends and is the
   # guide's "Go back to the published image". It waits for the Deployment to
   # leave the custom image before the rollout, so the rollout status cannot
-  # read the old ReplicaSet as done. A failed read is no answer and is read
-  # again. Both waits share one budget of 600 s, inside the script's timeout.
+  # read the old ReplicaSet as done (wait_keystone_left of lib.sh). A failed
+  # read is no answer and is read again. Both waits share one budget of
+  # 600 s, inside the script's timeout.
   - name: patch-image
     try:
     - patch:
@@ -79,25 +80,10 @@ spec:
         shell: bash
         content: |
           set -euo pipefail
+          . ./lib.sh
           kubectl patch controlplane controlplane -n openstack --type merge \
             -p '{"spec":{"services":{"keystone":{"image":null}}}}'
-          budget=600
-          deadline=$((SECONDS + budget))
-          remaining() {
-            local left=$((deadline - SECONDS))
-            [ "$left" -gt 0 ] || left=1
-            echo "$left"
-          }
-          until img="$(kubectl get deploy controlplane-keystone -n openstack \
-              -o jsonpath='{.spec.template.spec.containers[?(@.name=="keystone")].image}')" &&
-            [ -n "$img" ] && [ "$img" != localhost/keystone:2026.1-custom1 ]; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "ERROR: deploy/controlplane-keystone has not left the custom image after ${budget} s"
-              exit 1
-            fi
-            sleep 5
-          done
-          kubectl rollout status deploy/controlplane-keystone -n openstack --timeout="$(remaining)s"
+          wait_keystone_left localhost/keystone:2026.1-custom1 600
   # ── Step 3: The Deployment runs the custom image ─────────────────────
   # kubectl rollout status alone could pass on the old ReplicaSet before the
   # operators wrote the new image, so the script first waits for the image
@@ -105,8 +91,9 @@ spec:
   # Deployment runs another keystone image, so that the kubectl exec of
   # step 4 cannot pick an old pod that is still terminating. A Failed or
   # Succeeded pod, such as an evicted one, runs nothing and does not count
-  # (old_keystone_pods of lib.sh), and a failed listing is no answer. A
-  # missing image shows in the catch as ErrImagePull or ImagePullBackOff.
+  # (old_keystone_pods of lib.sh), and a failed listing is no answer
+  # (wait_keystone_rollout of lib.sh). A missing image shows in the catch as
+  # ErrImagePull or ImagePullBackOff.
   - name: rollout
     try:
     - script:
@@ -115,43 +102,7 @@ spec:
         content: |
           set -euo pipefail
           . ./lib.sh
-          want=localhost/keystone:2026.1-custom1
-          budget=600
-          deadline=$((SECONDS + budget))
-          remaining() {
-            local left=$((deadline - SECONDS))
-            [ "$left" -gt 0 ] || left=1
-            echo "$left"
-          }
-          image() {
-            kubectl get deploy controlplane-keystone -n openstack \
-              -o jsonpath='{.spec.template.spec.containers[?(@.name=="keystone")].image}'
-          }
-          until [ "$(image)" = "$want" ]; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "ERROR: deploy/controlplane-keystone names '$(image)', not $want, after ${budget} s"
-              exit 1
-            fi
-            sleep 5
-          done
-          echo "OK: deploy/controlplane-keystone names $want"
-          kubectl rollout status deploy/controlplane-keystone -n openstack --timeout="$(remaining)s"
-          old_pods() {
-            local pods
-            if ! pods="$(kubectl get pods -n openstack -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name} {.status.phase} {.spec.containers[?(@.name=="keystone")].image}{"\n"}{end}')"; then
-              echo "(kubectl get pods failed)"
-              return
-            fi
-            old_keystone_pods "$want" <<<"$pods"
-          }
-          until [ -z "$(old_pods)" ]; do
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "ERROR: pods of deploy/controlplane-keystone still run another image after ${budget} s: $(old_pods | tr '\n' ' ')"
-              exit 1
-            fi
-            sleep 5
-          done
-          echo "OK: every pod of deploy/controlplane-keystone runs $want"
+          wait_keystone_rollout localhost/keystone:2026.1-custom1 600
     - assert:
         timeout: 5m
         resource:
