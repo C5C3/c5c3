@@ -7,22 +7,24 @@
 # builds the custom keystone image of docs/guides/build-a-custom-service-image.md
 # and deploys it on the Quick Start (ControlPlane):
 #   - the triggers (a 04:30 UTC schedule, workflow_dispatch, and pull_request
-#     on the workflow, the examples, the guide, the scripts the flow runs, the
-#     helpers of tests/lib/ that verify_keystone.sh sources and none other,
-#     and the build inputs of the keystone image of 2026.1), top-level
-#     permissions of contents: read alone, a concurrency group per event and
-#     ref that cancels only pull request runs, bash as the shell of every run
-#     step, KIND_CLUSTER and no kind pin of its own, no operator path or GHCR
-#     login of its own;
+#     on the workflow, the examples, the two guides, the registry suite, the
+#     scripts the flow runs, the helpers of tests/lib/ that verify_keystone.sh
+#     sources and none other, and the build inputs of the keystone image of
+#     2026.1), top-level permissions of contents: read alone, a concurrency
+#     group per event and ref that cancels only pull request runs, bash as
+#     the shell of every run step, KIND_CLUSTER and no kind pin of its own,
+#     no operator path or GHCR login of its own;
 #   - job build: the fork guard, ubuntu-latest, a 120-minute wall, no
 #     permissions of its own, the one matrix row, and its twelve steps in
 #     order with the guide's commands, the image uploaded for one day, and no
 #     step that may fail without failing the job;
 #   - job e2e: after build, the fork guard, self-hosted, a 75-minute wall,
-#     its nine steps in order, with WITH_CONTROLPLANE and WITH_CONTROLPLANE_CR
-#     as the only env of the infrastructure step, the diagnostics under
-#     failure(), the JUnit report under always() and the cluster deletion
-#     last under always();
+#     its ten steps in order, with WITH_CONTROLPLANE and WITH_CONTROLPLANE_CR
+#     as the only env of the infrastructure step, the registry suite of
+#     docs/guides/run-a-custom-service-image.md after the example's suite on
+#     the constraint-override row only, with a report of its own and no
+#     status function, the diagnostics under failure(), the JUnit report
+#     under always() and the cluster deletion last under always();
 #   - job report: after build and e2e, only for a scheduled run with a result
 #     other than success, on ubuntu-latest with a 5-minute wall, the only
 #     holder of issues: write, and the six inputs of hack/ci-report-red-run.sh
@@ -89,6 +91,8 @@ check_triggers() {
     "      - '.github/workflows/custom-image.yaml'
       - 'tests/e2e-custom-image/**'
       - 'docs/guides/build-a-custom-service-image.md'
+      - 'docs/guides/run-a-custom-service-image.md'
+      - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
       - 'hack/gen-option-catalog.sh'
@@ -229,13 +233,14 @@ check_e2e_job() {
   assert_not_contains "it widens no permission of the top level" "$job" "    permissions:"
   assert_contains "its matrix is the one of build" "$job" "$MATRIX"
   assert_not_contains "no step may fail without failing the job" "$job" "continue-on-error"
-  assert_eq "its nine steps, in order" \
+  assert_eq "its ten steps, in order" \
     "actions/checkout
 Create kind cluster
 Setup E2E infrastructure
 Download the image
 Load the image into kind
 Run the suite
+Run the registry suite
 Dump diagnostic info
 Upload JUnit report
 Delete kind cluster" "$(step_heads "$wf" e2e)"
@@ -281,6 +286,24 @@ Delete kind cluster" "$(step_heads "$wf" e2e)"
   step="$(CI_YAML="$wf" job_step e2e "Delete kind cluster")"
   assert_contains "the cluster is deleted always" "$step" "if: always()"
   assert_contains "by ci-delete-kind-cluster.sh" "$step" "run: hack/ci-delete-kind-cluster.sh"
+}
+
+# check_registry_suite_step — the suite of the second guide runs once, on the
+# row of the constraint-override example, after that example's suite, under
+# its own report name. Without a status function the step runs only after a
+# green example suite, and a red registry suite fails the job.
+check_registry_suite_step() {
+  local wf="$1" step
+  step="$(CI_YAML="$wf" job_step e2e "Run the registry suite")"
+  assert_contains "it runs on the constraint-override row only" "$step" \
+    "        if: matrix.example == 'constraint-override'"
+  assert_contains "it runs the registry suite with the e2e configuration and a report of its own" "$step" \
+    "        run: chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-report-registry tests/e2e-custom-image-registry/"
+  assert_not_contains "a red registry suite fails the job" "$step" "continue-on-error"
+  local fn
+  for fn in 'always()' 'failure()' 'success()' 'cancelled()'; do
+    assert_not_contains "its if: holds no $fn" "$step" "$fn"
+  done
 }
 
 check_setup_infra() {
@@ -333,6 +356,10 @@ $REPORT_STEP" "$(step_heads "$wf" report)"
 @test "job e2e deploys the image on the Quick Start (ControlPlane)" {
   check_e2e_job "$WORKFLOW"
   check_setup_infra "$WORKFLOW"
+}
+
+@test "job e2e runs the registry suite after the example's suite" {
+  check_registry_suite_step "$WORKFLOW"
 }
 
 @test "job report files a red night only" {
