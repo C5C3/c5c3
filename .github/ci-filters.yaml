@@ -351,7 +351,7 @@ keystone_pressure:
   - 'tests/load/keystone-pressure/**'
   - '.github/workflows/ci-keystone-pressure.yaml'
 # The inputs every operator upgrade job shares: a change here runs
-# all ten. hack/install-test-deps.sh is one: every job creates its
+# all ten suites. hack/install-test-deps.sh is one: every job creates its
 # cluster with its KIND_VERSION. Each operator's own suite (and the
 # scripts only some suites call: the vhost script of cinder and nova,
 # the CRD window check and the chaos workload harness of keystone)
@@ -361,6 +361,7 @@ tests_operator_upgrade:
   - 'hack/ci-fetch-released-operator.sh'
   - 'hack/ci-read-chart-version.sh'
   - 'hack/ci-operator-upgrade-leg.sh'
+  - 'hack/ci-run-operator-upgrade.sh'
   - 'hack/ci-deploy-operator.sh'
   - '.github/workflows/e2e-operator-upgrade.yaml'
   - 'hack/install-test-deps.sh'

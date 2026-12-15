@@ -174,7 +174,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `tests_chaos`, `tests_multicluster`, `tests_orders_multicluster`, `tests_prometheus` | each suite's own tree; the two multicluster classes also cover `deploy/bases/target-cluster-access/**` | the job that runs it |
 | `tests_chaos_random` | `tests/chaos-random/**`, `hack/chaos-random.sh`, `hack/dizzy-soak.sh`, `hack/dizzy-soak-runner.sh`, `deploy/overlays/metal-stack/dizzy-soak/**`, `tests/e2e-chaos/lib/consistency.sh` | `e2e-chaos-random` |
 | `tests_brownfield_kolla` | `tests/e2e-brownfield-kolla/**`, `.github/workflows/ci-e2e-brownfield-kolla.yaml`, `hack/ci-kolla-*` (the Kolla scripts and their two pin files), `.github/actions/tests/deploy-keystone-controlplane-operators/**` | `e2e-brownfield-kolla`. A `c5c3` change and `ci:controlplane` do not schedule it |
-| `tests_operator_upgrade` | the inputs every operator upgrade suite shares: `tests/e2e-operator-upgrade/chainsaw-config.yaml`, `hack/ci-fetch-released-operator.sh`, `hack/ci-read-chart-version.sh`, `hack/ci-operator-upgrade-leg.sh`, `hack/ci-deploy-operator.sh`, `.github/workflows/e2e-operator-upgrade.yaml`, `hack/install-test-deps.sh` (the `KIND_VERSION` every job creates its cluster with) | every `e2e-operator-upgrade` job |
+| `tests_operator_upgrade` | the inputs every operator upgrade suite shares: `tests/e2e-operator-upgrade/chainsaw-config.yaml`, `hack/ci-fetch-released-operator.sh`, `hack/ci-read-chart-version.sh`, `hack/ci-operator-upgrade-leg.sh`, `hack/ci-run-operator-upgrade.sh`, `hack/ci-deploy-operator.sh`, `.github/workflows/e2e-operator-upgrade.yaml`, `hack/install-test-deps.sh` (the `KIND_VERSION` every job creates its cluster with) | every `e2e-operator-upgrade` job |
 | `tests_operator_upgrade_<op>` (one per operator) | `tests/e2e-operator-upgrade/<op>-helm-upgrade/**`; cinder and nova also `tests/e2e/cinder/broker-vhost.sh`; keystone also `hack/ci-operator-upgrade-crd-window.sh`, which its suite calls, and `tests/e2e-operator-upgrade/keystone-helm-upgrade-pod-kill/**` with the `tests/e2e-chaos/lib/workload.sh` and `workload.py` that suite calls | that operator's `e2e-operator-upgrade` job |
 | `tests_bgp_fabric` | `tests/e2e-bgp-fabric/**`, `deploy/overlays/kind/frr-k8s/**` | `e2e-bgp-fabric` |
 | `e2e_infra` | `tests/e2e/infrastructure/**` | `e2e-infra` |
@@ -481,7 +481,7 @@ The matrices come last:
 | --- | --- |
 | `e2e-operators` | `{"operator":[...]}`. The matrix of `merge-operator-images` and `helm-push` and the `operator` dimension of `build-and-push`. `github-release` loops over it to package the charts |
 | `e2e-operator-legs` | Written by step 7: the operators of `e2e-operators` as `include` entries, with `nova` split into shards `1` and `2`. The matrix of `e2e-operator` |
-| `e2e-operator-upgrade-operators` | `{"operator":[...]}` in `ALL_OPERATORS` order: every operator whose Go code is affected (`go_common` included) or whose `tests_operator_upgrade_<op>` class changed, every operator when `tests_operator_upgrade` changed or under `ci:full` and a `v*` tag, the `__none__` placeholder when none. The matrix `e2e-operator-upgrade` passes to the reusable workflow; the `e2e-operator-upgrade` flag is `true` when it names an operator |
+| `e2e-operator-upgrade-operators` | `{"operator":[...]}` with compatible suites joined by `+` in [execution order](#e2e-operator-upgrade). Selects operators whose Go code is affected (`go_common` included) or whose `tests_operator_upgrade_<op>` class changed. A `tests_operator_upgrade` change, `ci:full` or a `v*` tag selects all suites. An empty selection uses `__none__` and sets `e2e-operator-upgrade` to `false` |
 | `test-targets` | `{"target":[...]}` with `common` and operator names. The matrix of `test` and `test-integration` |
 | `tempest-releases` | Written by step 4: `{"include":[...]}` with one entry per service and release, plus one `keystone-upgrade` entry for the newest release when `keystone` is selected and two or more releases exist. The matrix of `tempest` |
 | `keystone-pressure-releases` | Written by step 5: `{"release":[...]}` with the releases that ship a Keystone image. The matrix of `keystone-pressure` |
@@ -1387,7 +1387,7 @@ no suite runs Nova against a real second cluster yet
 
 ### e2e-operator-upgrade
 
-Operator helm-upgrade-in-place E2E, one matrix job per operator. Each job installs
+Operator helm-upgrade-in-place E2E. For each selected operator the job installs
 the chart and image that `tests/e2e-operator-upgrade/<op>-helm-upgrade/baseline.yaml`
 pins as the baseline, brings the suite's CR to Ready, then `helm upgrade`s the release
 to the in-repo chart, CRDs and `:dev` image. The suite asserts that the deployed CR
@@ -1409,11 +1409,17 @@ resolver sets that flag when `e2e-operator-upgrade-operators` names an operator.
 The job has no steps of its own. It calls the reusable workflow
 `.github/workflows/e2e-operator-upgrade.yaml` with `operators` set to
 `e2e-operator-upgrade-operators` and `image-map` set to the output of
-`build-e2e-images`. Its checks therefore read
-`e2e-operator-upgrade / e2e-operator-upgrade (<op>)`. A pull request runs the job of
+`build-e2e-images`. A pull request runs the suite of
 every operator whose Go code is affected (`go_common` included, as for
 `e2e-operator`) or whose suite changed, and all ten when an input the suites share
-changed; see [Change classes and labels](#change-classes-and-labels).
+changed. See [Change classes and labels](#change-classes-and-labels).
+
+`hack/ci-operator-upgrade-leg.sh --matrix` groups the selected suites into
+at most five jobs. Horizon, Glance, Placement, Barbican and Cinder share one
+cluster. OVN and Nova share another. Keystone, C5C3 and Neutron each run
+alone. Check and artifact names join the selected operators with `+`. See
+[Running in CI](../testing/operator-upgrade-e2e-tests.md#running-in-ci)
+for the isolation and cleanup rules.
 
 The reusable workflow takes three inputs: `operators` (the `{"operator":[...]}`
 matrix), `image-map`, and `ref`, the commit to check out (empty for the caller's).
@@ -1428,28 +1434,27 @@ runs on `self-hosted` with `fail-fast: false` and a 68-minute timeout:
 | 1 | `actions/checkout@v7` | Checks out `ref` |
 | 2 | `azure/setup-helm@v5` | Installs Helm CLI `HELM_VERSION` for the registry login and the chart pull |
 | 3 | `create-kind-cluster` composite action | Creates the kind cluster |
-| 4 | `Resolve the upgrade leg` | Runs `hack/ci-operator-upgrade-leg.sh`, which writes the operator's image refs, its infrastructure opt-ins, its sibling operators, whether it needs the c5c3-operator's watched CRDs, and the `with-chaos-mesh` and `pod-kill-suite` outputs of the second pass (keystone only) |
+| 4 | `Resolve the upgrade leg` | `hack/ci-operator-upgrade-leg.sh` writes the ordered suite names, their combined image refs and infrastructure flags, any sibling operators or watched CRDs, and the `with-chaos-mesh` and `pod-kill-suite` outputs for Keystone's second pass |
 | 5 | `load-e2e-images` composite action | Pulls the refs of step 4 through `image-map` |
-| 6 | `Load images into kind` | One `kind load docker-image` call for every ref |
+| 6 | `Load images into kind` | Loads all refs in one `kind load docker-image` call |
 | 7 | `Log in to GHCR for Helm` | `helm registry login` with the job's token |
-| 8 | `Fetch released operator baseline` | Runs `hack/ci-fetch-released-operator.sh`, which pulls the pinned chart and image and writes `chart_dir` and `image_tag` |
+| 8 | `Fetch released operator baseline` | Runs `hack/ci-fetch-released-operator.sh` per operator. Each pinned chart and image has its own `_output/operator-upgrade/<op>.fetched` with `chart_dir` and `image_tag` |
 | 9 | `setup-e2e-infra` composite action | Deploys the infrastructure with the `WITH_CHAOS_MESH`, `WITH_NFS`, `WITH_MESSAGING` and `WITH_OVN_KERNEL_MODULES` of step 4 |
 | 10 | `Install CRDs watched by the c5c3-operator` | c5c3 only: the keystone, horizon, glance and placement CRDs and `hack/ci-deploy-korc.sh` |
 | 11 | `Deploy sibling operators` | neutron only: the ovn-operator at `:dev` through `hack/ci-deploy-operator.sh` |
-| 12 | `Deploy released operator (baseline)` | `hack/ci-deploy-operator.sh` with `CHART_DIR` and `IMAGE_TAG` from step 8, into `<op>-system` |
-| 13 | `Run operator upgrade E2E` | `chainsaw test` of `tests/e2e-operator-upgrade/<op>-helm-upgrade/` |
-| 14 | `Reinstall released operator (pod-kill baseline)` | When `pod-kill-suite` is `true`: `helm uninstall --wait` of the release, then `hack/ci-deploy-operator.sh` with the env of step 12, which also applies the released CRDs again |
-| 15 | `Run operator upgrade pod-kill E2E` | When `pod-kill-suite` is `true`: `chainsaw test` of `tests/e2e-operator-upgrade/<op>-helm-upgrade-pod-kill/` with `--report-name chainsaw-operator-upgrade-pod-kill-report` |
-| 16 | `Dump diagnostic info` | `hack/ci-dump-diagnostics.sh` for the operator, then `OPERATOR_ONLY=1` for each sibling (always) |
-| 17 | `actions/upload-artifact@v7` | Uploads `e2e-operator-upgrade-<op>-junit-report` (always) |
-| 18 | `Delete kind cluster` | `hack/ci-delete-kind-cluster.sh` (always) |
+| 12 | `Run operator upgrade E2E` | `hack/ci-run-operator-upgrade.sh` deploys each baseline from step 8 into `<op>-system`, then runs Chainsaw in `tests/e2e-operator-upgrade/<op>-helm-upgrade/` |
+| 13 | `Reinstall released operator (pod-kill baseline)` | When `pod-kill-suite` is `true`, uninstalls the release and runs `hack/ci-deploy-operator.sh` with the same baseline, including the released CRDs |
+| 14 | `Run operator upgrade pod-kill E2E` | When `pod-kill-suite` is `true`, runs `chainsaw test` in `tests/e2e-operator-upgrade/<op>-helm-upgrade-pod-kill/` with `--report-name chainsaw-operator-upgrade-pod-kill-report` |
+| 15 | `Dump diagnostic info` | `hack/ci-dump-diagnostics.sh` for the active operator, then `OPERATOR_ONLY=1` for each sibling (always) |
+| 16 | `actions/upload-artifact@v7` | Uploads `e2e-operator-upgrade-<matrix entry>-junit-report` (always) |
+| 17 | `Delete kind cluster` | `hack/ci-delete-kind-cluster.sh` (always) |
 
 Each suite's step 3 except keystone's upgrades the release through
 `hack/ci-deploy-operator.sh` with `HELM_UPGRADE=true`, so the upgrade passes the
 values the baseline install passed. The keystone suite runs its own `helm upgrade`
 with its own `--set` list.
-Steps 14 and 15 run after a first suite that passed. Their report name keeps the
-JUnit file of step 13.
+Steps 13 and 14 run after a first suite that passed. Their report name keeps the
+JUnit file of step 12.
 Blocking (no `continue-on-error`). The keystone job took 10 to 12 minutes in the pull
 request runs of 2026-10-20 and 2026-10-21, before the second pass added the Chaos
 Mesh install, the reinstall and about 12 minutes of suite.

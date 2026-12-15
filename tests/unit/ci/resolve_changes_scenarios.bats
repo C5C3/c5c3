@@ -67,7 +67,7 @@ EXPENSIVE="e2e-chaos e2e-chaos-random e2e-brownfield-kolla e2e-prometheus e2e-co
 
 SENTINEL_TARGETS='{"target":["__none__"]}'
 SENTINEL_OPERATORS='{"operator":["__none__"]}'
-ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]}'
+ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+barbican+cinder","ovn+nova","keystone","c5c3","neutron"]}'
 
 # ---------------------------------------------------------------------------
 # Per-operator and shared Go
@@ -119,7 +119,7 @@ ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placemen
   expect changed-operators '["keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]'
   expect changed-services '[]'
   expect e2e-operator-upgrade true
-  expect e2e-operator-upgrade-operators "$ALL_OPERATOR_MATRIX"
+  expect e2e-operator-upgrade-operators "$ALL_UPGRADE_JOBS"
   expect e2e-infra false
   # shellcheck disable=SC2086 # deliberate: expand the job list
   expect_all false $EXPENSIVE
@@ -234,7 +234,7 @@ ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placemen
   # runs all ten; one operator's suite runs that operator's alone.
   scenario "a shared operator-upgrade input edit" refs/heads/main FILTER_tests_operator_upgrade=true
   expect e2e-operator-upgrade true
-  expect e2e-operator-upgrade-operators "$ALL_OPERATOR_MATRIX"
+  expect e2e-operator-upgrade-operators "$ALL_UPGRADE_JOBS"
   expect has-e2e-operators false
   expect_all false e2e-chaos e2e-controlplane tempest
 
@@ -244,6 +244,12 @@ ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placemen
   expect build-e2e-images true
   expect has-e2e-operators false
   expect_all false e2e-chaos e2e-controlplane tempest
+
+  scenario "two compatible upgrades plus a broker suite" refs/heads/main \
+    FILTER_tests_operator_upgrade_glance=true FILTER_tests_operator_upgrade_nova=true \
+    FILTER_tests_operator_upgrade_barbican=true
+  expect e2e-operator-upgrade-operators '{"operator":["glance+barbican","nova"]}'
+  expect has-e2e-operators false
 
   # load.py of the brownfield Kolla leg matches both suite filters: the Kolla
   # leg's own and the one of the External-mode suite, whose Block 11 runs it.
@@ -401,7 +407,7 @@ ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placemen
   expect noop false
   expect test-targets '{"target":["common","keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]}'
   expect e2e-operators '{"operator":["keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]}'
-  expect e2e-operator-upgrade-operators "$ALL_OPERATOR_MATRIX"
+  expect e2e-operator-upgrade-operators "$ALL_UPGRADE_JOBS"
   expect changed-operators '["keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]'
   expect changed-services '["keystone","horizon","glance","placement","barbican","neutron","cinder","nova"]'
   expect tempest-services '["keystone","glance","barbican","neutron","cinder","nova"]'
@@ -596,7 +602,7 @@ ALL_OPERATOR_MATRIX='{"operator":["keystone","c5c3","horizon","glance","placemen
     e2e-operator-upgrade has-e2e-operators
   expect noop false
   expect e2e-operators '{"operator":["keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]}'
-  expect e2e-operator-upgrade-operators "$ALL_OPERATOR_MATRIX"
+  expect e2e-operator-upgrade-operators "$ALL_UPGRADE_JOBS"
   expect changed-operators '["keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]'
   expect changed-services '["keystone","horizon","glance","placement","barbican","neutron","cinder","nova"]'
   expect tempest-services '["keystone","glance","barbican","neutron","cinder","nova"]'

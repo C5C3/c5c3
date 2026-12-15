@@ -42,8 +42,8 @@
 #                         /dev/null)
 #
 # Writes to GITHUB_OUTPUT and to stdout:
-#   operators     — {"operator":[...]} in the order of the
-#                   operators/*/helm/*-operator glob, or {"operator":["__none__"]}
+#   operators     — {"operator":[...]} with compatible suites grouped after
+#                   image selection, or {"operator":["__none__"]}
 #   has-operators — "true" or "false"
 #   image-map     — compact JSON object, canonical ref to the ref to pull
 #
@@ -198,7 +198,7 @@ if [[ ${#selected[@]} -eq 0 ]]; then
   operators_json='{"operator":["__none__"]}'
   has_operators=false
 else
-  operators_json=$(printf '%s\n' "${selected[@]}" | jq -Rnc '{operator: [inputs | select(length > 0)]}')
+  operators_json=$("${LEG_SH}" --matrix "${selected[@]}")
   has_operators=true
 fi
 image_map=$(printf '%s\n' "${map_lines[@]}" |

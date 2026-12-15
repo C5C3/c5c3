@@ -479,16 +479,14 @@ chainsaw test --config tests/e2e-operator-upgrade/chainsaw-config.yaml \
 
 ## Running in CI
 
-Two workflows run the suites, both through the reusable workflow
-`.github/workflows/e2e-operator-upgrade.yaml`, which runs one job per operator:
+Two workflows select suites for `.github/workflows/e2e-operator-upgrade.yaml`.
 
-- On a pull request, the `e2e-operator-upgrade` job of `ci.yaml` calls it once per
-  operator whose Go code changed (`go_common` included), whose suite changed
-  (`tests_operator_upgrade_<op>`), or for all ten when an input the suites share
-  changed (`tests_operator_upgrade`). The images come from the `build-e2e-images`
-  image map.
+- On a pull request, the `e2e-operator-upgrade` job of `ci.yaml` selects each
+  operator whose Go code or suite changed (`tests_operator_upgrade_<op>`).
+  Changes to `go_common` or shared upgrade inputs (`tests_operator_upgrade`)
+  select all ten. The images come from the `build-e2e-images` image map.
 - After each successful CI or Build Images push run on `main`,
-  `.github/workflows/operator-upgrade.yaml` calls it once per operator whose image
+  `.github/workflows/operator-upgrade.yaml` considers each operator whose image
   that commit published. It skips a triggering run that was not a push, did not
   succeed, or came from another repository, and only a run it does not skip joins
   the concurrency group that cancels the run in flight.
@@ -497,6 +495,32 @@ Two workflows run the suites, both through the reusable workflow
   commit's `Chart.yaml` version: that commit's publish moved the pinned tag and chart
   onto the commit itself, so the suite would upgrade the commit onto itself. The
   operator joins the matrix once a bump freezes its pin.
+
+Both paths group suites after selection. A full matrix runs ten suites on
+five fresh kind clusters.
+
+| Suites in execution order | Infrastructure |
+| --- | --- |
+| Horizon → Glance → Placement → Barbican → Cinder | Cinder adds NFS and RabbitMQ |
+| OVN → Nova | OVN loads host kernel modules and Nova adds RabbitMQ |
+| Keystone | Chaos Mesh for the second pass |
+| C5C3 | Watched CRDs and K-ORC |
+| Neutron | A separate OVN operator at `:dev` |
+
+Each job loads only the images and infrastructure its selected suites need.
+A change to Glance and Placement runs `glance+placement` without NFS or
+RabbitMQ. Suites within a group have separate CRDs, Helm releases, operator
+namespaces, fixture names and database schemas. Cinder and Nova each run
+last on their own broker because their vhost cleanup is best effort.
+
+`hack/ci-run-operator-upgrade.sh` installs one pinned baseline at a time.
+Between suites it collects operator diagnostics and waits for Chainsaw's
+fixtures, their workloads and volume claims to disappear while the controller
+can still process finalizers. It then uninstalls the release. Helm leaves
+the CRDs until the job deletes the cluster. A failed
+test fails the job even if later tests pass. A failed baseline fetch, install
+or cleanup stops the group. The diagnostics step names each suite that did
+not run. The group's JUnit artifact holds the reports from the suites that ran.
 
 On both paths the keystone job runs its second pass after a first suite that
 passed: `Reinstall released operator (pod-kill baseline)` and
