@@ -192,6 +192,19 @@ ready, it advances the phase to `Contracting` and requeues so the contract Job
 runs. See the [Glance Upgrade Flow](./glance-upgrade-flow.md) for the phase
 table, condition reasons, events, and abort semantics.
 
+**The database TLS files.** While `spec.database.tls` is enabled, the connection
+string names a CA bundle, a client certificate and a key under
+`/etc/glance/db-tls/`. The `{name}-db-sync` Job and the three phase Jobs mount
+the db-tls keypair read-only at that path, as the API pods do. The files are
+projected at mode 0400, and the Job pods run with `fsGroup: 42424`, the openstack
+GID, so that `glance-manage` can read them. `job.RunJob` re-runs a finished Job
+when the hash of its pod template changes, so every `Glance` runs its idempotent
+`{name}-db-sync` once more after the operator upgrade that adds the `fsGroup`,
+with or without database TLS. `DatabaseReady` is `False` with reason
+`DBSyncInProgress` during that run, and the API pods keep serving. The step does
+not gate on the two Secrets: while one of them is missing, the Job pod waits in
+`ContainerCreating`, as the API pods do.
+
 ### Connection cap
 
 The operator sets the MariaDB `User`'s `max_user_connections` to a cap sized

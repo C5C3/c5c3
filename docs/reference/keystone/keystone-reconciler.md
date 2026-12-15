@@ -287,8 +287,8 @@ controller-observable semantics and are stable across releases — consumers
 | --- | --- | --- | --- | --- |
 | `cobaltcore.c5c3.io/rotation-target` | Label | Staging Secrets (`{name}-fernet-keys-rotation`, `{name}-credential-keys-rotation`, `{name}-admin-password-rotation`) | `fernet-keys`, `credential-keys`, `admin-password` | Distinguishes rotation staging Secrets from production key Secrets so the operator's Secret→Keystone mapper can enqueue the owning Keystone on staging PATCHes. |
 | `cobaltcore.c5c3.io/rotation-completed-at` | Annotation | Staging Secrets (written by the rotation CronJob) | RFC3339 UTC timestamp (e.g. `2026-04-18T12:34:56Z`) | Single-shot commit marker. The operator only applies a staging Secret's data to the production Secret when this annotation is present and parses cleanly; the annotation is removed implicitly when the staging Secret is deleted at the end of a successful apply. |
-| `cobaltcore.c5c3.io/admin-password-hash` | Annotation | Bootstrap Job pod template (`{name}-bootstrap`) | `hex(SHA-256(password))` of the `password` key of the admin Secret | Carries the admin-password digest into the pod template so a rotated password changes the pod-spec hash and re-runs the idempotent bootstrap Job. See [`reconcileBootstrap`](#reconcilebootstrap). |
-| `cobaltcore.c5c3.io/pod-spec-hash` | Annotation | Operator-managed Jobs (`{name}-bootstrap`, migration Jobs) | `hex(SHA-256(PodTemplateSpec))` stamped at creation time | Change-detection gate for completed Jobs. `job.RunJob` compares the desired hash against this annotation and recreates the Job (so it re-runs) when they differ, without normalizing API-server defaults. |
+| `cobaltcore.c5c3.io/admin-password-hash` | Annotation | Bootstrap Job pod template (`{name}-bootstrap`) | `hex(SHA-256(password))` of the `password` key of the admin Secret | Records on the pod template the digest of the admin password the Job applies. The same digest is the re-run key of the Job, so a rotated password re-runs the idempotent bootstrap Job. See [`reconcileBootstrap`](#reconcilebootstrap). |
+| `cobaltcore.c5c3.io/pod-spec-hash` | Annotation | Operator-managed Jobs (`{name}-bootstrap`, migration Jobs) | The re-run key of the Job, stamped at creation time: `hex(SHA-256(PodTemplateSpec))` for a migration Job, the admin-password digest for `{name}-bootstrap` | Change-detection gate for finished Jobs. The operator compares the desired key against this annotation and recreates the Job (so it re-runs) when they differ, without normalizing API-server defaults. |
 
 The Go constants backing the rotation keys are exported from
 `operators/keystone/internal/controller/rotation_staging.go`:
@@ -3251,18 +3251,30 @@ the finished Job and runs it again.
 
 The Job mounts the config ConfigMap and Fernet keys. It also mounts the DB-TLS
 volume when database TLS is enabled and the domain configuration Secret when
-identity backends are projected.
+identity backends are projected. Its pod and the pod of the admin-password Job
+run with `fsGroup: 42424`, the openstack GID, because the database TLS files are
+projected at mode 0400 and `keystone-manage` could not read the client key it
+connects with if they stayed `root:root`.
+
+An operator upgrade does not re-run an existing bootstrap Job: its re-run key is
+the digest of the admin password, and a changed pod template leaves that key as
+it is. A bootstrap Job that failed under database TLS therefore stays failed
+after the upgrade, and `BootstrapReady` stays `False` with reason
+`BootstrapFailed`. Delete the Job with
+`kubectl delete job {name}-bootstrap -n {namespace}`, or rotate the admin
+password. Either way the operator creates the Job again from the current pod
+template.
 
 **Admin-password rotation re-run:** Before building the Job,
 the reconciler reads the `password` key of the admin Secret named by
 `spec.bootstrap.adminPasswordSecretRef.Name` and stamps its digest —
 `hex(SHA-256(password))` — onto the bootstrap Job's pod template as the
-`cobaltcore.c5c3.io/admin-password-hash` annotation. Because `job.PodSpecHash` hashes
-the **full** `PodTemplateSpec` (metadata included), a rotated password changes
-this annotation and therefore the `cobaltcore.c5c3.io/pod-spec-hash` gate. On the next
-reconcile `job.RunJob` sees the desired hash diverge from the completed
-`{name}-bootstrap` Job's stored hash, deletes the stale Job, and recreates it so
-`keystone-manage bootstrap` re-runs against the new admin credentials. A missing
+`cobaltcore.c5c3.io/admin-password-hash` annotation. The reconciler passes the same
+digest to `job.RunJobWithRerunKey` as the explicit re-run key, which the Job
+stores in its `cobaltcore.c5c3.io/pod-spec-hash` annotation in place of the pod
+template hash. After a password rotation the desired key differs from the stored
+one, so the operator deletes the finished `{name}-bootstrap` Job and recreates it,
+and `keystone-manage bootstrap` re-runs against the new admin credentials. A missing
 or unreadable admin Secret, an absent `password` key, or an empty value is a hard
 precondition failure: the reconciler sets `BootstrapReady=False` with reason
 `AdminSecretInvalid`, emits a `Warning` event, and returns the error (requeue
@@ -3270,10 +3282,9 @@ with backoff) rather than building a Job with empty credentials.
 
 **Pod-template annotation:** `cobaltcore.c5c3.io/admin-password-hash` is written to the
 Job's `Spec.Template.ObjectMeta.Annotations` (the pod template), not the Job's own
-metadata, so it participates in `job.PodSpecHash`. See the
-[Labels and Annotations](#labels-and-annotations) table for the cross-reconciler
-contract; the backing const is the unexported `adminPasswordHashAnnotation` in
-`reconcile_bootstrap.go`.
+metadata. See the [Labels and Annotations](#labels-and-annotations) table for the
+cross-reconciler contract; the backing const is the unexported
+`adminPasswordHashAnnotation` in `reconcile_bootstrap.go`.
 
 **Condition Contract:**
 
