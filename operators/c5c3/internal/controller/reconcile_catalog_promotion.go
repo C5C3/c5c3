@@ -118,9 +118,10 @@ func (r *ControlPlaneReconciler) readLiveIdentityCatalog(ctx context.Context, cp
 //  2. A snapshot and imports: delete the Endpoint imports, then the Service
 //     import, then the Region import, and wait for each. Deleting an
 //     unmanaged CR leaves its row in the catalog.
-//  3. A snapshot and no imports: apply the managed Service, Region and one
-//     Endpoint per snapshot entry, and report CatalogRegistered once all are
-//     Available. An interface without a resolved import gets no Endpoint.
+//  3. A snapshot and no imports: apply the managed Service and Region, and
+//     once both are Available one Endpoint per snapshot entry. Report
+//     CatalogRegistered once all are Available. An interface without a
+//     resolved import gets no Endpoint.
 //
 // Managed CRs without a snapshot rebuild it from their specs, so a lost
 // status never re-imports what is already promoted.
@@ -241,6 +242,12 @@ func (r *ControlPlaneReconciler) retireCatalogImports(
 
 // applyPromotedCatalog is step 3 of reconcileCatalogPromotion. liveRegion is
 // the Region CR read on this pass, or nil.
+//
+// The Endpoints wait for the Service and the Region to be Available. K-ORC
+// skips the adoption of an Endpoint whose Service or Region is not Available
+// and checks both again before it creates the row. When the last of them turns
+// Available between the two checks, K-ORC creates a second row beside the
+// existing one.
 func (r *ControlPlaneReconciler) applyPromotedCatalog(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, credRef orcv1alpha1.CloudCredentialsReference,
 	snapshot *c5c3v1alpha1.CatalogAdoptionSnapshot, liveRegion *orcv1alpha1.Region,
@@ -267,7 +274,26 @@ func (r *ControlPlaneReconciler) applyPromotedCatalog(
 		return ctrl.Result{}, err
 	}
 
-	objs := []orcv1alpha1.ObjectWithConditions{service, region}
+	if err := unlatchKORCTransportErrors(ctx, r.Client, service, region); err != nil {
+		fail(conditionReasonTransportErrorRetryFailed, err.Error())
+		return ctrl.Result{}, err
+	}
+	if termErr := orcv1alpha1.GetTerminalError(service); termErr != nil {
+		return r.catalogTerminalError(cp, "identity Service", service.Name, termErr), nil
+	}
+	if termErr := orcv1alpha1.GetTerminalError(region); termErr != nil {
+		return r.catalogTerminalError(cp, "Region", region.Name, termErr), nil
+	}
+	for _, obj := range []orcv1alpha1.ObjectWithConditions{service, region} {
+		if !korcAvailableUpToDate(obj) {
+			fail(conditionReasonCatalogPromotionInProgress, fmt.Sprintf(
+				"the managed identity catalog CR %q is registered but not yet Available; "+
+					"the Endpoints are applied once the Service and the Region are", obj.GetName()))
+			return ctrl.Result{RequeueAfter: korcRequeueAfter}, nil
+		}
+	}
+
+	objs := make([]orcv1alpha1.ObjectWithConditions, 0, len(snapshot.Endpoints))
 	endpoints := make([]*orcv1alpha1.Endpoint, 0, len(snapshot.Endpoints))
 	for _, entry := range snapshot.Endpoints {
 		endpoint := managedCatalogEndpointChild(keystoneEndpointImportName(cp, entry.Interface), ns,
@@ -285,12 +311,6 @@ func (r *ControlPlaneReconciler) applyPromotedCatalog(
 		return ctrl.Result{}, err
 	}
 
-	if termErr := orcv1alpha1.GetTerminalError(service); termErr != nil {
-		return r.catalogTerminalError(cp, "identity Service", service.Name, termErr), nil
-	}
-	if termErr := orcv1alpha1.GetTerminalError(region); termErr != nil {
-		return r.catalogTerminalError(cp, "Region", region.Name, termErr), nil
-	}
 	for _, endpoint := range endpoints {
 		if termErr := orcv1alpha1.GetTerminalError(endpoint); termErr != nil {
 			return r.catalogTerminalError(cp, "identity Endpoint", endpoint.Name, termErr), nil

@@ -178,8 +178,57 @@ func TestReconcileCatalogPromotion_RetiresTheImportsInOrder(t *testing.T) {
 	g.Expect(cp.Status.Catalog.Adopted).To(Equal(adoptedSnapshot()))
 }
 
+// promotedServiceAndRegionAvailable reports the applied managed Service and
+// Region Available with the ids K-ORC adopted.
+func promotedServiceAndRegionAvailable(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	svc := &orcv1alpha1.Service{}
+	g.Expect(catalogCRExists(t, c, cp, keystoneServiceName(cp), svc)).To(BeTrue())
+	svc.Status = orcv1alpha1.ServiceStatus{Conditions: availableImportConditions(), ID: ptr.To("svc-id")}
+	g.Expect(c.Update(context.Background(), svc)).To(Succeed())
+	region := &orcv1alpha1.Region{}
+	g.Expect(catalogCRExists(t, c, cp, keystoneRegionName(cp), region)).To(BeTrue())
+	region.Status = orcv1alpha1.RegionStatus{Conditions: availableImportConditions(), ID: ptr.To("RegionOne")}
+	g.Expect(c.Update(context.Background(), region)).To(Succeed())
+}
+
+// TestReconcileCatalogPromotion_HoldsEndpointsForServiceAndRegion applies no
+// Endpoint while the managed Service or the managed Region is not Available:
+// K-ORC adopts an Endpoint row only when both are, and creates a second row
+// when the last of them turns Available during the Endpoint's own reconcile.
+func TestReconcileCatalogPromotion_HoldsEndpointsForServiceAndRegion(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		service, region []metav1.Condition
+		waitsFor        func(*c5c3v1alpha1.ControlPlane) string
+	}{
+		{"Service not Available", pendingImportConditions(time.Second), availableImportConditions(), keystoneServiceName},
+		{"Region not Available", availableImportConditions(), pendingImportConditions(time.Second), keystoneRegionName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := promotingControlPlane()
+			cp.Status.Catalog = &c5c3v1alpha1.CatalogStatus{Adopted: adoptedSnapshot()}
+			objs := promotedCRs(t, cp, availableImportConditions())
+			objs[0].(*orcv1alpha1.Service).Status.Conditions = tc.service
+			objs[1].(*orcv1alpha1.Region).Status.Conditions = tc.region
+			r, c := promotionClient(t, cp, objs[0], objs[1])
+
+			cond := catalogPass(t, r, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(conditionReasonCatalogPromotionInProgress))
+			g.Expect(cond.Message).To(ContainSubstring(tc.waitsFor(cp)))
+			for _, iface := range externalCatalogInterfaces {
+				g.Expect(catalogCRExists(t, c, cp, keystoneEndpointImportName(cp, iface), &orcv1alpha1.Endpoint{})).
+					To(BeFalse(), "the %s Endpoint waits for the Service and the Region", iface)
+			}
+		})
+	}
+}
+
 // TestReconcileCatalogPromotion_AppliesDetachManagedCRs creates the managed
-// Service, Region and one Endpoint per snapshot entry, each detaching on
+// Service and Region, then one Endpoint per snapshot entry, each detaching on
 // delete, and reports the promotion in progress until they are Available.
 func TestReconcileCatalogPromotion_AppliesDetachManagedCRs(t *testing.T) {
 	g := NewGomegaWithT(t)
@@ -203,6 +252,10 @@ func TestReconcileCatalogPromotion_AppliesDetachManagedCRs(t *testing.T) {
 	g.Expect(region.Spec.ManagedOptions.GetOnDelete()).To(Equal(orcv1alpha1.OnDeleteDetach))
 	g.Expect(region.Spec.Resource.Description).To(Equal(ptr.To("Kolla region")),
 		"the region carries the existing description, which K-ORC's adoption filter matches")
+
+	promotedServiceAndRegionAvailable(t, c, cp)
+	cond = catalogPass(t, r, cp)
+	g.Expect(cond.Reason).To(Equal(conditionReasonCatalogPromotionInProgress))
 
 	for _, entry := range adoptedSnapshot().Endpoints {
 		ep := &orcv1alpha1.Endpoint{}
