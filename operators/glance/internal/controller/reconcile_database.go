@@ -256,11 +256,23 @@ func glanceJobPod(glance *glancev1alpha1.Glance) job.PodSettings {
 }
 
 // glanceJobSetParams derives the shared migration-Job inputs from the Glance CR:
-// the config mount, the DB-connection env override, the Job pod settings, and
-// the glance-manage db sync command. The steady-state sync flow (database.ReconcileSyncJobs) and the
-// upgrade-phase builders (upgradeFlowParams.BuildPhaseJob) both consume it;
-// centralising it here lets tests build the identical Job.
+// the config mount, the db-tls keypair, the DB-connection env override, the Job
+// pod settings, and the glance-manage db sync command. The steady-state sync
+// flow (database.ReconcileSyncJobs) and the upgrade-phase builders
+// (upgradeFlowParams.BuildPhaseJob) both consume it; centralising it here lets
+// tests build the identical Job.
 func glanceJobSetParams(glance *glancev1alpha1.Glance, configMapName string) database.JobSetParams {
+	// Project the db-tls client keypair into the database Jobs when database TLS
+	// is enabled. The connection string in the derived <name>-db-connection Secret
+	// names ssl_ca/ssl_cert/ssl_key paths under dbTLSMountPath, so without the
+	// mount glance-manage cannot open them and every migration fails.
+	var extraVolumes []corev1.Volume
+	var extraMounts []corev1.VolumeMount
+	if glanceDBTLSEnabled(glance) {
+		tlsVol, tlsMount := glanceDBTLSVolumeAndMount(glance)
+		extraVolumes = append(extraVolumes, tlsVol)
+		extraMounts = append(extraMounts, tlsMount)
+	}
 	return database.JobSetParams{
 		InstanceName:    glance.Name,
 		Namespace:       glance.Namespace,
@@ -270,8 +282,10 @@ func glanceJobSetParams(glance *glancev1alpha1.Glance, configMapName string) dat
 		ConfigMountPath: glanceConfigDir,
 		// Override [database].connection via the oslo.config env-var so db-sync
 		// reads the DB URL from the derived Secret instead of the ConfigMap.
-		Env: []corev1.EnvVar{database.ConnectionEnvVar(glance.Name)},
-		Pod: glanceJobPod(glance),
+		Env:               []corev1.EnvVar{database.ConnectionEnvVar(glance.Name)},
+		ExtraVolumes:      extraVolumes,
+		ExtraVolumeMounts: extraMounts,
+		Pod:               glanceJobPod(glance),
 		// After the schema migration, load the default metadata-definitions
 		// catalog — the managed counterpart of the classic deployment's
 		// `glance-manage db_load_metadefs` step. Without it GET

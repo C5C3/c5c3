@@ -27,7 +27,6 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
-	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/glance/internal/metrics"
 )
@@ -406,11 +405,7 @@ func TestReconcileDBPurge_AppliesForAnOverlongGlanceName(t *testing.T) {
 func TestReconcileDBPurge_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	g := NewGomegaWithT(t)
 	glance := testGlance()
-	glance.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
-		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "glance-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "glance-db-client"},
-	}
+	glance.Spec.Database.TLS = dbTLSSpec("verify-full")
 	r := newGlanceTestReconciler(glance)
 
 	_, err := r.reconcileDBPurge(context.Background(), r.Client, glance, dbPurgeConfigMapName)
