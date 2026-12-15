@@ -31,7 +31,7 @@
 # Blast radius: the PodChaos selects app.kubernetes.io/name:
 # cinder-broker-kill-rabbitmq, the broker of this suite alone.
 #
-# Workload, on the network leg: the noauth volume stream of ../lib/workload.sh
+# Workload, on the cinder leg: the noauth volume stream of ../lib/workload.sh
 # against cinder-broker-kill. A create that reaches the API while the broker is
 # gone has its cast to the scheduler delayed, so the volume does not reach
 # available within the stream's 120 s and the cycle fails. The scheduler drains

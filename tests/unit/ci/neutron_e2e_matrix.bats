@@ -276,7 +276,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   assert_contains "it runs the ovn-operator pod-kill suite" "$entry" \
     "tests/e2e-chaos/ovn-operator-pod-kill"
 
-  # The first dump reads keystone-system alone on this leg, and three of its
+  # The first dump reads keystone-system alone on this leg, and two of its
   # suites kill an operator, so the leg dumps every operator Namespace it
   # deployed, one pass per operator with OPERATOR_ONLY, as the nova leg does.
   local dump
@@ -285,7 +285,7 @@ source "$PROJECT_ROOT/tests/lib/ci_yaml.sh"
   assert_contains "it dumps even when the suites failed" "$dump" \
     "if: always() && matrix.suite == 'network'"
   assert_contains "one call per operator the leg deploys beyond keystone" "$dump" \
-    "for op in neutron ovn cinder placement glance barbican horizon; do"
+    "for op in neutron ovn placement glance barbican horizon; do"
   assert_contains "each pass hands its operator to the dump script" "$dump" \
     'OPERATOR="${op}" OPERATOR_ONLY=1 hack/ci-dump-diagnostics.sh'
 

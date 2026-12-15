@@ -1024,9 +1024,9 @@ STUB
   local setup
   setup=$(job_step e2e-chaos "Setup E2E infrastructure")
   assert_contains "the nova leg opts into the shared broker" "$setup" \
-    "WITH_MESSAGING: \${{ (matrix.suite == 'network' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
+    "WITH_MESSAGING: \${{ (matrix.suite == 'cinder' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
   assert_contains "the NFS export stays off the nova leg" "$setup" \
-    "WITH_NFS: \${{ (matrix.suite == 'network' || matrix.suite == 'upgrade') && 'true' || '' }}"
+    "WITH_NFS: \${{ (matrix.suite == 'cinder' || matrix.suite == 'upgrade') && 'true' || '' }}"
   # neutron-metadata-agent-pod-kill runs an OVNChassis, whose DaemonSets need
   # the openvswitch and geneve modules on the host, as the ovn leg's do.
   assert_contains "the nova leg loads the OVN kernel modules beside the ovn leg" "$setup" \
@@ -1129,10 +1129,11 @@ STUB
   # cancellation that names no suite. The whole expression is read:
   # the network and ovn walls moved with #1389, #1390 added the
   # controlplane leg, #1394 added the upgrade leg and moved the nova,
-  # controlplane and pod walls, and #1392 added the multinode leg, so the
-  # seven sum to 845 minutes (170 + 160 + 135 + 120 + 80 + 45 + 135).
+  # controlplane and pod walls, #1392 added the multinode leg, and #1883
+  # split the cinder leg off the network leg, so the eight sum to 935
+  # minutes (170 + 160 + 135 + 120 + 90 + 80 + 45 + 135).
   assert_contains "each leg gets its wall" "$job" \
-    "timeout-minutes: \${{ matrix.suite == 'nova' && 170 || matrix.suite == 'multinode' && 160 || matrix.suite == 'network' && 135 || matrix.suite == 'controlplane' && 120 || matrix.suite == 'upgrade' && 80 || matrix.suite == 'ovn' && 45 || 135 }}"
+    "timeout-minutes: \${{ matrix.suite == 'nova' && 170 || matrix.suite == 'multinode' && 160 || matrix.suite == 'network' && 135 || matrix.suite == 'controlplane' && 120 || matrix.suite == 'cinder' && 90 || matrix.suite == 'upgrade' && 80 || matrix.suite == 'ovn' && 45 || 135 }}"
 
   # And the leg is its own: the network leg was not widened into these
   # suites.
