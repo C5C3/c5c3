@@ -18,6 +18,12 @@ input, regenerates the lock, builds and checks the keystone image of release
 (ControlPlane) and reads the changed pin in the running pod. A change to the
 build that breaks a step of the guide turns the run red.
 
+The same run then follows
+[Run a Custom OpenStack Service Image](../../guides/run-a-custom-service-image.md)
+with that image: it pushes the image to a registry on the devstack that demands
+credentials, puts the pull secret on the ServiceAccounts, and runs the image
+pinned by digest.
+
 The deployment uses the operator charts and images `main` published, as the
 [Scheduled Flux path run](./controlplane-e2e-tests.md#scheduled-flux-path-run)
 does, because that is what a downstream team runs. Every e2e job of `ci.yaml`
@@ -29,7 +35,7 @@ installs operators built from the checkout instead.
 | --- | --- |
 | `schedule` | Every night at 04:30 UTC, after the 02:45 start and 90-minute wall of the Scheduled Flux path run |
 | `workflow_dispatch` | By hand, from the Actions tab or with `gh workflow run custom-image.yaml` |
-| `pull_request` | A pull request from a branch of this repository that changes the workflow, an example under `tests/e2e-custom-image/`, the guide, a script the flow runs (`hack/nix-lock.sh`, `scripts/apply-constraint-overrides.sh`, `hack/gen-option-catalog.sh`, `hack/ci-report-red-run.sh` or `hack/install-test-deps.sh`, whose `KIND_VERSION` the e2e job creates its cluster with), or a build input of the keystone image of 2026.1: `flake.nix`, `flake.lock`, `nix/lib/`, `nix/base-requirements.txt`, `images/keystone/`, `nix/locks/2026.1/keystone/`, `patches/keystone/2026.1/`, `releases/2026.1/`, `overrides/2026.1/`, `tests/container-images/verify_keystone.sh` and the four helpers it sources, `tests/lib/assertions.sh`, `tests/lib/build_tools.sh`, `tests/lib/pymemcache.sh` and `tests/lib/uwsgi.sh`. A fork's pull request skips every job |
+| `pull_request` | A pull request from a branch of this repository that changes the workflow, an example under `tests/e2e-custom-image/`, the registry suite under `tests/e2e-custom-image-registry/`, one of the two guides, a script the flow runs (`hack/nix-lock.sh`, `scripts/apply-constraint-overrides.sh`, `hack/gen-option-catalog.sh`, `hack/ci-report-red-run.sh` or `hack/install-test-deps.sh`, whose `KIND_VERSION` the e2e job creates its cluster with), or a build input of the keystone image of 2026.1: `flake.nix`, `flake.lock`, `nix/lib/`, `nix/base-requirements.txt`, `images/keystone/`, `nix/locks/2026.1/keystone/`, `patches/keystone/2026.1/`, `releases/2026.1/`, `overrides/2026.1/`, `tests/container-images/verify_keystone.sh` and the four helpers it sources, `tests/lib/assertions.sh`, `tests/lib/build_tools.sh`, `tests/lib/pymemcache.sh` and `tests/lib/uwsgi.sh`. A fork's pull request skips every job |
 
 The concurrency group is `custom-image-<event>-<ref>`, so a night never shares
 a group with a dispatch, and a newer push cancels the run of a pull request.
@@ -39,7 +45,7 @@ front of a pipe fails its step.
 | Job | Runner | Wall | Permissions | Steps |
 | --- | --- | --- | --- | --- |
 | `build` | `ubuntu-latest` | 120 minutes | `contents: read` | Installs Nix with `cachix/install-nix-action` and the workflow token, as the `nix-lock-check` job of the build-images workflow does. Runs the example's `apply.sh` and `hack/nix-lock.sh <service> <release>` in the `lock-tools` shell, staging the result after each, and fails with `the regenerated lock does not pin <distribution> <version>` unless the regenerated `uv.lock` pins the example's version. Builds `.#<service>-<rel_>-image`, runs `verify_<service>.sh`, `hack/gen-option-catalog.sh --check` and `.#checks.x86_64-linux.<service>-<rel_>-tests`, and fails unless `docker run` reads the example's version in the image. Tags the image `localhost/<service>:<tag>` and uploads it as the artifact `custom-image-<example>`, kept for 1 day |
-| `e2e` | `self-hosted` | 75 minutes | `contents: read` | Runs after a green `build`. Creates the kind cluster from `hack/kind-config.yaml`, runs `setup-e2e-infra` with `WITH_CONTROLPLANE: "true"` and `WITH_CONTROLPLANE_CR: "true"` as its only env, loads the image into Docker and then into the kind node with the guide's `kind load docker-image`, and runs the example's suite with `tests/e2e/chainsaw-config.yaml`. On failure it dumps diagnostics with `OPERATOR: c5c3`. It always uploads the JUnit report `custom-image-<example>-junit-report`, kept for 14 days, and its last step deletes the cluster under `always()` |
+| `e2e` | `self-hosted` | 75 minutes | `contents: read` | Runs after a green `build`. Creates the kind cluster from `hack/kind-config.yaml`, runs `setup-e2e-infra` with `WITH_CONTROLPLANE: "true"` and `WITH_CONTROLPLANE_CR: "true"` as its only env, loads the image into Docker and then into the kind node with the guide's `kind load docker-image`, and runs the example's suite with `tests/e2e/chainsaw-config.yaml`. On the row `constraint-override`, the step `Run the registry suite` then runs [the registry suite](#the-registry-suite) with the same configuration and the report name `chainsaw-report-registry`. On failure it dumps diagnostics with `OPERATOR: c5c3`. It always uploads the JUnit reports of `_output/reports/` as `custom-image-<example>-junit-report`, kept for 14 days, and its last step deletes the cluster under `always()` |
 | `report` | `ubuntu-latest` | 5 minutes | `contents: read`, `issues: write` | Runs after a scheduled run whose `build` or `e2e` did not succeed, and runs `hack/ci-report-red-run.sh` |
 
 The `build` job does not reuse the unprivileged `nixos/nix` container of the
@@ -80,7 +86,10 @@ file, and with `apply.sh: overrides/2026.1/constraints.txt already pins Werkzeug
 on a second run or on a file that pins Werkzeug in any case and at any version.
 `00-patch-image.yaml` holds the region `patch`, the ControlPlane override of
 `services.keystone.image`. `lib.sh` holds `old_keystone_pods`, the pod filter
-of the `rollout` step.
+of the `rollout` step, and the two waits on the Deployment
+`controlplane-keystone`: `wait_keystone_rollout` of the `rollout` step and
+`wait_keystone_left` of the cleanup of `patch-image`. The registry suite
+sources the same file for its own `rollout` step and cleanup.
 
 ## The constraint-override suite
 
@@ -113,6 +122,98 @@ local run leaves the devstack on the published image. Both waits share one
 budget of 600 s, inside the script's timeout of 11 minutes, and a failed read
 of the Deployment is read again.
 Chainsaw's `patch` registers nothing for deletion, so the ControlPlane stays.
+
+## The registry suite
+
+`tests/e2e-custom-image-registry/` holds the suite of
+[Run a Custom OpenStack Service Image](../../guides/run-a-custom-service-image.md).
+It builds nothing and has no `apply.sh` and no matrix row, so it sits outside
+`tests/e2e-custom-image/`, and `make e2e-custom-image` does not run it. The test
+`custom-image-registry` runs in `openstack` with `concurrent: false` and a
+cleanup timeout of 15 minutes, and uses the names of the Quick Start
+(ControlPlane), as the constraint-override suite does.
+
+`registry.yaml` holds the Namespace `registry`, the Secret `registry-htpasswd`
+with the bcrypt line of the user `devstack` and the password `devstack-pull`,
+and the Deployment `registry`. The pod uses the host network and listens on
+`127.0.0.1:5001` of the kind node: Docker and containerd accept plain HTTP for
+`localhost` only, and the containerd of the node has no registry `config_path`.
+It runs as user 65534 with a read-only root filesystem, no capabilities and a
+memory limit of 512 MiB, and a TCP probe on the port marks it ready. Its image
+is the `REGISTRY_CACHE_IMAGE` of `hack/deploy-infra.sh`, digest included. The
+two `registry` package rules of `renovate.json` name both files, so Renovate
+moves both pins in one pull request.
+
+| Step | What it does | Timeout |
+| --- | --- | --- |
+| `devstack` | Fails before the registry is applied: with `ERROR: the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first` without the ControlPlane `controlplane`, with `ERROR: the registry suite publishes localhost/keystone:2026.1-custom1 from the local Docker; build it with docs/guides/build-a-custom-service-image.md first` without the image in Docker, and with `ERROR: ServiceAccount <sa> not found in openstack; the keystone-operator creates it with its rotation CronJob` without `controlplane-keystone-fernet-rotate` or `controlplane-keystone-credential-rotate`. Fails with `ERROR: ServiceAccount <sa> in openstack names the pull secrets '<names>'; the suite would replace and then remove them, so run it on a devstack without pull secrets` when one of the three ServiceAccounts names a pull secret other than `custom-image-pull` alone. Then waits for `KeystoneReady` | 30 s, then 15 minutes |
+| `registry` | Applies `registry.yaml` and waits 150 s for the rollout of `deploy/registry`. On a failure it prints the pods of `registry` and `kubectl describe deploy/registry` | 3 minutes |
+| `publish` | Starts a port-forward to `deploy/registry` and waits for the `401` that `/v2/` of the registry answers. Fails with `ERROR: 127.0.0.1:5001 answers HTTP <code>, not the 401 of the registry; another process holds port 5001` on another HTTP answer, with `ERROR: kubectl port-forward to the registry exited` when the port-forward ends, and with `ERROR: no port-forward to the registry on 127.0.0.1:5001 after 30 s` when no answer comes. Tags the image `localhost:5001/keystone:2026.1-custom1`, fails with `ERROR: the registry accepted a push without credentials` when a push without a login succeeds, and with `ERROR: the push without credentials failed for another reason:` and the output of `docker push` when that push fails without `no basic auth credentials`, `unauthorized` or `authentication required`. Then logs in and pushes, and prints `OK: pushed <reference>` | 8 minutes |
+| `credentials` | Applies the Secret `custom-image-pull` and sets it as `imagePullSecrets` of `default`, `controlplane-keystone-fernet-rotate` and `controlplane-keystone-credential-rotate` | 1 minute |
+| `patch-image` | Patches `services.keystone.image` to `localhost:5001/keystone` with the tag `2026.1-custom1` and the pushed digest | 1 minute |
+| `rollout` | Waits until the Deployment `controlplane-keystone` names the pushed reference, has rolled out and keeps no live pod on another keystone image, then waits for `KeystoneReady`. On a failure it prints the pods, `kubectl describe deploy/controlplane-keystone`, the last 40 events, where a refused pull shows as `pull access denied`, and the pull secrets of the three ServiceAccounts | 600 s inside 11 minutes, then 5 minutes |
+| `proof` | Reads the `imageID` of every API pod of `controlplane-keystone`. Fails with `ERROR: no API pod of controlplane-keystone found` on none, with `ERROR: pod <pod> runs <imageID>, not <reference>` on another image, and with `ERROR: ServiceAccount <sa> lost imagePullSecrets` when one of the three no longer names `custom-image-pull`. Prints `OK: every API pod of controlplane-keystone runs <reference>` | 2 minutes |
+| `rotation-pull` | Waits up to 60 s for the CronJob `controlplane-keystone-fernet-rotate` to name the pushed reference, and fails with `ERROR: cronjob/controlplane-keystone-fernet-rotate names <image>, not <reference>` otherwise. Starts the Job `custom-image-registry-pull` from it and fails with `ERROR: the Job of cronjob/controlplane-keystone-fernet-rotate did not complete; a pod in ImagePullBackOff means its ServiceAccount carries no pull secret` unless it completes within 5 minutes | 7 minutes |
+
+`publish` keeps the login in a Docker configuration of its own, from the push
+without credentials on, and runs the port-forward inside its script. Its exit
+stops the port-forward and removes the configuration, so no credential stays
+behind. One failed stream ends a port-forward, so a push with the login is
+tried three times, with a new port-forward before each retry, and
+`docker push` skips the layers the registry already holds. A retry prints
+`WARN: docker push failed (attempt <n> of 3); restarting the port-forward`, and
+the third failure ends the step with
+`ERROR: docker push to localhost:5001 failed 3 times`. `DOCKER_HOST` keeps the
+daemon of the current Docker context.
+
+`pushed_ref` of `lib.sh` reads the `RepoDigests` of
+`localhost:5001/keystone:2026.1-custom1` and prints the line that starts with
+`localhost:5001/keystone@sha256:`. Without such a line, or when
+`docker image inspect` fails, it fails with
+`ERROR: localhost:5001/keystone:2026.1-custom1 has no digest for localhost:5001/keystone; push it first`.
+Every step after `publish` reads the pushed reference through it.
+
+In the nightly the node already holds the image: the `kind load` before the
+example suite loaded it, and the node lists that copy as
+`docker.io/library/import-<date>@sha256:...`. The runtime can report that name
+as the `imageID` of a pod that pulled the image from the registry. `proof`
+passes such a pod only when the node's image list shows its `imageID` and the
+pushed reference on one image, and prints
+`NOTE: pod <pod> reports <imageID>, another name of the image the node pulled as <reference>`.
+The kubelet refreshes that list about every 30 s, so `proof` reads it up to six
+times.
+
+Chainsaw runs the cleanups when the test ends, in reverse step order, whether
+it passed or failed. The cleanup of `rotation-pull` deletes its Job. The one of
+`patch-image` sets `services.keystone.image` back to unset and waits, within
+600 s, for the Keystone `controlplane-keystone` to leave
+`localhost:5001/keystone`, then for the Job `controlplane-keystone-db-sync` to
+leave it or complete, then for the Deployment to leave it, and then for the
+rollout. The one of `credentials` removes `imagePullSecrets` from each of
+the three ServiceAccounts that carries a list and deletes the Secret. The
+registry goes last. The pods are therefore back on the published image before
+the credentials and the registry they pulled with are gone.
+
+The Job of `rotation-pull` rotates the Fernet keys of the devstack once, and
+the tokens issued before the rotation stay valid.
+
+A pull that the registry refuses leaves the pod of the Job
+`controlplane-keystone-db-sync` in `ErrImagePull` or `ImagePullBackOff`. The
+Job does not fail, and the keystone-operator does not replace a Job that has
+not ended, so Keystone would wait for it on the published image too. Once the
+Keystone has left the registry, the cleanup of `patch-image` therefore reads
+the Job every 5 s until it names an image outside `localhost:5001/` or has
+completed. While the Job runs an image of `localhost:5001/` and its pod waits
+on that pull, the cleanup deletes the Job and prints
+`NOTE: the pod of job/controlplane-keystone-db-sync waits on the pull of <image>; deleting the Job`.
+The keystone-operator then runs the Job on the published image. A pod that
+still pulls shows no such reason yet and is read again, and so is a Job the
+operator starts again on the registry's image from a cache that lags. A
+delete that fails prints
+`WARNING: deleting job/controlplane-keystone-db-sync failed; reading it again`,
+and the Job is read again. A Job that completed stays. When the budget runs
+out first, the cleanup fails with
+`ERROR: job/controlplane-keystone-db-sync runs <image> and has not completed after 600 s`.
 
 ## Tracking issue
 
@@ -153,13 +254,26 @@ Start (ControlPlane); bring that devstack up first` on a cluster without the
 ControlPlane `controlplane` in `openstack`. It runs every suite under
 `tests/e2e-custom-image/` with `tests/e2e/chainsaw-config.yaml`.
 
+The registry suite then reads `localhost/keystone:2026.1-custom1`, the image of
+step 9 of the guide, from the local Docker. It needs `curl`, and a Docker
+daemon on the machine that runs `kubectl`, which holds the port-forward. Run it
+from the root of the checkout as the workflow step does:
+
+```bash
+mkdir -p _output/reports
+chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-report-registry tests/e2e-custom-image-registry/
+```
+
 ## Unit tests
 
 - `tests/unit/ci/custom_image_workflow.bats` pins the triggers, the
   permissions, the concurrency group, the steps of the three jobs, the fork
-  guard and the `if:` of `report`. A copy with a top-level `issues: write`, a
-  copy whose `e2e` job drops the fork guard, and a copy whose infrastructure
-  step sets `CONTROLPLANE_OPERATORS: external` fail it.
+  guard and the `if:` of `report`. It pins the `if:`, the command and the
+  report name of `Run the registry suite`, which carries no
+  `continue-on-error` and no status function in its `if:`. A copy with a
+  top-level `issues: write`, a copy whose `e2e` job drops the fork guard, and a
+  copy whose infrastructure step sets `CONTROLPLANE_OPERATORS: external` fail
+  it.
 - `tests/unit/ci/custom_image_apply.bats` runs `apply.sh` of
   `constraint-override` in a scratch tree: the first run, the merged
   constraints after `scripts/apply-constraint-overrides.sh`, and the four
@@ -167,9 +281,24 @@ ControlPlane `controlplane` in `openstack`. It runs every suite under
   once `releases/2026.1/upper-constraints.txt` pins the example's version
   itself.
 - `tests/unit/ci/custom_image_suite.bats` pins the four steps of the suite and
-  the cleanup of `patch-image`, runs `old_keystone_pods` on a pod listing and
-  the `proof` script against a stub `kubectl`, and runs shellcheck over every
-  script of the suite and `lib.sh`.
+  the cleanup of `patch-image`, runs `old_keystone_pods` on a pod listing,
+  `wait_keystone_rollout` and `wait_keystone_left` against stubs of `kubectl`
+  and `sleep`, with a budget that runs out and a pod listing that keeps
+  failing, and the `proof` script against a stub `kubectl`. It runs
+  shellcheck over every script of the suite and `lib.sh`.
+- `tests/unit/ci/custom_image_registry_suite.bats` pins the eight steps of the
+  registry suite in order and the registry of `registry.yaml`, and fails with
+  `registry.yaml and hack/deploy-infra.sh pin different registry images` on a
+  copy with another digest. It runs `pushed_ref` on stub listings, and the
+  scripts and cleanups of the suite against stubs of `kubectl`, `docker`,
+  `curl` and `sleep`, with every refusal of `devstack`, `publish`, `proof` and
+  `rotation-pull`, the Docker configuration of every push, and the cleanup of
+  `patch-image` with and without a `db-sync` Job that waits on the pull, also
+  while its pod still pulls. It runs shellcheck over every script of the suite
+  and `lib.sh`, and checks that `make shellcheck` lints `lib.sh`.
+- `tests/unit/renovate/registry_image_custommanager.bats` checks that the
+  custom managers of both pin sites capture `registry`, its tag and its
+  digest, and that both `registry` package rules name both files.
 - `tests/unit/hack/e2e_custom_image_target.bats` runs `make e2e-custom-image`
   against stubs of `kubectl` and `chainsaw`: each preflight refuses with its
   message before the suites start, and with both passing, `chainsaw` runs
