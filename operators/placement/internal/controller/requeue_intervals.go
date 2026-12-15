@@ -4,13 +4,16 @@
 
 package controller
 
-import "time"
+import (
+	"time"
+
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+)
 
 // Placement-specific requeue intervals that no other operator shares.
-const (
-	// RequeueDatabaseWait is the interval for waiting on MariaDB CR readiness and
-	// db-sync Job completion before the database schema can be provisioned, and
-	// for holding the finalizer while the MariaDB CRs tear down. These operations
-	// are moderately slow, so a longer interval avoids unnecessary API churn.
-	RequeueDatabaseWait = 30 * time.Second
-)
+
+// RequeueDatabaseWait is the interval for waiting on MariaDB CR readiness and
+// db-sync Job completion before the database schema can be provisioned, and
+// for holding the finalizer while the MariaDB CRs tear down. These operations
+// are moderately slow, so a longer interval avoids unnecessary API churn.
+var RequeueDatabaseWait = commonreconcile.PollInterval(30 * time.Second)
