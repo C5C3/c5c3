@@ -43,6 +43,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
@@ -467,6 +468,13 @@ func planeGoneAtFirstRead() *interceptor.Funcs {
 	}
 }
 
+func TestKORCRequeueAfterDefault(t *testing.T) {
+	if polling.RunWithDefaults(t) {
+		return
+	}
+	NewGomegaWithT(t).Expect(korcRequeueAfter).To(Equal(10 * time.Second))
+}
+
 func TestOrderTeardown(t *testing.T) {
 	boom := errors.New("boom")
 	failingUpdate := interceptor.Funcs{
@@ -487,7 +495,7 @@ func TestOrderTeardown(t *testing.T) {
 	}{
 		{
 			name: "children remain with the plane present", withPlane: true, remaining: 2,
-			wantResult: ctrl.Result{RequeueAfter: 10 * time.Second},
+			wantResult: ctrl.Result{RequeueAfter: korcRequeueAfter},
 		},
 		{name: "nothing remains", withPlane: true, wantReleased: true},
 		{name: "a sweep error with the plane present", withPlane: true, sweepErr: boom, wantErr: true},

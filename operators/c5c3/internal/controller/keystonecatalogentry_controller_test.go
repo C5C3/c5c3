@@ -147,7 +147,7 @@ func TestKeystoneCatalogEntry_ProbesThenProjectsTheRows(t *testing.T) {
 
 	result, err := h.reconcile(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+	g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 	g.Expect(kceCondition(kceGet(t, h)).Reason).To(Equal(reasonProbingForCollision))
 
 	prefix := keystoneCatalogEntryRef(order, "").childPrefix()
@@ -163,7 +163,7 @@ func TestKeystoneCatalogEntry_ProbesThenProjectsTheRows(t *testing.T) {
 	g.Expect(h.mgmt.Update(ctx, probe)).To(Succeed())
 	result, err = h.reconcile(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+	g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 	g.Expect(kceCondition(kceGet(t, h)).Reason).To(Equal(conditionReasonWaitingForCatalog))
 
 	service := &orcv1alpha1.Service{}
@@ -232,7 +232,7 @@ func TestKeystoneCatalogEntry_CollisionProbe(t *testing.T) {
 			result, err := h.reconcile(context.Background())
 
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+			g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 			cond := kceCondition(kceGet(t, h))
 			g.Expect(cond.Reason).To(Equal(tc.wantReason))
 			g.Expect(cond.Message).To(ContainSubstring(tc.wantSub))
@@ -328,7 +328,7 @@ func TestKeystoneCatalogEntry_KORCOutcomes(t *testing.T) {
 			result, err := h.reconcile(context.Background())
 
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+			g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 			cond := kceCondition(kceGet(t, h))
 			g.Expect(cond.Reason).To(Equal(tc.wantReason))
 			g.Expect(cond.Message).To(ContainSubstring(tc.wantSub))
@@ -348,7 +348,7 @@ func TestKeystoneCatalogEntry_UndeclaredEndpointIsRemoved(t *testing.T) {
 
 	result, err := h.reconcile(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+	g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 	cond := kceCondition(kceGet(t, h))
 	g.Expect(cond.Reason).To(Equal(conditionReasonWaitingForCatalog))
 	g.Expect(cond.Message).To(ContainSubstring(internal + " the spec no longer declares are being removed"))

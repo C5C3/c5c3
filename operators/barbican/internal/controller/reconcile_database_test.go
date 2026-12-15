@@ -29,6 +29,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
@@ -524,6 +525,13 @@ func TestReconcileDatabase_InstalledReleasePromotedOnSuccess(t *testing.T) {
 	g.Expect(barbican.Annotations).To(HaveKey(dbJobUIDAnnotationKey("db-sync")))
 }
 
+func TestRequeueDBIndexWait_Default(t *testing.T) {
+	if polling.RunWithDefaults(t) {
+		return
+	}
+	NewGomegaWithT(t).Expect(RequeueDBIndexWait).To(Equal(5 * time.Second))
+}
+
 // TestReconcileDatabase_IndexJobRunsAfterDBSync walks the passes between a
 // completed db-sync and a completed db-index: the release is promoted at once,
 // so the clean-up and the release gate see the migration as done, while
@@ -542,7 +550,6 @@ func TestReconcileDatabase_IndexJobRunsAfterDBSync(t *testing.T) {
 
 		g.Expect(err).NotTo(HaveOccurred(), "pass %d", pass)
 		g.Expect(res.RequeueAfter).To(Equal(RequeueDBIndexWait), "pass %d", pass)
-		g.Expect(res.RequeueAfter).To(Equal(5*time.Second), "pass %d", pass)
 		cond := barbicanCondition(barbican, "DatabaseReady")
 		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse), "pass %d", pass)
 		g.Expect(cond.Reason).To(Equal(conditionReasonDBIndexInProgress), "pass %d", pass)
