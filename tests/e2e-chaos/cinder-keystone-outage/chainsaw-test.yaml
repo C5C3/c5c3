@@ -33,7 +33,7 @@
 # app.kubernetes.io/component: api, the API pods of this suite's Keystone and
 # nothing else (03-podchaos.yaml).
 #
-# Workload, on the network leg: the token and volume streams of
+# Workload, on the cinder leg: the token and volume streams of
 # ../lib/workload.sh against keystone-cinder-ks-outage and cinder-ks-outage.
 # The token stream fails from the PodChaos until the Keystone answers again;
 # the volume stream, which authenticates here and uses the /v3/{project_id}

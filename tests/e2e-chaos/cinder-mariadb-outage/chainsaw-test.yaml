@@ -30,7 +30,7 @@
 # the volume service keep their database, the reason ../neutron-mariadb-outage/
 # gives for narrowing to the API: one request path, one verdict.
 #
-# Workload, on the network leg: the noauth volume stream of ../lib/workload.sh
+# Workload, on the cinder leg: the noauth volume stream of ../lib/workload.sh
 # against cinder-db-chaos. The streams through the partitioned API fail while
 # it lasts, one record about every 16 s, because a request that reaches the
 # database waits until the workload's 15 s timeout or the operator's default

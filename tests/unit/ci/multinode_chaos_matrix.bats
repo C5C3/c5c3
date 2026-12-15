@@ -59,7 +59,7 @@ step_at() {
   got="$(grep -E '^ +tests/[^ ]+$' <<<"$entry" | sed 's/^ *//')"
   assert_eq "it runs exactly the health check and the suites, in order" "$want" "$got"
   for suite in ${MULTINODE_SUITES[@]+"${MULTINODE_SUITES[@]}"}; do
-    for leg in pod network ovn nova controlplane upgrade; do
+    for leg in pod network ovn nova controlplane upgrade cinder; do
       other="$(e2e_chaos_matrix_entry "$leg")"
       soft assert_not_contains "the ${leg} entry does not run ${suite}" "$other" "tests/e2e-chaos/${suite}"
     done
@@ -168,7 +168,7 @@ step_at() {
   assert_contains "the chassis of the leg get the OVN kernel modules" "$setup" \
     "WITH_OVN_KERNEL_MODULES: \${{ (matrix.suite == 'ovn' || matrix.suite == 'nova' || matrix.suite == 'multinode') && 'true' || '' }}"
   assert_contains "its Nova gets the shared broker" "$setup" \
-    "WITH_MESSAGING: \${{ (matrix.suite == 'network' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
+    "WITH_MESSAGING: \${{ (matrix.suite == 'cinder' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
   assert_contains "Chaos Mesh stays on for every leg" "$setup" 'WITH_CHAOS_MESH: "true"'
 }
 

@@ -30,7 +30,7 @@
 # volume-vol-kill-nfs1 of cinder-volume-kill; the API and the scheduler stay
 # up.
 #
-# Workload, on the network leg: the noauth volume stream of ../lib/workload.sh
+# Workload, on the cinder leg: the noauth volume stream of ../lib/workload.sh
 # against cinder-volume-kill. The cycle the kill meets fails, and so does every
 # cycle whose create or attach needs the volume service before the new pod has
 # started. The budget is an estimate of that window: no run has measured it

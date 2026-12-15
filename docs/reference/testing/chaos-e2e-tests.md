@@ -79,8 +79,8 @@ scales it back. `openbao-sealed` seals OpenBao in step 2 and unseals it in step
 one back. `cinder-upgrade-db-partition` applies its NetworkPolicies in step 2 and
 deletes them in step 5. The three node suites kill or freeze a worker in step 2
 and restore it in step 5, and `api-priority-preemption` scales an API up onto
-its full nodes. The suites of the `pod`, `network`, `ovn`, `nova`, `upgrade` and
-`multinode` matrix entries run in the namespace `openstack`. The eight of the
+its full nodes. The suites of the `pod`, `network`, `ovn`, `nova`, `upgrade`,
+`cinder` and `multinode` matrix entries run in the namespace `openstack`. The eight of the
 `controlplane` entry each bring up a ControlPlane in a short namespace of their
 own, `chaos-korc-out` and its siblings.
 `keystoneuser-rotation-keystone-outage` adds `chaos-ku-rot-tenant` for its
@@ -395,7 +395,7 @@ always exit 0. A local run pulls the Tempest image from GHCR unless
 
 Chaos tests run as a separate `e2e-chaos` GitHub Actions job in the CI workflow.
 The job runs on a pull request that changes a suite or carries the `ci:chaos`
-label, and every night against `main`. All seven of its matrix entries gate. See
+label, and every night against `main`. All eight of its matrix entries gate. See
 [CI Workflow: e2e-chaos](../ci-cd/ci-workflow.md#e2e-chaos) for full job
 documentation.
 
@@ -465,10 +465,13 @@ dispatched run never reports.
 
 **Runner budget:** D6 of #1386 gave the night ten runner hours, counted in
 measured self-hosted minutes. #1395 raised the budget to 720 minutes for the
-random run, and #1392 to 780 for the `multinode` entry. The seven job timeouts sum
-to 845 minutes and `build-e2e-images` adds a wall of 120. The scheduled nights of
+random run, and #1392 to 780 for the `multinode` entry. The eight job timeouts sum
+to 935 minutes and `build-e2e-images` adds a wall of 120. The scheduled nights of
 2026-11-01 and 2026-11-02 measured 574 and 591 minutes, and the `multinode` entry
-adds about 130. A night over 780 minutes files the budget issue above. The
+adds about 130. The nights of 2026-12-09 to 2026-12-14 measured 679 to 686
+minutes. The `cinder` entry adds the setup of a second cluster, about 20 minutes,
+which no night has measured yet. A night over 780 minutes files the budget issue
+above. The
 night also runs `e2e-brownfield-kolla`, whose minutes stay out of the budget.
 
 **Matrix entries and what they carry:** the `pod` entry runs the PodChaos suites
@@ -478,24 +481,13 @@ that need only the standalone stack, from `cert-manager-outage` to
 `mariadb-operator-cascading-failure`, and `fernet-rotation-operator-outage` of
 #1394. It deploys the horizon, glance, placement and barbican operators beside
 keystone. The `network` entry runs the
-NetworkChaos suites and every suite that needs the neutron, cinder or ovn
+NetworkChaos suites and every suite that needs the neutron or ovn
 operators: the four Neutron suites (`neutron-mariadb-outage`,
 `neutron-broker-outage`, `neutron-keystone-outage`, `neutron-operator-pod-kill`),
-`ovn-operator-pod-kill`, the database outages of Glance, Placement, Barbican and
-Cinder, `barbican-keystone-partition`, and `memcached-network-partition`. It therefore deploys the
+`ovn-operator-pod-kill`, the database outages of Glance, Placement and Barbican,
+`barbican-keystone-partition`, and `memcached-network-partition`. It therefore deploys the
 neutron-operator, the ovn-operator and the placement-operator alongside keystone,
-the last for `placement-mariadb-outage`. The seven Cinder suites
-(`cinder-operator-pod-kill`, `cinder-broker-outage`, `cinder-nfs-outage`,
-`cinder-keystone-outage`, `cinder-mariadb-outage`, `cinder-volume-pod-kill`,
-`cinder-broker-pod-kill`) run in that entry alone, so it deploys the
-cinder-operator into `cinder-system` as well and sets `WITH_NFS=true` and
-`WITH_MESSAGING=true` on the infrastructure bring-up: each of the seven attaches
-an NFS backend the operator mounts as an inline CSI volume, five of them take a
-vhost on the shared broker, and the two broker suites bring a RabbitmqCluster of
-their own. `cinder-operator-pod-kill`, `cinder-volume-pod-kill` and
-`cinder-broker-pod-kill` inject a `PodChaos` kill and `cinder-keystone-outage` a
-`pod-failure`; they run in this entry for its Cinder stack, and they gate there
-like every other suite. A `Dump diagnostic info (network leg)` step dumps the seven operator
+the last for `placement-mariadb-outage`. A `Dump diagnostic info (network leg)` step dumps the six operator
 namespaces of the entry with `OPERATOR_ONLY=1`, so a failed operator kill there
 keeps the operator logs in the job log. The `ovn` entry is the third one, on the `self-hosted`
 runners as well. It sets
@@ -552,7 +544,26 @@ backend, `cinder-upgrade-db-partition` takes a vhost on the shared broker, and
 `cinder-upgrade-broker-pod-kill` brings a RabbitmqCluster of its own. A
 `Dump diagnostic info (upgrade leg)` step dumps the cinder-operator.
 
-The `multinode` entry is the seventh, on the `self-hosted` runners. Its six suites
+The `cinder` entry is the seventh, on the `self-hosted` runners. Its seven suites
+(`cinder-operator-pod-kill`, `cinder-broker-outage`, `cinder-nfs-outage`,
+`cinder-keystone-outage`, `cinder-mariadb-outage`, `cinder-volume-pod-kill`,
+`cinder-broker-pod-kill`) ran in the `network` entry until #1883. There the 22
+suites took 104 to 112 minutes after 22 to 26 minutes of setup, and the entry
+ran into its 135-minute wall on four of the six nights from 2026-12-09 to
+2026-12-14. On top of the keystone and OVN stacks it loads `cinder-operator:dev`
+and `cinder:2026.1`, deploys the cinder-operator into `cinder-system`, and sets
+`WITH_NFS=true` and `WITH_MESSAGING=true` on the infrastructure bring-up: each of
+the seven attaches an NFS backend the operator mounts as an inline CSI volume,
+five of them take a vhost on the shared broker, and the two broker suites bring
+a RabbitmqCluster of their own. `cinder-operator-pod-kill`, `cinder-volume-pod-kill`
+and `cinder-broker-pod-kill` inject a `PodChaos` kill and `cinder-keystone-outage` a
+`pod-failure`; they run in this entry for its Cinder stack, and they gate there
+like every other suite. A `Dump diagnostic info (cinder leg)` step dumps the
+cinder-operator. The wall is 90 minutes: the `upgrade` entry, which loads the
+same stacks, reached its first suite after 22.5 minutes on the night of
+2026-12-14, and the seven suites took 36 minutes that night.
+
+The `multinode` entry is the eighth, on the `self-hosted` runners. Its six suites
 (`ovn-controller-pod-kill`, `ovn-northd-pod-kill`, `ovn-chassis-loss`,
 `api-priority-preemption`, `api-worker-loss`, `novacompute-node-loss`, in that
 order, the cheap ones first) fault a whole kind worker or the OVN data path
@@ -3002,7 +3013,7 @@ the same request.
 
 **Workload:** the `token` and `volume` streams against `keystone-cinder-ks-outage`
 and `cinder-ks-outage`, started in step 2 and judged in step 6 against `failures=400
-recovery=150s`, an estimate no run has measured yet. The suite runs in the `network`
+recovery=150s`, an estimate no run has measured yet. The suite runs in the `cinder`
 matrix entry. The token stream fails from the injection until Keystone answers
 again, and the `volume` stream fails once Cinder needs a token it has not cached.
 Every step from 2 to 6 dumps the workload in its catch block.
@@ -3340,7 +3351,7 @@ database-backed requests fail.
 
 **Workload:** the noauth `volume` stream against `cinder-db-chaos`, started before
 the partition and judged at the end against `failures=40 recovery=90s`, an estimate
-no run has measured yet. The suite runs in the `network` matrix entry. The streams
+no run has measured yet. The suite runs in the `cinder` matrix entry. The streams
 through the partitioned API fail about once every 16 seconds while it lasts, because
 a request that reaches the database waits until the workload's 15-second timeout or
 the operator's default socket timeouts, whichever ends first. Every step from the
@@ -3558,7 +3569,7 @@ check requires nothing transitional to remain.
 
 **Workload:** the noauth `volume` stream against `cinder-volume-kill`, started in
 step 1 and judged in step 5 against `failures=40 recovery=210s`, an estimate no run
-has measured yet. The suite runs in the `network` matrix entry. The cycle the kill
+has measured yet. The suite runs in the `cinder` matrix entry. The cycle the kill
 meets fails, and so does every cycle whose create or attach needs the volume service
 before the new pod has started. Every step from 1 to 5 dumps the workload in its
 catch block.
@@ -3614,7 +3625,7 @@ whose probes never touch the bus, does not restart.
 
 **Workload:** the noauth `volume` stream against `cinder-broker-kill`, started in
 step 2 and judged in step 6 against `failures=20 recovery=210s`, an estimate no run
-has measured yet. The suite runs in the `network` matrix entry. A create whose cast
+has measured yet. The suite runs in the `cinder` matrix entry. A create whose cast
 meets the missing broker does not reach `available` within the stream's 120 seconds.
 The scheduler drains the queued casts once it reconnects. A create it drops leaves
 its volume `creating`, which Cinder refuses to delete, and the consistency check

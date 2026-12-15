@@ -21,13 +21,15 @@
 # step's env block they find no NFS export and no broker, and without the cinder
 # arm of the chainsaw narrowing they run four at a time on a node that fits two.
 #
-# The e2e-chaos network leg carries the same kind of silence one job over. It
+# The e2e-chaos cinder leg carries the same kind of silence one job over. It
 # enumerates its test directories by hand, so a cinder chaos suite absent from
 # that list is lint-checked and never applied to a cluster, and the images, the
 # operator deploy and the same two infrastructure flags are the rest of what
 # those suites need: kind pulls nothing the run did not load, a Cinder whose
 # operator never deployed sits without status until the suite times out, and a
-# leg without the NFS export and the broker cannot bring one up at all.
+# leg without the NFS export and the broker cannot bring one up at all. The
+# seven suites left the network leg for a leg of their own (#1883), and a
+# cinder suite back on the network leg pushes that leg past its wall again.
 #
 # Three more filters decide what a pull request that leaves operators/cinder/
 # alone still runs. image_cinder is what puts the service image into
@@ -230,14 +232,16 @@ conf_value() {
     '[ "${OPERATOR}" = "neutron" ]'
 }
 
-@test "the e2e-chaos network leg runs the seven cinder chaos suites" {
+@test "the e2e-chaos cinder leg runs the seven cinder chaos suites" {
   # e2e-chaos enumerates test_dirs per leg (chainsaw's include/exclude-regex
   # flags are no-ops in v0.2.14), so a suite missing from the list is
   # lint-checked and never applied to a cluster.
   local entry
-  entry=$(e2e_chaos_matrix_entry network)
+  entry=$(e2e_chaos_matrix_entry cinder)
 
-  assert_not_empty "the network leg exists" "$entry"
+  assert_not_empty "the cinder leg exists" "$entry"
+  assert_eq "it runs nothing but the health check and the seven suites" "8" \
+    "$(grep -cE '^ +tests/' <<<"$entry")"
   assert_contains "it runs the operator pod-kill suite" "$entry" \
     "tests/e2e-chaos/cinder-operator-pod-kill"
   assert_contains "it runs the broker outage suite" "$entry" \
@@ -256,15 +260,15 @@ conf_value() {
   local load
   load=$(job_step e2e-chaos "Load E2E images")
   assert_contains "the leg pulls the cinder-operator image" "$load" \
-    "matrix.suite == 'network' && format('{0}/cinder-operator:dev', env.IMAGE_PREFIX)"
+    "matrix.suite == 'cinder' && format('{0}/cinder-operator:dev', env.IMAGE_PREFIX)"
   assert_contains "the leg pulls the cinder service image" "$load" \
-    "matrix.suite == 'network' && format('{0}/cinder:2026.1', env.IMAGE_PREFIX)"
+    "matrix.suite == 'cinder' && format('{0}/cinder:2026.1', env.IMAGE_PREFIX)"
 
   local kind_load
   kind_load=$(job_step e2e-chaos "Load cinder images into kind")
   assert_not_empty "both images reach the node" "$kind_load"
-  assert_contains "the load runs on the network leg alone" "$kind_load" \
-    "if: matrix.suite == 'network'"
+  assert_contains "the load runs on the cinder leg alone" "$kind_load" \
+    "if: matrix.suite == 'cinder'"
   assert_contains "the operator image is loaded" "$kind_load" \
     "kind load docker-image \"\${IMAGE_PREFIX}/cinder-operator:dev\""
   assert_contains "the service image is loaded" "$kind_load" \
@@ -281,15 +285,15 @@ conf_value() {
   local setup
   setup=$(job_step e2e-chaos "Setup E2E infrastructure")
   assert_contains "the chaos leg opts into the NFS stack" "$setup" \
-    "WITH_NFS: \${{ (matrix.suite == 'network' || matrix.suite == 'upgrade') && 'true' || '' }}"
+    "WITH_NFS: \${{ (matrix.suite == 'cinder' || matrix.suite == 'upgrade') && 'true' || '' }}"
   assert_contains "and into the shared broker" "$setup" \
-    "WITH_MESSAGING: \${{ (matrix.suite == 'network' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
+    "WITH_MESSAGING: \${{ (matrix.suite == 'cinder' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
 
   local deploy
   deploy=$(job_step e2e-chaos "Deploy cinder operator")
   assert_not_empty "the cinder-operator is deployed" "$deploy"
-  assert_contains "the deploy runs on the network leg alone" "$deploy" \
-    "if: matrix.suite == 'network'"
+  assert_contains "the deploy runs on the cinder leg alone" "$deploy" \
+    "if: matrix.suite == 'cinder'"
   assert_contains "it goes through the shared deploy script" "$deploy" \
     "run: hack/ci-deploy-operator.sh"
   assert_contains "it deploys the cinder operator" "$deploy" "OPERATOR: cinder"
@@ -301,6 +305,16 @@ conf_value() {
   assert_contains "it lands in its own Namespace" "$deploy" \
     "NAMESPACE: cinder-system"
 
+  # A diagnostics dump of its own reads cinder-system, where a failed
+  # cinder-operator-pod-kill leaves the operator log.
+  local dump
+  dump=$(job_step e2e-chaos "Dump diagnostic info (cinder leg)")
+  assert_not_empty "the leg dumps the cinder-operator Namespace" "$dump"
+  assert_contains "it dumps even when the suites failed" "$dump" \
+    "if: always() && matrix.suite == 'cinder'"
+  assert_contains "it hands the cinder operator to the dump script" "$dump" \
+    "OPERATOR=cinder OPERATOR_ONLY=1 hack/ci-dump-diagnostics.sh"
+
   # And the blocking pod leg stays out of it: no cinder suite runs there, so
   # it gains no NFS export, no broker and no cinder-operator.
   local pod_entry
@@ -308,6 +322,10 @@ conf_value() {
   assert_not_empty "the pod leg exists" "$pod_entry"
   assert_not_contains "the pod leg runs no cinder suite" "$pod_entry" \
     "tests/e2e-chaos/cinder-"
+  # Nor the network leg, whose 22 suites ran past its 135-minute wall while
+  # the seven cinder suites were among them.
+  assert_not_contains "the network leg runs no cinder suite" \
+    "$(e2e_chaos_matrix_entry network)" "tests/e2e-chaos/cinder-"
 }
 
 @test "a cinder chart change re-runs helm-validate" {

@@ -40,10 +40,10 @@ env:
 
 jobs:
   e2e-chaos:
-    # The split into seven matrix entries is kept so PodChaos, NetworkChaos,
+    # The split into eight matrix entries is kept so PodChaos, NetworkChaos,
     # the OVN datapath suite, the Nova stack, the ControlPlane suites, the
-    # Cinder release-upgrade suites and the node faults of the multinode
-    # entry each report on their own and run in parallel.
+    # Cinder release-upgrade suites, the Cinder stack and the node faults of
+    # the multinode entry each report on their own and run in parallel.
     #
     # test_dirs lists the per-suite test directories explicitly, so a new test
     # directory must be added to the appropriate suite below when introduced.
@@ -99,20 +99,13 @@ jobs:
               tests/e2e-chaos/barbican-openbao-outage
               tests/e2e-chaos/neutron-mariadb-outage
               tests/e2e-chaos/neutron-broker-outage
-              tests/e2e-chaos/cinder-operator-pod-kill
-              tests/e2e-chaos/cinder-broker-outage
-              tests/e2e-chaos/cinder-nfs-outage
               tests/e2e-chaos/neutron-keystone-outage
-              tests/e2e-chaos/cinder-keystone-outage
               tests/e2e-chaos/glance-mariadb-outage
               tests/e2e-chaos/placement-mariadb-outage
               tests/e2e-chaos/barbican-mariadb-outage
               tests/e2e-chaos/barbican-keystone-partition
-              tests/e2e-chaos/cinder-mariadb-outage
               tests/e2e-chaos/neutron-operator-pod-kill
               tests/e2e-chaos/ovn-operator-pod-kill
-              tests/e2e-chaos/cinder-volume-pod-kill
-              tests/e2e-chaos/cinder-broker-pod-kill
               tests/e2e-chaos/memcached-network-partition
           # ovn-southbound-outage kills the Southbound Pod and asserts the
           # chassis datapath keeps forwarding, so the leg needs the openvswitch
@@ -130,7 +123,7 @@ jobs:
           # agent on the node. novacompute-drain-compute-kill runs a
           # NovaCompute pool on the node behind an OVNChassis of its own, so
           # it runs last, after the metadata agent suite's chassis is gone. They get a leg of their own instead of widening
-          # the network leg, which carries the neutron, cinder and ovn suites.
+          # the network leg, which carries the neutron and ovn suites.
           # The metadata-agent suite needs the openvswitch and geneve modules,
           # as the ovn leg does.
           - suite: nova
@@ -168,6 +161,22 @@ jobs:
               tests/e2e/infrastructure/chaos-mesh-health
               tests/e2e-chaos/cinder-upgrade-db-partition
               tests/e2e-chaos/cinder-upgrade-broker-pod-kill
+          # The seven Cinder suites, split off the network entry (#1883):
+          # with them that entry took 22 to 26 minutes of setup and 104 to
+          # 112 of serial suites, and ran into its 135-minute wall. Each
+          # brings a Cinder of its own on the NFS export, five take a vhost
+          # of the shared broker, and the two broker suites bring a
+          # RabbitmqCluster of their own.
+          - suite: cinder
+            test_dirs: >-
+              tests/e2e/infrastructure/chaos-mesh-health
+              tests/e2e-chaos/cinder-operator-pod-kill
+              tests/e2e-chaos/cinder-broker-outage
+              tests/e2e-chaos/cinder-nfs-outage
+              tests/e2e-chaos/cinder-keystone-outage
+              tests/e2e-chaos/cinder-mariadb-outage
+              tests/e2e-chaos/cinder-volume-pod-kill
+              tests/e2e-chaos/cinder-broker-pod-kill
           # The suites of #1392 that fault a whole kind worker or the OVN data
           # path between nodes, on hack/kind-config-multinode.yaml: one
           # control-plane node and two workers. "Prepare the multinode leg"
@@ -190,7 +199,7 @@ jobs:
     runs-on: self-hosted
     # Allow for cluster setup, serial suite runs and a stalled suite's catch
     # and cleanup. A job timeout can kill Chainsaw before it writes JUnit.
-    timeout-minutes: ${{ matrix.suite == 'nova' && 170 || matrix.suite == 'multinode' && 160 || matrix.suite == 'network' && 135 || matrix.suite == 'controlplane' && 120 || matrix.suite == 'upgrade' && 80 || matrix.suite == 'ovn' && 45 || 135 }}
+    timeout-minutes: ${{ matrix.suite == 'nova' && 170 || matrix.suite == 'multinode' && 160 || matrix.suite == 'network' && 135 || matrix.suite == 'controlplane' && 120 || matrix.suite == 'cinder' && 90 || matrix.suite == 'upgrade' && 80 || matrix.suite == 'ovn' && 45 || 135 }}
     # The operators run the coverage-instrumented :cover images, which the
     # load steps fetch with operator-variant: cover, and
     # hack/ci-deploy-operator.sh gives each a counter volume and GOCOVERDIR.
@@ -294,11 +303,11 @@ jobs:
             # ovn-operator-pod-kill; the nova leg loads its own pair below.
             ${{ matrix.suite == 'network' && format('{0}/neutron-operator:dev', env.IMAGE_PREFIX) || '' }}
             ${{ matrix.suite == 'network' && format('{0}/neutron:2026.1', env.IMAGE_PREFIX) || '' }}
-            # The seven cinder suites run on the network leg alone. Each
+            # The seven cinder suites run on the cinder leg alone. Each
             # deploys a Cinder, so each needs the service image beside the
             # operator one.
-            ${{ matrix.suite == 'network' && format('{0}/cinder-operator:dev', env.IMAGE_PREFIX) || '' }}
-            ${{ matrix.suite == 'network' && format('{0}/cinder:2026.1', env.IMAGE_PREFIX) || '' }}
+            ${{ matrix.suite == 'cinder' && format('{0}/cinder-operator:dev', env.IMAGE_PREFIX) || '' }}
+            ${{ matrix.suite == 'cinder' && format('{0}/cinder:2026.1', env.IMAGE_PREFIX) || '' }}
             # The seven nova-stack suites run on the nova leg, and the
             # multinode leg brings up the same stack. The OVN pair above
             # already covers both legs (!= 'pod'), and the keystone, glance and
@@ -365,7 +374,7 @@ jobs:
           kind load docker-image "${IMAGE_PREFIX}/neutron-operator:dev" --name "${KIND_CLUSTER}"
           kind load docker-image "${IMAGE_PREFIX}/neutron:2026.1" --name "${KIND_CLUSTER}"
       - name: Load cinder images into kind
-        if: matrix.suite == 'network'
+        if: matrix.suite == 'cinder'
         run: |
           kind load docker-image "${IMAGE_PREFIX}/cinder-operator:dev" --name "${KIND_CLUSTER}"
           kind load docker-image "${IMAGE_PREFIX}/cinder:2026.1" --name "${KIND_CLUSTER}"
@@ -391,7 +400,7 @@ jobs:
         run: |
           kind load docker-image "${IMAGE_PREFIX}/c5c3-operator:dev" --name "${KIND_CLUSTER}"
       # The upgrade leg's Cinder pair and the 2026.2 image its patch moves to.
-      # The cinder step above is gated on the network leg, which never runs a
+      # The cinder step above is gated on the cinder leg, which never runs a
       # 2026.2 image.
       - name: Load upgrade leg images into kind
         if: matrix.suite == 'upgrade'
@@ -426,8 +435,8 @@ jobs:
           # novacompute-node-loss takes a vhost for its Nova, as the nova
           # leg's suites do. Empty elsewhere, where deploy-infra.sh keeps its
           # default of installing neither.
-          WITH_NFS: ${{ (matrix.suite == 'network' || matrix.suite == 'upgrade') && 'true' || '' }}
-          WITH_MESSAGING: ${{ (matrix.suite == 'network' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}
+          WITH_NFS: ${{ (matrix.suite == 'cinder' || matrix.suite == 'upgrade') && 'true' || '' }}
+          WITH_MESSAGING: ${{ (matrix.suite == 'cinder' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}
           # The controlplane leg prepares the ControlPlane path the way the
           # e2e-controlplane job does: the infrastructure overlay without the
           # standalone MariaDB, Memcached and shim ExternalSecrets, and the
@@ -563,14 +572,14 @@ jobs:
           OPERATOR: neutron
           IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/neutron-operator
           NAMESPACE: neutron-system
-      # The seven cinder suites run on the network leg alone, so the
+      # The seven cinder suites run on the cinder leg alone, so the
       # cinder-operator deploys there alone. Like the sibling operators it
       # lands in its own cinder-system namespace, not the script's
       # keystone-system default: that is where the Flux/deploy-infra path
       # installs it and where cinder-operator-pod-kill's pod selector and
       # PodChaos look.
       - name: Deploy cinder operator
-        if: matrix.suite == 'network'
+        if: matrix.suite == 'cinder'
         run: hack/ci-deploy-operator.sh
         env:
           OPERATOR: cinder
@@ -578,7 +587,7 @@ jobs:
           NAMESPACE: cinder-system
       # The upgrade leg's two Cinder suites. The name carries a suffix because
       # tests/lib/ci_yaml.sh returns the first step of an exact name, and the
-      # network leg's step above is pinned by its own.
+      # cinder leg's step above is pinned by its own.
       - name: Deploy cinder operator (upgrade leg)
         if: matrix.suite == 'upgrade'
         run: hack/ci-deploy-operator.sh
@@ -668,16 +677,21 @@ jobs:
           for op in nova placement glance ovn neutron; do
             OPERATOR="${op}" OPERATOR_ONLY=1 hack/ci-dump-diagnostics.sh
           done
-      # The same for the network leg, whose suites drive seven operators
-      # beyond keystone, three of them through an operator kill: a failed
-      # neutron-, ovn- or cinder-operator-pod-kill needs the operator logs in
-      # the job log.
+      # The same for the network leg, whose suites drive six operators
+      # beyond keystone, two of them through an operator kill: a failed
+      # neutron- or ovn-operator-pod-kill needs the operator logs in the job
+      # log.
       - name: Dump diagnostic info (network leg)
         if: always() && matrix.suite == 'network'
         run: |
-          for op in neutron ovn cinder placement glance barbican horizon; do
+          for op in neutron ovn placement glance barbican horizon; do
             OPERATOR="${op}" OPERATOR_ONLY=1 hack/ci-dump-diagnostics.sh
           done
+      # The cinder leg's cinder-operator, which cinder-operator-pod-kill
+      # kills: a failed kill needs the operator log in the job log.
+      - name: Dump diagnostic info (cinder leg)
+        if: always() && matrix.suite == 'cinder'
+        run: OPERATOR=cinder OPERATOR_ONLY=1 hack/ci-dump-diagnostics.sh
       # The controlplane leg's two operators beyond keystone: the c5c3-operator
       # in c5c3-system, and K-ORC at 500 lines, where the dump above keeps the
       # last 200.

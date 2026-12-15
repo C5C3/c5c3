@@ -46,7 +46,7 @@ step_if() {
     "$(grep -m1 -oE 'tests/e2e[^ ]*' <<<"$entry")"
   for suite in "${UPGRADE_SUITES[@]}"; do
     soft assert_contains "it runs ${suite}" "$entry" "tests/e2e-chaos/${suite}"
-    for leg in pod network ovn nova controlplane multinode; do
+    for leg in pod network ovn nova controlplane cinder multinode; do
       other="$(e2e_chaos_matrix_entry "$leg")"
       soft assert_not_contains "the ${leg} entry does not run ${suite}" "$other" "tests/e2e-chaos/${suite}"
     done
@@ -68,18 +68,18 @@ step_if() {
     soft assert_contains "and ${ref} reaches the kind node" "$load" \
       "kind load docker-image \"\${IMAGE_PREFIX}/${ref}\" --name \"\${KIND_CLUSTER}\""
   done
-  # The network leg runs no upgrade, so its cinder load stays on 2026.1.
-  assert_not_contains "the network leg's cinder load names no 2026.2 image" \
+  # The cinder leg runs no upgrade, so its cinder load stays on 2026.1.
+  assert_not_contains "the cinder leg's cinder load names no 2026.2 image" \
     "$(job_step e2e-chaos "Load cinder images into kind")" "cinder:2026.2"
 }
 
 @test "setup-e2e-infra installs the NFS export and the shared broker on the upgrade leg" {
   local setup
   setup="$(job_step e2e-chaos "Setup E2E infrastructure")"
-  assert_contains "WITH_NFS on the network and upgrade legs" "$setup" \
-    "WITH_NFS: \${{ (matrix.suite == 'network' || matrix.suite == 'upgrade') && 'true' || '' }}"
-  assert_contains "WITH_MESSAGING on the network, nova, upgrade and multinode legs" "$setup" \
-    "WITH_MESSAGING: \${{ (matrix.suite == 'network' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
+  assert_contains "WITH_NFS on the cinder and upgrade legs" "$setup" \
+    "WITH_NFS: \${{ (matrix.suite == 'cinder' || matrix.suite == 'upgrade') && 'true' || '' }}"
+  assert_contains "WITH_MESSAGING on the cinder, nova, upgrade and multinode legs" "$setup" \
+    "WITH_MESSAGING: \${{ (matrix.suite == 'cinder' || matrix.suite == 'nova' || matrix.suite == 'upgrade' || matrix.suite == 'multinode') && 'true' || '' }}"
   assert_contains "Chaos Mesh stays on for every leg" "$setup" 'WITH_CHAOS_MESH: "true"'
   assert_not_contains "the leg asks for no ControlPlane path" "$setup" "matrix.suite == 'upgrade' && 'external'"
 }
@@ -96,8 +96,8 @@ step_if() {
   assert_contains "it deploys the cinder operator" "$deploy" "OPERATOR: cinder"
   assert_contains "from the run's image" "$deploy" "IMAGE_REPO: \${{ env.IMAGE_PREFIX }}/cinder-operator"
   assert_contains "into cinder-system" "$deploy" "NAMESPACE: cinder-system"
-  # The network leg's step keeps its own condition.
-  assert_eq "the network leg's cinder deploy keeps its condition" "if: matrix.suite == 'network'" \
+  # The cinder leg's step keeps its own condition.
+  assert_eq "the cinder leg's cinder deploy keeps its condition" "if: matrix.suite == 'cinder'" \
     "$(step_if "Deploy cinder operator")"
 
   job="$(job_block e2e-chaos)"
