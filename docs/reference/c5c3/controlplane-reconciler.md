@@ -4113,11 +4113,14 @@ cluster on every pass:
    import, then the Region import, one kind per pass and only CRs this
    ControlPlane controls, each deleted with a UID precondition. Deleting an
    unmanaged CR leaves its row in the catalog.
-3. A snapshot and no imports: the managed Service, Region and one Endpoint per
-   snapshot entry are applied, each with `managedOptions.onDelete: detach`. An
-   interface without a resolved import gets no Endpoint. The Region carries
-   the snapshot's description until K-ORC adopted it, and
-   `spec.regionDescription` afterwards when that is set.
+3. A snapshot and no imports: the managed Service and Region are applied, and
+   once both are `Available`, one Endpoint per snapshot entry, each with
+   `managedOptions.onDelete: detach`. The Endpoints wait because K-ORC adopts
+   an endpoint row only while its Service and Region are `Available`, and
+   creates a second row when the last of them turns `Available` in the middle
+   of the Endpoint's reconcile. An interface without a resolved import gets no
+   Endpoint. The Region carries the snapshot's description until K-ORC adopted
+   it, and `spec.regionDescription` afterwards when that is set.
 
 Managed CRs without a snapshot rebuild it from their specs, so a lost status
 never imports again what is already promoted. A terminal K-ORC error on a
@@ -4128,7 +4131,7 @@ managed CR reports `CatalogFailed` and deletes nothing further.
 | an import is unresolved | False | `CatalogPromotionInProgress` | requeue 10s; names the imports, and no import is deleted until then |
 | the snapshot is recorded | False | `CatalogPromotionInProgress` | requeue 10s |
 | imports are being deleted | False | `CatalogPromotionInProgress` | requeue 10s; names the imports of the kind being deleted |
-| a managed CR is not yet Available | False | `CatalogPromotionInProgress` | requeue 10s |
+| a managed CR is not yet Available | False | `CatalogPromotionInProgress` | requeue 10s; no Endpoint is applied until the Service and the Region are Available |
 | a managed CR reports a terminal K-ORC error | False | `CatalogFailed` | requeue 10s |
 | applying a managed CR fails | False | `ServiceError` \| `RegionError` \| `EndpointError` | returns the error |
 | every managed CR Available | True | `CatalogRegistered` | "the adopted identity Service, region {region} and {n} Endpoint(s) are managed K-ORC CRs that detach on delete, and Available" |
