@@ -4,10 +4,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify the shape of .github/workflows/custom-image.yaml, the nightly that
-# builds the custom keystone image of docs/guides/build-a-custom-service-image.md
-# and deploys it on the Quick Start (ControlPlane):
+# builds the custom keystone images of
+# docs/guides/build-a-custom-service-image.md and
+# docs/guides/add-a-private-ca-to-a-service-image.md and deploys them on the
+# Quick Start (ControlPlane):
 #   - the triggers (a 04:30 UTC schedule, workflow_dispatch, and pull_request
-#     on the workflow, the examples, the two guides, the registry suite, the
+#     on the workflow, the examples, the three guides, the registry suite, the
 #     scripts the flow runs, the helpers of tests/lib/ that verify_keystone.sh
 #     sources and none other, and the build inputs of the keystone image of
 #     2026.1), top-level permissions of contents: read alone, a concurrency
@@ -15,16 +17,20 @@
 #     the shell of every run step, KIND_CLUSTER and no kind pin of its own,
 #     no operator path or GHCR login of its own;
 #   - job build: the fork guard, ubuntu-latest, a 120-minute wall, no
-#     permissions of its own, the one matrix row, and its twelve steps in
-#     order with the guide's commands, the image uploaded for one day, and no
-#     step that may fail without failing the job;
+#     permissions of its own, fail-fast: false with the constraint-override
+#     and the private-ca rows, and its thirteen steps in order with the
+#     guide's commands; the lock steps and the version proof run only on a
+#     row with a distribution, the CA proof only on the private-ca row; the
+#     image and the example's stand-in/ are uploaded for one day, and no
+#     step may fail without failing the job;
 #   - job e2e: after build, the fork guard, self-hosted, a 75-minute wall,
-#     its ten steps in order, with WITH_CONTROLPLANE and WITH_CONTROLPLANE_CR
-#     as the only env of the infrastructure step, the registry suite of
-#     docs/guides/run-a-custom-service-image.md after the example's suite on
-#     the constraint-override row only, with a report of its own and no
-#     status function, the diagnostics under failure(), the JUnit report
-#     under always() and the cluster deletion last under always();
+#     the matrix of build, its ten steps in order, with WITH_CONTROLPLANE
+#     and WITH_CONTROLPLANE_CR as the only env of the infrastructure step,
+#     the registry suite of docs/guides/run-a-custom-service-image.md after
+#     the example's suite on the constraint-override row only, with a
+#     report of its own and no status function, the diagnostics under
+#     failure(), the JUnit report under always() and the cluster deletion
+#     last under always();
 #   - job report: after build and e2e, only for a scheduled run with a result
 #     other than success, on ubuntu-latest with a 5-minute wall, the only
 #     holder of issues: write, and the six inputs of hack/ci-report-red-run.sh
@@ -55,6 +61,7 @@ SETUP_STEP="Setup E2E infrastructure"
 REPORT_STEP="Report the red night"
 FORK_GUARD="    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork != true"
 MATRIX="    strategy:
+      fail-fast: false
       matrix:
         include:
           - example: constraint-override
@@ -62,7 +69,13 @@ MATRIX="    strategy:
             release: \"2026.1\"
             tag: 2026.1-custom1
             distribution: werkzeug
-            version: 3.1.8"
+            version: 3.1.8
+          - example: private-ca
+            service: keystone
+            release: \"2026.1\"
+            tag: 2026.1-ca1"
+# The if: of the steps that read the distribution of a row.
+WITH_DISTRIBUTION="        if: matrix.distribution != ''"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -92,6 +105,7 @@ check_triggers() {
       - 'tests/e2e-custom-image/**'
       - 'docs/guides/build-a-custom-service-image.md'
       - 'docs/guides/run-a-custom-service-image.md'
+      - 'docs/guides/add-a-private-ca-to-a-service-image.md'
       - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
@@ -147,9 +161,9 @@ check_build_job() {
   assert_contains "it runs on ubuntu-latest" "$job" "    runs-on: ubuntu-latest"
   assert_contains "its wall is 120 minutes" "$job" "    timeout-minutes: 120"
   assert_not_contains "it widens no permission of the top level" "$job" "    permissions:"
-  assert_contains "its matrix holds the constraint-override example" "$job" "$MATRIX"
+  assert_contains "its matrix holds both examples and lets each row run to its end" "$job" "$MATRIX"
   assert_not_contains "no step may fail without failing the job" "$job" "continue-on-error"
-  assert_eq "its twelve steps, in order" \
+  assert_eq "its thirteen steps, in order" \
     "actions/checkout
 cachix/install-nix-action
 Apply the example
@@ -160,6 +174,7 @@ Verify the image contract
 Check the option catalog
 Run the unit tests
 Prove the change in the image
+Prove the CA in the image
 Tag and save the image
 Upload the image" "$(step_heads "$wf" build)"
 
@@ -175,11 +190,13 @@ Upload the image" "$(step_heads "$wf" build)"
   assert_contains "and the change is staged for the flake" "$step" "git add -A"
 
   step="$(CI_YAML="$wf" job_step build "Regenerate the lock")"
-  assert_contains "the lock is regenerated in the lock-tools shell" "$step" \
+  assert_contains "the lock is regenerated on a row with a distribution" "$step" "$WITH_DISTRIBUTION"
+  assert_contains "in the lock-tools shell" "$step" \
     'nix develop .#lock-tools --command bash hack/nix-lock.sh "$MATRIX_SERVICE" "$MATRIX_RELEASE"'
   assert_contains "and staged" "$step" "git add -A"
 
   step="$(CI_YAML="$wf" job_step build "Check the lock")"
+  assert_contains "the lock is checked on a row with a distribution" "$step" "$WITH_DISTRIBUTION"
   assert_contains "the check reads the uv.lock of the service and release" "$step" \
     '"nix/locks/${MATRIX_RELEASE}/${MATRIX_SERVICE}/uv.lock"'
   assert_contains "and fails unless it pins the example's version" "$step" \
@@ -203,10 +220,20 @@ Upload the image" "$(step_heads "$wf" build)"
     'nix build ".#checks.x86_64-linux.${MATRIX_SERVICE}-${MATRIX_RELEASE//./_}-tests" --print-build-logs'
 
   step="$(CI_YAML="$wf" job_step build "Prove the change in the image")"
+  assert_contains "the version is proved on a row with a distribution" "$step" "$WITH_DISTRIBUTION"
   assert_contains "the proof reads the distribution's version in the image" "$step" \
     "python -c \"import importlib.metadata as m; print(m.version('\${MATRIX_DISTRIBUTION}'))\""
   assert_contains "and fails on another version" "$step" \
     '::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} carries ${MATRIX_DISTRIBUTION} ${got}, not ${MATRIX_VERSION}'
+
+  step="$(CI_YAML="$wf" job_step build "Prove the CA in the image")"
+  assert_contains "the CA is proved on the private-ca row only" "$step" \
+    "        if: matrix.example == 'private-ca'"
+  assert_contains "with stores.py in the image and the CA file on stdin" "$step" \
+    'docker run --rm -i "${MATRIX_SERVICE}:${MATRIX_RELEASE}" \
+            python -c "$(cat tests/e2e-custom-image/private-ca/stores.py)" <nix/extra-ca-certificates.crt; then'
+  assert_contains "and fails when a store lacks it" "$step" \
+    '::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} does not carry nix/extra-ca-certificates.crt in both CA stores'
 
   step="$(CI_YAML="$wf" job_step build "Tag and save the image")"
   assert_contains "the image is tagged for the kind node" "$step" \
@@ -218,7 +245,9 @@ Upload the image" "$(step_heads "$wf" build)"
   assert_not_empty "with a SHA-pinned upload-artifact" \
     "$(grep -E '^        uses: actions/upload-artifact@[0-9a-f]{40} # v[0-9]' <<<"$step")"
   assert_contains "named after the example" "$step" 'name: custom-image-${{ matrix.example }}'
-  assert_contains "holding the saved image" "$step" "path: custom-image.tar"
+  assert_contains "holding the saved image and the example's stand-in" "$step" '          path: |
+            custom-image.tar
+            tests/e2e-custom-image/${{ matrix.example }}/stand-in/'
   assert_contains "kept one day" "$step" "retention-days: 1"
   assert_contains "and an upload without the file fails" "$step" "if-no-files-found: error"
 }

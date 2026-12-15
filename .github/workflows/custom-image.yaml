@@ -9,18 +9,27 @@ name: Custom image
 # image, check it, and deploy it on the Quick Start (ControlPlane). Every row
 # of the matrix is one worked example under tests/e2e-custom-image/<example>/,
 # with an apply.sh that makes the change and a Chainsaw suite that deploys
-# the image.
+# the image. The constraint-override row is the example of that guide, the
+# private-ca row the one of docs/guides/add-a-private-ca-to-a-service-image.md.
 #
 # The build job runs the guide's commands on a GitHub-hosted runner, with the
 # Nix setup of the nix-lock-check job of build-images.yaml. It does not reuse
 # the unprivileged nixos/nix container of build-e2e-images, because
-# hack/nix-lock.sh has never run there. It regenerates the lock, checks that
-# the lock pins the example's version, builds the image, runs the image
-# contract check, the option catalog check and the upstream unit tests,
-# proves the version in the image, and hands the image tagged
-# localhost/<service>:<tag> to the e2e job as an artifact kept one day. A
-# lock regeneration or a check that fails fails the job before the upload,
-# and the e2e job does not run.
+# hack/nix-lock.sh has never run there. On a row with a distribution it
+# regenerates the lock, checks that the lock pins the example's version, and
+# after the build proves the version in the image; the private-ca row moves
+# no Python distribution and proves the CA in both CA stores of the image
+# with the example's stores.py instead. Every row builds the image, runs the
+# image contract check, the option catalog check and the upstream unit
+# tests, and hands the image tagged localhost/<service>:<tag> to the e2e job
+# as an artifact kept one day. The artifact also carries the example's
+# stand-in/, which the private-ca suite needs: the certificate and key of a
+# throwaway endpoint whose CA the image trusts. The key of that CA is gone
+# when stand-in.sh ends. A lock regeneration or a check that fails fails
+# the job before the upload, and the e2e job does not run.
+#
+# Both jobs set fail-fast: false, so a red row cancels no other row. The e2e
+# job still starts only after every build row is green.
 #
 # The e2e job brings up the Quick Start (ControlPlane) on its own kind
 # cluster, on self-hosted like every e2e job: deploy-infra runs with
@@ -48,7 +57,7 @@ name: Custom image
 # reports.
 #
 # The pull_request trigger runs the flow for a change to the workflow, the
-# examples, the registry suite, the two guides, the scripts it runs, or a
+# examples, the registry suite, the three guides, the scripts it runs, or a
 # build input of the keystone image of 2026.1, so a change that breaks a
 # fork turns its own pull request red and updates the guide and the example
 # in the same pull request. A fork's pull request does not run the jobs.
@@ -69,6 +78,7 @@ name: Custom image
       - 'tests/e2e-custom-image/**'
       - 'docs/guides/build-a-custom-service-image.md'
       - 'docs/guides/run-a-custom-service-image.md'
+      - 'docs/guides/add-a-private-ca-to-a-service-image.md'
       - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
@@ -115,6 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
+      fail-fast: false
       matrix:
         include:
           - example: constraint-override
@@ -123,6 +134,10 @@ jobs:
             tag: 2026.1-custom1
             distribution: werkzeug
             version: 3.1.8
+          - example: private-ca
+            service: keystone
+            release: "2026.1"
+            tag: 2026.1-ca1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -139,6 +154,7 @@ jobs:
           bash "tests/e2e-custom-image/${MATRIX_EXAMPLE}/apply.sh"
           git add -A
       - name: Regenerate the lock
+        if: matrix.distribution != ''
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
           MATRIX_RELEASE: ${{ matrix.release }}
@@ -146,6 +162,7 @@ jobs:
           nix develop .#lock-tools --command bash hack/nix-lock.sh "$MATRIX_SERVICE" "$MATRIX_RELEASE"
           git add -A
       - name: Check the lock
+        if: matrix.distribution != ''
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
           MATRIX_RELEASE: ${{ matrix.release }}
@@ -182,6 +199,7 @@ jobs:
           MATRIX_RELEASE: ${{ matrix.release }}
         run: nix build ".#checks.x86_64-linux.${MATRIX_SERVICE}-${MATRIX_RELEASE//./_}-tests" --print-build-logs
       - name: Prove the change in the image
+        if: matrix.distribution != ''
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
           MATRIX_RELEASE: ${{ matrix.release }}
@@ -195,6 +213,20 @@ jobs:
             exit 1
           fi
           echo "${MATRIX_SERVICE}:${MATRIX_RELEASE} carries ${MATRIX_DISTRIBUTION} ${MATRIX_VERSION}"
+      # stores.py of the private-ca example compares the certificates of
+      # nix/extra-ca-certificates.crt with the system bundle and the
+      # cacert.pem of certifi in the image.
+      - name: Prove the CA in the image
+        if: matrix.example == 'private-ca'
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+        run: |
+          if ! docker run --rm -i "${MATRIX_SERVICE}:${MATRIX_RELEASE}" \
+            python -c "$(cat tests/e2e-custom-image/private-ca/stores.py)" <nix/extra-ca-certificates.crt; then
+            echo "::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} does not carry nix/extra-ca-certificates.crt in both CA stores"
+            exit 1
+          fi
       - name: Tag and save the image
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
@@ -207,7 +239,13 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: custom-image-${{ matrix.example }}
-          path: custom-image.tar
+          # With two paths the artifact keeps the paths below the workspace,
+          # so Download the image restores both in place. The stand-in/ of
+          # an example that has none matches nothing, which is no error
+          # while custom-image.tar matches.
+          path: |
+            custom-image.tar
+            tests/e2e-custom-image/${{ matrix.example }}/stand-in/
           retention-days: 1
           if-no-files-found: error
 
@@ -217,6 +255,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 75
     strategy:
+      fail-fast: false
       matrix:
         include:
           - example: constraint-override
@@ -225,6 +264,10 @@ jobs:
             tag: 2026.1-custom1
             distribution: werkzeug
             version: 3.1.8
+          - example: private-ca
+            service: keystone
+            release: "2026.1"
+            tag: 2026.1-ca1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
