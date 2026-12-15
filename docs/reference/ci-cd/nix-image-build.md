@@ -867,6 +867,21 @@ example in the same pull request. The project makes no compatibility promise
 for the input files across commits of `main`. The repository has no release
 and no tag, so a fork follows `main`.
 
+Every Python service image carries two CA stores. The system bundle
+`/etc/ssl/certs/ca-certificates.crt` is the `pkgs.dockerTools.caCertificates`
+that `nix/lib/fhs-layout.nix` links into the FHS façade, from nixpkgs'
+`nss-cacert`. The `cacert.pem` of `certifi` sits in the venv, and `requests`
+and `keystoneauth1` read it and never the system bundle. No variable of the
+image points one store at the other, and the build takes no additional CA as
+an input.
+[Add a Private CA to an OpenStack Service Image](../../guides/add-a-private-ca-to-a-service-image.md)
+carries a diff on `nix/lib/fhs-layout.nix` and `nix/lib/python-env.nix` that
+adds the certificates of `nix/extra-ca-certificates.crt` to both stores. The
+system bundle then changes in every image that uses the façade: the Python
+service images, tempest, backup-shifter, keystone-federation-proxy and ovn.
+The `certifi` change reaches every venv that holds `certifi`. The images of
+`nix/lib/static-image.nix` and the operator images stay as they are.
+
 ## Renovate
 
 Renovate's `nix` manager re-locks the five inputs of `flake.lock` through

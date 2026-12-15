@@ -78,6 +78,7 @@ regenerates after the change:
 | [Unit tests left out of a run](../reference/ci-cd/nix-image-build.md#unit-tests) | `releases/<release>/test-excludes/<service>.txt` | nothing |
 | [System packages, files and state directories](../reference/ci-cd/nix-image-build.md#service-images) | `images/<service>/image.nix` | nothing |
 | [The nixpkgs revision](../reference/ci-cd/nix-image-build.md#flake-layout) | `flake.lock` | nothing; every image rebuilds |
+| [An additional CA certificate](./add-a-private-ca-to-a-service-image.md) | `nix/extra-ca-certificates.crt` and the diff on `nix/lib/fhs-layout.nix` and `nix/lib/python-env.nix` | nothing; every image rebuilds |
 
 `nix/locks/` is derived and never edited by hand. `releases/<release>/upper-constraints.txt`
 is the upstream copy, and a branch changes it only through the override file.
@@ -312,6 +313,8 @@ vulnerability scans for it, stay with the team that builds it.
 
 - [Run a Custom OpenStack Service Image](./run-a-custom-service-image.md): the
   registry, the pull credentials and the digest pin for this image.
+- [Add a Private CA to an OpenStack Service Image](./add-a-private-ca-to-a-service-image.md):
+  the CA of an organization in both CA stores of the images of a branch.
 - [Nix Image Build](../reference/ci-cd/nix-image-build.md): the flake, the
   locks, and the build and unit-test attributes.
 - [Container Images](../reference/ci-cd/container-images.md): the release
