@@ -59,6 +59,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -7789,6 +7790,9 @@ func TestIntegration_DedicatedNamespaces(t *testing.T) {
 // observedGeneration included, which the reap waits for.
 func TestIntegration_ErrorTracking_DedicatedNamespace(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
+	if polling.RunWithDefaults(t) {
+		return
+	}
 	g := NewGomegaWithT(t)
 
 	// Without a Secret event the next pass is a timed one: infraRequeueAfter (15s)

@@ -38,6 +38,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/multicluster"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -499,13 +500,13 @@ func TestReconcile_missingCertificate(t *testing.T) {
 			tc.breakIt(h)
 
 			result := h.reconcile()
-			h.g.Expect(result.Stop.RequeueAfter).To(Equal(15*time.Second), "no Deployment is created without a certificate")
+			h.g.Expect(result.Stop.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling), "no Deployment is created without a certificate")
 			h.expectCondition(metav1.ConditionFalse, tc.reason, tc.message)
 
 			h.deploy(keystone, Rendering{}, true)
 			result = h.reconcile()
 			h.g.Expect(result.Stop.IsZero()).To(BeTrue(), "the pipeline goes on for a Deployment that serves clear text")
-			h.g.Expect(result.Recheck.RequeueAfter).To(Equal(15 * time.Second))
+			h.g.Expect(result.Recheck.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
 			h.g.Expect(result.Listeners[0]).To(Equal(Rendering{}))
 			h.expectCondition(metav1.ConditionFalse, tc.reason, tc.message)
 			if tc.wantDNSNames != nil {
@@ -831,7 +832,7 @@ func TestReconcile_threeListeners(t *testing.T) {
 	h.expectCondition(metav1.ConditionTrue, ReasonListenerTLSReady, "")
 	h.rollOut("nova")
 	h.params.Listeners[2].Disabled = false
-	h.g.Expect(h.reconcile().Stop.RequeueAfter).To(Equal(15*time.Second), "the console proxy waits for its certificate")
+	h.g.Expect(h.reconcile().Stop.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling), "the console proxy waits for its certificate")
 	h.issue("nova-novncproxy", "certificate")
 	result = h.reconcile()
 	h.g.Expect(result.Listeners[2].Mode).To(Equal(ModeTLS))

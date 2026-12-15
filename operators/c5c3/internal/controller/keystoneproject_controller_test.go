@@ -94,7 +94,7 @@ func TestKeystoneProject_ProbesThenProjectsTheManagedProject(t *testing.T) {
 
 	result, err := h.reconcile(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+	g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 	g.Expect(kpCondition(kpGet(t, h)).Reason).To(Equal(reasonProbingForCollision))
 
 	prefix := keystoneProjectRef(order, "").childPrefix()
@@ -111,7 +111,7 @@ func TestKeystoneProject_ProbesThenProjectsTheManagedProject(t *testing.T) {
 
 	result, err = h.reconcile(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+	g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 	g.Expect(kpCondition(kpGet(t, h)).Reason).To(Equal(reasonKeystoneProjectWaiting),
 		"the project is registered but not yet Available")
 
@@ -185,7 +185,7 @@ func TestKeystoneProject_CollisionProbe(t *testing.T) {
 			result, err := h.reconcile(context.Background())
 
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+			g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 			cond := kpCondition(kpGet(t, h))
 			g.Expect(cond.Reason).To(Equal(tc.wantReason))
 			g.Expect(cond.Message).To(ContainSubstring(tc.wantSub))
@@ -257,7 +257,7 @@ func TestKeystoneProject_KORCOutcomes(t *testing.T) {
 			result, err := h.reconcile(context.Background())
 
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(result.RequeueAfter).To(Equal(10 * time.Second))
+			g.Expect(result.RequeueAfter).To(Equal(korcRequeueAfter))
 			g.Expect(kpCondition(kpGet(t, h)).Reason).To(Equal(tc.wantReason))
 		})
 	}
