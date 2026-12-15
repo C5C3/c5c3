@@ -169,13 +169,11 @@ docker tag keystone:2026.1 localhost/keystone:2026.1-custom1
 The tag starts with the OpenStack release, `YYYY.N`, and may carry a suffix
 after a dash, because the operators read the release from the tag
 ([`ImageSpec`](../reference/keystone/keystone-crd.md#imagespec)).
-`2026.1-custom1` names release 2026.1. For a registry of your own, push the
-image, then set `repository: <registry>/<path>/keystone`, `tag: 2026.1-<suffix>`
-and the pushed `digest: sha256:...` together. The tag names the release and the
-digest decides what runs, so a re-pushed tag cannot change the running image
-([Pinning the Image by Digest](../reference/keystone/keystone-upgrade-flow.md#pinning-the-image-by-digest)).
-A kind-loaded image keeps the tag alone, because kind does not resolve a loaded
-image by digest.
+`2026.1-custom1` names release 2026.1.
+[Run a Custom OpenStack Service Image](./run-a-custom-service-image.md)
+publishes the image to a registry of your own, pins it by digest and gives the
+pods pull credentials. A kind-loaded image keeps the tag alone, because kind
+does not resolve a loaded image by digest.
 
 ### 10. Load and deploy
 
@@ -306,11 +304,14 @@ kubectl exec -n openstack deploy/keystone -c keystone -- python -c "import impor
 
 ## What stays with the team that builds
 
-Publishing the image to a registry, signing it, and producing SBOMs and
-vulnerability scans for it stay with the team that builds it.
+[Run a Custom OpenStack Service Image](./run-a-custom-service-image.md)
+publishes the image to a registry. Signing it, and producing SBOMs and
+vulnerability scans for it, stay with the team that builds it.
 
 ## See also
 
+- [Run a Custom OpenStack Service Image](./run-a-custom-service-image.md): the
+  registry, the pull credentials and the digest pin for this image.
 - [Nix Image Build](../reference/ci-cd/nix-image-build.md): the flake, the
   locks, and the build and unit-test attributes.
 - [Container Images](../reference/ci-cd/container-images.md): the release
