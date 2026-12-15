@@ -1800,6 +1800,11 @@ the phase Jobs on `repository:tag` whatever digest is pinned.
 | `digest` | `string` | No (at least one of `tag`/`digest`) | Immutable content digest (e.g., `sha256:<64 hex>`). Must match `Pattern` (`^sha256:[a-f0-9]{64}$`). Without a `tag` beside it, release tracking and upgrades are off. |
 | `pullPolicy` | `corev1.PullPolicy` | No | `imagePullPolicy` of every container that runs this image. `Enum=Always;IfNotPresent;Never`, schema-only: a CRD older than the operator prunes the field before a webhook sees it, so no webhook twin exists. Empty resolves in the order below, and no webhook writes a default. |
 
+No field names an image pull secret. A pod takes its pull secret from its
+ServiceAccount, as
+[Run a Custom OpenStack Service Image](../../guides/run-a-custom-service-image.md#_4-give-the-pods-pull-credentials)
+shows.
+
 #### Pull policy resolution
 
 The operator resolves the pull policy of each container when it renders the
