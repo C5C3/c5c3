@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A registry that demands credentials, for docs/guides/run-a-custom-service-image.md
+# and the suite beside this file. It stands in for the registry of a team
+# and holds nothing but the image the guide pushes.
+#
+# The pod uses the host network and listens on 127.0.0.1:5001 of the kind
+# node. Docker and containerd speak plain HTTP to a registry on localhost
+# only, and the kind node starts containerd without a registry config_path
+# (hack/ci-create-kind-cluster.sh), so localhost:5001 is the one name that
+# works on the node and, through kubectl port-forward, on the workstation,
+# without a TLS certificate or a new cluster. Port 5001 leaves the 5000 that
+# macOS occupies free. The stand-in fits a single-node devstack only: a pod
+# on another node finds no registry on its own loopback.
+#
+# The readiness probe connects from the kubelet, which shares the node's
+# loopback; an HTTP probe would read the 401 of /v2/ as a failure. Apart from
+# the host network the pod runs restricted: as nobody, without a service
+# account token, privilege escalation or capabilities, with a read-only root
+# filesystem and the RuntimeDefault seccomp profile. The registry writes
+# under /var/lib/registry only.
+#
+# The image is the pin of REGISTRY_CACHE_IMAGE in hack/deploy-infra.sh.
+# Renovate moves both pins in one pull request, and
+# tests/unit/ci/custom_image_registry_suite.bats fails when they differ.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: registry
+---
+# The user devstack with the password devstack-pull, written once with
+#   docker run --rm --entrypoint htpasswd httpd:2.4-alpine -Bbn devstack devstack-pull
+# The registry accepts bcrypt lines only. The password is public on purpose:
+# the registry listens on the loopback of a devstack node.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: registry-htpasswd
+  namespace: registry
+type: Opaque
+stringData:
+  htpasswd: |
+    devstack:$2y$05$5XQ7upUijPPgLyIOw0BZ4.kHit0xWQ4Z7v99pXmvsPCyey.tg97AW
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry
+  namespace: registry
+  labels:
+    app: registry
+spec:
+  replicas: 1
+  # A second pod could not bind the port of the first on the same node.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: registry
+  template:
+    metadata:
+      labels:
+        app: registry
+    spec:
+      hostNetwork: true
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: registry
+        image: registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+        env:
+        - name: REGISTRY_HTTP_ADDR
+          value: 127.0.0.1:5001
+        - name: REGISTRY_AUTH
+          value: htpasswd
+        - name: REGISTRY_AUTH_HTPASSWD_REALM
+          value: devstack
+        - name: REGISTRY_AUTH_HTPASSWD_PATH
+          value: /auth/htpasswd
+        readinessProbe:
+          tcpSocket:
+            host: 127.0.0.1
+            port: 5001
+          periodSeconds: 5
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        # The memory limit leaves room for the page cache that a push of
+        # about 1 GB charges to the container.
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 512Mi
+        volumeMounts:
+        - name: htpasswd
+          mountPath: /auth
+          readOnly: true
+        - name: data
+          mountPath: /var/lib/registry
+      volumes:
+      - name: htpasswd
+        secret:
+          secretName: registry-htpasswd
+      - name: data
+        emptyDir: {}

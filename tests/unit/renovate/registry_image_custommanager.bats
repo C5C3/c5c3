@@ -4,12 +4,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Verify renovate.json declares a customManagers entry that targets the
-# REGISTRY_CACHE_IMAGE pin in hack/deploy-infra.sh (#564), plus the paired
-# packageRules:
+# REGISTRY_CACHE_IMAGE pin in hack/deploy-infra.sh (#564), a second one that
+# targets the same image in tests/e2e-custom-image-registry/registry.yaml, the
+# devstack registry of docs/guides/run-a-custom-service-image.md, plus the
+# paired packageRules:
 #   - the docker-datasource matchStrings regex captures the current image's
 #     depName, tag (currentValue) AND digest (currentDigest)
+#   - the regex of the second manager captures the same depName, tag and
+#     digest from the image line of registry.yaml
 #   - packageRules disable major bumps and automerge minor/patch/digest with a
-#     3-day minimumReleaseAge (mirroring the flux-operator pattern)
+#     3-day minimumReleaseAge (mirroring the flux-operator pattern), and name
+#     both files, so the two pins share the major lock and the group and move
+#     in one pull request
 #
 # This is the regression test the check-renovate-coverage skill (R6) requires
 # for every customManager. It does NOT run renovate-config-validator itself —
@@ -22,6 +28,7 @@ load '../../lib/bats/common'
 
 RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 DEPLOY_INFRA_FILE="$PROJECT_ROOT/hack/deploy-infra.sh"
+FIXTURE="tests/e2e-custom-image-registry/registry.yaml"
 
 # The distribution-registry image is a bare Docker Hub official image, so its
 # Renovate depName/packageName is just "registry" (matching the repo's existing
@@ -113,4 +120,49 @@ setup() {
     "true" "$(jq -r '(.matchUpdateTypes // []) | index("digest") != null' <<<"$minor_rule")"
   assert_eq "minor/patch registry-cache image rule waits minimumReleaseAge=3 days" \
     "3 days" "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
+
+  assert_eq "the major rule names the registry of the custom image suite" \
+    "true" "$(jq -r --arg f "$FIXTURE" '(.matchFileNames // []) | index($f) != null' <<<"$major_rule")"
+  assert_eq "and so does the minor/patch rule, so both pins move in one group" \
+    "true" "$(jq -r --arg f "$FIXTURE" '(.matchFileNames // []) | index($f) != null' <<<"$minor_rule")"
+}
+
+# --- Test 3: a second customManager reads the same image in registry.yaml ---
+@test "customManagers regex captures the registry image of the custom image suite" {
+  require_tool jq perl
+
+  local entry
+  entry="$(jq -c '.customManagers[]
+    | select(.datasourceTemplate == "docker")
+    | select((.managerFilePatterns // []) | join(",") | contains("e2e-custom-image-registry"))' \
+    "$RENOVATE_FILE")"
+  if [ -z "$entry" ]; then
+    fail "no docker-datasource customManagers entry for $FIXTURE"
+  fi
+  assert_eq "managerFilePatterns names registry.yaml alone" \
+    '["/tests/e2e-custom-image-registry/registry\\.yaml$/"]' "$(jq -c '.managerFilePatterns' <<<"$entry")"
+  assert_eq "versioningTemplate is docker" "docker" "$(jq -r '.versioningTemplate' <<<"$entry")"
+
+  # The pin of deploy-infra.sh, split into tag and digest.
+  local pin tag digest line match_string captured
+  pin="$(sed -n 's/^REGISTRY_CACHE_IMAGE="registry:\(.*\)"$/\1/p' "$DEPLOY_INFRA_FILE")"
+  tag="${pin%%@*}"
+  digest="${pin#*@}"
+  assert_eq "hack/deploy-infra.sh pins registry 2.8.3" "2.8.3" "$tag"
+
+  line="$(grep -E '^ *image: registry:' "$PROJECT_ROOT/$FIXTURE")"
+  assert_not_empty "registry.yaml names the registry image" "$line"
+  match_string="$(jq -r '.matchStrings[0]' <<<"$entry")"
+  captured="$(REGEX="$match_string" LINE="$line" perl -e '
+    my $re = $ENV{REGEX}; my $l = $ENV{LINE};
+    if ($l =~ /$re/) {
+      print "depName=$+{depName}\n";
+      print "currentValue=$+{currentValue}\n";
+      print "currentDigest=$+{currentDigest}\n";
+    }
+  ')"
+  assert_eq "the regex captures the pin of deploy-infra.sh from registry.yaml" \
+    "depName=${CACHE_PACKAGE}
+currentValue=${tag}
+currentDigest=${digest}" "$captured"
 }
