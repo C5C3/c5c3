@@ -32,10 +32,7 @@ package controller
 
 import (
 	"context"
-	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"testing"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
@@ -56,29 +53,13 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
-	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/c5c3/internal/testutil"
 )
-
-// runWithDefaultPolling isolates watch tests from the accelerated test process.
-func runWithDefaultPolling(t *testing.T) bool {
-	t.Helper()
-	if os.Getenv(commonreconcile.PollIntervalLimitEnv) == "" {
-		return false
-	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$")
-	cmd.Env = append(os.Environ(), commonreconcile.PollIntervalLimitEnv+"=")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("test with default polling: %v\n%s", err, output)
-	}
-	t.Logf("test with default polling:\n%s", output)
-	return true
-}
 
 // TestSetupWithManager_AllControllersStart registers the production
 // ControlPlaneReconciler, CredentialRotationReconciler and
@@ -530,7 +511,7 @@ func TestRabbitMQVhostSetup_StartsWithoutTopologyCRDs(t *testing.T) {
 // mappers' exactness is pinned by their unit tests.
 func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
-	if runWithDefaultPolling(t) {
+	if polling.RunWithDefaults(t) {
 		return
 	}
 	g := NewGomegaWithT(t)
@@ -647,7 +628,7 @@ func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 // label predicate are pinned by their unit tests.
 func TestControlPlaneSetup_ProjectedChildStatusReEnqueues(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
-	if runWithDefaultPolling(t) {
+	if polling.RunWithDefaults(t) {
 		return
 	}
 
