@@ -1,0 +1,134 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# An HTTPS endpoint whose certificate the stand-in CA of stand-in.sh signed,
+# for docs/guides/add-a-private-ca-to-a-service-image.md and the suite beside
+# this file. It stands in for an endpoint of an organization that a service
+# calls, at https://private-ca-endpoint.openstack.svc/.
+#
+# The certificate and key come from the Secret private-ca-endpoint-tls, which
+# kubectl create secret tls makes from stand-in/endpoint.crt and
+# stand-in/endpoint.key; the repository commits no private key, so no
+# manifest holds it. server.py answers every GET with 200 and the body ok,
+# and exits on SIGTERM.
+# It runs in the published keystone image, which the devstack has already
+# pulled. The pod runs restricted: as the openstack user of the image,
+# without a service account token, privilege escalation or capabilities,
+# with a read-only root filesystem and the RuntimeDefault seccomp profile.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: private-ca-endpoint
+  namespace: openstack
+  labels:
+    app: private-ca-endpoint
+data:
+  server.py: |
+    import http.server
+    import signal
+    import ssl
+    import sys
+
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/tls/tls.crt", "/tls/tls.key")
+    server = http.server.ThreadingHTTPServer(("", 8443), Handler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    # python is PID 1 of the container, and the kernel drops a SIGTERM that
+    # PID 1 has no handler for; without this line the pod stops only at the
+    # SIGKILL after the grace period, and the restart of the endpoint step
+    # waits for it.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    server.serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: private-ca-endpoint
+  namespace: openstack
+  labels:
+    app: private-ca-endpoint
+spec:
+  replicas: 1
+  # A restart stops the old pod before the new one starts, so no pod with
+  # the certificate of an earlier stand-in answers behind the Service.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: private-ca-endpoint
+  template:
+    metadata:
+      labels:
+        app: private-ca-endpoint
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 42424
+        runAsGroup: 42424
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: server
+        image: ghcr.io/c5c3/keystone:2026.1
+        imagePullPolicy: IfNotPresent
+        command: ["python", "/srv/server.py"]
+        ports:
+        - name: https
+          containerPort: 8443
+        readinessProbe:
+          tcpSocket:
+            port: 8443
+          periodSeconds: 2
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: server
+          mountPath: /srv
+          readOnly: true
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+      volumes:
+      - name: server
+        configMap:
+          name: private-ca-endpoint
+      - name: tls
+        secret:
+          secretName: private-ca-endpoint-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: private-ca-endpoint
+  namespace: openstack
+  labels:
+    app: private-ca-endpoint
+spec:
+  selector:
+    app: private-ca-endpoint
+  ports:
+  - name: https
+    port: 443
+    targetPort: 8443

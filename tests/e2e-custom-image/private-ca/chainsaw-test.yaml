@@ -1,0 +1,279 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for docs/guides/add-a-private-ca-to-a-service-image.md.
+# It runs the guide's steps on the Quick Start (ControlPlane) devstack:
+#   - the ControlPlane controlplane in openstack reports KeystoneReady, and
+#     the stand-in of apply.sh is there;
+#   - endpoint.yaml serves HTTPS at private-ca-endpoint.openstack.svc with
+#     the certificate the stand-in CA signed, from the Secret
+#     private-ca-endpoint-tls that the step makes from stand-in/;
+#   - urllib, requests and keystoneauth1 of the published Keystone refuse the
+#     endpoint for its unknown CA;
+#   - 00-patch-image.yaml points services.keystone.image at
+#     localhost/keystone:2026.1-ca1, the Deployment controlplane-keystone
+#     rolls it out, and KeystoneReady is True;
+#   - the three clients of the changed image answer 200, and with one of the
+#     two CA stores replaced by an empty file the clients that read that
+#     store, and only they, are refused.
+# clients.py makes every call and prints one line per client. The steps
+# compare its stdout alone and print its stderr on a failure.
+#
+# Chainsaw runs the cleanups when the test ends, in reverse step order:
+# Keystone returns to the published image first, then the endpoint and its
+# Secret go, so a local run leaves the devstack as it found it.
+#
+# The suite expects the changed image in the kind node and the stand-in
+# beside this file whose CA the image trusts. The build job of
+# .github/workflows/custom-image.yaml runs apply.sh and builds the image, and
+# the e2e job gets both from its artifact; locally, follow the guide up to
+# its kind load.
+#
+# ── devstack-named, concurrent: false ─────────────────────────────────
+# The suite patches the devstack's own ControlPlane, so it uses the names
+# that devstack produces. It lives outside tests/e2e/, runs alone on a
+# cluster of its own and never joins the parallel suite pool.
+#
+# Every script sets its own timeout, because the configuration's exec
+# timeout of 30s would cut the waits short. Chainsaw runs a script in the
+# suite directory, and the rollout script and the cleanup of patch-image
+# source the helpers of the constraint-override example from there as
+# ../constraint-override/lib.sh.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: custom-image-private-ca
+spec:
+  namespace: openstack
+  concurrent: false
+  timeouts:
+    cleanup: 12m
+  steps:
+  # ── Step 1: The devstack and the stand-in are there ──────────────────
+  # A cluster without the ControlPlane, or a checkout without the stand-in
+  # whose CA the image trusts, fails here, before anything is created or
+  # patched; the script says so at once instead of after the assert's wait.
+  - name: devstack
+    try:
+    - script:
+        timeout: 30s
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl get controlplane controlplane -n openstack >/dev/null || {
+            echo "ERROR: the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first"
+            exit 1
+          }
+          for file in ca.crt endpoint.crt endpoint.key; do
+            if [ ! -f "stand-in/$file" ]; then
+              echo "ERROR: stand-in/$file is missing; run apply.sh and build the image first"
+              exit 1
+            fi
+          done
+    - assert:
+        timeout: 15m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+  # ── Step 2: Start the endpoint ───────────────────────────────────────
+  # Guide step 5. The Secret is applied, so an endpoint left from a walk
+  # through the guide takes the certificate of the current stand-in, and the
+  # restart makes its pod load it. Once the rollout has finished, the script
+  # waits up to 60 s inside controlplane-keystone for the Service name to
+  # resolve and accept a connection, so the refused step cannot read a
+  # Service that kube-proxy or the cluster DNS does not route yet as a
+  # refusal. The cleanup deletes the endpoint and its Secret.
+  - name: endpoint
+    try:
+    - script:
+        timeout: 3m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl create secret tls private-ca-endpoint-tls -n openstack \
+            --cert=stand-in/endpoint.crt --key=stand-in/endpoint.key \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl apply -f endpoint.yaml
+          kubectl rollout restart deploy/private-ca-endpoint -n openstack
+          kubectl rollout status deploy/private-ca-endpoint -n openstack --timeout=90s
+          reach='
+          import socket, sys, time
+          deadline = time.monotonic() + 60
+          while True:
+              try:
+                  socket.create_connection(("private-ca-endpoint.openstack.svc", 443), timeout=2).close()
+                  break
+              except OSError as exc:
+                  if time.monotonic() > deadline:
+                      sys.exit(str(exc))
+                  time.sleep(1)
+          '
+          if ! out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            python -c "$reach" 2>&1)"; then
+            echo "ERROR: private-ca-endpoint.openstack.svc:443 accepted no connection from controlplane-keystone within 60 s:"
+            printf '%s\n' "$out"
+            exit 1
+          fi
+          echo "OK: private-ca-endpoint.openstack.svc:443 accepts connections from controlplane-keystone"
+    catch:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl get pods -n openstack -l app=private-ca-endpoint -o wide 2>&1 || true
+          kubectl describe deploy/private-ca-endpoint -n openstack 2>&1 || true
+          kubectl logs deploy/private-ca-endpoint -n openstack --tail=40 2>&1 || true
+    cleanup:
+    - script:
+        timeout: 3m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl delete -f endpoint.yaml --ignore-not-found --timeout=120s
+          kubectl delete secret private-ca-endpoint-tls -n openstack --ignore-not-found
+  # ── Step 3: The published image refuses the endpoint ─────────────────
+  # Guide step 6. Each client must be refused for the unknown CA. Any other
+  # output fails the step: a DNS failure, a refused connection, an expired
+  # certificate or a wrong host name proves nothing, and a Keystone that
+  # already trusts the CA was left on a changed image by an earlier run.
+  - name: refused
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          # clients.py exits 1 when a client is refused, which is the result
+          # this step expects.
+          rc=0
+          out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
+          want="$(printf '%s refused: unable to get local issuer certificate\n' urllib requests keystoneauth1)"
+          if [ "$rc" -ne 1 ] || [ "$out" != "$want" ]; then
+            echo "ERROR: the running image did not refuse the endpoint for its unknown CA; go back to the published image first:"
+            printf '%s\n' "$out"
+            cat "$err"
+            exit 1
+          fi
+          echo "OK: urllib, requests and keystoneauth1 of controlplane-keystone refuse the endpoint for its unknown CA"
+  # ── Step 4: Point Keystone at the changed image ──────────────────────
+  # Guide step 7. Chainsaw's patch registers nothing for deletion, because
+  # the ControlPlane belongs to the devstack. The cleanup runs when the test
+  # ends and is the guide's "Go back to the published image". It waits for
+  # the Deployment to leave the changed image before the rollout, so the
+  # rollout status cannot read the old ReplicaSet as done
+  # (wait_keystone_left of the constraint-override example). Both waits
+  # share one budget of 600 s, inside the script's timeout.
+  - name: patch-image
+    try:
+    - patch:
+        file: 00-patch-image.yaml
+    cleanup:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ../constraint-override/lib.sh
+          kubectl patch controlplane controlplane -n openstack --type merge \
+            -p '{"spec":{"services":{"keystone":{"image":null}}}}'
+          wait_keystone_left localhost/keystone:2026.1-ca1 600
+  # ── Step 5: The Deployment runs the changed image ────────────────────
+  # The script waits for the image in the pod template, the rollout, and
+  # the old pods to go (wait_keystone_rollout of the constraint-override
+  # example), so the kubectl exec of the later steps cannot pick an old pod
+  # that is still terminating. A missing image shows in the catch as
+  # ErrImagePull or ImagePullBackOff.
+  - name: rollout
+    try:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ../constraint-override/lib.sh
+          wait_keystone_rollout localhost/keystone:2026.1-ca1 600
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+    catch:
+    - script:
+        timeout: 1m
+        content: |
+          kubectl get pods -n openstack -o wide 2>&1 || true
+          kubectl describe deploy/controlplane-keystone -n openstack 2>&1 || true
+          kubectl get events -n openstack --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+  # ── Step 6: Every client of the changed image trusts the CA ──────────
+  # The Verification command of the guide.
+  - name: proof
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          rc=0
+          out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
+          if [ "$rc" -ne 0 ] || [ "$out" != "$(printf '%s 200\n' urllib requests keystoneauth1)" ]; then
+            echo "ERROR: controlplane-keystone does not trust the CA with every client:"
+            printf '%s\n' "$out"
+            cat "$err"
+            exit 1
+          fi
+          echo "OK: urllib, requests and keystoneauth1 of controlplane-keystone trust the CA"
+  # ── Step 7: Each client reads the store the guide names ──────────────
+  # With SSL_CERT_FILE on an empty file, the system bundle is out of reach,
+  # and urllib alone must be refused. With REQUESTS_CA_BUNDLE on it, the
+  # cacert.pem of certifi is, and requests and keystoneauth1 alone must be
+  # refused. Each line of clients.py counts as "<name> 200" or
+  # "<name> refused", whatever the reason.
+  - name: stores
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          # knock_out <variable> <want> — run clients.py with the variable
+          # on /dev/null and fail unless the reduced lines are <want>.
+          # clients.py exits 1 when a client is refused, which is the result
+          # each run expects.
+          knock_out() {
+            local rc=0 out got
+            out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+              env "$1=/dev/null" python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
+            got="$(awk '$2 == "refused:" { $0 = $1 " refused" } { print }' <<<"$out")"
+            if [ "$rc" -ne 1 ] || [ "$got" != "$2" ]; then
+              echo "ERROR: the CA stores are not read as documented:"
+              echo "with $1=/dev/null, clients.py exited $rc and printed:"
+              printf '%s\n' "$out"
+              cat "$err"
+              exit 1
+            fi
+            echo "OK: with $1=/dev/null, $(paste -sd, - <<<"$got")"
+          }
+          knock_out SSL_CERT_FILE "$(printf '%s\n' 'urllib refused' 'requests 200' 'keystoneauth1 200')"
+          knock_out REQUESTS_CA_BUNDLE "$(printf '%s\n' 'urllib 200' 'requests refused' 'keystoneauth1 refused')"

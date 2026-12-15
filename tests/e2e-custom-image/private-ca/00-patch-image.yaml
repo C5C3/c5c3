@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Points the Keystone of the Quick Start (ControlPlane) at the image of
+# docs/guides/add-a-private-ca-to-a-service-image.md, which trusts the CA of
+# nix/extra-ca-certificates.crt. The guide applies it with
+# `kubectl patch --type merge --patch-file`, the suite with Chainsaw's patch.
+# No registry serves the image, so the pull policy keeps the node from asking
+# one for it.
+# region patch
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane
+  namespace: openstack
+spec:
+  services:
+    keystone:
+      image:
+        repository: localhost/keystone
+        tag: "2026.1-ca1"
+        pullPolicy: IfNotPresent
+# endregion patch
