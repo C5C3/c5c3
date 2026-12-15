@@ -1387,9 +1387,21 @@ fi
 // database and grants SELECT; a fresh session of the account must then get
 // ERROR 1142 for a write. On every source node it ends the sessions of the
 // account that predate the revoke: a session whose id is below the id of a
-// connection opened on that node right after the revoke. An idle session
-// without a transaction ends at once, the rest are polled every 200 ms and
-// ended 30 s after the revoke; the nodes share that deadline.
+// connection opened on that node right after the revoke. A session that has
+// been idle for 200 ms, without a transaction, ends at once, the rest are
+// polled every 200 ms and ended 30 s after the revoke; the nodes share that
+// deadline.
+//
+// The check and the KILL of a session are one statement, so no client round
+// trip lies between them. Keystone tests a pooled connection when it takes
+// it (pool_pre_ping) and replaces one that ended in the pool, so the end of
+// a session that rests in the pool costs no request. A KILL that reaches a
+// session in use ends its request with error 2013, which Keystone answers
+// with 503. A session that passed that test a moment ago and has yet to send
+// its statement is idle and without a transaction as well, which is why the
+// check asks for 200 ms of idle time. MariaDB has no KILL that depends on
+// the state of its target: a session taken into use between the check and
+// the KILL inside the statement still loses its request.
 const databaseMoveFreezeScript = `
 addr="$SOURCE_HOST:$SOURCE_PORT"
 db=$(sql_id "$SOURCE_DATABASE")
@@ -1422,19 +1434,20 @@ case $out in
     ;;
 esac
 
-# end_session NODE ID ends session ID on NODE; a session that already ended is fine.
+# end_session NODE ID FORCE ends session ID on NODE in one statement: with
+# FORCE 0 only when the server reports it idle for 200 ms and outside a
+# transaction at that moment, with FORCE 1 in any state. A session that is in
+# use again, or that already ended (ERROR 1094), is fine.
 end_session() {
-  local out
-  if ! out=$(src_sql "$1" "KILL CONNECTION $2" 2>&1); then
-    case $out in
-      *"ERROR 1094"*) return 0 ;;
-      *)
-        printf '%s\n' "$out" >&2
-        return 1
-        ;;
-    esac
+  local idle ended
+  idle="(SELECT COUNT(*) FROM information_schema.INNODB_TRX t WHERE t.trx_mysql_thread_id = $2) = 0"
+  idle="$idle AND (SELECT COUNT(*) FROM information_schema.PROCESSLIST p WHERE p.ID = $2 AND p.COMMAND = 'Sleep' AND p.TIME_MS >= 200) = 1"
+  ended=$(MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb --skip-ssl -h "${1%:*}" -P "${1##*:}" \
+    -u "$SOURCE_ADMIN_USER" -N -B --delimiter=// \
+    -e "BEGIN NOT ATOMIC DECLARE EXIT HANDLER FOR 1094 BEGIN END; IF $3 = 1 OR ($idle) THEN KILL CONNECTION $2; SELECT $2; END IF; END//")
+  if [ -n "$ended" ]; then
+    echo "ended session $2 of $KEYSTONE_DB_USER on $1"
   fi
-  echo "ended session $2 of $KEYSTONE_DB_USER on $1"
 }
 
 IFS=, read -r -a nodes <<<"$SOURCE_NODES"
@@ -1456,7 +1469,7 @@ for i in "${!nodes[@]}"; do
     fi
     while IFS=$'\t' read -r id command trx; do
       if { [ "$command" = Sleep ] && [ "$trx" = 0 ]; } || [ "$SECONDS" -ge "$deadline" ]; then
-        end_session "$node" "$id"
+        end_session "$node" "$id" "$((SECONDS >= deadline))"
       fi
     done <<<"$rows"
     sleep 0.2

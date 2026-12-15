@@ -39,7 +39,10 @@ const (
 // A target pod answers with the options of a move target unless it has a
 // target-options fixture. A processlist fixture is emptied by its first read
 // (the sessions ended on their own), or with processlist.stays by a KILL that
-// succeeds. sleep advances SECONDS by 10 instead of waiting.
+// succeeds. The statement of end_session is answered as the server runs it:
+// with FORCE 0 it leaves a session alone while the fixture kill.in-use
+// exists, ERROR 1094 leaves the statement without an error, and a session it
+// ends is printed. sleep advances SECONDS by 10 instead of waiting.
 const moveScriptStub = `
 sleep() {
   SECONDS=$((SECONDS + 10))
@@ -144,9 +147,19 @@ respond() {
         : >"$STUB/fixtures/$host/processlist"
       fi
       ;;
-    'KILL CONNECTION '*)
+    'BEGIN NOT ATOMIC DECLARE EXIT HANDLER FOR 1094 BEGIN END; IF '*)
+      local id=${sql##*KILL CONNECTION } force=${sql#*BEGIN END; IF }
+      id=${id%%;*}
+      force=${force%% *}
+      if [ "$force" = 0 ] && [ -e "$STUB/fixtures/$host/kill.in-use" ]; then
+        return 0
+      fi
+      if grep -qs 'ERROR 1094' "$STUB/fixtures/$host/kill.fail"; then
+        return 0
+      fi
       answer "$host" kill || return 1
-      printf '%s %s\n' "$host" "${sql#KILL CONNECTION }" >>"$STUB/killed"
+      printf '%s %s\n' "$host" "$id" >>"$STUB/killed"
+      echo "$id"
       if [ -e "$STUB/fixtures/$host/processlist.stays" ]; then
         : >"$STUB/fixtures/$host/processlist"
       fi
@@ -664,9 +677,9 @@ func TestDatabaseMoveChannelCheckScript_MaxLag(t *testing.T) {
 
 // TestDatabaseMoveFreezeScript pins the freeze: every entry of the Keystone
 // account loses its writes, a fresh session must get ERROR 1142, and sessions
-// from before the revoke are ended on every node: an idle one at once, a busy
-// one 30 s after the revoke unless it ended on its own, and a session still
-// open 60 s after the revoke fails the freeze.
+// from before the revoke are ended on every node: an idle one at once, in the
+// statement that checks it, a busy one 30 s after the revoke unless it ended
+// on its own, and a session still open 60 s after the revoke fails the freeze.
 func TestDatabaseMoveFreezeScript(t *testing.T) {
 	source := func() map[string]map[string]string {
 		f := healthyMoveSource()
@@ -685,6 +698,35 @@ func TestDatabaseMoveFreezeScript(t *testing.T) {
 				"REVOKE ALL PRIVILEGES ON `keystone`.* FROM 'keystone'@'10.%'; GRANT SELECT ON `keystone`.* TO 'keystone'@'10.%'\n"))
 		g.Expect(run.output).To(ContainSubstring("a fresh session of keystone is refused writes"))
 		g.Expect(run.killed).To(Equal("db.brownfield 42\n"))
+	})
+	t.Run("the check and the KILL of a session are one statement", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		f := source()
+		f["db.brownfield"]["processlist"] = "42\tSleep\t0\n"
+		run := runMoveScript(t, databaseMoveFreezeScript, moveScriptEnv("Replication"), f, "")
+		g.Expect(run.exit).To(BeZero(), run.output)
+		// A KILL in a client call of its own reaches a session that Keystone
+		// took from its pool after the listing, in the middle of a request.
+		g.Expect(run.argv).NotTo(ContainSubstring("-e KILL CONNECTION"))
+		g.Expect(run.argv).To(ContainSubstring("--delimiter=// -e BEGIN NOT ATOMIC DECLARE EXIT HANDLER FOR 1094 BEGIN END; " +
+			"IF 0 = 1 OR ((SELECT COUNT(*) FROM information_schema.INNODB_TRX t WHERE t.trx_mysql_thread_id = 42) = 0 " +
+			"AND (SELECT COUNT(*) FROM information_schema.PROCESSLIST p WHERE p.ID = 42 AND p.COMMAND = 'Sleep' " +
+			"AND p.TIME_MS >= 200) = 1) THEN KILL CONNECTION 42; SELECT 42; END IF; END//\n"))
+		g.Expect(run.output).To(ContainSubstring("ended session 42 of keystone on db.brownfield:3307"))
+	})
+	t.Run("a session in use again at its KILL stays until the deadline", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		f := source()
+		f["db.brownfield"]["processlist"] = "42\tSleep\t0\n"
+		f["db.brownfield"]["processlist.stays"] = ""
+		f["db.brownfield"]["kill.in-use"] = ""
+		run := runMoveScript(t, databaseMoveFreezeScript, moveScriptEnv("Replication"), f, "")
+		g.Expect(run.exit).To(BeZero(), run.output)
+		g.Expect(strings.Count(run.argv, "IF 0 = 1 OR ")).To(BeNumerically(">=", 3),
+			"the session is checked on every poll until 30 s after the revoke")
+		g.Expect(strings.Count(run.argv, "IF 1 = 1 OR ")).To(Equal(1), "the deadline ends it in any state")
+		g.Expect(run.killed).To(Equal("db.brownfield 42\n"))
+		g.Expect(strings.Count(run.output, "ended session 42 of keystone")).To(Equal(1))
 	})
 	t.Run("a session that still writes fails the freeze", func(t *testing.T) {
 		g := NewGomegaWithT(t)
