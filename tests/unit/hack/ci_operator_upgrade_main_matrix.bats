@@ -133,8 +133,8 @@ calls_for() {
   run_matrix "$script"
   [ "$RC" -eq 0 ] || echo "$OUT"
   assert_eq "the script exits 0" "0" "$RC"
-  assert_eq "operators names keystone and nova in glob order" \
-    '{"operator":["keystone","nova"]}' "$(output operators)"
+  assert_eq "nova and keystone run on separate clusters" \
+    '{"operator":["nova","keystone"]}' "$(output operators)"
   assert_eq "has-operators is true" "true" "$(output has-operators)"
   assert_eq "keystone's :dev ref maps to the digest of its sha tag" \
     "$P/keystone-operator@$(digest_of "$P/keystone-operator:sha-$SHA")" \
@@ -159,6 +159,27 @@ calls_for() {
       sed -n '/^refs<<EOF$/,/^EOF$/p' | sed '1d;$d')
   done
   assert_eq "every ref of the selected suites is in the map" "" "$missing"
+}
+
+@test "main groups only suites with a frozen baseline and available images" {
+  local script op
+  script="$(stage_tree barbican glance horizon nova placement)"
+  pin horizon 0.2.0
+  reset_registry
+  for op in barbican glance horizon nova placement; do
+    set_mode digest "$P/$op-operator:sha-$SHA"
+  done
+  set_mode digest "$P/barbican:2026.1" "$P/nova:2026.1" "$P/placement:2026.1"
+
+  run_matrix "$script"
+  assert_eq "the script exits 0" "0" "$RC"
+  assert_eq "no glance service image, no frozen horizon pin" \
+    '{"operator":["placement+barbican","nova"]}' "$(output operators)"
+  for op in barbican placement; do
+    assert_eq "$op has its own published digest" "$P/$op-operator@$(digest_of "$P/$op-operator:sha-$SHA")" \
+      "$(map_value "$P/$op-operator:dev")"
+    assert_eq "$op has its service image" "$P/$op:2026.1" "$(map_value "$P/$op:2026.1")"
+  done
 }
 
 @test "a commit that published no operator image" {

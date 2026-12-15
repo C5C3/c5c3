@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 ---
-# Operator helm-upgrade-in-place E2E, one matrix job per operator. Each job
+# Operator helm-upgrade-in-place E2E. Each selected suite
 # installs the operator chart and image that
 # tests/e2e-operator-upgrade/<op>-helm-upgrade/baseline.yaml pins as the
 # baseline, brings the suite's CR to Ready under it, then `helm upgrade`s the
@@ -13,17 +13,16 @@
 # run here rather than in the per-CR e2e-operator matrix.
 #
 # Two workflows call this one:
-#   - ci.yaml, on a pull request, once per operator whose code, suite or shared
+#   - ci.yaml, on a pull request, for operators whose code, suite or shared
 #     upgrade input changed, with the image map build-e2e-images wrote;
 #   - operator-upgrade.yaml, after each successful CI or Build Images push run
-#     on main, once per operator whose image that commit published and whose
+#     on main, for operators whose image that commit published and whose
 #     baseline main no longer publishes, with the image map
 #     hack/ci-operator-upgrade-main-matrix.sh wrote.
 #
-# hack/ci-operator-upgrade-leg.sh names what each job loads and deploys. The
-# 68-minute budget is the one the keystone-only job had, and that job took 10
-# to 12 minutes in the pull-request runs of 2026-10-20 and 2026-10-21. The
-# other nine jobs have no CI duration on record yet.
+# hack/ci-operator-upgrade-leg.sh groups compatible suites into serial jobs.
+# Each suite has its own release and report. Cinder and Nova run last on
+# separate clusters. Keystone, C5C3 and Neutron each have a dedicated job.
 #
 # The keystone job runs a second pass when its first suite passed: it
 # uninstalls the operator, installs the baseline again and runs
@@ -37,7 +36,7 @@ name: E2E Operator Upgrade
   workflow_call:
     inputs:
       operators:
-        description: The operator matrix, {"operator":[...]}.
+        description: The operator matrix, {"operator":[...]}. A + joins suites on one cluster.
         type: string
         required: true
       image-map:
@@ -98,7 +97,7 @@ jobs:
         env:
           OPERATOR: ${{ matrix.operator }}
         run: hack/ci-operator-upgrade-leg.sh
-      # Pull the images the leg names through the caller's image map: the
+      # Pull the images the leg names through the caller's image map: each
       # operator under test as :dev (the upgrade target) and the service and
       # sibling images its suite runs. This step also `docker login`s GHCR,
       # which the baseline image pull below reuses.
@@ -122,13 +121,22 @@ jobs:
           HELM_TOKEN: ${{ github.token }}
           HELM_USER: ${{ github.actor }}
         run: echo "${HELM_TOKEN}" | helm registry login "${REGISTRY}" --username "${HELM_USER}" --password-stdin
-      # Fetch the pinned operator chart and image (the upgrade baseline) and
-      # load the image into kind.
+      # Keep the same per-operator files as make e2e-operator-upgrade. Only
+      # the single-suite keystone job needs the step outputs for a reinstall.
       - name: Fetch released operator baseline
         id: baseline
-        run: hack/ci-fetch-released-operator.sh
         env:
-          OPERATOR: ${{ matrix.operator }}
+          OPERATORS: ${{ steps.leg.outputs.operators }}
+        run: |
+          mkdir -p _output/operator-upgrade
+          for op in ${OPERATORS}; do
+            fetched="_output/operator-upgrade/${op}.fetched"
+            : > "${fetched}"
+            OPERATOR="${op}" GITHUB_OUTPUT="${fetched}" hack/ci-fetch-released-operator.sh
+            if [[ "${OPERATORS}" == "${op}" ]]; then
+              cat "${fetched}" >> "${GITHUB_OUTPUT}"
+            fi
+          done
       # Use composite action for shared Flux CLI + test deps + deploy-infra
       # sequence. The leg table names the opt-ins; an empty value keeps
       # deploy-infra.sh's default of leaving the component out. Chaos Mesh is
@@ -165,23 +173,10 @@ jobs:
             OPERATOR="${sibling}" IMAGE_REPO="${IMAGE_PREFIX}/${sibling}-operator" \
               NAMESPACE="${sibling}-system" hack/ci-deploy-operator.sh
           done
-      # Install the RELEASED operator (the pinned chart and image) as the
-      # upgrade baseline. CHART_DIR points at the untarred pulled chart so
-      # ci-deploy-operator.sh installs the released chart, not the in-repo one.
-      - name: Deploy released operator (baseline)
-        run: hack/ci-deploy-operator.sh
-        env:
-          OPERATOR: ${{ matrix.operator }}
-          IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/${{ matrix.operator }}-operator
-          IMAGE_TAG: ${{ steps.baseline.outputs.image_tag }}
-          CHART_DIR: ${{ steps.baseline.outputs.chart_dir }}
-          NAMESPACE: ${{ matrix.operator }}-system
       - name: Run operator upgrade E2E
         env:
-          OPERATOR: ${{ matrix.operator }}
-        run: |
-          mkdir -p _output/reports
-          chainsaw test --config tests/e2e-operator-upgrade/chainsaw-config.yaml "tests/e2e-operator-upgrade/${OPERATOR}-helm-upgrade/"
+          OPERATORS: ${{ steps.leg.outputs.operators }}
+        run: hack/ci-run-operator-upgrade.sh
       # The pod-kill pass of the leg table's pod-kill-suite row (keystone),
       # after a first suite that passed: the implicit success() skips both
       # steps otherwise. The first suite left the :dev operator in place, so
@@ -209,15 +204,27 @@ jobs:
           chainsaw test --config tests/e2e-operator-upgrade/chainsaw-config.yaml \
             --report-name chainsaw-operator-upgrade-pod-kill-report \
             "tests/e2e-operator-upgrade/${OPERATOR}-helm-upgrade-pod-kill/"
-      # Use shared diagnostic dump script, then the operator sections of every
-      # sibling, whose Namespaces the first dump never looks at.
+      # The runner dumps earlier operators before uninstalling them. Dump the
+      # active one here even if its install or cleanup failed.
       - name: Dump diagnostic info
         if: always()
         env:
-          OPERATOR: ${{ matrix.operator }}
+          OPERATORS: ${{ steps.leg.outputs.operators }}
           SIBLINGS: ${{ steps.leg.outputs.siblings }}
         run: |
-          hack/ci-dump-diagnostics.sh
+          # A failed fetch, install or cleanup can leave suites without a
+          # JUnit file. Distinguish the active suite from those still waiting.
+          for op in ${OPERATORS}; do
+            if [[ " ${UPGRADE_TESTED:-} " == *" ${op} "* ]]; then
+              continue
+            fi
+            if [[ "${op}" == "${UPGRADE_OPERATOR:-}" ]]; then
+              echo "::error::${op} operator upgrade stopped during installation or testing"
+            else
+              echo "::error::${op} operator upgrade did not run because the job stopped early"
+            fi
+          done
+          OPERATOR="${UPGRADE_OPERATOR:-${OPERATORS%% *}}" hack/ci-dump-diagnostics.sh
           for sibling in ${SIBLINGS}; do
             OPERATOR="${sibling}" OPERATOR_ONLY=1 hack/ci-dump-diagnostics.sh
           done

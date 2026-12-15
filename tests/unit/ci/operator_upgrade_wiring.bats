@@ -186,6 +186,7 @@ run_block() {
     hack/ci-fetch-released-operator.sh \
     hack/ci-read-chart-version.sh \
     hack/ci-operator-upgrade-leg.sh \
+    hack/ci-run-operator-upgrade.sh \
     hack/ci-deploy-operator.sh \
     .github/workflows/e2e-operator-upgrade.yaml \
     hack/install-test-deps.sh; do
@@ -259,13 +260,14 @@ ci_all_operators_from_ci_yaml() {
   assert_contains "it loads the refs the leg table names" "$job" \
     'images: ${{ steps.leg.outputs.refs }}'
   assert_contains "it resolves the leg" "$job" "run: hack/ci-operator-upgrade-leg.sh"
-  assert_contains "it fetches the baseline" "$job" "run: hack/ci-fetch-released-operator.sh"
-  assert_contains "it deploys the pinned image tag" "$job" \
-    'IMAGE_TAG: ${{ steps.baseline.outputs.image_tag }}'
-  assert_contains "it deploys the pulled chart" "$job" \
-    'CHART_DIR: ${{ steps.baseline.outputs.chart_dir }}'
-  assert_contains "it runs the operator's suite" "$job" \
-    'tests/e2e-operator-upgrade/${OPERATOR}-helm-upgrade/'
+  local step
+  for step in "Fetch released operator baseline" "Run operator upgrade E2E"; do
+    assert_contains "$step uses the selected operators" \
+      "$(CI_YAML="$UPGRADE_YAML" job_step upgrade "$step")" 'OPERATORS: ${{ steps.leg.outputs.operators }}'
+  done
+  assert_contains "it runs each selected suite" "$job" "run: hack/ci-run-operator-upgrade.sh"
+  assert_eq "one shared infrastructure setup per job" "1" \
+    "$(grep -c 'uses: ./.github/actions/setup-e2e-infra$' <<<"$job" | tr -d ' ')"
   assert_contains "the K-ORC clone gets the token" \
     "$(CI_YAML="$UPGRADE_YAML" job_step upgrade "Install CRDs watched by the c5c3-operator")" \
     'GITHUB_TOKEN: ${{ github.token }}'

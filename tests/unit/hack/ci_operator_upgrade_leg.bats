@@ -18,7 +18,7 @@
 #     operator cannot reach the upgrade matrix without one;
 #   - RELEASE is the release every suite's fixtures pin in spec.image.tag and
 #     its installedRelease asserts check, so a release move that re-pins one
-#     side fails here instead of in ten self-hosted upgrade jobs.
+#     side fails here before the self-hosted upgrade jobs run.
 #
 # The script is staged beside the stub resolver, which it calls through its
 # own directory.
@@ -60,12 +60,14 @@ run_leg() {
   WRITTEN=$(cat "$TMP_DIR/gh_output")
 }
 
-# expected <refs> <with-nfs> <with-messaging> <with-ovn-kernel-modules>
+# expected <operators> <refs> <with-nfs> <with-messaging> <with-ovn-kernel-modules>
 #   <siblings> <sibling-crds> <with-chaos-mesh> <pod-kill-suite> — the output a
 #   row should print, refs given space-separated and prefixed with
 #   ghcr.io/c5c3/.
 expected() {
   local ref
+  echo "operators=$1"
+  shift
   echo "refs<<EOF"
   for ref in $1; do echo "ghcr.io/c5c3/${ref}"; done
   echo "EOF"
@@ -100,8 +102,74 @@ expected() {
     run_leg "$operator"
     soft assert_eq "$operator exits 0" "0" "$RC"
     soft assert_eq "$operator prints its row" \
-      "$(expected "$refs" "$nfs" "$messaging" "$kernel" "$siblings" "$crds" "$chaos" "$podkill")" "$OUT"
+      "$(expected "$operator" "$refs" "$nfs" "$messaging" "$kernel" "$siblings" "$crds" "$chaos" "$podkill")" "$OUT"
     soft assert_eq "$operator writes to GITHUB_OUTPUT what stdout shows" "$OUT" "$WRITTEN"
+  done
+}
+
+@test "a shared job loads only the selected refs and infrastructure" {
+  local members="horizon glance placement barbican" refs
+  refs="horizon-operator:dev horizon:2026.1 glance-operator:dev glance:2026.1"
+  refs="$refs placement-operator:dev placement:2026.1 barbican-operator:dev barbican:2026.1"
+  run_leg horizon+glance+placement+barbican
+  assert_eq "the grouped job resolves" "0" "$RC"
+  assert_eq "the grouped row includes all four image pairs and no extra flags" \
+    "$(expected "$members" "$refs" "" "" "" "" "" "" "")" "$WRITTEN"
+
+  run_leg horizon+glance+placement+barbican+cinder
+  assert_eq "Cinder adds NFS and messaging to its group" \
+    "$(expected "$members cinder" "$refs cinder-operator:dev cinder:2026.1" true true "" "" "" "" "")" "$WRITTEN"
+
+  run_leg ovn+nova
+  assert_eq "OVN keeps its daemon pin and Nova adds only messaging" \
+    "$(expected "ovn nova" "ovn-operator:dev ovn:99.1.2 nova-operator:dev nova:2026.1" "" true true "" "" "" "")" "$WRITTEN"
+}
+
+@test "only selected suites run and the two broker users always run last on separate clusters" {
+  require_tool jq
+  run bash "$LEG_SH" --matrix nova cinder ovn barbican horizon
+  assert_success
+  assert_eq "the input order does not change the groups" \
+    '{"operator":["horizon+barbican+cinder","ovn+nova"]}' "$output"
+  run bash "$LEG_SH" --matrix cinder nova
+  assert_success
+  assert_eq "each broker gets a separate cluster" '{"operator":["cinder","nova"]}' "$output"
+}
+
+@test "shared suites use distinct fixtures and schemas and wait for every applied file" {
+  require_tool yq
+  local op suite applied watched instance
+  for op in horizon glance placement barbican cinder ovn nova; do
+    suite="$PROJECT_ROOT/tests/e2e-operator-upgrade/$op-helm-upgrade"
+    applied=$(yq -r '.spec.steps[].try[] | select(has("apply")) | .apply.file' \
+      "$suite/chainsaw-test.yaml" | sort -u)
+    assert_not_empty "$op applies fixtures" "$applied"
+    # Match the glob used by ci-run-operator-upgrade.sh before uninstall.
+    watched=$(cd "$suite" && printf '%s\n' 0*.yaml | sort)
+    assert_eq "$op waits for all its fixtures" "$applied" "$watched"
+    yq -Nr '.metadata.name, .spec.database.database // "", .spec.apiDatabase.database // ""' \
+      "$suite"/0*.yaml >>"$TMP_DIR/names"
+    # The broker suites run last. All earlier suites must match the
+    # instance selector used for the workload and PVC deletion wait.
+    case "$op" in
+      nova | cinder) continue ;;
+      ovn) instance=ovn-deletion ;;
+      *) instance="$op-basic" ;;
+    esac
+    assert_eq "$op cleanup selector" "openstack/$instance" \
+      "$(yq -r '.metadata.namespace + "/" + .metadata.name' "$suite"/00-*.yaml)"
+  done
+  assert_eq "no shared fixture or database names" "" \
+    "$(sed '/^$/d' "$TMP_DIR/names" | sort | uniq -d)"
+}
+
+@test "malformed, mixed and out-of-order groups cannot share a cluster" {
+  local job
+  for job in glance+novax glance+nova keystone+glance glance+glance glance++barbican +placement horizon+ \
+    nova+cinder cinder+nova cinder+glance nova+ovn ovn+neutron ovn+cinder; do
+    run_leg "$job"
+    soft assert_eq "$job is rejected" "1" "$RC"
+    soft assert_eq "$job emits no partial outputs" "" "$WRITTEN"
   done
 }
 
@@ -117,7 +185,7 @@ registry.example/team/ovn:99.1.2" "$(sed -n '/^refs<<EOF$/,/^EOF$/p' <<<"$OUT" |
 
 @test "a failing OVN version resolver fails the ovn and neutron rows" {
   local operator
-  for operator in ovn neutron; do
+  for operator in ovn neutron ovn+nova; do
     run_leg "$operator" OVN_RESOLVE_FAIL=1
     soft assert_eq "$operator exits 1" "1" "$RC"
     soft assert_contains "$operator shows the resolver's error" "$ERR" '::error::no "version" in images/ovn/source.json'

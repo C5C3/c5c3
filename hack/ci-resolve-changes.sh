@@ -441,7 +441,7 @@ cond=false
 if filter_on tests_bgp_fabric; then cond=true; fi
 e2e_bgp_fabric=$(or_force "$cond")
 
-# One upgrade job per operator whose code changed (go_common included, as for
+# One upgrade suite per operator whose code changed (go_common included, as for
 # the e2e-operator legs) or whose own suite changed, and every operator when an
 # input all the upgrade jobs share changed.
 upgrade_ops=""
@@ -687,4 +687,7 @@ emit tempest-services "$(json_list "$(order_by "$TEMPEST_ALL_SERVICES" "$tempest
 
 emit test-targets "$(matrix_of target "$(order_by "common $ALL_OPERATORS" "$test_targets")")"
 emit e2e-operators "$(matrix_of operator "$(order_by "$ALL_OPERATORS" "$e2e_ops")")"
-emit e2e-operator-upgrade-operators "$(matrix_of operator "$(order_by "$ALL_OPERATORS" "$upgrade_ops")")"
+# Pack only selected suites, leaving the ordinary operator matrix untouched.
+read -ra upgrades <<<"$(order_by "$ALL_OPERATORS" "$upgrade_ops")"
+upgrade_matrix=$("$(dirname "${BASH_SOURCE[0]}")/ci-operator-upgrade-leg.sh" --matrix ${upgrades[@]+"${upgrades[@]}"})
+emit e2e-operator-upgrade-operators "$upgrade_matrix"

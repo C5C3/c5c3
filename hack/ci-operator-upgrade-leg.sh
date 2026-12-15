@@ -3,8 +3,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# hack/ci-operator-upgrade-leg.sh — Print what one operator's helm upgrade
-# suite (tests/e2e-operator-upgrade/<op>-helm-upgrade/) needs on its kind
+# hack/ci-operator-upgrade-leg.sh — Print what an operator upgrade job
+# (tests/e2e-operator-upgrade/<op>-helm-upgrade/) needs on its kind
 # cluster: the images it loads, the infrastructure it opts into, and the
 # operators and CRDs that run beside it.
 #
@@ -14,8 +14,12 @@
 # a main-side run loads. Each row mirrors what the e2e-operator job of
 # .github/workflows/ci-e2e-operator.yaml gives the e2e fixtures the suite copies.
 #
-# Required env vars:
-#   OPERATOR      — Operator name (e.g. keystone)
+# With --matrix <operator>... print the job matrix for the selected suites.
+# Both callers group only after filtering operators, so e.g. a missing image
+# on main never drops another operator's suite.
+#
+# Required env vars without --matrix:
+#   OPERATOR      — Matrix entry (e.g. keystone or horizon+glance)
 #
 # Optional env vars:
 #   IMAGE_PREFIX  — Registry and owner every ref is prefixed with (default:
@@ -23,6 +27,7 @@
 #   GITHUB_OUTPUT — Output file the values are appended to (default: /dev/null)
 #
 # Writes to GITHUB_OUTPUT and to stdout:
+#   operators               — space-separated suite names in execution order
 #   refs                    — heredoc block, one image ref per line
 #   with-nfs                — "true" or empty
 #   with-messaging          — "true" or empty
@@ -48,12 +53,51 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# Keep one RabbitMQ user per cluster, last in its group. The broker helper
+# deliberately tolerates vhost cleanup failures. Other suites use separate
+# releases, CRDs, fixtures and database schemas. Order is the same on PRs
+# and on main, where operators come from a directory glob.
+shared_groups=("horizon glance placement barbican cinder" "ovn nova")
+
+# Print only the selected members of each group. Use this same projection
+# to reject mixed or reordered jobs before loading any images.
+shared_jobs() {
+  local group op job
+  for group in "${shared_groups[@]}"; do
+    job=""
+    for op in ${group}; do
+      if [[ " $* " == *" ${op} "* ]]; then
+        job="${job:+${job}+}${op}"
+      fi
+    done
+    if [[ -n "${job}" ]]; then
+      echo "${job}"
+    fi
+  done
+}
+
+if [[ "${1:-}" == "--matrix" ]]; then
+  shift
+  {
+    if [[ $# -eq 0 ]]; then
+      echo __none__
+    fi
+    shared_jobs "$@"
+    for op in "$@"; do
+      if [[ " ${shared_groups[*]} " != *" ${op} "* ]]; then
+        echo "${op}"
+      fi
+    done
+  } | jq -Rnc '{operator: [inputs]}'
+  exit 0
+fi
+
 OPERATOR="${OPERATOR:-}"
 if [[ -z "${OPERATOR}" ]]; then
   echo "::error::OPERATOR is required (e.g. keystone)" >&2
   exit 1
 fi
-if [[ ! "${OPERATOR}" =~ ^[a-z][a-z0-9-]*$ ]]; then
+if [[ ! "${OPERATOR}" =~ ^[a-z][a-z0-9-]*(\+[a-z][a-z0-9-]*)*$ ]]; then
   echo "::error::OPERATOR must be lowercase alphanumeric (with hyphens), got '${OPERATOR}'" >&2
   exit 1
 fi
@@ -74,6 +118,7 @@ sibling_crds=""
 with_chaos_mesh=""
 pod_kill_suite=""
 
+IFS=+ read -ra operators <<<"${OPERATOR}"
 case "${OPERATOR}" in
   # The second pass kills every operator pod in the middle of the helm
   # upgrade, under the token stream of tests/e2e-chaos/lib/workload.sh, whose
@@ -83,9 +128,6 @@ case "${OPERATOR}" in
     with_chaos_mesh=true
     pod_kill_suite=true
     ;;
-  horizon | glance | placement | barbican)
-    refs="${OPERATOR}-operator:dev ${OPERATOR}:${RELEASE}"
-    ;;
   # The ControlPlane controller watches the keystone, horizon, glance,
   # placement and K-ORC kinds, and its informers never sync without their
   # CRDs. The suite asserts the InfrastructureReady path, which needs no
@@ -93,12 +135,6 @@ case "${OPERATOR}" in
   c5c3)
     refs="c5c3-operator:dev"
     sibling_crds=true
-    ;;
-  # The ovn-operator rolls out the one OVN daemon image it hard-codes.
-  ovn)
-    ovn_version="$("${SCRIPT_DIR}/ci-resolve-ovn-version.sh")"
-    refs="ovn-operator:dev ovn:${ovn_version}"
-    with_ovn_kernel_modules=true
     ;;
   # A Neutron never reaches Ready without a live OVNCentral, so the
   # ovn-operator runs beside it.
@@ -108,26 +144,37 @@ case "${OPERATOR}" in
     siblings="ovn"
     with_ovn_kernel_modules=true
     ;;
-  # The volume service mounts the kind NFS export, and the suite takes a
-  # vhost on the kind broker.
-  cinder)
-    refs="cinder-operator:dev cinder:${RELEASE}"
-    with_nfs=true
-    with_messaging=true
-    ;;
-  # The light tier: a Nova reaches Ready on Secrets and the broker alone, so
-  # no sibling operator runs.
-  nova)
-    refs="nova-operator:dev nova:${RELEASE}"
-    with_messaging=true
-    ;;
   *)
-    echo "::error::no upgrade leg is defined for operator '${OPERATOR}'; add it to hack/ci-operator-upgrade-leg.sh" >&2
-    exit 1
+    if [[ "$(shared_jobs "${operators[@]}")" != "${OPERATOR}" ]]; then
+      if [[ ${#operators[@]} -eq 1 ]]; then
+        echo "::error::no upgrade leg is defined for operator '${OPERATOR}'; add it to hack/ci-operator-upgrade-leg.sh" >&2
+      else
+        echo "::error::invalid shared upgrade job '${OPERATOR}'" >&2
+      fi
+      exit 1
+    fi
+    for op in "${operators[@]}"; do
+      tag="${RELEASE}"
+      case "${op}" in
+        cinder)
+          with_nfs=true
+          with_messaging=true
+          ;;
+        nova)
+          with_messaging=true
+          ;;
+        ovn)
+          tag="$("${SCRIPT_DIR}/ci-resolve-ovn-version.sh")"
+          with_ovn_kernel_modules=true
+          ;;
+      esac
+      refs="${refs:+${refs} }${op}-operator:dev ${op}:${tag}"
+    done
     ;;
 esac
 
 {
+  echo "operators=${operators[*]}"
   echo "refs<<EOF"
   for ref in ${refs}; do
     echo "${IMAGE_PREFIX}/${ref}"
