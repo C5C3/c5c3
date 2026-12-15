@@ -881,6 +881,28 @@ The `common` leg runs `make test-integration-common` (producing
 
 Timeout: 35 minutes (longer than unit tests to account for envtest startup).
 
+#### Dependency polling in tests
+
+The operators accept `POLL_INTERVAL_LIMIT`, an optional positive Go
+duration such as `1s`. It caps selected readiness-polling intervals for
+dependencies including databases, Secrets, Deployments and OVN Raft. Unset
+or empty leaves every interval at its production default; a value longer than
+an interval leaves that interval unchanged. Invalid values stop the process
+at startup. Deadlines, failure backoffs, health probes and periodic refreshes
+are not shortened. A shorter limit increases API traffic.
+
+The integration Make targets set the limit to `1s` by default. To run with
+production polling intervals instead, use
+`make test-integration OPERATOR=nova POLL_INTERVAL_LIMIT=`. Watch tests
+whose assertions depend on the original polling cadence run with the default
+in a separate test process.
+
+The e2e CI workflows set `POLL_INTERVAL_LIMIT=1s` for operators deployed
+through `hack/ci-deploy-operator.sh`. The script passes the limit to the
+operator container alongside any coverage environment. Locally it is unset
+unless explicitly supplied. Released operator upgrade baselines retain their
+original configuration because older charts and images may not support it.
+
 #### Test timing
 
 Both integration targets run `go test -v` and write its output to

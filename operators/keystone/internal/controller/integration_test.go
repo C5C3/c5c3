@@ -74,7 +74,7 @@ const (
 	// eventuallyLongTimeout is used for MariaDB User/Grant CR polling, which
 	// depends on the controller's RequeueDatabaseWait delay to discover readiness
 	// changes on unwatched MariaDB types.
-	eventuallyLongTimeout = 2 * RequeueDatabaseWait
+	eventuallyLongTimeout = 60 * time.Second
 	// pollInterval is the polling interval for Eventually assertions.
 	pollInterval = 500 * time.Millisecond
 )

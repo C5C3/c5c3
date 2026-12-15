@@ -103,6 +103,10 @@
 #                        (operator-library 0.12.0 or later) and fails on any
 #                        other. hack/ci-collect-e2e-coverage.sh reads the
 #                        counters back.
+#   POLL_INTERVAL_LIMIT
+#                      — Optional Go duration limiting dependency readiness
+#                        polling in the deployed operator. Unset retains the
+#                        operator defaults.
 #   KIND_CLUSTER       — The kind cluster whose nodes get the counter
 #                        directory (default: cobaltcore).
 #
@@ -149,6 +153,11 @@ case "${DEFAULT_IMAGE_PULL_POLICY}" in
     ;;
 esac
 E2E_COVERAGE="${E2E_COVERAGE:-false}"
+POLL_INTERVAL_LIMIT="${POLL_INTERVAL_LIMIT:-}"
+if [[ -n "${POLL_INTERVAL_LIMIT}" ]] && [[ ! "${POLL_INTERVAL_LIMIT}" =~ ^[0-9a-z.]+$ ]]; then
+  echo "::error::POLL_INTERVAL_LIMIT must be a positive Go duration"
+  exit 1
+fi
 case "${E2E_COVERAGE}" in
   true | false) ;;
   *)
@@ -167,6 +176,10 @@ NAMESPACE="${NAMESPACE:-keystone-system}"
 # below are stable regardless of how the caller passes it.
 CHART_PATH="${CHART_DIR:-operators/${OPERATOR}/helm/${OPERATOR}-operator}"
 CHART_PATH="${CHART_PATH%/}"
+if [[ -n "${POLL_INTERVAL_LIMIT}" ]] && ! grep -qs extraEnv "${CHART_PATH}/values.schema.json"; then
+  echo "::error::POLL_INTERVAL_LIMIT needs a chart with extraEnv; ${CHART_PATH} has none"
+  exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # 0. Coverage counter directory (E2E_COVERAGE=true)
@@ -255,6 +268,7 @@ if grep -qs defaultImagePullPolicy "${CHART_PATH}/values.schema.json"; then
 fi
 echo "Image pull policy   : ${chart_pull_policy:-<chart has no such value>} (set DEFAULT_IMAGE_PULL_POLICY to override the operator default)"
 echo "E2E coverage        : ${E2E_COVERAGE} (set E2E_COVERAGE=true to collect operator coverage)"
+echo "Polling limit       : ${POLL_INTERVAL_LIMIT:-<operator default>}"
 helm_args=(
   --set "image.repository=${IMAGE_REPO}"
   --set "image.tag=${IMAGE_TAG}"
@@ -271,12 +285,19 @@ if [[ -n "${chart_pull_policy}" ]]; then
 fi
 # type Directory fails the pod at start when the node directory is missing,
 # instead of dropping the counters.
+extra_env=""
 if [[ "${E2E_COVERAGE}" == "true" ]]; then
   helm_args+=(
     --set-json "extraVolumes=[{\"name\":\"coverage\",\"hostPath\":{\"path\":\"${coverage_dir}\",\"type\":\"Directory\"}}]"
     --set-json 'extraVolumeMounts=[{"name":"coverage","mountPath":"/coverage"}]'
-    --set-json 'extraEnv=[{"name":"GOCOVERDIR","value":"/coverage"}]'
   )
+  extra_env='{"name":"GOCOVERDIR","value":"/coverage"}'
+fi
+if [[ -n "${POLL_INTERVAL_LIMIT}" ]]; then
+  extra_env="${extra_env:+${extra_env},}{\"name\":\"POLL_INTERVAL_LIMIT\",\"value\":\"${POLL_INTERVAL_LIMIT}\"}"
+fi
+if [[ -n "${extra_env}" ]]; then
+  helm_args+=(--set-json "extraEnv=[${extra_env}]")
 fi
 # When set, allowlist those CIDRs on the operator's federation-metadata SSRF
 # dial guard (chart value federation.metadataAllowCidrs) so it may fetch an

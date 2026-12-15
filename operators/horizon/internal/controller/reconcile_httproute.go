@@ -30,7 +30,7 @@ const (
 // requeueHTTPRouteAccepted is the interval for requeuing while waiting for a
 // Gateway controller to report Accepted=True on the HTTPRoute's parent
 // status.
-const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
+var requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 
 // horizonStatusEndpoint returns the externally reachable dashboard URL.
 // When spec.gateway is set, https://{hostname}/ (implicit port 443, the

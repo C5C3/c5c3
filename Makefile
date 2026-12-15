@@ -24,6 +24,7 @@ CONTROLLER_GEN ?= controller-gen
 TEST_TIMING_DIR ?= _output/test-timing
 TEST_TIMING_FORMAT ?= md
 TEST_TIMING_TOP ?= 20
+POLL_INTERVAL_LIMIT ?= 1s
 
 # setup-envtest downloads kubebuilder assets for envtest integration tests.
 # Default resolves via GOPATH so local runs work without manually exporting GOBIN.
@@ -1540,6 +1541,7 @@ install-test-deps:
 # because a pipeline returns the status of tee.
 test-integration:
 	@KUBEBUILDER_ASSETS=$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path) && export KUBEBUILDER_ASSETS && \
+	POLL_INTERVAL_LIMIT="$(POLL_INTERVAL_LIMIT)" && export POLL_INTERVAL_LIMIT && \
 	echo "KUBEBUILDER_ASSETS=$$KUBEBUILDER_ASSETS" && \
 	mkdir -p $(TEST_TIMING_DIR) && \
 	for op in $(OPERATORS); do \
@@ -1557,6 +1559,7 @@ test-integration:
 # Usage: make test-integration-common
 test-integration-common:
 	@KUBEBUILDER_ASSETS=$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) -p path) && export KUBEBUILDER_ASSETS && \
+	POLL_INTERVAL_LIMIT="$(POLL_INTERVAL_LIMIT)" && export POLL_INTERVAL_LIMIT && \
 	echo "KUBEBUILDER_ASSETS=$$KUBEBUILDER_ASSETS" && \
 	echo "Integration-testing internal/common module..." && \
 	mkdir -p $(TEST_TIMING_DIR) && \
