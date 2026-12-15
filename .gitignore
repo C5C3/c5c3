@@ -71,6 +71,10 @@ demo/
 *.pem
 *.key
 *.pfx
+# The stand-in CA and endpoint that stand-in.sh of a custom image example
+# writes. *.key already covers the endpoint key; this keeps git add -A from
+# staging the certificates.
+tests/e2e-custom-image/*/stand-in/
 # The lab kubeconfig hack/deploy-infra.sh and hack/teardown-infra.sh run
 # against under EXTERNAL_CLUSTER=true: a cluster credential.
 /kubeconfig
