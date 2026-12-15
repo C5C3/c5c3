@@ -210,8 +210,10 @@ govulncheck:
 # builds run (images/*/patch-checks.sh), the BGP fabric lab (run.sh and the
 # POSIX sh setup.sh of every box under tests/lab/bgp-fabric/), the POSIX sh
 # fixture scripts of the BGP fabric suite (tests/e2e-bgp-fabric/), the
-# fixture scripts of the OVN overlay suites (tests/e2e-ovn-overlay/) and the
-# scripts of the custom image examples (tests/e2e-custom-image/).
+# fixture scripts of the OVN overlay suites (tests/e2e-ovn-overlay/), the
+# scripts of the custom image examples (tests/e2e-custom-image/) and the
+# lib.sh of the custom image registry suite
+# (tests/e2e-custom-image-registry/).
 shellcheck:
 	@echo "Linting hack/*.sh..."
 	@shellcheck --severity=warning hack/*.sh
@@ -235,6 +237,8 @@ shellcheck:
 	@shellcheck --severity=warning tests/e2e-ovn-overlay/*/*.sh
 	@echo "Linting the custom image example scripts..."
 	@shellcheck --severity=warning tests/e2e-custom-image/*/*.sh
+	@echo "Linting the custom image registry suite scripts..."
+	@shellcheck --severity=warning tests/e2e-custom-image-registry/*.sh
 
 .PHONY: chainsaw-lint
 # chainsaw-lint validates every Chainsaw test (tests/**/chainsaw-test.yaml) and

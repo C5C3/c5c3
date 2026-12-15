@@ -1,0 +1,485 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for docs/guides/run-a-custom-service-image.md. It runs the
+# guide's steps on the Quick Start (ControlPlane) devstack:
+#   - registry.yaml starts a registry on 127.0.0.1:5001 of the kind node that
+#     refuses a push without the credentials devstack / devstack-pull;
+#   - localhost/keystone:2026.1-custom1 of the local Docker goes to that
+#     registry, and the pushed digest is read from its RepoDigests;
+#   - the Secret custom-image-pull goes on the ServiceAccounts default,
+#     controlplane-keystone-fernet-rotate and
+#     controlplane-keystone-credential-rotate;
+#   - services.keystone.image names localhost:5001/keystone with the tag
+#     2026.1-custom1 and the pushed digest, the Deployment controlplane-keystone
+#     rolls out that reference and KeystoneReady is True;
+#   - every API pod runs the pushed digest, and a Job started from the Fernet
+#     rotation CronJob pulls the image under its own ServiceAccount and
+#     completes. That rotates the Fernet keys of the devstack once; issued
+#     tokens stay valid.
+#
+# The suite needs localhost/keystone:2026.1-custom1 in the local Docker, the
+# image docs/guides/build-a-custom-service-image.md ends with. The e2e job of
+# .github/workflows/custom-image.yaml runs it after the constraint-override
+# suite, with the image its build job made.
+#
+# ── devstack-named, concurrent: false ─────────────────────────────────
+# The suite patches the devstack's own ControlPlane, so it uses the names
+# that devstack produces. It lives outside tests/e2e/ and outside
+# tests/e2e-custom-image/, whose directories are worked examples with a
+# matrix row each, runs alone on a cluster of its own and never joins the
+# parallel suite pool.
+#
+# Chainsaw runs the cleanups when the test ends, in reverse step order: the
+# rotation Job goes, the ControlPlane returns to the published image, the
+# ServiceAccounts lose the pull secret and the Secret goes, and the registry
+# goes last. So the pods are back on the published image before the
+# credentials and the registry they pulled with are gone. A db-sync Job
+# whose pod the registry refused never ends, and the keystone-operator does
+# not replace it, so the cleanup of patch-image deletes it.
+#
+# A node that already holds the image under a second name, as the kind load
+# of the e2e job leaves it, can report that name as the imageID of a pod. The
+# proof step then reads the node's image list: the pod passes when one image
+# carries both names.
+#
+# Every script sets its own timeout, because the configuration's exec
+# timeout of 30s would cut the waits short. Chainsaw runs a script in the
+# suite directory, and the scripts source ./lib.sh and the lib.sh of the
+# constraint-override example from there.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: custom-image-registry
+spec:
+  namespace: openstack
+  concurrent: false
+  timeouts:
+    cleanup: 15m
+  steps:
+  # ── Step 1: The devstack and the image are there ─────────────────────
+  # A cluster without the ControlPlane, a Docker without the image, or a
+  # Keystone without its rotation ServiceAccounts fails here, before the
+  # registry is applied. So does a ServiceAccount of PULL_SERVICE_ACCOUNTS
+  # that names another pull secret: credentials replaces the whole list, and
+  # its cleanup removes it. custom-image-pull alone is the list of a run
+  # whose cleanups did not run, and the suite owns it.
+  - name: devstack
+    try:
+    - script:
+        timeout: 30s
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          kubectl get controlplane controlplane -n openstack >/dev/null || {
+            echo "ERROR: the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first"
+            exit 1
+          }
+          docker image inspect localhost/keystone:2026.1-custom1 >/dev/null || {
+            echo "ERROR: the registry suite publishes localhost/keystone:2026.1-custom1 from the local Docker; build it with docs/guides/build-a-custom-service-image.md first"
+            exit 1
+          }
+          for sa in controlplane-keystone-fernet-rotate controlplane-keystone-credential-rotate; do
+            kubectl get serviceaccount "$sa" -n openstack >/dev/null || {
+              echo "ERROR: ServiceAccount $sa not found in openstack; the keystone-operator creates it with its rotation CronJob"
+              exit 1
+            }
+          done
+          for sa in "${PULL_SERVICE_ACCOUNTS[@]}"; do
+            names="$(kubectl get serviceaccount "$sa" -n openstack -o jsonpath='{.imagePullSecrets[*].name}')"
+            case "$names" in
+              '' | custom-image-pull) ;;
+              *)
+                echo "ERROR: ServiceAccount $sa in openstack names the pull secrets '$names'; the suite would replace and then remove them, so run it on a devstack without pull secrets"
+                exit 1
+                ;;
+            esac
+          done
+    - assert:
+        timeout: 15m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+  # ── Step 2: Start the registry ───────────────────────────────────────
+  # Chainsaw's apply registers the Namespace, the Secret and the Deployment
+  # for deletion when the test ends.
+  - name: registry
+    try:
+    - apply:
+        file: registry.yaml
+    - script:
+        timeout: 3m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl rollout status deploy/registry -n registry --timeout=150s
+    catch:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl get pods -n registry -o wide 2>&1 || true
+          kubectl describe deploy/registry -n registry 2>&1 || true
+  # ── Step 3: Tag, push and read the digest ────────────────────────────
+  # Guide steps 2 and 3. The login goes into a Docker configuration of its
+  # own, and the port-forward runs in this script only: the EXIT trap stops
+  # it and removes the configuration, so no later step depends on a process
+  # of this one and no credential stays behind. DOCKER_HOST keeps the daemon
+  # of the current Docker context. The port-forward is up when /v2/ on
+  # 127.0.0.1:5001 answers with the 401 of the registry's htpasswd. Another
+  # HTTP answer comes from another process on port 5001, such as an open
+  # registry of kind's local registry recipe, and fails the step, as does a
+  # port-forward that exits. A push without a login must fail because the
+  # registry demands credentials; a push that fails for another reason, such
+  # as a refused connection, proves nothing and fails the step. A push with
+  # the login is tried three times, with a new port-forward before each
+  # retry, because one failed stream ends a port-forward; docker push skips
+  # the layers the registry already holds.
+  - name: publish
+    try:
+    - script:
+        timeout: 8m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          work="$(mktemp -d)"
+          pf=
+          stop_forward() {
+            if [ -n "$pf" ]; then
+              kill "$pf" 2>/dev/null || true
+              wait "$pf" 2>/dev/null || true
+              pf=
+            fi
+          }
+          trap 'stop_forward; rm -rf -- "$work"' EXIT
+          DOCKER_HOST="${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}"
+          export DOCKER_HOST
+          export DOCKER_CONFIG="$work/docker"
+          mkdir -p "$DOCKER_CONFIG"
+          # curl prints 000 while nothing answers. --noproxy keeps a proxy of
+          # http_proxy, which would answer with a code of its own, out of it.
+          start_forward() {
+            local tries=0 code
+            kubectl port-forward -n registry deploy/registry 5001:5001 >>"$work/port-forward.log" 2>&1 &
+            pf=$!
+            until code="$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 http://127.0.0.1:5001/v2/)"; [ "$code" = 401 ]; do
+              if [ "$code" != 000 ]; then
+                echo "ERROR: 127.0.0.1:5001 answers HTTP $code, not the 401 of the registry; another process holds port 5001"
+                cat "$work/port-forward.log"
+                return 1
+              fi
+              if ! kill -0 "$pf" 2>/dev/null; then
+                echo "ERROR: kubectl port-forward to the registry exited"
+                cat "$work/port-forward.log"
+                return 1
+              fi
+              tries=$((tries + 1))
+              if [ "$tries" -ge 30 ]; then
+                echo "ERROR: no port-forward to the registry on 127.0.0.1:5001 after 30 s"
+                cat "$work/port-forward.log"
+                return 1
+              fi
+              sleep 1
+            done
+          }
+          start_forward
+          docker tag localhost/keystone:2026.1-custom1 localhost:5001/keystone:2026.1-custom1
+          if out="$(docker push localhost:5001/keystone:2026.1-custom1 2>&1)"; then
+            echo "ERROR: the registry accepted a push without credentials"
+            exit 1
+          fi
+          case "$out" in
+            *"no basic auth credentials"* | *unauthorized* | *"authentication required"*) ;;
+            *)
+              echo "ERROR: the push without credentials failed for another reason:"
+              echo "$out"
+              exit 1
+              ;;
+          esac
+          echo "OK: the registry refused a push without credentials"
+          attempt=1
+          until docker login localhost:5001 -u devstack --password-stdin <<<devstack-pull &&
+            docker push localhost:5001/keystone:2026.1-custom1; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "ERROR: docker push to localhost:5001 failed 3 times"
+              tail -n 20 "$work/port-forward.log"
+              exit 1
+            fi
+            echo "WARN: docker push failed (attempt $attempt of 3); restarting the port-forward"
+            attempt=$((attempt + 1))
+            stop_forward
+            start_forward
+          done
+          ref="$(pushed_ref)"
+          echo "OK: pushed $ref"
+  # ── Step 4: Give the pods pull credentials ───────────────────────────
+  # Guide step 4. The Secret is applied, so a second run does not fail on an
+  # existing one. The cleanup removes the list from each ServiceAccount that
+  # carries one and deletes the Secret.
+  - name: credentials
+    try:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          kubectl create secret docker-registry custom-image-pull -n openstack \
+            --docker-server=localhost:5001 --docker-username=devstack --docker-password=devstack-pull \
+            --dry-run=client -o yaml | kubectl apply -f -
+          for sa in "${PULL_SERVICE_ACCOUNTS[@]}"; do
+            kubectl patch serviceaccount "$sa" -n openstack -p '{"imagePullSecrets":[{"name":"custom-image-pull"}]}'
+          done
+    cleanup:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          for sa in "${PULL_SERVICE_ACCOUNTS[@]}"; do
+            if [ -n "$(kubectl get serviceaccount "$sa" -n openstack --ignore-not-found -o jsonpath='{.imagePullSecrets}')" ]; then
+              kubectl patch serviceaccount "$sa" -n openstack --type json -p '[{"op":"remove","path":"/imagePullSecrets"}]'
+            fi
+          done
+          kubectl delete secret custom-image-pull -n openstack --ignore-not-found
+  # ── Step 5: Point the ControlPlane at the pushed digest ──────────────
+  # Guide step 5. The cleanup is the guide's "Go back to the published
+  # image". Once the Keystone controlplane-keystone has left the registry,
+  # it reads the Job controlplane-keystone-db-sync until the Job names an
+  # image outside the registry or has completed. While the Job runs an image
+  # of the registry and its pod waits on the pull, it deletes the Job: such
+  # a Job never ends, and the keystone-operator does not replace a Job that
+  # has not ended. The operator then starts the Job on the published image.
+  # One read is not enough: a pod that still pulls shows no such reason
+  # yet, and the operator can start the Job again on the registry's image
+  # from a cache that lags. A missing Job is read again, since the operator
+  # starts a new one. The cleanup waits for the Deployment to leave the
+  # registry before the rollout, so the rollout status cannot read the old
+  # ReplicaSet as done (wait_keystone_left of the constraint-override
+  # example). It matches the registry by prefix, so it does not depend on
+  # the local Docker. A failed read is no answer and is read again, and a
+  # failed delete of the Job is tried again on the next read. The waits
+  # share one budget of 600 s, inside the script's timeout.
+  - name: patch-image
+    try:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          ref="$(pushed_ref)"
+          DIGEST="${ref#localhost:5001/keystone@}"
+          kubectl patch controlplane controlplane -n openstack --type merge \
+            -p "{\"spec\":{\"services\":{\"keystone\":{\"image\":{\"repository\":\"localhost:5001/keystone\",\"tag\":\"2026.1-custom1\",\"digest\":\"${DIGEST}\"}}}}}"
+    cleanup:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ../e2e-custom-image/constraint-override/lib.sh
+          kubectl patch controlplane controlplane -n openstack --type merge \
+            -p '{"spec":{"services":{"keystone":{"image":null}}}}'
+          budget=600
+          deadline=$((SECONDS + budget))
+          until repo="$(kubectl get keystone controlplane-keystone -n openstack -o jsonpath='{.spec.image.repository}')" &&
+            [ -n "$repo" ] && [ "${repo#localhost:5001/}" = "$repo" ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "ERROR: keystone/controlplane-keystone has not left localhost:5001/keystone after ${budget} s"
+              exit 1
+            fi
+            sleep 5
+          done
+          while :; do
+            job="$(kubectl get job controlplane-keystone-db-sync -n openstack --ignore-not-found \
+              -o jsonpath='{.spec.template.spec.containers[*].image} {.status.succeeded}')" || job=
+            read -r job_image succeeded <<<"$job"
+            case "$job_image" in
+              '') ;;
+              localhost:5001/*)
+                [ "${succeeded:-0}" -lt 1 ] || break
+                reasons="$(kubectl get pods -n openstack -l job-name=controlplane-keystone-db-sync \
+                  -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}')" || reasons=
+                case " $reasons " in
+                  *" ErrImagePull "* | *" ImagePullBackOff "*)
+                    echo "NOTE: the pod of job/controlplane-keystone-db-sync waits on the pull of $job_image; deleting the Job"
+                    kubectl delete job controlplane-keystone-db-sync -n openstack --ignore-not-found ||
+                      echo "WARNING: deleting job/controlplane-keystone-db-sync failed; reading it again"
+                    ;;
+                esac
+                ;;
+              *) break ;;
+            esac
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "ERROR: job/controlplane-keystone-db-sync runs ${job_image:-<none>} and has not completed after ${budget} s"
+              exit 1
+            fi
+            sleep 5
+          done
+          wait_keystone_left localhost:5001/ "$(seconds_until "$deadline")"
+  # ── Step 6: The Deployment runs the pushed digest ────────────────────
+  # The operators run the db-sync Job on the new reference first, so the
+  # script waits for the reference in the pod template before kubectl rollout
+  # status, which would otherwise read the old ReplicaSet as done. It then
+  # waits until no live pod of a ReplicaSet of the Deployment runs another
+  # keystone image (wait_keystone_rollout of the constraint-override
+  # example). A pod without credentials shows in the catch as ErrImagePull
+  # or ImagePullBackOff, with "pull access denied" in the events.
+  - name: rollout
+    try:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          . ../e2e-custom-image/constraint-override/lib.sh
+          want="$(pushed_ref)"
+          wait_keystone_rollout "$want" 600
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+    catch:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          kubectl get pods -n openstack -o wide 2>&1 || true
+          kubectl describe deploy/controlplane-keystone -n openstack 2>&1 || true
+          kubectl get events -n openstack --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+          kubectl get serviceaccount "${PULL_SERVICE_ACCOUNTS[@]}" \
+            -n openstack -o custom-columns='NAME:.metadata.name,PULL:.imagePullSecrets[*].name' 2>&1 || true
+  # ── Step 7: Every API pod runs the pushed digest ─────────────────────
+  # The Verification command of the guide. A pod whose imageID is another
+  # name passes only when the node lists that name and the pushed reference
+  # on one image; the kubelet refreshes that list about every 30 s, so the
+  # script reads it up to six times. The ServiceAccounts still carry the
+  # pull secret, so no reconcile of the keystone-operator dropped it.
+  - name: proof
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          want="$(pushed_ref)"
+          pods="$(kubectl get pods -n openstack \
+            -l app.kubernetes.io/instance=controlplane-keystone,app.kubernetes.io/component=api \
+            -o jsonpath='{range .items[*]}{.metadata.name} {.spec.nodeName} {.status.containerStatuses[?(@.name=="keystone")].imageID}{"\n"}{end}')"
+          if [ -z "$pods" ]; then
+            echo "ERROR: no API pod of controlplane-keystone found"
+            exit 1
+          fi
+          # same_image <node> <name> — the node lists <name> and the pushed
+          # reference on one image. A failed read counts as no match.
+          same_image() {
+            local images line
+            images="$(kubectl get node "$1" -o jsonpath='{range .status.images[*]}{.names}{"\n"}{end}')" || return 1
+            while IFS= read -r line; do
+              case "$line" in
+                *"\"$want\""*)
+                  case "$line" in
+                    *"\"$2\""*) return 0 ;;
+                  esac
+                  ;;
+              esac
+            done <<<"$images"
+            return 1
+          }
+          while read -r pod node id; do
+            if [ "$id" = "$want" ]; then
+              continue
+            fi
+            same=
+            if [ -n "$id" ]; then
+              for try in 1 2 3 4 5 6; do
+                if same_image "$node" "$id"; then
+                  same=1
+                  break
+                fi
+                [ "$try" -eq 6 ] || sleep 10
+              done
+            fi
+            if [ -z "$same" ]; then
+              echo "ERROR: pod $pod runs ${id:-<none>}, not $want"
+              exit 1
+            fi
+            echo "NOTE: pod $pod reports $id, another name of the image the node pulled as $want"
+          done <<<"$pods"
+          for sa in "${PULL_SERVICE_ACCOUNTS[@]}"; do
+            names="$(kubectl get serviceaccount "$sa" -n openstack -o jsonpath='{.imagePullSecrets[*].name}')"
+            case " $names " in
+              *" custom-image-pull "*) ;;
+              *)
+                echo "ERROR: ServiceAccount $sa lost imagePullSecrets"
+                exit 1
+                ;;
+            esac
+          done
+          echo "OK: every API pod of controlplane-keystone runs $want"
+  # ── Step 8: The rotation CronJob pulls under its own ServiceAccount ──
+  # The kubelet checks the pull credentials of every pod again, also for an
+  # image the node holds, so an unpatched rotation ServiceAccount would stop
+  # the key rotation while the API runs. A Job from the Fernet rotation
+  # CronJob proves the pull; it rotates the Fernet keys of the devstack once.
+  # The Job an aborted run left is deleted first, as in
+  # tests/e2e-chaos/cronjob-rotation-failure.
+  - name: rotation-pull
+    try:
+    - script:
+        timeout: 7m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          want="$(pushed_ref)"
+          img=
+          tries=0
+          until img="$(kubectl get cronjob controlplane-keystone-fernet-rotate -n openstack \
+              -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[?(@.name=="fernet-rotate")].image}')" &&
+            [ "$img" = "$want" ]; do
+            tries=$((tries + 1))
+            if [ "$tries" -ge 12 ]; then
+              echo "ERROR: cronjob/controlplane-keystone-fernet-rotate names ${img:-<none>}, not $want"
+              exit 1
+            fi
+            sleep 5
+          done
+          kubectl delete job custom-image-registry-pull -n openstack --ignore-not-found
+          kubectl create job custom-image-registry-pull --from=cronjob/controlplane-keystone-fernet-rotate -n openstack
+          if ! kubectl wait job/custom-image-registry-pull -n openstack --for=condition=complete --timeout=5m; then
+            echo "ERROR: the Job of cronjob/controlplane-keystone-fernet-rotate did not complete; a pod in ImagePullBackOff means its ServiceAccount carries no pull secret"
+            kubectl get pods -n openstack -l job-name=custom-image-registry-pull -o wide || true
+            exit 1
+          fi
+          echo "OK: the Job of cronjob/controlplane-keystone-fernet-rotate ran $want and completed"
+    cleanup:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl delete job custom-image-registry-pull -n openstack --ignore-not-found
