@@ -735,6 +735,7 @@ func TestBuildServiceRemoveJob_MountsTheBrokerCA(t *testing.T) {
 // the Job keeps its backend's finalizer until cinder-manage returns, so a read
 // on a connection whose database peer vanished has to fail after 120 s, with
 // and without the database TLS keypair, instead of after the kernel's 7875 s.
+// The sysctls sit beside the fsGroup the shared builder sets.
 func TestBuildServiceRemoveJob_SetsTheKeepaliveSysctls(t *testing.T) {
 	cinder := workloadCinder()
 	withTLS := workloadCinder()
@@ -754,8 +755,10 @@ func TestBuildServiceRemoveJob_SetsTheKeepaliveSysctls(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 			removeJob := buildServiceRemoveJob(tc.cinder, "nfs", workloadArtifacts())
-			g.Expect(removeJob.Spec.Template.Spec.SecurityContext).To(Equal(
-				&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}))
+			g.Expect(removeJob.Spec.Template.Spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+				FSGroup: ptr.To(deployment.OpenStackUID),
+				Sysctls: database.KeepaliveSysctls(),
+			}))
 		})
 	}
 }

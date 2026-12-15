@@ -65,9 +65,6 @@ func TestSyncJob(t *testing.T) {
 	spec := j.Spec.Template.Spec
 	g.Expect(spec.RestartPolicy).To(Equal(corev1.RestartPolicyNever))
 	g.Expect(spec.PriorityClassName).To(Equal("keystone-critical"))
-	// A db-sync on a connection whose peer vanished fails after 120 s.
-	g.Expect(spec.SecurityContext).NotTo(BeNil())
-	g.Expect(spec.SecurityContext.Sysctls).To(Equal(KeepaliveSysctls()))
 	g.Expect(spec.Containers).To(HaveLen(1))
 
 	c := spec.Containers[0]
@@ -78,6 +75,12 @@ func TestSyncJob(t *testing.T) {
 	g.Expect(c.Env).To(Equal(p.Env))
 	// The restricted security context is applied to every migration Job.
 	g.Expect(c.SecurityContext).To(Equal(deployment.RestrictedSecurityContext()))
+	// The pod carries the fsGroup that makes the db-tls files readable, and the
+	// sysctls that fail a db-sync on a connection whose peer vanished after 120 s.
+	g.Expect(spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+		FSGroup: ptr.To(deployment.OpenStackUID),
+		Sysctls: KeepaliveSysctls(),
+	}))
 
 	// Config volume is mounted first, read-only, at the configured path; the
 	// extra db-tls mount is appended after it.
@@ -163,7 +166,8 @@ func TestSyncJob_ConfigSecretMountedInsteadOfConfigMap(t *testing.T) {
 // TestBuildJob_noExtras exercises the empty-extras edge path: a JobSetParams with
 // no ExtraVolumes/ExtraVolumeMounts, no Env, and zero pod settings yields a
 // plain config-mounted Job with a single volume and mount, and no resources,
-// priority class or placement.
+// priority class or placement. The pod fsGroup and the keepalive sysctls do not
+// depend on the extras.
 func TestBuildJob_noExtras(t *testing.T) {
 	g := NewWithT(t)
 	p := JobSetParams{
@@ -182,6 +186,10 @@ func TestBuildJob_noExtras(t *testing.T) {
 	g.Expect(spec.NodeSelector).To(BeNil())
 	g.Expect(spec.Tolerations).To(BeNil())
 	g.Expect(spec.Affinity).To(BeNil())
+	g.Expect(spec.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+		FSGroup: ptr.To(deployment.OpenStackUID),
+		Sysctls: KeepaliveSysctls(),
+	}))
 	g.Expect(spec.Volumes).To(HaveLen(1))
 	c := spec.Containers[0]
 	g.Expect(c.Resources).To(Equal(corev1.ResourceRequirements{}))

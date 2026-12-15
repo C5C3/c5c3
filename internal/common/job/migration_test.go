@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -52,6 +53,9 @@ func TestBuildMigrationJob_BaseSpec(t *testing.T) {
 	spec := j.Spec.Template.Spec
 	g.Expect(spec.RestartPolicy).To(gomega.Equal(corev1.RestartPolicyNever))
 	g.Expect(spec.PriorityClassName).To(gomega.Equal("high"))
+	// The fsGroup lets the openstack UID read files projected at mode 0400. It
+	// is the only pod-level field the skeleton sets.
+	g.Expect(spec.SecurityContext).To(gomega.Equal(&corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}))
 	g.Expect(spec.Containers).To(gomega.HaveLen(1))
 	ctr := spec.Containers[0]
 	g.Expect(ctr.Name).To(gomega.Equal("db-sync"))

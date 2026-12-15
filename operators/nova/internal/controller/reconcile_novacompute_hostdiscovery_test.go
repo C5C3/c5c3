@@ -181,8 +181,8 @@ func TestHostDiscoveryJob(t *testing.T) {
 		}))
 	})
 
-	// The pod security context is replaced after the shared builder ran, so
-	// the sysctls have to come after that replacement, beside the fsGroup.
+	// The shared builder sets the fsGroup and no sysctls, so the Job adds them
+	// after the builder ran and keeps the fsGroup.
 	t.Run("the pod carries the openstack fsGroup and the keepalive sysctls", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		discovery := hostDiscoveryJob(validNova(), testNovaConfigMap, "ghcr.io/c5c3/nova:running")
