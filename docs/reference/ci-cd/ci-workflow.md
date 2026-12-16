@@ -883,22 +883,46 @@ lines of the form `[timing] <task>: <seconds>s` to it:
 The task labels carry no random namespace, so the same task adds up across
 tests and runs. A new wait helper adds its own `timing.Track` call.
 
-The e2e suites write a chainsaw `JUNIT-STEP` report, one testcase per step with
-its duration. The chaos suite keeps `JUNIT-TEST`, because
-`hack/ci-junit-failed-suites.py` reads one testsuite per directory.
+Most e2e suites write a chainsaw `JUNIT-STEP` report, with one testcase per
+step and its duration. The chaos suite and lab-failover keep `JUNIT-TEST`,
+which reports each test's duration but does not break it down by step. The
+chaos suite needs that format because `hack/ci-junit-failed-suites.py` reads
+one testsuite per directory. The report renderer also accepts
+`JUNIT-OPERATION`, grouping operation timings under their steps.
 
 `hack/test-timing-report.py` renders both inputs, a `go test -v` log and a
 chainsaw JUnit report (`JUNIT-STEP`, `JUNIT-OPERATION` or `JUNIT-TEST`), as
-Markdown or HTML: a summary per package or report, the slowest tests, the task
-totals by name and a per-test breakdown into subtests, tasks and steps. Tasks
-nest and overlap, so the report never sums them. The `test-integration` job and
-the `e2e-operator` job append its Markdown to the job summary. Locally:
+Markdown or HTML. It shows a summary per Go package or JUnit report, the
+slowest tests, aggregate task or step timings, and a per-test breakdown. A task
+total includes all matching timed tasks across tests; the breakdown helps find
+which test contributed to it. Only instrumented helpers appear as tasks, so an
+unlisted wait may still contribute to a test's duration.
+
+Tasks nest (for example, a wait inside setup) and overlap with their test, so
+their durations do not add up to the test duration. Use the test duration to
+compare overall runtime, then use task totals and per-test breakdowns to find
+where time is spent. The `test-integration` and `e2e-operator` jobs append the
+Markdown report to the GitHub Actions job summary.
+
+To create a report locally, run the tests first. The Make target combines the
+integration logs under `_output/test-timing/` with JUnit reports under
+`_output/reports/`; it can therefore include files left by earlier runs in
+those directories. Use the script directly when you want to select specific
+inputs:
 
 ```bash
 make test-integration OPERATOR=placement
-make test-timing-report TEST_TIMING_FORMAT=html   # _output/test-timing/report.html
+make test-timing-report                                      # Markdown, top 20
+make test-timing-report TEST_TIMING_FORMAT=html              # _output/test-timing/report.html
+make test-timing-report TEST_TIMING_FORMAT=html TEST_TIMING_TOP=0  # include all tests and tasks
 python3 hack/test-timing-report.py _output/reports --format md --top 10
 ```
+
+The direct command accepts log files, JUnit XML files, or directories
+(searched recursively); it writes Markdown to stdout unless `--output FILE`
+is supplied. In CI, use the job summary for the rendered report. Download the
+integration log or e2e JUnit artifact if you need to regenerate a report or
+inspect a different set of inputs.
 
 ### test-race
 
