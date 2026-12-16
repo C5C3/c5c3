@@ -92,7 +92,10 @@ were open, and the Dependency Dashboard listed `renovate/k-orc` under
 The repair moves the source to `04f9ad1ddcbeb04d4376d983c2f2431e893b7f92` and
 the image to
 `sha256:81ee86ecdcce00e6b4383aa6c02b4f3c2faf7fc738e9cbdc01c52f2fd312c4e6`, the
-index of `commit-04f9ad1`, which expires on 2027-01-13 07:58:04 UTC.
+index of `commit-04f9ad1`, which expires on 2027-01-13 07:58:04 UTC. The
+`k-orc` package rule now sets `prConcurrentLimit` and `prHourlyLimit` to `0`.
+Renovate reads both per upgrade, and `branchConcurrentLimit` inherits the
+first, so the group no longer waits for a free slot.
 
 The range from `bce09a05` adds the HostAggregate, Lease and SwiftContainer
 kinds. For the kinds c5c3 consumes, the immutability rules moved from the

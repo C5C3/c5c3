@@ -282,7 +282,9 @@ These recurring shapes are worth grepping for first:
    source update that races the upstream image build. Go dependencies are
    managed separately so routine image updates need no manual vendor-hash
    refresh. Do not reintroduce a floating image pull or a source-only
-   automerge rule. See [[bump-korc-pin]].
+   automerge rule. The group sets `prConcurrentLimit: 0` and
+   `prHourlyLimit: 0`, because the pin expires after 28 days and ten open
+   Renovate PRs would hold its update back. See [[bump-korc-pin]].
 8. **Renamed file, stale pattern.** A pinned file moves (a fixture
    directory renamed, a script split) and the customManager's
    file-anchored regex keeps pointing at the old path. Renovate raises
