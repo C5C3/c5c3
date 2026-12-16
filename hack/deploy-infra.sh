@@ -231,8 +231,9 @@ WITH_MESSAGING="${WITH_MESSAGING:-false}"
 # creates their cluster from a config rendered by render_kind_config, and the
 # self-hosted runners keep the proxies and their volumes between jobs. Mirror
 # entries advertise `capabilities = ["pull", "resolve"]`, so
-# containerd falls back to the origin registry if a proxy is down: the cache can
-# never hard-break a pull.
+# containerd falls back to the origin registry if a proxy is down or answers with
+# an error. It does not fall back from a 200 with a short body: that fails the
+# pull (see REGISTRY_CACHE_SETTINGS).
 #
 # The engine is the standard `registry` (CNCF distribution) in pull-through
 # proxy mode, NOT Zot: distribution streams each blob from the upstream to
@@ -265,8 +266,18 @@ REGISTRY_CACHE_IMAGE="registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d58
 #     scheduler logs the error and the blob stays on the volume for good. Clients
 #     still cannot delete: in proxy mode the registry answers every DELETE with
 #     `unsupported`.
+#   - REGISTRY_STORAGE_CACHE_BLOBDESCRIPTOR replaces the image's default
+#     `inmemory`, which serves empty blobs once the expiry deletes. The expiry
+#     runs per repository, but it deletes the one file all repositories share.
+#     The in-memory cache keeps the size of the blob for every other repository
+#     that pulled it, so the proxy answers their next pull with 200 and no body,
+#     and containerd fails with `short read: expected <n> bytes but got 0`.
+#     Without the cache the proxy looks at the file, finds it gone and fetches it
+#     again. The registry knows no value that means off: any other than
+#     `inmemory` and `redis` turns the cache off and logs one warning at start.
 REGISTRY_CACHE_SETTINGS=(
   "REGISTRY_STORAGE_DELETE_ENABLED=true"
+  "REGISTRY_STORAGE_CACHE_BLOBDESCRIPTOR=disabled"
 )
 
 # Docker network the proxies attach to. kind puts every node on a single
