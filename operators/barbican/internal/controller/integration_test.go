@@ -43,6 +43,7 @@ import (
 
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
@@ -56,7 +57,7 @@ const (
 	eventuallyTimeout = 30 * time.Second
 	// eventuallyLongTimeout covers the db-sync/Deployment path, which depends on
 	// the RequeueDatabaseWait backoff to rediscover a simulated Job completion.
-	eventuallyLongTimeout = 2 * RequeueDatabaseWait
+	eventuallyLongTimeout = 60 * time.Second
 	// pollInterval is the polling interval for Eventually assertions.
 	pollInterval = 500 * time.Millisecond
 )
@@ -335,6 +336,7 @@ func openBaoServerCAPEM(server *httptest.Server) []byte {
 // reaches the expected status. Returns the condition.
 func waitForBarbicanCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expected metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Barbican condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -357,6 +359,7 @@ func waitForBarbicanCondition(t testing.TB, ctx context.Context, c client.Client
 // condition reaches the expected status. Returns the condition.
 func waitForStoreCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expected metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for store condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition

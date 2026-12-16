@@ -58,6 +58,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
@@ -563,6 +564,7 @@ func waitForControlPlaneCondition(
 	key types.NamespacedName, condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for ControlPlane condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -992,6 +994,7 @@ func waitForBuiltinRegistration(
 	t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey,
 ) *c5c3v1alpha1.KeystoneService {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for builtin registration %s", key.Name))()
 	g := NewGomegaWithT(t)
 
 	ks := &c5c3v1alpha1.KeystoneService{}
@@ -8313,6 +8316,7 @@ func simulateJobFailed(ctx context.Context, c client.Client, key client.ObjectKe
 // notUID, and returns it.
 func waitForJob(t testing.TB, ctx context.Context, c client.Client, key client.ObjectKey, notUID types.UID) *batchv1.Job {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Job %s", key.Name))()
 	g := NewGomegaWithT(t)
 	j := &batchv1.Job{}
 	g.Eventually(func() error {
@@ -8333,6 +8337,7 @@ func waitForAdoptionReason(
 	t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, reason string,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for adoption reason %s", reason))()
 	g := NewGomegaWithT(t)
 	var cond *metav1.Condition
 	g.Eventually(func() error {
@@ -8612,7 +8617,23 @@ func TestIntegration_KeystoneTakeover(t *testing.T) {
 		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
 	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
 
+	// The password handover can reproject Keystone while the takeover is still
+	// converging. Simulate the Keystone operator observing each new generation.
 	g.Eventually(func() error {
+		child := &keystonev1alpha1.Keystone{}
+		if err := c.Get(ctx, ksKey, child); err != nil {
+			return err
+		}
+		if !conditions.IsReadyAt(child.Status.Conditions, child.Generation) {
+			meta.SetStatusCondition(&child.Status.Conditions, metav1.Condition{
+				Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: child.Generation,
+				Reason: "AllReady", Message: "simulated ready",
+			})
+			child.Status.InstalledRelease = child.Spec.Image.Tag
+			if err := c.Status().Update(ctx, child); err != nil {
+				return err
+			}
+		}
 		live := &c5c3v1alpha1.ControlPlane{}
 		if err := c.Get(ctx, cpKey, live); err != nil {
 			return err
@@ -8844,6 +8865,38 @@ func driveTakeoverToReleased(t testing.TB, ctx context.Context, c client.Client,
 		ObjectMeta: metav1.ObjectMeta{Name: esKey.Name, Namespace: esKey.Namespace},
 		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
 	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
+
+	// The password handover can reproject Keystone while the takeover is still
+	// converging. Simulate the Keystone operator observing each new generation.
+	g.Eventually(func() error {
+		child := &keystonev1alpha1.Keystone{}
+		if err := c.Get(ctx, ksKey, child); err != nil {
+			return err
+		}
+		if !conditions.IsReadyAt(child.Status.Conditions, child.Generation) {
+			meta.SetStatusCondition(&child.Status.Conditions, metav1.Condition{
+				Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: child.Generation,
+				Reason: "AllReady", Message: "simulated ready",
+			})
+			child.Status.InstalledRelease = child.Spec.Image.Tag
+			if err := c.Status().Update(ctx, child); err != nil {
+				return err
+			}
+		}
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, cpKey, live); err != nil {
+			return err
+		}
+		cond := meta.FindStatusCondition(live.Status.Conditions, conditionTypeAdoptionReady)
+		if live.Status.Adoption == nil || !live.Status.Adoption.AdminPasswordInOpenBao ||
+			cond == nil || cond.Reason != c5c3v1alpha1.AdoptionReasonKeyRotationReleased ||
+			cond.ObservedGeneration != live.Generation ||
+			child.Spec.Bootstrap.AdminPasswordSecretRef.Name != esKey.Name {
+			return fmt.Errorf("takeover not converged: AdoptionReady=%v, Keystone admin password ref=%s",
+				cond, child.Spec.Bootstrap.AdminPasswordSecretRef.Name)
+		}
+		return nil
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the takeover should converge on the OpenBao password")
 	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonKeyRotationReleased)
 	return cp
 }

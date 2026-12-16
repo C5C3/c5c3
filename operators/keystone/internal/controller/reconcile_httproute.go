@@ -83,7 +83,7 @@ const keystoneAPIPort = gatewayv1.PortNumber(5000)
 // Gateway controller to report Accepted=True on the HTTPRoute's parent status.
 // Acceptance is typically near-immediate, so a short interval keeps the
 // controller responsive without incurring excessive API load.
-const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
+var requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 
 // reconcileHTTPRoute ensures the HTTPRoute that exposes the Keystone API
 // through a Gateway matches the desired state, via the shared route flow. It

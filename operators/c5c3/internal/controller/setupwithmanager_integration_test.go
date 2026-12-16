@@ -53,7 +53,9 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/c5c3/internal/testutil"
@@ -509,6 +511,9 @@ func TestRabbitMQVhostSetup_StartsWithoutTopologyCRDs(t *testing.T) {
 // mappers' exactness is pinned by their unit tests.
 func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
+	if polling.RunWithDefaults(t) {
+		return
+	}
 	g := NewGomegaWithT(t)
 
 	c, ctx, _ := testutil.SetupC5c3EnvTestWithController(
@@ -623,6 +628,9 @@ func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 // label predicate are pinned by their unit tests.
 func TestControlPlaneSetup_ProjectedChildStatusReEnqueues(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
+	if polling.RunWithDefaults(t) {
+		return
+	}
 
 	c, ctx, _ := testutil.SetupC5c3EnvTestWithController(
 		t,
@@ -745,6 +753,7 @@ func waitForGlanceRegistrationGate(
 	t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane,
 ) *c5c3v1alpha1.KeystoneService {
 	t.Helper()
+	defer timing.Track(t, "wait for Glance registration gate")()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() string {

@@ -32,6 +32,7 @@ import (
 
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/glance/internal/testutil"
@@ -43,7 +44,7 @@ const (
 	eventuallyTimeout = 30 * time.Second
 	// eventuallyLongTimeout covers the db-sync/Deployment path, which depends on
 	// the RequeueDatabaseWait backoff to rediscover a simulated Job completion.
-	eventuallyLongTimeout = 2 * RequeueDatabaseWait
+	eventuallyLongTimeout = 60 * time.Second
 	// pollInterval is the polling interval for Eventually assertions.
 	pollInterval = 500 * time.Millisecond
 )
@@ -211,6 +212,7 @@ func integrationS3CredentialsSecret(backendName, ns string) *corev1.Secret {
 // the expected status. Returns the condition.
 func waitForGlanceCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expected metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Glance condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -233,6 +235,7 @@ func waitForGlanceCondition(t testing.TB, ctx context.Context, c client.Client, 
 // reaches the expected status. Returns the condition.
 func waitForBackendCondition(t testing.TB, ctx context.Context, c client.Client, key types.NamespacedName, condType string, expected metav1.ConditionStatus, timeout time.Duration) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for backend condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition

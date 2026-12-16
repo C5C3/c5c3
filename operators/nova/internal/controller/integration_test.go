@@ -13,13 +13,14 @@
 // default user, the MariaDB operator turning the eight Database/User/Grant CRs
 // of the two schemas ready, the Job controller completing the migration, and the
 // Deployment controller counting ready pods for five workloads. Between those
-// writes the pipeline advances on its own wait intervals (RequeueDatabaseWait is
+// writes the pipeline advances on its own wait intervals (RequeueDatabaseWait defaults to
 // 30s), so a budget sized to the happy path alone turns an ordinary requeue into
 // a flake.
 package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -50,6 +51,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/computeapi/computeapitest"
@@ -62,7 +64,7 @@ const (
 	eventuallyTimeout = 30 * time.Second
 	// eventuallyLongTimeout covers the states the pipeline reaches only after
 	// waiting out one of its own requeue intervals, RequeueDatabaseWait above all.
-	eventuallyLongTimeout = 2 * RequeueDatabaseWait
+	eventuallyLongTimeout = 60 * time.Second
 	// pollInterval is the polling interval for Eventually assertions.
 	pollInterval = 500 * time.Millisecond
 )
@@ -228,6 +230,7 @@ func eventuallyExists(
 	timeout time.Duration,
 ) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for %s %s", what, key.Name))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() error {
@@ -241,6 +244,7 @@ func waitForNovaCondition(t testing.TB, ctx context.Context, c client.Client, ke
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Nova condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -265,6 +269,7 @@ func waitForUpgradePhase(t testing.TB, ctx context.Context, c client.Client, key
 	expected commonv1.UpgradePhase,
 ) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for upgrade phase %s", expected))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() commonv1.UpgradePhase {
@@ -1073,6 +1078,7 @@ func waitForComputeConfigReason(t testing.TB, ctx context.Context, c client.Clie
 	reason string,
 ) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for ComputeConfigReady reason %s", reason))()
 	NewGomegaWithT(t).Eventually(func() string {
 		var cr novav1alpha1.Nova
 		if err := c.Get(ctx, key, &cr); err != nil {

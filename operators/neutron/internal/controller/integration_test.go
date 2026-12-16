@@ -13,12 +13,13 @@
 // default user, the MariaDB operator turning the Database/User/Grant CRs ready,
 // the Job controller completing the schema migration, and the Deployment and
 // DaemonSet controllers counting ready pods. Between those writes the pipeline
-// advances on its own wait intervals (RequeueDatabaseWait is 30s), so a budget
+// advances on its own wait intervals (RequeueDatabaseWait defaults to 30s), so a budget
 // sized to the happy path alone turns an ordinary requeue into a flake.
 package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -46,6 +47,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/neutron/internal/testutil"
@@ -58,7 +60,7 @@ const (
 	eventuallyTimeout = 30 * time.Second
 	// eventuallyLongTimeout covers the states the pipeline reaches only after
 	// waiting out one of its own requeue intervals, RequeueDatabaseWait above all.
-	eventuallyLongTimeout = 2 * RequeueDatabaseWait
+	eventuallyLongTimeout = 60 * time.Second
 	// pollInterval is the polling interval for Eventually assertions.
 	pollInterval = 500 * time.Millisecond
 )
@@ -210,6 +212,7 @@ func eventuallyExists(
 	timeout time.Duration,
 ) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for %s %s", what, key.Name))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() error {
@@ -223,6 +226,7 @@ func waitForNeutronCondition(t testing.TB, ctx context.Context, c client.Client,
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for Neutron condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -247,6 +251,7 @@ func waitForAgentCondition(t testing.TB, ctx context.Context, c client.Client, k
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for agent condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition

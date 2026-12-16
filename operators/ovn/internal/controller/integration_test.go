@@ -13,7 +13,7 @@
 // StatefulSet controller counting ready members, the kubelet putting a node
 // address on a pod, the Deployment controller reporting availability, and the
 // Job controller completing a run. Between those writes the pipeline advances on
-// its own wait intervals (RequeueRaftWait is 15s), so a budget sized to the
+// its own wait intervals (RequeueRaftWait defaults to 15s), so a budget sized to the
 // happy path alone turns an ordinary requeue into a flake.
 package controller
 
@@ -47,6 +47,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/ovn/internal/testutil"
@@ -173,6 +174,7 @@ func eventuallyExists(
 	timeout time.Duration,
 ) {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for %s %s", what, key.Name))()
 	g := NewGomegaWithT(t)
 
 	g.Eventually(func() error {
@@ -186,6 +188,7 @@ func waitForCentralCondition(t testing.TB, ctx context.Context, c client.Client,
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for OVNCentral condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition
@@ -210,6 +213,7 @@ func waitForChassisCondition(t testing.TB, ctx context.Context, c client.Client,
 	condType string, expected metav1.ConditionStatus, timeout time.Duration,
 ) *metav1.Condition {
 	t.Helper()
+	defer timing.Track(t, fmt.Sprintf("wait for OVNChassis condition %s=%s", condType, expected))()
 	g := NewGomegaWithT(t)
 
 	var cond *metav1.Condition

@@ -120,7 +120,7 @@ func isNilKORCObject(obj client.Object) bool {
 		return true
 	}
 	v := reflect.ValueOf(obj)
-	return v.Kind() == reflect.Ptr && v.IsNil()
+	return v.Kind() == reflect.Pointer && v.IsNil()
 }
 
 // korcUnlatchError wraps every error unlatchKORCTransportErrors returns, so a

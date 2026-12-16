@@ -6,11 +6,14 @@ package envtest
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil/timing"
 )
 
 // WaitForObservedGeneration polls obj through c until observed() equals its
@@ -35,6 +38,7 @@ func WaitForObservedGeneration(t testing.TB, ctx context.Context, c client.Reade
 ) {
 	t.Helper()
 	key := client.ObjectKeyFromObject(obj)
+	defer timing.Track(t, fmt.Sprintf("wait for %s observedGeneration on %s", controller, key.Name))()
 	gomega.NewWithT(t).Eventually(func(g gomega.Gomega) {
 		g.Expect(c.Get(ctx, key, obj)).To(gomega.Succeed())
 		g.Expect(observed()).To(gomega.Equal(obj.GetGeneration()))

@@ -102,7 +102,7 @@ func runEvacuateScript(t *testing.T, env ...string) (int, string) {
 	cmd.Env = append(cmd.Env, env...)
 
 	runErr := cmd.Run()
-	calls, err := os.ReadFile(callLog)
+	calls, err := os.ReadFile(callLog) //nolint:gosec // G304: callLog is inside the test's own t.TempDir().
 	if errors.Is(err, os.ErrNotExist) {
 		calls = nil
 	} else {
