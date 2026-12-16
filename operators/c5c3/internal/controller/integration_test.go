@@ -8617,7 +8617,23 @@ func TestIntegration_KeystoneTakeover(t *testing.T) {
 		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
 	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
 
+	// The password handover can reproject Keystone while the takeover is still
+	// converging. Simulate the Keystone operator observing each new generation.
 	g.Eventually(func() error {
+		child := &keystonev1alpha1.Keystone{}
+		if err := c.Get(ctx, ksKey, child); err != nil {
+			return err
+		}
+		if !conditions.IsReadyAt(child.Status.Conditions, child.Generation) {
+			meta.SetStatusCondition(&child.Status.Conditions, metav1.Condition{
+				Type: "Ready", Status: metav1.ConditionTrue, ObservedGeneration: child.Generation,
+				Reason: "AllReady", Message: "simulated ready",
+			})
+			child.Status.InstalledRelease = child.Spec.Image.Tag
+			if err := c.Status().Update(ctx, child); err != nil {
+				return err
+			}
+		}
 		live := &c5c3v1alpha1.ControlPlane{}
 		if err := c.Get(ctx, cpKey, live); err != nil {
 			return err
