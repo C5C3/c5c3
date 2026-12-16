@@ -30,6 +30,9 @@ var horizon = commonenvtest.Operator{
 	},
 }
 
+// SetupHorizonEnvTest starts the Horizon CRD and admission webhooks.
+var SetupHorizonEnvTest = horizon.Setup
+
 // SetupHorizonEnvTestNoWebhook starts only the Horizon CRD (see
 // Operator.SetupNoWebhook). Tests use it for the spec.targetClusterRef
 // transition rules, which the validating webhook also checks.

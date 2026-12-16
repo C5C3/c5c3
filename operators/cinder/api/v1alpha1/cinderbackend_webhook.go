@@ -185,12 +185,8 @@ func (w *CinderBackendWebhook) Default(_ context.Context, obj *CinderBackend) er
 
 // ValidateCreate implements admission.Validator[*CinderBackend].
 //
-// The combined name bound is enforced here rather than in validate(), which
-// update shares: both names are immutable (metadata.name always, cinderRef by the
-// CEL transition rule), so on update the rule could only ever fire against an
-// object a pre-upgrade operator already admitted — and the validating webhook
-// also sees the finalizer-removal update reconcileDelete issues, so rejecting it
-// would wedge that CR in Terminating with no field left to edit to repair it.
+// Both metadata.name and cinderRef are immutable. Check the combined name
+// bound only on create so a tighter bound cannot block unrelated edits.
 func (w *CinderBackendWebhook) ValidateCreate(ctx context.Context, obj *CinderBackend) (admission.Warnings, error) {
 	return w.warnImageVolumeCacheWithoutInternalTenant(ctx, obj), w.validate(obj, validateBackendNameBudget(obj))
 }
@@ -227,7 +223,11 @@ func validateBackendNameBudget(b *CinderBackend) field.ErrorList {
 // Field immutability (cinderRef, type) is enforced by the CRD CEL transition
 // rules, so the webhook re-runs only the value-level rules against the new
 // object.
-func (w *CinderBackendWebhook) ValidateUpdate(ctx context.Context, _, newObj *CinderBackend) (admission.Warnings, error) {
+func (w *CinderBackendWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *CinderBackend) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *CinderBackend) *CinderBackendSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
 	return w.warnImageVolumeCacheWithoutInternalTenant(ctx, newObj), w.validate(newObj, nil)
 }
 

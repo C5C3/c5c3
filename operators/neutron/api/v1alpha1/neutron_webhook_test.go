@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -791,69 +792,17 @@ func TestNeutronValidateUpdate_OverlongNameStaysUpdatable(t *testing.T) {
 		"an over-long grandfathered CR must stay updatable, since its name cannot be edited to comply")
 }
 
-// The finalizer removal reconcileDelete issues is an update, and it passes the
-// defaulting webhook before the validating one. A spec the webhook admitted
-// earlier can fail today's rules (a topology-spread constraint over the name and
-// instance pair alone, a PriorityClass deleted since), and rejecting the removal
-// would hold the CR in Terminating. A default the defaulter fills on the removal
-// alone, because the CR was last written before an operator release added it, is
-// no spec change either. A deleting CR whose spec changes is still validated.
 func TestNeutronValidateUpdate_FinalizerRemovalOnADeletingCRSkipsValidation(t *testing.T) {
-	ctx := context.Background()
 	w := &NeutronWebhook{}
-
-	deleting := func() *Neutron {
-		obj := validNeutron()
-		obj.Spec.Deployment.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{
-			spreadOn("kubernetes.io/hostname", wideSpreadLabels()),
-		}
-		obj.Finalizers = []string{"neutron.openstack.c5c3.io/finalizer"}
-		obj.DeletionTimestamp = ptr.To(metav1.Now())
-		return obj
+	stale := validNeutron()
+	stale.Spec.Logging = nil
+	stale.Spec.Deployment.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{
+		spreadOn("kubernetes.io/hostname", wideSpreadLabels()),
 	}
-	// release returns the finalizer removal as the validating webhook receives
-	// it: the stored object without its finalizer, after the defaulting webhook.
-	release := func(g gomega.Gomega, stored *Neutron) *Neutron {
-		released := stored.DeepCopy()
-		released.Finalizers = nil
-		g.Expect(w.Default(ctx, released)).To(gomega.Succeed())
-		return released
-	}
-
-	t.Run("a spec the defaulter filled on create", func(t *testing.T) {
-		g := gomega.NewWithT(t)
-		stale := deleting()
-		g.Expect(w.Default(ctx, stale)).To(gomega.Succeed())
-
-		warnings, err := w.ValidateUpdate(ctx, stale, release(g, stale))
-		g.Expect(warnings).To(gomega.BeNil())
-		g.Expect(err).NotTo(gomega.HaveOccurred(),
-			"the finalizer removal must pass however the unchanged spec fares against today's rules")
-	})
-
-	// validNeutron() carries neither spec.logging nor the service-user names, so
-	// the defaulter fills them on the removal alone.
-	t.Run("a spec stored before a default existed", func(t *testing.T) {
-		g := gomega.NewWithT(t)
-		stale := deleting()
-
-		_, err := w.ValidateUpdate(ctx, stale, release(g, stale))
-		g.Expect(err).NotTo(gomega.HaveOccurred(),
-			"a default filled on the finalizer removal alone must not count as a spec change")
-	})
-
-	t.Run("a spec edit on a deleting CR", func(t *testing.T) {
-		g := gomega.NewWithT(t)
-		stale := deleting()
-		g.Expect(w.Default(ctx, stale)).To(gomega.Succeed())
-		edited := release(g, stale)
-		edited.Spec.Deployment.Replicas = 5
-
-		_, err := w.ValidateUpdate(ctx, stale, edited)
-		g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
-			"labelSelector.matchLabels must equal the Deployment selector labels")),
-			"a spec edit on a deleting CR is validated like any other")
-	})
+	testutil.AssertFinalizerRemoval(t, w, stale, func(obj *Neutron) {
+		gomega.NewWithT(t).Expect(obj.Spec.Logging).NotTo(gomega.BeNil())
+		obj.Spec.Deployment.Replicas = 5
+	}, "labelSelector.matchLabels must equal the Deployment selector labels")
 }
 
 func TestNeutronValidateCreate_MissingPriorityClassRejected(t *testing.T) {
@@ -1501,30 +1450,18 @@ func TestNeutronValidate_WorkerSpreadForbidden(t *testing.T) {
 	})
 }
 
-// A CR stored with a worker-block constraint, admitted before the rule
-// existed, must still release its finalizer: the deletion bypass admits an
-// update that leaves the spec alone.
 func TestNeutronValidateUpdate_FinalizerRemovalAdmitsAStoredWorkerSpread(t *testing.T) {
-	g := gomega.NewWithT(t)
-	ctx := context.Background()
-	w := &NeutronWebhook{}
-
 	stored := validNeutron()
 	stored.Spec.Workers.Deployment.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{
 		spreadOn("kubernetes.io/hostname", wideSpreadLabels()),
 	}
-	stored.Finalizers = []string{"neutron.openstack.c5c3.io/finalizer"}
-	stored.DeletionTimestamp = ptr.To(metav1.Now())
-	g.Expect(w.Default(ctx, stored)).To(gomega.Succeed())
-	_, createErr := w.ValidateCreate(ctx, stored)
-	g.Expect(createErr).To(gomega.HaveOccurred(), "the stored worker block fails today's rule")
-
-	released := stored.DeepCopy()
-	released.Finalizers = nil
-	g.Expect(w.Default(ctx, released)).To(gomega.Succeed())
-
-	_, err := w.ValidateUpdate(ctx, stored, released)
-	g.Expect(err).NotTo(gomega.HaveOccurred())
+	w := &NeutronWebhook{}
+	g := gomega.NewWithT(t)
+	g.Expect(w.Default(t.Context(), stored)).To(gomega.Succeed())
+	_, err := w.ValidateCreate(t.Context(), stored)
+	g.Expect(err).To(gomega.HaveOccurred(), "the stored worker block fails today's rule")
+	testutil.AssertFinalizerRemoval(t, w, stored,
+		func(obj *Neutron) { obj.Spec.Deployment.Replicas++ }, "spec.workers.deployment.topologySpreadConstraints: Forbidden")
 }
 
 // uWSGI runs only in the API pods, so harakiri has to fit the API block's

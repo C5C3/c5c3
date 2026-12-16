@@ -24,6 +24,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -2964,35 +2965,15 @@ func TestValidate_JobsRejected(t *testing.T) {
 	}
 }
 
-// The finalizer removal reconcileDelete issues is an update, and it passes the
-// defaulting webhook before the validating one. A spec.jobs.priorityClassName
-// admitted earlier can name a PriorityClass deleted since, and rejecting the
-// removal would hold the CR in Terminating. The stored spec is left undefaulted,
-// so a default the defaulter fills on the removal alone must not count as a
-// spec change either. A deleting CR whose spec changes is still validated.
 func TestValidateUpdate_FinalizerRemovalOnADeletingCRSkipsValidation(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ctx := context.Background()
 	w := &KeystoneWebhook{Client: newFakeClient().Build()}
-
 	stale := validKeystone()
+	stale.Spec.Logging = nil
 	stale.Spec.Jobs = &commonv1.JobSpec{JobBaseSpec: commonv1.JobBaseSpec{PriorityClassName: ptr.To("deleted-class")}}
-	stale.Finalizers = []string{"keystone.openstack.c5c3.io/finalizer"}
-	stale.DeletionTimestamp = ptr.To(metav1.Now())
-
-	released := stale.DeepCopy()
-	released.Finalizers = nil
-	g.Expect(w.Default(ctx, released)).To(Succeed())
-
-	_, err := w.ValidateUpdate(ctx, stale, released)
-	g.Expect(err).NotTo(HaveOccurred(),
-		"the finalizer removal must pass however the unchanged spec fares against today's rules")
-
-	edited := released.DeepCopy()
-	edited.Spec.Deployment.Replicas = 5
-	_, err = w.ValidateUpdate(ctx, stale, edited)
-	g.Expect(err).To(MatchError(ContainSubstring("spec.jobs.priorityClassName: Not found")),
-		"a spec edit on a deleting CR is validated like any other")
+	testutil.AssertFinalizerRemoval(t, w, stale, func(obj *Keystone) {
+		NewGomegaWithT(t).Expect(obj.Spec.Logging).NotTo(BeNil())
+		obj.Spec.Deployment.Replicas = 5
+	}, "spec.jobs.priorityClassName: Not found")
 }
 
 // TestValidateUpdate_HTTPKeepAliveTimeoutBelowMinimum pins the ratchet on the
@@ -4519,23 +4500,9 @@ func TestValidateUpdate_AdoptionTransitions(t *testing.T) {
 	}
 }
 
-// TestValidateUpdate_DeletingAdoptedKeystoneAdmitted pins that the deleting
-// short-circuit runs before the adoption rules: the finalizer removal of an
-// adopted Keystone whose stored spec breaks the release rule still passes.
 func TestValidateUpdate_DeletingAdoptedKeystoneAdmitted(t *testing.T) {
-	g := NewGomegaWithT(t)
-	ctx := context.Background()
-	w := &KeystoneWebhook{}
-
 	stale := validAdoptedKeystone()
 	stale.Spec.Image.Tag = "2026.2"
-	stale.Finalizers = []string{"keystone.openstack.c5c3.io/finalizer"}
-	stale.DeletionTimestamp = ptr.To(metav1.Now())
-
-	removal := stale.DeepCopy()
-	removal.Finalizers = nil
-	g.Expect(w.Default(ctx, removal)).To(Succeed())
-
-	_, err := w.ValidateUpdate(ctx, stale, removal)
-	g.Expect(err).NotTo(HaveOccurred())
+	testutil.AssertFinalizerRemoval(t, &KeystoneWebhook{}, stale,
+		func(obj *Keystone) { obj.Spec.Deployment.Replicas++ }, "must equal spec.adoption.installedRelease")
 }

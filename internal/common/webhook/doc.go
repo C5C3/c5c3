@@ -2,8 +2,6 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-// Package webhook holds the scaffolding every CobaltCore OpenStack admission
-// webhook repeats verbatim: the never-invoked ValidateDelete that satisfies the
-// Validator interface. The defaulting and validation logic itself stays with
-// each operator's API package, where it genuinely differs.
+// Package webhook shares deletion handling across admission webhooks.
+// Each operator's API package supplies its own defaults and validation rules.
 package webhook

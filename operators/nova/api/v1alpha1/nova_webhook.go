@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -307,12 +306,8 @@ func (w *NovaWebhook) Default(_ context.Context, obj *Nova) error {
 
 // ValidateCreate implements admission.Validator[*Nova].
 //
-// The two metadata.name rules are enforced here rather than in validate(), which
-// update shares: the name is immutable, so on update a rule could only ever fire
-// against an object a pre-upgrade operator already admitted, and the validating
-// webhook also sees the finalizer-removal update reconcileDelete issues, so
-// rejecting it would wedge that CR in Terminating with no field left to edit to
-// repair it.
+// Check metadata.name only on create. The name is immutable, so applying
+// a tighter bound on update would block unrelated edits to existing objects.
 func (w *NovaWebhook) ValidateCreate(ctx context.Context, obj *Nova) (admission.Warnings, error) {
 	warnings, createErrs := validateExtraConfigOptions(
 		field.NewPath("spec"), obj.Spec.OpenStackRelease, obj.Spec.ExtraConfig, OwnedConfigKeys)
@@ -380,21 +375,14 @@ func validateNameSuffix(name string) field.ErrorList {
 // and the connection mode of both database blocks, the twins of the transition
 // rules on spec.apiDatabase and spec.database.
 //
-// An update to a CR that is being deleted and leaves its spec alone is admitted
-// without validation. That is the finalizer removal reconcileDelete issues, and
-// the rules below can reject an unchanged spec that was admitted earlier: a
-// PriorityClass deleted since, or an operator upgrade that rejects an owned key
-// the CR still carries. Rejecting the removal would hold the CR, and the target
-// cluster children its finalizer guards, in Terminating with nothing left to
-// edit.
-//
 // spec.openStackRelease is held to the release floor
 // (validation.OpenStackReleaseFloor): a change to a release below
 // release.MinimumSupported is rejected, and an unchanged value below it is
 // admitted with a warning, so an unrelated edit never wedges the CR.
 func (w *NovaWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Nova) (admission.Warnings, error) {
-	if newObj.DeletionTimestamp != nil && equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
-		return nil, nil
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *Nova) *NovaSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
 	}
 
 	var warnings admission.Warnings

@@ -1523,6 +1523,30 @@ func TestIntegration_IdentityBackendWebhookUniquenessEnforced(t *testing.T) {
 	g.Expect(c.Create(ctx, third)).To(Succeed())
 }
 
+func TestIntegration_IdentityBackendFinalizerRemovalAfterReplacement(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTest(t)
+
+	old := validIntegrationIdentityBackend("old-ldap", "default")
+	old.Finalizers = []string{"keystone.openstack.c5c3.io/identitybackend"}
+	g.Expect(c.Create(ctx, old)).To(Succeed())
+	g.Expect(c.Delete(ctx, old)).To(Succeed())
+	key := client.ObjectKeyFromObject(old)
+	g.Expect(c.Get(ctx, key, old)).To(Succeed())
+	g.Expect(old.DeletionTimestamp).NotTo(BeNil())
+
+	// A replacement can claim the domain as soon as the old backend starts deleting.
+	replacement := validIntegrationIdentityBackend("new-ldap", old.Namespace)
+	g.Expect(c.Create(ctx, replacement)).To(Succeed())
+	old.Finalizers = nil
+	edited := old.DeepCopy()
+	edited.Spec.Domain.Description = "edited"
+	g.Expect(c.Update(ctx, edited)).To(MatchError(ContainSubstring("domain name collides")))
+	g.Expect(c.Update(ctx, old)).To(Succeed())
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &KeystoneIdentityBackend{}))).To(BeTrue())
+}
+
 // validIntegrationOIDCBackend returns a minimal valid OIDC backend CR for
 // envtest submission.
 func validIntegrationOIDCBackend(name, namespace string) *KeystoneIdentityBackend {

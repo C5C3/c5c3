@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -576,26 +577,13 @@ func TestNovaComputeWebhook_ValidateUpdate(t *testing.T) {
 			"live_migration_with_native_tls is managed via operator-computed and must not be set in extraConfig")
 	})
 
-	// A pool admitted before the live-migration keys were rejected still
-	// carries one. Its finalizer removal leaves the spec alone and must pass, or
-	// the CR stays in Terminating; a spec edit on it is still validated.
 	t.Run("a deleting pool that carries a now-rejected key releases its finalizer", func(t *testing.T) {
-		g := NewGomegaWithT(t)
 		w, _ := novaComputeWebhookWith(referencedNova())
 		stale := validNovaCompute()
 		stale.Spec.ExtraConfig = map[string]map[string]string{"libvirt": {"live_migration_tunnelled": "false"}}
-		stale.Finalizers = []string{"nova.openstack.c5c3.io/compute-drain"}
-		stale.DeletionTimestamp = ptr.To(metav1.Now())
-
-		released := stale.DeepCopy()
-		released.Finalizers = nil
-		_, err := w.ValidateUpdate(context.Background(), stale, released)
-		g.Expect(err).NotTo(HaveOccurred())
-
-		edited := released.DeepCopy()
-		edited.Spec.NodeSelector = map[string]string{"openstack.c5c3.io/nova-compute-pool": "b"}
-		_, err = w.ValidateUpdate(context.Background(), stale, edited)
-		expectInvalid(t, err, "spec.extraConfig[libvirt][live_migration_tunnelled]: Forbidden")
+		testutil.AssertFinalizerRemoval(t, w, stale, func(obj *NovaCompute) {
+			obj.Spec.NodeSelector = map[string]string{"openstack.c5c3.io/nova-compute-pool": "b"}
+		}, "spec.extraConfig[libvirt][live_migration_tunnelled]: Forbidden")
 	})
 
 	t.Run("an overlong name is not re-checked on update", func(t *testing.T) {

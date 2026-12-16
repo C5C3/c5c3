@@ -360,6 +360,31 @@ func TestIntegration_CRD_CELOnly_RejectsTargetClusterRefPresenceFlip(t *testing.
 
 // --- Live admission round-trip (webhooks running) ---
 
+func TestIntegration_SecretStoreFinalizerRemovalAfterReplacement(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTest(t)
+	ns := newNamespace(t, ctx, c, "store-finalizer-")
+
+	old := integrationStore("old-store", ns, "barbican")
+	old.Finalizers = []string{"openstack.c5c3.io/remote-children"}
+	g.Expect(c.Create(ctx, old)).To(Succeed())
+	replacement := integrationStore("new-store", ns, "barbican")
+	g.Expect(c.Create(ctx, replacement.DeepCopy())).To(MatchError(ContainSubstring("is already of type OpenBao")))
+	g.Expect(c.Delete(ctx, old)).To(Succeed())
+	key := client.ObjectKeyFromObject(old)
+	g.Expect(c.Get(ctx, key, old)).To(Succeed())
+	g.Expect(old.DeletionTimestamp).NotTo(BeNil())
+	g.Expect(c.Create(ctx, replacement)).To(Succeed())
+
+	old.Finalizers = nil
+	edited := old.DeepCopy()
+	edited.Spec.IsDefault = false
+	g.Expect(c.Update(ctx, edited)).To(MatchError(ContainSubstring("is already of type OpenBao")))
+	g.Expect(c.Update(ctx, old)).To(Succeed())
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &BarbicanSecretStore{}))).To(BeTrue())
+}
+
 // TestIntegration_WebhookDefaultsServiceUser proves the mutating webhook fills
 // the service-user identity defaults and the secretRef key on a minimal CR that
 // supplies only the password Secret name.

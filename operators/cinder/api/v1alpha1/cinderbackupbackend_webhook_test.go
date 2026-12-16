@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 )
 
 // validCinderBackupBackend returns a minimal valid NFS-typed CinderBackupBackend
@@ -446,6 +448,9 @@ func TestCinderBackupBackendValidate_SingleAttachment(t *testing.T) {
 	_, err := w.ValidateCreate(context.Background(), second)
 	g.Expect(err).To(gomega.HaveOccurred())
 	g.Expect(err.Error()).To(gomega.ContainSubstring(`already has CinderBackupBackend "existing-backup" attached`))
+
+	testutil.AssertFinalizerRemoval(t, w, second,
+		func(obj *CinderBackupBackend) { obj.Spec.NFS.Path = "/other" }, "already has CinderBackupBackend")
 
 	// An attachment to a DIFFERENT Cinder is unaffected.
 	other := validCinderBackupBackend()

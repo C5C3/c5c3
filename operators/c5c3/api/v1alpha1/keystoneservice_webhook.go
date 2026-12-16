@@ -126,7 +126,12 @@ func (w *KeystoneServiceWebhook) ValidateCreate(_ context.Context, obj *Keystone
 // ValidateUpdate implements admission.Validator[*KeystoneService]. It re-runs
 // the value rules against the new object and adds the identity freezes, folding
 // both into one Invalid response so a reviewer sees every problem at once.
-func (w *KeystoneServiceWebhook) ValidateUpdate(_ context.Context, oldObj, newObj *KeystoneService) (admission.Warnings, error) {
+func (w *KeystoneServiceWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *KeystoneService) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *KeystoneService) *KeystoneServiceSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
+
 	allErrs := w.validate(newObj)
 	allErrs = append(allErrs, validateKeystoneServiceImmutable(oldObj, newObj)...)
 	return nil, newInvalidKeystoneServiceIfErrs(newObj, allErrs)

@@ -16,6 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/c5c3/cobaltcore/internal/common/job"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 )
 
 // validCinderBackend returns a minimal valid NFS-typed CinderBackend the per-rule
@@ -640,6 +642,13 @@ func TestCinderBackendValidate_ImageVolumeCacheWarning(t *testing.T) {
 			g.Expect(warnings).To(gomega.BeEmpty())
 		})
 	}
+}
+
+func TestCinderBackendValidateUpdate_FinalizerRemoval(t *testing.T) {
+	stale := validCinderBackend()
+	stale.Spec.ExtraOptions = map[string]string{"nfs_mount_options": "vers=3"}
+	testutil.AssertFinalizerRemoval(t, &CinderBackendWebhook{}, stale,
+		func(obj *CinderBackend) { obj.Spec.NFS.Path = "/other" }, "is owned by spec.nfs.mountOptions")
 }
 
 func TestCinderBackendValidateDelete_AlwaysAccepts(t *testing.T) {

@@ -11,6 +11,8 @@ import (
 
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 )
 
 // validKeystoneService returns a minimal valid KeystoneService the per-rule
@@ -262,6 +264,13 @@ func TestKeystoneServiceValidateCreate_BoundsChildNameLength(t *testing.T) {
 }
 
 // --- update validation ---
+
+func TestKeystoneServiceValidateUpdate_FinalizerRemoval(t *testing.T) {
+	stale := validKeystoneService()
+	stale.Spec.Catalog.Endpoints[0].URL = "keystone.example"
+	testutil.AssertFinalizerRemoval(t, &KeystoneServiceWebhook{}, stale,
+		func(obj *KeystoneService) { obj.Spec.Account.Roles = nil }, "must be an http(s) URL")
+}
 
 func TestKeystoneServiceValidateUpdate_FreezesIdentity(t *testing.T) {
 	cases := []struct {

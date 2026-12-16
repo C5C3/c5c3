@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -243,6 +244,12 @@ func TestSizingProfileValidateCreate_RejectsReferencingControlPlane(t *testing.T
 	// Restoring it with values the plane fits is admitted: Minimal requests 15m.
 	_, err = w.ValidateCreate(context.Background(), sizingProfile("site", SizingProfileMinimal, SizingSpec{}))
 	g.Expect(err).NotTo(HaveOccurred())
+}
+
+func TestSizingProfileValidateUpdate_FinalizerRemoval(t *testing.T) {
+	stale := sizingProfile("site", "Large", SizingSpec{})
+	testutil.AssertFinalizerRemoval(t, &SizingProfileWebhook{}, stale,
+		func(obj *SizingProfile) { obj.Spec.Base = "Unknown" }, "spec.base: Unsupported value")
 }
 
 func TestSizingProfileValidateUpdate_RejectsReferencingControlPlane(t *testing.T) {

@@ -15,6 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 )
 
 // validGlanceBackend returns a minimal valid S3-typed GlanceBackend the per-rule
@@ -214,6 +216,9 @@ func TestGlanceBackendValidate_SiblingDefault(t *testing.T) {
 	g.Expect(err).To(gomega.HaveOccurred())
 	g.Expect(err.Error()).To(gomega.ContainSubstring("exactly one default store is allowed"))
 	g.Expect(err.Error()).To(gomega.ContainSubstring("existing-default"))
+
+	testutil.AssertFinalizerRemoval(t, w, b,
+		func(obj *GlanceBackend) { obj.Spec.S3.Region = "eu-de-1" }, "exactly one default store is allowed")
 
 	// Default for a DIFFERENT Glance: accepted.
 	other := validGlanceBackend()

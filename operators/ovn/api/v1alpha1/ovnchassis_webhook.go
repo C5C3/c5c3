@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -88,12 +87,8 @@ func (w *OVNChassisWebhook) Default(_ context.Context, _ *OVNChassis) error {
 
 // ValidateCreate implements admission.Validator[*OVNChassis].
 //
-// The metadata.name bound is enforced here rather than in validate(), which
-// update shares: the name is immutable, so on update the rule could only ever
-// fire against an object a pre-upgrade operator already admitted, and the
-// validating webhook also sees the finalizer-removal update reconcileDelete
-// issues, so rejecting it would wedge that CR in Terminating with no field left
-// to edit to repair it.
+// Check metadata.name only on create. The name is immutable, so applying
+// a tighter bound on update would block unrelated edits to existing objects.
 func (w *OVNChassisWebhook) ValidateCreate(ctx context.Context, obj *OVNChassis) (admission.Warnings, error) {
 	return nil, w.validate(ctx, obj, validateOVNChassisNameLength(obj.Name))
 }
@@ -118,16 +113,10 @@ func validateOVNChassisNameLength(name string) field.ErrorList {
 // spec.targetClusterRef and spec.centralRef are compared across both revisions
 // here, the webhook-layer twin of the three transition CEL rules on
 // OVNChassisSpec.
-//
-// An update to a CR that is being deleted and leaves its spec alone is admitted
-// without validation. That is the finalizer removal reconcileDelete issues, and
-// the rules below can reject an unchanged spec that was admitted earlier, such
-// as a PriorityClass deleted since. Rejecting the removal would hold the CR in
-// Terminating. A deleting CR whose spec changes is still validated. Default
-// leaves the object untouched, so the two specs compare as sent.
 func (w *OVNChassisWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *OVNChassis) (admission.Warnings, error) {
-	if newObj.DeletionTimestamp != nil && equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
-		return nil, nil
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *OVNChassis) *OVNChassisSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
 	}
 
 	updateErrs := validation.TargetClusterRefImmutable(

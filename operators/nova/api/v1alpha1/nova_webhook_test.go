@@ -8,7 +8,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,6 +22,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -1321,34 +1321,28 @@ func TestNovaValidateUpdate_DatabaseBlocksImmutable(t *testing.T) {
 	})
 }
 
-// The finalizer removal reconcileDelete issues is an update, and the validating
-// webhook sees it. A spec the webhook admitted earlier can fail today's rules (an
-// owned key a later operator rejects, a PriorityClass deleted since), and
-// rejecting the removal would hold the CR in Terminating with nothing left to
-// edit. A deleting CR whose spec changes is still validated.
 func TestNovaValidateUpdate_FinalizerRemovalOnADeletingCRSkipsValidation(t *testing.T) {
-	g := gomega.NewWithT(t)
 	w := &NovaWebhook{}
-
 	stale := validNova()
 	stale.Spec.ExtraConfig = map[string]map[string]string{
 		"api_database": {"connection": "mysql+pymysql://root:pw@db/nova_api"},
 	}
-	stale.Finalizers = []string{"nova.openstack.c5c3.io/finalizer"}
-	stale.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	testutil.AssertFinalizerRemoval(t, w, stale,
+		func(obj *Nova) { obj.Spec.API.Deployment.Replicas = 5 }, "connection is managed via spec.apiDatabase")
+}
 
-	released := stale.DeepCopy()
-	released.Finalizers = nil
-
-	_, err := w.ValidateUpdate(context.Background(), stale, released)
-	g.Expect(err).NotTo(gomega.HaveOccurred(),
-		"the finalizer removal must pass however the unchanged spec fares against today's rules")
-
-	edited := released.DeepCopy()
-	edited.Spec.API.Deployment.Replicas = 5
-	_, err = w.ValidateUpdate(context.Background(), stale, edited)
-	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("connection is managed via spec.apiDatabase")),
-		"a spec edit on a deleting CR is validated like any other")
+func TestNovaValidateUpdate_FinalizerRemovalWithNewSchedulerDefault(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &NovaWebhook{Client: fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).Build()}
+	stored := validNova()
+	stored.Spec.Scheduler.Deployment.PriorityClassName = ptr.To("removed")
+	g.Expect(w.Default(t.Context(), stored)).To(gomega.Succeed())
+	// Simulate a CR stored before the webhook supplied scheduler.workers.
+	stored.Spec.Scheduler.Workers = nil
+	testutil.AssertFinalizerRemoval(t, w, stored, func(obj *Nova) {
+		g.Expect(obj.Spec.Scheduler.Workers).To(gomega.HaveValue(gomega.Equal(DefaultWorkers)))
+		obj.Spec.Scheduler.Workers = ptr.To(DefaultWorkers + 1)
+	}, "spec.scheduler.deployment.priorityClassName: Not found")
 }
 
 // --- extraConfig ---

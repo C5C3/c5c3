@@ -13,6 +13,7 @@ import (
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,6 +21,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -69,6 +72,35 @@ func integrationHorizon(name, namespace string) *Horizon {
 	horizon.Name = name
 	horizon.Namespace = namespace
 	return horizon
+}
+
+func TestIntegration_WebhookFinalizerRemovalAfterPriorityClassDeleted(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := testutil.SetupHorizonEnvTest(t, AddToScheme, func(mgr ctrl.Manager) error {
+		return (&HorizonWebhook{Client: mgr.GetAPIReader()}).SetupWebhookWithManager(mgr)
+	})
+
+	pc := &schedulingv1.PriorityClass{ObjectMeta: metav1.ObjectMeta{Name: "horizon-priority"}, Value: 1000}
+	g.Expect(c.Create(ctx, pc)).To(Succeed())
+	h := integrationHorizon("horizon", newNamespace(t, ctx, c, "horizon-finalizer-"))
+	h.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "remote"}
+	h.Spec.Deployment.PriorityClassName = ptr.To(pc.Name)
+	h.Finalizers = []string{"openstack.c5c3.io/remote-children"}
+	g.Expect(c.Create(ctx, h)).To(Succeed())
+	g.Expect(c.Delete(ctx, pc)).To(Succeed())
+	expectAdmission(t, c.Update(ctx, h.DeepCopy()), "priorityClassName")
+
+	g.Expect(c.Delete(ctx, h)).To(Succeed())
+	key := client.ObjectKeyFromObject(h)
+	g.Expect(c.Get(ctx, key, h)).To(Succeed())
+	g.Expect(h.DeletionTimestamp).NotTo(BeNil())
+	h.Finalizers = nil
+	edited := h.DeepCopy()
+	edited.Spec.Deployment.Replicas++
+	expectAdmission(t, c.Update(ctx, edited), "priorityClassName")
+	g.Expect(c.Update(ctx, h)).To(Succeed())
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &Horizon{}))).To(BeTrue())
 }
 
 // --- CRD-level CEL / schema enforcement (no validating webhook installed) ---

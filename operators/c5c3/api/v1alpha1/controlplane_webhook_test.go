@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	"sigs.k8s.io/yaml"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
@@ -602,6 +603,13 @@ func TestValidateCreate_RejectsSecretStoreRefUnknownKind(t *testing.T) {
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("secretStoreRef"))
 	g.Expect(err.Error()).To(ContainSubstring("kind"))
+}
+
+func TestControlPlaneValidateUpdate_FinalizerRemoval(t *testing.T) {
+	stale := managedControlPlane()
+	stale.Spec.OpenStackRelease = "2026.9"
+	testutil.AssertFinalizerRemoval(t, &ControlPlaneWebhook{}, stale,
+		func(obj *ControlPlane) { obj.Spec.Region = "EU-West" }, "spec.openStackRelease")
 }
 
 // TestValidateUpdate_AllowsSecretStoreRefSwitch verifies the store reference is

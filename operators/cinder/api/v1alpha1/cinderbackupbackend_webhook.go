@@ -151,7 +151,11 @@ func (w *CinderBackupBackendWebhook) ValidateCreate(ctx context.Context, obj *Ci
 // object. The single-attachment check runs on update too: it is a rule about the
 // namespace rather than about this object, and the object under validation
 // excludes itself from the sibling list.
-func (w *CinderBackupBackendWebhook) ValidateUpdate(ctx context.Context, _, newObj *CinderBackupBackend) (admission.Warnings, error) {
+func (w *CinderBackupBackendWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *CinderBackupBackend) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *CinderBackupBackend) *CinderBackupBackendSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
 	return nil, w.validate(ctx, newObj)
 }
 

@@ -104,12 +104,8 @@ func (w *NeutronMetadataAgentWebhook) Default(_ context.Context, obj *NeutronMet
 
 // ValidateCreate implements admission.Validator[*NeutronMetadataAgent].
 //
-// The metadata.name bound is enforced here rather than in validate(), which
-// update shares: the name is immutable, so on update the rule could only ever
-// fire against an object a pre-upgrade operator already admitted — and the
-// validating webhook also sees the finalizer-removal update reconcileDelete
-// issues, so rejecting it would wedge that CR in Terminating with no field left
-// to edit to repair it.
+// Check metadata.name only on create. The name is immutable, so applying
+// a tighter bound on update would block unrelated edits to existing objects.
 func (w *NeutronMetadataAgentWebhook) ValidateCreate(_ context.Context, obj *NeutronMetadataAgent) (admission.Warnings, error) {
 	warnings, createErrs := validateExtraConfigOptions(
 		field.NewPath("spec"), obj.Spec.OpenStackRelease, obj.Spec.ExtraConfig, MetadataAgentOwnedConfigKeys)
@@ -152,12 +148,15 @@ func validateMetadataAgentNameLength(name string) field.ErrorList {
 //
 // A Rejected owned key the update carries over from the stored extraConfig with
 // the same value is admitted with a warning. The four [ovn] ovn_nb_* keys became
-// Rejected with spec.bgp while the option catalog admitted them before, and
-// refusing them on every update, the finalizer removal on delete included,
-// would leave such an agent with no update to remove them through. An update
-// whose object carries spec.bgp refuses them like a new value, because the
-// agent then renders the four keys and the override would replace them.
-func (w *NeutronMetadataAgentWebhook) ValidateUpdate(_ context.Context, oldObj, newObj *NeutronMetadataAgent) (admission.Warnings, error) {
+// Rejected with spec.bgp after the option catalog previously admitted them.
+// An agent with spec.bgp must reject even a carried value because the agent
+// renders the four keys and an override would replace them.
+func (w *NeutronMetadataAgentWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *NeutronMetadataAgent) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *NeutronMetadataAgent) *NeutronMetadataAgentSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
+
 	var warnings admission.Warnings
 	var updateErrs field.ErrorList
 	if validation.ExtraConfigCatalogInputsChanged(
