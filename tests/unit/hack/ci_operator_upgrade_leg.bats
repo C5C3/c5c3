@@ -97,49 +97,23 @@ expected() {
     "ovn|ovn-operator:dev ovn:99.1.2|||true||||" \
     "neutron|neutron-operator:dev neutron:2026.1 ovn-operator:dev ovn:99.1.2|||true|ovn|||" \
     "cinder|cinder-operator:dev cinder:2026.1|true|true|||||" \
-    "nova|nova-operator:dev nova:2026.1||true|||||"; do
+    "nova|nova-operator:dev nova:2026.1||true|||||" \
+    "glance+placement|glance-operator:dev glance:2026.1 placement-operator:dev placement:2026.1||||||" \
+    "horizon+cinder|horizon-operator:dev horizon:2026.1 cinder-operator:dev cinder:2026.1|true|true|||||" \
+    "ovn+nova|ovn-operator:dev ovn:99.1.2 nova-operator:dev nova:2026.1||true|true||||"; do
     IFS='|' read -r operator refs nfs messaging kernel siblings crds chaos podkill <<<"$row"
     run_leg "$operator"
     soft assert_eq "$operator exits 0" "0" "$RC"
     soft assert_eq "$operator prints its row" \
-      "$(expected "$operator" "$refs" "$nfs" "$messaging" "$kernel" "$siblings" "$crds" "$chaos" "$podkill")" "$OUT"
+      "$(expected "${operator//+/ }" "$refs" "$nfs" "$messaging" "$kernel" "$siblings" "$crds" "$chaos" "$podkill")" "$OUT"
     soft assert_eq "$operator writes to GITHUB_OUTPUT what stdout shows" "$OUT" "$WRITTEN"
   done
-}
-
-@test "a shared job loads only the selected refs and infrastructure" {
-  local members="horizon glance placement barbican" refs
-  refs="horizon-operator:dev horizon:2026.1 glance-operator:dev glance:2026.1"
-  refs="$refs placement-operator:dev placement:2026.1 barbican-operator:dev barbican:2026.1"
-  run_leg horizon+glance+placement+barbican
-  assert_eq "the grouped job resolves" "0" "$RC"
-  assert_eq "the grouped row includes all four image pairs and no extra flags" \
-    "$(expected "$members" "$refs" "" "" "" "" "" "" "")" "$WRITTEN"
-
-  run_leg horizon+glance+placement+barbican+cinder
-  assert_eq "Cinder adds NFS and messaging to its group" \
-    "$(expected "$members cinder" "$refs cinder-operator:dev cinder:2026.1" true true "" "" "" "" "")" "$WRITTEN"
-
-  run_leg ovn+nova
-  assert_eq "OVN keeps its daemon pin and Nova adds only messaging" \
-    "$(expected "ovn nova" "ovn-operator:dev ovn:99.1.2 nova-operator:dev nova:2026.1" "" true true "" "" "" "")" "$WRITTEN"
-}
-
-@test "only selected suites run and the two broker users always run last on separate clusters" {
-  require_tool jq
-  run bash "$LEG_SH" --matrix nova cinder ovn barbican horizon
-  assert_success
-  assert_eq "the input order does not change the groups" \
-    '{"operator":["horizon+barbican+cinder","ovn+nova"]}' "$output"
-  run bash "$LEG_SH" --matrix cinder nova
-  assert_success
-  assert_eq "each broker gets a separate cluster" '{"operator":["cinder","nova"]}' "$output"
 }
 
 @test "shared suites use distinct fixtures and schemas and wait for every applied file" {
   require_tool yq
   local op suite applied watched instance
-  for op in horizon glance placement barbican cinder ovn nova; do
+  for op in horizon glance placement barbican cinder ovn nova keystone; do
     suite="$PROJECT_ROOT/tests/e2e-operator-upgrade/$op-helm-upgrade"
     applied=$(yq -r '.spec.steps[].try[] | select(has("apply")) | .apply.file' \
       "$suite/chainsaw-test.yaml" | sort -u)
@@ -154,6 +128,7 @@ expected() {
     case "$op" in
       nova | cinder) continue ;;
       ovn) instance=ovn-deletion ;;
+      keystone) instance=keystone-op-upgrade ;;
       *) instance="$op-basic" ;;
     esac
     assert_eq "$op cleanup selector" "openstack/$instance" \

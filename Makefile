@@ -1012,7 +1012,7 @@ e2e-autoscaling:
 # (default cobaltcore) selects the kind cluster to load the baseline image into.
 UPGRADE_OPERATOR = $(or $(OPERATOR),keystone)
 # The fetch script writes the image tag and the chart directory it fetched
-# here, as it writes them to GITHUB_OUTPUT in CI, and the deploy reads them back.
+# here. The same runner reads them in CI and locally.
 UPGRADE_FETCHED = _output/operator-upgrade/$(UPGRADE_OPERATOR).fetched
 UPGRADE_GRANTS = BARBICAN_SECRET_STORE_GRANTS=openstack=openbao-instance-provisioner
 e2e-operator-upgrade:
@@ -1023,13 +1023,7 @@ e2e-operator-upgrade:
 	fi
 	@rm -f $(UPGRADE_FETCHED)
 	GITHUB_OUTPUT=$(CURDIR)/$(UPGRADE_FETCHED) OPERATOR=$(UPGRADE_OPERATOR) hack/ci-fetch-released-operator.sh
-	OPERATOR=$(UPGRADE_OPERATOR) IMAGE_REPO=ghcr.io/c5c3/$(UPGRADE_OPERATOR)-operator \
-		IMAGE_TAG="$$(sed -n 's/^image_tag=//p' $(UPGRADE_FETCHED))" \
-		CHART_DIR="$$(sed -n 's/^chart_dir=//p' $(UPGRADE_FETCHED))" NAMESPACE=$(UPGRADE_OPERATOR)-system \
-		$(UPGRADE_GRANTS) hack/ci-deploy-operator.sh
-	@mkdir -p _output/reports
-	$(UPGRADE_GRANTS) chainsaw test --config tests/e2e-operator-upgrade/chainsaw-config.yaml \
-		tests/e2e-operator-upgrade/$(UPGRADE_OPERATOR)-helm-upgrade/
+	OPERATORS=$(UPGRADE_OPERATOR) $(UPGRADE_GRANTS) hack/ci-run-operator-upgrade.sh
 
 .PHONY: e2e-multicluster
 # e2e-multicluster runs the placed-services suite across two kind clusters: the

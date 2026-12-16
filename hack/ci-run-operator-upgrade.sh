@@ -3,38 +3,50 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Run the suites selected by ci-operator-upgrade-leg.sh on this job's kind
-# cluster. The workflow has fetched each baseline and installed any siblings.
-# Leave the last release in place for diagnostics and Keystone's second pass.
+# CI and make both fetch the pinned releases before invoking this runner.
 set -euo pipefail
 
-: "${OPERATORS:?expected the space-separated operators of this upgrade job}"
-: "${IMAGE_PREFIX:?expected the operator image prefix}"
+install_baseline() {
+  local op="$1" fetched="_output/operator-upgrade/$1.fetched" tag chart
+  tag=$(sed -n 's/^image_tag=//p' "${fetched}")
+  chart=$(sed -n 's/^chart_dir=//p' "${fetched}")
+  # Empty values would deploy :dev or the in-tree chart.
+  OPERATOR="${op}" IMAGE_REPO="${IMAGE_PREFIX:-ghcr.io/c5c3}/${op}-operator" NAMESPACE="${op}-system" \
+    IMAGE_TAG="${tag:?missing image_tag}" CHART_DIR="${chart:?missing chart_dir}" \
+    hack/ci-deploy-operator.sh
+}
+
+# Keep the controller alive for finalizers. Garbage collection of the
+# workloads and OVN volume claims can outlive the CR.
+cleanup() {
+  local op="$1" instance fixture
+  OPERATOR="${op}" OPERATOR_ONLY="$3" hack/ci-dump-diagnostics.sh
+  for fixture in "$2"/0*.yaml; do
+    kubectl wait --for=delete --timeout=120s -f "${fixture}"
+  done
+  case "${op}" in
+    ovn) instance=ovn-deletion ;;
+    keystone) instance=keystone-op-upgrade ;;
+    *) instance="${op}-basic" ;;
+  esac
+  kubectl wait --for=delete --timeout=120s -n openstack \
+    deployment,statefulset,cronjob,job,pod,pvc -l "app.kubernetes.io/instance=${instance}"
+  helm uninstall "${op}-operator" -n "${op}-system" --wait --timeout 120s
+}
 
 mkdir -p _output/reports
 failed=0
 tested=""
-for op in ${OPERATORS}; do
+config=tests/e2e-operator-upgrade/chainsaw-config.yaml
+for op in ${OPERATORS:?expected selected upgrade suites}; do
   echo "UPGRADE_OPERATOR=${op}" >>"${GITHUB_ENV:-/dev/null}"
-  echo "=== Upgrading ${op}-operator ==="
-  fetched="_output/operator-upgrade/${op}.fetched"
-  tag=$(sed -n 's/^image_tag=//p' "${fetched}")
-  chart=$(sed -n 's/^chart_dir=//p' "${fetched}")
-  # Empty values would deploy the in-tree chart or :dev as the baseline.
-  OPERATOR="${op}" IMAGE_REPO="${IMAGE_PREFIX}/${op}-operator" NAMESPACE="${op}-system" \
-    IMAGE_TAG="${tag:?missing image_tag}" CHART_DIR="${chart:?missing chart_dir}" \
-    hack/ci-deploy-operator.sh
-
+  install_baseline "${op}"
   suite="tests/e2e-operator-upgrade/${op}-helm-upgrade"
   report=chainsaw-operator-upgrade-report
-  if [[ "${OPERATORS}" != "${op}" ]]; then
-    report="chainsaw-${op}-operator-upgrade-report"
-  fi
+  if [[ "${OPERATORS}" != "${op}" ]]; then report="chainsaw-${op}-operator-upgrade-report"; fi
   operator_only=1
-  if ! chainsaw test --config tests/e2e-operator-upgrade/chainsaw-config.yaml \
-      --report-name "${report}" "${suite}/"; then
+  if ! chainsaw test --config "${config}" --report-name "${report}" "${suite}/"; then
     echo "::error::${op} operator upgrade failed"
-    # Capture node pressure and workload logs before another suite starts.
     operator_only=""
     failed=1
   fi
@@ -42,21 +54,12 @@ for op in ${OPERATORS}; do
   echo "UPGRADE_TESTED=${tested}" >>"${GITHUB_ENV:-/dev/null}"
 
   if [[ "${op}" != "${OPERATORS##* }" ]]; then
-    # Chainsaw owns the fixtures. Keep their controller alive until its
-    # finalizers have run. Never start the next suite after a cleanup error.
-    OPERATOR="${op}" OPERATOR_ONLY="${operator_only}" hack/ci-dump-diagnostics.sh
-    for fixture in "${suite}"/0*.yaml; do
-      kubectl wait --for=delete --timeout=120s -f "${fixture}"
-    done
-    # Garbage collection can outlive the CR. In particular, OVN's database
-    # pods and their volume claims must be gone before Nova starts.
-    instance="${op}-basic"
-    if [[ "${op}" == ovn ]]; then
-      instance=ovn-deletion
-    fi
-    kubectl wait --for=delete --timeout=120s -n openstack \
-      deployment,statefulset,cronjob,job,pod,pvc -l "app.kubernetes.io/instance=${instance}"
-    helm uninstall "${op}-operator" -n "${op}-system" --wait --timeout 120s
+    cleanup "${op}" "${suite}" "${operator_only}"
+  elif [[ "${op}" == keystone && "${POD_KILL_SUITE:-}" == true && "${failed}" == 0 ]]; then
+    cleanup keystone "${suite}" 1
+    install_baseline keystone
+    chainsaw test --config "${config}" --report-name chainsaw-operator-upgrade-pod-kill-report \
+      "${suite}-pod-kill/"
   fi
 done
 exit "${failed}"

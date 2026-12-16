@@ -462,20 +462,10 @@ job:
 - for keystone, deploy with `WITH_CHAOS_MESH=true` and `kind load docker-image` the
   `ghcr.io/c5c3/tempest:2026.1` image for the pod-kill pass.
 
-The keystone job's second pass has no make target. After
-`make e2e-operator-upgrade OPERATOR=keystone` passed, run the job's two steps by
-hand:
-
-```bash
-helm uninstall keystone-operator -n keystone-system --wait --timeout 120s
-OPERATOR=keystone IMAGE_REPO=ghcr.io/c5c3/keystone-operator \
-  IMAGE_TAG="$(sed -n 's/^image_tag=//p' _output/operator-upgrade/keystone.fetched)" \
-  CHART_DIR="$(sed -n 's/^chart_dir=//p' _output/operator-upgrade/keystone.fetched)" \
-  NAMESPACE=keystone-system hack/ci-deploy-operator.sh
-chainsaw test --config tests/e2e-operator-upgrade/chainsaw-config.yaml \
-  --report-name chainsaw-operator-upgrade-pod-kill-report \
-  tests/e2e-operator-upgrade/keystone-helm-upgrade-pod-kill/
-```
+To include Keystone's second pass, run
+`make e2e-operator-upgrade OPERATOR=keystone POD_KILL_SUITE=true`. After the
+first suite passes, the runner reinstalls the same baseline and runs
+`keystone-helm-upgrade-pod-kill` with a separate JUnit report.
 
 ## Running in CI
 
@@ -496,37 +486,22 @@ Two workflows select suites for `.github/workflows/e2e-operator-upgrade.yaml`.
   onto the commit itself, so the suite would upgrade the commit onto itself. The
   operator joins the matrix once a bump freezes its pin.
 
-Both paths group suites after selection. A full matrix runs ten suites on
-five fresh kind clusters.
+Both paths group only the selected suites. A full run uses five kind clusters.
 
-| Suites in execution order | Infrastructure |
-| --- | --- |
-| Horizon → Glance → Placement → Barbican → Cinder | Cinder adds NFS and RabbitMQ |
-| OVN → Nova | OVN loads host kernel modules and Nova adds RabbitMQ |
-| Keystone | Chaos Mesh for the second pass |
-| C5C3 | Watched CRDs and K-ORC |
-| Neutron | A separate OVN operator at `:dev` |
+- Horizon → Glance → Placement → Barbican → Cinder
+- OVN → Nova
+- Keystone, C5C3 and Neutron each run alone.
 
-Each job loads only the images and infrastructure its selected suites need.
-A change to Glance and Placement runs `glance+placement` without NFS or
-RabbitMQ. Suites within a group have separate CRDs, Helm releases, operator
-namespaces, fixture names and database schemas. Cinder and Nova each run
-last on their own broker because their vhost cleanup is best effort.
+A change to Glance and Placement runs `glance+placement` without Cinder's
+NFS or RabbitMQ. Cinder and Nova run last on separate brokers because
+vhost cleanup is best effort. Keystone alone runs the second pass.
 
-`hack/ci-run-operator-upgrade.sh` installs one pinned baseline at a time.
-Between suites it collects operator diagnostics and waits for Chainsaw's
-fixtures, their workloads and volume claims to disappear while the controller
-can still process finalizers. It then uninstalls the release. Helm leaves
-the CRDs until the job deletes the cluster. A failed
-test fails the job even if later tests pass. A failed baseline fetch, install
-or cleanup stops the group. The diagnostics step names each suite that did
-not run. The group's JUnit artifact holds the reports from the suites that ran.
-
-On both paths the keystone job runs its second pass after a first suite that
-passed: `Reinstall released operator (pod-kill baseline)` and
-`Run operator upgrade pod-kill E2E`, gated on the `pod-kill-suite`
-output. The second report, `chainsaw-operator-upgrade-pod-kill-report`, sits beside
-the first in the job's JUnit artifact.
+Each suite gets its own release, CRDs, fixtures, database schemas and JUnit
+report. Before reusing a cluster, `hack/ci-run-operator-upgrade.sh` collects
+diagnostics, waits for fixture, workload and volume claim deletion, then
+uninstalls the release. CRDs stay until cluster teardown. A failed test
+fails the job even if later suites pass. A failed fetch, install or cleanup
+stops the group and the job names any suites that missed their turn.
 
 See [CI Workflow: e2e-operator-upgrade](../ci-cd/ci-workflow.md#e2e-operator-upgrade)
 for the steps of the job and the filters.
