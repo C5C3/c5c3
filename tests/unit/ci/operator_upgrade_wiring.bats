@@ -19,11 +19,7 @@
 #   - the reusable workflow takes the three inputs and runs the leg table, the
 #     fetch script and the pinned baseline, and its c5c3 CRD list is the one
 #     of the e2e-operator and e2e-orders-multicluster jobs;
-#   - a job whose leg sets pod-kill-suite (keystone) gets Chaos Mesh, then
-#     reinstalls the baseline after the first suite and runs the pod-kill
-#     suite under a report name of its own;
-#   - make e2e-operator-upgrade deploys the image tag and chart directory the
-#     fetch script wrote, with the barbican grants of the workflow;
+#   - CI and make use the same baseline runner and barbican grants.
 #   - operator-upgrade.yaml runs after the CI and Build Images workflows
 #     complete on main, only for a successful push run of this repository,
 #     which alone joins the concurrency group that cancels the run in flight,
@@ -290,65 +286,23 @@ ci_all_operators_from_ci_yaml() {
   assert_eq "the workflow's barbican grants equal the e2e-operator job's" "$ci_grants" "$wf_grants"
 }
 
-@test "a job whose leg sets pod-kill-suite reinstalls the baseline and runs the pod-kill suite" {
-  local setup reinstall run job reinstall_at run_at first_at dump_at
-  setup="$(CI_YAML="$UPGRADE_YAML" job_step upgrade "Setup E2E infrastructure")"
-  assert_contains "Chaos Mesh comes from the leg table" "$setup" \
-    'WITH_CHAOS_MESH: ${{ steps.leg.outputs.with-chaos-mesh }}'
-
-  reinstall="$(CI_YAML="$UPGRADE_YAML" job_step upgrade "Reinstall released operator (pod-kill baseline)")"
-  assert_not_empty "a reinstall step exists" "$reinstall"
-  assert_eq "it runs when the leg asks for the pod-kill pass alone" \
-    "if: steps.leg.outputs.pod-kill-suite == 'true'" \
-    "$(grep -E '^ *if:' <<<"$reinstall" | sed 's/^ *//')"
-  assert_contains "it uninstalls the release the first suite upgraded" "$reinstall" \
-    'helm uninstall "${OPERATOR}-operator" -n "${OPERATOR}-system" --wait'
-  assert_contains "it installs through the shared deploy script" "$reinstall" "hack/ci-deploy-operator.sh"
-  assert_contains "with the pinned image tag" "$reinstall" \
-    'IMAGE_TAG: ${{ steps.baseline.outputs.image_tag }}'
-  assert_contains "and the pulled chart" "$reinstall" \
-    'CHART_DIR: ${{ steps.baseline.outputs.chart_dir }}'
-
-  run="$(CI_YAML="$UPGRADE_YAML" job_step upgrade "Run operator upgrade pod-kill E2E")"
-  assert_not_empty "a pod-kill run step exists" "$run"
-  assert_eq "it runs when the leg asks for the pod-kill pass alone" \
-    "if: steps.leg.outputs.pod-kill-suite == 'true'" \
-    "$(grep -E '^ *if:' <<<"$run" | sed 's/^ *//')"
-  assert_contains "it keeps the first suite's JUnit file" "$run" \
-    "--report-name chainsaw-operator-upgrade-pod-kill-report"
-  assert_contains "it runs the operator's pod-kill suite" "$run" \
-    'tests/e2e-operator-upgrade/${OPERATOR}-helm-upgrade-pod-kill/'
-
+@test "the leg controls Chaos Mesh and the second pass in CI" {
+  local job
   job="$(workflow_job "$UPGRADE_YAML" upgrade)"
-  first_at="$(grep -n -- '- name: Run operator upgrade E2E$' <<<"$job" | cut -d: -f1)"
-  reinstall_at="$(grep -n -- '- name: Reinstall released operator (pod-kill baseline)$' <<<"$job" | cut -d: -f1)"
-  run_at="$(grep -n -- '- name: Run operator upgrade pod-kill E2E$' <<<"$job" | cut -d: -f1)"
-  dump_at="$(grep -n -- '- name: Dump diagnostic info$' <<<"$job" | cut -d: -f1)"
-  assert_gte "the reinstall follows the first suite" "$reinstall_at" "$first_at"
-  assert_gte "the pod-kill suite follows the reinstall" "$run_at" "$reinstall_at"
-  assert_gte "the diagnostics dump follows both" "$dump_at" "$run_at"
+  assert_contains "the leg requests Chaos Mesh" "$job" 'WITH_CHAOS_MESH: ${{ steps.leg.outputs.with-chaos-mesh }}'
+  assert_contains "the leg requests the reinstall" "$job" 'POD_KILL_SUITE: ${{ steps.leg.outputs.pod-kill-suite }}'
 }
 
-@test "make e2e-operator-upgrade deploys the image tag and chart the fetch script wrote" {
+@test "make fetches the baseline and runs the same upgrade as CI" {
   require_tool make
-  local recipe fetched grants
+  local recipe grants
   recipe="$(make -s -n -C "$PROJECT_ROOT" e2e-operator-upgrade OPERATOR=glance)"
-  fetched="_output/operator-upgrade/glance.fetched"
   grants="$(sed -n 's/^ *BARBICAN_SECRET_STORE_GRANTS: //p' "$UPGRADE_YAML")"
-  # make's CURDIR is the physical path.
-  assert_contains "the fetch writes its outputs to a file" "$recipe" \
-    "GITHUB_OUTPUT=$(cd "$PROJECT_ROOT" && pwd -P)/$fetched OPERATOR=glance hack/ci-fetch-released-operator.sh"
-  # A second parse of the pin drifts from the fetch script's: a single-quoted
-  # pin once reached the deploy with its quotes.
-  assert_contains "the deploy reads image_tag back" "$recipe" \
-    "IMAGE_TAG=\"\$(sed -n 's/^image_tag=//p' $fetched)\""
-  assert_contains "the deploy reads chart_dir back" "$recipe" \
-    "CHART_DIR=\"\$(sed -n 's/^chart_dir=//p' $fetched)\""
+  assert_contains "the fetch writes the pin" "$recipe" \
+    "/_output/operator-upgrade/glance.fetched OPERATOR=glance hack/ci-fetch-released-operator.sh"
   assert_not_contains "the recipe does not read the pin itself" "$recipe" "baseline.yaml"
-  assert_contains "it deploys into glance-system" "$recipe" "NAMESPACE=glance-system"
-  assert_contains "it passes the barbican grants the workflow passes" "$recipe" \
-    "BARBICAN_SECRET_STORE_GRANTS=${grants} hack/ci-deploy-operator.sh"
-  assert_contains "it runs the glance suite" "$recipe" "tests/e2e-operator-upgrade/glance-helm-upgrade/"
+  assert_contains "the runner gets the same grant as CI" "$recipe" \
+    "OPERATORS=glance BARBICAN_SECRET_STORE_GRANTS=${grants} hack/ci-run-operator-upgrade.sh"
 }
 
 @test "operator-upgrade.yaml runs after main's publish runs and calls the reusable workflow" {

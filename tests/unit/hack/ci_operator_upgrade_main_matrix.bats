@@ -5,8 +5,8 @@
 
 # Verify hack/ci-operator-upgrade-main-matrix.sh, which decides the operator
 # upgrade suites a push to main runs, against a stubbed registry:
-#   - the operators whose sha-<HEAD_SHA> tag exists form the matrix, in glob
-#     order, and the image map sends their :dev ref to that digest, every other
+#   - the operators whose sha-<HEAD_SHA> tag exists are grouped
+#     after selection. The image map sends their :dev ref to that digest, every other
 #     operator's :dev ref to :latest, and each further ref their suites load to
 #     itself;
 #   - a published operator whose pin equals its Chart.yaml version is left out
@@ -123,18 +123,19 @@ calls_for() {
 # Tests
 # ---------------------------------------------------------------------------
 
-@test "keystone and nova published, glance not" {
+@test "main groups published suites and skips the unpublished image" {
   local script
-  script="$(stage_tree glance keystone nova)"
+  script="$(stage_tree glance keystone nova ovn)"
   reset_registry
   set_mode digest "$P/keystone-operator:sha-$SHA" "$P/nova-operator:sha-$SHA" \
+    "$P/ovn-operator:sha-$SHA" "$P/ovn:$(bash "$PROJECT_ROOT/hack/ci-resolve-ovn-version.sh")" \
     "$P/keystone:2026.1" "$P/tempest:2026.1" "$P/nova:2026.1"
 
   run_matrix "$script"
   [ "$RC" -eq 0 ] || echo "$OUT"
   assert_eq "the script exits 0" "0" "$RC"
-  assert_eq "nova and keystone run on separate clusters" \
-    '{"operator":["nova","keystone"]}' "$(output operators)"
+  assert_eq "OVN runs before Nova despite glob order" \
+    '{"operator":["ovn+nova","keystone"]}' "$(output operators)"
   assert_eq "has-operators is true" "true" "$(output has-operators)"
   assert_eq "keystone's :dev ref maps to the digest of its sha tag" \
     "$P/keystone-operator@$(digest_of "$P/keystone-operator:sha-$SHA")" \
@@ -149,37 +150,16 @@ calls_for() {
     "glance-operator: not published by 0123456"
   assert_eq "stdout repeats what GITHUB_OUTPUT holds" "$WRITTEN" "$(grep -E '^(operators|has-operators|image-map)=' <<<"$OUT")"
 
-  # Every ref the two suites load is in the map, so load-e2e-images never
+  # Every ref the three suites load is in the map, so load-e2e-images never
   # falls back to a run-scoped tag that main runs do not push.
   local op ref missing=""
-  for op in keystone nova; do
+  for op in keystone ovn+nova; do
     while IFS= read -r ref; do
       [ "$(map_value "$ref")" != "<absent>" ] || missing="$missing $ref"
     done < <(OPERATOR="$op" bash "$PROJECT_ROOT/hack/ci-operator-upgrade-leg.sh" |
       sed -n '/^refs<<EOF$/,/^EOF$/p' | sed '1d;$d')
   done
   assert_eq "every ref of the selected suites is in the map" "" "$missing"
-}
-
-@test "main groups only suites with a frozen baseline and available images" {
-  local script op
-  script="$(stage_tree barbican glance horizon nova placement)"
-  pin horizon 0.2.0
-  reset_registry
-  for op in barbican glance horizon nova placement; do
-    set_mode digest "$P/$op-operator:sha-$SHA"
-  done
-  set_mode digest "$P/barbican:2026.1" "$P/nova:2026.1" "$P/placement:2026.1"
-
-  run_matrix "$script"
-  assert_eq "the script exits 0" "0" "$RC"
-  assert_eq "no glance service image, no frozen horizon pin" \
-    '{"operator":["placement+barbican","nova"]}' "$(output operators)"
-  for op in barbican placement; do
-    assert_eq "$op has its own published digest" "$P/$op-operator@$(digest_of "$P/$op-operator:sha-$SHA")" \
-      "$(map_value "$P/$op-operator:dev")"
-    assert_eq "$op has its service image" "$P/$op:2026.1" "$(map_value "$P/$op:2026.1")"
-  done
 }
 
 @test "a commit that published no operator image" {

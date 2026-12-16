@@ -1415,11 +1415,9 @@ every operator whose Go code is affected (`go_common` included, as for
 changed. See [Change classes and labels](#change-classes-and-labels).
 
 `hack/ci-operator-upgrade-leg.sh --matrix` groups the selected suites into
-at most five jobs. Horizon, Glance, Placement, Barbican and Cinder share one
-cluster. OVN and Nova share another. Keystone, C5C3 and Neutron each run
-alone. Check and artifact names join the selected operators with `+`. See
-[Running in CI](../testing/operator-upgrade-e2e-tests.md#running-in-ci)
-for the isolation and cleanup rules.
+at most five jobs. The check and artifact names join operators with `+`.
+See [Running in CI](../testing/operator-upgrade-e2e-tests.md#running-in-ci)
+for the execution order and cleanup rules.
 
 The reusable workflow takes three inputs: `operators` (the `{"operator":[...]}`
 matrix), `image-map`, and `ref`, the commit to check out (empty for the caller's).
@@ -1443,21 +1441,16 @@ runs on `self-hosted` with `fail-fast: false` and a 68-minute timeout:
 | 10 | `Install CRDs watched by the c5c3-operator` | c5c3 only: the keystone, horizon, glance and placement CRDs and `hack/ci-deploy-korc.sh` |
 | 11 | `Deploy sibling operators` | neutron only: the ovn-operator at `:dev` through `hack/ci-deploy-operator.sh` |
 | 12 | `Run operator upgrade E2E` | `hack/ci-run-operator-upgrade.sh` deploys each baseline from step 8 into `<op>-system`, then runs Chainsaw in `tests/e2e-operator-upgrade/<op>-helm-upgrade/` |
-| 13 | `Reinstall released operator (pod-kill baseline)` | When `pod-kill-suite` is `true`, uninstalls the release and runs `hack/ci-deploy-operator.sh` with the same baseline, including the released CRDs |
-| 14 | `Run operator upgrade pod-kill E2E` | When `pod-kill-suite` is `true`, runs `chainsaw test` in `tests/e2e-operator-upgrade/<op>-helm-upgrade-pod-kill/` with `--report-name chainsaw-operator-upgrade-pod-kill-report` |
-| 15 | `Dump diagnostic info` | `hack/ci-dump-diagnostics.sh` for the active operator, then `OPERATOR_ONLY=1` for each sibling (always) |
-| 16 | `actions/upload-artifact@v7` | Uploads `e2e-operator-upgrade-<matrix entry>-junit-report` (always) |
-| 17 | `Delete kind cluster` | `hack/ci-delete-kind-cluster.sh` (always) |
+| 13 | `Dump diagnostic info` | Always reports skipped suites and dumps the active operator and its siblings |
+| 14 | `actions/upload-artifact@v7` | Uploads `e2e-operator-upgrade-<matrix entry>-junit-report` (always) |
+| 15 | `Delete kind cluster` | `hack/ci-delete-kind-cluster.sh` (always) |
 
 Each suite's step 3 except keystone's upgrades the release through
 `hack/ci-deploy-operator.sh` with `HELM_UPGRADE=true`, so the upgrade passes the
 values the baseline install passed. The keystone suite runs its own `helm upgrade`
 with its own `--set` list.
-Steps 13 and 14 run after a first suite that passed. Their report name keeps the
-JUnit file of step 12.
-Blocking (no `continue-on-error`). The keystone job took 10 to 12 minutes in the pull
-request runs of 2026-10-20 and 2026-10-21, before the second pass added the Chaos
-Mesh install, the reinstall and about 12 minutes of suite.
+If Keystone's first pass succeeds, the runner reinstalls the pinned release
+and runs the pod-kill suite with a separate JUnit report. Both passes block CI.
 
 The same workflow runs after every publish on `main`.
 `.github/workflows/operator-upgrade.yaml`, named `Operator Upgrade`, triggers on

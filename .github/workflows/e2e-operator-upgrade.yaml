@@ -2,27 +2,9 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 ---
-# Operator helm-upgrade-in-place E2E. Each selected suite
-# installs the operator chart and image that
-# tests/e2e-operator-upgrade/<op>-helm-upgrade/baseline.yaml pins as the
-# baseline, brings the suite's CR to Ready under it, then `helm upgrade`s the
-# release to the in-repo chart, CRDs and :dev image and asserts the deployed
-# CR is undisturbed by the upgrade (Ready after a new generation,
-# status.installedRelease unchanged, workloads not re-created). The suites
-# manage the operator release themselves, so they live outside tests/e2e/ and
-# run here rather than in the per-CR e2e-operator matrix.
-#
-# Two workflows call this one:
-#   - ci.yaml, on a pull request, for operators whose code, suite or shared
-#     upgrade input changed, with the image map build-e2e-images wrote;
-#   - operator-upgrade.yaml, after each successful CI or Build Images push run
-#     on main, for operators whose image that commit published and whose
-#     baseline main no longer publishes, with the image map
-#     hack/ci-operator-upgrade-main-matrix.sh wrote.
-#
-# hack/ci-operator-upgrade-leg.sh groups compatible suites into serial jobs.
-# Each suite has its own release and report. Cinder and Nova run last on
-# separate clusters. Keystone, C5C3 and Neutron each have a dedicated job.
+# PR and publish CI select suites before grouping them with
+# hack/ci-operator-upgrade-leg.sh. Each job sets up kind once. Its suites
+# upgrade their own pinned releases in series and write separate reports.
 #
 # The keystone job runs a second pass when its first suite passed: it
 # uninstalls the operator, installs the baseline again and runs
@@ -121,21 +103,14 @@ jobs:
           HELM_TOKEN: ${{ github.token }}
           HELM_USER: ${{ github.actor }}
         run: echo "${HELM_TOKEN}" | helm registry login "${REGISTRY}" --username "${HELM_USER}" --password-stdin
-      # Keep the same per-operator files as make e2e-operator-upgrade. Only
-      # the single-suite keystone job needs the step outputs for a reinstall.
       - name: Fetch released operator baseline
-        id: baseline
         env:
           OPERATORS: ${{ steps.leg.outputs.operators }}
         run: |
-          mkdir -p _output/operator-upgrade
           for op in ${OPERATORS}; do
             fetched="_output/operator-upgrade/${op}.fetched"
-            : > "${fetched}"
+            rm -f "${fetched}"
             OPERATOR="${op}" GITHUB_OUTPUT="${fetched}" hack/ci-fetch-released-operator.sh
-            if [[ "${OPERATORS}" == "${op}" ]]; then
-              cat "${fetched}" >> "${GITHUB_OUTPUT}"
-            fi
           done
       # Use composite action for shared Flux CLI + test deps + deploy-infra
       # sequence. The leg table names the opt-ins; an empty value keeps
@@ -176,34 +151,8 @@ jobs:
       - name: Run operator upgrade E2E
         env:
           OPERATORS: ${{ steps.leg.outputs.operators }}
+          POD_KILL_SUITE: ${{ steps.leg.outputs.pod-kill-suite }}
         run: hack/ci-run-operator-upgrade.sh
-      # The pod-kill pass of the leg table's pod-kill-suite row (keystone),
-      # after a first suite that passed: the implicit success() skips both
-      # steps otherwise. The first suite left the :dev operator in place, so
-      # the release goes and the baseline comes back with the env of the
-      # baseline step. hack/ci-deploy-operator.sh applies the chart's crds/
-      # on every install, so the released CRDs come back with it; the suite
-      # applies the in-repo CRDs before its helm upgrade.
-      - name: Reinstall released operator (pod-kill baseline)
-        if: steps.leg.outputs.pod-kill-suite == 'true'
-        env:
-          OPERATOR: ${{ matrix.operator }}
-          IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/${{ matrix.operator }}-operator
-          IMAGE_TAG: ${{ steps.baseline.outputs.image_tag }}
-          CHART_DIR: ${{ steps.baseline.outputs.chart_dir }}
-          NAMESPACE: ${{ matrix.operator }}-system
-        run: |
-          helm uninstall "${OPERATOR}-operator" -n "${OPERATOR}-system" --wait --timeout 120s
-          hack/ci-deploy-operator.sh
-      # A report name of its own, so the JUnit file of the first suite stays.
-      - name: Run operator upgrade pod-kill E2E
-        if: steps.leg.outputs.pod-kill-suite == 'true'
-        env:
-          OPERATOR: ${{ matrix.operator }}
-        run: |
-          chainsaw test --config tests/e2e-operator-upgrade/chainsaw-config.yaml \
-            --report-name chainsaw-operator-upgrade-pod-kill-report \
-            "tests/e2e-operator-upgrade/${OPERATOR}-helm-upgrade-pod-kill/"
       # The runner dumps earlier operators before uninstalling them. Dump the
       # active one here even if its install or cleanup failed.
       - name: Dump diagnostic info
