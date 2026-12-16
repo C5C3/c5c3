@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -602,6 +603,13 @@ func TestNeutronMetadataAgentValidateCreate_NameLengthBoundedByLabelValue(t *tes
 	_, err = w.ValidateCreate(context.Background(), tooLong)
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("metadata.name")))
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("app.kubernetes.io/instance")))
+}
+
+func TestNeutronMetadataAgentValidateUpdate_FinalizerRemoval(t *testing.T) {
+	stale := validNeutronMetadataAgent()
+	stale.Spec.MetadataWorkers = ptr.To(int32(-1))
+	testutil.AssertFinalizerRemoval(t, &NeutronMetadataAgentWebhook{}, stale,
+		func(obj *NeutronMetadataAgent) { obj.Spec.Image.Tag = "2026.2" }, "metadataWorkers must be non-negative")
 }
 
 // The bound is create-only, for the reason the sibling kinds document: the name

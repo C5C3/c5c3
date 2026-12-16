@@ -79,7 +79,11 @@ func (w *GlanceBackendWebhook) ValidateCreate(ctx context.Context, obj *GlanceBa
 // Field immutability (glanceRef, type) is enforced by the CRD CEL transition
 // rules, so the webhook re-runs only the value-level rules against the new
 // object.
-func (w *GlanceBackendWebhook) ValidateUpdate(ctx context.Context, _, newObj *GlanceBackend) (admission.Warnings, error) {
+func (w *GlanceBackendWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *GlanceBackend) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *GlanceBackend) *GlanceBackendSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
 	return nil, w.validate(ctx, newObj)
 }
 

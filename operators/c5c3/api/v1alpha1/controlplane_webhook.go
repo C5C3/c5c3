@@ -702,12 +702,6 @@ const novaChildNameOverhead = len("-nova")
 // to apply the child on every pass: GlanceReady never goes True, the
 // ControlPlane never reaches Ready, and metadata.name is immutable — so the only
 // recovery is deleting and recreating the whole control plane.
-//
-// It is a create-and-newly-enabled rule rather than part of validateGlance,
-// which every update re-runs: the ControlPlane name is immutable, so on a
-// routine update the rule could only ever fire against a CR a pre-upgrade
-// operator already admitted — including the finalizer-removal update that
-// completes its deletion.
 func validateGlanceChildName(cp *ControlPlane) field.ErrorList {
 	if cp.Spec.Services.Glance == nil {
 		return nil
@@ -733,12 +727,6 @@ func validateGlanceChildName(cp *ControlPlane) field.ErrorList {
 // DNS-1035 label cap: PlacementReady parks on WaitingForPlacement, the
 // ControlPlane never reaches Ready, and metadata.name is immutable — so the only
 // recovery is deleting and recreating the whole control plane.
-//
-// It is a create-and-newly-enabled rule rather than part of validatePlacement,
-// which every update re-runs, for the same reason as its Glance sibling: the
-// ControlPlane name is immutable, so on a routine update the rule could only ever
-// fire against a CR a pre-upgrade operator already admitted — including the
-// finalizer-removal update that completes its deletion.
 func validatePlacementChildName(cp *ControlPlane) field.ErrorList {
 	if cp.Spec.Services.Placement == nil {
 		return nil
@@ -761,12 +749,6 @@ func validatePlacementChildName(cp *ControlPlane) field.ErrorList {
 // then fails to apply the child on every pass: BarbicanReady never goes True,
 // the ControlPlane never reaches Ready, and metadata.name is immutable — so the
 // only recovery is deleting and recreating the whole control plane.
-//
-// It is a create-and-newly-enabled rule rather than part of validateBarbican,
-// which every update re-runs, for the same reason as its Glance and Placement
-// siblings: the ControlPlane name is immutable, so on a routine update the rule
-// could only ever fire against a CR a pre-upgrade operator already admitted —
-// including the finalizer-removal update that completes its deletion.
 //
 // This is the only name bound Barbican needs. A dedicated secret store puts an
 // OpenBao instance named "{cp}-barbican-bao" next to the service, and the
@@ -797,12 +779,6 @@ func validateBarbicanChildName(cp *ControlPlane) field.ErrorList {
 // then fails to apply the child on every pass: NeutronReady never goes True,
 // the ControlPlane never reaches Ready, and metadata.name is immutable, so the
 // only recovery is deleting and recreating the whole control plane.
-//
-// It is a create-and-newly-enabled rule rather than part of validateNeutron,
-// which every update re-runs, for the same reason as its Glance, Placement and
-// Barbican siblings: the ControlPlane name is immutable, so on a routine update
-// the rule could only ever fire against a CR a pre-upgrade operator already
-// admitted, including the finalizer-removal update that completes its deletion.
 func validateNeutronChildName(cp *ControlPlane) field.ErrorList {
 	if cp.Spec.Services.Neutron == nil {
 		return nil
@@ -826,13 +802,6 @@ func validateNeutronChildName(cp *ControlPlane) field.ErrorList {
 // apply the child on every pass: CinderReady never goes True, the ControlPlane
 // never reaches Ready, and metadata.name is immutable, so the only recovery is
 // deleting and recreating the whole control plane.
-//
-// It is a create-and-newly-enabled rule rather than part of validateCinder, which
-// every update re-runs, for the same reason as its Glance, Placement, Barbican
-// and Neutron siblings: the ControlPlane name is immutable, so on a routine
-// update the rule could only ever fire against a CR a pre-upgrade operator
-// already admitted, including the finalizer-removal update that completes its
-// deletion.
 func validateCinderChildName(cp *ControlPlane) field.ErrorList {
 	if cp.Spec.Services.Cinder == nil {
 		return nil
@@ -856,13 +825,6 @@ func validateCinderChildName(cp *ControlPlane) field.ErrorList {
 // apply the child on every pass: NovaReady never goes True, the ControlPlane
 // never reaches Ready, and metadata.name is immutable, so the only recovery is
 // deleting and recreating the whole control plane.
-//
-// It is a create-and-newly-enabled rule rather than part of validateNova, which
-// every update re-runs, for the same reason as its Glance, Placement, Barbican,
-// Neutron and Cinder siblings: the ControlPlane name is immutable, so on a
-// routine update the rule could only ever fire against a CR a pre-upgrade
-// operator already admitted, including the finalizer-removal update that
-// completes its deletion.
 func validateNovaChildName(cp *ControlPlane) field.ErrorList {
 	if cp.Spec.Services.Nova == nil {
 		return nil
@@ -2281,13 +2243,8 @@ func claimedServiceNamespace(cp *ControlPlane, name string) *ServiceNamespaceSpe
 //     model its databases hold, with it. An External claim is the one this
 //     ControlPlane never deletes.
 //
-// It runs on CREATE and on the two UPDATEs that can newly violate it — the one
-// that enables the network service and the one that moves the ref — and NOT on
-// every update, for the reason validateNeutronChildName gives one rule over: an
-// unconditional rule can only ever reject a CR a previous operator build already
-// admitted, and one of those rejections lands on the finalizer-removal update
-// that completes a deletion, wedging the ControlPlane in Terminating with no
-// recovery but stripping the finalizer by hand.
+// Admission checks this on create, when enabling Neutron, and when moving
+// the reference. Other updates cannot introduce a new violation.
 //
 // Admission is not the only enforcement point. A CR can reach etcd without ever
 // passing through here — an unregistered webhook during install, a GitOps or
@@ -3324,6 +3281,11 @@ func (w *ControlPlaneWebhook) ValidateCreate(ctx context.Context, obj *ControlPl
 // in validateServiceNamespacesImmutable lets an UPDATE introduce a claim the
 // create-only check never saw.
 func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *ControlPlane) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *ControlPlane) *ControlPlaneSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
+
 	warnings := insecurePublicEndpointWarnings(newObj)
 	warnings = append(warnings, glanceImportFilteringWarnings(newObj)...)
 	warnings = append(warnings, warnDevelopmentBarbicanSecretStore(newObj)...)
@@ -3364,10 +3326,8 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 		allErrs = append(allErrs, catalogErrs...)
 	}
 
-	// The projected-child-name bounds re-run only when this update is what enables
-	// the service: they are derived from the immutable ControlPlane name, so on any
-	// other update they could only reject a CR that was already admitted with the
-	// service on — including the finalizer-removal update that deletes it.
+	// The ControlPlane name is immutable. Check each derived name only when
+	// enabling that service so older names cannot block unrelated edits.
 	if oldObj.Spec.Services.Glance == nil {
 		allErrs = append(allErrs, validateGlanceChildName(newObj)...)
 	}
@@ -3387,17 +3347,9 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 		allErrs = append(allErrs, validateNovaChildName(newObj)...)
 	}
 
-	// The OVNCentral reach check re-runs only when this update is what enables the
-	// network service or moves the ref, the two updates that can newly violate it.
-	// The claim set the reach is measured against cannot shrink — dropping a
-	// service's namespace assignment, block and all, is refused by
-	// validateServiceNamespacesImmutable — so on any other update the check could
-	// only reject a CR a previous operator build already admitted, including the
-	// finalizer-removal update that completes a deletion. failurePolicy: Fail would
-	// then reject that removal on every attempt and leave the CR in Terminating
-	// with no recovery but stripping the finalizer by hand. The CRs this gate
-	// deliberately lets through are covered by the controller-side backstop in
-	// reconcileOVN (see ValidateNeutronOVNCentralNamespace).
+	// validateServiceNamespacesImmutable prevents the claim set from shrinking.
+	// Only enabling Neutron or moving its reference can newly violate the
+	// namespace rule. reconcileOVN also checks previously admitted references.
 	if oldObj.Spec.Services.Neutron == nil ||
 		oldObj.NeutronOVNCentralNamespace() != newObj.NeutronOVNCentralNamespace() {
 		allErrs = append(allErrs, ValidateNeutronOVNCentralNamespace(newObj)...)

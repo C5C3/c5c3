@@ -128,7 +128,11 @@ func (w *KeystoneIdentityBackendWebhook) ValidateCreate(ctx context.Context, obj
 // Field immutability (keystoneRef, type, domain.name, domain.mode) is
 // enforced by the CRD CEL transition rules, so the webhook re-runs only the
 // value-level rules against the new object.
-func (w *KeystoneIdentityBackendWebhook) ValidateUpdate(ctx context.Context, _, newObj *KeystoneIdentityBackend) (admission.Warnings, error) {
+func (w *KeystoneIdentityBackendWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *KeystoneIdentityBackend) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *KeystoneIdentityBackend) *KeystoneIdentityBackendSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
 	return nil, w.validate(ctx, newObj)
 }
 

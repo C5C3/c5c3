@@ -10,7 +10,6 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -82,10 +81,8 @@ func (w *NovaComputeWebhook) Default(_ context.Context, _ *NovaCompute) error {
 
 // ValidateCreate implements admission.Validator[*NovaCompute].
 //
-// The metadata.name bound is enforced here rather than in validate(), which
-// update shares: the name is immutable, and the validating webhook also sees
-// the finalizer-removal update of the teardown, so rejecting an update over a
-// name a pre-upgrade operator admitted would wedge the CR in Terminating.
+// Check metadata.name only on create. The name is immutable, so applying
+// a tighter bound on update would block unrelated edits to existing objects.
 func (w *NovaComputeWebhook) ValidateCreate(ctx context.Context, obj *NovaCompute) (admission.Warnings, error) {
 	warnings, createErrs, err := w.novaComputeCatalogCheck(ctx, obj)
 	if err != nil {
@@ -116,17 +113,10 @@ func validateNovaComputeNameLength(name string) field.ErrorList {
 // NovaComputeSpec. The extraConfig catalog check re-runs only when the overlay
 // changed, so a CR whose overlay went stale against a newer catalog is not
 // rejected by an unrelated update such as a selector change.
-//
-// An update to a CR that is being deleted and leaves its spec alone is admitted
-// without validation. That is the drain finalizer's removal, and the rules
-// below can reject an unchanged spec that was admitted earlier: an operator
-// upgrade that rejects an owned key the CR still carries. Rejecting the removal
-// would hold the CR in Terminating with nothing left to edit. A deleting CR
-// whose spec changes is still validated. Default leaves the object untouched,
-// so the two specs compare as sent.
 func (w *NovaComputeWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *NovaCompute) (admission.Warnings, error) {
-	if newObj.DeletionTimestamp != nil && equality.Semantic.DeepEqual(oldObj.Spec, newObj.Spec) {
-		return nil, nil
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *NovaCompute) *NovaComputeSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
 	}
 
 	updateErrs := validation.TargetClusterRefImmutable(

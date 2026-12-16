@@ -91,12 +91,8 @@ func (w *BarbicanSecretStoreWebhook) Default(_ context.Context, obj *BarbicanSec
 
 // ValidateCreate implements admission.Validator[*BarbicanSecretStore].
 //
-// The metadata.name bound is enforced here rather than in validate(), which
-// update shares: the name is immutable, so on update the rule could only ever
-// fire against an object a pre-upgrade operator already admitted — and the
-// validating webhook also sees the finalizer-removal update reconcileDelete
-// issues, so rejecting it would wedge that CR in Terminating with no field left
-// to edit to repair it.
+// Check metadata.name only on create. The name is immutable, so applying
+// a tighter bound on update would block unrelated edits to existing objects.
 func (w *BarbicanSecretStoreWebhook) ValidateCreate(ctx context.Context, obj *BarbicanSecretStore) (admission.Warnings, error) {
 	return nil, w.validate(ctx, obj, validateStoreNameLength(obj.Name))
 }
@@ -105,7 +101,11 @@ func (w *BarbicanSecretStoreWebhook) ValidateCreate(ctx context.Context, obj *Ba
 // Field immutability (barbicanRef, type) is enforced by the CRD CEL transition
 // rules, so the webhook re-runs only the value-level rules against the new
 // object.
-func (w *BarbicanSecretStoreWebhook) ValidateUpdate(ctx context.Context, _, newObj *BarbicanSecretStore) (admission.Warnings, error) {
+func (w *BarbicanSecretStoreWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *BarbicanSecretStore) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *BarbicanSecretStore) *BarbicanSecretStoreSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
 	return nil, w.validate(ctx, newObj, nil)
 }
 

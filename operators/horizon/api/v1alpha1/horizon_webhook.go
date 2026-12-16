@@ -199,6 +199,11 @@ func (w *HorizonWebhook) ValidateCreate(ctx context.Context, obj *Horizon) (admi
 // unchanged tag below it is admitted with a warning, so an unrelated edit never
 // wedges the CR.
 func (w *HorizonWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Horizon) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *Horizon) *HorizonSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
+
 	updateErrs := validation.TargetClusterRefImmutable(
 		field.NewPath("spec", "targetClusterRef"),
 		oldObj.Spec.TargetClusterRef,

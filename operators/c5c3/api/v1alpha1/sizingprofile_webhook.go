@@ -93,6 +93,11 @@ func (w *SizingProfileWebhook) ValidateCreate(ctx context.Context, obj *SizingPr
 // A metadata-only edit changes no merged sizing, so it lists nothing. It warns
 // like ValidateCreate.
 func (w *SizingProfileWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *SizingProfile) (admission.Warnings, error) {
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *SizingProfile) *SizingProfileSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
+	}
+
 	allErrs := validateSizingProfile(newObj)
 	allErrs = append(allErrs, validateNewPriorityClasses(ctx, w.Client, field.NewPath("spec"),
 		&oldObj.Spec.SizingSpec, &newObj.Spec.SizingSpec)...)

@@ -9,7 +9,6 @@ import (
 	"fmt"
 
 	appsv1 "k8s.io/api/apps/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -156,11 +155,8 @@ func (w *NeutronWebhook) Default(_ context.Context, obj *Neutron) error {
 
 // ValidateCreate implements admission.Validator[*Neutron].
 //
-// The metadata.name bound is enforced here rather than in validate(), which
-// update shares: the name is immutable, so on update the rule could only ever
-// fire against an object a pre-upgrade operator already admitted, and it would
-// refuse every update to that CR with no field left to edit to repair it. (The
-// finalizer removal on delete skips validation altogether; see ValidateUpdate.)
+// Check metadata.name only on create. The name is immutable, so applying
+// a tighter bound on update would block unrelated edits to existing objects.
 func (w *NeutronWebhook) ValidateCreate(ctx context.Context, obj *Neutron) (admission.Warnings, error) {
 	warnings, createErrs := validateExtraConfigOptions(
 		field.NewPath("spec"), obj.Spec.OpenStackRelease, obj.Spec.ExtraConfig, OwnedConfigKeys)
@@ -201,29 +197,14 @@ func validateNeutronNameLength(name string) field.ErrorList {
 // warning rather than refused (see validateExtraConfigShape), so a CR admitted
 // before the operator started owning that key stays updatable.
 //
-// An update to a CR that is being deleted and leaves its spec alone is admitted
-// without validation. That is the finalizer removal reconcileDelete issues, and
-// the rules below can reject an unchanged spec that was admitted earlier: a
-// PriorityClass deleted since, or a topology-spread selector that predates the
-// requirement of the API component. Rejecting the removal would hold the CR in
-// Terminating. A deleting CR whose spec changes is still validated. The
-// defaulting webhook has already run on newObj, so a copy of the stored object is
-// defaulted the same way before the two specs are compared: a default an operator
-// release added after the CR was last written is no spec change.
-//
 // spec.openStackRelease is held to the release floor
 // (validation.OpenStackReleaseFloor): a change to a release below
 // release.MinimumSupported is rejected, and an unchanged value below it is
 // admitted with a warning, so an unrelated edit never wedges the CR.
 func (w *NeutronWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Neutron) (admission.Warnings, error) {
-	if newObj.DeletionTimestamp != nil {
-		stored := oldObj.DeepCopy()
-		if err := w.Default(ctx, stored); err != nil {
-			return nil, fmt.Errorf("defaulting the stored Neutron: %w", err)
-		}
-		if equality.Semantic.DeepEqual(stored.Spec, newObj.Spec) {
-			return nil, nil
-		}
+	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
+		func(obj *Neutron) *NeutronSpec { return &obj.Spec }); err != nil || skip {
+		return nil, err
 	}
 
 	var warnings admission.Warnings
