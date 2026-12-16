@@ -15,7 +15,7 @@
 # applies this CR.
 #
 # The Minimal profile gives every API one replica, one uWSGI process, one
-# thread and a 50m CPU request. On top of it:
+# thread and a 15m CPU request. On top of it:
 #   - Every database-backed API runs four threads per process instead of the
 #     one Minimal pins. Four is the default a Standard ControlPlane projects,
 #     so the caps are checked at the thread count they are sized for: gate 3
@@ -29,6 +29,11 @@
 #     three on a CPU target of 150% of its request. Its scale-down behavior
 #     removes every surplus pod within 15 s of the load ending, which the
 #     Kubernetes default of a 300 s window would not.
+#   - Keystone requests 50m CPU instead of Minimal's 15m. An idle Keystone pod
+#     uses about 15m, part of it the exec readiness probe every pod runs. The
+#     HPA drops from two pods to one only at 75% of the request per pod or
+#     less (half of the 150% target): 11m at Minimal's request, 37m at this
+#     one.
 #   - The six other database-backed APIs are pinned at their maximum:
 #     minReplicas equals maxReplicas, which the HPA controller enforces before
 #     it reads any metric.
@@ -115,6 +120,9 @@ spec:
       api:
         processes: 2
         threads: 4
+        resources:
+          requests:
+            cpu: 50m
         autoscaling:
           minReplicas: 1
           maxReplicas: 3
