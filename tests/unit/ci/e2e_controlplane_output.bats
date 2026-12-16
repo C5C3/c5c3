@@ -170,6 +170,8 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/multi-controlplane/**"
   assert_contains "the filter lists the deletion-orchestration suite" \
     "$block" "tests/e2e/c5c3/deletion-orchestration/**"
+  assert_contains "the filter lists the Job log script its suites share" \
+    "$block" "tests/e2e/c5c3/completed-job-log.sh"
   # The full-chain suite applies the fixtures of this overlay, so an edit to it
   # has to schedule that suite and not only the canary.
   assert_contains "the filter lists the hypervisor-operator fixture overlay" \
@@ -189,6 +191,8 @@ run_resolve() {
   block=$(filter_block tests_external_keystone)
   assert_contains "the External-mode suite has a filter of its own" \
     "$block" "tests/e2e/c5c3/external-keystone/**"
+  assert_contains "the External-mode suite runs on a change of the Job log script it calls" \
+    "$block" "tests/e2e/c5c3/completed-job-log.sh"
   assert_contains "the External-mode suite runs on a change of the preflight" \
     "$block" "hack/keystone-preflight.py"
   assert_contains "the External-mode suite runs on a change of the keystone-operator" \

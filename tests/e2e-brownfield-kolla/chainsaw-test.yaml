@@ -234,7 +234,7 @@ spec:
           kubectl delete job kolla-openstack-verify -n "$NS" --ignore-not-found >/dev/null 2>&1 || true
           kubectl apply -f 03-openstack-verify-job.yaml
           wait_job kolla-openstack-verify 300
-          kubectl logs -n "$NS" job/kolla-openstack-verify | grep -qi identity \
+          ../e2e/c5c3/completed-job-log.sh kolla-openstack-verify "$NS" | grep -qi identity \
             || { echo "ERROR: the verify Job lists no identity service"; exit 1; }
           echo "OK: the minted application credential lists the identity service."
     catch:
