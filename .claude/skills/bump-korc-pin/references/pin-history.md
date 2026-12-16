@@ -80,6 +80,29 @@ One upstream build pushed under both tags would give the `branch-main`
 digest the commit tag's 28 days. The datasource keeps working in that case,
 because the pair then shares one digest.
 
+## Pin expired behind a full Renovate queue (2026-12-16)
+
+`commit-bce09a0` expired on 2026-12-16 at 20:00:51 UTC, and the K-ORC legs
+that started after it failed on "Could not read provenance for the pinned
+K-ORC image". Renovate had found newer builds and opened no pull request in
+those 28 days. Its default `prConcurrentLimit` is 10, ten other Renovate PRs
+were open, and the Dependency Dashboard listed `renovate/k-orc` under
+"Rate-Limited".
+
+The repair moves the source to `04f9ad1ddcbeb04d4376d983c2f2431e893b7f92` and
+the image to
+`sha256:81ee86ecdcce00e6b4383aa6c02b4f3c2faf7fc738e9cbdc01c52f2fd312c4e6`, the
+index of `commit-04f9ad1`, which expires on 2027-01-13 07:58:04 UTC.
+
+The range from `bce09a05` adds the HostAggregate, Lease and SwiftContainer
+kinds. For the kinds c5c3 consumes, the immutability rules moved from the
+field to `spec.resource`: an optional field such as `domainRef` or an
+Endpoint's `regionRef` can no longer be added or removed after creation,
+where the former rule only rejected a changed value. c5c3 sets these fields
+at creation and keeps them. Project, Domain, Role and Group reject a
+`metadata.name` over 64 characters when `spec.resource.name` is unset, and
+c5c3 always sets the name. The Go API stays on `v3.0.0-pre1`.
+
 ## Historical commit-pin CI symptoms
 
 **Expired or pruned tag.** The four legs that call `hack/ci-deploy-korc.sh`
