@@ -35,7 +35,8 @@ func TestPollIntervalConfiguration(t *testing.T) {
 		{"default", "", "default"},
 		{"limited", "1s", "limited"},
 	} {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestPollIntervalConfiguration$")
+		//nolint:gosec // G204: the test binary reruns itself with a fixed test name.
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPollIntervalConfiguration$")
 		cmd.Env = append(os.Environ(), PollIntervalLimitEnv+"="+tc.value, "POLL_INTERVAL_TEST_CHILD="+tc.mode)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s interval: %v\n%s", tc.name, err, output)
@@ -43,7 +44,8 @@ func TestPollIntervalConfiguration(t *testing.T) {
 	}
 
 	for _, invalid := range []string{"0s", "-1s", "invalid"} {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestPollIntervalConfiguration$")
+		//nolint:gosec // G204: the test binary reruns itself with a fixed test name.
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPollIntervalConfiguration$")
 		cmd.Env = append(os.Environ(), PollIntervalLimitEnv+"="+invalid, "POLL_INTERVAL_TEST_CHILD=limited")
 		output, err := cmd.CombinedOutput()
 		if err == nil || !strings.Contains(string(output), PollIntervalLimitEnv+" must be a positive Go duration") {
