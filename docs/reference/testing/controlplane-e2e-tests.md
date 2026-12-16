@@ -2133,8 +2133,10 @@ changes that make the caps testable and a third that makes the VPAs testable:
   [uWSGI thread check](sizing-calibration.md#uwsgi-thread-check)). Keystone runs two uWSGI
   processes and autoscales from one pod to three on
   `targetCPUUtilization: 150`, with a `scaleDown` behavior of a 15 s window
-  and a `Percent 100 / 15 s` policy. Glance, Placement, Barbican, Neutron,
-  Cinder and Nova run `minReplicas = maxReplicas = 2`, which the HPA
+  and a `Percent 100 / 15 s` policy. It requests 50m CPU instead of the 15m of
+  `Minimal`: an idle pod uses about 15m, and the HPA drops from two pods to
+  one only at 75% of the request per pod or less. Glance, Placement, Barbican,
+  Neutron, Cinder and Nova run `minReplicas = maxReplicas = 2`, which the HPA
   controller enforces before it reads any metric, so each is checked at its
   maximum without a load of its own. `database.maxConnections: 1000` gives
   the MariaDB the limit `Standard` sets and `Minimal` leaves unset: the
