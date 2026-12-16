@@ -77,7 +77,11 @@ assert_eq "no K-ORC manager uses the docker datasource" 0 \
   "$(jq '[.customManagers[] | select((.depNameTemplate // "") | test("orc/openstack-resource-controller")) | select(.datasourceTemplate == "docker")] | length' "$RENOVATE_FILE")"
 }
 
-# check_rule <package>: the k-orc group automerges its digest updates.
+# check_rule <package>: the k-orc group automerges its digest updates and is
+# exempt from Renovate's PR limits. The default allows ten concurrent PRs; with
+# ten others open Renovate creates no k-orc branch, and the pinned digest
+# expires 28 days after its build. branchConcurrentLimit inherits
+# prConcurrentLimit, so a value of its own would bring the limit back.
 check_rule() {
   local package="$1" rule
   rule="$(jq -c --arg pkg "$package" '.packageRules[] | select((.matchPackageNames // []) | index($pkg)) | select(.groupName == "k-orc")' "$RENOVATE_FILE")"
@@ -86,6 +90,9 @@ check_rule() {
   assert_eq "$package only automerges digest updates" digest "$(jq -r '.matchUpdateTypes | join(",")' <<<"$rule")"
   assert_eq "$package does not wait for a continuously moving branch to age" '0 days' "$(jq -r .minimumReleaseAge <<<"$rule")"
   assert_eq "$package uses the custom pin managers" 'custom.regex' "$(jq -r '.matchManagers | sort | join(",")' <<<"$rule")"
+  assert_eq "$package ignores the concurrent PR limit" 0 "$(jq -r .prConcurrentLimit <<<"$rule")"
+  assert_eq "$package ignores the hourly PR limit" 0 "$(jq -r .prHourlyLimit <<<"$rule")"
+  assert_eq "$package inherits the branch limit from the PR limit" null "$(jq -r .branchConcurrentLimit <<<"$rule")"
 }
 
 for package in https://github.com/k-orc/openstack-resource-controller quay.io/orc/openstack-resource-controller; do

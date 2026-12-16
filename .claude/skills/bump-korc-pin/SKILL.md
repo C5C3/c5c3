@@ -37,8 +37,9 @@ seconds, the one that shares its platform image manifests first) and offers
 its digest as the digest of `branch-main`. Without such a tag it offers no
 release: Renovate reports a failed lookup on the Dependency Dashboard and
 leaves the pin alone. A pin lasts 28 days at most, so Renovate updates must
-keep merging. A digest provides reproducibility while retained, not
-permanent artifact storage.
+keep merging. The group's `prConcurrentLimit: 0` and `prHourlyLimit: 0` keep
+a full Renovate queue from holding them back. A digest provides
+reproducibility while retained, not permanent artifact storage.
 
 Resolve the same digest by hand for a one-time repair:
 
@@ -60,6 +61,10 @@ reads provenance from the digest.
 
    `--offline` checks local fields and docs. Online checks report retention
    and digest availability. The Go API version is reported separately.
+
+   Without a Renovate PR, look for `renovate/k-orc` on the Dependency
+   Dashboard issue. Its section names the reason: "Rate-Limited" (the PR
+   queue is full), "Pending Status Checks", or a lookup warning.
 
 2. Check the source and image references:
 
