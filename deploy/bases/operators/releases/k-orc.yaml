@@ -52,6 +52,6 @@ spec:
       # Names the build line and anchors Renovate's rule; the digest below, the
       # index of the build's commit-<short sha> tag, is what resolves the pull.
       newTag: branch-main
-      digest: sha256:bf8553c502998e6051d3d6b7e3b23e7b69ad7d68d0355e40d50c446087bded07
+      digest: sha256:81ee86ecdcce00e6b4383aa6c02b4f3c2faf7fc738e9cbdc01c52f2fd312c4e6
   prune: true
   wait: true
