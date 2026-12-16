@@ -15,9 +15,11 @@
 #   - start_registry_cache creates one labelled distribution-registry proxy per
 #     upstream on the kind network, in proxy mode via REGISTRY_PROXY_REMOTEURL,
 #     with storage deletion on so the 7-day expiry can remove a blob,
-#     backed by a persistent volume, and is idempotent (a running proxy is left
-#     alone). Each proxy's log line carries the size of its volume, or
-#     `size unknown`, so a job log tells a warm runner from a cold one.
+#     backed by a persistent volume, and is idempotent (a running proxy with the
+#     image and settings of this checkout is left alone, any other is replaced
+#     and keeps its volume). Each proxy's log line carries the size of its
+#     volume, or `size unknown`, so a job log tells a warm runner from a cold
+#     one.
 #   - wire_node_registry_mirror writes a certs.d/<host>/hosts.toml per node/host
 #     naming the upstream `server` fallback and the mirror host.
 #
@@ -58,7 +60,9 @@ resolve_flag() {
 # returns per-subcommand exit codes driven by the environment:
 #   network inspect → $DOCKER_NETWORK_EXISTS (default 0 = exists)
 #   volume inspect  → 1 (absent, so `volume create` runs)
-#   inspect -f …    → prints $DOCKER_RUNNING (default false = recreate)
+#   inspect -f …    → prints "$DOCKER_RUNNING <spec label>" (default false =
+#     recreate), the label being the one the last `docker run` of that container
+#     set, or nothing when the test started none
 #   exec … grep … config.toml → $NODE_CONFIG_PATH_EXISTS (default 0 = present,
 #     so the config_path probe stays quiet unless a test opts into the warning)
 #   exec … du -sh /var/lib/registry → prints "$DOCKER_DU_SIZE<TAB>/var/lib/registry"
@@ -76,7 +80,26 @@ case "${1:-}" in
     if [ "${2:-}" = "inspect" ]; then exit 1; fi   # always "absent" → create
     exit 0 ;;
   inspect)
-    printf '%s' "${DOCKER_RUNNING:-false}"; exit 0 ;;
+    for arg in "$@"; do name="$arg"; done   # the container is the last argument
+    spec=""
+    if [ -f "$STUB_DIR/state/$name.spec" ]; then
+      IFS= read -r spec <"$STUB_DIR/state/$name.spec" || true
+    fi
+    printf '%s %s\n' "${DOCKER_RUNNING:-false}" "$spec"; exit 0 ;;
+  run)
+    name="" spec="" prev=""
+    for arg in "$@"; do
+      case "$prev" in
+        --name) name="$arg" ;;
+        --label)
+          case "$arg" in
+            cobaltcore.registry-cache.spec=*) spec="${arg#*=}" ;;
+          esac ;;
+      esac
+      prev="$arg"
+    done
+    printf '%s\n' "$spec" >"$STUB_DIR/state/$name.spec"
+    exit 0 ;;
   exec)
     # The config_path probe: `docker exec <node> grep -q … config.toml`.
     for arg in "$@"; do
@@ -101,6 +124,26 @@ if [ "${1:-}" = "get" ] && [ "${2:-}" = "nodes" ]; then
   printf '%s\n' ${KIND_NODES:-}
 fi
 STUB
+}
+
+# start_proxies
+# Starts the five proxies of this checkout against the stub, so that a following
+# run finds each with its spec label, and clears the recorded calls.
+start_proxies() {
+  (
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
+    export DOCKER_RUNNING="false"
+    # shellcheck source=/dev/null
+    source "$DEPLOY_INFRA_SH"
+    WITH_REGISTRY_CACHE=true start_registry_cache
+  ) >/dev/null 2>&1
+  stub_calls_clear
+}
+
+# line_of <regular expression>
+# Prints the number of the first line of calls.log that matches.
+line_of() {
+  grep -n "$1" "$STUB_DIR/calls.log" | sed -n '1s/:.*//p'
 }
 
 # ---------------------------------------------------------------------------
@@ -215,7 +258,7 @@ STUB
   # Without storage deletion the 7-day expiry of registry 2.8.3 fails on every
   # blob and leaves it on the volume.
   assert_contains "the proxies may delete the blobs their TTL expires" \
-    "$log" "REGISTRY_STORAGE_DELETE_ENABLED=true"
+    "$log" "-e REGISTRY_STORAGE_DELETE_ENABLED=true"
 
   # Persistent volumes are created with the same label so teardown can find them.
   assert_contains "a labelled volume is created" "$log" "docker volume create --label cobaltcore.registry-cache=true registry-cache-ghcr-data"
@@ -232,6 +275,7 @@ STUB
 # ---------------------------------------------------------------------------
 @test "start_registry_cache does not recreate an already-running proxy" {
   make_docker_stub
+  start_proxies
 
   local output
   output="$(
@@ -246,6 +290,8 @@ STUB
   local runs
   runs="$(grep -c 'docker run -d' "$STUB_DIR/calls.log" || true)"
   assert_eq "no docker run when every proxy is already running" "0" "$runs"
+  assert_not_contains "no proxy is removed when every proxy is already running" \
+    "$(stub_calls)" "docker rm"
   # Idempotent path re-attaches to the network instead.
   assert_file_matches "running proxies are (re)connected to the kind network" \
     "$STUB_DIR/calls.log" "docker network connect kind registry-cache-dockerio"
@@ -255,10 +301,83 @@ STUB
 }
 
 # ---------------------------------------------------------------------------
+# Test 5a: a running proxy of another checkout is replaced, its volume stays
+# ---------------------------------------------------------------------------
+@test "start_registry_cache replaces a running proxy that predates the spec label" {
+  make_docker_stub
+
+  local output log
+  output="$(
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
+    export DOCKER_RUNNING="true" DOCKER_DU_SIZE="812M"   # running, no label
+    # shellcheck source=/dev/null
+    source "$DEPLOY_INFRA_SH"
+    WITH_REGISTRY_CACHE=true start_registry_cache 2>&1
+  )"
+  log="$(stub_calls)"
+
+  assert_eq "all five proxies are started again" "5" \
+    "$(grep -c 'docker run -d' "$STUB_DIR/calls.log")"
+  assert_before "the old container goes before the new one starts" \
+    "$(line_of 'docker rm -f registry-cache-ghcr$')" \
+    "$(line_of 'docker run -d --name registry-cache-ghcr ')"
+  assert_contains "the new proxy mounts the volume of the old one" \
+    "$log" "registry-cache-ghcr-data:/var/lib/registry"
+  assert_not_contains "no volume is removed" "$log" "docker volume rm"
+  assert_not_contains "the container is not removed with its volumes" "$log" "docker rm -f -v"
+  assert_contains "the log line says the proxy was replaced" \
+    "$output" "  registry-cache-ghcr: replaced (ghcr.io → https://ghcr.io), 812M cached."
+}
+
+@test "start_registry_cache replaces running proxies after an image or settings change" {
+  make_docker_stub
+
+  local change
+  for change in \
+    'REGISTRY_CACHE_IMAGE="registry:2.8.4@sha256:0"' \
+    'REGISTRY_CACHE_SETTINGS=("REGISTRY_STORAGE_DELETE_ENABLED=false")'; do
+    start_proxies
+    (
+      PATH="$STUB_DIR/bin:$PATH"; export PATH
+      export DOCKER_RUNNING="true"
+      # shellcheck source=/dev/null
+      source "$DEPLOY_INFRA_SH"
+      eval "$change"
+      WITH_REGISTRY_CACHE=true start_registry_cache
+    ) >/dev/null 2>&1
+    assert_eq "$change: all five proxies are started again" "5" \
+      "$(grep -c 'docker run -d' "$STUB_DIR/calls.log" || true)"
+  done
+}
+
+@test "start_registry_cache replaces only the proxy whose upstream changed" {
+  make_docker_stub
+  start_proxies
+
+  local output
+  output="$(
+    PATH="$STUB_DIR/bin:$PATH"; export PATH
+    export DOCKER_RUNNING="true"
+    # shellcheck source=/dev/null
+    source "$DEPLOY_INFRA_SH"
+    REGISTRY_CACHE_UPSTREAMS[3]="quay.io|https://mirror.example|quay"
+    WITH_REGISTRY_CACHE=true start_registry_cache 2>&1
+  )"
+
+  assert_eq "one proxy is started again" "1" \
+    "$(grep -c 'docker run -d' "$STUB_DIR/calls.log")"
+  assert_contains "it is the one with the new upstream" \
+    "$output" "  registry-cache-quay: replaced (quay.io → https://mirror.example)"
+  assert_contains "the others keep running" \
+    "$output" "  registry-cache-ghcr: already running (ghcr.io → https://ghcr.io)"
+}
+
+# ---------------------------------------------------------------------------
 # Test 5b: a size that cannot be read never fails the deploy
 # ---------------------------------------------------------------------------
 @test "start_registry_cache logs size unknown and returns 0 when du cannot answer" {
   make_docker_stub
+  start_proxies
 
   local output rc=0 mode
   for mode in DOCKER_DU_FAILS DOCKER_DU_EMPTY; do

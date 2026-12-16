@@ -246,7 +246,7 @@ WITH_REGISTRY_CACHE="${WITH_REGISTRY_CACHE:-false}"
 # every pull-through cache container. Pinned by tag AND digest so a `docker pull`
 # is reproducible and Renovate can bump both (see renovate.json → the
 # docker.io/library/registry custom manager). Run in proxy mode purely via env
-# vars (REGISTRY_PROXY_REMOTEURL, REGISTRY_STORAGE_DELETE_ENABLED; see
+# vars (REGISTRY_PROXY_REMOTEURL and REGISTRY_CACHE_SETTINGS; see
 # start_registry_cache), so no config file has to be rendered or mounted — the
 # image's default config serves the proxy on :5000 with filesystem storage at
 # /var/lib/registry.
@@ -257,6 +257,17 @@ WITH_REGISTRY_CACHE="${WITH_REGISTRY_CACHE:-false}"
 # serves fine under 2.8.3. renovate.json disables MAJOR bumps for this pin so it
 # stays on 2.x until 3.x fixes the regression; minor/patch (2.8.x) still automerge.
 REGISTRY_CACHE_IMAGE="registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+
+# Environment every proxy runs with, next to its own REGISTRY_PROXY_REMOTEURL.
+#   - REGISTRY_STORAGE_DELETE_ENABLED lets the proxy remove what it expires:
+#     registry 2.8.3 drops a blob 7 days after it fetched it by deleting it from
+#     its own storage. Without the option that delete returns ErrUnsupported, the
+#     scheduler logs the error and the blob stays on the volume for good. Clients
+#     still cannot delete: in proxy mode the registry answers every DELETE with
+#     `unsupported`.
+REGISTRY_CACHE_SETTINGS=(
+  "REGISTRY_STORAGE_DELETE_ENABLED=true"
+)
 
 # Docker network the proxies attach to. kind puts every node on a single
 # user-defined bridge network named `kind` (shared across all clusters, not
@@ -3272,22 +3283,21 @@ wait_for_node_ready() {
 # The registry runs in proxy mode via one env var
 # (REGISTRY_PROXY_REMOTEURL=<upstream>); its default config already serves on
 # :5000 with filesystem storage at /var/lib/registry, so no config file is
-# rendered or mounted. A second one, REGISTRY_STORAGE_DELETE_ENABLED=true, lets
-# the proxy remove what it expires: registry 2.8.3 drops a blob 7 days after it
-# fetched it by deleting it from its own storage, and without the option that
-# delete returns ErrUnsupported, the scheduler logs the error and the blob stays
-# on the volume for good. Clients still cannot delete: in proxy mode the
-# registry answers every DELETE with `unsupported`. A proxy started without the
-# option keeps running without it; PURGE_REGISTRY_CACHE=true make
-# teardown-infra removes it. On a cache miss the proxy streams the blob from the
-# upstream to containerd while writing it to the volume, so even a cold pull runs
-# at ~origin speed. containerd sends the proxy the BARE repository path (no
-# registry host); because each proxy fronts exactly one upstream the mapping is
-# unambiguous — `library/nginx` cannot be confused with `c5c3/keystone`.
+# rendered or mounted. REGISTRY_CACHE_SETTINGS holds the env vars all proxies
+# share. On a cache miss the proxy streams the blob from the upstream to
+# containerd while writing it to the volume, so even a cold pull runs at ~origin
+# speed. containerd sends the proxy the BARE repository path (no registry host);
+# because each proxy fronts exactly one upstream the mapping is unambiguous —
+# `library/nginx` cannot be confused with `c5c3/keystone`.
 #
-# Idempotent and reused across cluster recreates: a proxy that is already running
-# is left untouched (only re-attached to the network if needed); a stale/exited
-# one is removed and recreated. The containers and volumes carry the
+# Idempotent and reused across cluster recreates: a proxy that already runs the
+# image and settings of this checkout is left untouched (only re-attached to the
+# network if needed); a stale/exited one is removed and recreated. So is a running
+# one with another image or other settings, because the self-hosted runners keep a
+# proxy for weeks and a changed setting would not reach it otherwise. The label
+# `cobaltcore.registry-cache.spec` records image and settings for that comparison,
+# and a proxy without it predates the label. The volume, and with it the cached
+# content, stays in both cases. The containers and volumes carry the
 # `cobaltcore.registry-cache=true` label so teardown-infra.sh's PURGE_REGISTRY_CACHE
 # path can find and remove them without knowing the upstream set. Names are NOT
 # scoped by CLUSTER_NAME so a single warm cache serves every kind cluster.
@@ -3314,11 +3324,18 @@ start_registry_cache() {
 
   log "Starting registry pull-through caches (image ${REGISTRY_CACHE_IMAGE}) on network '${KIND_DOCKER_NETWORK}'..."
 
-  local entry host url suffix container volume
+  local setting
+  local -a env_args=()
+  for setting in "${REGISTRY_CACHE_SETTINGS[@]}"; do
+    env_args+=(-e "${setting}")
+  done
+
+  local entry host url suffix container volume spec state verb
   for entry in "${REGISTRY_CACHE_UPSTREAMS[@]}"; do
     IFS='|' read -r host url suffix <<<"${entry}"
     container="registry-cache-${suffix}"
     volume="registry-cache-${suffix}-data"
+    spec="${REGISTRY_CACHE_IMAGE} REGISTRY_PROXY_REMOTEURL=${url} ${REGISTRY_CACHE_SETTINGS[*]}"
 
     # Persistent storage volume (survives kind delete / recreate).
     if ! docker volume inspect "${volume}" >/dev/null 2>&1; then
@@ -3326,27 +3343,36 @@ start_registry_cache() {
         || log "  WARNING: failed to create volume ${volume}."
     fi
 
-    # Already running → ensure it is on the kind network and move on. This is
-    # the common reuse-across-recreate path.
-    if [[ "$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null)" == "true" ]]; then
+    # Already running this image with these settings → ensure it is on the kind
+    # network and move on. This is the common reuse-across-recreate path.
+    state="$(docker inspect \
+      -f '{{.State.Running}} {{index .Config.Labels "cobaltcore.registry-cache.spec"}}' \
+      "${container}" 2>/dev/null)" || state=""
+    if [[ "${state}" == "true ${spec}" ]]; then
       docker network connect "${KIND_DOCKER_NETWORK}" "${container}" >/dev/null 2>&1 || true
       log "  ${container}: already running (${host} → ${url}), $(registry_cache_size "${container}")."
       continue
     fi
 
-    # Exists but stopped/exited → remove so we can recreate cleanly.
+    # Running with another image or other settings, or stopped/exited → remove the
+    # container so we can recreate it. Its volume stays.
+    verb="started"
+    if [[ "${state}" == "true "* ]]; then
+      verb="replaced"
+    fi
     docker rm -f "${container}" >/dev/null 2>&1 || true
 
     if docker run -d \
       --name "${container}" \
       --restart unless-stopped \
       --label cobaltcore.registry-cache=true \
+      --label "cobaltcore.registry-cache.spec=${spec}" \
       --network "${KIND_DOCKER_NETWORK}" \
       -e "REGISTRY_PROXY_REMOTEURL=${url}" \
-      -e "REGISTRY_STORAGE_DELETE_ENABLED=true" \
+      "${env_args[@]}" \
       -v "${volume}:/var/lib/registry" \
       "${REGISTRY_CACHE_IMAGE}" >/dev/null 2>&1; then
-      log "  ${container}: started (${host} → ${url}), $(registry_cache_size "${container}")."
+      log "  ${container}: ${verb} (${host} → ${url}), $(registry_cache_size "${container}")."
     else
       log "  WARNING: failed to start ${container} for ${host}; containerd will fall back to the origin."
     fi

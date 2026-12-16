@@ -432,10 +432,11 @@ To reclaim the disk and start cold, purge them explicitly:
 PURGE_REGISTRY_CACHE=true make teardown-infra
 ```
 
-Each cache deletes a blob 7 days after it fetched it. Caches an older checkout
-started keep every blob, because they run without storage deletion; purge them
-once, and the next `WITH_REGISTRY_CACHE=true make deploy-infra` starts them
-with it.
+Each cache deletes a blob 7 days after it fetched it. When a running cache has
+another image or other settings than your checkout, the next
+`WITH_REGISTRY_CACHE=true make deploy-infra` replaces its container and keeps
+its volume. A cache that an older checkout ran without storage deletion can
+still hold blobs its expiry failed to delete; purge it once to remove them.
 
 Because the containerd mirror is configured at cluster-creation time, enabling
 the cache takes effect on a **freshly created** cluster (`make teardown-infra`
