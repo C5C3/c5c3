@@ -14,12 +14,13 @@
 #     hands that file to kind as it is for every job without the flag).
 #   - start_registry_cache creates one labelled distribution-registry proxy per
 #     upstream on the kind network, in proxy mode via REGISTRY_PROXY_REMOTEURL,
-#     with storage deletion on so the 7-day expiry can remove a blob,
-#     backed by a persistent volume, and is idempotent (a running proxy with the
-#     image and settings of this checkout is left alone, any other is replaced
-#     and keeps its volume). Each proxy's log line carries the size of its
-#     volume, or `size unknown`, so a job log tells a warm runner from a cold
-#     one.
+#     with storage deletion on so the 7-day expiry can remove a blob, without
+#     the in-memory descriptor cache that answers for a removed blob with an
+#     empty body, backed by a persistent volume, and is idempotent (a running
+#     proxy with the image and settings of this checkout is left alone, any
+#     other is replaced and keeps its volume). Each proxy's log line carries the
+#     size of its volume, or `size unknown`, so a job log tells a warm runner
+#     from a cold one.
 #   - wire_node_registry_mirror writes a certs.d/<host>/hosts.toml per node/host
 #     naming the upstream `server` fallback and the mirror host.
 #
@@ -259,6 +260,10 @@ line_of() {
   # blob and leaves it on the volume.
   assert_contains "the proxies may delete the blobs their TTL expires" \
     "$log" "-e REGISTRY_STORAGE_DELETE_ENABLED=true"
+  # With the image's in-memory descriptor cache, a blob the expiry removed is
+  # answered with 200 and no body to every other repository that pulled it.
+  assert_eq "every proxy runs without the in-memory descriptor cache" "5" \
+    "$(grep -c 'docker run -d.* -e REGISTRY_STORAGE_CACHE_BLOBDESCRIPTOR=disabled ' "$STUB_DIR/calls.log")"
 
   # Persistent volumes are created with the same label so teardown can find them.
   assert_contains "a labelled volume is created" "$log" "docker volume create --label cobaltcore.registry-cache=true registry-cache-ghcr-data"

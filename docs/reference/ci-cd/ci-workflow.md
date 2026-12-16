@@ -1512,8 +1512,10 @@ its next chaos job. The proxies and their volumes stay on the self-hosted
 runner, so its next chaos job reads the image layers earlier jobs pulled from
 them; tags still resolve against the origin registry. The proxies run with
 storage deletion on, so registry 2.8.3 deletes a cached blob 7 days after it
-fetched it, which bounds each volume. The other jobs leave the flag unset and
-pull from the origin registries.
+fetched it, which bounds each volume. They run without the registry's in-memory
+descriptor cache, because that cache answers for a deleted blob with an empty
+body instead of fetching it again. The other jobs leave the flag unset and pull
+from the origin registries.
 
 Each leg's timeout allows for cluster setup, serial suites and a stalled
 suite's catch and cleanup. If the job times out first, Chainsaw can lose the
