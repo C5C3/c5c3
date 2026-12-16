@@ -241,7 +241,7 @@ spec:
             echo "FAIL: job/korc-out-admin did not complete"
             exit 1
           fi
-          logs="$(kubectl logs -n "$NAMESPACE" job/korc-out-admin)"
+          logs="$(../../e2e/c5c3/completed-job-log.sh korc-out-admin "$NAMESPACE")"
           echo "$logs"
           grep -qx NO-DUPLICATE-OK <<<"$logs"
           not_ready="$(kubectl get "$CP_KORC_KINDS" -n "$NAMESPACE" -o json | jq -r '.items[]

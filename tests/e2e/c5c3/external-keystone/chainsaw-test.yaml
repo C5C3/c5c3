@@ -948,7 +948,7 @@ spec:
           kubectl delete job external-openstack-verify -n "${CP_NS}" --ignore-not-found >/dev/null 2>&1 || true
           kubectl apply -f 06-openstack-verify-job.yaml
           wait_job external-openstack-verify "${CP_NS}" 300
-          kubectl logs -n "${CP_NS}" job/external-openstack-verify | grep -qi identity \
+          ../completed-job-log.sh external-openstack-verify "${CP_NS}" | grep -qi identity \
             || { echo "ERROR: identity service not listed in the external catalog by the verify Job"; exit 1; }
           echo "OK: the minted credential authenticates a client against the external API."
 
@@ -2114,7 +2114,7 @@ spec:
           fi
           wait_job "${MOVE_JOB}-prereq" "${TK_NS}" 900
           assert_contains "the log of the prerequisites check" \
-            "$(kubectl logs -n "${TK_NS}" "job/${MOVE_JOB}-prereq" 2>&1 || true)" \
+            "$(../completed-job-log.sh "${MOVE_JOB}-prereq" "${TK_NS}" 2>&1 || true)" \
             "the prerequisites check passed on ${FIX_DB_HOST}:3306"
 
           # 12c: the load that writes.

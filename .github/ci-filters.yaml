@@ -260,6 +260,9 @@ tests_controlplane:
   - 'tests/e2e/c5c3/db-credential-scoping/**'
   - 'tests/e2e/c5c3/multi-controlplane/**'
   - 'tests/e2e/c5c3/deletion-orchestration/**'
+  # The keystone-service, keystone-service-foreign-namespace and
+  # keystone-user suites read their verify Jobs through this script.
+  - 'tests/e2e/c5c3/completed-job-log.sh'
   # The full-chain suite applies this overlay's fixtures.yaml.
   - 'deploy/overlays/kind/hypervisor-operator-fixtures/**'
   - 'deploy/bases/hypervisor-fixtures/**'
@@ -270,6 +273,7 @@ tests_controlplane_sso:
   - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
 tests_external_keystone:
   - 'tests/e2e/c5c3/external-keystone/**'
+  - 'tests/e2e/c5c3/completed-job-log.sh'
   - '.github/workflows/ci-e2e-external-keystone.yaml'
   - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
   # Block 2c of the suite runs the preflight against the fixture.

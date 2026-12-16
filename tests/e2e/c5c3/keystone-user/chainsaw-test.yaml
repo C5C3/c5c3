@@ -490,7 +490,7 @@ spec:
             # One capture, then here-strings: `kubectl logs | grep -q` exits on
             # the first match and kills kubectl with EPIPE under pipefail.
             local logs
-            logs="$(kubectl logs -n "${TENANT_NS}" job/workflow-verify)"
+            logs="$(../completed-job-log.sh workflow-verify "${TENANT_NS}")"
             if ! grep -q "expires" <<<"${logs}" || ! grep -q "the delivered credentials authenticate" <<<"${logs}"; then
               echo "ERROR: the verify Job printed no token table ($1)"
               echo "${logs}"
@@ -513,7 +513,7 @@ spec:
             fi
             # One capture, then here-strings, for the EPIPE reason run_verify_job
             # gives.
-            logs="$(kubectl logs -n "${TENANT_NS}" job/workflow-scoped-verify)"
+            logs="$(../completed-job-log.sh workflow-scoped-verify "${TENANT_NS}")"
             if ! grep -q "expires" <<<"${logs}" || ! grep -q "https://dns.example.test/v2" <<<"${logs}"; then
               echo "ERROR: the scoped verify Job printed no token table or no catalog URL ($1)"
               echo "${logs}"
@@ -604,7 +604,7 @@ spec:
             fi
             # One capture, then here-strings, for the EPIPE reason run_verify_job
             # gives.
-            logs="$(kubectl logs -n "${TENANT_NS}" job/workflow-appcred-verify)"
+            logs="$(../completed-job-log.sh workflow-appcred-verify "${TENANT_NS}")"
             if ! grep -q "expires" <<<"${logs}" ||
               ! grep -q "the delivered application credential authenticates" <<<"${logs}"; then
               echo "ERROR: the application-credential verify Job printed no token table (${when})"
@@ -661,7 +661,7 @@ spec:
             fi
             # One capture, then here-strings, for the EPIPE reason run_verify_job
             # gives.
-            logs="$(kubectl logs -n "${TENANT_NS}" job/workflow-db-verify)"
+            logs="$(../completed-job-log.sh workflow-db-verify "${TENANT_NS}")"
             if ! grep -q "rows: " <<<"${logs}" ||
               ! grep -q "the delivered database credential reaches its schema and no other" <<<"${logs}"; then
               echo "ERROR: the database verify Job did not read its row back ($1)"

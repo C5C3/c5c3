@@ -201,7 +201,7 @@ spec:
             echo "FAIL: job/korc-part-admin did not complete"
             exit 1
           fi
-          logs="$(kubectl logs -n "$NAMESPACE" job/korc-part-admin)"
+          logs="$(../../e2e/c5c3/completed-job-log.sh korc-part-admin "$NAMESPACE")"
           echo "$logs"
           grep -qx NO-DUPLICATE-OK <<<"$logs"
     catch:

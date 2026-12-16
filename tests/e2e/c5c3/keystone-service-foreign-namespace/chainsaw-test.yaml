@@ -447,7 +447,7 @@ spec:
           # One capture, then here-strings: `kubectl logs | grep -q` exits on the
           # first match, closing the pipe and killing kubectl with EPIPE, which
           # pipefail then reports as failure BECAUSE it matched.
-          VERIFY_LOGS="$(kubectl logs -n "${TENANT_NS}" job/workflow-verify)"
+          VERIFY_LOGS="$(../completed-job-log.sh workflow-verify "${TENANT_NS}")"
           echo "${VERIFY_LOGS}"
           grep -qi "the delivered credentials authenticate" <<<"${VERIFY_LOGS}"
           echo "OK: a service in the registration's namespace authenticates with what it was delivered."

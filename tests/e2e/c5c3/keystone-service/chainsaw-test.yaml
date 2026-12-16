@@ -543,7 +543,7 @@ spec:
             # One capture, then here-strings: `kubectl logs | grep -q` exits on the
             # first match, closing the pipe and killing kubectl with EPIPE, which
             # pipefail then reports as failure BECAUSE it matched.
-            logs="$(kubectl logs -n "${CP_NS}" "job/${ks}-verify")"
+            logs="$(../completed-job-log.sh "${ks}-verify" "${CP_NS}")"
             echo "${logs}"
             grep -q "the delivered credentials authenticate" <<<"${logs}"
             if [ -n "${old}" ]; then
@@ -566,7 +566,7 @@ spec:
               kubectl logs -n "${CP_NS}" "job/admin-osc-${mode}" 2>&1 || true
               exit 1
             fi
-            ADMIN_OUT="$(kubectl logs -n "${CP_NS}" "job/admin-osc-${mode}")"
+            ADMIN_OUT="$(../completed-job-log.sh "admin-osc-${mode}" "${CP_NS}")"
             echo "${ADMIN_OUT}"
           }
           admin_service_id() { sed -n 's/^SERVICE_ID=//p' <<<"${ADMIN_OUT}"; }
