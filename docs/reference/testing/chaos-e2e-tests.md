@@ -762,8 +762,9 @@ volumes between jobs, so a runner that carried a chaos job before reads the
 image layers that job pulled from its own disk; tags still resolve against the
 origin registry. Registry 2.8.3 deletes a cached blob 7 days after it fetched
 it. The `Setup E2E infrastructure` log has
-one line per proxy, `already running` when an earlier job left it running and
-`started` when this job started it, each with the size of its volume:
+one line per proxy, `already running` when an earlier job left it running,
+`started` when this job started it and `replaced` when the running one had
+another image or other settings, each with the size of its volume:
 
 ```text
 registry-cache-ghcr: already running (ghcr.io → https://ghcr.io), 3.1G cached.

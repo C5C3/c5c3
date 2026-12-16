@@ -1506,12 +1506,14 @@ Both chaos jobs, `e2e-chaos` and [e2e-chaos-random](#e2e-chaos-random), set
 creates the cluster with the containerd registry-mirror patch, and
 `make deploy-infra` starts the five pull-through proxies of
 `hack/deploy-infra.sh` on the runner, or reuses the ones an earlier job left
-running. The proxies and their volumes stay on the self-hosted runner, so its
-next chaos job reads the image layers earlier jobs pulled from them; tags still
-resolve against the origin registry. The proxies run with storage deletion on,
-so registry 2.8.3 deletes a cached blob 7 days after it fetched it, which
-bounds each volume. The other jobs leave the flag unset and pull from the origin
-registries.
+running. It replaces a running proxy whose image or settings differ from those
+of the checkout and keeps its volume, so a change to them reaches a runner with
+its next chaos job. The proxies and their volumes stay on the self-hosted
+runner, so its next chaos job reads the image layers earlier jobs pulled from
+them; tags still resolve against the origin registry. The proxies run with
+storage deletion on, so registry 2.8.3 deletes a cached blob 7 days after it
+fetched it, which bounds each volume. The other jobs leave the flag unset and
+pull from the origin registries.
 
 Each leg's timeout allows for cluster setup, serial suites and a stalled
 suite's catch and cleanup. If the job times out first, Chainsaw can lose the
