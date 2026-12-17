@@ -20,8 +20,8 @@
 # chart", major disabled, no automerge), so an upgrade is a reviewed diff, and
 # a Rook minor is a question of the Ceph versions it supports. The pin controls
 # which version Flux installs, not which bytes: nothing here records a checksum
-# or a signature of the tarball. The chart index lists the release as v1.21.0
-# and as 1.21.0; both name the same chart.
+# or a signature of the tarball. The chart index lists the release as v1.21.4
+# and as 1.21.4; both name the same chart.
 #
 # No CSI driver. The 1.21 chart installs the ceph-csi-operator subchart unless
 # `csi.installCsiOperator` is false, and the operator writes the CephConnection
@@ -31,8 +31,9 @@
 # use no CSI driver). Nothing in the lab mounts Ceph through CSI: Cinder's RBD
 # backend of #1341 talks librados, and the hypervisors of #1345 attach through
 # QEMU. Without the subchart the CRDs of those two kinds do not exist, so both
-# values go together. The operator still watches ClientProfile and exits when
-# the CRD is absent, so csi-clientprofile-crd.yaml carries that one CRD.
+# values go together. Since v1.21.3 the operator watches ClientProfile only with
+# `csi.createCsiOperatorResources` on, so the lab carries no CRD of that group;
+# v1.21.0 to v1.21.2 exit when it is absent (rook/rook#18806).
 #
 # What stays at chart default, and is relied on:
 #   - the operator image docker.io/rook/ceph at the chart's appVersion;
@@ -54,7 +55,7 @@ spec:
     spec:
       chart: rook-ceph
       # Pinned, not a range. Renovate's flux manager bumps it; see the header.
-      version: "v1.21.0"
+      version: "v1.21.4"
       sourceRef:
         kind: HelmRepository
         name: rook-release

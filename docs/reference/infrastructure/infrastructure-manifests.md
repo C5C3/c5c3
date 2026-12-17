@@ -3486,7 +3486,6 @@ in the [comment on #1260](https://github.com/C5C3/cobaltcore/issues/1260#issueco
 `deploy/overlays/metal-stack/ceph/namespace.yaml`,
 `deploy/overlays/metal-stack/ceph/source.yaml`,
 `deploy/overlays/metal-stack/ceph/release.yaml`,
-`deploy/overlays/metal-stack/ceph/csi-clientprofile-crd.yaml`,
 `deploy/overlays/metal-stack/ceph/cluster/kustomization.yaml`,
 `deploy/overlays/metal-stack/ceph/cluster/cluster.yaml`,
 `deploy/overlays/metal-stack/ceph/cluster/pools.yaml`,
@@ -3520,8 +3519,8 @@ EXTERNAL_CLUSTER=true WITH_CONTROLPLANE=true WITH_CEPH=true make deploy-infra
 
 The Rook chart installs the `ceph.rook.io` CRDs, so the Ceph comes in two
 kustomizations. Step 3 applies `ceph/`: the Namespace `rook-ceph`, the
-HelmRepository `rook-release`, the HelmRelease `rook-ceph` and the CRD
-`clientprofiles.csi.ceph.io`. Phase 3 waits for that release. Step 5 waits for the CRDs `cephclusters`, `cephblockpools`
+HelmRepository `rook-release` and the HelmRelease `rook-ceph`. Phase 3 waits
+for that release. Step 5 waits for the CRDs `cephclusters`, `cephblockpools`
 and `cephclients` (`POD_TIMEOUT`) and applies `ceph/cluster/`. After Step 8
 `wait_for_ceph_cluster` polls the CephCluster every 10 seconds, bounded by
 `CEPH_TIMEOUT` (900), until its phase is `Ready`, its health `HEALTH_OK` and
@@ -3537,14 +3536,14 @@ kustomization is local, so `kubectl apply -k` needs no `--load-restrictor`.
 
 | Property | Value |
 | --- | --- |
-| Operator chart | `rook-ceph` `v1.21.0` from `https://charts.rook.io/release`, pinned to one version: the chart installs a privileged operator and the `ceph.rook.io` CRDs. `csi.installCsiOperator: false` and `csi.createCsiOperatorResources: false`, because nothing in the lab mounts Ceph through CSI: Cinder's RBD backend talks librados, and the hypervisors attach through QEMU. The discovery daemon and the operator's monitoring are off. The operator keeps the chart's resources, 200m CPU and 128Mi requested, 512Mi limit. The operator of v1.21.0 still watches the CSI operator's `ClientProfile` kind without a condition and exits after about two minutes when its CRD is absent (`timed out waiting for cache to be synced for kind source: *v1.ClientProfile`), so `csi-clientprofile-crd.yaml` carries that one CRD, copied from ceph-csi-operator v1.1.0, the subchart version the chart depends on; no ClientProfile is ever created |
-| Ceph image | `quay.io/ceph/ceph:v20.2.4` (Tentacle) by tag and digest, for the CephCluster and the toolbox. Renovate moves both lines in one PR (`ceph image`), majors disabled, nothing automerged |
+| Operator chart | `rook-ceph` `v1.21.4` from `https://charts.rook.io/release`, pinned to one version: the chart installs a privileged operator and the `ceph.rook.io` CRDs. `csi.installCsiOperator: false` and `csi.createCsiOperatorResources: false`, because nothing in the lab mounts Ceph through CSI: Cinder's RBD backend talks librados, and the hypervisors attach through QEMU. The discovery daemon and the operator's monitoring are off. The operator keeps the chart's resources, 200m CPU and 128Mi requested, 512Mi limit. Since v1.21.3 the operator watches the CSI operator's `ClientProfile` kind only with `csi.createCsiOperatorResources: true`, so the overlay carries no CRD of `csi.ceph.io` ([rook/rook#18806](https://github.com/rook/rook/pull/18806)) |
+| Ceph image | `quay.io/ceph/ceph:v20.2.5` (Tentacle) by tag and digest, for the CephCluster and the toolbox. Renovate moves both lines in one PR (`ceph image`), majors disabled, nothing automerged |
 | Cluster | the CephCluster `rook-ceph`: one mon on a 10Gi claim, one mgr without modules, no dashboard, crash collector, log collector or metrics, msgr2 required, the daemons' state under `/var/lib/rook`. `cephConfig.global.osd_pool_default_size: "2"` gives the `.mgr` pool two replicas, so it fits two hosts. One mon is a single point of failure the lab accepts (D2 of #1338) |
 | OSDs | one device set `lightbits` with `count: 9`, three OSDs per worker of `newforge`, each on a 100Gi `volumeMode: Block` claim of the default class (D1). A topology spread on the hostname puts the OSD prepare Jobs level across the nodes, three on each, and `portable: false` pins each OSD to the node of its Job and names that node as its CRUSH host, so the pools' failure domain `host` is a worker. (A portable OSD's CRUSH host is its claim's name: with nine portable OSDs, 17 of 64 placement groups had both replicas on one worker on 2026-10-12.) A worker Gardener replaces leaves its three OSDs down until they are purged and their claims deleted; Rook then prepares three new ones. 500m CPU and 2Gi requested, 2Gi limit per OSD, 6Gi per worker; with the limit equal to the request Rook derives `osd_memory_target` from it. A shoot of another size changes `count` to three times its worker count |
 | Pools | the CephBlockPools `volumes` and `backups`, each with two replicas on two hosts and `requireSafeReplicaSize: true`. Nine OSDs of 100Gi give about 450 GiB at two replicas, which bounds the lab's volumes and backups together |
 | Clients | the CephClients `cinder` (`mon: profile rbd`, `osd: profile rbd pool=volumes`, `mgr: profile rbd pool=volumes`) and `cinder-backup` (the same on `backups`), each with `keyType: aes`, `keyRotationPolicy: KeyGeneration` and `keyGeneration: 1` (D5, D7). Rook writes the Secrets `rook-ceph-client-cinder` and `rook-ceph-client-cinder-backup`, with the raw key under `userKey` |
 | Key hand-off | in `rook-ceph`, the PushSecrets `ceph-client-cinder` and `ceph-client-cinder-backup` write `userKey` to the OpenBao paths `ceph/client-cinder` and `ceph/client-cinder-backup` (`kv-v2/data/ceph/client-*`) as the role `push-ceph-keys`; in `openstack`, the ExternalSecrets of the same names read them as the role `read-ceph-keys` into the Secrets `openstack/ceph-client-cinder` and `openstack/ceph-client-cinder-backup`, with the one key `userKey` (D4). Each side has its own SecretStore `openbao-ceph-store`, client Certificate of `openbao-ca-issuer` and ServiceAccount, and both refresh every minute. [OpenBao Bootstrap](openbao-bootstrap.md) lists the two roles and policies |
-| Toolbox | the Deployment `rook-ceph-tools`, Rook's `deploy/examples/toolbox.yaml` of `v1.21.0` with the cluster's image and 10m CPU and 64Mi requested, 256Mi limit. It runs as UID 2016 with every capability dropped, no privilege escalation and the `RuntimeDefault` seccomp profile, and mounts no ServiceAccount token |
+| Toolbox | the Deployment `rook-ceph-tools`, Rook's `deploy/examples/toolbox.yaml` of `v1.21.4` with the cluster's image and 10m CPU and 64Mi requested, 256Mi limit. It runs as UID 2016 with every capability dropped, no privilege escalation and the `RuntimeDefault` seccomp profile, and mounts no ServiceAccount token |
 | Namespace | `rook-ceph`, with `pod-security.kubernetes.io/enforce: privileged` and `apiserver-proxy.networking.gardener.cloud/inject: disable`, and no `chaos-mesh.org/inject` annotation: Ceph faults are not a lab scope |
 | The deploy waits for | the HelmRelease `rook-ceph` (Phase 3), the three CRDs (Step 5), the CephCluster `Ready` with `HEALTH_OK` and at least one ready OSD per device, then the stores, the PushSecrets and the ExternalSecrets of the hand-off (after Step 8) |
 | Pinned by | `tests/unit/deploy/metal_stack_ceph.bats`, `tests/unit/hack/deploy_infra_ceph_flag.bats` |

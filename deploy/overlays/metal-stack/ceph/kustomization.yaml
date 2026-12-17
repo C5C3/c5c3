@@ -8,16 +8,14 @@
 #
 #   EXTERNAL_CLUSTER=true WITH_CEPH=true make deploy-infra
 #
-# It renders four objects: the Namespace rook-ceph, the HelmRepository
-# rook-release in flux-system, the HelmRelease rook-ceph in rook-ceph, which
-# Phase 3 waits for, and the CRD clientprofiles.csi.ceph.io, which the Rook
-# operator watches although the lab installs no CSI operator (see
-# csi-clientprofile-crd.yaml). The chart installs the ceph.rook.io CRDs, so the
-# Ceph itself is the second kustomization, cluster/, which Step 5 applies once
-# the deploy has waited for the CRDs cephclusters, cephblockpools and
-# cephclients. After Step 8 the deploy waits for the CephCluster rook-ceph to
-# report HEALTH_OK with one ready OSD per entry of its device set and for the
-# two client keys to reach openstack (wait_for_ceph_cluster and
+# It renders three objects: the Namespace rook-ceph, the HelmRepository
+# rook-release in flux-system and the HelmRelease rook-ceph in rook-ceph, which
+# Phase 3 waits for. The chart installs the ceph.rook.io CRDs, so the Ceph
+# itself is the second kustomization, cluster/, which Step 5 applies once the
+# deploy has waited for the CRDs cephclusters, cephblockpools and cephclients.
+# After Step 8 the deploy waits for the CephCluster rook-ceph to report
+# HEALTH_OK with one ready OSD per entry of its device set and for the two
+# client keys to reach openstack (wait_for_ceph_cluster and
 # sync_ceph_client_keys). There is no kind sibling: Ceph on kind and in CI is
 # #1339, and the deploy refuses WITH_CEPH=true in kind mode.
 #
@@ -52,4 +50,3 @@ resources:
   - namespace.yaml
   - source.yaml
   - release.yaml
-  - csi-clientprofile-crd.yaml
