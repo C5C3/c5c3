@@ -958,7 +958,7 @@ after that job resolves the path filters.
 2. Setup Go (SHA-pinned `actions/setup-go` with `go-version-file: go.work`)
 3. Create kind cluster (`create-kind-cluster` composite action with `hack/kind-config.yaml`)
 4. Setup E2E infrastructure (`setup-e2e-infra` composite action): install Flux
-   CLI v2.9.6 for diagnostics and the pinned test dependencies, then run
+   CLI v2.10.2 for diagnostics and the pinned test dependencies, then run
    `make deploy-infra` with `SKIP_KIND_CREATE=true`
 5. Run Chainsaw E2E tests against `tests/e2e/infrastructure/`
 6. Re-run `make deploy-infra` with unchanged parameters and without
@@ -1108,12 +1108,12 @@ download the new release artifacts, compute SHA256 with `sha256sum` or
 | Tool | Version | SHA256 Pinning |
 | --- | --- | --- |
 | chainsaw | v0.2.15 | upstream (fetched) |
-| flux | 2.9.5 | pinned |
+| flux | 2.10.2 | pinned |
 | kind | v0.33.0 | pinned |
-| kubectl | v1.37.0 | pinned |
+| kubectl | v1.37.4 | pinned |
 
-Flux is optional in `hack/install-test-deps.sh` and installs at v2.9.5 when
-`WITH_FLUX_CLI=true`. The CI composite action installs v2.9.6 separately for
+Flux is optional in `hack/install-test-deps.sh` and installs at v2.10.2 when
+`WITH_FLUX_CLI=true`. The CI composite action installs v2.10.2 separately for
 `flux logs`.
 
 ## Quick Start

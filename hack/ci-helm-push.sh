@@ -8,7 +8,7 @@
 #
 # Usage: hack/ci-helm-push.sh <chart.tgz> <oci://registry/path>
 #
-# helm push (v4.3.1, the HELM_VERSION pin in ci.yaml) uploads the chart
+# helm push (v4.3.3, the HELM_VERSION pin in ci.yaml) uploads the chart
 # manifest by digest and then tags it: oras-go's ExtendedCopy fetches the
 # digest it has just uploaded and uploads it again under the chart version.
 # ghcr.io now and then answers that fetch with 404, and helm exits with
