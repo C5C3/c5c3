@@ -3,8 +3,8 @@ SPDX-License-Identifier: Apache-2.0
 
 Eviction: let Nova choose block migration
 
-EvictionReconciler.liveMigrate in internal/controller/eviction/
-controller.go builds servers.LiveMigrateOpts{BlockMigration: false}
+Controller.liveMigrate in internal/controller/eviction/controller.go
+builds servers.LiveMigrateOpts{BlockMigration: false}
 and sends it at compute microversion 2.90. From microversion 2.25 on,
 Nova requires both block_migration and host in os-migrateLive and
 accepts a boolean or the string "auto" for block_migration
@@ -15,7 +15,7 @@ Eviction cannot move a server that boots from a local disk.
 
 "auto" lets Nova decide per server: a block migration when source and
 destination share no storage, a plain live migration when they do.
-gophercloud v2.15.0 types LiveMigrateOpts.BlockMigration as *bool, so
+gophercloud v2.16.0 types LiveMigrateOpts.BlockMigration as *bool, so
 the string needs an os-migrateLive body of its own. liveMigrateAuto is
 that body, a servers.LiveMigrateOptsBuilder that sends "host": null
 (Nova's scheduler picks the destination, as before) and
@@ -27,16 +27,16 @@ TestLiveMigrateAutoBody, a plain Go test outside the Ginkgo suite, so
 it runs without envtest; the CobaltCore OpenStack image build runs it
 and fails when it does not pass.
 
-Applies-to: cobaltcore-dev/openstack-hypervisor-operator main @ a2baf3f4002e39ff93f105fae9594b357ba55b21
+Applies-to: cobaltcore-dev/openstack-hypervisor-operator main @ 420830b445e61b44c5aad1ad17ce648d7fb0f2e9
 
 Upstream status: not submitted
 
 diff --git a/internal/controller/eviction/controller.go b/internal/controller/eviction/controller.go
-index 8e80c15..6fbc6d1 100644
+index 635967b..56fd42f 100644
 --- a/internal/controller/eviction/controller.go
 +++ b/internal/controller/eviction/controller.go
-@@ -484,9 +484,7 @@ func (r *EvictionReconciler) setMigrationSucceeded(eviction *kvmv1.Eviction, msg
- func (r *EvictionReconciler) liveMigrate(ctx context.Context, uuid string, eviction *kvmv1.Eviction) error {
+@@ -538,9 +538,7 @@ func (r *Controller) setMigrationSucceeded(statusCfg *apiv1.EvictionStatusApplyC
+ func (r *Controller) liveMigrate(ctx context.Context, uuid string, eviction *kvmv1.Eviction) error {
  	log := logger.FromContext(ctx)
  
 -	liveMigrateOpts := servers.LiveMigrateOpts{

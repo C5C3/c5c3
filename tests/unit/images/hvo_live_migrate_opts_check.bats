@@ -18,7 +18,7 @@
 # modules, where gophercloud defines the type. A grep error has to fail the
 # build too.
 #
-# main runs that check and the tests of the five patches, and require_pass
+# main runs that check and the tests of the four patches, and require_pass
 # fails the build unless the log of each run holds the test's top-level PASS
 # line: go test exits 0 with "no tests to run" when a test is missing. It has
 # to match a top-level PASS line and nothing else, every test has to be
@@ -37,8 +37,8 @@ trace_test_body
 
 HVO_DIR="$PROJECT_ROOT/images/openstack-hypervisor-operator"
 
-# The tests of the five patches, as main checks them.
-PATCH_TESTS="TestLiveMigrateAutoBody TestHypervisorCreatedWithDefaultHighAvailability TestTraitsInSyncSetsTraitsUpdated TestServiceClientInterface TestProviderClientCACert"
+# The tests of the four patches, as main checks them.
+PATCH_TESTS="TestLiveMigrateAutoBody TestHypervisorCreatedWithDefaultHighAvailability TestServiceClientInterface TestProviderClientCACert"
 
 # shellcheck source=images/openstack-hypervisor-operator/patch-checks.sh
 source "$HVO_DIR/patch-checks.sh"
@@ -236,20 +236,20 @@ func (opts LiveMigrateOpts) ToLiveMigrateMap() (map[string]any, error) {')"
   assert_eq "a top-level PASS line goes on" "0" "$(guard_rc TestLiveMigrateAutoBody '=== RUN   TestLiveMigrateAutoBody
 --- PASS: TestLiveMigrateAutoBody (0.00s)
 PASS')"
-  assert_eq "a subtest's PASS line alone fails the build" "1" "$(guard_rc TestTraitsInSyncSetsTraitsUpdated '=== RUN   TestTraitsInSyncSetsTraitsUpdated
-=== RUN   TestTraitsInSyncSetsTraitsUpdated/no_change
-    --- PASS: TestTraitsInSyncSetsTraitsUpdated/no_change (0.00s)')"
+  assert_eq "a subtest's PASS line alone fails the build" "1" "$(guard_rc TestProviderClientCACert '=== RUN   TestProviderClientCACert
+=== RUN   TestProviderClientCACert/no_change
+    --- PASS: TestProviderClientCACert/no_change (0.00s)')"
   assert_eq "a missing test fails the build" "1" "$(guard_rc TestServiceClientInterface 'testing: warning: no tests to run
 PASS
 ok  	github.com/cobaltcore-dev/openstack-hypervisor-operator/internal/openstack	0.01s [no tests to run]')"
   assert_eq "a skip fails the build" "1" "$(guard_rc TestLiveMigrateAutoBody '=== RUN   TestLiveMigrateAutoBody
 --- SKIP: TestLiveMigrateAutoBody (0.00s)
 PASS')"
-  assert_eq "a FAIL with a passing subtest fails the build" "1" "$(guard_rc TestTraitsInSyncSetsTraitsUpdated '=== RUN   TestTraitsInSyncSetsTraitsUpdated
---- FAIL: TestTraitsInSyncSetsTraitsUpdated (0.01s)
-    --- PASS: TestTraitsInSyncSetsTraitsUpdated/no_change (0.00s)
+  assert_eq "a FAIL with a passing subtest fails the build" "1" "$(guard_rc TestProviderClientCACert '=== RUN   TestProviderClientCACert
+--- FAIL: TestProviderClientCACert (0.01s)
+    --- PASS: TestProviderClientCACert/no_change (0.00s)
 FAIL')"
-  assert_eq "the other test's PASS line fails the build" "1" "$(guard_rc TestHypervisorCreatedWithDefaultHighAvailability '--- PASS: TestTraitsInSyncSetsTraitsUpdated (0.01s)
+  assert_eq "the other test's PASS line fails the build" "1" "$(guard_rc TestHypervisorCreatedWithDefaultHighAvailability '--- PASS: TestProviderClientCACert (0.01s)
 PASS')"
 }
 

@@ -22,13 +22,13 @@
 # require_pass, the grep for its PASS line, is what fails a patch that lost
 # its test hunk.
 #
-# The second go test is the check of patches 0002 and 0003, one test each.
-# Its -run expression does not match the package's Ginkgo entry point
-# (TestControllers in suite_test.go), so no envtest binary is needed, and the
-# space after each test name keeps a subtest's PASS line from matching. The
-# third go test is the check of patches 0004 and 0005, one test each; its -run
-# expression does not match the openstack package's Ginkgo entry point
-# (TestOpenstack in suite_test.go), so that suite does not run either.
+# The second go test is the check of patch 0002. Its -run expression does not
+# match the package's Ginkgo entry point (TestHypervisor in suite_test.go), so
+# no envtest binary is needed, and the space after each test name keeps a
+# subtest's PASS line from matching. The third go test is the check of patches
+# 0003 and 0004, one test each; its -run expression does not match the
+# openstack package's Ginkgo entry point (TestOpenstack in suite_test.go), so
+# that suite does not run either.
 #
 # Once upstream carries a change, drop its patch together with its checks
 # here; a later patch adds its file under patches/ and its check here.
@@ -75,17 +75,15 @@ main() {
   # left behind or a TestMain that fails after m.Run().
   go test -count=1 -v -run '^TestLiveMigrateAutoBody$' ./internal/controller/eviction/ \
     2>&1 | tee "$TMPDIR/patch-0001.log" || status=1
-  go test -count=1 -v \
-    -run '^(TestHypervisorCreatedWithDefaultHighAvailability|TestTraitsInSyncSetsTraitsUpdated)$' \
-    ./internal/controller/ 2>&1 | tee "$TMPDIR/patch-0002-0003.log" || status=1
+  go test -count=1 -v -run '^TestHypervisorCreatedWithDefaultHighAvailability$' \
+    ./internal/controller/hypervisor/ 2>&1 | tee "$TMPDIR/patch-0002.log" || status=1
   go test -count=1 -v -run '^(TestServiceClientInterface|TestProviderClientCACert)$' \
-    ./internal/openstack/ 2>&1 | tee "$TMPDIR/patch-0004-0005.log" || status=1
+    ./internal/openstack/ 2>&1 | tee "$TMPDIR/patch-0003-0004.log" || status=1
 
   require_pass "$TMPDIR/patch-0001.log" TestLiveMigrateAutoBody
-  require_pass "$TMPDIR/patch-0002-0003.log" TestHypervisorCreatedWithDefaultHighAvailability
-  require_pass "$TMPDIR/patch-0002-0003.log" TestTraitsInSyncSetsTraitsUpdated
-  require_pass "$TMPDIR/patch-0004-0005.log" TestServiceClientInterface
-  require_pass "$TMPDIR/patch-0004-0005.log" TestProviderClientCACert
+  require_pass "$TMPDIR/patch-0002.log" TestHypervisorCreatedWithDefaultHighAvailability
+  require_pass "$TMPDIR/patch-0003-0004.log" TestServiceClientInterface
+  require_pass "$TMPDIR/patch-0003-0004.log" TestProviderClientCACert
 
   if [ "$status" -ne 0 ]; then
     echo "patch-checks: a go test run exited non-zero after its tests passed (see $TMPDIR/patch-*.log)" >&2

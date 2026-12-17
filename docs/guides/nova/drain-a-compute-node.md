@@ -27,7 +27,7 @@ This guide drains the node of the ControlPlane devstack through a pool on
 nova's fake driver. It then gives the order on a compute cluster that runs
 [openstack-hypervisor-operator](https://github.com/cobaltcore-dev/openstack-hypervisor-operator)
 (hvo), and what the pool reports when hvo terminates a node. Every statement
-about hvo below is as read at `a2baf3f`, the commit the `rev` key of
+about hvo below is as read at `420830b`, the commit the `rev` key of
 `images/openstack-hypervisor-operator/source.json` pins; moving that pin includes
 checking them again (see
 [openstack-hypervisor-operator](../../reference/ci-cd/container-images.md#openstack-hypervisor-operator)).
@@ -280,11 +280,14 @@ waits for step 3 to finish, and step 3 is steps 4 to 7.
    ```
 
    hvo disables the compute service with the reason
-   `Hypervisor CRD: spec.maintenance=manual` and creates an `Eviction` named
-   after the node. The Eviction live-migrates every server that is `ACTIVE` or
-   powered on and cold-migrates the rest. A server in `ERROR` is retried after
-   the others, with `MigratingInstance=False` under `Failed` on the Eviction.
-   The CRD refuses `manual` without a `maintenanceReason`.
+   `Hypervisor CRD: spec.maintenance=manual`. It then clears the migrations that
+   are on their way to the host: it aborts the live migrations Nova can still abort, waits for
+   the others, and reports both in the Hypervisor's condition
+   `IncomingMigrationsSettled`. Once none is left, it creates an `Eviction`
+   named after the node. The Eviction live-migrates every server that is
+   `ACTIVE` or powered on and cold-migrates the rest. A server in `ERROR` is
+   retried after the others, with `MigratingInstance=False` under `Failed` on
+   the Eviction. The CRD refuses `manual` without a `maintenanceReason`.
 
 2. Wait until the host is empty:
 
@@ -295,8 +298,10 @@ waits for step 3 to finish, and step 3 is steps 4 to 7.
    ```
 
    A finished Eviction reports `Evicting=False` under `Succeeded`, and hvo sets
-   the Hypervisor's `status.evicted` to `true`. Run the second command while
-   the wait runs to see the Eviction's progress.
+   the Hypervisor's `status.evicted` to `true`. The Eviction finishes only once
+   Placement holds no allocation against the host. When a server turns up on the
+   host afterwards, hvo deletes the Eviction and starts a new one. Run the
+   second command while the wait runs to see the Eviction's progress.
 
 3. Take the node out of the pool:
 
@@ -320,7 +325,8 @@ the pool drains the node and never enables a service. Clearing
 `spec.maintenance` then makes hvo enable the service under a `Draining` node,
 so the scheduler can place servers on a host that is leaving. If the pool has
 already deleted the service, hvo retries the enable against a service that no
-longer exists on every pass.
+longer exists, and the Hypervisor reports `HypervisorDisabled=Unknown` under
+`Failed`.
 
 To decommission the node, delete its Node after step 3. The `Hypervisor` is
 owner-referenced to the Node and goes with it.
@@ -347,11 +353,13 @@ leaves that choice to Nova; see
 
 ## When the node is terminated
 
-hvo has a second path that ends in an offboarded node, the maintenance value
-`termination`. Gardener's machine controller sets it on a node it is about to
-delete, or an operator sets it by hand; hvo sets it itself only on a
-`Hypervisor` it creates for a Node that is already terminating. The value is
-one-way, and the CRD admits only `ha` after it. Offboarding runs only while
+hvo has a second path that ends in an offboarded node, the maintenance values
+`termination` and `auto`. Gardener's machine controller sets `termination` on a
+node it is about to delete, or an operator sets it by hand; hvo sets it itself
+only on a `Hypervisor` it creates for a Node that is already terminating. That
+value is one-way, and the CRD admits only `ha` after it. `auto` offboards the
+node the same way and can be taken back: once `spec.maintenance` is cleared, hvo
+removes the taint below and onboards the node again. Offboarding runs only while
 the node carries the label `cobaltcore.cloud.sap/node-hypervisor-lifecycle`,
 which turns on the Hypervisor's `spec.lifecycleEnabled`.
 

@@ -20,25 +20,25 @@
 # URL from the Secret as well, because hvo reaches Keystone through the Gateway.
 #
 # The values that differ from the chart's defaults, and why:
-#   - fullnameOverride is hypervisor-operator: the chart names its metrics
-#     Service <fullname>-controller-manager-metrics-service. With the release
-#     name as fullname that is 64 characters, one over the limit, and the
-#     install fails.
+#   - fullnameOverride is hypervisor-operator, the prefix of every object the
+#     chart renders. The default is the release name, which the chart cuts in
+#     the metrics Service's name to stay within 63 characters.
 #   - The image is the one this repository builds from the pinned hvo commit
 #     with the patches under images/openstack-hypervisor-operator/patches/. Only
 #     the repository is set: the chart renders <repository>:<appVersion>.
 #   - agentNamespaces is openstack, where the agent pods run that an offboarding
 #     waits for.
+#   - onboardingTimeout is "0", which turns the timeout off. At the chart's
+#     default, 1h, hvo deletes the Node object of a hypervisor whose onboarding
+#     has been in progress for that long. Set a duration only on a cluster whose
+#     machine controller replaces a deleted Node.
 #   - certificateNamespace is the namespace of the Issuer of the libvirt
 #     certificates. certificateIssuerName repeats the chart's default, so the
 #     release shows the whole reference.
 #   - The ServiceMonitor, the PrometheusRules, the dashboards and the
-#     custom-resource metrics are off. The PrometheusRules must stay off while
-#     the chart writes its version, with a '+', into their
-#     app.kubernetes.io/version label: the API server rejects both rules, and
-#     the install stalls. The lab release
-#     (deploy/overlays/metal-stack/hypervisor/hvo-release.yaml) shows the patch
-#     that replaces the label. The other three need a Prometheus stack.
+#     custom-resource metrics are off: all four need a Prometheus stack. The lab
+#     release (deploy/overlays/metal-stack/hypervisor/hvo-release.yaml) turns
+#     the first two on, with the patch the ServiceMonitor needs.
 #
 # The release leaves --default-high-availability (patch 0002 of the image) at
 # its default, true. hvo then creates each Hypervisor with
@@ -49,7 +49,7 @@
 #
 # The chart has no value for a volume, for another variable or for the pull
 # policy, so the post-renderer sets them:
-#   - OS_CACERT (patch 0005 of the image) names the CA bundle hvo verifies
+#   - OS_CACERT (patch 0004 of the image) names the CA bundle hvo verifies
 #     Keystone and the catalog endpoints with. The mount projects ca.crt and no
 #     other key of the auth Secret, so the password is not in the volume. Keep
 #     these parts only while the ControlPlane is handed a bundle
@@ -58,7 +58,7 @@
 #     keeps the pod in ContainerCreating.
 #   - imagePullPolicy Always stays either way: build-images.yaml moves the tag
 #     sha-<commit> to every main build, so the tag changes content whenever
-#     patches/ changes. A node that cached an image without patch 0005 ignores
+#     patches/ changes. A node that cached an image without patch 0004 ignores
 #     OS_CACERT.
 # region release
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -113,6 +113,7 @@ spec:
           repository: ghcr.io/c5c3/openstack-hypervisor-operator
         env:
           agentNamespaces: openstack
+          onboardingTimeout: "0"
           # The namespace of the libvirt CA Issuer, as on the metal-stack lab.
           certificateNamespace: hypervisor-system
           certificateIssuerName: nova-hypervisor-agents-ca-issuer

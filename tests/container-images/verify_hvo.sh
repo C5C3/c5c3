@@ -48,11 +48,11 @@ test_version() {
   assert_eq "--version ends with the pinned commit (got '$first_line')" "yes" "$ends"
 }
 
-# --- Test 2: the binary is a main build ---
+# --- Test 2: the binary takes the flags the chart and the lab release pass ---
 test_main_build_flags() {
-  echo "Test: manager --help lists the flags only main and patch 0002 carry"
-  # v1.2.3 has neither of the first two flags, so their presence proves a
-  # main build. -default-high-availability comes from patch 0002, so it
+  echo "Test: manager --help lists the chart's flags and the one of patch 0002"
+  # The chart passes the first two flags, and a binary without one of them
+  # exits at start. -default-high-availability comes from patch 0002, so it
   # proves the patch was applied. The check reads the usage text and not a
   # start without flags: upstream logs its "--agent-namespaces is required"
   # error before it installs a logger (cmd/main.go), so that message never

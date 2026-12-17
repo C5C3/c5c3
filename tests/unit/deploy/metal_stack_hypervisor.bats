@@ -29,19 +29,16 @@
 #      CPU model Nova's live-migration pre-check accepts; NovaCompute has no
 #      extraConfig.
 #   8. The hvo release feeds the auth Secret into the six chart values, sets
-#      the lab values and a fullnameOverride that keeps every object name
-#      within 63 characters, and its post-renderer sets OS_INTERFACE to
-#      internal and the pull policy on the manager and nothing else on the
-#      pod: no host alias, no volume, and no gateway hostname or lab service
-#      address anywhere in the render. A second post-renderer patch appends
-#      --default-high-availability=false to the manager's arguments, and the
-#      values set no argument list. The ServiceMonitor and the
-#      PrometheusRules are on, the dashboards and the custom-resource metrics
-#      off, and a third patch gives the ServiceMonitor's one endpoint the pod's
-#      ServiceAccount token file. A fourth patch replaces the version label of
-#      both PrometheusRules with the chart's ref.tag, a value the API server
-#      accepts, where the version helm-controller renders from ref.tag and
-#      ref.digest, with its '+', is not.
+#      the lab values, a fullnameOverride and an onboarding timeout of "0",
+#      which keeps hvo from deleting a Node, and its post-renderer sets
+#      OS_INTERFACE to internal and the pull policy on the manager and nothing
+#      else on the pod: no host alias, no volume, and no gateway hostname or
+#      lab service address anywhere in the render. A second post-renderer
+#      patch appends --default-high-availability=false to the manager's
+#      arguments, and the values set no argument list. The ServiceMonitor and
+#      the PrometheusRules are on, the dashboards and the custom-resource
+#      metrics off, and a third patch gives the ServiceMonitor's one endpoint
+#      the pod's ServiceAccount token file.
 #   9. The kna release runs the image ghcr.io/c5c3/kvm-node-agent without a
 #      tag, sets the libvirt URI, the node label field path, DAC_OVERRIDE
 #      alone without a runAsUser or runAsGroup, NAMESPACE, and the pull
@@ -65,10 +62,10 @@
 #      script, run against a directory, adds the range to the reserved
 #      ports, keeps what is there, names the sockets that hold a port of the
 #      range, and fails without the sysctl file.
-#  16. hvo's pinned chart, rendered with the release's values, gives both
-#      PrometheusRules a version label the API server rejects, and after the
-#      release's post-renderer patches both carry ref.tag and no label value
-#      is rejected (skips when ghcr.io cannot be reached).
+#  16. hvo's pinned chart, rendered with the release's values and patched by
+#      its post-renderer, holds both PrometheusRules and no label value the API
+#      server rejects, and passes --onboarding-timeout 0 to hvo (skips when
+#      ghcr.io cannot be reached).
 #  17. ceph-secret.sh, run against a stub virsh, waits for the socket and the
 #      key, defines the libvirt secret once, a private and ephemeral ceph
 #      secret, and sets its value from the key file, sets it again when the
@@ -80,9 +77,9 @@
 #  18. The worked hvo release for a compute cluster
 #      (deploy/examples/compute-cluster/hvo-release.yaml), rendered against
 #      the same pinned chart, mounts ca.crt and no other key of the auth
-#      Secret read-only, names it in OS_CACERT, sets the pull policy, and
-#      renders neither a ServiceMonitor nor a PrometheusRule (skips when
-#      ghcr.io cannot be reached).
+#      Secret read-only, names it in OS_CACERT, sets the pull policy, turns
+#      the onboarding timeout off, and renders neither a ServiceMonitor nor a
+#      PrometheusRule (skips when ghcr.io cannot be reached).
 #
 # The tests of checks 2 to 5, 7 to 10, 12, 13 and 15 to 18 skip when
 # kustomize or yq is not on PATH, 16 and 18 also without helm and 13 and 17
@@ -569,7 +566,7 @@ test_hvo_release() {
       .spec.valuesFrom[] | .kind + \"/\" + .name" - | sort -u)"
   assert_eq "the image is the one #1163 builds" "ghcr.io/c5c3/openstack-hypervisor-operator" \
     "$(val HelmRelease "$release" '.spec.values.controllerManager.manager.image.repository')"
-  assert_eq "every chart object name stays within 63 characters" "hypervisor-operator" \
+  assert_eq "the chart's objects carry the prefix hypervisor-operator" "hypervisor-operator" \
     "$(val HelmRelease "$release" '.spec.values.fullnameOverride')"
   assert_eq "no image tag: the chart's appVersion names it" "false" \
     "$(val HelmRelease "$release" '.spec.values.controllerManager.manager.image | has("tag")')"
@@ -579,6 +576,11 @@ test_hvo_release() {
     "$(val HelmRelease "$release" "$env.certificateNamespace")"
   assert_eq "the agent namespace is openstack" "openstack" \
     "$(val HelmRelease "$release" "$env.agentNamespaces")"
+  # At the chart's default, 1h, hvo deletes the Node of a hypervisor that has
+  # been onboarding for that long, and no machine controller of the lab brings
+  # it back.
+  assert_eq "the onboarding timeout is off" "0" \
+    "$(val HelmRelease "$release" "$env.onboardingTimeout")"
   # The ServiceMonitor and the alert rules are inert without a Prometheus
   # Operator. The dashboard is a Perses one, and the custom-resource metrics
   # need a kube-state-metrics the lab does not run.
@@ -590,7 +592,7 @@ test_hvo_release() {
 
   assert_eq "the post-renderer patches the Deployment" "Deployment" \
     "$(val HelmRelease "$release" '.spec.postRenderers[0].kustomize.patches[0].target.kind')"
-  # Patch 0004 lets OS_INTERFACE pick the catalog's internal endpoints, the
+  # Patch 0003 lets OS_INTERFACE pick the catalog's internal endpoints, the
   # in-cluster Service URLs over plain HTTP, so the pod needs no alias and no
   # gateway certificate.
   assert_eq "the post-renderer adds one environment variable to the manager, OS_INTERFACE=internal" "OS_INTERFACE=internal" \
@@ -608,7 +610,7 @@ test_hvo_release() {
 
   # The chart has no value for patch 0002's flag, so a second patch appends
   # it and the chart's own argument list stays as it renders.
-  assert_eq "the post-renderer holds four patches" "4" \
+  assert_eq "the post-renderer holds three patches" "3" \
     "$(val HelmRelease "$release" '.spec.postRenderers[0].kustomize.patches | length')"
   assert_eq "the second patch targets the Deployment" "Deployment" \
     "$(val HelmRelease "$release" '.spec.postRenderers[0].kustomize.patches[1].target.kind')"
@@ -627,27 +629,6 @@ test_hvo_release() {
     "1 add /spec/endpoints/0/bearerTokenFile /var/run/secrets/kubernetes.io/serviceaccount/token" \
     "$(val HelmRelease "$release" '.spec.postRenderers[0].kustomize.patches[2].patch | from_yaml |
       (length | tostring) + " " + .[0].op + " " + .[0].path + " " + .[0].value')"
-
-  # The chart writes its version into the version label of its
-  # PrometheusRules. helm-controller sets the build metadata of a chart
-  # pinned by digest to the digest's first 12 characters, so the label reads
-  # <version>+<12 characters>, and a '+' is no label value.
-  local tag digest rendered
-  tag="$(chart_ref openstack-hypervisor-operator tag)"
-  digest="$(chart_ref openstack-hypervisor-operator digest)"
-  digest="${digest#*:}"
-  rendered="${tag%%_*}+${digest:0:12}"
-  assert_eq "the fourth patch targets the PrometheusRules" "PrometheusRule" \
-    "$(val HelmRelease "$release" '.spec.postRenderers[0].kustomize.patches[3].target.kind')"
-  assert_eq "the fourth patch replaces app.kubernetes.io/version with the chart's ref.tag" \
-    "1 replace /metadata/labels/app.kubernetes.io~1version ${tag}" \
-    "$(val HelmRelease "$release" '.spec.postRenderers[0].kustomize.patches[3].patch | from_yaml |
-      (length | tostring) + " " + .[0].op + " " + .[0].path + " " + .[0].value')"
-  assert_eq "its value is a label value the API server accepts" "true" \
-    "$(val HelmRelease "$release" ".spec.postRenderers[0].kustomize.patches[3].patch | from_yaml |
-      .[0].value | test(\"${LABEL_VALUE_RE}\")")"
-  assert_eq "and the version helm-controller renders from ref.tag and ref.digest, ${rendered}, is not one" "false" \
-    "$(yq -n "\"${rendered}\" | test(\"${LABEL_VALUE_RE}\")")"
 }
 
 # --- Test 9: the kna release ---
@@ -1221,8 +1202,7 @@ test_migration_port_reservation() {
 # auth Secret stubbed, and runs the post-renderer's patches over it with
 # kustomize, as helm-controller does. It pulls the chart by ref.tag, which
 # Test 14 ties to ref.digest, and skips like Test 14 when the chart cannot be
-# pulled. The first check fails once the chart writes a valid version label
-# on its own, and the version-label patch goes then.
+# pulled.
 
 # pull_hvo_chart <version> <dir> pulls hvo's chart into <dir>, bounded by
 # timeout(1) when it is installed: helm pull has no timeout of its own.
@@ -1271,20 +1251,29 @@ render_hvo_release() {
 }
 
 test_hvo_post_render() {
-  local tmp="$BATS_TEST_TMPDIR" tag
-  tag="$(chart_ref openstack-hypervisor-operator tag)"
+  local tmp="$BATS_TEST_TMPDIR"
   render_hvo_release "$HYPERVISOR_DIR/hvo-release.yaml" "$tmp" || return
 
-  local version='select(.kind == "PrometheusRule") | .metadata.labels["app.kubernetes.io/version"]'
-  assert_eq "without the patches, both PrometheusRules carry a version label the API server rejects" "2" \
-    "$(yq -N "$version | select(test(\"${LABEL_VALUE_RE}\") | not)" "$tmp/post/raw.yaml" | grep -c .)"
-  assert_eq "with them, both carry the ref.tag ${tag}" "2" \
-    "$(yq -N "$version | select(. == \"${tag}\")" "$tmp/patched.yaml" | grep -c .)"
+  # helm-controller installs the chart by its version, which carries a '+'.
+  # The chart writes the version into a label of both rules and of nothing
+  # else the release renders.
+  assert_eq "the render holds both PrometheusRules, each with a version label" "2" \
+    "$(yq -N 'select(.kind == "PrometheusRule") | .metadata.labels["app.kubernetes.io/version"] | select(.)' \
+      "$tmp/patched.yaml" | grep -c .)"
   # yq's test stops at a label value that is not a string, one the API server
   # rejects as well, so its error and exit status fail the check.
   assert_eq "and no label value of the render is one the API server rejects" "" \
     "$(yq -N "(.metadata.labels, .spec.template.metadata.labels) | select(.) | .[] |
       select(test(\"${LABEL_VALUE_RE}\") | not)" "$tmp/patched.yaml" 2>&1 || echo "yq failed")"
+  yq 'select(.kind == "Deployment")' "$tmp/patched.yaml" >"$tmp/deployment.yaml"
+  local manager='.spec.template.spec.containers[] | select(.name == "manager")'
+  # shellcheck disable=SC2016 # the literal argument, which the kubelet expands
+  assert_eq "hvo reads its onboarding timeout from ONBOARDING_TIMEOUT" '--onboarding-timeout=$(ONBOARDING_TIMEOUT)' \
+    "$(yq -N "$manager | .args[] | select(test(\"onboarding-timeout\"))" "$tmp/deployment.yaml")"
+  assert_eq "which is 0, so hvo deletes no Node" "0" \
+    "$(yq -N "$manager | .env[] | select(.name == \"ONBOARDING_TIMEOUT\") | .value" "$tmp/deployment.yaml")"
+  assert_eq "the flag of patch 0002 follows the chart's arguments" "--default-high-availability=false" \
+    "$(yq -N "$manager | .args[-1]" "$tmp/deployment.yaml")"
 }
 
 # --- Test 17: ceph-secret.sh follows the key ---
@@ -1610,19 +1599,19 @@ test_compute_cluster_hvo_post_render() {
   assert_eq "OS_CACERT names the mounted bundle, once" '["/etc/openstack-ca/ca.crt"]' \
     "$(deployment "[$manager | .env[] | select(.name == \"OS_CACERT\") | .value]")"
   # A patch that replaced the list would drop the chart's own variables. The
-  # password reaches the pod through the chart's own Secret.
+  # user name and the password reach the pod through the chart's own Secret.
   assert_eq "beside the variables the auth Secret feeds" "OS_AUTH_URL=stub
 OS_PROJECT_DOMAIN_NAME=stub
 OS_PROJECT_NAME=stub
 OS_REGION_NAME=stub
-OS_USERNAME=stub
 OS_USER_DOMAIN_NAME=stub" \
-    "$(manager_env | grep -E '^OS_(AUTH_URL|USERNAME|USER_DOMAIN_NAME|PROJECT_NAME|PROJECT_DOMAIN_NAME|REGION_NAME)=')"
+    "$(manager_env | grep -E '^OS_(AUTH_URL|USER_DOMAIN_NAME|PROJECT_NAME|PROJECT_DOMAIN_NAME|REGION_NAME)=')"
   assert_eq "and the ones the release sets" "AGENT_NAMESPACES=openstack
 CERTIFICATE_ISSUER_NAME=nova-hypervisor-agents-ca-issuer
-CERTIFICATE_NAMESPACE=hypervisor-system" \
-    "$(manager_env | grep -E '^(AGENT_NAMESPACES|CERTIFICATE_[A-Z_]+)=')"
-  assert_eq "the password feeds the chart's Secret" '["stub"]' \
+CERTIFICATE_NAMESPACE=hypervisor-system
+ONBOARDING_TIMEOUT=0" \
+    "$(manager_env | grep -E '^(AGENT_NAMESPACES|CERTIFICATE_ISSUER_NAME|CERTIFICATE_NAMESPACE|ONBOARDING_TIMEOUT)=')"
+  assert_eq "the password and the user name feed the chart's Secret" '["stub","stub"]' \
     "$(yq -N -o json -I 0 '[(.stringData // {})[], ((.data // {})[] | @base64d)]' "$tmp/secret.yaml")"
   assert_eq "the pull policy is Always" '"Always"' "$(deployment "$manager | .imagePullPolicy")"
   assert_eq "the bundle is mounted read-only" \

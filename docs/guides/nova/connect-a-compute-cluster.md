@@ -63,14 +63,16 @@ with `requires a brownfield bus with tls (...)` (see
   external address.
 - Keystone published over `https`, and Placement, Neutron and Glance, and
   Cinder and Barbican when declared, published with a `publicEndpoint` or a
-  `gateway`. The webhook requires both once step 1 sets `remoteCompute`.
+  `gateway`. The webhook requires both once step 1 sets `remoteCompute`. The
+  hypervisor operator of step 7 needs Cinder: it exits at start when the catalog
+  has no block-storage endpoint.
 - On every hypervisor node: the `topology.kubernetes.io/zone` label, the
   `openvswitch` and `geneve` kernel modules, and libvirtd with the TLS listener
   and the PKI of [Live migration](../../reference/nova/novacompute-crd.md#live-migration).
 - [openstack-hypervisor-operator](https://github.com/cobaltcore-dev/openstack-hypervisor-operator)
   and [kvm-node-agent](https://github.com/cobaltcore-dev/kvm-node-agent),
   installed by the cluster's own tooling. Everything this guide says about hvo
-  is as read at `a2baf3f`, the commit the `rev` key of
+  is as read at `420830b`, the commit the `rev` key of
   `images/openstack-hypervisor-operator/source.json` pins; moving that pin
   includes checking it again (see
   [openstack-hypervisor-operator](../../reference/ci-cd/container-images.md#openstack-hypervisor-operator)).
@@ -471,7 +473,7 @@ policy, so the `postRenderers` block under `spec` sets them:
 
 hvo verifies Keystone and the catalog endpoints with the file `OS_CACERT` names,
 in place of its system trust store. Only the image this repository publishes
-reads the variable (patch 0005, see
+reads the variable (patch 0004, see
 [openstack-hypervisor-operator](../../reference/ci-cd/container-images.md#openstack-hypervisor-operator)).
 The volume projects `ca.crt` and no other key, so the password stays out of it.
 
@@ -498,6 +500,16 @@ name the Issuer of the libvirt certificates of
 namespace is never one in the access chart's `namespaces`, because the
 CobaltCore OpenStack operators read every Secret there, and these Secrets hold
 the node keys.
+
+`onboardingTimeout` is `"0"`. At the chart's default, `1h`, hvo deletes the Node
+object of a hypervisor whose onboarding has been in progress for that long, so
+that a machine controller replaces the machine. Set a duration only on a cluster
+that has one.
+
+hvo looks a node's hypervisor up in Nova under an ID it derives from the Node's
+name. The pool writes that ID to a node without a `compute_id`. A node that ran
+`nova-compute` before keeps its own, and hvo never starts to onboard it (see
+[The node identity](../../reference/nova/novacompute-crd.md#the-node-identity)).
 
 hvo reads two node labels. It creates a `Hypervisor` for every Node labelled
 `nova.openstack.cloud.sap/virt-driver`.
@@ -609,15 +621,13 @@ repository waits too, because the release of this step keeps the default of its
 flag (patch 0002). On a cluster without that service, append
 `--default-high-availability=false` to the arguments of the manager before hvo
 creates a `Hypervisor`, as the second post-renderer patch of the lab release
-does. With upstream's image, onboarding also waits for `TraitsUpdated`, which hvo
-sets only when a custom trait differs; patch 0003 removes that wait. hvo dials
-only the `public` catalog endpoints by default. kvm-node-agent
+does. hvo dials only the `public` catalog endpoints by default. kvm-node-agent
 runs as uid 42438 and exits at start on a host without that account.
 [Lab hypervisors](../../reference/infrastructure/infrastructure-manifests.md#lab-hypervisors)
 records each item and the patched images this repository publishes for hvo and
 kvm-node-agent. `deploy/overlays/metal-stack/hypervisor/hvo-release.yaml` is the
-release of that lab. It sets `osAuthUrl` by value and no `OS_CACERT`, because hvo
-there runs beside Keystone and dials in-cluster addresses over plain HTTP.
+release of that lab. It sets `osAuthUrl` by value and no `OS_CACERT`, because
+hvo there runs beside Keystone and dials in-cluster addresses over plain HTTP.
 
 ## Onboarding latency
 

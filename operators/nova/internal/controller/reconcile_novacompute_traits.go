@@ -51,7 +51,7 @@ const (
 // one per Node labelled nova.openstack.cloud.sap/virt-driver and named after
 // it. The step handles it unstructured, so no module of the operator is
 // imported. The fields it reads and writes are those of the operator at
-// a2baf3f, the commit images/openstack-hypervisor-operator pins.
+// 420830b, the commit images/openstack-hypervisor-operator pins.
 var hypervisorGVK = schema.GroupVersionKind{Group: "kvm.cloud.sap", Version: "v1", Kind: "Hypervisor"}
 
 // hypervisorConditionTraitsUpdated is the Hypervisor condition

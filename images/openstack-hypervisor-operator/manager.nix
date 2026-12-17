@@ -5,9 +5,9 @@
 # The manager binary of openstack-hypervisor-operator (hvo), compiled from
 # the upstream main commit images/openstack-hypervisor-operator/source.json
 # pins with the patches under patches/ applied. The pin is a main commit and
-# not a tag: main carries the required --agent-namespaces flag, the
-# offboarding taint and parallel migrations in an Eviction, and no tag
-# (v1.2.3 is the latest) has them.
+# not a tag: upstream publishes a chart for every main commit, and the latest
+# tag, v1.5.1, does not derive status.hypervisorId, which the nova-operator's
+# seed-compute-id init container matches.
 #
 # buildGoModule applies the patches to the module fetch and to the build
 # alike; none of them touches go.mod or go.sum. A pin move on which a patch
