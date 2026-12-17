@@ -49,6 +49,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+          cache: false
       - name: Create kind cluster
         uses: ./.github/actions/create-kind-cluster
         with:
