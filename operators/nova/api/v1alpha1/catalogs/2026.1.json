@@ -388,6 +388,7 @@
         "resource_provider_association_refresh",
         "sharing_providers_max_uuids_per_request",
         "shutdown_retry_interval",
+        "update_resources_max_workers",
         "vmdk_allowed_types"
       ]
     },
@@ -783,6 +784,8 @@
         "gid_maps",
         "hw_disk_discard",
         "hw_machine_type",
+        "images_address_space_limit",
+        "images_cpu_time_limit",
         "images_rbd_ceph_conf",
         "images_rbd_glance_copy_poll_interval",
         "images_rbd_glance_copy_timeout",

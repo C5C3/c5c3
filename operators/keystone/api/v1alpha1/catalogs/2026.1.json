@@ -86,7 +86,9 @@
     "auth": {
       "deprecated": {},
       "opts": [
+        "additional_primary_auth_methods",
         "application_credential",
+        "ban_ec2credential_tokens",
         "external",
         "mapped",
         "methods",
@@ -578,6 +580,8 @@
     "security_compliance": {
       "deprecated": {},
       "opts": [
+        "allow_insecure_admin_trust_cross_project_credentials_access",
+        "allow_insecure_application_credential_trust_escalation",
         "change_password_upon_first_use",
         "disable_user_account_days_inactive",
         "invalid_password_hash_function",
