@@ -751,6 +751,76 @@ if seen != [("one", "one"), ("two", "two")]:
   assert_eq "each concurrent request keeps its own token" "0" "$exit_code"
 }
 
+# --- Test 14: a request starts with an empty request local cache ---
+test_request_local_cache_patch_applied() {
+  echo "Test: the token validation of a request sees nothing the previous request cached"
+  # Proves the image build applied
+  # patches/keystone/<release>/0009-clear-the-request-local-cache-when-a-request-starts.patch
+  # (Launchpad bug 2171986). The request local cache keeps its values on the
+  # request context of the thread, and a request builds its own context only
+  # after its token is validated. The test caches a value as a previous
+  # request does, deletes it from the shared backend as another worker does
+  # when it revokes a token, and sends a request on the same thread: during
+  # the validation the patched image misses, an unpatched image still reads
+  # the value. The validation is mocked and fails, so neither a database nor
+  # a configuration file is needed. Stderr is echoed on failure so the
+  # reason is named.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import sys
+import types
+
+from dogpile.cache import api
+from dogpile.cache.backends import memory
+from oslo_context import context as oslo_context
+import webob
+
+import keystone.conf
+from keystone.common.cache import _context_cache
+from keystone import exception
+from keystone.server.flask.request_processing.middleware import auth_context
+
+keystone.conf.configure()
+keystone.conf.CONF([], project="keystone", default_config_files=[],
+                   default_config_dirs=[])
+
+shared = memory.MemoryBackend({})
+cache = _context_cache._ResponseCacheProxy()
+cache.wrap(shared)
+seen = []
+
+
+def validate_token(token_id, **kwargs):
+    seen.append(cache.get("token"))
+    raise exception.TokenNotFound(token_id=token_id)
+
+
+class Middleware(auth_context.AuthContextMiddleware):
+    token_provider_api = types.SimpleNamespace(validate_token=validate_token)
+
+
+def app(environ, start_response):
+    start_response("200 OK", [])
+    return [b""]
+
+
+oslo_context.RequestContext(overwrite=True)
+cache.set("token", api.CachedValue("valid", {}))
+shared.delete("token")
+if cache.get("token") is api.NO_VALUE:
+    sys.exit("the previous request cached nothing: the test proves nothing")
+request = webob.Request.blank("/v3", headers={"X-Auth-Token": "revoked"})
+request.get_response(Middleware(app))
+if seen != [api.NO_VALUE]:
+    sys.exit("the token validation read %s from the cache of the previous "
+             "request" % seen)' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "a request does not read the previous request's cache" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -780,6 +850,8 @@ echo ""
 test_schema_heads_match_preflight
 echo ""
 test_request_token_per_thread_patch_applied
+echo ""
+test_request_local_cache_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

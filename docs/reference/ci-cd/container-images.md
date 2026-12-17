@@ -539,6 +539,32 @@ token. The patches need no operator configuration. Upstream status: not yet
 proposed, reported as
 [Launchpad bug 1850087](https://bugs.launchpad.net/keystone/+bug/1850087).
 
+**Source patch:**
+`patches/keystone/2026.1/0009-clear-the-request-local-cache-when-a-request-starts.patch`
+and its 2026.2 twin
+`patches/keystone/2026.2/0009-clear-the-request-local-cache-when-a-request-starts.patch`
+backport upstream commit 3700882a3, so that a request does not read what the
+previous request on its thread cached. Keystone keeps these values on the
+request context of the thread, and a request builds its own context only after
+its token is validated. Upstream 29.0.0 and 30.0.0 can therefore accept a
+revoked token once more on every thread whose last request validated it, because
+a revocation in another worker reaches the shared cache but not this copy. The
+patches clear the request local cache at the start of every request, and the
+validation then asks the shared cache. The upstream change brings three tests,
+two in `keystone/tests/unit/common/test_cache.py` and one in
+`keystone/tests/unit/test_middleware.py`, and no existing test moves.
+`test_request_local_cache_patch_applied` in
+`tests/container-images/verify_keystone.sh` caches a value as a previous request
+does, deletes it from the shared backend, and asserts that the token validation
+of the next request misses it. The patches need no operator configuration.
+Upstream status: merged on master as
+[openstack/keystone change 1014344](https://review.opendev.org/c/openstack/keystone/+/1014344),
+on `stable/2026.1` as
+[1015603](https://review.opendev.org/c/openstack/keystone/+/1015603) and on
+`stable/2026.2` as
+[1015602](https://review.opendev.org/c/openstack/keystone/+/1015602). No tag
+carries it yet, and the patches retire once the pinned tag does.
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock

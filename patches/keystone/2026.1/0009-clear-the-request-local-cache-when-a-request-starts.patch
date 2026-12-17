@@ -1,0 +1,266 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Clear the request local cache when a request starts
+
+Backport of upstream commit 3700882a3 (master, 2026-11-05, Change-Id
+I3c6b82ffa52b8c76316a8fed448472f7670958d6, by Grzegorz Grasza), taken from
+its backport d4b93da59 (stable/2026.1, 2026-11-25). No keystone tag
+contains it yet: the newest are 29.1.0 and 30.0.0.
+
+Keystone caches the values of a request as attributes of the current
+oslo.context request context, which belongs to the thread. A request
+builds its own context in `AuthContextMiddleware.fill_context`, after its
+token is validated. Until then the thread still has the context of the
+request it served before, and the validation reads what that request
+cached. When that request validated a token, the token model and the
+answer "not revoked" are among the cached values. A revocation in another
+worker invalidates the shared cache but not this copy, so the thread
+accepts the revoked token once more. The check that the user is enabled,
+the roles and access rules of an application credential and the service
+catalog can come from the same copy.
+
+The gap exists at any thread count. More threads keep more contexts, and
+each of them can accept a revoked token once. The keystone-operator runs
+two processes with four threads per pod by default since
+C5C3/c5c3#1960, which makes eight instead of two.
+
+The patch clears the request local cache at the start of every request.
+The token validation then asks the shared cache, as it does on a thread
+that has served no request before. The added and removed lines are those
+of upstream, tests and release note included. Only the context differs,
+because patches 0003 and 0008 change the same two files.
+
+Tests: no upstream test moves. The change brings
+test_clear_request_local_cache and
+test_clear_request_local_cache_without_context (`TestRequestLocalCache` in
+keystone/tests/unit/common/test_cache.py) and
+test_revoked_token_is_not_reused_from_request_cache
+(`AuthContextMiddlewareTest` in keystone/tests/unit/test_middleware.py).
+
+Proof: test_request_local_cache_patch_applied in
+tests/container-images/verify_keystone.sh caches a value as a previous
+request does, deletes it from the shared backend, and asserts that the
+token validation of the next request on that thread misses it.
+
+The twins under patches/keystone/2026.1/ and patches/keystone/2026.2/
+differ in an index line, in the stable branch they were taken from and in
+their Applies-to line.
+
+Applies to keystone 29.0.0 (2026.1).
+
+Upstream status: merged on master as 3700882a3, backported to
+stable/2026.1 as d4b93da59 (change 1015603) and to stable/2026.2 as
+8310709ce (change 1015602), Closes-Bug: #2171986. The patch retires once
+the pinned tag contains it.
+
+diff --git a/keystone/common/cache/_context_cache.py b/keystone/common/cache/_context_cache.py
+index 5e17ed2a3..5bab00ebf 100644
+--- a/keystone/common/cache/_context_cache.py
++++ b/keystone/common/cache/_context_cache.py
+@@ -28,8 +28,34 @@ def _register_model_handler(handler_class):
+     _registry.frozen = True
+ 
+ 
++# Prefix of every attribute used to store a value in the request local cache.
++_REQUEST_CACHE_KEY_PREFIX = '_request_cache_'
++
++
++def clear_request_local_cache():
++    """Discard everything cached in the current request's local cache.
++
++    The request local cache keeps values as attributes of the current
++    ``oslo_context`` request context. That context is a thread local, and
++    it is only replaced once a request has progressed far enough to build
++    its own, so values cached by a previous request on the same thread stay
++    readable until then. Clearing them when a request starts keeps the
++    cache scoped to a single request.
++    """
++    ctx = oslo_context.get_current()
++    if ctx is None:
++        return
++
++    for key in [
++        attr
++        for attr in vars(ctx)
++        if attr.startswith(_REQUEST_CACHE_KEY_PREFIX)
++    ]:
++        delattr(ctx, key)
++
++
+ class _ResponseCacheProxy(proxy.ProxyBackend):
+-    __key_pfx = '_request_cache_%s'
++    __key_pfx = _REQUEST_CACHE_KEY_PREFIX + '%s'
+ 
+     def _get_request_context(self):
+         # Return the current context or a new/empty context.
+diff --git a/keystone/common/cache/core.py b/keystone/common/cache/core.py
+index 5a6dad6e7..0d90275d5 100644
+--- a/keystone/common/cache/core.py
++++ b/keystone/common/cache/core.py
+@@ -110,6 +110,7 @@ CACHE_REGION = create_region(name='shared default')
+ CACHE_INVALIDATION_REGION = create_region(name='invalidation region')
+ 
+ register_model_handler = _context_cache._register_model_handler
++clear_request_local_cache = _context_cache.clear_request_local_cache
+ 
+ 
+ def configure_cache(region=None):
+diff --git a/keystone/server/flask/request_processing/middleware/auth_context.py b/keystone/server/flask/request_processing/middleware/auth_context.py
+index 40e06b18c..60c988f71 100644
+--- a/keystone/server/flask/request_processing/middleware/auth_context.py
++++ b/keystone/server/flask/request_processing/middleware/auth_context.py
+@@ -26,6 +26,7 @@ import webob.dec
+ import webob.exc
+ 
+ from keystone.common import authorization
++from keystone.common import cache
+ from keystone.common import context
+ from keystone.common import provider_api
+ from keystone.common import render_token
+@@ -369,6 +370,14 @@ class AuthContextMiddleware(
+         self.token = None
+         context_env = request.environ.get(CONTEXT_ENV, {})
+ 
++        # NOTE(xek): The request local cache stores its values on the
++        # current request context, which is still the context of the
++        # previous request on this thread until fill_context() below builds
++        # a new one. Reset it here so that the token validation below can
++        # never be answered from a previous request's cache (for example an
++        # already revoked token).
++        cache.clear_request_local_cache()
++
+         # NOTE(notmorgan): This code is merged over from the admin token
+         # middleware and now emits the security warning when the
+         # conf.admin_token value is set.
+diff --git a/keystone/tests/unit/common/test_cache.py b/keystone/tests/unit/common/test_cache.py
+index 1fcc47116..e46b9a05c 100644
+--- a/keystone/tests/unit/common/test_cache.py
++++ b/keystone/tests/unit/common/test_cache.py
+@@ -10,11 +10,13 @@
+ # License for the specific language governing permissions and limitations
+ # under the License.
+ 
++from unittest import mock
+ import uuid
+ 
+ from dogpile.cache import api as dogpile
+ from dogpile.cache.backends import memory
+ from oslo_config import fixture as config_fixture
++from oslo_context import context as oslo_context
+ 
+ from keystone.common import cache
+ import keystone.conf
+@@ -196,3 +198,22 @@ class TestCacheRegion(unit.BaseTestCase):
+         # test invalidation
+         cache.CACHE_INVALIDATION_REGION.delete(region_key)
+         self.assertIsInstance(self.region0.get(key), dogpile.NoValue)
++
++
++class TestRequestLocalCache(unit.BaseTestCase):
++    def test_clear_request_local_cache(self):
++        ctx = oslo_context.RequestContext(overwrite=True)
++        setattr(ctx, '_request_cache_one', b'cached value')
++        setattr(ctx, '_request_cache_two', b'cached value')
++        setattr(ctx, 'unrelated', 'kept')
++
++        cache.clear_request_local_cache()
++
++        self.assertFalse(hasattr(ctx, '_request_cache_one'))
++        self.assertFalse(hasattr(ctx, '_request_cache_two'))
++        self.assertEqual('kept', ctx.unrelated)
++
++    def test_clear_request_local_cache_without_context(self):
++        with mock.patch.object(oslo_context, 'get_current', return_value=None):
++            # Nothing to clear is not an error.
++            cache.clear_request_local_cache()
+diff --git a/keystone/tests/unit/test_middleware.py b/keystone/tests/unit/test_middleware.py
+index fd346e3d0..276baba6e 100644
+--- a/keystone/tests/unit/test_middleware.py
++++ b/keystone/tests/unit/test_middleware.py
+@@ -22,6 +22,7 @@ from unittest import mock
+ import uuid
+ 
+ import fixtures
++from oslo_context import context as oslo_context
+ from oslo_db import exception as db_exception
+ import webtest
+ 
+@@ -882,3 +883,48 @@ class AuthContextMiddlewareTest(
+         self.assertEqual(
+             http.client.INTERNAL_SERVER_ERROR, resp.json['error']['code']
+         )
++
++    def test_revoked_token_is_not_reused_from_request_cache(self):
++        # A token validated by an earlier request on this worker thread must
++        # not be accepted from that request's local cache once it has been
++        # revoked elsewhere.
++        context = auth_core.AuthContext(
++            user_id=self.user['id'], methods=['password']
++        )
++        token = PROVIDERS.token_provider_api.issue_token(
++            context['user_id'],
++            context['methods'],
++            project_id=self.project_id,
++            auth_context=context,
++        )
++        headers = {authorization.AUTH_TOKEN_HEADER: token.id}
++
++        # The token is accepted while it is valid.
++        middleware = self.MIDDLEWARE_CLASS(self._application())
++        self._generate_app_response(middleware, headers=headers)
++        self.assertIsNotNone(middleware.token)
++
++        # The earlier request validated the token, which is what fills the
++        # request local cache of the context current on this thread.
++        armed_context = oslo_context.RequestContext(overwrite=True)
++        PROVIDERS.token_provider_api.validate_token(token.id)
++        cached = [
++            attr
++            for attr in vars(armed_context)
++            if attr.startswith('_request_cache_')
++        ]
++        self.assertTrue(cached, 'the earlier request cached no values')
++
++        # Revoke it the way another worker would: the shared cache is
++        # invalidated, the copy cached on this thread's context is not.
++        oslo_context.RequestContext(overwrite=True)
++        PROVIDERS.token_provider_api.revoke_token(token.id)
++        armed_context.update_store()
++
++        # The revoked token must not be accepted from the stale cache.
++        middleware = self.MIDDLEWARE_CLASS(self._application())
++        self._generate_app_response(middleware, headers=headers)
++        self.assertIsNone(
++            middleware.token,
++            'the revoked token was accepted from a stale request cache',
++        )
+diff --git a/releasenotes/notes/bug-2171986-stale-token-cache-73ec9787099245e7.yaml b/releasenotes/notes/bug-2171986-stale-token-cache-73ec9787099245e7.yaml
+new file mode 100644
+index 000000000..cab34e579
+--- /dev/null
++++ b/releasenotes/notes/bug-2171986-stale-token-cache-73ec9787099245e7.yaml
+@@ -0,0 +1,23 @@
++---
++security:
++  - |
++    [`bug 2171986 <https://launchpad.net/bugs/2171986>`_]
++    Keystone's request local cache is now discarded at the start of every
++    request. That cache keeps its entries as attributes of the current
++    thread's request context, and a request only builds its own context
++    after the caller's token has been validated, so the entries cached by
++    the previous request on the same thread were still readable while that
++    validation ran.
++
++    This allowed a revoked token to be accepted once more by every worker
++    that had just validated it. Revoking a token invalidates the shared
++    cache, but the copy stored on the worker's request context survived,
++    and the next request served by that thread answered "valid" from it
++    instead of consulting the revocation backend. The user enabled check,
++    the roles and access rules of an application credential, and the
++    service catalog could be satisfied from the same stale copy. Reusing
++    it requires the same worker thread to have validated the token
++    immediately before, so at most one request per thread is affected.
++
++    No configuration change is required, and deployments no longer need
++    to restart Keystone for a revocation to take effect.
