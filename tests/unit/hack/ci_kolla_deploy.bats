@@ -41,8 +41,8 @@ CONSTRAINTS="$PROJECT_ROOT/hack/ci-kolla-constraints.txt"
 COLLECTIONS="$PROJECT_ROOT/hack/ci-kolla-collections.yml"
 PASSWORD="Zq8sPw0rdFromGenpwd"
 TAB="$(printf '\t')"
-BASE_IMAGE="ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
-APT_SNAPSHOT="20261211T000000Z"
+BASE_IMAGE="ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
+APT_SNAPSHOT="20261217T000000Z"
 # The sh -c that venv_run starts in the target, as the call log shows it.
 VENV_RUN='sh -c venv="$1"; cmd="$2"; shift 2; export PATH="${venv}/bin:${PATH}"; exec "${venv}/bin/${cmd}" "$@" venv-run /opt/kolla-venv'
 
@@ -205,7 +205,7 @@ post-deploy" "$(cut -f1 "$KOLLA_OUT/timings.tsv")"
   assert_contains "and so do the collections" "$calls" \
     "cp $COLLECTIONS brownfield-kolla-host:/opt/brownfield-kolla/collections.yml"
   assert_contains "pip installs Kolla-Ansible at the pinned commit under the constraints" "$calls" \
-    "exec brownfield-kolla-host /opt/kolla-venv/bin/pip install --quiet --constraint /opt/brownfield-kolla/constraints.txt kolla-ansible @ git+https://opendev.org/openstack/kolla-ansible@6b50dc55ab9667d0297f07b2f18c2a88a877f146 docker"
+    "exec brownfield-kolla-host /opt/kolla-venv/bin/pip install --quiet --constraint /opt/brownfield-kolla/constraints.txt kolla-ansible @ git+https://opendev.org/openstack/kolla-ansible@e772aec2283014909087930bf49effa08c4a762f docker"
   assert_contains "ansible-galaxy installs the pinned collections" "$calls" \
     "exec brownfield-kolla-host $VENV_RUN ansible-galaxy collection install --requirements-file /opt/brownfield-kolla/collections.yml"
   assert_before "the constraints are in place before pip runs" \
@@ -391,7 +391,7 @@ after-deploy${TAB}150000000${TAB}50000000" "$(cat "$KOLLA_OUT/disk.tsv")"
   env="$(cat "$KOLLA_OUT/env.txt")"
   assert_contains "the runner" "$env" "runner=runner-005"
   assert_contains "the OS" "$env" "os_release=Ubuntu 24.04.3 LTS"
-  assert_contains "the Kolla-Ansible pin" "$env" "kolla_ansible_ref=6b50dc55ab9667d0297f07b2f18c2a88a877f146"
+  assert_contains "the Kolla-Ansible pin" "$env" "kolla_ansible_ref=e772aec2283014909087930bf49effa08c4a762f"
   assert_contains "the base image the target was built from" "$env" "base_image=$BASE_IMAGE"
   assert_contains "the Docker" "$env" "docker_version=27.5.1"
   assert_contains "the Python" "$env" "python_version=3.12.3"

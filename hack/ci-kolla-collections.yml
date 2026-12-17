@@ -4,9 +4,9 @@
 #
 # The Ansible collections that hack/ci-kolla-deploy.sh installs in place of
 # `kolla-ansible install-deps`: the collections of requirements.yml and
-# requirements-core.yml of Kolla-Ansible at KOLLA_ANSIBLE_REF, at the
-# versions run 48657120306 of the spike of #1944 installed within their
-# ranges, and community.library_inventory_filtering_v1, which
+# requirements-core.yml of Kolla-Ansible at KOLLA_ANSIBLE_REF, each at the
+# newest version within its range on 2026-12-17, and
+# community.library_inventory_filtering_v1, which
 # community.docker pulls in. openstack.kolla is a commit of its
 # stable/2026.1 branch. Renovate follows that commit as a digest of
 # stable/2026.1 in the group brownfield-kolla; the Galaxy
@@ -19,7 +19,7 @@ collections:
     version: d391697ea4a0d3a5e421c0685e7156ddf6165646
   - name: ansible.netcommon
     source: https://galaxy.ansible.com
-    version: 8.8.0
+    version: 8.8.1
   - name: ansible.posix
     source: https://galaxy.ansible.com
     version: 2.2.2
@@ -28,10 +28,10 @@ collections:
     version: 6.1.1
   - name: community.crypto
     source: https://galaxy.ansible.com
-    version: 3.6.0
+    version: 3.7.0
   - name: community.docker
     source: https://galaxy.ansible.com
-    version: 4.8.10
+    version: 4.8.11
   - name: community.general
     source: https://galaxy.ansible.com
     version: 11.4.10

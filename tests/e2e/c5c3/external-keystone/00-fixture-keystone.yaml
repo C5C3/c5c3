@@ -16,7 +16,7 @@
 # run pulled as IMAGE: lines.
 #
 # Every file below is what Kolla-Ansible stable/2026.1 at commit
-# 6b50dc55ab9667d0297f07b2f18c2a88a877f146 (the commit hack/ci-kolla-deploy.sh
+# e772aec2283014909087930bf49effa08c4a762f (the commit hack/ci-kolla-deploy.sh
 # deploys) renders from its templates with its defaults. Each deviation from a
 # template is named next to the file that makes it. No Kolla-Ansible runs here.
 #

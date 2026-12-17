@@ -621,7 +621,7 @@ Proves the External-mode adoption contract against a Keystone the operator does
 **not** own. The fixture (`00-fixture-keystone.yaml`) in the
 `brownfield-keystone` namespace is a MariaDB, a Memcached and a Keystone from
 the Kolla images of OpenStack 2026.1, configured from Kolla-Ansible
-`stable/2026.1` at `6b50dc55`, with no operator. The suite seeds it with the
+`stable/2026.1` at `e772aec2`, with no operator. The suite seeds it with the
 identity data the [brownfield Kolla suite](brownfield-kolla-e2e-tests.md) seeds
 (`01-fixture-seed-job.yaml`). The setup Job
 (`01-fixture-catalog-setup-job.yaml`) adds a non-default admin identity (domain
