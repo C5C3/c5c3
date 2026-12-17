@@ -12,8 +12,8 @@ package main
 import (
 	"os"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"

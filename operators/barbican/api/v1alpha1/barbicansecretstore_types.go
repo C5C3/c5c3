@@ -155,7 +155,7 @@ type SecretNameRefSpec struct {
 	Name string `json:"name"`
 }
 
-// InstanceRefSpec references an OpenBaoCluster (openbao.org/v1alpha1) by name in
+// InstanceRefSpec references an OpenBaoCluster (kubebao.org/v1alpha1) by name in
 // the store's namespace. It is kept separate from SecretNameRefSpec so the
 // generated schema describes what the name actually addresses: the OpenBao
 // instance the operator provisions against, not a Secret.
@@ -192,7 +192,7 @@ type InstanceRefSpec struct {
 // +kubebuilder:validation:XValidation:rule="self.kvMountpoint == oldSelf.kvMountpoint",message="kvMountpoint is immutable: the secret material already written under the old mount is not reachable under a new one"
 // +kubebuilder:validation:XValidation:rule="has(self.instanceRef) == has(oldSelf.instanceRef)",message="the store mode (instanceRef vs server) is immutable: delete and recreate the store instead"
 type OpenBaoStoreSpec struct {
-	// InstanceRef names the OpenBaoCluster (openbao.org/v1alpha1) in this store's
+	// InstanceRef names the OpenBaoCluster (kubebao.org/v1alpha1) in this store's
 	// namespace to provision against (managed mode). Everything else is derived
 	// from that name by convention: the server URL, the CA Secret
 	// "<instance>-tls-ca", and the provisioner ServiceAccount

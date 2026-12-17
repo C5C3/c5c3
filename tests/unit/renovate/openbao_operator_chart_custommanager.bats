@@ -10,7 +10,7 @@
 # chart is not established, so no Flux spec.verify policy gates it, and the
 # operator holds cluster-wide RBAC over the namespace that stores the instance
 # seal key. An exact chart.spec.version on a HelmRepository does NOT gate that:
-# `0.5.3` on oci://ghcr.io/kubebao/charts is a mutable tag, Flux tracks the
+# `0.7.0` on oci://ghcr.io/kubebao/charts is a mutable tag, Flux tracks the
 # resolved artifact digest rather than the tag string, and a re-pushed tag
 # therefore upgrades the release on its own within one interval — no Git change,
 # no reviewer. Only an OCIRepository ref.digest closes it.

@@ -24,8 +24,8 @@ import (
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -54,7 +54,7 @@ var (
 	glanceGV    = schema.GroupVersion{Group: "glance.openstack.c5c3.io", Version: "v1alpha1"}
 	placementGV = schema.GroupVersion{Group: "placement.openstack.c5c3.io", Version: "v1alpha1"}
 	barbicanGV  = schema.GroupVersion{Group: "barbican.openstack.c5c3.io", Version: "v1alpha1"}
-	openbaoGV   = schema.GroupVersion{Group: "openbao.org", Version: "v1alpha1"}
+	openbaoGV   = schema.GroupVersion{Group: "kubebao.org", Version: "v1alpha1"}
 	orcGV       = schema.GroupVersion{Group: "openstack.k-orc.cloud", Version: "v1alpha1"}
 	rabbitmqGV  = schema.GroupVersion{Group: "rabbitmq.com", Version: "v1beta1"}
 	neutronGV   = schema.GroupVersion{Group: "neutron.openstack.c5c3.io", Version: "v1alpha1"}

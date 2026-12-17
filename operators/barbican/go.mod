@@ -4,8 +4,8 @@ go 1.27.5
 
 require (
 	github.com/c5c3/cobaltcore/internal/common v0.0.0
-	github.com/dc-tec/openbao-operator v0.0.0-20260922111451-ef96ef2ddcaa
 	github.com/external-secrets/external-secrets/apis v0.0.0-20261021124231-db95fe1c087b
+	github.com/kubebao/openbao-operator v0.0.0-20261123142640-28836267d6db
 	github.com/mariadb-operator/mariadb-operator/v26 v26.10.2
 	github.com/onsi/gomega v1.46.0
 	github.com/openbao/openbao/api/v2 v2.7.1

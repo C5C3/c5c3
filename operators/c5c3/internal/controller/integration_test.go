@@ -22,11 +22,11 @@ import (
 	"testing"
 	"time"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
@@ -2156,7 +2156,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// keeps a re-created ControlPlane from meeting raft storage sealed under a key
 	// that no longer exists, External TLS over the two cert-manager Secrets, and a
 	// static seal whose key lives beside it.
-	g.Expect(instance.Spec.Version).To(Equal("2.7.2"))
+	g.Expect(instance.Spec.Version).To(Equal("2.7.3"))
 	g.Expect(instance.Spec.Replicas).To(Equal(int32(1)))
 	g.Expect(instance.Spec.DeletionPolicy).To(Equal(openbaov1alpha1.DeletionPolicyDeletePVCs))
 	g.Expect(instance.Spec.TLS.Enabled).To(BeTrue())

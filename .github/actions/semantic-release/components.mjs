@@ -24,16 +24,18 @@ const sharedOperatorPaths = [
 ]
 
 // Existing GHCR packages start one patch above their last numbered release.
+// barbican-operator and c5c3-operator start one minor above it: their first
+// component release needs the kubebao.org API group in place of openbao.org.
 // Only paths owned by the component qualify it for its first release.
 // After its first tag, shared paths and locally imported APIs count too.
 export const components = {
   'barbican-operator': {
-    initialVersion: '0.8.1',
+    initialVersion: '0.9.0',
     paths: ['operators/barbican'],
     sharedPaths: sharedOperatorPaths,
   },
   'c5c3-operator': {
-    initialVersion: '0.21.1',
+    initialVersion: '0.22.0',
     paths: ['operators/c5c3'],
     sharedPaths: sharedOperatorPaths,
   },

@@ -2845,6 +2845,9 @@ commit. For packages already on GHCR, the catalog assigns the next unused
 patch above the previously published versions. For example, Keystone's
 first candidate build uses `0.16.1` after its existing `0.16.0`. Once
 `keystone-operator-v0.16.1` exists, later releases follow that tag history.
+Barbican and c5c3 start one minor above instead, at `0.9.0` and `0.22.0`,
+because both need a cluster that serves `kubebao.org`
+([migration](../../guides/barbican/migrate-openbao-operator-to-kubebao.md)).
 
 `.github/actions/semantic-release/components.mjs` lists the components that
 `.github/workflows/component-release.yaml` may publish. A new operator can be

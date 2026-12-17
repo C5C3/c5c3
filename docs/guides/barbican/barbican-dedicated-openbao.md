@@ -159,7 +159,7 @@ Three CRs carry the service. Their names are derived from the ControlPlane's:
 ```bash
 kubectl get barbican controlplane-barbican -n openstack
 kubectl get barbicansecretstore controlplane-barbican-store -n openstack
-kubectl get openbaocluster controlplane-barbican-bao -n openstack
+kubectl get openbaoclusters.kubebao.org controlplane-barbican-bao -n openstack
 ```
 
 The `BarbicanSecretStore` is the attachment: it points at the Barbican by name
@@ -338,7 +338,7 @@ Wait for the sweep to finish. It has when the instance is gone and the binding
 with it:
 
 ```bash
-kubectl get openbaocluster controlplane-barbican-bao -n openstack   # expect NotFound
+kubectl get openbaoclusters.kubebao.org controlplane-barbican-bao -n openstack   # expect NotFound
 kubectl get clusterrolebinding | grep controlplane-barbican-bao     # expect no output
 ```
 
@@ -371,14 +371,15 @@ policy, the `barbican` AppRole carrying it, the Kubernetes auth method, and a
 `provisioner` role the barbican-operator logs in through.
 
 ```yaml
-apiVersion: openbao.org/v1alpha1
+apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
   name: barbican-bao
   namespace: openstack
 spec:
   profile: Development
-  version: "2.7.2"        # >= 2.7 returns the storage index Barbican reads with; the static seal needs >= 2.4.0
+  controllerJWTMode: Target   # required, with selfInit.oidc, on every new instance
+  version: "2.7.3"        # >= 2.7 returns the storage index Barbican reads with; the static seal needs >= 2.4.0
   replicas: 1
   storage:
     size: 1Gi
@@ -389,6 +390,8 @@ spec:
     type: static          # key material: Secret barbican-bao-unseal-key, data key `key`
   selfInit:
     enabled: true
+    oidc:
+      enabled: true
     requests:
       - name: barbican_kv
         operation: create

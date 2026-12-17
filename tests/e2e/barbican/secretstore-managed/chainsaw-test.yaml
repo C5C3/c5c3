@@ -80,7 +80,7 @@ spec:
           echo "=== BarbicanSecretStore status ==="
           kubectl get barbicansecretstore barbican-store-managed-store -n $NAMESPACE -o yaml 2>&1 || true
           echo "=== OpenBaoCluster status ==="
-          kubectl get openbaocluster openbao-instance -n $NAMESPACE -o yaml 2>&1 | tail -40 || true
+          kubectl get openbaoclusters.kubebao.org openbao-instance -n $NAMESPACE -o yaml 2>&1 | tail -40 || true
           echo "=== Operator pod logs ==="
           kubectl logs -n barbican-system -l app.kubernetes.io/name=barbican-operator --all-containers --tail=80 2>&1 || true
           kubectl logs -n barbican-system -l app.kubernetes.io/name=barbican-operator --all-containers --tail=80 --previous 2>&1 || true

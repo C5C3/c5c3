@@ -370,7 +370,7 @@ var BarbicanRemoteChildKinds = []schema.GroupVersionKind{
 // the store controller reads its Available condition, trust bundle, and
 // provisioner ServiceAccount, and watches it so an instance turning Available
 // wakes the store.
-// +kubebuilder:rbac:groups=openbao.org,resources=openbaoclusters,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kubebao.org,resources=openbaoclusters,verbs=get;list;watch
 // Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_deployment.go:216 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/barbican/internal/controller/reconcile_hpa.go:26 (reconcileHPA) to create and patch horizontalpodautoscalers.

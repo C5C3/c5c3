@@ -70,7 +70,7 @@ Exit code `1` means at least one `[FAIL]`. Interpret:
 - **W4** — (a) each dependency in the script's `SHARED_DEPS` list
   (controller-runtime, multicluster-runtime, `k8s.io/api`,
   `apimachinery`, `client-go`, `apiextensions-apiserver`,
-  `github.com/dc-tec/openbao-operator`) carries one version across
+  `github.com/kubebao/openbao-operator`) carries one version across
   every module that requires it, direct or `// indirect`; (b) every
   other module that two or more members require **directly** (gateway-api,
   mariadb-operator, external-secrets, prometheus, gomega, …) carries one

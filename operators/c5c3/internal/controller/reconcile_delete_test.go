@@ -23,11 +23,11 @@ import (
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
@@ -4679,7 +4679,7 @@ func TestDeleteBarbicanOpenBaoTenant(t *testing.T) {
 			WithInterceptorFuncs(interceptor.Funcs{
 				Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 					if _, ok := obj.(*openbaov1alpha1.OpenBaoTenant); ok {
-						return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "openbao.org", Kind: "OpenBaoTenant"}}
+						return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "kubebao.org", Kind: "OpenBaoTenant"}}
 					}
 					return cl.Get(ctx, key, obj, opts...)
 				},
@@ -4754,7 +4754,7 @@ func TestDeleteBarbicanOpenBaoTenant(t *testing.T) {
 			WithInterceptorFuncs(interceptor.Funcs{
 				Delete: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.DeleteOption) error {
 					return apierrors.NewConflict(
-						schema.GroupResource{Group: "openbao.org", Resource: "openbaotenants"}, obj.GetName(), nil)
+						schema.GroupResource{Group: "kubebao.org", Resource: "openbaotenants"}, obj.GetName(), nil)
 				},
 			}).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}

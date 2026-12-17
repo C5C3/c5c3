@@ -43,7 +43,7 @@ setup() {
   stub_on kubectl 'get secret mariadb-root -n openstack -o jsonpath={.data.root-password}' \
     --out-raw "$(printf '%s' "$PASSWORD" | base64)"
   rows_after 5
-  stub_on kubectl "get openbaoclusters.openbao.org $BAO -n openstack -o jsonpath={.spec.resources.limits.memory}" \
+  stub_on kubectl "get openbaoclusters.kubebao.org $BAO -n openstack -o jsonpath={.spec.resources.limits.memory}" \
     --out-raw 64Mi
   stub_on kubectl "$PODS -o name" --out pod/bao-0
   stub_on kubectl "$LIMITS" --out 'openbao=64Mi'$'\n''config-reloader=64Mi'
@@ -167,7 +167,7 @@ check_sizing_fails() {
   assert_eq "it says what is wrong and stops there" "$3" "$output"
 }
 bats_test_function --description "a cluster that stores no memory limit fails the sizing check" -- \
-  check_sizing_fails 'get openbaoclusters.openbao.org *' '' \
+  check_sizing_fails 'get openbaoclusters.kubebao.org *' '' \
   "ERROR: dedicated OpenBaoCluster $BAO returns no spec.resources.limits.memory; the CRD pruned the projected sizing"
 bats_test_function --description "a cluster without a pod fails the sizing check" -- \
   check_sizing_fails '* -o name' '' \

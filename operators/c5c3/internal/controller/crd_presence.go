@@ -19,7 +19,7 @@ import (
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,7 +33,7 @@ import (
 
 // The ControlPlane reconciler watches kinds owned by sibling service operators —
 // Keystone, Horizon, Glance, Placement, Barbican, Neutron and OVNCentral — plus
-// the two openbao.org kinds a dedicated Barbican secret store is built from and
+// the two kubebao.org kinds a dedicated Barbican secret store is built from and
 // the rabbitmq.com RabbitmqCluster kind. controller-runtime installs a shared
 // informer for each watched kind and blocks manager start until every informer
 // has synced; on a cluster missing one of those CRDs the informer never syncs,
@@ -81,7 +81,7 @@ type serverResourcesLister interface {
 // registration legs), so a missing K-ORC CRD is a fail-fast startup error,
 // not a slimmable state that a guarded watch could paper over.
 //
-// The two openbao.org kinds are listed for the same reason the sibling service
+// The two kubebao.org kinds are listed for the same reason the sibling service
 // kinds are, one step removed: the openbao-operator that serves them is installed
 // for a Barbican taking a dedicated secret store, and reconcileBarbican reads them
 // only on that path (ensureBarbicanOpenBao), so a ControlPlane without one runs

@@ -144,7 +144,7 @@ tests:
           path: rules
           content:
             apiGroups:
-              - openbao.org
+              - kubebao.org
             resources:
               - openbaoclusters
             verbs:

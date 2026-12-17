@@ -297,6 +297,28 @@ rules:
   - patch
   - watch
 - apiGroups:
+  - kubebao.org
+  resources:
+  - openbaoclusters
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - kubebao.org
+  resources:
+  - openbaotenants
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - memcached.c5c3.io
   resources:
   - memcacheds
@@ -350,23 +372,7 @@ rules:
   resources:
   - openbaoclusters
   verbs:
-  - create
-  - delete
   - get
-  - list
-  - update
-  - watch
-- apiGroups:
-  - openbao.org
-  resources:
-  - openbaotenants
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - watch
 - apiGroups:
   - openstack.k-orc.cloud
   resources:

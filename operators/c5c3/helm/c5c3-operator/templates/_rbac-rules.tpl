@@ -298,6 +298,28 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - patch
   - watch
 - apiGroups:
+  - kubebao.org
+  resources:
+  - openbaoclusters
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - kubebao.org
+  resources:
+  - openbaotenants
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - memcached.c5c3.io
   resources:
   - memcacheds
@@ -351,23 +373,7 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   resources:
   - openbaoclusters
   verbs:
-  - create
-  - delete
   - get
-  - list
-  - update
-  - watch
-- apiGroups:
-  - openbao.org
-  resources:
-  - openbaotenants
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - watch
 - apiGroups:
   - openstack.k-orc.cloud
   resources:

@@ -13,10 +13,10 @@ require (
 	github.com/c5c3/cobaltcore/operators/nova v0.0.0-00010101000000-000000000000
 	github.com/c5c3/cobaltcore/operators/ovn v0.0.0-00010101000000-000000000000
 	github.com/c5c3/cobaltcore/operators/placement v0.0.0-00010101000000-000000000000
-	github.com/dc-tec/openbao-operator v0.0.0-20260922111451-ef96ef2ddcaa
 	github.com/external-secrets/external-secrets/apis v0.0.0-20261021124231-db95fe1c087b
 	github.com/go-logr/logr v1.4.4
 	github.com/k-orc/openstack-resource-controller/v3 v3.0.0-pre1
+	github.com/kubebao/openbao-operator v0.0.0-20261123142640-28836267d6db
 	github.com/mariadb-operator/mariadb-operator/v26 v26.10.2
 	github.com/onsi/gomega v1.46.0
 	github.com/prometheus/client_golang v1.25.0

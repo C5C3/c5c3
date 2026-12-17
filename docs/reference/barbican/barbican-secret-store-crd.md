@@ -132,7 +132,7 @@ them dedicated and external.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `instanceRef` | [`*InstanceRefSpec`](#instancerefspec) | Managed mode | — | The `OpenBaoCluster` (`openbao.org/v1alpha1`) in this store's namespace to provision against. Everything else is derived from that name by convention: the server URL `https://<instance>.<namespace>.svc:8200`, the CA Secret `<instance>-tls-ca`, and the provisioner ServiceAccount `<instance>-provisioner` the operator mints a bound token for. |
+| `instanceRef` | [`*InstanceRefSpec`](#instancerefspec) | Managed mode | — | The `OpenBaoCluster` (`kubebao.org/v1alpha1`) in this store's namespace to provision against. Everything else is derived from that name by convention: the server URL `https://<instance>.<namespace>.svc:8200`, the CA Secret `<instance>-tls-ca`, and the provisioner ServiceAccount `<instance>-provisioner` the operator mints a bound token for. |
 | `server` | [`*OpenBaoServerSpec`](#openbaoserverspec) | Brownfield mode | — | An OpenBao or Vault server provisioned outside this operator. |
 | `kvMountpoint` | `string` (MinLength=1) | No | `barbican` | The path the KV v2 engine holding barbican's material is mounted at. Managed stores are pinned to `barbican`; brownfield stores can name any mount their server provides. The defaulting webhook also sets `barbican` when the field is empty. |
 | `namespace` | `string` | No | — | Scopes every request to an OpenBao/Vault namespace (the enterprise-style multi-tenancy header). Brownfield only. It also scopes the operator's own login and capability read, since the AppRole lives in that namespace. |

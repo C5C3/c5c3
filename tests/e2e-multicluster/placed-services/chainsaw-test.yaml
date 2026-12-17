@@ -302,7 +302,7 @@ spec:
             kubectl logs -n openstack "$pod" --all-containers --tail=60 --previous 2>&1 || true
           done
           echo "=== OpenBao instance (target cluster) ==="
-          kubectl get openbaocluster,pods -n openstack -l app.kubernetes.io/name=openbao 2>&1 || true
+          kubectl get openbaoclusters.kubebao.org,pods -n openstack -l app.kubernetes.io/name=openbao 2>&1 || true
           echo "=== Events (target cluster) ==="
           kubectl get events -n openstack --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
   # ── Step 7: Apply the OVN control plane and the Neutron CR ──────────────

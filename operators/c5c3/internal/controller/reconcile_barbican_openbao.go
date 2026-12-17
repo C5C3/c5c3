@@ -11,12 +11,13 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
 	"strconv"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -28,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
@@ -74,7 +76,7 @@ import (
 // secret, and 2.7 is the first release that returns one (the static seal alone
 // needs >= 2.4.0). Renovate tracks this pin, so the assignment stays a single-line
 // string literal. OpenBao 2.7 needs openbao-operator 0.5.1 or newer.
-const defaultOpenBaoVersion = "2.7.2"
+const defaultOpenBaoVersion = "2.7.3"
 
 const (
 	// barbicanOpenBaoNameSuffix is appended to barbicanName(cp) to derive the
@@ -695,6 +697,21 @@ func barbicanOpenBaoTokenRoleBinding(name, namespace, operatorSA, operatorNamesp
 // field once the instance is initialised, so a re-projected list (a new
 // kubernetes_host, say) would change nothing inside OpenBao and only make the
 // spec disagree with it.
+//
+// spec.controllerJWTMode is carried over as well. A new instance is created in
+// Target mode, but an instance migrated from the openbao.org API group has the
+// field empty, which reads as Shared: its self-init predates the OIDC bootstrap,
+// so it has no jwt-operator mount, and switching it to Target would lock the
+// openbao-operator out of it for good.
+//
+// A co-located instance that has lost its controller reference gets it back. The
+// openbao-operator's API-group migration refuses owner-referenced objects, so the
+// reference is stripped for it, and without one the instance would outlive its
+// ControlPlane. An instance another object controls keeps that controller, and a
+// remote or cross-namespace one is claimed by labels alone.
+//
+// Before the create, an instance of the same name left in the openbao.org group
+// stops the pass with errOpenBaoAPIGroupMigrationPending.
 func (r *ControlPlaneReconciler) ensureBarbicanOpenBaoCluster(
 	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane,
 ) (*openbaov1alpha1.OpenBaoCluster, error) {
@@ -716,6 +733,13 @@ func (r *ControlPlaneReconciler) ensureBarbicanOpenBaoCluster(
 	err = c.Get(ctx, key, instance)
 	switch {
 	case apierrors.IsNotFound(err):
+		legacy, lerr := legacyOpenBaoClusterExists(ctx, c, key)
+		if lerr != nil {
+			return nil, lerr
+		}
+		if legacy {
+			return nil, errOpenBaoAPIGroupMigrationPending
+		}
 		instance.Name = key.Name
 		instance.Namespace = key.Namespace
 		instance.Spec = r.barbicanOpenBaoClusterSpec(cp, apiServer, sizing.SecretStore)
@@ -732,10 +756,19 @@ func (r *ControlPlaneReconciler) ensureBarbicanOpenBaoCluster(
 		if aerr := refuseForeignAdoption(c, cp, instance, r.Scheme); aerr != nil {
 			return nil, aerr
 		}
+		reclaimed := false
+		if !commonmulticluster.IsRemote(c) && instance.Namespace == cp.Namespace && metav1.GetControllerOf(instance) == nil {
+			if oerr := controllerutil.SetControllerReference(cp, instance, r.Scheme); oerr != nil {
+				return nil, fmt.Errorf("re-claiming OpenBaoCluster %q: %w", key.Name, oerr)
+			}
+			log.FromContext(ctx).Info("re-claiming the co-located OpenBaoCluster", "instance", key)
+			reclaimed = true
+		}
 		desired := r.barbicanOpenBaoClusterSpec(cp, apiServer, sizing.SecretStore)
 		desired.Storage = instance.Spec.Storage
 		desired.SelfInit = instance.Spec.SelfInit
-		if !equality.Semantic.DeepEqual(instance.Spec, desired) {
+		desired.ControllerJWTMode = instance.Spec.ControllerJWTMode
+		if reclaimed || !equality.Semantic.DeepEqual(instance.Spec, desired) {
 			instance.Spec = desired
 			if uerr := c.Update(ctx, instance); uerr != nil {
 				return nil, fmt.Errorf("updating owned OpenBaoCluster %q: %w", key.Name, uerr)
@@ -743,6 +776,36 @@ func (r *ControlPlaneReconciler) ensureBarbicanOpenBaoCluster(
 		}
 	}
 	return instance, nil
+}
+
+// legacyOpenBaoClusterGVK is the kind the openbao-operator served before 0.7.0
+// moved its API to kubebao.org.
+var legacyOpenBaoClusterGVK = schema.GroupVersionKind{Group: "openbao.org", Version: "v1alpha1", Kind: "OpenBaoCluster"}
+
+// errOpenBaoAPIGroupMigrationPending reports an OpenBaoCluster of the dedicated
+// instance's name that still lives in the openbao.org group. Its StatefulSet, PVC,
+// Service and unseal Secret carry the names a kubebao.org twin would take, so no
+// instance is created until the migration has moved it.
+var errOpenBaoAPIGroupMigrationPending = errors.New(
+	"an openbao.org OpenBaoCluster of the same name awaits the API-group migration")
+
+// legacyOpenBaoClusterExists reports whether the openbao.org group still holds an
+// OpenBaoCluster under key. A cluster that does not serve the group has none. The
+// read is unstructured, which the manager's and the target clusters' clients do not
+// cache, so it opens no informer for a kind most clusters do not serve.
+func legacyOpenBaoClusterExists(ctx context.Context, c client.Client, key types.NamespacedName) (bool, error) {
+	legacy := &unstructured.Unstructured{}
+	legacy.SetGroupVersionKind(legacyOpenBaoClusterGVK)
+	err := c.Get(ctx, key, legacy)
+	switch {
+	case err == nil:
+		return true, nil
+	case apierrors.IsNotFound(err), meta.IsNoMatchError(err):
+		return false, nil
+	default:
+		return false, fmt.Errorf(
+			"checking for an openbao.org OpenBaoCluster %q left from before the API-group migration: %w", key.Name, err)
+	}
 }
 
 // barbicanOpenBaoClusterSpec derives the instance's spec from the ControlPlane. It
@@ -762,6 +825,11 @@ func (r *ControlPlaneReconciler) ensureBarbicanOpenBaoCluster(
 // from the ControlPlane name, so a re-created ControlPlane of the same name meets
 // the previous instance's data-<instance>-0 PVC — raft storage initialised under a
 // seal key that no longer exists — and never unseals.
+//
+// controllerJWTMode Target and the self-init OIDC bootstrap come as a pair: the
+// openbao-operator admits no new instance without both. The bootstrap configures
+// only the operator's own auth/jwt-operator mount; the self-init requests stay the
+// access Barbican and an administrator use.
 func (r *ControlPlaneReconciler) barbicanOpenBaoClusterSpec(
 	cp *c5c3v1alpha1.ControlPlane, apiServer apiServerAccess,
 	secretStore *c5c3v1alpha1.ContainerSizingSpec,
@@ -772,10 +840,11 @@ func (r *ControlPlaneReconciler) barbicanOpenBaoClusterSpec(
 		resources = secretStore.Resources.DeepCopy()
 	}
 	return openbaov1alpha1.OpenBaoClusterSpec{
-		Profile:   openbaov1alpha1.ProfileDevelopment,
-		Version:   defaultOpenBaoVersion,
-		Replicas:  1,
-		Resources: resources,
+		Profile:           openbaov1alpha1.ProfileDevelopment,
+		ControllerJWTMode: openbaov1alpha1.ControllerJWTModeTarget,
+		Version:           defaultOpenBaoVersion,
+		Replicas:          1,
+		Resources:         resources,
 		TLS: openbaov1alpha1.TLSConfig{
 			Enabled: true,
 			// External consumes the two fixed-name cert-manager Secrets. The
@@ -804,6 +873,7 @@ func (r *ControlPlaneReconciler) barbicanOpenBaoClusterSpec(
 		},
 		SelfInit: &openbaov1alpha1.SelfInitConfig{
 			Enabled:  true,
+			OIDC:     &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
 			Requests: barbicanOpenBaoSelfInitRequests(name, namespace, apiServer.ServiceURL),
 		},
 	}

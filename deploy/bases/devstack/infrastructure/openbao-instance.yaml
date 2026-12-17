@@ -179,7 +179,7 @@ subjects:
     name: openbao-instance-serviceaccount
     namespace: openstack
 ---
-apiVersion: openbao.org/v1alpha1
+apiVersion: kubebao.org/v1alpha1
 kind: OpenBaoCluster
 metadata:
   name: openbao-instance
@@ -195,12 +195,16 @@ spec:
   # The Hardened profile forces an external-KMS unseal (and three replicas); the
   # proving instance exercises exactly the static-seal path.
   profile: Development
+  # Admission requires Target, together with selfInit.oidc below, on every new
+  # instance: the operator logs in with a token bound to this one cluster
+  # instead of a role it shares across all of them.
+  controllerJWTMode: Target
   # The static seal needs OpenBao >= 2.4.0. Barbican targets 2.7, the first
   # release whose write responses carry the X-Vault-Index storage index that the
   # Barbican image sends back with every read of the secret.
   # The image resolves to docker.io/openbao/openbao:<version>. Renovate tracks
   # this pin (github-releases openbao/openbao).
-  version: "2.7.2"
+  version: "2.7.3"
   replicas: 1
   storage:
     # No storageClassName: the cluster default carries the raft storage, the
@@ -261,6 +265,10 @@ spec:
     type: static
   selfInit:
     enabled: true
+    # Mounts auth/jwt-operator for the operator's own login and nothing else.
+    # The requests below stay the access Barbican and an administrator use.
+    oidc:
+      enabled: true
     # Order matters: a mount or auth method is enabled before anything writes
     # under it. Request names use underscores to satisfy the operator's
     # ^[A-Za-z_][A-Za-z0-9_-]*$ name pattern.

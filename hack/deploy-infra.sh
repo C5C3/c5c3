@@ -4241,7 +4241,7 @@ main() {
   # envoyproxies.gateway.envoyproxy.io is installed by the envoy-gateway
   # HelmRelease (Phase 3 above) and is required by the EnvoyProxy CR in
   # deploy/overlays/kind/infrastructure/envoy-nodeport.yaml.
-  # openbaoclusters.openbao.org is registered by the openbao-operator
+  # openbaoclusters.kubebao.org is registered by the openbao-operator
   # HelmRelease (Phase 3 above); waiting on it keeps the overlay apply from
   # racing that registration.
   # rabbitmqclusters.rabbitmq.com is registered by the rabbitmq-cluster-operator
@@ -4261,7 +4261,7 @@ main() {
     garageclusters.garage.rajsingh.info \
     garagebuckets.garage.rajsingh.info \
     garagekeys.garage.rajsingh.info \
-    openbaoclusters.openbao.org \
+    openbaoclusters.kubebao.org \
     rabbitmqclusters.rabbitmq.com \
     vhosts.rabbitmq.com \
     users.rabbitmq.com \
@@ -4486,10 +4486,10 @@ main() {
   # exactly this reason: an object carries at most one controller
   # ownerReference, so ESO must leave that slot free.
   local openbao_instance_uid
-  openbao_instance_uid=$(kubectl get openbaocluster openbao-instance -n openstack \
+  openbao_instance_uid=$(kubectl get openbaoclusters.kubebao.org openbao-instance -n openstack \
     -o jsonpath='{.metadata.uid}')
   kubectl patch secret openbao-instance-unseal-key -n openstack --type merge \
-    -p "{\"metadata\":{\"ownerReferences\":[{\"apiVersion\":\"openbao.org/v1alpha1\",\"kind\":\"OpenBaoCluster\",\"name\":\"openbao-instance\",\"uid\":\"${openbao_instance_uid}\",\"controller\":true,\"blockOwnerDeletion\":true}]}}"
+    -p "{\"metadata\":{\"ownerReferences\":[{\"apiVersion\":\"kubebao.org/v1alpha1\",\"kind\":\"OpenBaoCluster\",\"name\":\"openbao-instance\",\"uid\":\"${openbao_instance_uid}\",\"controller\":true,\"blockOwnerDeletion\":true}]}}"
 
   # The instance's API-server egress, resolved from the live cluster and applied in
   # the SAME patch as the un-pause, so the operator's very first reconcile already
@@ -4501,7 +4501,7 @@ main() {
   # A JSON merge patch merges objects key by key, so spec.network.trustedIngressPeers
   # from the overlay survives. A later `kubectl apply -k` re-run cannot drop the
   # fields either: they appear in neither the overlay nor the last-applied annotation.
-  kubectl patch openbaocluster openbao-instance -n openstack --type merge \
+  kubectl patch openbaoclusters.kubebao.org openbao-instance -n openstack --type merge \
     -p "{\"spec\":{\"network\":{\"apiServerEndpointIPs\":${API_SERVER_ENDPOINT_IPS},\"egressRules\":${API_SERVER_EGRESS_RULES}},\"paused\":false}}"
 
   # Garage object store (S3 backend for the Glance e2e suites). Its
@@ -4553,13 +4553,13 @@ main() {
   # empty status. The tenant lives in the operator namespace, the only one whose
   # tenants may override the default LimitRange, and targets openstack.
   log "Waiting for the OpenBaoTenant to be provisioned..."
-  kubectl wait openbaotenant/openstack -n openbao-operator-system \
+  kubectl wait openbaotenants.kubebao.org/openstack -n openbao-operator-system \
     --for=jsonpath='{.status.provisioned}'=true --timeout="${POD_TIMEOUT}s"
   log "OpenBaoTenant is provisioned."
 
   # Collect the readiness of the proving OpenBao instance un-paused above.
   log "Waiting for the OpenBaoCluster CR to become Available..."
-  kubectl wait openbaocluster/openbao-instance -n openstack \
+  kubectl wait openbaoclusters.kubebao.org/openbao-instance -n openstack \
     --for=condition=Available --timeout="${POD_TIMEOUT}s"
   log "OpenBaoCluster CR is Available."
 

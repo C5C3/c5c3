@@ -249,11 +249,11 @@ rules:
       - update
       - patch
       - delete
-  # openbao.org - openbaoclusters, openbaotenants
+  # kubebao.org - openbaoclusters, openbaotenants
   # The dedicated OpenBao instance a managed Barbican secret store runs against,
   # and the tenant that admits the Barbican namespace to it.
   - apiGroups:
-      - openbao.org
+      - kubebao.org
     resources:
       - openbaoclusters
       - openbaotenants
@@ -265,6 +265,15 @@ rules:
       - update
       - patch
       - delete
+  # The legacy openbao.org group - openbaoclusters
+  # Read by name before a dedicated instance is created: one an openbao-operator
+  # older than 0.7.0 left there holds the create until it is migrated.
+  - apiGroups:
+      - openbao.org
+    resources:
+      - openbaoclusters
+    verbs:
+      - get
   # rbac.authorization.k8s.io - roles, rolebindings
   # The ControlPlane projects the TokenRequest Role and RoleBinding that belong
   # to a dedicated OpenBao instance.

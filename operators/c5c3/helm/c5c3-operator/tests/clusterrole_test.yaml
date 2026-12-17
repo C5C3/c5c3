@@ -613,7 +613,7 @@ tests:
           path: rules
           content:
             apiGroups:
-              - openbao.org
+              - kubebao.org
             resources:
               - openbaotenants
             verbs:
@@ -623,6 +623,19 @@ tests:
               - list
               - patch
               - watch
+
+  # The read that precedes the create of a dedicated OpenBao instance.
+  - it: should grant get-only on the instances of the legacy openbao.org group
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - openbao.org
+            resources:
+              - openbaoclusters
+            verbs:
+              - get
 
   - it: should grant get-only on endpointslices
     asserts:

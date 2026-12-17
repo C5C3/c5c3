@@ -80,7 +80,7 @@ spec:
     - script:
         content: |
           set -eu
-          TENANT="$(kubectl get openbaotenant openstack -n openbao-operator-system -o json)"
+          TENANT="$(kubectl get openbaotenants.kubebao.org openstack -n openbao-operator-system -o json)"
           QUOTA="$(kubectl get resourcequota openbao-operator-tenant-quota -n openstack -o json)"
           LIMITS="$(kubectl get limitrange openbao-operator-tenant-limits -n openstack -o json)"
           KEYS="$(printf '%s' "${QUOTA}" | jq -r '.spec.hard | keys | join(" ")')"
@@ -145,7 +145,7 @@ spec:
           # other accepted form, but the operator's own ValidatingAdmissionPolicy
           # reserves that one for its ServiceAccounts, so the deploy attaches
           # this one.
-          CR_UID="$(kubectl get openbaocluster openbao-instance -n openstack \
+          CR_UID="$(kubectl get openbaoclusters.kubebao.org openbao-instance -n openstack \
             -o 'jsonpath={.metadata.uid}')"
           SECRET_UID="$(kubectl get secret openbao-instance-unseal-key -n openstack \
             -o "jsonpath={.metadata.ownerReferences[?(@.controller==true)].uid}")"
@@ -158,12 +158,17 @@ spec:
   - try:
     - assert:
         resource:
-          apiVersion: openbao.org/v1alpha1
+          apiVersion: kubebao.org/v1alpha1
           kind: OpenBaoCluster
           metadata:
             name: openbao-instance
             namespace: openstack
           spec:
+            # Admission requires the pair on every new instance.
+            controllerJWTMode: Target
+            selfInit:
+              oidc:
+                enabled: true
             network:
               # Patched in by hack/deploy-infra.sh together with the un-pause,
               # resolved from EndpointSlice default/kubernetes. Empty here means the
@@ -192,9 +197,9 @@ spec:
           set -eu
           SLICE_PORT="$(kubectl get endpointslice kubernetes -n default -o 'jsonpath={.ports[0].port}')"
           SLICE_IPS="$(kubectl get endpointslice kubernetes -n default -o 'jsonpath={.endpoints[*].addresses[*]}')"
-          RULE_PORTS="$(kubectl get openbaocluster openbao-instance -n openstack \
+          RULE_PORTS="$(kubectl get openbaoclusters.kubebao.org openbao-instance -n openstack \
             -o 'jsonpath={.spec.network.egressRules[*].ports[*].port}')"
-          RULE_CIDRS="$(kubectl get openbaocluster openbao-instance -n openstack \
+          RULE_CIDRS="$(kubectl get openbaoclusters.kubebao.org openbao-instance -n openstack \
             -o 'jsonpath={.spec.network.egressRules[*].to[*].ipBlock.cidr}')"
           for p in ${RULE_PORTS}; do
             if [ "${p}" != "${SLICE_PORT}" ]; then
@@ -362,7 +367,7 @@ spec:
           # have written. Second resolution is enough: the suite runs once per
           # chainsaw invocation, and the CI job's three invocations are whole
           # deploy-infra runs apart.
-          kubectl patch openbaocluster openbao-instance -n "${BAO_NS}" \
+          kubectl patch openbaoclusters.kubebao.org openbao-instance -n "${BAO_NS}" \
             --type=merge \
             -p "{\"spec\":{\"runtime\":{\"restartAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}}}"
 
@@ -398,7 +403,7 @@ spec:
 
           AVAILABLE=""
           for _ in $(seq 1 12); do
-            AVAILABLE="$(kubectl get openbaocluster openbao-instance -n "${BAO_NS}" \
+            AVAILABLE="$(kubectl get openbaoclusters.kubebao.org openbao-instance -n "${BAO_NS}" \
               -o "jsonpath={.status.conditions[?(@.type=='Available')].status}" 2>/dev/null || true)"
             if [ "${AVAILABLE}" = "True" ]; then
               break

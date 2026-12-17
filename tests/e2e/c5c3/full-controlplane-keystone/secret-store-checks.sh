@@ -68,7 +68,7 @@ assert_vault_index_rows_added() { # <rows before the Job>
 # limit can be.
 assert_secret_store_sizing() {
   local limit pods limits terminations
-  limit="$(kubectl get openbaoclusters.openbao.org "${BARBICAN_BAO}" -n "${CP_NS}" \
+  limit="$(kubectl get openbaoclusters.kubebao.org "${BARBICAN_BAO}" -n "${CP_NS}" \
     -o 'jsonpath={.spec.resources.limits.memory}')"
   test -n "${limit}" \
     || { echo "ERROR: dedicated OpenBaoCluster ${BARBICAN_BAO} returns no spec.resources.limits.memory; the CRD pruned the projected sizing"; exit 1; }

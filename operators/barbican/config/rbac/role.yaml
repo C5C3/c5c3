@@ -179,6 +179,14 @@ rules:
   - list
   - watch
 - apiGroups:
+  - kubebao.org
+  resources:
+  - openbaoclusters
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - memcached.c5c3.io
   resources:
   - memcacheds
@@ -196,14 +204,6 @@ rules:
   - get
   - list
   - patch
-  - watch
-- apiGroups:
-  - openbao.org
-  resources:
-  - openbaoclusters
-  verbs:
-  - get
-  - list
   - watch
 - apiGroups:
   - policy

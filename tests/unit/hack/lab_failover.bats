@@ -105,14 +105,14 @@ kubectl_rules() {
   stub_on kubectl 'get pods,persistentvolumeclaims -n openstack-ha --ignore-not-found' \
     --out 'NAME                                  STATUS
 persistentvolumeclaim/storage-openstack-db-0   Terminating'
-  stub_on kubectl 'get openbaotenants -n openbao-operator-system -o json' --out '{"items":[]}'
+  stub_on kubectl 'get openbaotenants.kubebao.org -n openbao-operator-system -o json' --out '{"items":[]}'
   if [ -n "${KUBECTL_TENANT_STAYS:-}" ]; then
-    stub_on kubectl 'get openbaotenants -n openbao-operator-system -o json' \
+    stub_on kubectl 'get openbaotenants.kubebao.org -n openbao-operator-system -o json' \
       --out '{"items":[{"metadata":{"name":"openstack"},"spec":{"targetNamespace":"openstack"}},{"metadata":{"name":"stale"},"spec":{"targetNamespace":"openstack-ha"}}]}'
   fi
   if [ -n "${KUBECTL_TENANT_LIST_FAILS:-}" ]; then
-    stub_on kubectl 'get openbaotenants -n openbao-operator-system -o json' --rc 1 \
-      --err 'Error from server (Forbidden): openbaotenants.openbao.org is forbidden: User "lab" cannot list resource "openbaotenants"'
+    stub_on kubectl 'get openbaotenants.kubebao.org -n openbao-operator-system -o json' --rc 1 \
+      --err 'Error from server (Forbidden): openbaotenants.kubebao.org is forbidden: User "lab" cannot list resource "openbaotenants"'
   fi
   stub_on kubectl 'api-resources --verbs=list --namespaced -o name' --out-raw $'pods\npersistentvolumeclaims\n'
   stub_on kubectl 'logs job/cp-ha-purge -n openstack-ha --tail=50' --out 'ERROR: a volume of cp-ha did not delete:'
@@ -345,7 +345,7 @@ fails() {
   for object in "namespace chaos-mesh" "crd podchaos.chaos-mesh.org" "crd networkchaos.chaos-mesh.org" \
     "clusterissuer openstack-ovn-ca-issuer" "secret openbao-init-keys -n shared-services" \
     "secret garage-s3-credentials -n openstack" "secret ceph-client-cinder -n openstack" \
-    "crd controlplanes.c5c3.io" "crd ovncentrals.ovn.openstack.c5c3.io" "crd openbaotenants.openbao.org"; do
+    "crd controlplanes.c5c3.io" "crd ovncentrals.ovn.openstack.c5c3.io" "crd openbaotenants.kubebao.org"; do
     fails "$tmp" "without $object" 1 "FAIL: " preflight KUBECTL_MISSING="$object"
     soft assert_contains "without $object: the FAIL line names it" "$(grep '^FAIL: ' "$tmp/stdout")" \
       "$(awk '{ if ($NF == "shared-services" || $NF == "openstack") print $NF "/" $2; else print $2 }' <<<"$object")"
@@ -579,16 +579,16 @@ kubectl delete pvc -n openstack-ha -l app.kubernetes.io/name=mariadb --ignore-no
 kubectl delete pvc -n openstack-ha -l app.kubernetes.io/name=openstack-rabbitmq --ignore-not-found --wait --timeout=300s
 kubectl delete secret -n openstack-ha -l lab-failover.c5c3.io/copied=true --ignore-not-found
 kubectl delete externalsecret cp-ha-horizon-secret-key -n openstack-ha --ignore-not-found
-kubectl delete openbaotenant openstack-ha -n openbao-operator-system --ignore-not-found --wait --timeout=300s
+kubectl delete openbaotenants.kubebao.org openstack-ha -n openbao-operator-system --ignore-not-found --wait --timeout=300s
 kubectl delete namespace openstack-ha --ignore-not-found --wait --timeout=600s" "$deletes"
-  order="$(order_of "delete controlplane cp-ha" "delete openbaotenant openstack-ha -n openbao-operator-system" \
-    "get openbaotenants -n openbao-operator-system -o json" "delete namespace openstack-ha")"
+  order="$(order_of "delete controlplane cp-ha" "delete openbaotenants.kubebao.org openstack-ha -n openbao-operator-system" \
+    "get openbaotenants.kubebao.org -n openbao-operator-system -o json" "delete namespace openstack-ha")"
   sorted="$(tr ' ' '\n' <<<"$order" | sort -n | xargs)"
   assert_eq "it deletes an earlier up's tenant, then reads the OpenBaoTenants, between the ControlPlane and the namespace" "4" \
     "$(wc -w <<<"$order" | tr -d ' ')"
   assert_eq "and in that order" "$sorted" "$order"
   assert_eq "with no tenant targeting openstack-ha the wait returns after one read" "1" \
-    "$(grep -c '^kubectl get openbaotenants ' "$STUB_DIR/calls.log")"
+    "$(grep -c '^kubectl get openbaotenants.kubebao.org ' "$STUB_DIR/calls.log")"
   order="$(order_of "delete deployment cp-ha-fake-compute" "delete pod -n openstack-ha -l app.kubernetes.io/name=chaos-workload" \
     "get job cp-ha-seed -n openstack-ha -o name" "delete job cp-ha-purge" "apply -f $fixtures/06-purge-job.yaml" \
     "wait job/cp-ha-purge -n openstack-ha --for=condition=complete --timeout=600s" "delete job cp-ha-seed" \

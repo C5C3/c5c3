@@ -1044,7 +1044,7 @@ node/lab-b'
     fi
     echo 'domain.openstack.k-orc.cloud/hvo-cc3test'
 BODY
-  stub_on kubectl 'get openbaoclusters.openbao.org openbao-instance -n openstack*'
+  stub_on kubectl 'get openbaoclusters.kubebao.org openbao-instance -n openstack*'
   kubectl_body 'exec -i -n shared-services openbao-0 -- env * bao write sys/unseal key=-' <<'BODY'
     # The unseal key arrives on stdin, one per call.
     { cat; echo; } >>"$STUB_DIR/state/unseal-keys"
@@ -1333,9 +1333,9 @@ error: timed out waiting for the condition on networkchaos/lab-keystone-delay'
   # Steps 1 and 2.
   kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get crd ovncentrals.ovn.openstack.c5c3.io*' \
     'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "ovncentrals.ovn.openstack.c5c3.io" not found'
-  kubectl_error "${KUBECTL_OPENBAO_PATCH_RC:-0}" 'patch openbaoclusters.openbao.org openbao-instance *' \
-    'Error from server (Forbidden): openbaoclusters.openbao.org "openbao-instance" is forbidden: User "lab" cannot patch resource "openbaoclusters"'
-  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get openbaoclusters.openbao.org openbao-instance -n openstack*' \
+  kubectl_error "${KUBECTL_OPENBAO_PATCH_RC:-0}" 'patch openbaoclusters.kubebao.org openbao-instance *' \
+    'Error from server (Forbidden): openbaoclusters.kubebao.org "openbao-instance" is forbidden: User "lab" cannot patch resource "openbaoclusters"'
+  kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get openbaoclusters.kubebao.org openbao-instance -n openstack*' \
     'error: the server doesn'"'"'t have a resource type "openbaoclusters"'
   kubectl_error "${KUBECTL_SECOND_RUN:+1}" 'get crd controlplanes.c5c3.io*' \
     'Error from server (NotFound): customresourcedefinitions.apiextensions.k8s.io "controlplanes.c5c3.io" not found'
@@ -1509,7 +1509,7 @@ stack_namespace_names() {
     "${ORDER_DELETES}" \
     'kubectl delete controlplane --all -n openstack' \
     'kubectl delete ovncentrals.ovn.openstack.c5c3.io --all -n openstack' \
-    'kubectl patch openbaoclusters.openbao.org openbao-instance -n openstack' \
+    'kubectl patch openbaoclusters.kubebao.org openbao-instance -n openstack' \
     'kubectl delete -k deploy/overlays/metal-stack/infrastructure' \
     'kubectl delete -k deploy/bases/messaging' \
     'kubectl delete -k deploy/overlays/metal-stack/nfs' \
@@ -1971,7 +1971,7 @@ stack_namespace_names() {
   stub_calls_clear
   run_teardown EXTERNAL_CLUSTER=true KUBECTL_OPENBAO_PATCH_RC=1
   assert_nonzero_exit "an OpenBao instance that cannot be switched to DeletePVCs exits non-zero" "$status"
-  assert_contains "with kubectl's error" "$output" 'openbaoclusters.openbao.org "openbao-instance" is forbidden'
+  assert_contains "with kubectl's error" "$output" 'openbaoclusters.kubebao.org "openbao-instance" is forbidden'
   # Step 0 deletes the hypervisor overlays before the patch; no other overlay goes.
   assert_eq "before any later overlay is deleted" "" \
     "$(grep 'kubectl delete -k' "$STUB_DIR/calls.log" | grep -v '/deploy/overlays/metal-stack/hypervisor' || true)"

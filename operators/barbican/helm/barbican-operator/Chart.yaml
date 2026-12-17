@@ -2,7 +2,7 @@ apiVersion: v2
 name: barbican-operator
 description: A Helm chart for deploying the Barbican OpenStack key-management service operator
 type: application
-version: 0.8.0
+version: 0.9.0
 appVersion: "0.1.0"
 # The shared naming/label helpers and the Deployment skeleton live in the
 # operator-library library chart so they are defined once for all operator
@@ -15,6 +15,8 @@ dependencies:
 annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
+    - kind: changed
+      description: "A managed BarbicanSecretStore reads its OpenBao instance from the kubebao.org API group, so this chart needs openbao-operator 0.7.0: the operator does not finish starting on a cluster that does not serve the group. Migrate an existing installation first, as docs/guides/barbican/migrate-openbao-operator-to-kubebao.md describes"
     - kind: added
       description: podDisruptionBudget.enabled, podDisruptionBudget.minAvailable and podDisruptionBudget.maxUnavailable configure the PodDisruptionBudget of the operator pods or turn it off (operator-library 0.13.0)
     - kind: added

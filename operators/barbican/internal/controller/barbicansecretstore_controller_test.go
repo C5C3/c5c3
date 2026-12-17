@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	api "github.com/openbao/openbao/api/v2"
@@ -234,7 +234,7 @@ func responseError(status int, message string) error {
 // --- fixtures --------------------------------------------------------------
 
 // testScheme registers the types the fake client resolves: core/apps (Secret,
-// ConfigMap, Deployment, ServiceAccount), the barbican API, the openbao.org API
+// ConfigMap, Deployment, ServiceAccount), the barbican API, the kubebao.org API
 // the managed mode reads the instance from, the external-secrets v1 group the
 // credential gate reads to attribute a missing Secret, the Gateway API types the
 // httproute step projects, the MariaDB types the Barbican finalizer path
