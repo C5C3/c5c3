@@ -28,7 +28,7 @@ RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
 # exercises the new release, so a bump must not approve itself. This is
 # the single pin in the suite; the sibling tests deliberately do not
 # repeat the validator run (and therefore not the constant either).
-RENOVATE_VALIDATOR_VERSION="44.8.0"
+RENOVATE_VALIDATOR_VERSION="45.39.1"
 DEPLOY_INFRA_FILE="$PROJECT_ROOT/hack/deploy-infra.sh"
 DEPLOY_MGMT_FILE="$PROJECT_ROOT/hack/deploy-mgmt-cluster.sh"
 
