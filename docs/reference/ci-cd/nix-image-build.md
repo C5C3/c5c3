@@ -684,11 +684,30 @@ not answer fails no build either. In both cases the builds substitute from
 
 Cachix signs every path with the cache's own key, and a build trusts that key
 through the substituter `cachix-action` configures. A holder of the token can
-therefore add paths that every later build substitutes. The repository has no
-`CACHIX_AUTH_TOKEN` secret yet. The day it is created, it is created as an
-environment secret whose deployment branch rules allow `main` and `stable/**`,
-and every job that passes it gets an `environment:` key naming that
-environment. [CI Security Model](./ci-security.md#tokens-credentials-and-permissions)
+therefore add paths that every later build substitutes. To keep it from
+workflows on other refs, `CACHIX_AUTH_TOKEN` is a secret of the environment
+`cachix`, whose deployment branch rules allow `main` and `stable/**`. Every job
+that passes the token names the environment under the same condition:
+
+```yaml
+environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
+```
+
+On every other run the name is empty and the job uses no environment. A fixed
+name would fail each pull request run, whose ref the branch rules refuse.
+A maintainer creates the environment, its two branch rules and the secret. The
+last command prompts for the token, a write token of the cache:
+
+```bash
+gh api -X PUT repos/C5C3/cobaltcore/environments/cachix --input - <<'JSON'
+{"deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
+JSON
+gh api -X POST repos/C5C3/cobaltcore/environments/cachix/deployment-branch-policies -f name=main
+gh api -X POST repos/C5C3/cobaltcore/environments/cachix/deployment-branch-policies -f name='stable/**'
+gh secret set CACHIX_AUTH_TOKEN --env cachix -R C5C3/cobaltcore
+```
+
+[CI Security Model](./ci-security.md#tokens-credentials-and-permissions)
 describes the token beside the other credentials.
 
 ## Build and load locally

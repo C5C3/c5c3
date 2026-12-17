@@ -1482,6 +1482,7 @@ jobs:
   # annotations.
   build-and-push:
     runs-on: ${{ matrix.platform.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 30
     # Publish-only-on-merge: the merged commit's PR was already green, so we do
     # not re-run the E2E suite on push. The job uses the operator matrix from

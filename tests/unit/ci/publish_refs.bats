@@ -9,6 +9,8 @@
 #     CACHIX_AUTH_TOKEN on a push or dispatch run of main or a stable/ branch
 #     and the empty string everywhere else, and secrets.CACHIX_AUTH_TOKEN
 #     appears in no other form under .github/;
+#   - every job that passes the token names the environment cachix, which
+#     holds the secret, under the same ref condition;
 #   - in build-images.yaml every job that holds id-token: write and skips a
 #     pull request in its own if: also requires main or a stable/ branch,
 #     and the changes job, which every image job needs, skips a dispatch on
@@ -37,6 +39,7 @@ CHANGES_IF="github.event_name != 'workflow_dispatch' || github.ref == 'refs/head
 MERGE_JOBS="merge-backup-shifter-image merge-hvo-image merge-keystone-federation-proxy-image merge-kna-image merge-libvirt-image merge-nova-compute-image merge-ovn-image merge-service-images merge-tempest-image"
 COMPONENT_WORKFLOW="$GITHUB_DIR/workflows/component-release.yaml"
 TOKEN_LITERAL="\${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}"
+ENVIRONMENT_LITERAL="\${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}"
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -74,6 +77,27 @@ check_token_literal() {
     grep -rnF 'secrets.CACHIX_AUTH_TOKEN' "$dir" 2>/dev/null |
       off_literal_lines "$dir" 'secrets.CACHIX_AUTH_TOKEN outside the ref-scoped literal'
   } | sort -u | grep . && return 1
+  return 0
+}
+
+# check_token_environment <workflow>...
+# Echoes "<file>: job <job> ..." for every job that passes cachix-auth-token:
+# and whose job-level environment: is not the ref-scoped literal, and returns
+# 1 when there is one or when no job of the workflows passes the token.
+check_token_environment() {
+  local CI_YAML job body jobs=0
+  {
+    for CI_YAML in "$@"; do
+      for job in $(job_names); do
+        body="$(job_caller "$job")"
+        grep -qE '^ +cachix-auth-token:' <<<"$body" || continue
+        jobs=$((jobs + 1))
+        grep -qxF "    environment: $ENVIRONMENT_LITERAL" <<<"$body" ||
+          printf '%s: job %s passes the token without the ref-scoped environment\n' "${CI_YAML##*/}" "$job"
+      done
+    done
+    [ "$jobs" -gt 0 ] || printf 'no job passes cachix-auth-token\n'
+  } | grep . && return 1
   return 0
 }
 
@@ -283,6 +307,29 @@ workflows/ci.yaml:$n: secrets.CACHIX_AUTH_TOKEN outside the ref-scoped literal" 
   run check_token_literal "$dir"
   assert_eq "the check exits 1" 1 "$status"
   assert_eq "the check says so" "no cachix-auth-token: line found in $dir/workflows" "$output"
+}
+
+@test "every job that passes the token names the environment cachix on main and stable/ only" {
+  run check_token_environment "$BUILD_IMAGES" "$CI_YAML"
+  assert_eq "the check reports no problem on the tree" "" "$output"
+  assert_eq "the check exits 0 on the tree" 0 "$status"
+}
+
+@test "a job that passes the token without the ref-scoped environment fails, naming the job" {
+  local fixture="$BATS_TEST_TMPDIR/ci.yaml"
+  grep -v '^    environment: ' "$CI_YAML" >"$fixture"
+  run check_token_environment "$fixture"
+  assert_eq "a missing environment: exits 1" 1 "$status"
+  assert_eq "the check names the job" \
+    "ci.yaml: job build-and-push passes the token without the ref-scoped environment" "$output"
+
+  sed 's/^    environment: .*/    environment: cachix/' "$CI_YAML" >"$fixture"
+  run check_token_environment "$fixture"
+  assert_eq "an environment on every ref exits 1" 1 "$status"
+
+  run check_token_environment "$GITHUB_DIR/workflows/deploy-docs.yaml"
+  assert_eq "a workflow without the token exits 1" 1 "$status"
+  assert_eq "the check says so" "no job passes cachix-auth-token" "$output"
 }
 
 @test "build-images.yaml signs and publishes from main and stable/ branches only" {

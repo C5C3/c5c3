@@ -148,11 +148,12 @@ cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 're
 ```
 
 A pull request and every other ref get the empty string and read the `c5c3`
-cache without writing to it. The repository has no `CACHIX_AUTH_TOKEN` secret yet.
-The day it is created, it is created as an environment secret whose deployment
-branch rules allow `main` and `stable/**`, and every job that passes it gets an
-`environment:` key, as the [Binary cache](nix-image-build.md#binary-cache) section of
-Nix Image Build says.
+cache without writing to it. `CACHIX_AUTH_TOKEN` is a secret of the environment
+`cachix`, whose deployment branch rules allow `main` and `stable/**`, so a workflow
+edited on another branch cannot read it either. Every job that passes the token names
+the environment under the same condition. `tests/unit/ci/publish_refs.bats` fails on a
+job that does not. The [Binary cache](nix-image-build.md#binary-cache) section of
+Nix Image Build lists the commands that create the environment.
 
 The workflows follow four further conventions:
 
