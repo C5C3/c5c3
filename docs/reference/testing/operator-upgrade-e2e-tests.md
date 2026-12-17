@@ -438,15 +438,17 @@ Two workflows select suites for `.github/workflows/e2e-operator-upgrade.yaml`.
   `:dev` ref to the published digest. The suite compares it to the independently
   released baseline.
 
-Both paths group only the selected suites. A full run uses five kind clusters.
+Both paths group only the selected suites. A full run uses six kind clusters.
 
-- Horizon → Glance → Placement → Barbican → Cinder
+- Horizon → Glance → Placement → Cinder
 - OVN → Nova
-- Keystone, C5C3 and Neutron each run alone.
+- Barbican, Keystone, C5C3 and Neutron each run alone.
 
 A change to Glance and Placement runs `glance+placement` without Cinder's
 NFS or RabbitMQ. Cinder and Nova run last on separate brokers because
-vhost cleanup is best effort. Keystone alone runs the second pass.
+vhost cleanup is best effort. Barbican runs alone because its
+[baseline](#choosing-a-baseline) is not published yet, and a failed fetch
+stops every suite of a shared cluster. Keystone alone runs the second pass.
 
 Each suite gets its own release, CRDs, fixtures, database schemas and JUnit
 report. Before reusing a cluster, `hack/ci-run-operator-upgrade.sh` collects

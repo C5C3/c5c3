@@ -141,7 +141,8 @@ expected() {
 @test "malformed, mixed and out-of-order groups cannot share a cluster" {
   local job
   for job in glance+novax glance+nova keystone+glance glance+glance glance++barbican +placement horizon+ \
-    nova+cinder cinder+nova cinder+glance nova+ovn ovn+neutron ovn+cinder; do
+    nova+cinder cinder+nova cinder+glance nova+ovn ovn+neutron ovn+cinder \
+    placement+barbican barbican+cinder; do
     run_leg "$job"
     soft assert_eq "$job is rejected" "1" "$RC"
     soft assert_eq "$job emits no partial outputs" "" "$WRITTEN"

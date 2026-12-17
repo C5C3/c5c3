@@ -17,8 +17,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Execution order within each cluster. Cinder and Nova must each run last
-# on a separate broker because their vhost cleanup is best effort.
-groups=("horizon glance placement barbican cinder" "ovn nova" keystone c5c3 neutron)
+# on a separate broker because their vhost cleanup is best effort. Barbican
+# runs alone: its baseline 0.9.0 exists only once a distribution candidate has
+# published it, and a failed fetch stops every suite of a shared cluster.
+groups=("horizon glance placement cinder" barbican "ovn nova" keystone c5c3 neutron)
 
 upgrade_jobs() {
   local group op job

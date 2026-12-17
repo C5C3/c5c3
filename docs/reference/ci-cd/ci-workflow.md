@@ -1400,7 +1400,7 @@ every operator whose Go code is affected (`go_common` included, as for
 changed. See [Change classes and labels](#change-classes-and-labels).
 
 `hack/ci-operator-upgrade-leg.sh --matrix` groups the selected suites into
-at most five jobs. The check and artifact names join operators with `+`.
+at most six jobs. The check and artifact names join operators with `+`.
 See [Running in CI](../testing/operator-upgrade-e2e-tests.md#running-in-ci)
 for the execution order and cleanup rules.
 
