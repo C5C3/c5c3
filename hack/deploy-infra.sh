@@ -534,7 +534,7 @@ GATEWAY_CERTIFICATE="openstack/openstack-gw-tls"
 # install_gateway_api_crds(): it enumerates the standard-channel CRD names of
 # this bundle, and a release that adds a CRD needs the new name added there —
 # otherwise the presence check passes on the old set and skips the install.
-GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-v1.6.3}"
+GATEWAY_API_VERSION="${GATEWAY_API_VERSION:-v1.7.0}"
 GATEWAY_API_CRDS_URL="${GATEWAY_API_CRDS_URL:-https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml}"
 
 # Envoy Gateway CRD release asset, applied right after the Gateway API bundle.
@@ -547,7 +547,7 @@ GATEWAY_API_CRDS_URL="${GATEWAY_API_CRDS_URL:-https://github.com/kubernetes-sigs
 # through the release's plain CRD asset — see the CRD-ownership decision in
 # deploy/bases/devstack/base/envoy-gateway.yaml. Keep the pin inside the chart's SemVer
 # range there; Renovate bumps both through the same envoy-gateway group.
-ENVOY_GATEWAY_VERSION="${ENVOY_GATEWAY_VERSION:-v1.9.3}"
+ENVOY_GATEWAY_VERSION="${ENVOY_GATEWAY_VERSION:-v1.10.1}"
 ENVOY_GATEWAY_CRDS_URL="${ENVOY_GATEWAY_CRDS_URL:-https://github.com/envoyproxy/gateway/releases/download/${ENVOY_GATEWAY_VERSION}/envoy-gateway-crds.yaml}"
 
 # flux-operator release applied in Step 2 before the FluxInstance CR is created
