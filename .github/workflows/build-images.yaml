@@ -349,14 +349,17 @@ jobs:
   # would also run the unit tests of every lock, which test-service-images
   # runs one leg each. The nix eval instantiates every arm64 output without
   # building it, which --all-systems cannot do on an x86 runner. The Cachix
-  # step reads the c5c3 cache. Every job of this workflow passes
-  # CACHIX_AUTH_TOKEN to setup-nix on push and dispatch runs of main and
-  # stable/** only, and the empty string on every other run, which then
-  # pushes nothing. The day the secret is created, it is created as an
-  # environment secret with deployment branch rules, and the jobs that pass
-  # it need an environment: key (docs/reference/ci-cd/nix-image-build.md).
+  # step reads the c5c3 cache. Every job of this workflow that sets up the
+  # cache passes CACHIX_AUTH_TOKEN to setup-nix on push and dispatch runs of
+  # main and stable/** only, and the empty string on every other run, which
+  # then pushes nothing. The token is a secret of the environment cachix,
+  # whose deployment branch rules allow those refs alone. Each job names the
+  # environment under the same condition and none on any other run, because a
+  # pull request that named it would be refused
+  # (docs/reference/ci-cd/nix-image-build.md).
   nix-flake-check:
     runs-on: ubuntu-latest
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -456,6 +459,7 @@ jobs:
     needs: [changes, generate-matrix, nix-flake-check, nix-lock-check, prepare]
     if: needs.changes.outputs.build-tempest == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -571,6 +575,7 @@ jobs:
     needs: [changes, nix-flake-check, prepare]
     if: needs.changes.outputs.build-proxy == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -667,6 +672,7 @@ jobs:
     needs: [changes, nix-flake-check, prepare]
     if: needs.changes.outputs.build-shifter == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -767,6 +773,7 @@ jobs:
     needs: [changes, nix-flake-check, prepare]
     if: needs.changes.outputs.build-libvirt == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -894,6 +901,7 @@ jobs:
     needs: [changes, nix-flake-check, nix-lock-check, prepare]
     if: needs.changes.outputs.build-ovn == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     # OVS and OVN are compiled from source on a 4-vCPU runner when the
     # Cachix cache holds no build of the pin.
     timeout-minutes: 60
@@ -1048,6 +1056,7 @@ jobs:
     needs: [changes, nix-flake-check, nix-lock-check, prepare]
     if: needs.changes.outputs.build-hvo == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -1202,6 +1211,7 @@ jobs:
     needs: [changes, nix-flake-check, nix-lock-check, prepare]
     if: needs.changes.outputs.build-kna == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -1354,6 +1364,7 @@ jobs:
     needs: [changes, generate-matrix, nix-flake-check, nix-lock-check, prepare]
     if: needs.changes.outputs.has-services == 'true'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1504,6 +1515,7 @@ jobs:
     needs: [changes, generate-matrix, nix-lock-check]
     if: needs.changes.outputs.has-services == 'true'
     runs-on: ubuntu-latest
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -1596,6 +1608,7 @@ jobs:
     needs: [changes, generate-matrix, nix-flake-check, nix-lock-check, prepare]
     if: needs.generate-matrix.outputs.nova-compute-releases != '[]'
     runs-on: ${{ matrix.runner }}
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && 'cachix' || '' }}
     timeout-minutes: 60
     permissions:
       contents: read
