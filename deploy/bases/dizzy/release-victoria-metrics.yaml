@@ -15,7 +15,7 @@
 # (http://dizzy-victoria-metrics-server.dizzy.svc:8428) MUST match this
 # name; verify with `kubectl get svc -n dizzy` after the first deploy.
 #
-# KIND VALUES LAYOUT VERIFIED against victoria-metrics-single 0.43.0 with
+# KIND VALUES LAYOUT VERIFIED against victoria-metrics-single 0.53.0 with
 # `helm template`: the server Service renders as
 # `dizzy-victoria-metrics-server` (type NodePort, port 8428, nodePort
 # 30428), the extraArgs land as container args
@@ -37,10 +37,10 @@ spec:
       # Pin to a single 0.x minor: SemVer permits breaking changes on every
       # 0.x minor bump, and this chart's fullname/extraArgs/nodePort shape is
       # what the hard-coded Grafana datasource URL and the container args
-      # depend on (VERIFIED against 0.43.0, see the header note). A wider
+      # depend on (VERIFIED against 0.53.0, see the header note). A wider
       # range (e.g. `<1.0.0`) would let Flux auto-pull a breaking minor and
       # silently render the server Service under a different name.
-      version: ">=0.43.0 <0.44.0"
+      version: ">=0.53.0 <0.54.0"
       sourceRef:
         kind: HelmRepository
         name: victoria-metrics
