@@ -597,8 +597,8 @@ constraint-dependencies = [
     "actdiag==3.0.0",
     "sphinxcontrib-applehelp==2.0.0",
     "scikit-learn==1.7.2",
-    "lhafile==0.3.1",
+    "lhafile==0.4.1",
 ]
 
 [tool.uv.sources]
-nova = { git = "https://github.com/openstack/nova", rev = "d5c64e7aba09052601b59bf1297187d85da6b90b" }
+nova = { git = "https://github.com/openstack/nova", rev = "aa6aa6b5df337838de068b77e2495094f42b0077" }

@@ -81,7 +81,7 @@ The 2026.2 twin,
 patches/keystone/2026.2/0003-answer-unexpected-errors-instead-of-dropping-the-connection.patch,
 carries the same hunks without the class, which 30.0.0 defines.
 
-Applies to keystone 29.0.0 (2026.1).
+Applies to keystone 29.1.0 (2026.1).
 
 Upstream status: not yet proposed.
 

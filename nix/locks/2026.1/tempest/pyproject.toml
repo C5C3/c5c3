@@ -10,8 +10,8 @@ version = "0"
 requires-python = "==3.12.*"
 dependencies = [
     "tempest==46.3.0",
-    "barbican-tempest-plugin==4.6.0",
-    "keystone-tempest-plugin==0.22.0",
+    "barbican-tempest-plugin==4.7.0",
+    "keystone-tempest-plugin==0.23.0",
     "neutron-tempest-plugin==3.2.0",
     "cinder-tempest-plugin==1.23.0",
     "python-openstackclient",
@@ -583,5 +583,5 @@ constraint-dependencies = [
     "actdiag==3.0.0",
     "sphinxcontrib-applehelp==2.0.0",
     "scikit-learn==1.7.2",
-    "lhafile==0.3.1",
+    "lhafile==0.4.1",
 ]

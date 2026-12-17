@@ -32,7 +32,7 @@ out the release note of the upstream change. Its 2026.2 twin,
 patches/keystone/2026.2/0002-fix-clock-race-in-totp-previous-windows-tests.patch,
 carries the same hunks, cut from 30.0.0.
 
-Applies to keystone 29.0.0 (2026.1).
+Applies to keystone 29.1.0 (2026.1).
 
 Upstream status: proposed as
 https://review.opendev.org/c/openstack/keystone/+/1012064.

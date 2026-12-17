@@ -51,7 +51,7 @@ tests/container-images/verify_cinder.sh needs no assertion.
 No 2026.2 twin: 29.0.0 carries upstream commit c07c49c586, which
 replaced both tests.
 
-Applies to cinder 28.0.0 (2026.1).
+Applies to cinder 28.3.0 (2026.1).
 
 Upstream status: not yet proposed. On master, commit c07c49c586 ("Run
 Cinder's Backup service in native threads") replaced both tests together

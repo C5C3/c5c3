@@ -82,7 +82,7 @@ Proof: tests/container-images/verify_nova.sh asserts in the built image
 that the revert of a failed start persists on its third write after two
 lost databases, and that set_admin_password still reverts once.
 
-Applies to nova 34.0.0 (2026.2), on top of patch 0003, whose helper it
+Applies to nova 34.1.0 (2026.2), on top of patch 0003, whose helper it
 calls.
 
 Upstream status: not yet proposed.

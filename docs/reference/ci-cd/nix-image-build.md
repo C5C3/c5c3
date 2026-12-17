@@ -185,7 +185,7 @@ castellan's `[barbican] timeout` reaches the session it reads keys through
 (#1799). A castellan release that changes the edited line fails the build. The
 `keystone-tempest-plugin` row patches the installed wheel of the two tempest
 locks with
-`nix/lib/patches/keystone-tempest-plugin-0.22.0-register-test-cleanups.patch`,
+`nix/lib/patches/keystone-tempest-plugin-0.23.0-register-test-cleanups.patch`,
 so the plugin's RBAC and federation tests delete the Keystone objects they
 create (#1840). It runs `patch --fuzz=0` as well: a plugin release that moves
 the patched lines fails the build with `Hunk #N FAILED`, and one that carries

@@ -1,7 +1,7 @@
 {
-  "ref": "33.0.0",
-  "rev": "d5c64e7aba09052601b59bf1297187d85da6b90b",
-  "hash": "sha256-Dpw/4T5BJmpmAC7eMERotwr+MkjU05OSCPdL6htrUMQ=",
+  "ref": "33.1.0",
+  "rev": "aa6aa6b5df337838de068b77e2495094f42b0077",
+  "hash": "sha256-FCyOYytRjyCluWUhZ684hys94RAwkzvkWUhbpCNzI/M=",
   "project": "nova",
   "patches": [
     "patches/nova/2026.1/0001-do-not-leave-deleting-behind-when-a-server-delete-fails.patch",

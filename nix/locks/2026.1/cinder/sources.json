@@ -1,7 +1,7 @@
 {
-  "ref": "28.0.0",
-  "rev": "e83f4cba8722dc06ab7396ce2239a272b0345da8",
-  "hash": "sha256-MNHw+VV4bMCW/VyU6PE6I4fuz6ZcjYhc5ru7PozYSgg=",
+  "ref": "28.3.0",
+  "rev": "dbd8f7a367430b8ac32d1bf89ea99b9dda468ec5",
+  "hash": "sha256-gfzVXWN3WOQSLw2WGUwllCWA1rDtQyOFLAgTIXWVvdw=",
   "project": "cinder",
   "patches": [
     "patches/cinder/2026.1/0001-nfs-run-qemu-img-info-as-the-service-user.patch",

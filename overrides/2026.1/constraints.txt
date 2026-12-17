@@ -20,4 +20,4 @@
 # here so two builds of the same release tag resolve the same archive parser,
 # and so a CVE against it can be answered from the tree. Renovate tracks this
 # file (renovate.json, "Constraint overrides (PyPI)").
-lhafile===0.3.1
+lhafile===0.4.1

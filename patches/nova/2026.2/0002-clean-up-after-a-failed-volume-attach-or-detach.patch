@@ -65,7 +65,7 @@ Proof: tests/container-images/verify_nova.sh asserts in the built image that
 both attach rollbacks delete the attachment, the compute's after a failed
 first delete, and that a failed detach rolls the volume back.
 
-Applies to nova 34.0.0 (2026.2).
+Applies to nova 34.1.0 (2026.2).
 
 Upstream status: not yet proposed.
 

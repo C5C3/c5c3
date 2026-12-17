@@ -32,7 +32,7 @@ tests fail without the patch.
 Proof: tests/container-images/verify_cinder.sh asserts in the built image that
 the revert of a lost database sets the volume to error.
 
-Applies to cinder 28.0.0 (2026.1).
+Applies to cinder 28.3.0 (2026.1).
 
 Upstream status: not yet proposed.
 

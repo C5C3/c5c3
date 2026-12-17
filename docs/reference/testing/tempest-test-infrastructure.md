@@ -66,7 +66,7 @@ tooling versions can evolve independently.
 
 ```yaml
 tempest: "46.3.0"
-keystone-tempest-plugin: "0.22.0"
+keystone-tempest-plugin: "0.23.0"
 ```
 
 The tempest pin may run ahead of the release line a directory represents:
@@ -107,9 +107,9 @@ release's constraints:
 | Package | Purpose |
 | --- | --- |
 | `tempest` | OpenStack Tempest testing framework |
-| `barbican-tempest-plugin` | Barbican-specific Tempest test plugins; pinned per release in `test-refs.yaml` (every release pins `4.6.0`) |
+| `barbican-tempest-plugin` | Barbican-specific Tempest test plugins; pinned per release in `test-refs.yaml` (every release pins `4.7.0`) |
 | `keystone-tempest-plugin` | Keystone-specific Tempest test plugins |
-| `neutron-tempest-plugin` | Neutron-specific Tempest test plugins; pinned per release (`3.2.0` for 2026.1, `3.3.0` for 2026.2). Version 3.3.0 imports `neutron_lib.services.pvlan`, which the neutron-lib 2026.2 constrains (`5.0.1`) ships and the one 2026.1 constrains (`3.24.0`) does not |
+| `neutron-tempest-plugin` | Neutron-specific Tempest test plugins; pinned per release (`3.2.0` for 2026.1, `3.4.0` for 2026.2). Since 3.3.0 the plugin imports `neutron_lib.services.pvlan`, which the neutron-lib 2026.2 constrains (`5.0.1`) ships and the one 2026.1 constrains (`3.24.0`) does not |
 | `cinder-tempest-plugin` | Cinder-specific Tempest test plugins; every release pins `1.23.0`, since the plugin needs only `pbr`, `oslo.config`, `oslo.serialization` and `tempest>=40.0.0` and no release's `upper-constraints.txt` narrows those |
 | `python-openstackclient` | `openstack` CLI, used by the full-chain ControlPlane E2E verify Job (`token issue` / `catalog list`); version pinned by `upper-constraints.txt` |
 | `osc-placement` | `openstack` CLI placement plugin, used by the full-chain ControlPlane E2E placement round-trip (`resource class list`); version pinned by `upper-constraints.txt` |
@@ -371,21 +371,20 @@ carries a `# tracked-by:` / `# re-evaluate-on:` comment pair:
 
 On every `keystone-tempest-plugin` bump, re-run the excluded RBAC groups against
 the new plugin and drop any pattern upstream has fixed. The `re-evaluate-on` version is
-per group and per release: two groups carry `> 0.20.0` and the third `> 0.22.0`
-in the 2026.1 list (`tests/tempest/keystone-2026-1/exclude-tests.txt:27,31,37`).
-Both `test-refs.yaml` pin `0.22.0`; the 2026.2 list carries no RBAC group
+per group and per release: the two groups of the 2026.1 list carry `> 0.20.0`
+(`tests/tempest/keystone-2026-1/exclude-tests.txt:27,31`).
+Both `test-refs.yaml` pin `0.23.0`; the 2026.2 list carries no RBAC group
 (below).
 
 The RBAC suite runs only when the plugin sees scope enforcement. From 0.22.0 on
 it reads `[identity-feature-enabled] enforce_scope`, which every keystone
 `tempest.conf` sets to `true`. Plugin 0.21.0 read only Tempest's
 `[enforce_scope] keystone`, which they leave unset, and skipped all 325 RBAC
-classes. The first 0.22.0 run failed three tests the release's default policy
-answers differently from the plugin, and a group tracked by
-[#1127](https://github.com/C5C3/cobaltcore/issues/1127) excludes them. On
-2026.1 that is `test_ec2_credential`, where a reader persona gets `201` creating
-its own EC2 credential and the plugin expects `403`. The group carries
-`re-evaluate-on: keystone-tempest-plugin > 0.22.0` in that release list. The
+classes. Until Keystone 29.1.0 the 2026.1 list also excluded
+`test_ec2_credential`
+([#1127](https://github.com/C5C3/cobaltcore/issues/1127)): a reader persona got
+`201` creating its own EC2 credential, and the plugin expects `403`. Since 29.1.0
+the default policy asks for the member role, as 30.0.0 does, and the test runs. The
 barbican legs follow the same convention for their one exclude,
 `barbican_tempest_plugin\.tests\.api\.test_quotas\.ProjectQuotasTest\.test_manage_project_quotas`.
 The plugin runs that test with a credential that holds only
@@ -393,11 +392,10 @@ The plugin runs that test with a credential that holds only
 [new policy defaults](../barbican/index.md#design-decisions) refuse for project
 quotas. The exclude is tracked by
 [#991](https://github.com/C5C3/cobaltcore/issues/991) and carries
-`re-evaluate-on: barbican-tempest-plugin > 4.5.0` on 2026.1 and
-`re-evaluate-on: barbican-tempest-plugin > 4.6.0` on 2026.2. Because the
+`re-evaluate-on: barbican-tempest-plugin > 4.7.0` on both releases. Because the
 excluded test was the suite's only check of that policy,
 `04-policy-check-job.yaml` asserts the posture before Tempest runs. The
-2026.2 Keystone include list carries neither the #1127 group nor the
+2026.2 Keystone include list does not carry the
 [#480](https://github.com/C5C3/cobaltcore/issues/480) RBAC groups of the 2026.1
 list, so the 2026.2 Keystone matrix job runs those tests; its result will show
 whether they need exclusion.
@@ -525,7 +523,7 @@ bash tests/container-images/verify_tempest.sh [image_name]
 | --- | --- | --- |
 | `test_tempest_version` | `tempest --version` exits 0 with non-empty output | Tempest CLI is installed and functional |
 | `test_keystone_tempest_plugin_importable` | `python3 -c 'import keystone_tempest_plugin'` exits 0 | Plugin is installed in the virtualenv |
-| `test_keystone_plugin_registers_cleanups` | One `python3` parses 12 files of the installed plugin with `ast` and, for each of the 17 patched methods, finds in its whitespace-collapsed source a text the unpatched method lacks (one assertion per hunk of the patch, 17 in all, and one that the `HUNKS` table has as many entries as the patch has hunks) | `nix/lib/patches/keystone-tempest-plugin-0.22.0-register-test-cleanups.patch` reached the image |
+| `test_keystone_plugin_registers_cleanups` | One `python3` parses 12 files of the installed plugin with `ast` and, for each of the 17 patched methods, finds in its whitespace-collapsed source a text the unpatched method lacks (one assertion per hunk of the patch, 17 in all, and one that the `HUNKS` table has as many entries as the patch has hunks) | `nix/lib/patches/keystone-tempest-plugin-0.23.0-register-test-cleanups.patch` reached the image |
 | `test_barbican_tempest_plugin_importable` | `python3 -c 'import barbican_tempest_plugin'` exits 0 | Plugin is installed in the virtualenv |
 | `test_neutron_tempest_plugin_importable` | `python3 -c 'import neutron_tempest_plugin'` exits 0 | Plugin is installed in the virtualenv |
 | `test_cinder_tempest_plugin_importable` | `python3 -c 'import cinder_tempest_plugin'` exits 0 | Plugin is installed in the virtualenv |
@@ -917,7 +915,7 @@ and no `204 DELETE` below that collection, from the method or from
 - When the test's cleanup failed on a Keystone error, that error is the
   finding.
 - When the test registers no cleanup, add a hunk to
-  `nix/lib/patches/keystone-tempest-plugin-0.22.0-register-test-cleanups.patch`
+  `nix/lib/patches/keystone-tempest-plugin-0.23.0-register-test-cleanups.patch`
   and an assertion to `test_keystone_plugin_registers_cleanups`, or exclude
   the test with the `tracked-by` and `re-evaluate-on` lines of
   [Tracking version-coupled RBAC excludes](#tracking-version-coupled-rbac-excludes).

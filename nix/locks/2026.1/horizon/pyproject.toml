@@ -590,8 +590,8 @@ constraint-dependencies = [
     "actdiag==3.0.0",
     "sphinxcontrib-applehelp==2.0.0",
     "scikit-learn==1.7.2",
-    "lhafile==0.3.1",
+    "lhafile==0.4.1",
 ]
 
 [tool.uv.sources]
-horizon = { git = "https://github.com/openstack/horizon", rev = "b3b26bad6e3cc6727fd1d07f8b1871404d70b708" }
+horizon = { git = "https://github.com/openstack/horizon", rev = "0a4439556517cf67be0aa949b6551a14e409af75" }

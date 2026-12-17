@@ -180,7 +180,7 @@ constraints = [
     { name = "kuryr-lib", specifier = "==3.4.1" },
     { name = "lark", specifier = "==1.3.1" },
     { name = "ldappool", specifier = "==3.0.0" },
-    { name = "lhafile", specifier = "==0.3.1" },
+    { name = "lhafile", specifier = "==0.4.1" },
     { name = "librt", specifier = "==0.8.1" },
     { name = "libsass", specifier = "==0.23.0" },
     { name = "libvirt-python", specifier = "==12.0.0" },
@@ -830,7 +830,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography" },
-    { name = "nova", git = "https://github.com/openstack/nova?rev=d5c64e7aba09052601b59bf1297187d85da6b90b" },
+    { name = "nova", git = "https://github.com/openstack/nova?rev=aa6aa6b5df337838de068b77e2495094f42b0077" },
     { name = "pymemcache" },
     { name = "pymysql" },
     { name = "python-memcached" },
@@ -1510,8 +1510,8 @@ wheels = [
 
 [[package]]
 name = "nova"
-version = "33.0.0"
-source = { git = "https://github.com/openstack/nova?rev=d5c64e7aba09052601b59bf1297187d85da6b90b#d5c64e7aba09052601b59bf1297187d85da6b90b" }
+version = "33.1.0"
+source = { git = "https://github.com/openstack/nova?rev=aa6aa6b5df337838de068b77e2495094f42b0077#aa6aa6b5df337838de068b77e2495094f42b0077" }
 dependencies = [
     { name = "alembic" },
     { name = "castellan" },

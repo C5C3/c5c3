@@ -47,7 +47,7 @@ The twins under patches/keystone/2026.1/ and patches/keystone/2026.2/
 differ in an index line, in the stable branch they were taken from and in
 their Applies-to line.
 
-Applies to keystone 29.0.0 (2026.1).
+Applies to keystone 29.1.0 (2026.1).
 
 Upstream status: merged on master as 3700882a3, backported to
 stable/2026.1 as d4b93da59 (change 1015603) and to stable/2026.2 as

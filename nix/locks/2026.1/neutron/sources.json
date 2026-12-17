@@ -1,7 +1,7 @@
 {
-  "ref": "28.0.1",
-  "rev": "8d11b5e2fd0f72840fc827ffe4ab4f3fa89221d0",
-  "hash": "sha256-zwa1ZofpUtib1+9ELXj65tqynTeBEG/Xu7rKmFTwzSg=",
+  "ref": "28.0.2",
+  "rev": "d87ec8ef84f76a1fdd501cb70bef519c3b82e7b1",
+  "hash": "sha256-sLpWSxI4FkYirQ9qSACEfBrL7/gzcZr22zh3nqSfcg0=",
   "project": "neutron",
   "patches": []
 }
