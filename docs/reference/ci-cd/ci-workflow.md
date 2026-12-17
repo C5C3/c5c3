@@ -479,12 +479,13 @@ Runs golangci-lint using the project's `.golangci.yml` configuration.
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` |
-| 3 | `actions/cache@v6` | Persists the golangci-lint analysis cache, keyed on the Go and golangci-lint versions |
-| 4 | `golangci/golangci-lint-action@v9` | Installs golangci-lint binary (`install-only: true`); version pinned via `GOLANGCI_LINT_VERSION` (`v2.16.0`) |
+| 3 | `actions/cache@v6` | Persists the golangci-lint analysis cache `~/.cache/golangci-lint`, keyed on the Go and golangci-lint versions, `.golangci.yml` and the `go.sum` files |
+| 4 | `golangci/golangci-lint-action@v9` | Installs golangci-lint binary (`install-only: true`, `skip-cache: true`); version pinned via `GOLANGCI_LINT_VERSION` (`v2.16.0`) |
 | 5 | `make lint` | Runs golangci-lint per module via the Makefile |
 
 The `golangci-lint-action@v9` step is used with `install-only: true`, which installs the
-pinned golangci-lint binary (and caches it) without running lint. The actual linting is
+pinned golangci-lint binary without running lint. `skip-cache: true` keeps the action from
+saving the directory of step 3 a second time under its own key. The actual linting is
 delegated to `make lint`, which `cd`s into each module directory and runs
 `golangci-lint run ./...` — a necessary pattern for Go multi-module workspaces. The
 `actions/setup-go@v7` step is required because `install-only` mode does not set up Go
@@ -532,7 +533,7 @@ the repository always contains tracked `.go` files.
 | Step | Action | Details |
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
-| 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` |
+| 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` and `cache: false` |
 | 3 | `go install "mvdan.cc/gofumpt@${GOFUMPT_VERSION}"` | Installs gofumpt at the pinned version (`v0.12.0`), unless the `actions/cache@v6` step that runs before it restored the binary |
 | 4 | `git ls-files '*.go' \| xargs -r gofumpt -l` | Lists non-conforming tracked Go files; on failure, prints unified diff and exits 1 |
 
@@ -838,7 +839,7 @@ counts the unit flags alone.
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` |
-| 3 | `go install setup-envtest@release-0.23` | Installs envtest asset downloader (pinned to release branch) |
+| 3 | `go install setup-envtest@release-0.23` | Installs envtest asset downloader (pinned to release branch). The assets stay on the runner's disk, so the job has no cache step for them |
 | 4 | `make test-integration-common` or `make test-integration` | Runs integration tests for the matrix target |
 | 5 | `codecov/codecov-action@v7` | Uploads coverage with `integration-<target>` flag |
 
@@ -3327,7 +3328,7 @@ consume this and inherit any future tweaks (key bump, additional pinned tool) fo
 
 | Step | Description |
 | --- | --- |
-| 1 | Restores `$HOME/.local/bin` from cache, keyed on the hash of `hack/install-test-deps.sh` (auto-invalidates when any pinned tool version changes) |
+| 1 | Restores `~/.local/bin` from cache, keyed on the hash of `hack/install-test-deps.sh` (auto-invalidates when any pinned tool version changes). Runs on GitHub-hosted runners only; the self-hosted ones keep the directory on disk |
 | 2 | Runs `make install-test-deps` (no-op on cache hit thanks to the script's skip-if-correct-version logic) and appends `~/.local/bin` to `GITHUB_PATH` |
 
 The action takes no inputs.
@@ -3347,7 +3348,7 @@ internally).
 | Step | Description |
 | --- | --- |
 | 1 | Installs Flux CLI via `fluxcd/flux2/action@v2` (SHA-pinned) |
-| 2 | Delegates to the `setup-test-deps` composite action (cache restore + `make install-test-deps` + `PATH` wiring) |
+| 2 | Delegates to the `setup-test-deps` composite action (`make install-test-deps` + `PATH` wiring; its cache step is skipped on the self-hosted runners) |
 | 3 | Runs `make deploy-infra` with `SKIP_KIND_CREATE=true` |
 
 Usage in a workflow job:
@@ -3476,8 +3477,24 @@ go-version-file: go.work
 This reads the Go version from `go.work` (currently Go 1.27.5), with no
 hardcoded `go-version` value. The repository root contains `go.work` (not `go.mod`) because the
 project uses a Go Workspace with multiple modules (`internal/common`, `operators/keystone`,
-`operators/c5c3`). Module dependency caching is enabled by default in
-`actions/setup-go@v7`.
+`operators/c5c3`).
+
+By default the action looks for a `go.mod` in the repository root and skips its cache
+when there is none, so each job sets one of two inputs:
+
+| Input | Jobs | Reason |
+| --- | --- | --- |
+| `cache-dependency-path: '**/go.sum'` | `lint`, `test`, `test-race`, `govulncheck`, `verify-codegen` | The key covers every module of the workspace. The jobs share it, and the first one to finish saves the module and build caches |
+| `cache: false` | `format-check` | It downloads the few modules of gofumpt alone and would save a nearly empty cache under the shared key |
+| `cache: false` | every job on a `self-hosted` runner | The runner keeps `~/go/pkg/mod` and `~/.cache/go-build` on disk from job to job |
+| `cache: false` | `candidate-state`, `github-release` and the `publish` job of `component-release.yaml` | No publishing job restores a cache ([CI Security Model](ci-security.md)) |
+
+The jobs of the first row run on `pull_request` only. GitHub scopes a cache to the
+pull request that saved it, so the first run of a new pull request starts cold.
+
+The `path:` of an `actions/cache` step starts with `~`. The action does not expand
+`$HOME`: it finds no such directory, saves nothing and lets the job pass.
+`tests/unit/ci/actions_conventions.bats` fails on a `$HOME` there.
 
 ## Concurrency
 
