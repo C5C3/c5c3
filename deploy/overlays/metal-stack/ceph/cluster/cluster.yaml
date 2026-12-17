@@ -24,7 +24,7 @@
 #
 # The OSDs are not portable. Rook names a portable OSD's CRUSH host after its
 # claim, not after its node (crushHostname in pkg/operator/ceph/cluster/osd/
-# osd.go of rook v1.21.0), so nine portable OSDs were nine CRUSH hosts and
+# osd.go of rook v1.21.4), so nine portable OSDs were nine CRUSH hosts and
 # the pools' failure domain `host` placed 17 of 64 placement groups with both
 # replicas on one worker (newforge, 2026-10-12). A non-portable OSD is pinned
 # to the node its prepare Job ran on, which the topology spread chose, and
@@ -68,7 +68,7 @@ metadata:
   namespace: rook-ceph
 spec:
   cephVersion:
-    image: quay.io/ceph/ceph:v20.2.4@sha256:6bb1c8a42fbc0bf87938946990b65174466997bc11c31eb5a323225a779fd8f9
+    image: quay.io/ceph/ceph:v20.2.5@sha256:4337ac8ac81d40df136e5eac92ca53bb52360a5e039f3d1f7935e729eb5ef42c
     allowUnsupported: false
   dataDirHostPath: /var/lib/rook
   mon:

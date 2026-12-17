@@ -766,11 +766,10 @@ deploy/overlays/metal-stack/
 │                                    GatewayClass envoy → EnvoyProxy envoy-public,
 │                                    Gateway openstack-gw → one HTTPS listener on *.nip.io
 ├── ceph/                           The Rook operator (#1344), applied in Step 3 under WITH_CEPH=true
-│   ├── kustomization.yaml          Lists the four manifests below; no kind base
+│   ├── kustomization.yaml          Lists the three manifests below; no kind base
 │   ├── namespace.yaml              Namespace rook-ceph, privileged, Gardener opt-out label
 │   ├── source.yaml                 HelmRepository rook-release in flux-system
 │   ├── release.yaml                HelmRelease rook-ceph, chart pinned, CSI off
-│   ├── csi-clientprofile-crd.yaml  CRD clientprofiles.csi.ceph.io, which the operator watches without a CSI operator
 │   └── cluster/                    The Ceph, applied in Step 5 under WITH_CEPH=true
 │       ├── kustomization.yaml      Lists the six manifests below
 │       ├── cluster.yaml            CephCluster rook-ceph: one mon, one mgr, nine OSDs on Block claims
@@ -889,8 +888,8 @@ which Step 1 checks exists.
 | Prometheus rule selector | `release: kube-prometheus-stack` | every PrometheusRule (`ruleSelectorNilUsesHelmValues: false`) |
 | Prometheus memory request and limit | `256Mi`, `512Mi` | `1Gi`, `2Gi` |
 | Grafana dashboards | Keystone Operator | Keystone Operator and Hypervisor Operator |
-| Rook operator (`rook-ceph` chart) | none | `v1.21.0`, pinned, CSI operator off, in the privileged Namespace `rook-ceph` |
-| Ceph image and cluster shape | none | `quay.io/ceph/ceph:v20.2.4` by digest; one mon on 10Gi, one mgr, nine OSDs (three per worker) on 100Gi `volumeMode: Block` claims of the default class |
+| Rook operator (`rook-ceph` chart) | none | `v1.21.4`, pinned, CSI operator off, in the privileged Namespace `rook-ceph` |
+| Ceph image and cluster shape | none | `quay.io/ceph/ceph:v20.2.5` by digest; one mon on 10Gi, one mgr, nine OSDs (three per worker) on 100Gi `volumeMode: Block` claims of the default class |
 | Ceph pools and clients | none | `volumes` and `backups` at two replicas; `client.cinder` and `client.cinder-backup` with rbd caps on their pool and `aes` keys |
 | Ceph key hand-off | none | PushSecrets in `rook-ceph` to `ceph/client-cinder` and `ceph/client-cinder-backup` in OpenBao, ExternalSecrets into `openstack/ceph-client-cinder` and `openstack/ceph-client-cinder-backup` |
 | Ceph toolbox | none | the Deployment `rook-ceph-tools` on the cluster's image |

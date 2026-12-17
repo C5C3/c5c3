@@ -10,10 +10,10 @@
 #   kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph status
 #
 # Copied from deploy/examples/toolbox.yaml of https://github.com/rook/rook at
-# tag v1.21.0 (commit f190ca3b45f131da03641741e9e03b2584cd7d5e), the release
+# tag v1.21.4 (commit 4bc6510881664cc264860f1041cd053c278069bb), the release
 # the HelmRelease of ../release.yaml pins; the file is the same on the branch
 # release-1.21. Four edits:
-#   - the image is the CephCluster's of cluster.yaml, quay.io/ceph/ceph:v20.2.4
+#   - the image is the CephCluster's of cluster.yaml, quay.io/ceph/ceph:v20.2.5
 #     by tag and digest, in place of the floating quay.io/ceph/ceph:v20, so the
 #     CLIs match the daemons and Renovate moves both together;
 #   - the container carries resources, 10m CPU and 64Mi memory requested and
@@ -54,7 +54,7 @@ spec:
       automountServiceAccountToken: false
       containers:
         - name: rook-ceph-tools
-          image: quay.io/ceph/ceph:v20.2.4@sha256:6bb1c8a42fbc0bf87938946990b65174466997bc11c31eb5a323225a779fd8f9
+          image: quay.io/ceph/ceph:v20.2.5@sha256:4337ac8ac81d40df136e5eac92ca53bb52360a5e039f3d1f7935e729eb5ef42c
           command:
             - /bin/bash
             - -c
