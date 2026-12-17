@@ -79,6 +79,9 @@ pkgs.stdenv.mkDerivation {
 
   enableParallelBuilding = true;
   doCheck = true;
+  # libcheck ends a test after 4 s. Some tests generate RSA keys, which takes
+  # longer on a builder that compiles other derivations at the same time.
+  env.CK_TIMEOUT_MULTIPLIER = "15";
 
   installPhase = ''
     runHook preInstall
