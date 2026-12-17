@@ -1,0 +1,231 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Keep the validated token of a request per thread
+
+`setup_app_middleware` in keystone/server/flask/core.py wraps the WSGI
+application in one `AuthContextMiddleware` per process, and every thread
+sends its requests through that instance. `fetch_token` stores the token
+it validated in `self.token`, and `fill_context` reads it back after
+keystonemiddleware has parsed the rendered token. With more than one
+thread per process, a concurrent request can store its own token in
+between. `fill_context` then puts the token of the other request into
+`auth_context['token']` and `token_reference`, and takes the domain, the
+trust and the group ids from it. The user, the project and the roles that
+the policy rules check come from the rendered token of the request
+itself. Between its two statements `fetch_token` has the same gap, a few
+bytecodes wide: there the rendered token would be the other one as well.
+That was not observed.
+
+Upstream reads the token from the instance since a0e9efae7 ("Only
+validate tokens once per request", 2019-03-21, keystone 16.0.0). Launchpad
+bug 1850087 describes the replaced token since 2019-10-28 and has no fix.
+
+The keystone-operator runs four uWSGI threads per process by default since
+C5C3/c5c3#1960. The readers of `auth_context['token']` then act on a token
+of another user. The visible one is
+`POST /v3/users/{user_id}/application_credentials` without `roles`:
+keystone/api/users.py takes the roles of that token, the role check of
+the manager does not find them on the user, and the request answers 400
+"Invalid application credential: Could not find role assignment with
+role: ...". When that check passes, the application credential is created
+with the roles of the other token. In 29.0.0 the other readers are
+keystone/api/credentials.py, os_oauth1.py and trusts.py and the delete of
+an application credential. In 30.0.0 the checks that refuse a delegated
+token (`_block_delegated_token`) read it as well.
+
+In the C5C3/playground cluster (keystone 29.0.0, two processes per pod)
+121 requests answered that 400 between 2026-12-16 16:23 UTC and 2026-12-17
+13:46 UTC. The first came 19 minutes after the change from one thread to
+four was merged. The 30 hours of logs before it have none. The roles in
+the messages belong to other users.
+
+Measured on 2026-12-17 with images built from C5C3/c5c3 main at 4f18a3b9
+and from the same tree with patches 0008 and 0009: one uWSGI process, a
+SQLite database, no shared cache, 90 s. Four threads of an admin list
+their projects, while two threads of a user with the roles member and
+reader create application credentials without `roles`:
+
+                             2026.1        2026.2
+  main, one thread           0 of 32       not run
+  main, four threads         32 of 52      26 of 41
+  patched, four threads      0 of 54       0 of 52
+
+The counts are the creates that answered 400. Each of the other creates
+got the roles member and reader. The user's calls to GET /v3/users, which
+needs an admin, answered 403 in every run.
+
+The patch keeps the token in a `threading.local` of the middleware
+instance. A uWSGI thread serves one request at a time, so this is the
+token of the current request. `token` stays an attribute of the
+middleware, as a property, and the code that reads and sets it does not
+change. `process_request` drops the token first, so that the thread does
+not hold the token of its previous request while it serves one without a
+token. The token cannot travel on the request object instead:
+keystonemiddleware calls `fetch_token` with the token string only.
+
+Not covered: `RBACEnforcer._enforcer` in
+keystone/common/rbac_enforcer/enforcer.py publishes the policy enforcer
+before it registers the rules. A request that reaches a new process in
+that moment is refused with 403. barbican has the same defect, which
+patches/barbican/2026.1/0011 fixes.
+
+Tests: no upstream test moves, because every test sends its requests from
+one thread. The patch adds two tests to `AuthContextMiddlewareTest` in
+keystone/tests/unit/test_middleware.py:
+test_concurrent_requests_keep_their_own_token sends the requests of two
+users through one middleware and holds both with a barrier until each has
+validated its token, and test_token_is_dropped_when_the_next_request_starts
+sends a request without a token after one with a token. With only the test
+hunk applied, both fail.
+
+Proof: test_request_token_per_thread_patch_applied in
+tests/container-images/verify_keystone.sh sends two overlapping requests
+through one middleware of the built image and asserts that each ends up
+with its own token.
+
+The two files are the same in keystone 29.0.0 and 30.0.0 where the patch
+changes them. The twins under patches/keystone/2026.1/ and
+patches/keystone/2026.2/ differ in an index line and in their Applies-to
+line.
+
+Applies to keystone 29.0.0 (2026.1).
+
+Upstream status: not yet proposed. Reported as
+https://bugs.launchpad.net/keystone/+bug/1850087.
+
+diff --git a/keystone/server/flask/request_processing/middleware/auth_context.py b/keystone/server/flask/request_processing/middleware/auth_context.py
+index 2705ef1f0..40e06b18c 100644
+--- a/keystone/server/flask/request_processing/middleware/auth_context.py
++++ b/keystone/server/flask/request_processing/middleware/auth_context.py
+@@ -14,6 +14,7 @@
+ import functools
+ import http.client
+ import re
++import threading
+ import wsgiref.util
+ 
+ from keystonemiddleware import auth_token
+@@ -249,7 +250,19 @@ class AuthContextMiddleware(
+ 
+     def __init__(self, app):
+         super().__init__(app, log=LOG, service_type='identity')
+-        self.token = None
++        # NOTE: One instance serves every request of the process. The
++        # validated token belongs to one request, so it is kept per thread:
++        # on the instance, a concurrent request would replace it between
++        # fetch_token and fill_context.
++        self._local = threading.local()
++
++    @property
++    def token(self):
++        return getattr(self._local, 'token', None)
++
++    @token.setter
++    def token(self, value):
++        self._local.token = value
+ 
+     def fetch_token(self, token, **kwargs):
+         try:
+@@ -352,6 +365,8 @@ class AuthContextMiddleware(
+ 
+     @middleware_exceptions
+     def process_request(self, request):
++        # The thread may still hold the token of the request it served before.
++        self.token = None
+         context_env = request.environ.get(CONTEXT_ENV, {})
+ 
+         # NOTE(notmorgan): This code is merged over from the admin token
+diff --git a/keystone/tests/unit/test_middleware.py b/keystone/tests/unit/test_middleware.py
+index 4031d3044..fd346e3d0 100644
+--- a/keystone/tests/unit/test_middleware.py
++++ b/keystone/tests/unit/test_middleware.py
+@@ -12,9 +12,11 @@
+ # License for the specific language governing permissions and limitations
+ # under the License.
+ 
++import concurrent.futures
+ import copy
+ import hashlib
+ import http.client
++import threading
+ import typing as ty
+ from unittest import mock
+ import uuid
+@@ -27,6 +29,7 @@ from keystone.auth import core as auth_core
+ from keystone.common import authorization
+ from keystone.common import context as keystone_context
+ from keystone.common import provider_api
++from keystone.common import render_token
+ from keystone.common import tokenless_auth
+ import keystone.conf
+ from keystone import exception
+@@ -786,6 +789,68 @@ class AuthContextMiddlewareTest(
+             )
+             token_mock.assert_called_once()
+ 
++    def _issue_unscoped_token(self, user_id):
++        return PROVIDERS.token_provider_api.issue_token(user_id, ['password'])
++
++    def test_concurrent_requests_keep_their_own_token(self):
++        # One middleware instance serves every thread of a process. Two
++        # requests of different users overlap so that both have validated
++        # their token before either of them builds its auth context.
++        other_user = unit.create_user(
++            PROVIDERS.identity_api, domain_id=self.domain_id
++        )
++        tokens = {}
++        for user_id in (self.user['id'], other_user['id']):
++            token = self._issue_unscoped_token(user_id)
++            # Rendering loads what the token refers to, so the two threads
++            # below do not use the database.
++            render_token.render_token_response_from_model(token)
++            tokens[token.id] = token
++
++        both_validated = threading.Barrier(len(tokens), timeout=60)
++
++        class _Overlapping(self.MIDDLEWARE_CLASS):
++            def fill_context(self, request):
++                both_validated.wait()
++                super().fill_context(request)
++
++        middleware = _Overlapping(self._application())
++
++        def send_request(token_id):
++            headers = {authorization.AUTH_TOKEN_HEADER: token_id}
++            return self._generate_app_response(
++                middleware, headers=headers
++            ).request.environ
++
++        with mock.patch.object(
++            PROVIDERS.token_provider_api,
++            'validate_token',
++            side_effect=lambda token_id, **kwargs: tokens[token_id],
++        ):
++            with concurrent.futures.ThreadPoolExecutor(len(tokens)) as pool:
++                environs = list(pool.map(send_request, tokens))
++
++        for token, environ in zip(tokens.values(), environs):
++            context = environ[authorization.AUTH_CONTEXT_ENV]
++            self.assertEqual(token.user_id, context['user_id'])
++            self.assertEqual(token.user_id, context['token'].user_id)
++            reference = environ[
++                keystone_context.REQUEST_CONTEXT_ENV
++            ].token_reference
++            self.assertEqual(token.user_id, reference['token']['user']['id'])
++
++    def test_token_is_dropped_when_the_next_request_starts(self):
++        token = self._issue_unscoped_token(self.user['id'])
++        middleware = self.MIDDLEWARE_CLASS(self._application())
++        self._generate_app_response(
++            middleware, headers={authorization.AUTH_TOKEN_HEADER: token.id}
++        )
++        self.assertEqual(token.id, middleware.token.id)
++
++        # A request without a token, such as a login, on the same thread.
++        self._generate_app_response(middleware)
++        self.assertIsNone(middleware.token)
++
+     def test_lost_database_during_validation_answers_503(self):
+         self.useFixture(
+             fixtures.MockPatchObject(

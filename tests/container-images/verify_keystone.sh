@@ -660,6 +660,97 @@ print("%s %s" % (rows[0]["expand_head"], rows[0]["contract_head"]) if rows
   assert_eq "the heads equal the preflight's releases row of Keystone $major" "$expected" "$heads"
 }
 
+# --- Test 13: two concurrent requests keep their own token ---
+test_request_token_per_thread_patch_applied() {
+  echo "Test: two concurrent requests build their auth context from their own token"
+  # Proves the image build applied
+  # patches/keystone/<release>/0008-keep-the-validated-token-of-a-request-per-thread.patch
+  # (Launchpad bug 1850087). Upstream keeps the validated token on the
+  # AuthContextMiddleware instance, which all uWSGI threads of a process
+  # share. Two requests go through one instance here, and a barrier lets
+  # both validate their token before either builds its auth context: the
+  # patched image gives each request its own token, an unpatched image gives
+  # both the token validated last. The validation and the rendering of the
+  # token are mocked, so neither a database nor a configuration file is
+  # needed. Stderr is echoed on failure so the reason is named.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import sys
+import threading
+import types
+from concurrent import futures
+from unittest import mock
+
+import webob
+
+import keystone.conf
+from keystone.common import authorization
+from keystone.common import context
+from keystone.server.flask.request_processing.middleware import auth_context
+
+keystone.conf.configure()
+keystone.conf.CONF([], project="keystone", default_config_files=[],
+                   default_config_dirs=[])
+
+
+def validate_token(token_id, **kwargs):
+    return types.SimpleNamespace(
+        id=token_id, methods=["password"], domain_scoped=False,
+        oauth_scoped=False, trust_scoped=False, is_federated=False)
+
+
+def render(token):
+    return {"token": {
+        "methods": token.methods,
+        "user": {"id": token.id, "name": token.id,
+                 "domain": {"id": "default", "name": "Default"}},
+        "issued_at": "2026-01-01T00:00:00.000000Z",
+        "expires_at": "2999-01-01T00:00:00.000000Z"}}
+
+
+both_validated = threading.Barrier(2, timeout=30)
+
+
+class Overlapping(auth_context.AuthContextMiddleware):
+    token_provider_api = types.SimpleNamespace(validate_token=validate_token)
+
+    def fill_context(self, request):
+        both_validated.wait()
+        super().fill_context(request)
+
+
+def app(environ, start_response):
+    start_response("200 OK", [])
+    return [b""]
+
+
+middleware = Overlapping(app)
+
+
+def send_request(token_id):
+    request = webob.Request.blank("/v3", headers={"X-Auth-Token": token_id})
+    response = request.get_response(middleware)
+    if response.status_int != 200:
+        sys.exit("a request answered %s" % response.status)
+    reference = request.environ[context.REQUEST_CONTEXT_ENV].token_reference
+    return (request.environ[authorization.AUTH_CONTEXT_ENV]["token"].id,
+            reference["token"]["user"]["id"])
+
+
+with mock.patch.object(auth_context.render_token,
+                       "render_token_response_from_model", render):
+    with futures.ThreadPoolExecutor(2) as pool:
+        seen = list(pool.map(send_request, ("one", "two")))
+if seen != [("one", "one"), ("two", "two")]:
+    sys.exit("the requests of the tokens one and two got the tokens %s: a "
+             "concurrent request replaces the token" % seen)' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "each concurrent request keeps its own token" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -687,6 +778,8 @@ echo ""
 test_limit_write_retry_patch_applied
 echo ""
 test_schema_heads_match_preflight
+echo ""
+test_request_token_per_thread_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
