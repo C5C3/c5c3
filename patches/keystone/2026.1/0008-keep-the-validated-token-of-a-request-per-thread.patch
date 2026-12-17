@@ -89,7 +89,7 @@ changes them. The twins under patches/keystone/2026.1/ and
 patches/keystone/2026.2/ differ in an index line and in their Applies-to
 line.
 
-Applies to keystone 29.0.0 (2026.1).
+Applies to keystone 29.1.0 (2026.1).
 
 Upstream status: not yet proposed. Reported as
 https://bugs.launchpad.net/keystone/+bug/1850087.

@@ -5,11 +5,11 @@
 # Git refs for OpenStack components (tags, branches, or commit SHAs).
 # This file is the single source of truth for what version is built per release.
 # Adding a new component is a single-line addition.
-keystone: "29.0.0"
-horizon: "25.7.0"
+keystone: "29.1.0"
+horizon: "25.7.3"
 glance: "32.0.0"
 placement: "15.0.0"
 barbican: "22.0.0"
-neutron: "28.0.1"
-cinder: "28.0.0"
-nova: "33.0.0"
+neutron: "28.0.2"
+cinder: "28.3.0"
+nova: "33.1.0"

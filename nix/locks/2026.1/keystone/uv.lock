@@ -180,7 +180,7 @@ constraints = [
     { name = "kuryr-lib", specifier = "==3.4.1" },
     { name = "lark", specifier = "==1.3.1" },
     { name = "ldappool", specifier = "==3.0.0" },
-    { name = "lhafile", specifier = "==0.3.1" },
+    { name = "lhafile", specifier = "==0.4.1" },
     { name = "librt", specifier = "==0.8.1" },
     { name = "libsass", specifier = "==0.23.0" },
     { name = "libvirt-python", specifier = "==12.0.0" },
@@ -830,7 +830,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography" },
-    { name = "keystone", extras = ["ldap"], git = "https://github.com/openstack/keystone?rev=3526925ae34a66e626bec985628a421a7694168e" },
+    { name = "keystone", extras = ["ldap"], git = "https://github.com/openstack/keystone?rev=b3512f0b7bf91989e0159f5a18391a81174e344c" },
     { name = "pymemcache" },
     { name = "pymysql" },
     { name = "python-memcached" },
@@ -1184,8 +1184,8 @@ wheels = [
 
 [[package]]
 name = "keystone"
-version = "29.0.0"
-source = { git = "https://github.com/openstack/keystone?rev=3526925ae34a66e626bec985628a421a7694168e#3526925ae34a66e626bec985628a421a7694168e" }
+version = "29.1.0"
+source = { git = "https://github.com/openstack/keystone?rev=b3512f0b7bf91989e0159f5a18391a81174e344c#b3512f0b7bf91989e0159f5a18391a81174e344c" }
 dependencies = [
     { name = "bcrypt" },
     { name = "cryptography" },

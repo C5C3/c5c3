@@ -1,7 +1,7 @@
 {
-  "ref": "29.0.0",
-  "rev": "3526925ae34a66e626bec985628a421a7694168e",
-  "hash": "sha256-QrbLn7uH/BrKM6jhFjQ2fIGeA1O2BOo6sLsTvPAT21E=",
+  "ref": "29.1.0",
+  "rev": "b3512f0b7bf91989e0159f5a18391a81174e344c",
+  "hash": "sha256-LaDYGaMuWt9D5ilfQ5st6k7z0p6eWWLMv+dhbK4lrjM=",
   "project": "keystone",
   "patches": [
     "patches/keystone/2026.1/0001-expand-implied-roles-in-linear-time-and-look-up-each-role-once.patch",

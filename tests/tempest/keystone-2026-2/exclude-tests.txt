@@ -18,7 +18,7 @@ keystone_tempest_plugin\.tests\..*federation
 keystone_tempest_plugin\.tests\..*oauth2
 
 # The RBAC groups keystone-2026-1/exclude-tests.txt carries (#480
-# test_identity_update_domain and test_endpoint, #1127 test_ec2_credential)
-# are not excluded here, so the first 2026.2 run shows what
-# keystone-tempest-plugin 0.22.0 does against keystone 30.0.0. If that run
+# test_identity_update_domain and test_endpoint) are not excluded here, so the
+# first 2026.2 run shows what keystone-tempest-plugin does against keystone
+# 30.0.0. If that run
 # fails them, copy the groups back with their tracked-by/re-evaluate-on lines.

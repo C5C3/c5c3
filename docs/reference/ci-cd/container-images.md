@@ -105,8 +105,8 @@ with `timeout = 1`, and the session is built with `timeout=None` without the
 option. Upstream status: not submitted.
 
 **Library patch:** the tempest image carries
-`nix/lib/patches/keystone-tempest-plugin-0.22.0-register-test-cleanups.patch`,
-which `nix/lib/python-env.nix` applies to the keystone-tempest-plugin 0.22.0 of
+`nix/lib/patches/keystone-tempest-plugin-0.23.0-register-test-cleanups.patch`,
+which `nix/lib/python-env.nix` applies to the keystone-tempest-plugin 0.23.0 of
 both tempest locks
 ([Nix Image Build](./nix-image-build.md#python-environments-and-locks)).
 The plugin's RBAC and federation tests create objects with the system-admin
@@ -681,7 +681,7 @@ and `openstack_dashboard/defaults.py`. `get_session` passes it as `timeout`
 unless the caller gave one, and every session and client constructor passes it
 as `timeout`. The Glance client gets the argument only when the setting is not
 `None`, because glanceclient takes no `None`. The 2026.1 patch also covers the
-neutronclient of 25.7.0, and the 2026.2 patch the second Nova session
+neutronclient of 25.7.3, and the 2026.2 patch the second Nova session
 (`computeclient`) of 27.0.0. The horizon-operator renders
 `OPENSTACK_REQUEST_TIMEOUT = 30`; Django ignores a setting no code reads, so the
 key is inert against an image without the patch. No upstream test pins the
@@ -1708,13 +1708,13 @@ bash tests/container-images/verify_barbican.sh barbican:2026.1
 `nix/locks/<release>/neutron/`
 
 The image ships no WSGI entry script. No release ships a `neutron-server`
-script. `neutron/wsgi/api.py` is byte-identical at 28.0.1 (2026.1) apart from
+script. `neutron/wsgi/api.py` is byte-identical at 28.0.2 (2026.1) apart from
 one argument 29.0.0 (2026.2) adds, `prog='neutron-api'`, to the `boot_server`
 call. Both tags bind a module-level `application` inside a `threading.Lock()`
 block, so the neutron-operator launches uWSGI with `--module neutron.wsgi.api`
 and lets the process find its configuration through the
 `OS_NEUTRON_CONFIG_DIR` and `OS_NEUTRON_CONFIG_FILES` environment variables.
-The venv carries the console scripts declared in `pyproject.toml` (28.0.1):
+The venv carries the console scripts declared in `pyproject.toml` (28.0.2):
 `neutron-db-manage`, `neutron-status`, `neutron-periodic-workers`,
 `neutron-ovn-maintenance-worker`, `neutron-ovn-metadata-agent` and
 `neutron-ovn-db-sync-util`.
@@ -1869,17 +1869,17 @@ bash tests/container-images/verify_neutron.sh neutron:2026.1
 **Location:** `images/cinder/image.nix`, built from the lock
 `nix/locks/<release>/cinder/`
 
-The image ships no WSGI entry script. `cinder/wsgi/api.py` is byte-identical at 28.0.0
-(2026.1) and 29.0.0 (2026.2), and both tags bind a
+The image ships no WSGI entry script. `cinder/wsgi/api.py` is byte-identical at 28.3.0
+(2026.1) and 29.3.0 (2026.2), and both tags bind a
 module-level `application` inside a `threading.Lock()` block. The
 cinder-operator launches uWSGI with
 `--module cinder.wsgi.api:application` and `--pyargv "--config-dir <dir>"`,
 because `initialize_application()` reads `CONF(sys.argv[1:])`.
 
 The venv carries the nine console scripts declared in `pyproject.toml`
-(28.0.0): `cinder-api`, `cinder-backup`, `cinder-manage`, `cinder-rootwrap`,
+(28.3.0): `cinder-api`, `cinder-backup`, `cinder-manage`, `cinder-rootwrap`,
 `cinder-rtstool`, `cinder-scheduler`, `cinder-status`, `cinder-volume` and
-`cinder-volume-usage-audit`; at 29.0.0 it carries the `s3`, `gcs` and `swift`
+`cinder-volume-usage-audit`; at 29.3.0 it carries the `s3`, `gcs` and `swift`
 extras of `releases/2026.2/extra-packages.yaml`. `image.nix` adds the five
 state directories under `/var/lib/cinder`, empty and owned by UID/GID 42424
 together with `/var/lib/cinder` itself, and installs `cinder-amqp-ready` at
@@ -1889,7 +1889,7 @@ together with `/var/lib/cinder` itself, and installs `cinder-amqp-ready` at
 The image stays config-free. The package data files `api-paste.ini`,
 `resource_filters.json`, `rootwrap.conf` and `rootwrap.d/volume.filters` are
 installed under `/var/lib/openstack/etc/cinder/` at both tags, declared under
-`[tool.setuptools.data-files]` in `pyproject.toml` at 28.0.0 and 29.0.0.
+`[tool.setuptools.data-files]` in `pyproject.toml` at 28.3.0 and 29.3.0.
 Nothing in `images/cinder/image.nix` copies `etc/cinder/` by hand, and the contract script asserts the four files. The
 cinder-operator points `api_paste_config` and `resource_query_filters_file` at
 those absolute paths.
@@ -1999,7 +1999,7 @@ wrappers are finalized on the test's own thread while the pool still answers.
 The suite takes about 13 % longer (448 s against 397 s on four cores), and the
 patches change nothing at runtime. For 2026.1, `0003` stays, because the
 cleanup does not collect the garbage of tests that never start the pool.
-Upstream status: not yet proposed for 28.0.0 or 29.0.0.
+Upstream status: not yet proposed for 28.3.0 or 29.3.0.
 
 `patches/cinder/2026.1/0004-scheduler-fall-back-to-the-service-registry-for-backup-hosts.patch`
 and its 2026.2 twin
@@ -2241,7 +2241,7 @@ bash tests/container-images/verify_cinder.sh cinder:2026.1
 from the lock `nix/locks/<release>/nova/`
 
 The image carries the noVNC console assets `nova-novncproxy` serves. It is
-built from nova 33.0.0 (2026.1) and 34.0.0 (2026.2) and ships no WSGI entry
+built from nova 33.1.0 (2026.1) and 34.1.0 (2026.2) and ships no WSGI entry
 script. The nova-operator
 of issue #1017 launches uWSGI on the module paths
 `nova.wsgi.osapi_compute:application` for the compute API and
@@ -2249,12 +2249,12 @@ of issue #1017 launches uWSGI on the module paths
 configuration through `OS_NOVA_CONFIG_DIR` and `OS_NOVA_CONFIG_FILES`
 (decision D1 of issue #1014). Both modules build their application at import
 time through `wsgi_app.init_application`, so importing either one inside a
-bare image raises `ConfigFilesNotFoundError`. At 33.0.0 both also call
+bare image raises `ConfigFilesNotFoundError`. At 33.1.0 both also call
 `monkey_patch.patch(backend='threading')` at import.
 
 The venv carries `pyroute2`, the one `pip_packages` entry of the 2026.2
 release, and the eleven console scripts declared in `[project.scripts]` of
-`pyproject.toml` (33.0.0): `nova-compute`, `nova-conductor`, `nova-manage`,
+`pyproject.toml` (33.1.0): `nova-compute`, `nova-conductor`, `nova-manage`,
 `nova-novncproxy`, `nova-policy`, `nova-rootwrap`, `nova-rootwrap-daemon`,
 `nova-scheduler`, `nova-serialproxy`, `nova-spicehtml5proxy` and
 `nova-status`. `image.nix` adds `openssl` (see the runtime packages below),
@@ -2266,7 +2266,7 @@ the noVNC tree at `/usr/share/novnc`, the two state directories under
 The image stays config-free. The package data files `api-paste.ini`,
 `rootwrap.conf` and `rootwrap.d/compute.filters` are installed under
 `/var/lib/openstack/etc/nova/` at both tags, declared under
-`[tool.setuptools.data-files]` in `pyproject.toml` at 33.0.0 and 34.0.0.
+`[tool.setuptools.data-files]` in `pyproject.toml` at 33.1.0 and 34.1.0.
 `api-paste.ini` and `rootwrap.conf` are byte-identical at both tags.
 Nothing in `images/nova/image.nix` copies `etc/nova/` by hand, and the
 contract script asserts the three files.
@@ -2515,7 +2515,7 @@ yet proposed.
 **Unit tests:** nova ships a `.stestr.conf`, so `nix/lib/service-tests.nix`
 runs its suite under stestr. It sets
 `OS_NOVA_DISABLE_EVENTLET_PATCHING=False` for every service, the value nova's
-tox py3 env uses: at 33.0.0 `nova/cmd/scheduler.py` selects the threading
+tox py3 env uses: at 33.1.0 `nova/cmd/scheduler.py` selects the threading
 backend at import while `nova/tests/unit/__init__.py` has already selected
 eventlet, and oslo.service raises `BackendAlreadySelected` during stestr
 discovery, before any exclude list applies. The other services ignore the
@@ -2583,7 +2583,7 @@ bash tests/container-images/verify_nova.sh nova:2026.1
 with its `nova-compute` dependency group
 
 nova-compute runs from this image on a compute cluster's hypervisor nodes. It
-is built from nova's own lock (33.0.0 for 2026.1, 34.0.0 for 2026.2), so
+is built from nova's own lock (33.1.0 for 2026.1, 34.1.0 for 2026.2), so
 `nova-compute:2026.1` and `nova:2026.1` carry the same nova with the same
 patches and constraints, and it is published under the same four tags as
 `ghcr.io/c5c3/nova` (see

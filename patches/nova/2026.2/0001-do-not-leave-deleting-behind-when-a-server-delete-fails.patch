@@ -35,7 +35,7 @@ test_delete_failed_local_delete_clears_task_state fails without it.
 Proof: tests/container-images/verify_nova.sh asserts in the built image that
 a local delete that fails with AllocationDeleteFailed leaves no task state.
 
-Applies to nova 34.0.0 (2026.2).
+Applies to nova 34.1.0 (2026.2).
 
 Upstream status: not yet proposed.
 

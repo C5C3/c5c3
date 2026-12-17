@@ -180,7 +180,7 @@ constraints = [
     { name = "kuryr-lib", specifier = "==3.4.1" },
     { name = "lark", specifier = "==1.3.1" },
     { name = "ldappool", specifier = "==3.0.0" },
-    { name = "lhafile", specifier = "==0.3.1" },
+    { name = "lhafile", specifier = "==0.4.1" },
     { name = "librt", specifier = "==0.8.1" },
     { name = "libsass", specifier = "==0.23.0" },
     { name = "libvirt-python", specifier = "==12.0.0" },
@@ -718,7 +718,7 @@ test = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography" },
-    { name = "horizon", git = "https://github.com/openstack/horizon?rev=b3b26bad6e3cc6727fd1d07f8b1871404d70b708" },
+    { name = "horizon", git = "https://github.com/openstack/horizon?rev=0a4439556517cf67be0aa949b6551a14e409af75" },
     { name = "oslo-log" },
     { name = "pymemcache" },
     { name = "pymysql" },
@@ -889,19 +889,6 @@ wheels = [
 ]
 
 [[package]]
-name = "enmerkar"
-version = "0.7.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "babel" },
-    { name = "django" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/8f/6e/3930a6a285fbb350bdaf648569febeaf96ddb5813aa76c608000f73bc636/enmerkar-0.7.1.tar.gz", hash = "sha256:a4a6c859b4ed293deee40ff61d6695b3ff7bc153770a1799f2be872181282e00", size = 25059, upload-time = "2019-12-02T15:16:23.744Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/e4/89a23164cf125d336d932b1bccca185e0563ac972027e86ed87360a1f78e/enmerkar-0.7.1-py3-none-any.whl", hash = "sha256:ba5a79e022963580c994ce8f4fe8477d574159adbe86e5271b1a3d4127b8794d", size = 12520, upload-time = "2019-12-02T15:16:22.372Z" },
-]
-
-[[package]]
 name = "fasteners"
 version = "0.20"
 source = { registry = "https://pypi.org/simple" }
@@ -981,14 +968,13 @@ wheels = [
 
 [[package]]
 name = "horizon"
-version = "25.7.0"
-source = { git = "https://github.com/openstack/horizon?rev=b3b26bad6e3cc6727fd1d07f8b1871404d70b708#b3b26bad6e3cc6727fd1d07f8b1871404d70b708" }
+version = "25.7.3"
+source = { git = "https://github.com/openstack/horizon?rev=0a4439556517cf67be0aa949b6551a14e409af75#0a4439556517cf67be0aa949b6551a14e409af75" }
 dependencies = [
     { name = "babel" },
     { name = "django" },
     { name = "django-compressor" },
     { name = "django-debreach" },
-    { name = "enmerkar" },
     { name = "futurist" },
     { name = "iso8601" },
     { name = "keystoneauth1" },

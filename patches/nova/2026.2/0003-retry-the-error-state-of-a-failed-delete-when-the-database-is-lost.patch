@@ -77,7 +77,7 @@ Proof: tests/container-images/verify_nova.sh asserts in the built image that
 a delete whose first error write meets a lost database ends in ERROR with no
 task state and raises the delete's own error.
 
-Applies to nova 34.0.0 (2026.2).
+Applies to nova 34.1.0 (2026.2).
 
 Upstream status: not yet proposed.
 

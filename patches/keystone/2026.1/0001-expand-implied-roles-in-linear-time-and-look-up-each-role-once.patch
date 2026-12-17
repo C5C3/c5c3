@@ -70,7 +70,7 @@ asserts against the built image, with a mocked role API, that expanding
 stripping the domain roles calls get_role once per role and never calls
 list_roles_from_ids.
 
-Applies to keystone 29.0.0 (2026.1).
+Applies to keystone 29.1.0 (2026.1).
 
 Upstream status: not yet proposed.
 

@@ -153,7 +153,7 @@ test_cirros_image_present() {
 # --- Test 13: keystone-tempest-plugin carries the cleanups of #1840 ---
 test_keystone_plugin_registers_cleanups() {
   echo "Test: keystone-tempest-plugin registers the cleanups of its patch"
-  # nix/lib/patches/keystone-tempest-plugin-0.22.0-register-test-cleanups.patch
+  # nix/lib/patches/keystone-tempest-plugin-0.23.0-register-test-cleanups.patch
   # registers cleanups at 17 places, one hunk each. For each hunk, the source
   # of the class's method, with every run of whitespace collapsed to one space,
   # must hold a text the unpatched method lacks: addCleanup( where the method
@@ -162,7 +162,7 @@ test_keystone_plugin_registers_cleanups() {
   # way, the text must occur twice. The files are parsed with ast; no test
   # module is imported.
   local program output hunks n line description result exit_code=0
-  hunks=$(grep -c '^@@ ' "$SCRIPT_DIR/../../nix/lib/patches/keystone-tempest-plugin-0.22.0-register-test-cleanups.patch")
+  hunks=$(grep -c '^@@ ' "$SCRIPT_DIR/../../nix/lib/patches/keystone-tempest-plugin-0.23.0-register-test-cleanups.patch")
   program=$(cat <<'PY'
 import ast
 import importlib.util

@@ -41,7 +41,7 @@ test driver never calls set_nas_security_options, so
 _execute_as_root keeps its constructor default True and the or
 yields True. The patch therefore carries no test hunk.
 
-Applies to cinder 28.0.0 (2026.1).
+Applies to cinder 28.3.0 (2026.1).
 
 Upstream status: not yet proposed.
 

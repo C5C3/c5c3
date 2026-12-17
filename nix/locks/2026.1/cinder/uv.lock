@@ -180,7 +180,7 @@ constraints = [
     { name = "kuryr-lib", specifier = "==3.4.1" },
     { name = "lark", specifier = "==1.3.1" },
     { name = "ldappool", specifier = "==3.0.0" },
-    { name = "lhafile", specifier = "==0.3.1" },
+    { name = "lhafile", specifier = "==0.4.1" },
     { name = "librt", specifier = "==0.8.1" },
     { name = "libsass", specifier = "==0.23.0" },
     { name = "libvirt-python", specifier = "==12.0.0" },
@@ -773,8 +773,8 @@ wheels = [
 
 [[package]]
 name = "cinder"
-version = "28.0.0"
-source = { git = "https://github.com/openstack/cinder?rev=e83f4cba8722dc06ab7396ce2239a272b0345da8#e83f4cba8722dc06ab7396ce2239a272b0345da8" }
+version = "28.3.0"
+source = { git = "https://github.com/openstack/cinder?rev=dbd8f7a367430b8ac32d1bf89ea99b9dda468ec5#dbd8f7a367430b8ac32d1bf89ea99b9dda468ec5" }
 dependencies = [
     { name = "boto3" },
     { name = "cachetools" },
@@ -902,7 +902,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "cinder", git = "https://github.com/openstack/cinder?rev=e83f4cba8722dc06ab7396ce2239a272b0345da8" },
+    { name = "cinder", git = "https://github.com/openstack/cinder?rev=dbd8f7a367430b8ac32d1bf89ea99b9dda468ec5" },
     { name = "cryptography" },
     { name = "pymemcache" },
     { name = "pymysql" },

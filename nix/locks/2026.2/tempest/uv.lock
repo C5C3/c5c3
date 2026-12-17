@@ -191,7 +191,7 @@ constraints = [
     { name = "kuryr-lib", specifier = "==3.5.0" },
     { name = "lark", specifier = "==1.3.1" },
     { name = "ldappool", specifier = "==3.0.0" },
-    { name = "lhafile", specifier = "==0.3.1" },
+    { name = "lhafile", specifier = "==0.4.1" },
     { name = "libsass", specifier = "==0.23.0" },
     { name = "libvirt-python", specifier = "==12.6.0" },
     { name = "logbook", specifier = "==1.10.1" },
@@ -627,7 +627,7 @@ wheels = [
 
 [[package]]
 name = "barbican-tempest-plugin"
-version = "4.6.0"
+version = "4.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
@@ -636,9 +636,9 @@ dependencies = [
     { name = "pbr" },
     { name = "tempest" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/05/3d/ee92ea4e3cf31b33526b9d6c9678bb01f7dcc0efc8d20b87fd9eba76e7f1/barbican_tempest_plugin-4.6.0.tar.gz", hash = "sha256:8006c8de2f82edfc5a1cd194db9e317bcfd3031b1ebbe181ec5ea326820331c8", size = 47674, upload-time = "2026-09-22T16:16:53.119Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a2/5d/2cc1084e1a1a49d28f4ab7abfaaf59b887fa902809095c40f8b6e3853b20/barbican_tempest_plugin-4.7.0.tar.gz", hash = "sha256:e2204376601dcf63b6080552d1a6b8dae7276d4ebb3945d3ff8b41ab4553dae5", size = 47751, upload-time = "2026-11-12T15:32:51.276Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1c/25/dbd40bf5b0ec2f5e8c74bb6f4ab41e49209b00ea10f34415288ce989cfb4/barbican_tempest_plugin-4.6.0-py3-none-any.whl", hash = "sha256:942fe1fe8dce455fc42cb16f483dd0d7e4772e775db40b879c50237d126203ea", size = 75405, upload-time = "2026-09-22T16:16:51.897Z" },
+    { url = "https://files.pythonhosted.org/packages/04/40/735c71fac860d7df220d32de1213c2adc63f5fdd544191099c23e89eb13b/barbican_tempest_plugin-4.7.0-py3-none-any.whl", hash = "sha256:b30add4c3e7e03cb13f019e2bb9c3919630e951729ec93613f6ef56f3e504b13", size = 75405, upload-time = "2026-11-12T15:32:50.246Z" },
 ]
 
 [[package]]
@@ -832,13 +832,13 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "barbican-tempest-plugin", specifier = "==4.6.0" },
+    { name = "barbican-tempest-plugin", specifier = "==4.7.0" },
     { name = "cinder-tempest-plugin", specifier = "==1.23.0" },
     { name = "cryptography" },
     { name = "defusedxml" },
     { name = "junitxml" },
-    { name = "keystone-tempest-plugin", specifier = "==0.22.0" },
-    { name = "neutron-tempest-plugin", specifier = "==3.3.0" },
+    { name = "keystone-tempest-plugin", specifier = "==0.23.0" },
+    { name = "neutron-tempest-plugin", specifier = "==3.4.0" },
     { name = "osc-placement" },
     { name = "pymemcache" },
     { name = "pymysql" },
@@ -1105,7 +1105,7 @@ sdist = { url = "https://files.pythonhosted.org/packages/86/df/bdf6f8d13a62b7e70
 
 [[package]]
 name = "keystone-tempest-plugin"
-version = "0.22.0"
+version = "0.23.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "keystoneauth1" },
@@ -1116,9 +1116,9 @@ dependencies = [
     { name = "tempest" },
     { name = "testtools" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/1e/36/71858097bac9f1dbab02994c5b95d3c013c0e54b7fcba96e1b1eb746a911/keystone_tempest_plugin-0.22.0.tar.gz", hash = "sha256:8d6e8a4301aedf8b33e7f9e04de701dec278e0126ef06bcd9d64315fe6830b9d", size = 76976, upload-time = "2026-09-22T16:33:18.672Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5a/d8/bc866a005ff663127c246a9122e977a2319d56d09869720235b38a7c5ad3/keystone_tempest_plugin-0.23.0.tar.gz", hash = "sha256:25810bbe41e41470eeb75d6c2afc2717972c0388aba0e10c56ecc24904bf7a51", size = 76680, upload-time = "2026-11-12T15:41:31.345Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bb/82/5d45ceeb7f308c407c8c6ad21a58adb432723647219b45776016002eb676/keystone_tempest_plugin-0.22.0-py3-none-any.whl", hash = "sha256:cfff4f60525a01490398e55965821dd98003d3b8e08c00b8462cb1a86cc3bec3", size = 116401, upload-time = "2026-09-22T16:33:17.571Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/af/2f19dc6e09b68042da448cff174f9f1934408aa0b38270fbd1001ce6ecc1/keystone_tempest_plugin-0.23.0-py3-none-any.whl", hash = "sha256:757c71fca997d0d19521fca0cf68ca46903dd7b19c0b4a341da611908623585f", size = 116085, upload-time = "2026-11-12T15:41:30.238Z" },
 ]
 
 [[package]]
@@ -1308,7 +1308,7 @@ wheels = [
 
 [[package]]
 name = "neutron-tempest-plugin"
-version = "3.3.0"
+version = "3.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "ddt" },
@@ -1328,9 +1328,9 @@ dependencies = [
     { name = "tenacity" },
     { name = "testtools" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/aa/49/bbfec4251e8717f8cf005ca073fe6a3a9d223dd03440be3a8b180dbb15ab/neutron_tempest_plugin-3.3.0.tar.gz", hash = "sha256:6eb90fe4d547fb1ef1ad7e81561b90291d2393883714a0f1cb3ba0e7c82dc09f", size = 354229, upload-time = "2026-09-15T08:59:17.75Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d5/18/5338ac9ebdeeb5dfeb1bd7a1440b2add66240cfbb184afa81e1eddf4d400/neutron_tempest_plugin-3.4.0.tar.gz", hash = "sha256:9bfc42400d2280c6584f54d756b2baeff0ff1255d14720de01bf33eceb85313e", size = 358576, upload-time = "2026-11-17T16:44:10.658Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cd/cb/4dcb86462727a5c5c1e172d9ec149cb9413835b595beef4494703754d0bd/neutron_tempest_plugin-3.3.0-py3-none-any.whl", hash = "sha256:7d3a29492f1bfe438d987f80de68c1398217b9c0d64470195c06e489588b56fc", size = 447763, upload-time = "2026-09-15T08:59:16.557Z" },
+    { url = "https://files.pythonhosted.org/packages/d9/c4/bc16cb6fe801abde4d5413df6c3077c8a1d9cfc1bf28e36b85fb41894b8b/neutron_tempest_plugin-3.4.0-py3-none-any.whl", hash = "sha256:84491e7608bf759f9d689df6ab08c5cc60f672c03b08fb8da34cbc39fbd6a8ec", size = 451230, upload-time = "2026-11-17T16:44:09.4Z" },
 ]
 
 [[package]]

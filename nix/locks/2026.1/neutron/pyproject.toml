@@ -589,8 +589,8 @@ constraint-dependencies = [
     "actdiag==3.0.0",
     "sphinxcontrib-applehelp==2.0.0",
     "scikit-learn==1.7.2",
-    "lhafile==0.3.1",
+    "lhafile==0.4.1",
 ]
 
 [tool.uv.sources]
-neutron = { git = "https://github.com/openstack/neutron", rev = "8d11b5e2fd0f72840fc827ffe4ab4f3fa89221d0" }
+neutron = { git = "https://github.com/openstack/neutron", rev = "d87ec8ef84f76a1fdd501cb70bef519c3b82e7b1" }

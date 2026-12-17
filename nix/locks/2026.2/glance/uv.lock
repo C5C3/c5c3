@@ -191,7 +191,7 @@ constraints = [
     { name = "kuryr-lib", specifier = "==3.5.0" },
     { name = "lark", specifier = "==1.3.1" },
     { name = "ldappool", specifier = "==3.0.0" },
-    { name = "lhafile", specifier = "==0.3.1" },
+    { name = "lhafile", specifier = "==0.4.1" },
     { name = "libsass", specifier = "==0.23.0" },
     { name = "libvirt-python", specifier = "==12.6.0" },
     { name = "logbook", specifier = "==1.10.1" },
@@ -1406,18 +1406,19 @@ wheels = [
 
 [[package]]
 name = "lhafile"
-version = "0.3.1"
+version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/89/ab/edc17ea008032b12e3fe6e2e9eeea0fde74f86cf5bf3df016eceb47ee06e/lhafile-0.3.1.tar.gz", hash = "sha256:a66a091e61af569384844ed74bf76179c575e5d28bc88bf9bf5476a3397d077d", size = 14541, upload-time = "2025-02-24T21:59:14.672Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/50/9e/bf8cbf7c93b414da1c155df4d7911fcd3bf7cef095eefae10f268fa7f6a0/lhafile-0.4.1.tar.gz", hash = "sha256:7440a9902862383b1f7c364322615a2c1b908a194611f1ab24e45142fcb9a500", size = 16882, upload-time = "2026-12-06T12:28:59.049Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6f/95/48c84bd383059bad8f21026e956c75a8a8695f620d653bbc0a804ddfec96/lhafile-0.3.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:76a66cb7df0d88143ae8b7d1c2367c7bdd77026dda6a94419e6e90eadfcc490a", size = 14716, upload-time = "2025-02-24T23:26:26.269Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/7b/102fa2ee6dcde4812e0510eae11067c07a242c3d141697df35dc479c16d6/lhafile-0.3.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:3b6be4a540ecbf8c39a9f5ca7b3252f32b3a67f9fae18b368ad2e9fe45c25997", size = 14820, upload-time = "2025-02-24T23:25:13.397Z" },
-    { url = "https://files.pythonhosted.org/packages/89/61/70163db1ce43aaa61cbc1f47589e7c2bea006a9947b1bd4f9f2c03780770/lhafile-0.3.1-cp312-cp312-manylinux_2_5_i686.manylinux1_i686.manylinux_2_17_i686.manylinux2014_i686.whl", hash = "sha256:e2ace5202372eec75fc97751c87f7c7e8129aba585d6085f026d5be29e9f09f8", size = 53972, upload-time = "2025-02-24T23:27:21.286Z" },
-    { url = "https://files.pythonhosted.org/packages/e3/61/ab787773d22d07a3d81551fcf8b7f74189397a8af2076c6f87f10dd0217d/lhafile-0.3.1-cp312-cp312-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:33418b3927bc10ebfb63436663429abac014e9c26c841a8d3b353192f6f5b91d", size = 55956, upload-time = "2025-02-24T23:27:22.344Z" },
-    { url = "https://files.pythonhosted.org/packages/ca/48/9a8b8974e32411a943cdbcdfc65185fc5c0cabb9e7cff077f4ae20f013a5/lhafile-0.3.1-cp312-cp312-musllinux_1_2_i686.whl", hash = "sha256:ddd9e63d7ed5d901169a37e945cf2647b9ecc3f613c5dd58af30e1d7943a4c58", size = 56799, upload-time = "2025-02-24T23:27:23.522Z" },
-    { url = "https://files.pythonhosted.org/packages/21/e5/5f2b3fdb3c5efa89aa8c7b644c2ebaec9c78807b2140bde728d04f480775/lhafile-0.3.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:ea590a7b46e071e49b264d7f72b5cf74244fdb6394d222ea93ba0c72da503f40", size = 58759, upload-time = "2025-02-24T23:27:24.589Z" },
-    { url = "https://files.pythonhosted.org/packages/ef/04/72affab9b0c3ff1e59a7f522c87ea0e28d74ab075eb14cfbea9389590cd7/lhafile-0.3.1-cp312-cp312-win32.whl", hash = "sha256:f431db43117ec7e0627878a3672d10e3df268329b1ea818d6a599713bb056c85", size = 16618, upload-time = "2025-02-24T23:35:00.615Z" },
-    { url = "https://files.pythonhosted.org/packages/3a/8b/3007cba371c2f9c6a996533c3b47e6c3d3c11fa196d85a9c91c967ab1b63/lhafile-0.3.1-cp312-cp312-win_amd64.whl", hash = "sha256:30b2a581447fe03b4c4b9befb4ce26cc5861c0fcbca6f356a2615cf257d50ca8", size = 18906, upload-time = "2025-02-24T23:35:02.249Z" },
+    { url = "https://files.pythonhosted.org/packages/cb/7c/cac21d6c5fbdaf3f3f74f84053f2e81e1080ba630336b0fe49b0194d69db/lhafile-0.4.1-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:274bc5013d662b5172a2b4244e5607ecc53cb1606874ca0dd8f52d53c736fa5e", size = 16358, upload-time = "2026-12-06T12:27:56.083Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/27/046d57ec4147882f8f5a5d3f1a727c3e632c2d89dc8b39fafd900412bccc/lhafile-0.4.1-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:91f0698a679b32b6ee716bf5df49524f9339621dff21054acc3c2d0619ecc886", size = 16926, upload-time = "2026-12-06T12:27:56.992Z" },
+    { url = "https://files.pythonhosted.org/packages/e2/8c/9d74107bb5db9c5529c78e252d9db9d9d79fd3cc7d784712de37465a7a19/lhafile-0.4.1-cp312-cp312-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:831e73b896fec99879a430cb14904aaa6c53050fc93e243564250f57d07db55d", size = 61816, upload-time = "2026-12-06T12:27:57.901Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/c5/9bdd44f2472d3df5c7e41349467bd1e6da5c8c0b35e18d5695e819ba2d59/lhafile-0.4.1-cp312-cp312-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a11fdf911a21ea9114ad9bf6e377ee981f3800c57a3f7089d6e97f8b6257c6e7", size = 58944, upload-time = "2026-12-06T12:27:58.867Z" },
+    { url = "https://files.pythonhosted.org/packages/89/67/56092b36abec66b3b930751869eb4c81515c9bd70a3a35241f9e476669d9/lhafile-0.4.1-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:2e6b51b98d8b60725c8a168d21e0c5047d4326e2d695140578a928e53a0234cb", size = 56565, upload-time = "2026-12-06T12:28:00.083Z" },
+    { url = "https://files.pythonhosted.org/packages/16/c6/ad71c19bf5e04267e38ea17dd42772dc20b3bf4a972f2ee3baa56e8d2917/lhafile-0.4.1-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:c1b819e3a974a18ac6254cdd267371537aa1d8888ad7cd68b54416fb6801d113", size = 60430, upload-time = "2026-12-06T12:28:01.064Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/dd/7a895126f76122c4e9648e965064ddf259c655e9c9d10b325b3d77c0d5cf/lhafile-0.4.1-cp312-cp312-win32.whl", hash = "sha256:3fd51294b59e66784db0ad10e20783234a8d4f5546053b7ee7f52077e0ff688d", size = 18175, upload-time = "2026-12-06T12:28:02.273Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/9b/f83f47216e968fb5f9b15e7af30d43c108bb9c9b9e8ebb068abf59e478d4/lhafile-0.4.1-cp312-cp312-win_amd64.whl", hash = "sha256:92596a379b7ee4d492581b499a1cd9c7e2d4701c12df1b8b540afc86dec4c24f", size = 20326, upload-time = "2026-12-06T12:28:03.152Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/ed/2e84d06b60d1e715dc00cbc5a0258787b99d666e50e515c7e47a8e4185aa/lhafile-0.4.1-cp312-cp312-win_arm64.whl", hash = "sha256:92cda6289a2510f9853e8360869e9b68f48e3bcb551448e5989c667e3a2bc0fa", size = 18891, upload-time = "2026-12-06T12:28:04.075Z" },
 ]
 
 [[package]]

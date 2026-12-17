@@ -592,8 +592,8 @@ constraint-dependencies = [
     "actdiag==3.0.0",
     "sphinxcontrib-applehelp==2.0.0",
     "scikit-learn==1.7.2",
-    "lhafile==0.3.1",
+    "lhafile==0.4.1",
 ]
 
 [tool.uv.sources]
-cinder = { git = "https://github.com/openstack/cinder", rev = "e83f4cba8722dc06ab7396ce2239a272b0345da8" }
+cinder = { git = "https://github.com/openstack/cinder", rev = "dbd8f7a367430b8ac32d1bf89ea99b9dda468ec5" }

@@ -134,7 +134,7 @@ The seven files carry the same blobs in keystone 29.0.0 and 30.0.0, and
 the twins under patches/keystone/2026.1/ and patches/keystone/2026.2/
 differ only in their Applies-to line.
 
-Applies to keystone 29.0.0 (2026.1).
+Applies to keystone 29.1.0 (2026.1).
 
 Upstream status: not yet proposed.
 
