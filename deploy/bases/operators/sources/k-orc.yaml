@@ -48,7 +48,7 @@ spec:
   interval: 1h
   url: https://github.com/k-orc/openstack-resource-controller
   ref:
-    commit: 04f9ad1ddcbeb04d4376d983c2f2431e893b7f92
+    commit: c510ebd9910710181d0de42a7e040b6f695ba749
   sparseCheckout:
     - config
   ignore: |
