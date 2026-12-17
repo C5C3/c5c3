@@ -578,68 +578,9 @@ func (w *GlanceWebhook) validate(ctx context.Context, g *Glance, extra field.Err
 		}
 	}
 
-	// Defense-in-depth autoscaling validation alongside kubebuilder markers and
-	// CEL rules.
-	if g.Spec.Autoscaling != nil {
-		autoscalingPath := specPath.Child("autoscaling")
-		if g.Spec.Autoscaling.MaxReplicas < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("maxReplicas"),
-				g.Spec.Autoscaling.MaxReplicas,
-				"maxReplicas must be at least 1",
-			))
-		}
-		if g.Spec.Autoscaling.MinReplicas != nil && *g.Spec.Autoscaling.MinReplicas < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("minReplicas"),
-				*g.Spec.Autoscaling.MinReplicas,
-				"minReplicas must be at least 1",
-			))
-		}
-		if g.Spec.Autoscaling.MinReplicas != nil && *g.Spec.Autoscaling.MinReplicas > g.Spec.Autoscaling.MaxReplicas {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("minReplicas"),
-				*g.Spec.Autoscaling.MinReplicas,
-				"minReplicas must not exceed maxReplicas",
-			))
-		}
-		// When minReplicas is unset, the reconciler defaults it to
-		// spec.deployment.replicas. Reject configurations where the implicit
-		// default would exceed maxReplicas, which would produce an HPA rejected
-		// by the API server.
-		if g.Spec.Autoscaling.MinReplicas == nil && g.Spec.Deployment.Replicas > g.Spec.Autoscaling.MaxReplicas {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("maxReplicas"),
-				g.Spec.Autoscaling.MaxReplicas,
-				fmt.Sprintf("maxReplicas must be >= spec.deployment.replicas (%d) when minReplicas is not set, because minReplicas defaults to spec.deployment.replicas", g.Spec.Deployment.Replicas),
-			))
-		}
-		// Defense-in-depth lower bound for utilization targets alongside the
-		// +kubebuilder:validation:Minimum=1 markers. There is no upper bound,
-		// as in autoscaling/v2: a target the API pod can never reach is
-		// rejected below.
-		if g.Spec.Autoscaling.TargetCPUUtilization != nil && *g.Spec.Autoscaling.TargetCPUUtilization < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("targetCPUUtilization"),
-				*g.Spec.Autoscaling.TargetCPUUtilization,
-				"targetCPUUtilization must be at least 1",
-			))
-		}
-		if g.Spec.Autoscaling.TargetMemoryUtilization != nil && *g.Spec.Autoscaling.TargetMemoryUtilization < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("targetMemoryUtilization"),
-				*g.Spec.Autoscaling.TargetMemoryUtilization,
-				"targetMemoryUtilization must be at least 1",
-			))
-		}
-		if g.Spec.Autoscaling.TargetCPUUtilization == nil && g.Spec.Autoscaling.TargetMemoryUtilization == nil {
-			allErrs = append(allErrs, field.Required(
-				autoscalingPath,
-				"at least one of targetCPUUtilization or targetMemoryUtilization must be set",
-			))
-		}
-		allErrs = append(allErrs, validation.AutoscalingBehavior(autoscalingPath.Child("behavior"), g.Spec.Autoscaling.Behavior)...)
-	}
+	allErrs = append(allErrs, validation.Autoscaling(
+		specPath.Child("autoscaling"), specPath.Child("deployment", "replicas"),
+		g.Spec.Deployment.Replicas, g.Spec.Autoscaling)...)
 
 	// Defense-in-depth twins of the verticalAutoscaling markers and CEL rules,
 	// plus the minAllowed-above-maxAllowed rule CEL cannot express.

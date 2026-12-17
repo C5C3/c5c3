@@ -344,6 +344,46 @@ func TestRequestsWithinLimits(t *testing.T) {
 	g.Expect(errs[0].Detail).To(gomega.Equal("cpu request must not exceed limit (1)"))
 }
 
+func TestAutoscaling(t *testing.T) {
+	path := field.NewPath("spec", "autoscaling")
+	replicas := field.NewPath("spec", "api", "deployment", "replicas")
+	cpu := ptr.To(int32(150))
+	for _, tc := range []struct {
+		name string
+		spec *commonv1.AutoscalingSpec
+		want field.ErrorList
+	}{
+		{name: "disabled"},
+		{name: "explicit minimum overrides replicas", spec: &commonv1.AutoscalingSpec{
+			MinReplicas: ptr.To(int32(1)), MaxReplicas: 2, TargetCPUUtilization: cpu,
+		}},
+		{
+			name: "implicit minimum above maximum", spec: &commonv1.AutoscalingSpec{MaxReplicas: 2, TargetCPUUtilization: cpu},
+			want: field.ErrorList{field.Invalid(path.Child("maxReplicas"), int32(2),
+				"maxReplicas must be >= spec.api.deployment.replicas (3) when minReplicas is not set, because minReplicas defaults to spec.api.deployment.replicas")},
+		},
+		{name: "explicit minimum above maximum", spec: &commonv1.AutoscalingSpec{
+			MinReplicas: ptr.To(int32(3)), MaxReplicas: 2, TargetCPUUtilization: cpu,
+		}, want: field.ErrorList{field.Invalid(path.Child("minReplicas"), int32(3), "minReplicas must not exceed maxReplicas")}},
+		{
+			name: "missing targets", spec: &commonv1.AutoscalingSpec{MaxReplicas: 3},
+			want: field.ErrorList{field.Required(path, "at least one of targetCPUUtilization or targetMemoryUtilization must be set")},
+		},
+		{name: "replica and target errors in admission order", spec: &commonv1.AutoscalingSpec{
+			MinReplicas: ptr.To(int32(0)), TargetCPUUtilization: ptr.To(int32(0)), TargetMemoryUtilization: ptr.To(int32(-1)),
+		}, want: field.ErrorList{
+			field.Invalid(path.Child("maxReplicas"), int32(0), "maxReplicas must be at least 1"),
+			field.Invalid(path.Child("minReplicas"), int32(0), "minReplicas must be at least 1"),
+			field.Invalid(path.Child("targetCPUUtilization"), int32(0), "targetCPUUtilization must be at least 1"),
+			field.Invalid(path.Child("targetMemoryUtilization"), int32(-1), "targetMemoryUtilization must be at least 1"),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gomega.NewWithT(t).Expect(Autoscaling(path, replicas, 3, tc.spec)).To(gomega.Equal(tc.want))
+		})
+	}
+}
+
 func TestAutoscalingTargetRequests(t *testing.T) {
 	path := field.NewPath("spec", "deployment", "resources")
 	cpuTarget := &commonv1.AutoscalingSpec{MaxReplicas: 5, TargetCPUUtilization: ptr.To(int32(80))}

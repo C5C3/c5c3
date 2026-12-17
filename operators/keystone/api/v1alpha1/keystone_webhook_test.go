@@ -12,7 +12,6 @@ import (
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
-	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -4082,124 +4081,42 @@ func TestKeystoneValidateCreate_EmptyTargetClusterRefNameRejected(t *testing.T) 
 	g.Expect(err.Error()).To(ContainSubstring("target cluster name must be set"))
 }
 
-// TestKeystoneValidate_AutoscalingTargetNeedsAPositiveRequest pins the HPA
-// request check: the HorizontalPodAutoscaler divides the pods' usage by the
-// sum of their containers' requests, so a zero CPU request under a CPU target
-// is rejected at its field path, and the same CR without it is admitted.
-func TestKeystoneValidate_AutoscalingTargetNeedsAPositiveRequest(t *testing.T) {
+func TestKeystoneValidate_Autoscaling(t *testing.T) {
+	w := &KeystoneWebhook{}
+	testutil.AssertAutoscalingAdmission(t, "spec.deployment", func(a *AutoscalingSpec, d DeploymentSpec) error {
+		o := validKeystone()
+		o.Spec.Autoscaling = a
+		o.Spec.Deployment = d
+		_, err := w.ValidateCreate(t.Context(), o)
+		return err
+	})
+}
+
+func TestKeystoneValidate_AutoscalingWithFederation(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &KeystoneWebhook{}
-	withTarget := func() *Keystone {
-		o := validKeystone()
-		o.Spec.Autoscaling = &AutoscalingSpec{
-			MinReplicas:          ptr.To(int32(1)),
-			MaxReplicas:          5,
-			TargetCPUUtilization: ptr.To(int32(80)),
-		}
-		return o
-	}
-
-	o := withTarget()
-	o.Spec.Deployment.Resources = &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")},
-	}
-	_, err := w.ValidateCreate(context.Background(), o)
-	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-	g.Expect(err.Error()).To(ContainSubstring("spec.deployment.resources.requests.cpu"))
-	g.Expect(err.Error()).To(ContainSubstring("cpu request must be greater than zero"))
-
-	_, err = w.ValidateCreate(context.Background(), withTarget())
-	g.Expect(err).NotTo(HaveOccurred())
-
-	// The federation proxy sidecar joins the API pod while spec.federation is
-	// set, so its request is part of the sum the HPA divides by.
-	o = withTarget()
+	o := validKeystone()
+	o.Spec.Autoscaling = &AutoscalingSpec{MinReplicas: ptr.To(int32(1)), MaxReplicas: 5, TargetCPUUtilization: ptr.To(int32(80))}
 	o.Spec.Federation = &FederationSpec{ProxyResources: &corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("0")},
 	}}
-	_, err = w.ValidateCreate(context.Background(), o)
+	_, err := w.ValidateCreate(t.Context(), o)
 	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
 	g.Expect(err.Error()).To(ContainSubstring("spec.federation.proxyResources.requests.cpu"))
 	g.Expect(err.Error()).To(ContainSubstring("cpu request must be greater than zero"))
 
 	// Without a CPU target the zero proxy request measures nothing.
-	o.Spec.Autoscaling = &AutoscalingSpec{
-		MinReplicas:             ptr.To(int32(1)),
-		MaxReplicas:             5,
-		TargetMemoryUtilization: ptr.To(int32(70)),
-	}
-	_, err = w.ValidateCreate(context.Background(), o)
-	g.Expect(err).NotTo(HaveOccurred())
-}
-
-// TestKeystoneValidate_AutoscalingTargetsAndBehavior pins the target and behavior
-// checks. A CPU target above 100 is admitted, since a container without a CPU
-// limit may use more CPU than it requests; a zero target is rejected at the
-// lower bound. A memory target above 100 is rejected while no container of the
-// API pod names a memory limit above its request, because the render-time
-// default makes request and limit equal. A scale-down window above 3600 s is
-// rejected at its path.
-func TestKeystoneValidate_AutoscalingTargetsAndBehavior(t *testing.T) {
-	g := NewGomegaWithT(t)
-	w := &KeystoneWebhook{}
-	with := func(a *AutoscalingSpec) *Keystone {
-		o := validKeystone()
-		o.Spec.Deployment.Resources = nil
-		a.MinReplicas = ptr.To(int32(1))
-		a.MaxReplicas = 5
-		o.Spec.Autoscaling = a
-		return o
-	}
-
-	_, err := w.ValidateCreate(context.Background(), with(&AutoscalingSpec{TargetCPUUtilization: ptr.To(int32(150))}))
+	o.Spec.Autoscaling = &AutoscalingSpec{MinReplicas: ptr.To(int32(1)), MaxReplicas: 5, TargetMemoryUtilization: ptr.To(int32(70))}
+	_, err = w.ValidateCreate(t.Context(), o)
 	g.Expect(err).NotTo(HaveOccurred())
 
-	_, err = w.ValidateCreate(context.Background(), with(&AutoscalingSpec{TargetCPUUtilization: ptr.To(int32(0))}))
-	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-	g.Expect(err.Error()).To(ContainSubstring("targetCPUUtilization must be at least 1"))
-
-	o := with(&AutoscalingSpec{TargetMemoryUtilization: ptr.To(int32(150))})
-	_, err = w.ValidateCreate(context.Background(), o)
-	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-	g.Expect(err.Error()).To(ContainSubstring("spec.autoscaling.targetMemoryUtilization"))
-	g.Expect(err.Error()).To(ContainSubstring("can never be reached"))
-
-	// The API container's own block decides the ceiling: a memory limit
-	// twice the request makes 150 reachable, and 201 is one above 200.
-	api := &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
-		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
-	}
-	o = with(&AutoscalingSpec{TargetMemoryUtilization: ptr.To(int32(150))})
-	o.Spec.Deployment.Resources = api
-	_, err = w.ValidateCreate(context.Background(), o)
-	g.Expect(err).NotTo(HaveOccurred())
-
-	o = with(&AutoscalingSpec{TargetMemoryUtilization: ptr.To(int32(201))})
-	o.Spec.Deployment.Resources = api
-	_, err = w.ValidateCreate(context.Background(), o)
-	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-	g.Expect(err.Error()).To(ContainSubstring("or a target of at most 200"))
-
-	// The federation proxy joins the API pod while spec.federation is set. A
-	// proxy block that names a memory request without a limit lets the pod
-	// use more memory than it requests, so the same target is reachable.
-	o = with(&AutoscalingSpec{TargetMemoryUtilization: ptr.To(int32(150))})
-	o.Spec.Federation = &FederationSpec{ProxyResources: &corev1.ResourceRequirements{
+	// A sidecar without a memory limit makes a target above 100 reachable.
+	o.Spec.Autoscaling = &AutoscalingSpec{MinReplicas: ptr.To(int32(1)), MaxReplicas: 5, TargetMemoryUtilization: ptr.To(int32(150))}
+	o.Spec.Federation.ProxyResources = &corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
-	}}
-	_, err = w.ValidateCreate(context.Background(), o)
+	}
+	_, err = w.ValidateCreate(t.Context(), o)
 	g.Expect(err).NotTo(HaveOccurred())
-
-	_, err = w.ValidateCreate(context.Background(), with(&AutoscalingSpec{
-		TargetCPUUtilization: ptr.To(int32(80)),
-		Behavior: &autoscalingv2.HorizontalPodAutoscalerBehavior{
-			ScaleDown: &autoscalingv2.HPAScalingRules{StabilizationWindowSeconds: ptr.To(int32(3601))},
-		},
-	}))
-	g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
-	g.Expect(err.Error()).To(ContainSubstring("spec.autoscaling.behavior.scaleDown.stabilizationWindowSeconds"))
-	g.Expect(err.Error()).To(ContainSubstring("stabilizationWindowSeconds must be between 0 and 3600"))
 }
 
 // TestAPIPodSelector pins the exported selector to the labels the API

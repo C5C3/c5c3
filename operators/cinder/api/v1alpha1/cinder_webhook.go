@@ -451,69 +451,9 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 
 	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), c.Spec.Logging, "cinder.conf")...)
 
-	// Defense-in-depth autoscaling validation alongside kubebuilder markers and
-	// CEL rules. The HPA targets the API Deployment alone, so every cross-field
-	// rule below reads spec.api.deployment.replicas.
-	if c.Spec.Autoscaling != nil {
-		autoscalingPath := specPath.Child("autoscaling")
-		if c.Spec.Autoscaling.MaxReplicas < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("maxReplicas"),
-				c.Spec.Autoscaling.MaxReplicas,
-				"maxReplicas must be at least 1",
-			))
-		}
-		if c.Spec.Autoscaling.MinReplicas != nil && *c.Spec.Autoscaling.MinReplicas < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("minReplicas"),
-				*c.Spec.Autoscaling.MinReplicas,
-				"minReplicas must be at least 1",
-			))
-		}
-		if c.Spec.Autoscaling.MinReplicas != nil && *c.Spec.Autoscaling.MinReplicas > c.Spec.Autoscaling.MaxReplicas {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("minReplicas"),
-				*c.Spec.Autoscaling.MinReplicas,
-				"minReplicas must not exceed maxReplicas",
-			))
-		}
-		// When minReplicas is unset, the reconciler defaults it to the API
-		// Deployment's replica count. Reject configurations where the implicit
-		// default would exceed maxReplicas, which would produce an HPA rejected by
-		// the API server.
-		if c.Spec.Autoscaling.MinReplicas == nil && c.Spec.API.Deployment.Replicas > c.Spec.Autoscaling.MaxReplicas {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("maxReplicas"),
-				c.Spec.Autoscaling.MaxReplicas,
-				fmt.Sprintf("maxReplicas must be >= spec.api.deployment.replicas (%d) when minReplicas is not set, because minReplicas defaults to spec.api.deployment.replicas", c.Spec.API.Deployment.Replicas),
-			))
-		}
-		// Defense-in-depth lower bound for utilization targets alongside the
-		// +kubebuilder:validation:Minimum=1 markers. There is no upper bound,
-		// as in autoscaling/v2: a target the API pod can never reach is
-		// rejected below.
-		if c.Spec.Autoscaling.TargetCPUUtilization != nil && *c.Spec.Autoscaling.TargetCPUUtilization < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("targetCPUUtilization"),
-				*c.Spec.Autoscaling.TargetCPUUtilization,
-				"targetCPUUtilization must be at least 1",
-			))
-		}
-		if c.Spec.Autoscaling.TargetMemoryUtilization != nil && *c.Spec.Autoscaling.TargetMemoryUtilization < 1 {
-			allErrs = append(allErrs, field.Invalid(
-				autoscalingPath.Child("targetMemoryUtilization"),
-				*c.Spec.Autoscaling.TargetMemoryUtilization,
-				"targetMemoryUtilization must be at least 1",
-			))
-		}
-		if c.Spec.Autoscaling.TargetCPUUtilization == nil && c.Spec.Autoscaling.TargetMemoryUtilization == nil {
-			allErrs = append(allErrs, field.Required(
-				autoscalingPath,
-				"at least one of targetCPUUtilization or targetMemoryUtilization must be set",
-			))
-		}
-		allErrs = append(allErrs, validation.AutoscalingBehavior(autoscalingPath.Child("behavior"), c.Spec.Autoscaling.Behavior)...)
-	}
+	allErrs = append(allErrs, validation.Autoscaling(
+		specPath.Child("autoscaling"), specPath.Child("api", "deployment", "replicas"),
+		c.Spec.API.Deployment.Replicas, c.Spec.Autoscaling)...)
 
 	// The HPA scales the API Deployment on the utilization a VPA would change,
 	// so the two are rejected together (the twin of the CEL rule on the spec).

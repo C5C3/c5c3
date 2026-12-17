@@ -21,7 +21,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	vpav1 "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -34,6 +33,7 @@ import (
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
+	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -353,7 +353,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_hpa.go:30 (reconcileHPA) to create and patch horizontalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_vpa.go:21 (reconcileVPA) to create, patch and delete verticalpodautoscalers.
-// Unexercised by the e2e suites; used by operators/neutron/internal/controller/neutron_controller.go:751 (setupWithOptions) to list and watch verticalpodautoscalers.
+// Unexercised by the e2e suites; used by internal/common/bootstrap/vpawatch/watch.go:46 (WatchLocal) to list and watch verticalpodautoscalers.
 // +kubebuilder:rbac:groups=autoscaling.k8s.io,resources=verticalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // Required to create, patch and delete HTTPRoutes that expose the Neutron API
@@ -670,17 +670,9 @@ func (r *NeutronReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontr
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, spec.gateway will be rejected via HTTPRouteReady condition")
 	}
 
-	// Detect the VerticalPodAutoscaler CRD: verticalAutoscaling is an opt-in,
-	// so the operator must run on clusters without the VPA, where an
-	// unconditional Owns would fail the controller at Start.
-	r.vpaAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), deployment.VPAGVK)
+	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
-	}
-	if r.vpaAvailable {
-		setupLog.Info("VerticalPodAutoscaler CRD detected; enabling VPA watch and reconciliation")
-	} else {
-		setupLog.Info("VerticalPodAutoscaler CRD not installed; VPA watch disabled, verticalAutoscaling will be reported through VPAReady")
 	}
 
 	// Detect the Memcached CRD: memcached-operator is optional, so the
@@ -745,22 +737,9 @@ func (r *NeutronReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontr
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
 	}
 
-	// The recommender rewrites status.recommendation about once a minute; only
-	// a spec change (drift from the applied VPA) wakes the CR.
-	if r.vpaAvailable {
-		b = b.Owns(&vpav1.VerticalPodAutoscaler{}, mcbuilder.WithPredicates(predicate.GenerationChangedPredicate{}),
-			engageLocal, engageNoProviders)
-	}
-
-	// The same children, once more, on the clusters a CR can project onto. Owns
-	// cannot see them: an owner reference does not cross a cluster boundary, so
-	// the ownership labels are what maps a child back to its CR. The VPA leg
-	// carries the same predicate as its local Owns; no other leg carries one,
-	// mirroring what Owns admits locally.
+	b = vpawatch.WatchLocal(b, r.vpaAvailable)
 	b, err = commonmulticluster.AddRemoteChildWatches(b, local.GetScheme(), &neutronv1alpha1.Neutron{},
-		targets, NeutronRemoteChildKinds, map[schema.GroupVersionKind][]mcbuilder.WatchesOption{
-			deployment.VPAGVK: {mcbuilder.WithPredicates(predicate.GenerationChangedPredicate{})},
-		})
+		targets, NeutronRemoteChildKinds, vpawatch.RemoteOptions())
 	if err != nil {
 		return err
 	}
