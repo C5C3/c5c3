@@ -945,7 +945,7 @@ See [the changes job](/reference/ci-cd/build-images-workflow#changes).
 
 | Step | Condition | Description |
 | --- | --- | --- |
-| Set up Nix | Always | The `setup-nix` action: Nix and the `cobaltcore` cache |
+| Set up Nix | Always | The `setup-nix` action: Nix and the `c5c3` cache |
 | Resolve flake attribute | Always | `tempest-<release with _>-image`, because a flake attribute cannot contain a dot |
 | Build Tempest image | PR: amd64 only; push: both platforms | The `build-nix-image` action: `nix build` of the attribute and a vulnix scan of its store paths (artifact `vulnix-tempest-<release>-<platform-pair>`) |
 | Push and export digest | Push only | skopeo pushes the stream by digest; artifact `digests-tempest-<release>-<platform-pair>` |

@@ -127,6 +127,6 @@
 <polyline points="1448,861 1539.5,861" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="1550,861 1535,868.2 1535,853.8" fill="#3A4452"/>
 <text x="40" y="1611.2" font-size="20" font-weight="400" fill="#55606E">A bold job key is a job of .github/workflows/build-images.yaml, a box inside its frame a step of that job. {service}: one image of the service matrix.</text>
-<text x="40" y="1645.2" font-size="20" font-weight="400" fill="#55606E">No base image exists. A build reads nothing from ghcr.io; the Cachix cache cobaltcore serves store paths when it is reachable and fails no build when it is not.</text>
+<text x="40" y="1645.2" font-size="20" font-weight="400" fill="#55606E">No base image exists. A build reads nothing from ghcr.io; the Cachix cache c5c3 serves store paths when it is reachable and fails no build when it is not.</text>
 <text x="40" y="1679.2" font-size="20" font-weight="400" fill="#55606E">A manual run, workflow_dispatch, on main or stable/** takes the push path; on any other ref generate-matrix and every image job are skipped. The workflow has no tag trigger.</text>
 </svg>

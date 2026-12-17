@@ -147,7 +147,7 @@ passes the token in this form:
 cachix-auth-token: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/stable/')) && secrets.CACHIX_AUTH_TOKEN || '' }}
 ```
 
-A pull request and every other ref get the empty string and read the `cobaltcore`
+A pull request and every other ref get the empty string and read the `c5c3`
 cache without writing to it. The repository has no `CACHIX_AUTH_TOKEN` secret yet.
 The day it is created, it is created as an environment secret whose deployment
 branch rules allow `main` and `stable/**`, and every job that passes it gets an

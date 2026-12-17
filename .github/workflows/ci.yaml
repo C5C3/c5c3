@@ -1476,7 +1476,7 @@ jobs:
   # Each platform is pushed by digest; merge-operator-images assembles the manifest list.
   # Main publishes development images under sha-* and latest.
   # The image is the flake attribute <op>-operator-image, built, scanned with
-  # vulnix and pushed by digest through build-nix-image; the cobaltcore Cachix
+  # vulnix and pushed by digest through build-nix-image; the c5c3 Cachix
   # cache of setup-nix serves the build. merge-operator-images reads the
   # digests-operator-<op>-<platform-pair> artifacts and writes the index
   # annotations.

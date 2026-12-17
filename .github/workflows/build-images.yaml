@@ -349,7 +349,7 @@ jobs:
   # would also run the unit tests of every lock, which test-service-images
   # runs one leg each. The nix eval instantiates every arm64 output without
   # building it, which --all-systems cannot do on an x86 runner. The Cachix
-  # step reads the cobaltcore cache. Every job of this workflow passes
+  # step reads the c5c3 cache. Every job of this workflow passes
   # CACHIX_AUTH_TOKEN to setup-nix on push and dispatch runs of main and
   # stable/** only, and the empty string on every other run, which then
   # pushes nothing. The day the secret is created, it is created as an

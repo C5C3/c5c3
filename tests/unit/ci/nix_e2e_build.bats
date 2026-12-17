@@ -8,7 +8,8 @@
 #   - the service lines and the Tempest releases become the flake attributes
 #     <name>-<rel_>-image, <name> the third field of a line that has one
 #     (nova-compute), built in one nix invocation without the sandbox, one
-#     job per CPU, as the build users of the group e2ebld; each image is
+#     job per CPU, as the build users of the group e2ebld, with the c5c3
+#     Cachix cache and its public key as a substituter; each image is
 #     streamed to .nix-e2e/<name>-<release>.tar and listed in
 #     .nix-e2e/images.txt;
 #   - BUILD_OVN adds the attribute ovn-image to that invocation, streamed to
@@ -45,6 +46,8 @@ load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
 SCRIPT="$PROJECT_ROOT/hack/ci-nix-build-e2e-images.sh"
+# The options that make every build read the c5c3 Cachix cache.
+SUBSTITUTERS="--option extra-substituters https://c5c3.cachix.org --option extra-trusted-public-keys c5c3.cachix.org-1:vpOfBeiogaCqR/wNhG2TxmxLT7Nyal/G+pLEHycNRqM="
 # shellcheck disable=SC2034 # read by tests/lib/ci_yaml.sh
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 
@@ -128,7 +131,7 @@ run_script() {
   assert_eq "the script exits 0" "0" "$RC"
   assert_eq "nix runs once" "1" "$(wc -l <"$NIX_LOG" | tr -d ' ')"
   assert_eq "the three attributes are built in that one call, without the sandbox, as e2ebld, one job per CPU" \
-    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 .#glance-2026_1-image .#nova-compute-2026_1-image .#tempest-2026_2-image --print-build-logs --out-link .nix-e2e/result" \
+    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 $SUBSTITUTERS .#glance-2026_1-image .#nova-compute-2026_1-image .#tempest-2026_2-image --print-build-logs --out-link .nix-e2e/result" \
     "$(cat "$NIX_LOG")"
   assert_eq "images.txt lists the images in order, nova-compute under its own name" \
     $'glance 2026.1\nnova-compute 2026.1\ntempest 2026.2' "$(cat "$ws/.nix-e2e/images.txt")"
@@ -180,7 +183,7 @@ run_script() {
 
   assert_eq "the script exits 0" "0" "$RC"
   assert_eq "nix builds the attribute ovn-image" \
-    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 .#ovn-image --print-build-logs --out-link .nix-e2e/result" \
+    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 $SUBSTITUTERS .#ovn-image --print-build-logs --out-link .nix-e2e/result" \
     "$(cat "$NIX_LOG")"
   assert_eq "images.txt lists the ovn image under its version" "ovn 26.03.2" \
     "$(cat "$ws/.nix-e2e/images.txt")"
@@ -214,7 +217,7 @@ run_script() {
 
   assert_eq "the script exits 0" "0" "$RC"
   assert_eq "nix builds the attribute libvirt-image" \
-    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 .#libvirt-image --print-build-logs --out-link .nix-e2e/result" \
+    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 $SUBSTITUTERS .#libvirt-image --print-build-logs --out-link .nix-e2e/result" \
     "$(cat "$NIX_LOG")"
   assert_eq "images.txt lists the libvirt image under latest, the tag docker load prints" \
     "libvirt latest" "$(cat "$ws/.nix-e2e/images.txt")"
@@ -240,7 +243,7 @@ run_script() {
 
   assert_eq "the script exits 0" "0" "$RC"
   assert_eq "nix builds the attribute keystone-federation-proxy-image" \
-    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 .#keystone-federation-proxy-image --print-build-logs --out-link .nix-e2e/result" \
+    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 $SUBSTITUTERS .#keystone-federation-proxy-image --print-build-logs --out-link .nix-e2e/result" \
     "$(cat "$NIX_LOG")"
   assert_eq "images.txt lists the proxy image under latest, the tag docker load prints" \
     "keystone-federation-proxy latest" "$(cat "$ws/.nix-e2e/images.txt")"
@@ -273,7 +276,7 @@ run_script() {
 
   assert_eq "the script exits 0" "0" "$RC"
   assert_eq "nix builds both operator images in one call" \
-    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 .#keystone-operator-image .#c5c3-operator-image --print-build-logs --out-link .nix-e2e/result" \
+    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 $SUBSTITUTERS .#keystone-operator-image .#c5c3-operator-image --print-build-logs --out-link .nix-e2e/result" \
     "$(cat "$NIX_LOG")"
   assert_eq "images.txt lists the operator images under latest, the tag docker load prints" \
     $'keystone-operator latest\nc5c3-operator latest' "$(cat "$ws/.nix-e2e/images.txt")"
@@ -309,7 +312,7 @@ run_script() {
 
   assert_eq "the script exits 0" "0" "$RC"
   assert_eq "nix builds both cover images in one call" \
-    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 .#keystone-operator-cover-image .#nova-operator-cover-image --print-build-logs --out-link .nix-e2e/result" \
+    "--extra-experimental-features nix-command flakes build --option sandbox false --option build-users-group e2ebld --max-jobs 3 $SUBSTITUTERS .#keystone-operator-cover-image .#nova-operator-cover-image --print-build-logs --out-link .nix-e2e/result" \
     "$(cat "$NIX_LOG")"
   assert_eq "images.txt lists the cover images under cover, the tag docker load prints" \
     $'keystone-operator cover\nnova-operator cover' "$(cat "$ws/.nix-e2e/images.txt")"
