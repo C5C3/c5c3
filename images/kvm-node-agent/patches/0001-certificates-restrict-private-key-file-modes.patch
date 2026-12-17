@@ -57,7 +57,7 @@ place and no temporary file behind; the CobaltCore OpenStack image build
 runs it as a Nix build user, in a sandbox whose user namespace maps the
 build group only, where chown fails with "invalid argument".
 
-Applies-to: cobaltcore-dev/kvm-node-agent main @ 1e4e4b8e7050bbfa2d5a990aa21b849ba7b51700
+Applies-to: cobaltcore-dev/kvm-node-agent main @ 5bef208ba00cac21112ef4093402f2393336468f
 
 Upstream status: not submitted
 

@@ -3384,7 +3384,7 @@ Helm chart of the same commit (see
   files are committed
 
 **Why `main`:** upstream publishes a chart for every `main` commit, version
-`0.2.0+sha-<short>` with `appVersion` `sha-<full commit>`, and that chart
+`<last tag>+sha-<short>` with `appVersion` `sha-<full commit>`, and that chart
 renders the image as `<repository>:<appVersion>`. Upstream pushes no image
 under that tag: `ghcr.io/cobaltcore-dev/kvm-node-agent:sha-<commit>` answers
 404. A fix the agent needs on hosts outside SAP ships here as a patch while it
