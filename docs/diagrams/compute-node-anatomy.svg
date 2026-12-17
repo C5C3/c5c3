@@ -43,6 +43,9 @@
 <rect x="630" y="986" width="334" height="48" fill="#FDFCF9" stroke="#C6343C" stroke-width="2"/>
 <path d="M656.72 986 V1034 M937.28 986 V1034" fill="none" stroke="#C6343C" stroke-width="2"/>
 <text x="797" y="1018.64" font-size="24" font-weight="600" fill="#A3262E" text-anchor="middle">init create-instances-dir</text>
+<rect x="980" y="986" width="284" height="48" fill="#FDFCF9" stroke="#C6343C" stroke-width="2"/>
+<path d="M1002.72 986 V1034 M1241.28 986 V1034" fill="none" stroke="#C6343C" stroke-width="2"/>
+<text x="1122" y="1018.64" font-size="24" font-weight="600" fill="#A3262E" text-anchor="middle">init seed-compute-id</text>
 <rect x="630" y="1050" width="280" height="48" fill="#FDFCF9" stroke="#C6343C" stroke-width="2"/>
 <path d="M652.4 1050 V1098 M887.6 1050 V1098" fill="none" stroke="#C6343C" stroke-width="2"/>
 <text x="770" y="1082.64" font-size="24" font-weight="600" fill="#A3262E" text-anchor="middle">init wait-for-chassis</text>

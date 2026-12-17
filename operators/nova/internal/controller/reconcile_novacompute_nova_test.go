@@ -104,6 +104,7 @@ func TestReconcileNovaComputeNova_Resolves(t *testing.T) {
 	pod := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pinNovaComputeConfigMap, pinNovaComputeHash, nil).Spec.Template.Spec
 	g.Expect(novaComputePullPolicies(pod)).To(Equal(map[string]corev1.PullPolicy{
 		"create-instances-dir": corev1.PullAlways,
+		"seed-compute-id":      corev1.PullAlways,
 		"wait-for-chassis":     corev1.PullAlways,
 		novaComputeComponent:   corev1.PullAlways,
 	}))
@@ -153,6 +154,7 @@ func TestReconcileNovaComputeNova_SpecImageDigestPullPolicy(t *testing.T) {
 	pod := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pinNovaComputeConfigMap, pinNovaComputeHash, nil).Spec.Template.Spec
 	g.Expect(novaComputePullPolicies(pod)).To(Equal(map[string]corev1.PullPolicy{
 		"create-instances-dir": corev1.PullIfNotPresent,
+		"seed-compute-id":      corev1.PullIfNotPresent,
 		"wait-for-chassis":     corev1.PullIfNotPresent,
 		novaComputeComponent:   corev1.PullIfNotPresent,
 	}))

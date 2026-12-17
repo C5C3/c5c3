@@ -259,6 +259,61 @@ spec:
         - python3
         - -c
         - |
+          import os, uuid
+          path = os.path.join(os.environ["STATE_PATH"], "compute_id")
+          want = str(uuid.uuid5(uuid.UUID(os.environ["HYPERVISOR_UUID_NAMESPACE"]), os.environ["NODE_NAME"].split(".")[0]))
+          if os.path.lexists(path):
+              with open(path) as f:
+                  have = f.read().strip()
+              print("keeping compute_id " + have + ("" if have == want else ", openstack-hypervisor-operator expects " + want))
+          else:
+              tmp = path + ".seed"
+              with open(tmp, "w") as f:
+                  f.write(want)
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.chmod(tmp, 0o644)
+              os.rename(tmp, path)
+              print("wrote compute_id " + want)
+        env:
+        - name: STATE_PATH
+          value: /var/lib/nova
+        - name: HYPERVISOR_UUID_NAMESPACE
+          value: 408adaa7-5ff0-4740-b8c8-c46f79f09080
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: ghcr.io/c5c3/nova-compute:2026.1
+        imagePullPolicy: Always
+        name: seed-compute-id
+        resources:
+          limits:
+            memory: 768Mi
+          requests:
+            cpu: 150m
+            memory: 768Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - DAC_OVERRIDE
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsGroup: 0
+          runAsNonRoot: false
+          runAsUser: 0
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /var/lib/nova
+          name: var-lib-nova
+      - command:
+        - python3
+        - -c
+        - |
           import json, os, socket, time
           path = os.environ.get("OVSDB_SOCKET", "/run/openvswitch/db.sock")
           query = {"id": 0, "method": "transact", "params": ["Open_vSwitch", {"op": "select", "table": "Open_vSwitch", "where": [], "columns": ["external_ids"]}]}
@@ -383,7 +438,7 @@ status:
 `
 
 // pinOnDeleteNovaComputeDaemonSetGolden is a pool that names its resources
-// (applied to all three containers), a toleration, and OnDelete.
+// (applied to all four containers), a toleration, and OnDelete.
 const pinOnDeleteNovaComputeDaemonSetGolden = `metadata:
   labels:
     app.kubernetes.io/component: nova-compute
@@ -530,6 +585,61 @@ spec:
         image: ghcr.io/c5c3/nova-compute:2026.1
         imagePullPolicy: Always
         name: create-instances-dir
+        resources:
+          limits:
+            memory: 4Gi
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - DAC_OVERRIDE
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsGroup: 0
+          runAsNonRoot: false
+          runAsUser: 0
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /var/lib/nova
+          name: var-lib-nova
+      - command:
+        - python3
+        - -c
+        - |
+          import os, uuid
+          path = os.path.join(os.environ["STATE_PATH"], "compute_id")
+          want = str(uuid.uuid5(uuid.UUID(os.environ["HYPERVISOR_UUID_NAMESPACE"]), os.environ["NODE_NAME"].split(".")[0]))
+          if os.path.lexists(path):
+              with open(path) as f:
+                  have = f.read().strip()
+              print("keeping compute_id " + have + ("" if have == want else ", openstack-hypervisor-operator expects " + want))
+          else:
+              tmp = path + ".seed"
+              with open(tmp, "w") as f:
+                  f.write(want)
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.chmod(tmp, 0o644)
+              os.rename(tmp, path)
+              print("wrote compute_id " + want)
+        env:
+        - name: STATE_PATH
+          value: /var/lib/nova
+        - name: HYPERVISOR_UUID_NAMESPACE
+          value: 408adaa7-5ff0-4740-b8c8-c46f79f09080
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: ghcr.io/c5c3/nova-compute:2026.1
+        imagePullPolicy: Always
+        name: seed-compute-id
         resources:
           limits:
             memory: 4Gi
@@ -841,6 +951,61 @@ spec:
         image: ghcr.io/c5c3/nova-compute:2026.1
         imagePullPolicy: Always
         name: create-instances-dir
+        resources:
+          limits:
+            memory: 768Mi
+          requests:
+            cpu: 150m
+            memory: 768Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - DAC_OVERRIDE
+            drop:
+            - ALL
+          privileged: false
+          readOnlyRootFilesystem: true
+          runAsGroup: 0
+          runAsNonRoot: false
+          runAsUser: 0
+          seccompProfile:
+            type: RuntimeDefault
+        volumeMounts:
+        - mountPath: /var/lib/nova
+          name: var-lib-nova
+      - command:
+        - python3
+        - -c
+        - |
+          import os, uuid
+          path = os.path.join(os.environ["STATE_PATH"], "compute_id")
+          want = str(uuid.uuid5(uuid.UUID(os.environ["HYPERVISOR_UUID_NAMESPACE"]), os.environ["NODE_NAME"].split(".")[0]))
+          if os.path.lexists(path):
+              with open(path) as f:
+                  have = f.read().strip()
+              print("keeping compute_id " + have + ("" if have == want else ", openstack-hypervisor-operator expects " + want))
+          else:
+              tmp = path + ".seed"
+              with open(tmp, "w") as f:
+                  f.write(want)
+                  f.flush()
+                  os.fsync(f.fileno())
+              os.chmod(tmp, 0o644)
+              os.rename(tmp, path)
+              print("wrote compute_id " + want)
+        env:
+        - name: STATE_PATH
+          value: /var/lib/nova
+        - name: HYPERVISOR_UUID_NAMESPACE
+          value: 408adaa7-5ff0-4740-b8c8-c46f79f09080
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        image: ghcr.io/c5c3/nova-compute:2026.1
+        imagePullPolicy: Always
+        name: seed-compute-id
         resources:
           limits:
             memory: 768Mi
