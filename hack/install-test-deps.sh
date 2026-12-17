@@ -17,9 +17,9 @@ INSTALL_DIR="${INSTALL_DIR:-${HOME}/.local/bin}"
 # Pinned versions
 # ---------------------------------------------------------------------------
 CHAINSAW_VERSION="v0.2.15"
-FLUX_VERSION="2.9.5"
+FLUX_VERSION="2.10.2"
 KIND_VERSION="v0.33.0"
-KUBECTL_VERSION="v1.37.0"
+KUBECTL_VERSION="v1.37.4"
 
 # ---------------------------------------------------------------------------
 # Pinned SHA256 hashes.
@@ -35,13 +35,13 @@ KUBECTL_VERSION="v1.37.0"
 # Use plain variables instead of associative arrays for bash 3.2 (macOS) compatibility.
 # These are referenced via indirect expansion (e.g. ${!_flux_var}).
 # shellcheck disable=SC2034
-FLUX_SHA256_linux_amd64="b853df82adfd7736f580692f9f734473d571606307139f8fd20c2a80dd1ff473"
+FLUX_SHA256_linux_amd64="bb8d4e122bbd22224ecbbd519e0ef65d74e2468410f4293ad56926d1db769544"
 # shellcheck disable=SC2034
-FLUX_SHA256_linux_arm64="f3e159af616ec0b9bd0a405c2185cf09d06b74652c1de3c7f377e8166826651a"
+FLUX_SHA256_linux_arm64="08465ab8689552fa14cf595e83ce643f2a8576eb8b01251d7d7e5604302a82c6"
 # shellcheck disable=SC2034
-FLUX_SHA256_darwin_amd64="5748583cf5da035ca2d751190d2c15f5f656d305c166ec28a312a2f3b6799e31"
+FLUX_SHA256_darwin_amd64="f3b20a5e38f493e392ecf470614ec14a5b75612e00eaafe5cadf6fe8310e8926"
 # shellcheck disable=SC2034
-FLUX_SHA256_darwin_arm64="2869ef7151a6f1b27e6b5d2a6804f3ef23c7bdaa06a74e00d3fe5bfc646547fd"
+FLUX_SHA256_darwin_arm64="2528aa7412f54b4db95526ced887439d4900487b65ffecd772d08d6cf9016ca1"
 
 # shellcheck disable=SC2034
 KIND_SHA256_linux_amd64="aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d"
@@ -53,13 +53,13 @@ KIND_SHA256_darwin_amd64="5a99f26f57246dc9319dd294803313197a0f34d33c525b3ea8b655
 KIND_SHA256_darwin_arm64="0c8c7dbe5e23594a198b786c4bc13dacc101fa6196b0cb0b23a1ca44e61f4b4f"
 
 # shellcheck disable=SC2034
-KUBECTL_SHA256_linux_amd64="6129359f4e1f3848a5572ccb0b26cf28b8ca08cef38c95a765b2f64a2c961a2f"
+KUBECTL_SHA256_linux_amd64="dbb78632a3ce9f64c5dbe98bf4200d3063ef67f806745cdf95caf0e1497f4ca8"
 # shellcheck disable=SC2034
-KUBECTL_SHA256_linux_arm64="922df28df248cc00a9e025f947704f1d1482de64ece54cfe57e61f19eaf1eef3"
+KUBECTL_SHA256_linux_arm64="266da77a984d697e61062c7e37ddfee81b95804913ea7e564a9188a04784d871"
 # shellcheck disable=SC2034
-KUBECTL_SHA256_darwin_amd64="d5276c0f4fde77fc446070290f345944a7f1fda153df6b960e5fde93b7a9bccd"
+KUBECTL_SHA256_darwin_amd64="c05ca5243893c412800aae8f5fbec76408775bc4df5bff20c0d174cc8a51f410"
 # shellcheck disable=SC2034
-KUBECTL_SHA256_darwin_arm64="583beedaebe422e71d3f1a96acef8b1fef86ea2f09a45ad01aa6c9ce287c1380"
+KUBECTL_SHA256_darwin_arm64="8d1fa50cc2f7d4bce004a0fd91c3e4d25cb4f8af4ba72c0ca2f6087c594b4e70"
 
 # ---------------------------------------------------------------------------
 # log — Print a timestamped log message (ISO 8601 UTC).

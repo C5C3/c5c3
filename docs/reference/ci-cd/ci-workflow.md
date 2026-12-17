@@ -235,10 +235,10 @@ for CI reproducibility:
 env:
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ghcr.io/c5c3
-  CONTROLLER_GEN_VERSION: v0.22.0
+  CONTROLLER_GEN_VERSION: v0.23.0
   GOFUMPT_VERSION: v0.12.0
-  GOLANGCI_LINT_VERSION: v2.14.0
-  HELM_VERSION: v4.3.1
+  GOLANGCI_LINT_VERSION: v2.16.0
+  HELM_VERSION: v4.3.3
 ```
 
 The development image jobs (`build-and-push` and `merge-operator-images`) use
@@ -480,7 +480,7 @@ Runs golangci-lint using the project's `.golangci.yml` configuration.
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `actions/setup-go@v7` | Sets up Go with `go-version-file: go.work` |
 | 3 | `actions/cache@v6` | Persists the golangci-lint analysis cache, keyed on the Go and golangci-lint versions |
-| 4 | `golangci/golangci-lint-action@v9` | Installs golangci-lint binary (`install-only: true`); version pinned via `GOLANGCI_LINT_VERSION` (`v2.14.0`) |
+| 4 | `golangci/golangci-lint-action@v9` | Installs golangci-lint binary (`install-only: true`); version pinned via `GOLANGCI_LINT_VERSION` (`v2.16.0`) |
 | 5 | `make lint` | Runs golangci-lint per module via the Makefile |
 
 The `golangci-lint-action@v9` step is used with `install-only: true`, which installs the
@@ -973,7 +973,7 @@ Builds the VitePress documentation site to catch broken links and build errors.
 | Step | Action | Details |
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Full history (`fetch-depth: 0`) for git-based features |
-| 2 | `actions/setup-node@v7` | Node.js 24, npm cache enabled |
+| 2 | `actions/setup-node@v7` | Node.js 26, npm cache enabled |
 | 3 | `npm ci` | Installs dependencies from lockfile |
 | 4 | `npm run docs:build` | Builds the documentation site |
 
@@ -995,7 +995,7 @@ default branch of cobaltcore-dev/docs.
 | 1 | `actions/checkout@v7` | cobaltcore-dev/docs into `site/`, without persisting the token |
 | 2 | Check for `docs/.vitepress/overlay.ts` | Without the file cobaltcore-dev/docs does not render these docs: the step prints a `::notice::`, and the steps after it are skipped |
 | 3 | `actions/checkout@v7` | The pull request into `site/docs/_upstream/cobaltcore/`, sparse (`docs`, `tests`, `deploy`), without persisting the token |
-| 4 | `actions/setup-node@v7` | Node.js 24, npm cache keyed on `site/package-lock.json` |
+| 4 | `actions/setup-node@v7` | Node.js 26, npm cache keyed on `site/package-lock.json` |
 | 5 | `npm ci` | Installs the dependencies of cobaltcore-dev/docs |
 | 6 | `npm run docs:build` | Builds cobaltcore.dev; a dead link fails the step |
 

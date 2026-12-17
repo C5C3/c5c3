@@ -45,7 +45,7 @@ env:
   KIND_CLUSTER: cobaltcore
   # Held in lockstep with the HELM_VERSION of ci.yaml by
   # tests/unit/ci/helm_wiring.bats.
-  HELM_VERSION: v4.3.1
+  HELM_VERSION: v4.3.3
   # The barbican suite's managed BarbicanSecretStore needs the operator's
   # TokenRequest grant in openstack; hack/ci-deploy-operator.sh ignores the
   # value for every other operator. The value of the e2e-operator job.

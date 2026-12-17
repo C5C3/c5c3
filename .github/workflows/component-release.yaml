@@ -10,7 +10,7 @@ on:
 permissions:
   contents: read
 env:
-  HELM_VERSION: v4.3.1
+  HELM_VERSION: v4.3.3
 
 jobs:
   pending:
