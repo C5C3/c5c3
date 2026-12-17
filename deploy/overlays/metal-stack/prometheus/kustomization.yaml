@@ -59,7 +59,7 @@
 #   kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090:9090
 #   kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
 #
-# Grafana signs in admin with the chart's default password prom-operator.
+# Grafana signs in admin with the shared base's password prom-operator.
 #
 # The teardown, `EXTERNAL_CLUSTER=true make teardown-infra`, deletes the
 # HelmRelease in its step 3, so the helm-controller uninstalls the chart, then
@@ -69,7 +69,7 @@
 # Where the default class has the reclaim policy Delete, the metrics go with
 # the claim. Its step 7 deletes the namespace monitoring with the ConfigMaps.
 #
-# POSTURE: Grafana keeps the chart's default admin password, and Prometheus
+# POSTURE: Grafana keeps the shared base's admin password, and Prometheus
 # answers without authentication. Both sit on ClusterIP Services that every
 # pod of the cluster reaches and nothing outside it. Prometheus sends its
 # ServiceAccount token to the hypervisor operator's metrics Service, whose

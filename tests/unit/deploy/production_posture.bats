@@ -6,7 +6,8 @@
 # Keep reference resource data independent of development overlays. File moves
 # and canonical path comments may change; the Flux runtime and historically
 # stable controller releases must retain their Kubernetes fields. The explicit
-# exceptions below have dedicated version, sizing or integration contracts.
+# exceptions below have dedicated version, sizing or integration contracts. The
+# chart range of a release is no such field: Renovate moves it.
 # Support both the canonical and historical paths in origin/main while this
 # branch is being integrated. This fallback reads Git history only.
 #
@@ -59,8 +60,9 @@ preflight() {
       kustomization.yaml|chaos-mesh.yaml|openbao.yaml|c5c3-operator.yaml|helmrelease.yaml|external-secrets.yaml|cert-manager.yaml|mariadb-operator.yaml|mariadb-operator-crds.yaml|memcached-operator.yaml|k-orc.yaml|garage-operator.yaml|keystone-operator.yaml|horizon-operator.yaml|glance-operator.yaml|placement-operator.yaml|openbao-operator.yaml|barbican-operator.yaml|ovn-operator.yaml|neutron-operator.yaml|cinder-operator.yaml|nova-operator.yaml|rabbitmq-cluster-operator.yaml|messaging-topology-operator.yaml) continue ;;
     esac
     current="$PROJECT_ROOT/deploy/bases/operators/releases/$name"
-    expected="$(git -C "$PROJECT_ROOT" show "origin/main:$original" | yq -o=json -I0 '.' | jq -S -s '.')"
-    actual="$(yq -o=json -I0 '.' "$current" | jq -S -s '.')"
+    expected="$(git -C "$PROJECT_ROOT" show "origin/main:$original" | yq -o=json -I0 '.' |
+      jq -S -s 'map(del(.spec.chart.spec.version))')"
+    actual="$(yq -o=json -I0 '.' "$current" | jq -S -s 'map(del(.spec.chart.spec.version))')"
     soft assert_eq "$name retains its historical resource data" "$expected" "$actual"
   done < <(git -C "$PROJECT_ROOT" ls-tree -r --name-only origin/main -- "$baseline_releases")
 

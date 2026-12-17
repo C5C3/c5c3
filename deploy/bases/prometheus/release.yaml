@@ -30,7 +30,7 @@ spec:
   chart:
     spec:
       chart: kube-prometheus-stack
-      version: ">=65.0.0 <70.0.0"
+      version: ">=65.0.0 <97.0.0"
       sourceRef:
         kind: HelmRepository
         name: prometheus-community
@@ -74,9 +74,14 @@ spec:
           limits:
             memory: 512Mi
     grafana:
+      # The chart stopped defaulting this password in 79.0.0 and generates a
+      # random one, so the sign-in the docs and the prometheus-stack suite use
+      # is set here.
+      adminPassword: prom-operator
       resources:
         requests:
           cpu: 50m
           memory: 128Mi
+        # Grafana 13 is OOM-killed at 256Mi while it starts.
         limits:
-          memory: 256Mi
+          memory: 512Mi

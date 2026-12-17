@@ -634,16 +634,16 @@ Forward the Grafana service port:
 kubectl port-forward svc/kube-prometheus-stack-grafana -n monitoring 3000:80
 ```
 
-Open `http://localhost:3000` and sign in with the chart's default credentials:
+Open `http://localhost:3000` and sign in with the credentials the manifest sets:
 
 ```
 username: admin
 password: prom-operator
 ```
 
-> **Default credentials only:** these are the upstream `kube-prometheus-stack`
-> defaults baked into the kind overlay for convenience. Do not reuse them in
-> any cluster reachable beyond your laptop.
+> **Development credentials only:** `deploy/bases/prometheus/release.yaml` sets
+> this password in the open for convenience. Do not reuse it in any cluster
+> reachable beyond your laptop.
 
 Once signed in, navigate to **Dashboards → Keystone Operator** to see the
 bundled dashboard sourced from `operators/keystone/dashboards/keystone-operator.json`
