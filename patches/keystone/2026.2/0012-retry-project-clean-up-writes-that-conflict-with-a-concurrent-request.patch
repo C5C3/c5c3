@@ -1,0 +1,867 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Retry project clean-up writes that conflict with a concurrent request
+
+DELETE /v3/projects/{id} and DELETE /v3/domains/{id} can answer 500
+after the project or domain row is already deleted. `_delete_project` in
+keystone/resource/core.py first commits the delete of the row.
+`_post_delete_cleanup_project` then calls `delete_project_assignments`,
+`delete_credentials_for_project`, `delete_trusts_for_project` and
+`delete_limits_for_project`, and a `finally` sends the Audit.deleted
+event of the project. A callback of that event in
+keystone/identity/core.py calls `unset_default_project_id`, and
+`invalidate_token_cache_notification` comes last. `_delete_domain` runs
+the same steps for each project of the domain and then for the project
+row that is the domain. It ends with the Audit.deleted event of the
+domain, and a callback in keystone/assignment/core.py calls
+`delete_domain_assignments`. Each of these clean-ups writes in a
+transaction of its own. Patch 0007 retries `delete_limits_for_project`.
+The other five have no retry, so a write conflict with another request
+ends the delete halfway. A repeated DELETE then answers 404, because the
+row is gone.
+
+What stays after a failure, per failed step:
+
+- delete_project_assignments: the grants, the credentials, the active
+  trusts and the limits of the project. COMPUTED_ASSIGNMENTS_REGION is
+  not invalidated, and `invalidate_token_cache_notification` does not
+  run.
+- delete_credentials_for_project: the credentials, the active trusts and
+  the limits. `invalidate_token_cache_notification` does not run.
+- delete_trusts_for_project: the active trusts and the limits.
+  `invalidate_token_cache_notification` does not run.
+- unset_default_project_id: the default_project_id of the users still
+  names the deleted project. In-process callbacks of the event that had
+  not run yet are skipped, and so are the external event of the project
+  and `invalidate_token_cache_notification`.
+- delete_domain_assignments: the grants on the domain. In-process
+  callbacks that had not run yet and the external event of the domain
+  are skipped. Keystone 30.0.0 also skips the invalidation of
+  COMPUTED_ASSIGNMENTS_REGION, which 29.1.0 does not have there.
+
+After a failure in one of the first three steps the Audit.deleted event
+of the project is still sent. When one of the first four steps fails for
+the project row that is the domain, `_delete_domain` also skips its two
+cache invalidations, `delete_config_options`, `release_registration` and
+the Audit.deleted event of the domain. When a step fails for a project
+of the domain, the domain stays and can be deleted again.
+
+Two things trigger the conflict:
+
+- Two Galera members take writes at the same time, as during a switch of
+  the primary. The transaction that loses fails with error 1213, at
+  COMMIT at the latest, and oslo.db raises `DBDeadlock`. The table
+  `assignment` has no index on target_id, so the two grant clean-ups
+  read every grant of their types and conflict with grants on other
+  projects and domains.
+- For the trusts and the users one writer is enough. Both methods read
+  the rows of the project and update them by primary key in one
+  transaction. On MariaDB 12.3.3 with innodb_snapshot_isolation=ON the
+  UPDATE fails with error 1020 when another request changed one of these
+  rows after the SELECT, and oslo.db raises `DBConsistencyError`, a
+  subclass of `DBDeadlock`. A use of a trust with remaining_uses does
+  that, and so does the first login of a user on a day, which writes
+  last_active_at. `keystone-manage trust_flush` does it as well, because
+  `delete_trusts_for_project` also reads trusts that are already
+  soft-deleted. A failed login writes only the table `local_user` and
+  does not conflict.
+
+On a server without innodb_snapshot_isolation (MariaDB 11.4, or the
+setting OFF) the trusts and the users fail in another way. When another
+request deletes such a row after the SELECT, its UPDATE matches no row,
+and SQLAlchemy raises `StaleDataError`, which is not a database error.
+`trust_flush` and the delete of a user with this default project do
+that.
+
+In the C5C3/playground cluster (keystone 29.0.0, three replicas, a
+Galera cluster of three MariaDB 12.3.3 members) two project deletes of a
+load generator answered that 500 on 2026-12-11, after 156 and 118 ms and
+with error 1213 at COMMIT, while two Galera members took writes. The
+client repeated each DELETE after 250 ms and got 404. The log does not
+name the clean-up that failed (C5C3/cobaltcore#2006).
+
+Measured on 2026-12-17 in a Docker rig with two Galera members
+(mariadb:12.3.3, innodb_snapshot_isolation=ON); the rig and the probe
+are in C5C3/cobaltcore#2006. Keystone deletes 300 projects or domains
+per mode through the first member while two threads write through the
+second. "Published" are the images
+ghcr.io/c5c3/keystone@sha256:deef240d2c152f94d0c2fb21d6ba336fef839dc8db8ff5930504d77718619d3e
+(keystone 29.0.0 with the patches 0001 to 0007) and
+ghcr.io/c5c3/keystone@sha256:9c6409ebebce9fd7e70e858ac64a9a7968112303d91b1cfda23f49b998d18467
+(keystone 30.0.0 with the same patches), "built" are the Nix images with
+this patch. The built 2026.1 image has keystone 29.1.0, in which the
+files of this patch are the same as in 29.0.0. Failed deletes of 300:
+
+                                          published         built
+  the other member writes              2026.1  2026.2  2026.1  2026.2
+  grants on another project                57      47       0       0
+  a credential of the project              10       1       0       0
+  a trust of the project                   24      19       0       0
+  a user with this default project         81      46       0       0
+  grants on another domain                 12      13       0       0
+
+The failing methods are, from top to bottom,
+`delete_project_assignments`, `delete_credentials_for_project`,
+`delete_trusts_for_project`, `unset_default_project_id` and
+`delete_domain_assignments`. The project or domain row was gone after
+every failed delete.
+
+Measured on 2026-12-17 against one MariaDB 11.4.13
+(innodb_snapshot_isolation=OFF): a second connection deleted one of two
+users with the project as their default, or one of two trusts of the
+project, after the clean-up had read them. The published images of both
+releases answered `StaleDataError` ("UPDATE statement on table 'user'
+expected to update 2 row(s); 1 were matched.", the same for 'trust').
+The project row was gone, and the other user or trust still named the
+project. The images built with this patch returned both deletes and
+left no row that named the project, on 11.4.13 and on 12.3.3.
+
+The patch puts `retry_on_write_conflict` from patch 0004 on
+`delete_project_assignments`, `delete_domain_assignments` and
+`delete_credentials_for_project`, which delete with one bulk DELETE.
+`delete_trusts_for_project` and `unset_default_project_id` read rows
+and update them by primary key. They get
+`retry_on_write_conflict_or_deleted_row`, which the patch adds to
+keystone/common/sql/core.py: the same count and waits, and
+`StaleDataError` is retried as well. `retry_on_write_conflict` stays as
+patch 0004 wrote it, so the login writes of 0004 and the limit writes
+of 0007 do not retry `StaleDataError`. The patch changes nothing else
+outside the tests. It depends on 0004, which is applied first. Each
+method opens one outermost write
+transaction, takes no state from its caller and returns nothing. A
+failed attempt is rolled back as a whole, and a retry starts a new
+transaction with a new snapshot. Its second attempt does this:
+
+- delete_project_assignments deletes the user and group grants on the
+  project as committed, including one created meanwhile.
+- delete_domain_assignments does the same for the grants on the domain.
+- delete_credentials_for_project deletes the credentials of the project
+  as committed, including one created meanwhile.
+- delete_trusts_for_project reads the trusts again and sets deleted_at.
+  A remaining_uses that another request wrote stays. A trust that
+  trust_flush removed is no longer read.
+- unset_default_project_id reads the users with this default project
+  again and clears it, also for a user created meanwhile. What a login
+  wrote to the row stays. A user deleted meanwhile is no longer read.
+
+Upstream uses the same remedy for `delete_credentials_for_user` in
+keystone/credential/backends/sql.py, with oslo.db's default waits.
+openstack/keystone master at 077fafc41 (2026-12-17) has no retry on the
+five methods.
+
+The waits are those of patch 0004: the ten retries of one call wait
+6.55 s at most in total, and the time of the attempts comes on top. A
+project delete runs five clean-ups with such a retry, four of these and
+`delete_limits_for_project`, so their waits add up to 32.75 s at most. A
+domain delete runs the five once per project of the domain and once for
+the domain, and `delete_domain_assignments` once. The request holds one
+uWSGI thread for all of it, of the four per process that the operators
+render by default. A retry logs "Performing DB retry for function ..."
+at DEBUG only. When the retries run out, oslo.db logs "DB exceeded retry
+limit." with the traceback at ERROR and re-raises, patch 0003 answers a
+JSON 500, and the delete is left in the state described above. Apart
+from `StaleDataError` in the trusts and the users, `DBConnectionError`,
+`DBDuplicateEntry` and every other error leave on their first
+occurrence.
+
+As in patch 0004, the retry also takes error 1205, a lock wait timeout,
+which oslo.db raises as `DBDeadlock`. Each method can wait for a row
+lock. The two grant clean-ups read every grant of their types and
+`delete_credentials_for_project` reads the whole table, so these three
+also wait for uncommitted writes of other projects. With
+read_timeout=10, which the operator sets by default, a lock wait of
+about 10 s ends the call with `DBConnectionError`. When
+innodb_lock_wait_timeout (50 s by default) is shorter than read_timeout,
+or connection_parameters sets no read_timeout, the wait ends with error
+1205 and is retried. When each attempt ends that way after one lock
+wait, the lock waits and the waits between the attempts of one clean-up
+add up to 11 x the lock wait timeout + 6.55 s at most (556.55 s at
+50 s). Patch 0007 describes what the client sees meanwhile.
+
+Not covered:
+
+- `delete_user_assignments` and `delete_group_assignments` also run
+  after the row of the user or group is gone, but they find their rows
+  through the index ix_actor_id, so writes to the grants of other users
+  do not collide with them (C5C3/cobaltcore#2006).
+- `delete_config_options` and `release_registration` of a domain run
+  after its row is gone as well. Only a request that stores a domain
+  configuration writes their tables. They were not measured.
+- `revoke` in keystone/revoke/backends/sql.py, which stores the
+  revocation event of a project delete, already has upstream's retry
+  with oslo.db's default waits.
+- The delete of the project row itself. A conflict there rolls the
+  delete back, the project still exists, and the client can repeat the
+  request.
+- The order of the steps. The clean-ups still run after the row is
+  deleted, and a step that fails for good still skips those after it.
+- `delete_credentials_for_project` in keystone/credential/core.py lists
+  the credentials once, before it calls the backend, and invalidates the
+  cache for these only. A credential created after that is deleted, but
+  its cache entry is not invalidated, with or without a retry.
+- Writers that keep changing the rows of the project can use up the ten
+  retries. On a loaded machine two threads that rewrote a credential of
+  the project every 0.1 s or 0.01 s did so in 6 and 13 of 100 deletes
+  (C5C3/cobaltcore#2006).
+- The clean-ups still read as many rows as before. An index on
+  assignment.target_id, credential.project_id or trust.project_id would
+  need a migration inside upstream's migration chain.
+- Rows that earlier 500s left without a project stay.
+
+Tests: no upstream test moves. No existing test asserts that a conflict
+escapes or how many transactions a method opens. The patch adds the
+class SqlProjectCleanup with twenty-four tests to
+keystone/tests/unit/test_backend_sql.py, which use `conflicting_writes`
+from patch 0004. The five methods belong to four backends, and one class
+keeps their rows and helpers together.
+
+- The grants:
+  test_delete_project_assignments_retries_a_conflicting_write,
+  test_delete_project_assignments_retries_without_assignments,
+  test_delete_project_assignments_deletes_a_concurrent_grant,
+  test_delete_domain_assignments_retries_a_conflicting_write,
+  test_delete_domain_assignments_retries_without_assignments and
+  test_delete_domain_assignments_deletes_a_concurrent_grant.
+- The credentials:
+  test_delete_credentials_for_project_retries_a_conflicting_write,
+  test_delete_credentials_for_project_retries_without_credentials and
+  test_delete_credentials_for_project_deletes_a_concurrent_one.
+- The trusts:
+  test_delete_trusts_for_project_retries_a_conflicting_write,
+  test_delete_trusts_for_project_retries_a_changed_record
+  (DBConsistencyError),
+  test_delete_trusts_for_project_retries_without_trusts,
+  test_delete_trusts_for_project_keeps_a_concurrent_use (remaining_uses
+  of the other request stays),
+  test_delete_trusts_for_project_accepts_a_concurrent_flush (the row is
+  gone before the retry) and
+  test_delete_trusts_for_project_retries_a_deleted_row (the UPDATE of
+  the first attempt matches no row and raises StaleDataError).
+- The default project of the users:
+  test_unset_default_project_id_retries_a_conflicting_write,
+  test_unset_default_project_id_retries_without_users,
+  test_unset_default_project_id_keeps_a_concurrent_login
+  (last_active_at of the login stays),
+  test_unset_default_project_id_clears_a_concurrent_user and
+  test_unset_default_project_id_retries_a_deleted_row (StaleDataError).
+- All five methods: test_cleanups_raise_after_the_last_retry (11
+  transactions, the rows unchanged) and
+  test_cleanups_do_not_retry_a_lost_connection.
+- Through `resource_api`:
+  test_delete_project_retries_conflicting_cleanups and
+  test_delete_domain_retries_conflicting_cleanups. They start a conflict
+  at each clean-up, because a delete commits the project row first.
+
+With only the test hunk applied, 23 of the twenty-four fail, and
+test_cleanups_do_not_retry_a_lost_connection passes.
+
+Proof: test_project_cleanup_retry_patch_applied in
+tests/container-images/verify_keystone.sh makes the first write
+transaction of each of the five methods raise `DBDeadlock` in the built
+image and asserts that the method opens a second one.
+
+keystone/assignment/backends/sql.py differs between keystone 29.1.0 and
+30.0.0, which removed `remove_role_from_user_and_project`. The other
+five files are the same. The twins under patches/keystone/2026.1/ and
+patches/keystone/2026.2/ therefore differ only in the index line and the
+two hunk offsets of keystone/assignment/backends/sql.py and in their
+Applies-to line.
+
+Applies to keystone 30.0.0 (2026.2).
+
+Upstream status: not yet proposed.
+
+diff --git a/keystone/assignment/backends/sql.py b/keystone/assignment/backends/sql.py
+index 462204d..518573e 100644
+--- a/keystone/assignment/backends/sql.py
++++ b/keystone/assignment/backends/sql.py
+@@ -300,6 +300,7 @@ class Assignment(base.AssignmentDriverBase):
+ 
+             return [denormalize_role(ref) for ref in query.all()]
+ 
++    @sql.retry_on_write_conflict
+     def delete_project_assignments(self, project_id):
+         with sql.session_for_write() as session:
+             q = session.query(RoleAssignment)
+@@ -321,6 +322,7 @@ class Assignment(base.AssignmentDriverBase):
+             q = q.filter_by(role_id=role_id)
+             q.delete(False)
+ 
++    @sql.retry_on_write_conflict
+     def delete_domain_assignments(self, domain_id):
+         with sql.session_for_write() as session:
+             q = session.query(RoleAssignment)
+diff --git a/keystone/common/sql/core.py b/keystone/common/sql/core.py
+index b01e6ed..2672fd2 100644
+--- a/keystone/common/sql/core.py
++++ b/keystone/common/sql/core.py
+@@ -36,6 +36,7 @@ import sqlalchemy as sql
+ from sqlalchemy.orm.attributes import flag_modified
+ from sqlalchemy.orm.attributes import InstrumentedAttribute
+ from sqlalchemy.orm import declarative_base
++from sqlalchemy.orm import exc as orm_exc
+ from sqlalchemy import types as sql_types
+ 
+ from keystone.common import driver_hints
+@@ -661,3 +662,17 @@ retry_on_write_conflict = oslo_db_api.wrap_db_retry(
+     max_retry_interval=1,
+     retry_on_deadlock=True,
+ )
++
++# For a method that reads rows and updates them by primary key. Without
++# innodb_snapshot_isolation the UPDATE of a row that another request
++# deleted after the SELECT raises no database error. It matches no row, and
++# SQLAlchemy raises StaleDataError. This decorator also retries that error,
++# with the count and the waits of retry_on_write_conflict.
++retry_on_write_conflict_or_deleted_row = oslo_db_api.wrap_db_retry(
++    retry_interval=0.05,
++    max_retries=WRITE_CONFLICT_MAX_RETRIES,
++    inc_retry_interval=True,
++    max_retry_interval=1,
++    retry_on_deadlock=True,
++    exception_checker=lambda exc: isinstance(exc, orm_exc.StaleDataError),
++)
+diff --git a/keystone/credential/backends/sql.py b/keystone/credential/backends/sql.py
+index 7a88ee2..8c45ba0 100644
+--- a/keystone/credential/backends/sql.py
++++ b/keystone/credential/backends/sql.py
+@@ -110,6 +110,7 @@ class Credential(base.CredentialDriverBase):
+             ref = self._get_credential(session, credential_id)
+             session.delete(ref)
+ 
++    @sql.retry_on_write_conflict
+     def delete_credentials_for_project(self, project_id):
+         with sql.session_for_write() as session:
+             query = session.query(CredentialModel)
+diff --git a/keystone/identity/backends/sql.py b/keystone/identity/backends/sql.py
+index d9ae1d5..d983184 100644
+--- a/keystone/identity/backends/sql.py
++++ b/keystone/identity/backends/sql.py
+@@ -219,6 +219,7 @@ class Identity(base.IdentityDriverBase):
+ 
+             return [base.filter_user(x.to_dict()) for x in data]
+ 
++    @sql.retry_on_write_conflict_or_deleted_row
+     def unset_default_project_id(self, project_id):
+         with sql.session_for_write() as session:
+             query = session.query(model.User)
+diff --git a/keystone/tests/unit/test_backend_sql.py b/keystone/tests/unit/test_backend_sql.py
+index ad30d24..7955286 100644
+--- a/keystone/tests/unit/test_backend_sql.py
++++ b/keystone/tests/unit/test_backend_sql.py
+@@ -25,13 +25,16 @@ from oslo_log import log
+ from oslo_utils import timeutils
+ import sqlalchemy
+ from sqlalchemy import exc
++from sqlalchemy import orm
+ from testtools import matchers
+ 
++from keystone.assignment.backends import sql as assignment_sql
+ from keystone.common import driver_hints
+ from keystone.common import provider_api
+ from keystone.common import sql
+ from keystone.common.sql import core
+ import keystone.conf
++from keystone.credential.backends import sql as credential_sql
+ from keystone.credential.providers import fernet as credential_provider
+ from keystone import exception
+ from keystone.identity.backends import sql_model as identity_sql
+@@ -2224,3 +2227,485 @@ class SqlProjectTagFilter(SqlTests):
+                 'tags',
+                 uuid.uuid4().hex,
+             )
++
++
++class SqlProjectCleanup(SqlTests):
++    """The clean-ups a project or domain delete runs after its row is gone."""
++
++    def setUp(self):
++        super().setUp()
++        self.assignments = PROVIDERS.assignment_api.driver
++        self.credentials = PROVIDERS.credential_api.driver
++        self.trusts = PROVIDERS.trust_api.driver
++        self.identity = PROVIDERS.identity_api.driver
++        # new projects, because the fixtures grant roles on their own
++        self.project_id = self._create_project()
++        self.other_project_id = self._create_project()
++
++    def test_delete_project_assignments_retries_a_conflicting_write(self):
++        self._create_rows(self.project_id)
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.assignments.delete_project_assignments(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._grants(self.project_id))
++        self.assertEqual(1, len(self._grants(self.other_project_id)))
++
++    def test_delete_project_assignments_retries_without_assignments(self):
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.assignments.delete_project_assignments(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(1, len(self._grants(self.other_project_id)))
++
++    def test_delete_project_assignments_deletes_a_concurrent_grant(self):
++        self._create_rows(self.project_id)
++
++        def grant(session):
++            # another request grants a role on the project first
++            session.add(self._grant(self.project_id))
++
++        with test_utils.conflicting_writes(winner=grant) as transactions:
++            self.assignments.delete_project_assignments(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._grants(self.project_id))
++
++    def test_delete_domain_assignments_retries_a_conflicting_write(self):
++        self._create_rows(self.project_id)
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.assignments.delete_domain_assignments(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._domain_grants(self.project_id))
++        self.assertEqual(1, len(self._domain_grants(self.other_project_id)))
++        # it does not touch the grants on a project
++        self.assertEqual(1, len(self._grants(self.project_id)))
++
++    def test_delete_domain_assignments_retries_without_assignments(self):
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.assignments.delete_domain_assignments(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(1, len(self._domain_grants(self.other_project_id)))
++
++    def test_delete_domain_assignments_deletes_a_concurrent_grant(self):
++        self._create_rows(self.project_id)
++
++        def grant(session):
++            # another request grants a role on the domain first
++            session.add(
++                self._grant(
++                    self.project_id, assignment_sql.AssignmentType.USER_DOMAIN
++                )
++            )
++
++        with test_utils.conflicting_writes(winner=grant) as transactions:
++            self.assignments.delete_domain_assignments(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._domain_grants(self.project_id))
++
++    def test_delete_credentials_for_project_retries_a_conflicting_write(self):
++        self._create_rows(self.project_id)
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.credentials.delete_credentials_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._credentials(self.project_id))
++        self.assertEqual(1, len(self._credentials(self.other_project_id)))
++
++    def test_delete_credentials_for_project_retries_without_credentials(self):
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.credentials.delete_credentials_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(1, len(self._credentials(self.other_project_id)))
++
++    def test_delete_credentials_for_project_deletes_a_concurrent_one(self):
++        self._create_rows(self.project_id)
++
++        def create(session):
++            # another request creates a credential of the project first
++            session.add(self._credential(self.project_id))
++
++        with test_utils.conflicting_writes(winner=create) as transactions:
++            self.credentials.delete_credentials_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._credentials(self.project_id))
++
++    def test_delete_trusts_for_project_retries_a_conflicting_write(self):
++        self._assert_delete_trusts_for_project_retries(db_exception.DBDeadlock)
++
++    def test_delete_trusts_for_project_retries_a_changed_record(self):
++        # oslo.db raises DBConsistencyError for MariaDB error 1020
++        self._assert_delete_trusts_for_project_retries(
++            db_exception.DBConsistencyError
++        )
++
++    def test_delete_trusts_for_project_retries_without_trusts(self):
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.trusts.delete_trusts_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertIsNone(self._trusts(self.other_project_id)[0].deleted_at)
++
++    def test_delete_trusts_for_project_keeps_a_concurrent_use(self):
++        self._create_rows(self.project_id)
++
++        def consume(session):
++            # another request uses the trust first
++            session.query(trust_sql.TrustModel).filter_by(
++                project_id=self.project_id
++            ).update({'remaining_uses': 1})
++
++        with test_utils.conflicting_writes(winner=consume) as transactions:
++            self.trusts.delete_trusts_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        (trust,) = self._trusts(self.project_id)
++        self.assertIsNotNone(trust.deleted_at)
++        self.assertEqual(1, trust.remaining_uses)
++
++    def test_delete_trusts_for_project_accepts_a_concurrent_flush(self):
++        self._create_rows(self.project_id)
++
++        def flush(session):
++            # keystone-manage trust_flush removes the row first
++            session.query(trust_sql.TrustModel).filter_by(
++                project_id=self.project_id
++            ).delete()
++
++        with test_utils.conflicting_writes(winner=flush) as transactions:
++            self.trusts.delete_trusts_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._trusts(self.project_id))
++
++    def test_delete_trusts_for_project_retries_a_deleted_row(self):
++        self._create_rows(self.project_id)
++        with self._rows_deleted_before_the_update() as transactions:
++            self.trusts.delete_trusts_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        (trust,) = self._trusts(self.project_id)
++        self.assertIsNotNone(trust.deleted_at)
++
++    def test_unset_default_project_id_retries_a_conflicting_write(self):
++        self._create_rows(self.project_id)
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.identity.unset_default_project_id(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._users(self.project_id))
++        self.assertEqual(1, len(self._users(self.other_project_id)))
++
++    def test_unset_default_project_id_retries_without_users(self):
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes() as transactions:
++            self.identity.unset_default_project_id(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual(1, len(self._users(self.other_project_id)))
++
++    def test_unset_default_project_id_keeps_a_concurrent_login(self):
++        self._create_rows(self.project_id)
++        (user,) = self._users(self.project_id)
++        today = datetime.date(2026, 12, 16)
++
++        def login(session):
++            # the user logs in first
++            session.get(identity_sql.User, user.id).last_active_at = today
++
++        with test_utils.conflicting_writes(winner=login) as transactions:
++            self.identity.unset_default_project_id(self.project_id)
++        self.assertEqual(2, len(transactions))
++        (user,) = self._rows(identity_sql.User, id=user.id)
++        self.assertIsNone(user.default_project_id)
++        self.assertEqual(today, user.last_active_at)
++
++    def test_unset_default_project_id_clears_a_concurrent_user(self):
++        self._create_rows(self.project_id)
++
++        def create(session):
++            # another request creates a user with this default project first
++            session.add(self._user(self.project_id))
++
++        with test_utils.conflicting_writes(winner=create) as transactions:
++            self.identity.unset_default_project_id(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._users(self.project_id))
++
++    def test_unset_default_project_id_retries_a_deleted_row(self):
++        self._create_rows(self.project_id)
++        with self._rows_deleted_before_the_update() as transactions:
++            self.identity.unset_default_project_id(self.project_id)
++        self.assertEqual(2, len(transactions))
++        self.assertEqual([], self._users(self.project_id))
++
++    def test_cleanups_raise_after_the_last_retry(self):
++        project_id = self.project_id
++        self._create_rows(project_id)
++        for cleanup in self._all_cleanups():
++            with test_utils.conflicting_writes(
++                failures=sql.WRITE_CONFLICT_MAX_RETRIES + 1
++            ) as transactions, mock.patch('time.sleep'):
++                self.assertRaises(db_exception.DBDeadlock, cleanup, project_id)
++            self.assertEqual(
++                sql.WRITE_CONFLICT_MAX_RETRIES + 1, len(transactions)
++            )
++        self._assert_rows_unchanged(project_id)
++
++    def test_cleanups_do_not_retry_a_lost_connection(self):
++        project_id = self.project_id
++        self._create_rows(project_id)
++        for cleanup in self._all_cleanups():
++            with test_utils.conflicting_writes(
++                error=db_exception.DBConnectionError
++            ) as transactions:
++                self.assertRaises(
++                    db_exception.DBConnectionError, cleanup, project_id
++                )
++            self.assertEqual(1, len(transactions))
++        self._assert_rows_unchanged(project_id)
++
++    def test_delete_project_retries_conflicting_cleanups(self):
++        project_id = self.project_id
++        self._create_rows(project_id)
++        with self._conflicting_cleanups() as cleanups:
++            PROVIDERS.resource_api.delete_project(project_id)
++        self.assertEqual(
++            [
++                ('delete_project_assignments', project_id, 2),
++                ('delete_credentials_for_project', project_id, 2),
++                ('delete_trusts_for_project', project_id, 2),
++                ('unset_default_project_id', project_id, 2),
++            ],
++            cleanups,
++        )
++        self.assertRaises(
++            exception.ProjectNotFound,
++            PROVIDERS.resource_api.get_project,
++            project_id,
++        )
++        self._assert_rows_deleted(project_id)
++
++    def test_delete_domain_retries_conflicting_cleanups(self):
++        domain = unit.new_domain_ref()
++        PROVIDERS.resource_api.create_domain(domain['id'], domain)
++        project = unit.new_project_ref(domain_id=domain['id'])
++        PROVIDERS.resource_api.create_project(project['id'], project)
++        self._create_rows(project['id'])
++        self._create_rows(domain['id'])
++        PROVIDERS.resource_api.update_domain(domain['id'], {'enabled': False})
++        with self._conflicting_cleanups() as cleanups:
++            PROVIDERS.resource_api.delete_domain(domain['id'])
++        # the project of the domain, then the project that is the domain,
++        # then the grants on the domain
++        self.assertEqual(
++            [
++                (name, project_id, 2)
++                for project_id in (project['id'], domain['id'])
++                for name in (
++                    'delete_project_assignments',
++                    'delete_credentials_for_project',
++                    'delete_trusts_for_project',
++                    'unset_default_project_id',
++                )
++            ]
++            + [('delete_domain_assignments', domain['id'], 2)],
++            cleanups,
++        )
++        self.assertRaises(
++            exception.DomainNotFound,
++            PROVIDERS.resource_api.get_domain,
++            domain['id'],
++        )
++        self._assert_rows_deleted(project['id'])
++        self._assert_rows_deleted(domain['id'])
++        self.assertEqual([], self._domain_grants(domain['id']))
++
++    def _assert_delete_trusts_for_project_retries(self, error):
++        self._create_rows(self.project_id)
++        self._create_rows(self.other_project_id)
++        with test_utils.conflicting_writes(error=error) as transactions:
++            self.trusts.delete_trusts_for_project(self.project_id)
++        self.assertEqual(2, len(transactions))
++        (trust,) = self._trusts(self.project_id)
++        self.assertIsNotNone(trust.deleted_at)
++        (trust,) = self._trusts(self.other_project_id)
++        self.assertIsNone(trust.deleted_at)
++
++    def _assert_rows_unchanged(self, project_id):
++        self.assertEqual(1, len(self._grants(project_id)))
++        self.assertEqual(1, len(self._domain_grants(project_id)))
++        self.assertEqual(1, len(self._credentials(project_id)))
++        (trust,) = self._trusts(project_id)
++        self.assertIsNone(trust.deleted_at)
++        self.assertEqual(1, len(self._users(project_id)))
++
++    def _assert_rows_deleted(self, project_id):
++        self.assertEqual([], self._grants(project_id))
++        self.assertEqual([], self._credentials(project_id))
++        (trust,) = self._trusts(project_id)
++        self.assertIsNotNone(trust.deleted_at)
++        self.assertEqual([], self._users(project_id))
++
++    def _all_cleanups(self):
++        return (
++            self.assignments.delete_project_assignments,
++            self.credentials.delete_credentials_for_project,
++            self.trusts.delete_trusts_for_project,
++            self.identity.unset_default_project_id,
++            self.assignments.delete_domain_assignments,
++        )
++
++    @contextlib.contextmanager
++    def _rows_deleted_before_the_update(self):
++        """Delete the rows the first write transaction is about to update.
++
++        Its UPDATE then matches no row, as after a concurrent delete on a
++        server without innodb_snapshot_isolation, and SQLAlchemy raises
++        StaleDataError. The rollback restores the rows for the retry. Yields
++        a list with one entry per write transaction.
++        """
++
++        def delete_rows(session, flush_context, instances):
++            if len(transactions) == 1:
++                for row in session.dirty:
++                    table = row.__table__
++                    session.connection().execute(
++                        table.delete().where(table.c.id == row.id)
++                    )
++
++        with test_utils.conflicting_writes(failures=0) as transactions:
++            sqlalchemy.event.listen(orm.Session, 'before_flush', delete_rows)
++            try:
++                yield transactions
++            finally:
++                sqlalchemy.event.remove(
++                    orm.Session, 'before_flush', delete_rows
++                )
++
++    @contextlib.contextmanager
++    def _conflicting_cleanups(self):
++        """Fail the first write transaction of each clean-up.
++
++        A project delete commits the project row before it reaches them, so
++        each conflict starts with the call of the clean-up. Yields a list
++        with the method, the project or domain id and the number of write
++        transactions of each call.
++        """
++        cleanups = []
++
++        def conflicting(name, real):
++            def cleanup(target_id):
++                with test_utils.conflicting_writes() as transactions:
++                    real(target_id)
++                cleanups.append((name, target_id, len(transactions)))
++
++            return cleanup
++
++        with contextlib.ExitStack() as stack:
++            # _post_delete_cleanup_project calls the managers, the callbacks
++            # of the Audit.deleted events call the drivers
++            for target, name in (
++                (PROVIDERS.assignment_api, 'delete_project_assignments'),
++                (PROVIDERS.credential_api, 'delete_credentials_for_project'),
++                (PROVIDERS.trust_api, 'delete_trusts_for_project'),
++                (self.identity, 'unset_default_project_id'),
++                (self.assignments, 'delete_domain_assignments'),
++            ):
++                stack.enter_context(
++                    mock.patch.object(
++                        target, name, conflicting(name, getattr(target, name))
++                    )
++                )
++            yield cleanups
++
++    def _create_project(self):
++        project = unit.new_project_ref(
++            domain_id=CONF.identity.default_domain_id
++        )
++        PROVIDERS.resource_api.create_project(project['id'], project)
++        return project['id']
++
++    def _grant(
++        self,
++        target_id,
++        assignment_type=assignment_sql.AssignmentType.USER_PROJECT,
++    ):
++        return assignment_sql.RoleAssignment(
++            type=assignment_type,
++            actor_id=uuid.uuid4().hex,
++            target_id=target_id,
++            role_id=self.role_member['id'],
++            inherited=False,
++        )
++
++    def _credential(self, project_id):
++        return credential_sql.CredentialModel(
++            id=uuid.uuid4().hex,
++            user_id=uuid.uuid4().hex,
++            project_id=project_id,
++            encrypted_blob='blob',
++            type='cert',
++            key_hash='hash',
++            extra={},
++        )
++
++    def _user(self, project_id):
++        return identity_sql.User(
++            id=uuid.uuid4().hex,
++            domain_id=CONF.identity.default_domain_id,
++            enabled=True,
++            extra={},
++            default_project_id=project_id,
++        )
++
++    def _create_rows(self, project_id):
++        """Add one row of the project or domain for every clean-up."""
++        with sql.session_for_write() as session:
++            session.add(self._user(project_id))
++            session.add(self._grant(project_id))
++            session.add(
++                self._grant(
++                    project_id, assignment_sql.AssignmentType.USER_DOMAIN
++                )
++            )
++            session.add(self._credential(project_id))
++            session.add(
++                trust_sql.TrustModel(
++                    id=uuid.uuid4().hex,
++                    trustor_user_id=uuid.uuid4().hex,
++                    trustee_user_id=uuid.uuid4().hex,
++                    project_id=project_id,
++                    impersonation=False,
++                    remaining_uses=2,
++                )
++            )
++
++    def _grants(self, project_id):
++        return self._rows(
++            assignment_sql.RoleAssignment,
++            target_id=project_id,
++            type=assignment_sql.AssignmentType.USER_PROJECT,
++        )
++
++    def _domain_grants(self, domain_id):
++        return self._rows(
++            assignment_sql.RoleAssignment,
++            target_id=domain_id,
++            type=assignment_sql.AssignmentType.USER_DOMAIN,
++        )
++
++    def _credentials(self, project_id):
++        return self._rows(
++            credential_sql.CredentialModel, project_id=project_id
++        )
++
++    def _trusts(self, project_id):
++        return self._rows(trust_sql.TrustModel, project_id=project_id)
++
++    def _users(self, project_id):
++        return self._rows(identity_sql.User, default_project_id=project_id)
++
++    def _rows(self, model, **filters):
++        with sql.session_for_read() as session:
++            rows = session.query(model).filter_by(**filters).all()
++            session.expunge_all()
++            return rows
+diff --git a/keystone/trust/backends/sql.py b/keystone/trust/backends/sql.py
+index e98f553..1661527 100644
+--- a/keystone/trust/backends/sql.py
++++ b/keystone/trust/backends/sql.py
+@@ -214,6 +214,7 @@ class Trust(base.TrustDriverBase):
+                 raise exception.TrustNotFound(trust_id=trust_id)
+             trust_ref.deleted_at = timeutils.utcnow()
+ 
++    @sql.retry_on_write_conflict_or_deleted_row
+     def delete_trusts_for_project(self, project_id):
+         with sql.session_for_write() as session:
+             query = session.query(TrustModel)
