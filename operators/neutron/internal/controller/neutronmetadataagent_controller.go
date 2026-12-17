@@ -14,21 +14,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	vpav1 "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
+	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
-	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -432,19 +430,11 @@ func (r *NeutronMetadataAgentReconciler) setupWithOptions(mgr mcmanager.Manager,
 		return err
 	}
 
-	// Detect the VerticalPodAutoscaler CRD: verticalAutoscaling is an opt-in,
-	// so the operator must run on clusters without the VPA, where an
-	// unconditional Owns would fail the controller at Start.
 	var err error
-	r.vpaAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), deployment.VPAGVK)
+	setupLog := ctrl.Log.WithName("neutronmetadataagent-setup")
+	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
-	}
-	setupLog := ctrl.Log.WithName("neutronmetadataagent-setup")
-	if r.vpaAvailable {
-		setupLog.Info("VerticalPodAutoscaler CRD detected; enabling VPA watch and reconciliation")
-	} else {
-		setupLog.Info("VerticalPodAutoscaler CRD not installed; VPA watch disabled, verticalAutoscaling will be reported through VPAReady")
 	}
 
 	// Every leg watching the management cluster carries both engage options
@@ -471,22 +461,9 @@ func (r *NeutronMetadataAgentReconciler) setupWithOptions(mgr mcmanager.Manager,
 		Owns(&corev1.ConfigMap{}, engageLocal, engageNoProviders).
 		Owns(&corev1.Secret{}, engageLocal, engageNoProviders)
 
-	// The recommender rewrites status.recommendation about once a minute; only
-	// a spec change (drift from the applied VPA) wakes the CR.
-	if r.vpaAvailable {
-		b = b.Owns(&vpav1.VerticalPodAutoscaler{}, mcbuilder.WithPredicates(predicate.GenerationChangedPredicate{}),
-			engageLocal, engageNoProviders)
-	}
-
-	// The same children, once more, on the clusters a CR can project onto. Owns
-	// cannot see them: an owner reference does not cross a cluster boundary, so
-	// the ownership labels are what maps a child back to its CR. The VPA leg
-	// carries the same predicate as its local Owns; no other leg carries one,
-	// mirroring what Owns admits locally.
+	b = vpawatch.WatchLocal(b, r.vpaAvailable)
 	b, err = commonmulticluster.AddRemoteChildWatches(b, local.GetScheme(), &neutronv1alpha1.NeutronMetadataAgent{},
-		targets, NeutronMetadataAgentRemoteChildKinds, map[schema.GroupVersionKind][]mcbuilder.WatchesOption{
-			deployment.VPAGVK: {mcbuilder.WithPredicates(predicate.GenerationChangedPredicate{})},
-		})
+		targets, NeutronMetadataAgentRemoteChildKinds, vpawatch.RemoteOptions())
 	if err != nil {
 		return err
 	}

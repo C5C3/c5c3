@@ -458,6 +458,54 @@ func RequestsWithinLimits(fldPath *field.Path, rr *corev1.ResourceRequirements) 
 	return errs
 }
 
+// Autoscaling checks the HPA bounds, utilization targets and scaling behavior.
+// When minReplicas is omitted, the API deployment's replica count is the minimum.
+func Autoscaling(fldPath, replicasPath *field.Path, replicas int32, a *commonv1.AutoscalingSpec) field.ErrorList {
+	if a == nil {
+		return nil
+	}
+
+	var errs field.ErrorList
+	if a.MaxReplicas < 1 {
+		errs = append(errs, field.Invalid(fldPath.Child("maxReplicas"), a.MaxReplicas, "maxReplicas must be at least 1"))
+	}
+	if minReplicas := a.MinReplicas; minReplicas != nil {
+		if *minReplicas < 1 {
+			errs = append(errs, field.Invalid(fldPath.Child("minReplicas"), *minReplicas, "minReplicas must be at least 1"))
+		}
+		if *minReplicas > a.MaxReplicas {
+			errs = append(errs, field.Invalid(fldPath.Child("minReplicas"), *minReplicas, "minReplicas must not exceed maxReplicas"))
+		}
+	} else if replicas > a.MaxReplicas {
+		errs = append(errs, field.Invalid(fldPath.Child("maxReplicas"), a.MaxReplicas, fmt.Sprintf(
+			"maxReplicas must be >= %s (%d) when minReplicas is not set, because minReplicas defaults to %s",
+			replicasPath, replicas, replicasPath)))
+	}
+
+	for _, t := range autoscalingTargets(a) {
+		if t.target != nil && *t.target < 1 {
+			errs = append(errs, field.Invalid(fldPath.Child(t.field), *t.target, t.field+" must be at least 1"))
+		}
+	}
+	if a.TargetCPUUtilization == nil && a.TargetMemoryUtilization == nil {
+		errs = append(errs, field.Required(fldPath, "at least one of targetCPUUtilization or targetMemoryUtilization must be set"))
+	}
+	return append(errs, AutoscalingBehavior(fldPath.Child("behavior"), a.Behavior)...)
+}
+
+type autoscalingTarget struct {
+	name   corev1.ResourceName
+	target *int32
+	field  string
+}
+
+func autoscalingTargets(a *commonv1.AutoscalingSpec) []autoscalingTarget {
+	return []autoscalingTarget{
+		{name: corev1.ResourceCPU, target: a.TargetCPUUtilization, field: "targetCPUUtilization"},
+		{name: corev1.ResourceMemory, target: a.TargetMemoryUtilization, field: "targetMemoryUtilization"},
+	}
+}
+
 // AutoscalingTargetRequests rejects a utilization target of a that the
 // HorizontalPodAutoscaler cannot compute against the container rr sizes: a
 // target is measured against the sum of the requests of every container in the
@@ -474,16 +522,8 @@ func AutoscalingTargetRequests(fldPath *field.Path, rr *corev1.ResourceRequireme
 	if a == nil || rr == nil {
 		return nil
 	}
-	targets := []struct {
-		name   corev1.ResourceName
-		target *int32
-		field  string
-	}{
-		{name: corev1.ResourceCPU, target: a.TargetCPUUtilization, field: "targetCPUUtilization"},
-		{name: corev1.ResourceMemory, target: a.TargetMemoryUtilization, field: "targetMemoryUtilization"},
-	}
 	var errs field.ErrorList
-	for _, t := range targets {
+	for _, t := range autoscalingTargets(a) {
 		if t.target == nil {
 			continue
 		}
@@ -533,16 +573,8 @@ func AutoscalingTargetsReachable(fldPath *field.Path, a *commonv1.AutoscalingSpe
 	if a == nil || len(blocks) == 0 {
 		return nil
 	}
-	targets := []struct {
-		name   corev1.ResourceName
-		target *int32
-		field  string
-	}{
-		{name: corev1.ResourceCPU, target: a.TargetCPUUtilization, field: "targetCPUUtilization"},
-		{name: corev1.ResourceMemory, target: a.TargetMemoryUtilization, field: "targetMemoryUtilization"},
-	}
 	var errs field.ErrorList
-	for _, t := range targets {
+	for _, t := range autoscalingTargets(a) {
 		if t.target == nil || *t.target <= 100 {
 			continue
 		}

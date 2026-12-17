@@ -10,10 +10,15 @@ import (
 
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	"github.com/c5c3/cobaltcore/internal/common/validation"
 )
 
 func TestAssertOperatorDashboard_AcceptsADashboardOnTheRegisteredMetrics(t *testing.T) {
@@ -78,4 +83,18 @@ func TestAssertChartAdmitsServiceTargetPort_ChecksTheTargetPort(t *testing.T) {
 	g.Expect(ChartEgressAdmits(t, chart, pod, 80)).To(gomega.BeFalse(),
 		"the fixture admits only the target port, so the helper must not read the Service port")
 	g.Expect(ChartEgressAdmits(t, chart, map[string]string{"app.kubernetes.io/name": "other"}, 8080)).To(gomega.BeFalse())
+}
+
+func TestAssertAutoscalingAdmission(t *testing.T) {
+	path := field.NewPath("spec", "autoscaling")
+	workload := field.NewPath("spec", "workload")
+	AssertAutoscalingAdmission(t, workload.String(), func(a *commonv1.AutoscalingSpec, d commonv1.DeploymentSpec) error {
+		errs := validation.Autoscaling(path, workload.Child("replicas"), d.Replicas, a)
+		errs = append(errs, validation.AutoscalingTargetRequests(workload.Child("resources"), d.Resources, a)...)
+		errs = append(errs, validation.AutoscalingTargetsReachable(path, a, d.Resources)...)
+		if len(errs) == 0 {
+			return nil
+		}
+		return apierrors.NewInvalid(schema.GroupKind{Kind: "Service"}, "test", errs)
+	})
 }
