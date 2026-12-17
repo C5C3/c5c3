@@ -12,7 +12,7 @@
 #     default LoadRestrictionsRootOnly security check (no --load-restrictor
 #     flag): HelmRepository/autoscaler in flux-system at the upstream chart
 #     index, and HelmRelease/vertical-pod-autoscaler in kube-system whose
-#     chart version stays within minor 0.13, whose values disable the
+#     chart version stays within minor 0.18, whose values disable the
 #     admission controller and the updater, and whose recommender carries the
 #     two per-pod floor flags.
 #   - kustomize build of deploy/bases/operators and deploy/overlays/kind/base renders ZERO
@@ -117,8 +117,8 @@ KIND_VPA_RELEASE="$KIND_VPA_DIR/release.yaml"
     2>/dev/null | head -n1)"
 
   assert_eq "HelmRelease/vertical-pod-autoscaler lives in kube-system" "kube-system" "$rel_ns"
-  assert_eq "HelmRelease/vertical-pod-autoscaler pins the chart to minor 0.13" \
-    ">=0.13.0 <0.14.0" "$version"
+  assert_eq "HelmRelease/vertical-pod-autoscaler pins the chart to minor 0.18" \
+    ">=0.18.0 <0.19.0" "$version"
   assert_eq "HelmRelease/vertical-pod-autoscaler takes the chart from HelmRepository/autoscaler" \
     "HelmRepository/flux-system/autoscaler" "$source"
   assert_eq "the admission controller is disabled" "false" "$admission"

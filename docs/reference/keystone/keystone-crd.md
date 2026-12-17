@@ -525,7 +525,7 @@ sets `minReplicas: 1`. With it, the updater evicts the only pod, and the
 component is down until its replacement is ready. The updater applies the same
 floor to an in-place resize in `InPlaceOrRecreate` mode unless it runs with
 `--in-place-skip-disruption-budget`, which is off by default
-([VPA 1.8.0 flags](https://github.com/kubernetes/autoscaler/blob/vertical-pod-autoscaler-1.8.0/vertical-pod-autoscaler/docs/flags.md)).
+([VPA 1.8.1 flags](https://github.com/kubernetes/autoscaler/blob/vertical-pod-autoscaler-1.8.1/vertical-pod-autoscaler/docs/flags.md)).
 
 A Gardener shoot runs its updater with `--min-replicas=1`, so there the floor
 does not hold a single replica. On the metal-stack lab the
