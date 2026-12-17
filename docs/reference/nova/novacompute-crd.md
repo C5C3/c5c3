@@ -40,7 +40,7 @@ compute service is deleted after the pod is gone.
 | `image` | [`*commonv1.ImageSpec`](../keystone/keystone-crd.md#imagespec) | no | `ghcr.io/c5c3/nova-compute:<Nova status.installedRelease>` | The nova-compute image. When nil the tag is the release the referenced Nova has installed, not the one it is moving to: the control plane upgrades first, and the pool follows once the schemas have moved. An unset image names no `pullPolicy` of its own, so its containers take the operator default (`--default-image-pull-policy`) or the rule: `Always` for the tag (see [pull policy resolution](../keystone/keystone-crd.md#pull-policy-resolution)) |
 | `libvirt` | [`NovaComputeLibvirtSpec`](#novacomputelibvirtspec) | no | `{}` | The `[libvirt]` options the pool renders |
 | `updateStrategy` | [`NovaComputeUpdateStrategy`](#novacomputeupdatestrategy) | no | `{}` | Paces the DaemonSet rollout |
-| `resources` | `*corev1.ResourceRequirements` | no | `150m` CPU request; `768Mi` memory request and limit | Requests and limits of the `nova-compute` container, applied to both init containers too. The operator resolves them per resource when it renders the pod and never writes them into the field: a CPU the block names neither as request nor as limit gets a `150m` request and no limit, and a memory it names neither way gets `768Mi` as both request and limit. A resource the block names is used as written, and anything else it sets is kept; see [Resources](#resources). Before this default a nil block rendered none and a set block was used whole, so a pool whose block names no CPU or no memory changes its pod template on the operator upgrade |
+| `resources` | `*corev1.ResourceRequirements` | no | `150m` CPU request; `768Mi` memory request and limit | Requests and limits of the `nova-compute` container, applied to its three init containers too. The operator resolves them per resource when it renders the pod and never writes them into the field: a CPU the block names neither as request nor as limit gets a `150m` request and no limit, and a memory it names neither way gets `768Mi` as both request and limit. A resource the block names is used as written, and anything else it sets is kept; see [Resources](#resources). Before this default a nil block rendered none and a set block was used whole, so a pool whose block names no CPU or no memory changes its pod template on the operator upgrade |
 | `verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the pool DaemonSet (`{name}-nova-compute`) for as long as the operator renders it into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `extraConfig` | `map[string]map[string]string` | no | none | INI sections merged over the rendered `compute-pool.conf`. It is the per-pool override surface. The keys the pod takes from its environment or its mounts, and the keys that select the live-migration transport, are rejected at admission (see [NovaComputeOwnedConfigKeys](#owned-keys)) |
 | `endpointCABundleSecretRef` | `*commonv1.SecretRefSpec` | no | `nil` (the bundle of the compute contract, or the image's system trust store when it carries none) | A Secret in the CR's namespace on the pool's cluster, holding the PEM CA bundle `nova-compute` verifies the OpenStack endpoints with. It wins over the contract's `endpoint-ca.crt` and replaces the system trust store for those calls. An empty `key` is read as `ca.crt`. It is mutable, and a changed bundle rolls the pods. See [The CA bundle of a pool](#the-ca-bundle-of-a-pool) |
@@ -181,7 +181,7 @@ takes `type: OnDelete`.
 The mutating webhook leaves the object untouched. Every default is a
 `+kubebuilder:default` the API server applies from the schema, or a value the
 operator resolves at reconcile time: the image, the `maxUnavailable` of 1, and
-the CPU request and the memory of the three containers (see
+the CPU request and the memory of the four containers (see
 [Resources](#resources)).
 The webhook stays registered so a default that has to be materialized later can
 be added without changing the deployed webhook configuration.
@@ -465,7 +465,7 @@ probe; the service state Nova reports is the health signal.
 | the pool ConfigMap | `/etc/nova/compute-pool.conf.d` | read-only |
 | the Secret of `spec.endpointCABundleSecretRef`, only while it is set | `/etc/nova/endpoint-ca` | read-only, on `nova-compute` alone. One item projects the reference's key as `ca.crt`, so no other key of the Secret reaches the pod |
 | hostPath `/run/libvirt` | same | `DirectoryOrCreate`; the libvirt socket |
-| hostPath `/var/lib/nova` | same | `DirectoryOrCreate`, `mountPropagation: Bidirectional`, so the NFS exports nova mounts below it (in `/var/lib/nova/mnt`) reach the host's QEMU. The node's `compute_id` lives here, so a restarted pod keeps its identity. The `create-instances-dir` init container mounts it as well, without propagation |
+| hostPath `/var/lib/nova` | same | `DirectoryOrCreate`, `mountPropagation: Bidirectional`, so the NFS exports nova mounts below it (in `/var/lib/nova/mnt`) reach the host's QEMU. The node's `compute_id` lives here, so a restarted pod keeps its identity. The `create-instances-dir` and `seed-compute-id` init containers mount it as well, without propagation |
 | hostPath `/run/openvswitch` | same | `DirectoryOrCreate`; the node's Open vSwitch database |
 | hostPath `/dev` | same | |
 | hostPath `/sys/fs/cgroup` | same | read-only |
@@ -507,6 +507,49 @@ not start, and the pool reports `DaemonSetReady=False` with reason
 `DaemonSetProgressing`. A file at the path fails it with `File exists`, a
 read-only host filesystem with `Read-only file system`.
 
+The `seed-compute-id` init container runs second, with the same user and
+capability, and writes the node's `compute_id` when it has none (see
+[The node identity](#the-node-identity)).
+
+### The node identity
+
+`nova-compute` identifies its compute node by the UUID in
+`/var/lib/nova/compute_id`, which is also the ID of the hypervisor in the Nova
+API and of its resource provider in Placement. Without the file,
+`nova-compute` writes a random UUID on its first start.
+
+openstack-hypervisor-operator (hvo) looks the hypervisor up under an ID it
+derives from the Node's name alone: the UUIDv5 of the part before the first dot,
+in the namespace `408adaa7-5ff0-4740-b8c8-c46f79f09080`, as read at `420830b`.
+It writes the ID to `Hypervisor.status.hypervisorId`. The `seed-compute-id` init
+container writes the same UUID before `nova-compute` starts. Two nodes of one
+Nova whose names differ only after the first dot would share the ID, so they
+cannot both be compute nodes.
+
+A `compute_id` that exists stays as it is, because `nova-compute` refuses to
+start once the file no longer matches the node's record in Nova. hvo then finds
+no hypervisor under its ID and never starts to onboard the node: the
+`Hypervisor` gets no `Onboarding` condition. The init container's log names both
+UUIDs:
+
+```bash
+kubectl logs -n openstack <pod> -c seed-compute-id
+```
+
+A node whose file differs takes the derived ID only as a new compute node. Empty
+the host first, since deleting the service deletes the node's record. Then
+remove the file, delete the service, and restart the pod:
+
+```bash
+openstack server list --all-projects --host <node>
+kubectl exec -n openstack <pod> -c nova-compute -- rm /var/lib/nova/compute_id
+openstack compute service list --service nova-compute --host <node> -f value -c ID
+openstack compute service delete <id>
+kubectl delete pod -n openstack <pod>
+```
+
+The first command has to print no server.
+
 ### The CA bundle of a pool
 
 A pool needs `spec.endpointCABundleSecretRef` when its cluster has to trust
@@ -535,15 +578,15 @@ let it continue.
 
 ### Resources
 
-`nova-compute` and both init containers, `create-instances-dir` and
-`wait-for-chassis`, carry one block that the operator resolves from
-`spec.resources` when it renders the pod. The rule works per resource. A CPU
-the block names neither as request nor as limit gets a `150m` request and no
-limit. A memory it names neither way gets `768Mi` as both request and limit. A
-resource the block names is used as written, a zero quantity included, and
-anything else it sets (ephemeral storage, hugepages, claims) is kept. The
-default is never written into the CR. The init containers add nothing to the
-pod's footprint, because a pod's effective request is the larger of its
+`nova-compute` and its init containers, `create-instances-dir`,
+`seed-compute-id` and `wait-for-chassis`, carry one block that the operator
+resolves from `spec.resources` when it renders the pod. The rule works per
+resource. A CPU the block names neither as request nor as limit gets a `150m`
+request and no limit. A memory it names neither way gets `768Mi` as both request
+and limit. A resource the block names is used as written, a zero quantity
+included, and anything else it sets (ephemeral storage, hugepages, claims) is
+kept. The default is never written into the CR. The init containers add nothing
+to the pod's footprint, because a pod's effective request is the larger of its
 largest init container and the sum of its containers.
 
 The memory figure holds `nova-compute`, its privsep helpers and a live

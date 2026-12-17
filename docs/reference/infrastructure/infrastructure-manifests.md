@@ -5321,7 +5321,7 @@ requests and limits from these sources:
 
 | Pod | Containers | Requests and limits |
 | --- | --- | --- |
-| `lab-nova-compute` | `nova-compute`, `create-instances-dir`, `wait-for-chassis` | the Nova operator's default, `150m` CPU request and `768Mi` memory request and limit ([Resources](../nova/novacompute-crd.md#resources)) |
+| `lab-nova-compute` | `nova-compute`, `create-instances-dir`, `seed-compute-id`, `wait-for-chassis` | the Nova operator's default, `150m` CPU request and `768Mi` memory request and limit ([Resources](../nova/novacompute-crd.md#resources)) |
 | `lab-metadata-agent-metadata-agent` | `metadata-agent`, `wait-for-chassis` | the Neutron operator's default, `230m` CPU request and `2Gi` memory request and limit ([Memory sizing](../neutron/neutron-metadata-agent-crd.md#memory-sizing)) |
 | `libvirt` | `libvirtd`, `host-prepare`, `ceph-secret` | the DaemonSet's own: `100m`/`256Mi` request and `512Mi` limit for `libvirtd`, `10m`/`16Mi` request and `64Mi` limit for `host-prepare` and for `ceph-secret` |
 | `lab-chassis-ovs`, `lab-chassis-ovn-controller` | `ovsdb-server`, `ovs-vswitchd`, `host-prepare`; `ovn-controller`, `apply-node` | none of their own: the tenant LimitRange of `openstack` ([OpenBao Proving Instance](#openbao-proving-instance), Tenant) fills in a `100m` CPU and `128Mi` memory request and no limit; the lab read 11 to 23 MiB per container ([Recorded lab run](../testing/sizing-calibration.md#recorded-lab-run)) |
@@ -5624,10 +5624,16 @@ of Part 2, Step 1 is enough: hvo's list becomes the zone, which differs from
 `status.aggregates`, so hvo adds each host at once
 ([The aggregates](../nova/novacompute-crd.md#the-aggregates)).
 
-Onboarding waits at its `Handover` phase for two more conditions, and the hvo
-image of this repository patches the controller behind each. Upstream hvo sets
-`TraitsUpdated` only when a custom trait differs; patch 0003 sets
-`TraitsUpdated=True` when none differs, so a node without the
+hvo looks a node's hypervisor up in Nova under an ID it derives from the Node's
+name, and the `NovaCompute` pod gives the compute node that ID on its first
+start ([The node identity](../nova/novacompute-crd.md#the-node-identity)). The
+teardown keeps `/var/lib/nova`, so a node that ran `nova-compute` before the
+pod did so keeps its random `compute_id`, and its onboarding never starts: the
+`Hypervisor` carries no `Onboarding` condition. That section has the commands
+that replace the file.
+
+Onboarding waits at its `Handover` phase for two more conditions. hvo sets
+`TraitsUpdated=True` when no custom trait differs, so a node without the
 `nova.openstack.cloud.sap/custom-traits` annotation onboards without a custom
 trait in Placement. Onboarding also waits for `HaEnabled=True` while
 `spec.highAvailability` is `true`, and only SAP's kvm-ha-service sets that

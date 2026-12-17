@@ -325,6 +325,10 @@ spec:
             - state:
                 terminated:
                   exitCode: 0
+            (initContainerStatuses[?name == 'seed-compute-id'] || `[]`):
+            - state:
+                terminated:
+                  exitCode: 0
     # The directory comes from create-instances-dir alone: the fake driver
     # never touches instances_path, and the Job above removed a directory that
     # predates the pool. /var/lib/nova is 42424:42424 0755 by then, so a root
@@ -418,7 +422,7 @@ spec:
             name: pool-b-nova-compute
             namespace: openstack
           # pool-b names no resources, so the operator renders its default on
-          # nova-compute and both init containers, with no CPU limit. The
+          # nova-compute and its three init containers, with no CPU limit. The
           # template is asserted, not a Pod: a Pod in openstack carries the
           # tenant LimitRange's values wherever the template names none.
           spec:
@@ -433,6 +437,14 @@ spec:
                       memory: 768Mi
                     (limits.cpu == null): true
                 (initContainers[?name == 'create-instances-dir']):
+                - resources:
+                    requests:
+                      cpu: 150m
+                      memory: 768Mi
+                    limits:
+                      memory: 768Mi
+                    (limits.cpu == null): true
+                (initContainers[?name == 'seed-compute-id']):
                 - resources:
                     requests:
                       cpu: 150m

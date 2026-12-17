@@ -87,6 +87,41 @@ while True:
     time.sleep(2)
 `
 
+// hypervisorUUIDNamespace is the UUIDv5 namespace openstack-hypervisor-operator
+// derives Hypervisor.status.hypervisorId in
+// (internal/controller/hypervisor/controller.go at 420830b, the commit
+// images/openstack-hypervisor-operator pins). Both sides have to use the same
+// value, so it never changes here alone.
+const hypervisorUUIDNamespace = "408adaa7-5ff0-4740-b8c8-c46f79f09080"
+
+// seedComputeIDScript writes nova's node identity, <state_path>/compute_id, as
+// the UUIDv5 of the Node's short name on a node that has none.
+// openstack-hypervisor-operator looks the hypervisor and its resource provider
+// up under that UUID and nowhere else, so the random UUID nova-compute would
+// write on its first start leaves the node's onboarding waiting without bound.
+//
+// An existing file stays as it is, whatever it holds: nova-compute refuses to
+// start once the UUID no longer matches its ComputeNode record. The file is
+// written under another name and renamed, so an interrupted write leaves no
+// partial identity, which nova-compute would refuse as well.
+const seedComputeIDScript = `import os, uuid
+path = os.path.join(os.environ["STATE_PATH"], "compute_id")
+want = str(uuid.uuid5(uuid.UUID(os.environ["HYPERVISOR_UUID_NAMESPACE"]), os.environ["NODE_NAME"].split(".")[0]))
+if os.path.lexists(path):
+    with open(path) as f:
+        have = f.read().strip()
+    print("keeping compute_id " + have + ("" if have == want else ", openstack-hypervisor-operator expects " + want))
+else:
+    tmp = path + ".seed"
+    with open(tmp, "w") as f:
+        f.write(want)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, 0o644)
+    os.rename(tmp, path)
+    print("wrote compute_id " + want)
+`
+
 // The pod volume names.
 const (
 	computeContractVolume = "compute-config"
@@ -244,20 +279,20 @@ func novaComputeAffinity(cr *novav1alpha1.NovaCompute, excluded, keepPods []stri
 	}}
 }
 
-// novaComputeMemory is the memory of the pool's three containers, as request
+// novaComputeMemory is the memory of the pool's four containers, as request
 // and limit, when spec.resources names none. It holds nova-compute and its
 // three privsep helpers as read on a loaded lab node (395 MiB) plus a 120 MiB
 // live-migration allowance, with 25% headroom (644 MiB), rounded up to a
 // multiple of 128 MiB (docs/reference/nova/novacompute-crd.md, Resources).
 var novaComputeMemory = resource.MustParse("768Mi")
 
-// novaComputeCPU is the CPU request of the pool's three containers when
+// novaComputeCPU is the CPU request of the pool's four containers when
 // spec.resources names no CPU: the lab's VPA target under KVM, 143m, rounded
 // up (docs/reference/nova/novacompute-crd.md, Resources).
 var novaComputeCPU = resource.MustParse("150m")
 
 // effectiveNovaComputeResources resolves the requests and limits of the pool's
-// three containers through the shared per-resource rule: a CPU spec.resources
+// four containers through the shared per-resource rule: a CPU spec.resources
 // names neither as request nor as limit gets novaComputeCPU as request and no
 // limit, a memory it names neither way gets novaComputeMemory as request and
 // limit, and anything else it sets is kept. A nil block reads as empty. A
@@ -269,9 +304,9 @@ func effectiveNovaComputeResources(cr *novav1alpha1.NovaCompute) corev1.Resource
 }
 
 // buildNovaComputeDaemonSet builds the pool's DaemonSet: the init container that
-// creates instances_path on the node, the gate that waits for the node's
-// chassis, and nova-compute. All three containers take
-// effectiveNovaComputeResources(cr).
+// creates instances_path on the node, the one that seeds the node's compute_id,
+// the gate that waits for the node's chassis, and nova-compute. All four
+// containers take effectiveNovaComputeResources(cr).
 //
 // There is no probe. Nova's own view of the service (up or down) is what the
 // Services step reports, and a liveness probe that restarted nova-compute
@@ -295,6 +330,25 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		// No Bidirectional propagation here: mkdir creates no mount below
 		// state_path, so nothing has to reach the host the way nova's NFS
 		// mounts in nova-compute do.
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: varLibNovaVolume, MountPath: novaStatePath},
+		},
+	}, {
+		Name:            "seed-compute-id",
+		Image:           ref,
+		ImagePullPolicy: pullPolicy,
+		Command:         []string{"python3", "-c", seedComputeIDScript},
+		Env: []corev1.EnvVar{
+			{Name: "STATE_PATH", Value: novaStatePath},
+			{Name: "HYPERVISOR_UUID_NAMESPACE", Value: hypervisorUUIDNamespace},
+			{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+			}},
+		},
+		// The same file access as create-instances-dir: the state directory may
+		// belong to another user.
+		SecurityContext: createInstancesDirSecurityContext(),
+		Resources:       resources,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: varLibNovaVolume, MountPath: novaStatePath},
 		},
@@ -405,7 +459,7 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		// instance ports into the node's switch.
 		HostNetwork: true,
 		// The pod-level context carries the seccomp profile and nothing else:
-		// the three containers pin their own users, and an fsGroup would be
+		// the four containers pin their own users, and an fsGroup would be
 		// applied to the host directories.
 		PodSecurityContext: &corev1.PodSecurityContext{
 			SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
@@ -450,16 +504,17 @@ func createInstancesDirCommand(dir string) []string {
 }
 
 // createInstancesDirSecurityContext is the posture of the create-instances-dir
-// init container: uid 0 and gid 0, unprivileged, holding DAC_OVERRIDE alone.
+// and seed-compute-id init containers: uid 0 and gid 0, unprivileged, holding
+// DAC_OVERRIDE alone.
 //
-// Creating one directory needs no device or namespace access, so the container
-// is not privileged. CapabilitySecurityContext drops ALL, which takes
-// CAP_DAC_OVERRIDE with it and leaves uid 0 an ordinary user as far as file
-// permissions go. DAC_OVERRIDE is added back so the container creates the
-// directory wherever the privileged nova-compute could write, including a
+// Creating one directory or one file needs no device or namespace access, so
+// neither container is privileged. CapabilitySecurityContext drops ALL, which
+// takes CAP_DAC_OVERRIDE with it and leaves uid 0 an ordinary user as far as
+// file permissions go. DAC_OVERRIDE is added back so the container creates its
+// entry wherever the privileged nova-compute could write, including a
 // novaStatePath that belongs to another user.
 //
-// RunAsGroup is 0 so the directory is root:root whatever group the image's
+// RunAsGroup is 0 so the entry is root:root whatever group the image's
 // passwd gives uid 0.
 func createInstancesDirSecurityContext() *corev1.SecurityContext {
 	sc := deployment.CapabilitySecurityContext("DAC_OVERRIDE")

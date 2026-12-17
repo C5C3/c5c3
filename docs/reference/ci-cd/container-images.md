@@ -2715,7 +2715,9 @@ spec that meets it):
   `multipathd`
 - `/var/lib/nova` mounted from the host (a `hostPath`, never an `emptyDir`):
   it holds `compute_id`, the node identity nova-compute writes on first start
-  and must find again after every pod recreation, and `instances` below it.
+  and must find again after every pod recreation, and `instances` below it. The
+  NovaCompute pod writes the file before nova-compute starts (see
+  [The node identity](../nova/novacompute-crd.md#the-node-identity)).
   Without it the next start writes a new node UUID, which collides with the
   existing `ComputeNode` record of the host
 - For a consumer that runs nova-compute as the image's `openstack` user:

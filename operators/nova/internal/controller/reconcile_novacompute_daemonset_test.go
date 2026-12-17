@@ -272,7 +272,7 @@ func TestBuildNovaComputeDaemonSet_EndpointCA(t *testing.T) {
 			g.Expect(mountsOf(pod.Containers[0])).To(Equal([]corev1.VolumeMount{
 				{Name: volume, MountPath: "/etc/nova/endpoint-ca", ReadOnly: true},
 			}))
-			g.Expect(pod.InitContainers).To(HaveLen(2))
+			g.Expect(pod.InitContainers).To(HaveLen(3))
 			for _, c := range pod.InitContainers {
 				g.Expect(mountsOf(c)).To(BeEmpty(), "%s needs no bundle", c.Name)
 			}
@@ -353,7 +353,7 @@ func TestNovaComputeUpdateStrategy(t *testing.T) {
 	g.Expect(novaComputeUpdateStrategy(cr)).To(Equal(&appsv1.DaemonSetUpdateStrategy{Type: appsv1.OnDeleteDaemonSetStrategyType}))
 }
 
-// novaComputeResourceDefaults is the block the pool's three containers get when
+// novaComputeResourceDefaults is the block the pool's four containers get when
 // spec.resources names neither CPU nor memory: a 150m CPU request, no CPU
 // limit, and 768Mi of memory as request and limit. The figures are literals on
 // purpose, so a test comparing a rendered container against them does not
@@ -454,7 +454,7 @@ func TestEffectiveNovaComputeResources(t *testing.T) {
 	}
 }
 
-// TestBuildNovaComputeDaemonSet_Resources pins that the two init containers and
+// TestBuildNovaComputeDaemonSet_Resources pins that the three init containers and
 // nova-compute carry the same resolved block, for a pool that names no
 // resources and for one that names only a memory limit.
 func TestBuildNovaComputeDaemonSet_Resources(t *testing.T) {
@@ -477,6 +477,7 @@ func TestBuildNovaComputeDaemonSet_Resources(t *testing.T) {
 			want := effectiveNovaComputeResources(cr)
 			g.Expect(novaComputeContainerResources(pod)).To(Equal(map[string]corev1.ResourceRequirements{
 				"create-instances-dir": want,
+				"seed-compute-id":      want,
 				"wait-for-chassis":     want,
 				novaComputeComponent:   want,
 			}))
@@ -502,7 +503,7 @@ func TestBuildNovaComputeDaemonSet_CreateInstancesDir(t *testing.T) {
 		for _, c := range pod.InitContainers {
 			names = append(names, c.Name)
 		}
-		g.Expect(names).To(Equal([]string{"create-instances-dir", "wait-for-chassis"}))
+		g.Expect(names).To(Equal([]string{"create-instances-dir", "seed-compute-id", "wait-for-chassis"}))
 
 		c := pod.InitContainers[0]
 		g.Expect(c.Command).To(Equal([]string{"mkdir", "-p", "-m", "0755", "/var/lib/nova/instances"}))
@@ -534,6 +535,29 @@ func TestBuildNovaComputeDaemonSet_CreateInstancesDir(t *testing.T) {
 		cr := pinOnDeleteNovaCompute()
 		g.Expect(render(cr).InitContainers[0].Resources).To(Equal(*cr.Spec.Resources))
 	})
+}
+
+// TestBuildNovaComputeDaemonSet_SeedComputeID pins the init container that
+// writes the node's compute_id: the script, the Node's name from the downward
+// API, and the posture and the mount of create-instances-dir.
+func TestBuildNovaComputeDaemonSet_SeedComputeID(t *testing.T) {
+	g := NewGomegaWithT(t)
+	pod := buildNovaComputeDaemonSet(validNovaCompute(), pinNovaComputeImage(), testContract, pinNovaComputeConfigMap,
+		pinNovaComputeHash, nil).Spec.Template.Spec
+
+	c := pod.InitContainers[1]
+	g.Expect(c.Name).To(Equal("seed-compute-id"))
+	g.Expect(c.Image).To(Equal(pod.Containers[0].Image))
+	g.Expect(c.Command).To(Equal([]string{"python3", "-c", seedComputeIDScript}))
+	g.Expect(c.Env).To(Equal([]corev1.EnvVar{
+		{Name: "STATE_PATH", Value: "/var/lib/nova"},
+		{Name: "HYPERVISOR_UUID_NAMESPACE", Value: "408adaa7-5ff0-4740-b8c8-c46f79f09080"},
+		{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
+		}},
+	}))
+	g.Expect(c.SecurityContext).To(Equal(pod.InitContainers[0].SecurityContext))
+	g.Expect(c.VolumeMounts).To(Equal(pod.InitContainers[0].VolumeMounts))
 }
 
 // runCreateInstancesDir runs the rendered command for the directory at path and
@@ -611,7 +635,7 @@ func TestCreateInstancesDirCommand(t *testing.T) {
 }
 
 // TestBuildNovaComputeDaemonSet_ImagePullPolicy pins the pull policy of the
-// two init containers and nova-compute: all three run the image argument and
+// three init containers and nova-compute: all four run the image argument and
 // carry its policy, Always for a tag without pullPolicy, IfNotPresent for a
 // digest, and an explicit pullPolicy over both.
 func TestBuildNovaComputeDaemonSet_ImagePullPolicy(t *testing.T) {
@@ -637,6 +661,7 @@ func TestBuildNovaComputeDaemonSet_ImagePullPolicy(t *testing.T) {
 				pinNovaComputeHash, nil).Spec.Template.Spec
 			g.Expect(novaComputePullPolicies(pod)).To(Equal(map[string]corev1.PullPolicy{
 				"create-instances-dir": tc.want,
+				"seed-compute-id":      tc.want,
 				"wait-for-chassis":     tc.want,
 				novaComputeComponent:   tc.want,
 			}))
