@@ -67,7 +67,7 @@ EXPENSIVE="e2e-chaos e2e-chaos-random e2e-brownfield-kolla e2e-prometheus e2e-co
 
 SENTINEL_TARGETS='{"target":["__none__"]}'
 SENTINEL_OPERATORS='{"operator":["__none__"]}'
-ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+barbican+cinder","ovn+nova","keystone","c5c3","neutron"]}'
+ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+cinder","barbican","ovn+nova","keystone","c5c3","neutron"]}'
 
 # ---------------------------------------------------------------------------
 # Per-operator and shared Go
@@ -248,7 +248,7 @@ ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+barbican+cinder","ovn+n
   scenario "two compatible upgrades plus a broker suite" refs/heads/main \
     FILTER_tests_operator_upgrade_glance=true FILTER_tests_operator_upgrade_nova=true \
     FILTER_tests_operator_upgrade_barbican=true
-  expect e2e-operator-upgrade-operators '{"operator":["glance+barbican","nova"]}'
+  expect e2e-operator-upgrade-operators '{"operator":["glance","barbican","nova"]}'
   expect has-e2e-operators false
 
   # load.py of the brownfield Kolla leg matches both suite filters: the Kolla
