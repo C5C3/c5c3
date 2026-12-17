@@ -5950,8 +5950,8 @@ The lab's libvirt image moves from the Docker build, libvirt 10.0.0 and QEMU
 8.2.2 of Ubuntu noble, to the Nix build of #1407, libvirt 12.2.0 and QEMU
 10.2.4 at the pinned `nixpkgs-images`. nova-compute moves with it, so its
 `libvirt-python` talks to both daemons while the lab rolls node by node. The
-roll runs on Renovate's pull request that moves the eight pins from the
-Docker-built keeper to the first Nix keeper, once `main` has minted it:
+roll runs on the pull request that moves the eight pins from the Docker-built
+keeper `10.0.0-2ubuntu8.19-r2` to the Nix keeper `12.2.0-r15`:
 
 1. Set `spec.image` of `NovaCompute/lab` to `ghcr.io/c5c3/nova-compute` with
    the composite tag of the image under test, and wait for its DaemonSet to
