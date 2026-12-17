@@ -885,9 +885,9 @@ raise the cap with a `spec.patches` entry on the `k-orc` Kustomization.
 | --- | --- |
 | Kind | `Kustomization` (`kustomize.toolkit.fluxcd.io/v1`) |
 | Target namespace | `rabbitmq-system` (the upstream base self-namespaces) |
-| Source | `rabbitmq-cluster-operator` `GitRepository` (tag `v2.23.0`, commit `3ad2b0ec0b43dbeb4b57c1142fc5c813a5716033`) |
+| Source | `rabbitmq-cluster-operator` `GitRepository` (tag `v2.23.3`, commit `a8f37ba004f76f9503f53de8365c7e6a379394cb`) |
 | Path | `./config/installation` |
-| Image | `ghcr.io/rabbitmq/cluster-operator`, `newTag: "2.22.5"`, `digest: "sha256:2727b84b835ada97247bbb65ebfa6998168b4e8ee11b0e6cece56ac2c9c4f0fb"` |
+| Image | `ghcr.io/rabbitmq/cluster-operator`, `newTag: "2.23.3"`, `digest: "sha256:487c7566e5341f00d17e5c2fd079b76a49869dd6d51081371c396f32dbbf5c6a"` |
 | Dependencies | None declared; cert-manager is an implicit one |
 
 The RabbitMQ Cluster Operator serves the `rabbitmq.com/v1beta1` `RabbitmqCluster`
@@ -955,9 +955,9 @@ double-quoted), which
 | --- | --- |
 | Kind | `Kustomization` (`kustomize.toolkit.fluxcd.io/v1`) |
 | Target namespace | `rabbitmq-system` (the upstream base self-namespaces) |
-| Source | `messaging-topology-operator` `GitRepository` (tag `v1.20.3`, commit `2d780409f494944b3a2786c6687cebddef5bfb33`) |
+| Source | `messaging-topology-operator` `GitRepository` (tag `v1.20.6`, commit `2d678f92ca2fcb866eb82e3148163249327d8a92`) |
 | Path | `./config/installation` |
-| Image | `ghcr.io/rabbitmq/messaging-topology-operator`, `newTag: "1.20.3"`, `digest: "sha256:f377d3c3e2215a8dfb8a7a5ab953ef7f180f295c401e5d2c2060f3b0748fefd6"` |
+| Image | `ghcr.io/rabbitmq/messaging-topology-operator`, `newTag: "1.20.6"`, `digest: "sha256:81a514ceff7eb4cf02cd7aacacdfcde7585599e646814db6676e7316e88c8b31"` |
 | Dependencies | `rabbitmq-cluster-operator`; cert-manager is an implicit one |
 
 The RabbitMQ Messaging Topology Operator serves the `rabbitmq.com/v1beta1`

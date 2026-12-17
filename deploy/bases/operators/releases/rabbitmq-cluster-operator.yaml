@@ -81,8 +81,8 @@ spec:
     # directly precedes the digest line, and both values are double-quoted. Keep
     # the order and the quoting when bumping, or the pair stops being tracked.
     - name: ghcr.io/rabbitmq/cluster-operator
-      newTag: "2.22.5"
-      digest: "sha256:2727b84b835ada97247bbb65ebfa6998168b4e8ee11b0e6cece56ac2c9c4f0fb"
+      newTag: "2.23.3"
+      digest: "sha256:487c7566e5341f00d17e5c2fd079b76a49869dd6d51081371c396f32dbbf5c6a"
   patches:
     - target:
         kind: Deployment
