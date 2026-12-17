@@ -56,7 +56,9 @@ it with `DIZZY_ARGS="--duration 30m"`.
   already reports that version.
 
 The keystone soak's small profile needs admin credentials; it creates one domain
-and two roles. The glance soak uploads synthetic images of up to 40 MiB and
+and two roles. It also churns application credentials and trusts, which dizzy
+creates with a token of the user that owns them, so the policy has to let a
+user delegate its own grants, as Keystone's default does. The glance soak uploads synthetic images of up to 40 MiB and
 needs nothing beyond a member role.
 
 ## Running a soak
