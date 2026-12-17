@@ -78,6 +78,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+          cache: false
       # The audit config makes the API server write the audit log the
       # Report RBAC usage step reads.
       - name: Create kind cluster

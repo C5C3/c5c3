@@ -205,12 +205,14 @@ jobs:
         id: setup-go
         with:
           go-version-file: go.work
-      # Cache golangci-lint result cache — golangci-lint-action with install-only:true
-      # does not manage the analysis cache itself, so we persist it explicitly.
-      # Include Go and golangci-lint versions so upgrades automatically invalidate.
+          cache-dependency-path: '**/go.sum'
+      # The analysis cache of golangci-lint. The key holds the Go and
+      # golangci-lint versions, so an upgrade starts a new one. This step alone
+      # owns the directory: golangci-lint-action would archive it a second time
+      # under a key of its own, so skip-cache turns that off.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: $HOME/.cache/golangci-lint
+          path: ~/.cache/golangci-lint
           key: ${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-golangci-${{ env.GOLANGCI_LINT_VERSION }}-${{ hashFiles('.golangci.yml', '**/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-golangci-${{ env.GOLANGCI_LINT_VERSION }}-
@@ -219,6 +221,7 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
           install-only: true
+          skip-cache: true
       - name: Run lint
         run: make lint
 
@@ -238,10 +241,14 @@ jobs:
         id: setup-go
         with:
           go-version-file: go.work
+          # The Go jobs share one cache key, and the first job to finish fills
+          # it. This one finishes early with the few modules of gofumpt, whose
+          # binary the next step caches, so it stays out.
+          cache: false
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: gofumpt-cache
         with:
-          path: $HOME/go/bin/gofumpt
+          path: ~/go/bin/gofumpt
           key: ${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-gofumpt-${{ env.GOFUMPT_VERSION }}
       - name: Install gofumpt
         if: steps.gofumpt-cache.outputs.cache-hit != 'true'
@@ -474,6 +481,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
       - name: Run unit tests
         env:
           MATRIX_TARGET: ${{ matrix.target }}
@@ -509,16 +517,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
-      # Derive the envtest k8s version from the Makefile (single source of truth).
-      - name: Get envtest k8s version
-        id: envtest-ver
-        run: echo "version=$(awk '/ENVTEST_K8S_VERSION/ {print $NF; exit}' Makefile)" >> "$GITHUB_OUTPUT"
-      # Cache kubebuilder envtest assets (etcd, kube-apiserver binaries).
-      # Key on the k8s version — invalidates automatically when Makefile changes it.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: $HOME/.local/share/kubebuilder-envtest
-          key: ${{ runner.os }}-envtest-${{ steps.envtest-ver.outputs.version }}
+          # The self-hosted runners keep the Go caches and the envtest assets
+          # on disk from job to job, so a restore would only unpack an archive
+          # over them.
+          cache: false
       - name: Install setup-envtest
         run: go install sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.23
       - name: Run integration tests
@@ -555,6 +557,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
       - name: Run race-detected tests
         run: make test-race RACE_FLAGS="-count=1"
 
@@ -576,6 +579,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - name: Run govulncheck
@@ -596,6 +600,7 @@ jobs:
         id: setup-go
         with:
           go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
       # Verify every workspace member's go.mod/go.sum matches what go mod tidy
       # writes. It needs only the Go toolchain, so it runs ahead of code
       # generation: an untidy module is a clearer failure here than as an
@@ -612,7 +617,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: controller-gen-cache
         with:
-          path: $HOME/go/bin/controller-gen
+          path: ~/go/bin/controller-gen
           key: ${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-controller-gen-${{ env.CONTROLLER_GEN_VERSION }}
       - name: Install controller-gen
         if: steps.controller-gen-cache.outputs.cache-hit != 'true'

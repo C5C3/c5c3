@@ -223,6 +223,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.work
+          cache: false
       # The multinode entry's cluster has two workers beside the control-plane
       # node; every other entry runs on the single node of hack/kind-config.yaml.
       - name: Create kind cluster

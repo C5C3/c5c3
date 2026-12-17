@@ -20,11 +20,13 @@ runs:
     # Cache test tool binaries installed by hack/install-test-deps.sh (chainsaw,
     # flux, kind, kubectl). The script has skip-if-correct-version logic, so a
     # cache hit makes install-test-deps a no-op. Key on the script hash so the
-    # cache auto-invalidates when any pinned version changes.
+    # cache auto-invalidates when any pinned version changes. The self-hosted
+    # runners keep the binaries on disk from job to job and skip the step.
     - name: Cache test dependency binaries
+      if: runner.environment == 'github-hosted'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: $HOME/.local/bin
+        path: ~/.local/bin
         key: ${{ runner.os }}-testdeps-${{ hashFiles('hack/install-test-deps.sh') }}
         restore-keys: ${{ runner.os }}-testdeps-
 
