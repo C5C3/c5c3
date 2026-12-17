@@ -453,9 +453,8 @@ spec:
           fi
 
           # Hit Grafana's /api/search?query=Keystone+Operator from a
-          # one-shot in-cluster pod. The chart's default credentials are
-          # admin / prom-operator
-          # (https://github.com/prometheus-community/helm-charts/blob/main/charts/kube-prometheus-stack/values.yaml).
+          # one-shot in-cluster pod. The credentials are admin / prom-operator,
+          # set by grafana.adminPassword in deploy/bases/prometheus/release.yaml.
           # The Grafana sidecar discovers ConfigMaps labelled
           # grafana_dashboard=1 and loads them as dashboards — see
           # deploy/overlays/kind/prometheus/kustomization.yaml configMapGenerator.

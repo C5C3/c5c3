@@ -421,7 +421,7 @@ value in the three renders.
 | --- | --- |
 | Target namespace | `monitoring` |
 | Chart | `prometheus-operator-crds` |
-| Version constraint | `>=17.0.0 <20.0.0` |
+| Version constraint | `>=17.0.0 <35.0.0` |
 | Source | `prometheus-community` HelmRepository |
 | Dependencies | None |
 
@@ -2292,7 +2292,7 @@ Namespace. Both roots use the same chart settings:
 | --- | --- |
 | Target namespace | `monitoring` (owned by the platform base in composed flows; the standalone root includes it) |
 | Chart | `kube-prometheus-stack` |
-| Version constraint | `>=65.0.0 <70.0.0` |
+| Version constraint | `>=65.0.0 <97.0.0` |
 | Source | `prometheus-community` HelmRepository (reused from `deploy/bases/operators/sources/`) |
 | Dependencies | `cert-manager` in `cert-manager` namespace |
 
@@ -2310,7 +2310,9 @@ and the OpenStack control plane):
 | `prometheus.prometheusSpec.serviceMonitorSelectorNilUsesHelmValues` | `false` | Allow the operator chart's `ServiceMonitor` to be scraped without forcing a `release: kube-prometheus-stack` label on it |
 | `prometheus.prometheusSpec.serviceMonitorSelector` | `{}` | Match every `ServiceMonitor` in the cluster (kind only — production overlays should use a tighter selector) |
 | `prometheus.prometheusSpec.serviceMonitorNamespaceSelector` | `{}` | Match every namespace (kind only — see above) |
-| `prometheus.prometheusSpec.resources` / `grafana.resources` | `100m CPU / 256Mi mem` caps | Hard cap on kind resource use |
+| `prometheus.prometheusSpec.resources` | requests `100m` CPU and `256Mi`, limit `512Mi` memory | Bound Prometheus on one kind node |
+| `grafana.adminPassword` | `prom-operator` | Since 79.0.0 the chart generates a random password when none is set |
+| `grafana.resources` | requests `50m` CPU and `128Mi`, limit `512Mi` memory | Bound Grafana on one kind node; Grafana 13 is OOM-killed at `256Mi` while it starts |
 
 **Dashboard provisioning**. The overlay also adds a
 `configMapGenerator` that bundles the keystone-operator dashboard JSON
@@ -4561,7 +4563,7 @@ storage follows the decision D7 of #1219.
 | Prometheus memory | request `256Mi`, limit `512Mi`, sized for one kind node | request `1Gi`, limit `2Gi`: the lab scrapes three kubelets with cAdvisor, and the request follows that working set |
 | Dashboards | `keystone-operator` | `keystone-operator` and `hypervisor-operator` |
 
-Both overlays inherit the remaining settings from the shared base: the chart range `>=65.0.0 <70.0.0`,
+Both overlays inherit the remaining settings from the shared base: the chart range `>=65.0.0 <97.0.0`,
 the dependency on `cert-manager`, `crds.enabled: false`, Alertmanager,
 node-exporter and kube-state-metrics off, the open ServiceMonitor selectors,
 Prometheus's CPU request, Grafana's resources, and Grafana without a volume,
@@ -4610,7 +4612,7 @@ kubectl -n monitoring port-forward svc/kube-prometheus-stack-grafana 3000:80
 ```
 
 Prometheus then answers on `http://localhost:9090` and Grafana on
-`http://localhost:3000`, where it signs in `admin` with the chart's default
+`http://localhost:3000`, where it signs in `admin` with the shared base's
 password `prom-operator`, as on kind (see
 [Extended Quick Start, Step 4c](../../quick-start-extended.md#step-4c-grafana-ui)).
 A port-forward ends with the pod it reached and is restarted by hand.
@@ -4622,7 +4624,7 @@ runs the release of the kind overlay gets a volume claim template added to a
 live Prometheus: the Prometheus Operator replaces the StatefulSet, and the
 metrics in the old emptyDir are lost.
 
-**Posture.** Grafana keeps the chart's default admin password, and Prometheus
+**Posture.** Grafana keeps the shared base's admin password, and Prometheus
 answers without authentication. Both sit behind ClusterIP Services that every
 pod of the cluster reaches and nothing outside it, and the lab is one tenant's
 cluster. Prometheus sends its ServiceAccount token to hvo's metrics Service

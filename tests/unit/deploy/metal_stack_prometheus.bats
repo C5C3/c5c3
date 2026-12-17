@@ -184,7 +184,7 @@ render_both() {
     diff <(yq -P <<<"$kind_doc") <(yq -P <<<"$lab") | head -20
     fail "the HelmRelease differs from the kind render's beyond the lab values, or is missing"
   fi
-  assert_eq "the chart range is the kind render's (>=65.0.0 <70.0.0)" ">=65.0.0 <70.0.0" \
+  assert_eq "the chart range is the kind render's (>=65.0.0 <97.0.0)" ">=65.0.0 <97.0.0" \
     "$(val HelmRelease kube-prometheus-stack '.spec.chart.spec.version')"
   assert_eq "dependsOn is the kind render's" \
     "$(doc "$KIND_RENDERED" HelmRelease kube-prometheus-stack | yq -N -o json -I0 '.spec.dependsOn' -)" \
