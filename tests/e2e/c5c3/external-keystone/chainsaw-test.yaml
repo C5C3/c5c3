@@ -101,7 +101,7 @@
 # The fixture runs the Kolla images of OpenStack 2026.1 from quay.io at the
 # floating tag 2026.1-ubuntu-noble: a one-node Galera MariaDB, a Memcached and a
 # Keystone, each started by kolla_start with the files Kolla-Ansible
-# stable/2026.1 renders at 6b50dc55, the commit hack/ci-kolla-deploy.sh deploys.
+# stable/2026.1 renders at e772aec2, the commit hack/ci-kolla-deploy.sh deploys.
 # Block 2 prints the digests the run pulled as IMAGE: lines, so a red run after
 # an upstream rebuild can be told from a regression, and seeds the identity data
 # of the brownfield Kolla leg (01-fixture-seed-job.yaml). Block 2b asserts the

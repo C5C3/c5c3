@@ -41,8 +41,8 @@ HEADINGS='## Environment
 # residue.
 write_full_fixture() {
   printf '%s\n' runner=runner-01 'os_release=Ubuntu 24.04.3 LTS' \
-    kolla_ansible_ref=6b50dc55ab9667d0297f07b2f18c2a88a877f146 \
-    base_image=ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+    kolla_ansible_ref=e772aec2283014909087930bf49effa08c4a762f \
+    base_image=ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18 \
     >"$KOLLA_OUT/env.txt"
   printf 'prepare-target\t12\ninstall-kolla-ansible\t95\nprechecks\t40\npull\t300\ndeploy\t600\npost-deploy\t10\nsuite\t1200\nsweep\t30\n' \
     >"$KOLLA_OUT/timings.tsv"

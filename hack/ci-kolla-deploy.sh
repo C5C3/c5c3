@@ -90,16 +90,16 @@ source "${SCRIPT_DIR}/ci-kolla-common.sh"
 # (docs/reference/testing/brownfield-kolla-e2e-tests.md, Pinned inputs).
 # KOLLA_ANSIBLE_REF is a commit of stable/2026.1 of
 # https://opendev.org/openstack/kolla-ansible.
-KOLLA_ANSIBLE_REF="6b50dc55ab9667d0297f07b2f18c2a88a877f146"
+KOLLA_ANSIBLE_REF="e772aec2283014909087930bf49effa08c4a762f"
 KOLLA_ANSIBLE_URL="https://opendev.org/openstack/kolla-ansible"
 # BASE_IMAGE is ubuntu:24.04 at a digest. When the digest moves, check the date
 # of the new image's packages: APT_SNAPSHOT below must not be older.
-BASE_IMAGE="ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391"
+BASE_IMAGE="ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
 # The snapshot of the Ubuntu archive (snapshot.ubuntu.com) the target's
 # packages come from. It must not be older than BASE_IMAGE's packages: an
 # older snapshot cannot satisfy the exact versions they depend on, and apt
 # fails with "held broken packages".
-APT_SNAPSHOT="20261211T000000Z"
+APT_SNAPSHOT="20261217T000000Z"
 CONSTRAINTS_FILE="${SCRIPT_DIR}/ci-kolla-constraints.txt"
 COLLECTIONS_FILE="${SCRIPT_DIR}/ci-kolla-collections.yml"
 KOLLA_IMAGE_PREFIX="quay.io/openstack.kolla/"
