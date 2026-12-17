@@ -553,7 +553,7 @@ ENVOY_GATEWAY_CRDS_URL="${ENVOY_GATEWAY_CRDS_URL:-https://github.com/envoyproxy/
 # flux-operator release applied in Step 2 before the FluxInstance CR is created
 # Kept as a script-local constant so Renovate can bump it
 # via renovate.json custom managers.
-FLUX_OPERATOR_VERSION="v0.61.0"
+FLUX_OPERATOR_VERSION="v0.65.0"
 
 # OPENBAO_NAMESPACE is the namespace the OpenBao server runs in. The bootstrap
 # scripts (deploy/bases/shared-openbao/bootstrap/) resolve the same OPENBAO_NAMESPACE env var
