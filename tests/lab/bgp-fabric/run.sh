@@ -29,7 +29,7 @@ esac
 LAB=bgp-fabric
 TOPOLOGY=bgp-fabric.clab.yml
 NODES="node1 leaf1 leaf2 leaf3 spine1"
-CLAB_IMAGE_DEFAULT="ghcr.io/srl-labs/clab:0.81.1@sha256:9524cfe7e61af502e16fde2e8afcf2256e8eb4672ed5c5417a2f67fdb22c34cf"
+CLAB_IMAGE_DEFAULT="ghcr.io/srl-labs/clab:0.83.0@sha256:402d4b75a5217aa3fde1d944f2b14745c83b151556cc41589517885760ead01d"
 CLAB_IMAGE="${CLAB_IMAGE:-$CLAB_IMAGE_DEFAULT}"
 KEEP_LAB="${KEEP_LAB:-false}"
 

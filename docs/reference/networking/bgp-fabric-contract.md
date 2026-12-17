@@ -532,18 +532,18 @@ The record below is filled in when the network team runs it.
 
 #### containerlab
 
-Run on 2026-11-12 from commit 621f0ede5 (lab tree 56001fb7f) with containerlab
-0.81.1 and `quay.io/frrouting/frr@sha256:e995beaa50fdc9edb35eadcfefa29b7f062cc06f2b812613789b68fa541554d2`.
+Run on 2026-12-17 from the lab tree fd76aeeeb with containerlab
+0.83.0 and `quay.io/frrouting/frr@sha256:e995beaa50fdc9edb35eadcfefa29b7f062cc06f2b812613789b68fa541554d2`.
 
 | Assertion | Result | Measured |
 | --- | --- | --- |
-| A1 | PASS | leaf1 and leaf2 eth1 Established in ipv4Unicast and ipv6Unicast with BFD up, spine1 l2VpnEvpn Established to 192.0.2.129, .130 and .131, after 15 s |
-| A2 | PASS | 2 paths for 192.0.2.1/32 and 2001:db8::1/128 on leaf3 over the VTEPs 192.0.2.129 and 192.0.2.130, one bestpath and one multipath each, 2 kernel next hops; spine1 holds [5]:[0]:[32]:[192.0.2.1] under 192.0.2.129:3 and 192.0.2.130:2 |
-| A3 | PASS | BFD down after 670 ms, leaf3 at 1 path after 950 ms, 2 paths again 2 s after the restore |
+| A1 | PASS | leaf1 and leaf2 eth1 Established in ipv4Unicast and ipv6Unicast with BFD up, spine1 l2VpnEvpn Established to 192.0.2.129, .130 and .131, after 12 s |
+| A2 | PASS | 2 paths for 192.0.2.1/32 and 2001:db8::1/128 on leaf3 over the VTEPs 192.0.2.129 and 192.0.2.130, one bestpath and one multipath each, 2 kernel next hops; spine1 holds [5]:[0]:[32]:[192.0.2.1] under 192.0.2.129:2 and 192.0.2.130:2 |
+| A3 | PASS | BFD down after 840 ms, leaf3 at 1 path after 1070 ms, 2 paths again 2 s after the restore |
 | A4 | PASS | 203.0.113.0/24 held by node1, absent from its advertised routes on eth1 and from leaf1, leaf2 and leaf3; 198.18.0.0/15 held by leaf1, absent on node1; 2 paths for 0.0.0.0/0 and for ::/0 on node1 |
 | A5 | PASS | 4 node link ends at MTU 9000, 6 fabric link ends at 9216; the 9000-byte probe to 2001:db8:0:ff::3 answered with 0 fragments; the 9001-byte probe cut into 2 fragments at node1 |
 | A6 | PASS | node1 advertises only /32 (IPv4) and /128 (IPv6) keys on eth1; leaf1 runs neighbor nodes maximum-prefix 8192 |
-| A7 | PASS | node1's main table: one default via eth0 (gateway 172.24.0.1 answers), no route via eth1 or eth2 or to a bait; fabric VRF: one default over eth1 and eth2, no route via eth0; leaf1 peers on eth1 in cobaltcore only |
+| A7 | PASS | node1's main table: one default via eth0 (gateway 172.20.0.1 answers), no route via eth1 or eth2 or to a bait; fabric VRF: one default over eth1 and eth2, no route via eth0; leaf1 peers on eth1 in cobaltcore only |
 
 #### Leaf pair
 

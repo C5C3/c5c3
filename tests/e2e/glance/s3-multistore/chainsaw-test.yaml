@@ -210,7 +210,7 @@ spec:
             -o 'jsonpath={.data.secret-access-key}' | base64 -d)"
           kubectl delete pod glance-multistore-s3-probe -n openstack --ignore-not-found
           kubectl run glance-multistore-s3-probe -n openstack \
-            --image=public.ecr.aws/aws-cli/aws-cli:2.35.23@sha256:0425835c7c9e33a747dfd499dcd3603ec802662f7f7ded42d8fc81ce7b712bf9 \
+            --image=public.ecr.aws/aws-cli/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315 \
             --restart=Never \
             --env "AWS_ACCESS_KEY_ID=${AKID}" \
             --env "AWS_SECRET_ACCESS_KEY=${SAK}" \
