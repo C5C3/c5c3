@@ -1226,8 +1226,8 @@ uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
 uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610  # v0
 uses: anchore/scan-action@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2  # v7
 uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4
-uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2  # v4
-uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad  # v4
+uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4
+uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 ```
 
 (GHCR authentication runs `docker login` via the `registry-login` composite action,
