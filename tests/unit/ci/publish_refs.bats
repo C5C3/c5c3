@@ -427,7 +427,7 @@ tags: ["v*"]' "$(sed 's/^ *//' <<<"$push")"
 @test "a cache in a local action a publishing job uses fails, naming the action" {
   local dir="$BATS_TEST_TMPDIR/github"
   copy_github "$dir"
-  printf '    - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7\n' \
+  printf '    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7\n' \
     >>"$dir/actions/registry-login/action.yaml"
   run check_publish_no_cache "$dir"
   assert_eq "the check exits 1" 1 "$status"

@@ -336,8 +336,8 @@ job_step_body() {
     job="${pair%%:*}"
     family="${pair#*:}"
     block=$(job_block "$job")
-    soft assert_contains "$job sets up Go for go tool covdata" "$block" \
-      "uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7"
+    soft assert_not_empty "$job sets up Go for go tool covdata, pinned by SHA" \
+      "$(grep -E '^ +- uses: actions/setup-go@[0-9a-f]{40} # v[0-9]' <<<"$block" || true)"
     soft assert_contains "$job takes the Go version from go.work" "$block" "go-version-file: go.work"
     soft assert_eq "the last three steps of $job collect, upload and delete the cluster" \
       "      - name: Collect operator coverage
