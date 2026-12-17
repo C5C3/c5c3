@@ -508,6 +508,37 @@ of each method raise `DBDeadlock` in the built image and asserts that the
 method opens a second one. The patches need no operator configuration.
 Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/keystone/2026.1/0008-keep-the-validated-token-of-a-request-per-thread.patch`
+and its 2026.2 twin
+`patches/keystone/2026.2/0008-keep-the-validated-token-of-a-request-per-thread.patch`
+keep two concurrent requests from using each other's token. Upstream builds one
+`AuthContextMiddleware` per process and stores the validated token of a request
+in its `self.token`. With several uWSGI threads per process, which every service
+operator renders by default (see
+[uWSGI thread default](../../guides/day-2-operations.md#operator-upgrade-uwsgi-thread-default)),
+a concurrent request replaces that token before the first request has built its
+auth context from it. The policy rules still check the user, project and roles
+of the request itself, but `auth_context['token']` is the token of the other
+request. (A gap of a few bytecodes in `fetch_token` could swap the rendered
+token as well; that was not observed.) An application credential created
+without `roles` takes them from there and answers 400 "Could not find role
+assignment with role: ...", naming a role its user never had. The playground
+cluster (2026.1, keystone 29.0.0) answered 121 requests this way in the 22
+hours after its Keystone went from one thread to four on 2026-12-16, and none
+in the 30 hours before. The patches keep the token in a `threading.local` of
+the middleware and drop it when the next request starts. In a local load test
+with four threads, 32 of 52 such requests failed on the 2026.1 image of `main`
+and 26 of 41 on the 2026.2 image, and none of 54 and 52 with the patches. No
+existing upstream test moves; the patches add two tests to
+`AuthContextMiddlewareTest` in `keystone/tests/unit/test_middleware.py`.
+`test_request_token_per_thread_patch_applied` in
+`tests/container-images/verify_keystone.sh` sends two overlapping requests
+through one middleware of the built image and asserts that each keeps its own
+token. The patches need no operator configuration. Upstream status: not yet
+proposed, reported as
+[Launchpad bug 1850087](https://bugs.launchpad.net/keystone/+bug/1850087).
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock
