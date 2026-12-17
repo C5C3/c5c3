@@ -2482,7 +2482,7 @@ Namespace, and the `HelmRepository` lives in `flux-system`.
 | --- | --- |
 | Target namespace | `kube-system` (pre-existing; no inline Namespace) |
 | Chart | `vertical-pod-autoscaler` |
-| Version constraint | `>=0.13.0 <0.14.0` (0.13.0 ships VPA 1.8.0; the minor bound keeps the recommender's behaviour fixed between measurements) |
+| Version constraint | `>=0.18.0 <0.19.0` (0.18.0 ships VPA 1.8.1; the minor bound keeps the recommender's behaviour fixed between measurements) |
 | Source | `autoscaler` HelmRepository (`https://kubernetes.github.io/autoscaler`) |
 | Dependencies | metrics-server (the recommender reads the resource-metrics API) |
 

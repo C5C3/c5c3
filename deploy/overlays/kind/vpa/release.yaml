@@ -20,13 +20,13 @@
 # The chart renders `recommender.extraArgs` verbatim into the recommender's
 # args. The two floor flags replace the per-pod defaults of 25 millicores and
 # 250 MiB, which the recommender divides evenly among a pod's containers
-# (pkg/recommender/logic/recommender.go of VPA 1.8.0). Without them a
+# (pkg/recommender/logic/recommender.go of VPA 1.8.1). Without them a
 # container using less than its share of the floor reports the floor instead
 # of its real use. `--memory-saver` keeps its default `false`, so the
 # recommender samples every pod from its start, whether or not a VPA selects
 # it yet.
 #
-# The chart version is bounded to one minor (0.13.x ships VPA 1.8.0) so the
+# The chart version is bounded to one minor (0.18.x ships VPA 1.8.1) so the
 # recommender's behaviour stays fixed between measurements, the way the dizzy
 # overlay bounds its charts.
 #
@@ -42,7 +42,7 @@ spec:
   chart:
     spec:
       chart: vertical-pod-autoscaler
-      version: ">=0.13.0 <0.14.0"
+      version: ">=0.18.0 <0.19.0"
       sourceRef:
         kind: HelmRepository
         name: autoscaler
