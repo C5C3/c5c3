@@ -1338,7 +1338,7 @@ operator for the watch to become active. The quickstart stack
 (`make deploy-infra`) installs
 the upstream Gateway API standard CRDs for this reason; the pinned version is
 set via `GATEWAY_API_VERSION` in `hack/deploy-infra.sh` and tracks
-`sigs.k8s.io/gateway-api` in `operators/keystone/go.mod`. That pin is `v1.6.1`
+`sigs.k8s.io/gateway-api` in `operators/keystone/go.mod`. That pin is `v1.7.0`
 (standard channel), which is also the floor for the route timeout below:
 `spec.rules[].timeouts` reached the HTTPRoute schema after the versions the
 stack shipped earlier, and an older CRD prunes the stanza silently, leaving the

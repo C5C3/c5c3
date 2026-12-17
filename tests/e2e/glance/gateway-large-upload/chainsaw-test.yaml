@@ -156,7 +156,7 @@ spec:
           # being truncated at Envoy's 15 s default. A Gateway API bundle older
           # than v1.4 has no such field in the HTTPRoute schema and the API
           # server prunes it silently, which would surface as an unexplained
-          # leg-1 failure. hack/deploy-infra.sh pins v1.6.1 (standard channel).
+          # leg-1 failure. hack/deploy-infra.sh pins v1.7.0 (standard channel).
           #
           # The escape hatch is not optional: the sibling
           # tests/e2e/glance/httproute suite applies a stub HTTPRoute CRD whose

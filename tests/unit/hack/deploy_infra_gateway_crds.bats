@@ -23,7 +23,7 @@ load '../../lib/bats/stubs'
 
 DEPLOY_INFRA_SH="$PROJECT_ROOT/hack/deploy-infra.sh"
 
-# The ten standard-channel CRD names the v1.6.1 bundle ships and the function
+# The ten standard-channel CRD names the v1.7.0 bundle ships and the function
 # probes. A bare cluster reports every one missing — that, not "any one
 # missing", is the fresh-install state. Test 3d keeps this literal in sync with
 # the script's own gwapi_crds array.

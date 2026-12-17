@@ -250,7 +250,7 @@ infrastructure and is not rendered by this operator.
 The stanza works only if the cluster's Gateway API CRDs know the field. It
 entered the HTTPRoute schema after older releases, so an older CRD can prune
 `timeouts` silently and leave Envoy Proxy's default request timeout in effect.
-`hack/deploy-infra.sh` currently defaults `GATEWAY_API_VERSION` to `v1.6.3` of
+`hack/deploy-infra.sh` currently defaults `GATEWAY_API_VERSION` to `v1.7.0` of
 the standard channel.
 
 **A listener must match the hostname.** `spec.gateway.hostname` routes only if
