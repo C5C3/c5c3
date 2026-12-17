@@ -54,5 +54,5 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: "0.2.0_sha-1e4e4b8"
-    digest: "sha256:e9f33187ebb037a1a615e271b4d9bef04bd439182fa5461021ed414d4c70f10f"
+    tag: "0.2.2_sha-5bef208"
+    digest: "sha256:d6b75bd4b618c5f76a41a82abcb50b621868fe4a892dd800ad62a48d202b5075"
