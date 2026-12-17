@@ -954,7 +954,7 @@ after that job resolves the path filters.
 **Job steps:**
 
 1. Checkout repository (SHA-pinned `actions/checkout`)
-2. Setup Go (SHA-pinned `actions/setup-go` with `go-version-file: go.work`)
+2. Setup Go (SHA-pinned `actions/setup-go` with `go-version-file: go.work` and `cache: false`)
 3. Create kind cluster (`create-kind-cluster` composite action with `hack/kind-config.yaml`)
 4. Setup E2E infrastructure (`setup-e2e-infra` composite action): install Flux
    CLI v2.10.2 for diagnostics and the pinned test dependencies, then run

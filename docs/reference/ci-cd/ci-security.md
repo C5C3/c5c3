@@ -203,7 +203,7 @@ reviews an entry when the condition in the last column changes.
 | Audit | Scope | Reason | Revisit when |
 | --- | --- | --- | --- |
 | `self-repository` | disabled in `.github/zizmor.yml` | A style migration of the local references to the `$/...` syntax, not a trust finding | the tests that pin `./.github/...` references move |
-| `cache-poisoning` | `ci.yaml`, in `.github/zizmor.yml` | The nine jobs that restore a cache run on `pull_request` only, and no publishing job restores one; `publish_refs.bats` enforces the latter | a job on `push` or a tag restores a cache |
+| `cache-poisoning` | `ci.yaml`, in `.github/zizmor.yml` | The eight jobs that restore a cache run on `pull_request` only, and no publishing job restores one; `publish_refs.bats` enforces the latter | a job on `push` or a tag restores a cache |
 | `dangerous-triggers` | `operator-upgrade.yaml`, in `.github/zizmor.yml` | The `workflow_run` jobs act on a successful push run of this repository only and hold a read-only token | the workflow gains a write scope or a job without the conditions |
 | `github-env` | `setup-test-deps/action.yaml`, inline | The line appended to `GITHUB_PATH` is the constant `${HOME}/.local/bin` | the step writes another value |
 
