@@ -6,7 +6,7 @@
 # this stack rides an OCI-type HelmRepository; this one does not, because it is
 # the one chart that has to pin CONTENT rather than a version.
 #
-# `0.5.3` on oci://ghcr.io/kubebao/charts is a MUTABLE tag. A HelmRepository
+# `0.7.0` on oci://ghcr.io/kubebao/charts is a MUTABLE tag. A HelmRepository
 # plus an exact chart.spec.version gates version drift only: Flux resolves the
 # tag on every interval and tracks the resulting artifact DIGEST, so re-pushing
 # the tag with different bytes produces a new revision and the HelmRelease
@@ -41,6 +41,9 @@ spec:
   layerSelector:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
+  # The line below moves by hand with ref.tag, together with both go.mod files;
+  # tests/unit/deploy/openbao_operator_pin_lockstep.bats fails until it does.
+  # Go API module: github.com/kubebao/openbao-operator at tag 0.7.0, commit 28836267d6db6d17501566823b500dfc773a19e4
   ref:
-    tag: "0.5.3"
-    digest: "sha256:3da12c3dd3f8083ab56888ad84de3224dff859400a7716c22db7bb3e24599ff6"
+    tag: "0.7.0"
+    digest: "sha256:8bb00a38a960883cf48a405586025c5aff6db8880f67ef10a2d1e2bcfd528eeb"

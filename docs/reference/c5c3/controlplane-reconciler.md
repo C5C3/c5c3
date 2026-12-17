@@ -317,7 +317,8 @@ RBAC markers on the two reconcilers generate the required ClusterRole. The
 | `cinder.openstack.c5c3.io` | `cinders`, `cinderbackends`, `cinderbackupbackends` | get, list, watch, create, update, patch, delete |
 | `nova.openstack.c5c3.io` | `novas` | get, list, watch, create, update, patch, delete |
 | `ovn.openstack.c5c3.io` | `ovncentrals` | get, list, watch |
-| `openbao.org` | `openbaoclusters`, `openbaotenants` | get, list, watch, create, update, patch, delete |
+| `kubebao.org` | `openbaoclusters`, `openbaotenants` | get, list, watch, create, update, patch, delete |
+| `openbao.org` | `openbaoclusters` | get |
 | `rbac.authorization.k8s.io` | `roles`, `rolebindings`, `clusterrolebindings` | get, create, patch, delete |
 | `rbac.authorization.k8s.io` | `clusterroles` (`resourceNames: system:auth-delegator`) | bind |
 | `openstack.k-orc.cloud` | `applicationcredentials`, `services`, `endpoints`, `regions`, `users`, `domains`, `projects`, `roles`, `roleassignments` | get, list, watch, create, update, patch, delete |
@@ -2767,6 +2768,24 @@ every cluster, which the endpoint addresses are not (Gardener's advertise addres
 is absent from it). A Service without a ClusterIP or port is refused like an
 empty slice.
 
+A new instance is created with `controllerJWTMode: Target` and
+`selfInit.oidc.enabled: true`, the pair the openbao-operator admits no new instance
+without. Before the create, the pass looks for an instance of the same name in the
+`openbao.org` API group, which openbao-operator served before 0.7.0. One that is
+still there owns the StatefulSet, PVC and unseal Secret names a second instance
+would take, so nothing is created and the ControlPlane reports
+`BarbicanReady=False/OpenBaoAPIGroupMigrationPending` until it has been migrated
+(see [Migrate openbao-operator to kubebao.org](../../guides/barbican/migrate-openbao-operator-to-kubebao.md)).
+A cluster that does not serve `openbao.org` has no such instance; a read that fails
+for another reason stops the pass with `BarbicanOpenBaoError`.
+
+`spec.controllerJWTMode` is carried over from a live instance. A migrated instance
+has the field empty, which means `Shared`: it was bootstrapped without OIDC and has
+no `jwt-operator` mount, so `Target` would lock the openbao-operator out of it. The
+pass also restores a controller reference to the ControlPlane on an instance in the
+ControlPlane's own namespace and cluster that has none, because the migration
+strips the reference that deletes the instance with its ControlPlane.
+
 Once the instance exists, `spec.selfInit` is carried over from it like
 `spec.storage`: self-init ran once against its storage, and the openbao-operator
 ignores the field on an initialised instance, so a re-projected host would
@@ -2838,6 +2857,7 @@ finalizer sweeps it by those labels.
 | DB-credential ensure or read fails (Dynamic generator objects or Static ExternalSecret) | False | `BarbicanDBCredentialError` | returns the error (managed database only) |
 | Dynamic DB credential not yet materialised | False | `WaitingForBarbicanDBCredential` | requeue 10s; the message names the `database/mariadb/creds/barbican-<namespace>` path, which only exists once `setup-database-tenant.sh` has onboarded the tenant, or the non-engine-issued username it found in the target Secret |
 | provisioning the dedicated OpenBao ensemble fails | False | `BarbicanOpenBaoError` | returns the error |
+| the instance of that name still exists in the `openbao.org` API group | False | `OpenBaoAPIGroupMigrationPending` | requeue 15s; nothing is created. The message names the instance and the migration guide |
 | dedicated OpenBao instance not yet `Available` | False | `WaitingForOpenBaoInstance` | requeue 15s; the store and the child are projected once it serves requests |
 | `BarbicanSecretStore` project or prune fails | False | `BarbicanSecretStoreError` | returns the error |
 | projected `BarbicanSecretStore` rejected (HTTP 422 Invalid) | False | `BarbicanSecretStoreProjectionRejected` | returns the error; reconcile `services.barbican.secretStore` to a valid projection to recover |

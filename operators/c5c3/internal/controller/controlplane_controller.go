@@ -21,11 +21,11 @@ import (
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	ovnv1alpha1 "github.com/c5c3/cobaltcore/operators/ovn/api/v1alpha1"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -390,9 +390,9 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // The ControlPlane reconciler projects and Owns a Barbican child plus the
 // BarbicanSecretStore that points it at its secret backend. Both are
 // operator-written children, so both get the verbs the projection writes with.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:711 (deleteOrphanedBarbican) to delete barbicans.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:724 (deleteOrphanedBarbican) to delete barbicans.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicans,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:623 (reconcileBarbicanSecretStore) to delete barbicansecretstores.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:637 (reconcileBarbicanSecretStore) to delete barbicansecretstores.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicansecretstores,verbs=get;list;watch;create;patch;delete
 // The ControlPlane reconciler projects and Owns a Neutron child, the network
 // service the OVN control plane below carries the logical model for.
@@ -427,12 +427,17 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // may carry a quota and a LimitRange, and a same-named tenant this ControlPlane
 // did not create there is refused. A Server-Side Apply that creates the tenant is
 // authorized as create as well as patch.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:738 (deleteOrphanedBarbican) to delete openbaoclusters.
-// +kubebuilder:rbac:groups=openbao.org,resources=openbaoclusters,verbs=get;list;watch;create;update;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:354 (ensureBarbicanOpenBaoTenant) to create openbaotenants.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:360 (ensureBarbicanOpenBaoTenant) to create and patch openbaotenants.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:801 (deleteOwnedEnsembleObject) to delete openbaotenants.
-// +kubebuilder:rbac:groups=openbao.org,resources=openbaotenants,verbs=get;list;watch;create;patch;delete
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:751 (deleteOrphanedBarbican) to delete openbaoclusters.
+// +kubebuilder:rbac:groups=kubebao.org,resources=openbaoclusters,verbs=get;list;watch;create;update;delete
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:358 (ensureBarbicanOpenBaoTenant) to create openbaotenants.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:364 (ensureBarbicanOpenBaoTenant) to create and patch openbaotenants.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:815 (deleteOwnedEnsembleObject) to delete openbaotenants.
+// +kubebuilder:rbac:groups=kubebao.org,resources=openbaotenants,verbs=get;list;watch;create;patch;delete
+// The legacy openbao.org group is read by name only, before a dedicated instance
+// is created: one left there by an openbao-operator older than 0.7.0 holds the
+// create until it is migrated.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:799 (legacyOpenBaoClusterExists) to get openbaoclusters.
+// +kubebuilder:rbac:groups=openbao.org,resources=openbaoclusters,verbs=get
 // rolebindings, roles:
 // The dedicated OpenBao instance comes with its own RBAC: the Role/RoleBinding
 // pair that lets the barbican-operator mint a bound token for the instance's
@@ -457,14 +462,14 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // object before deleting. Removing the grant entirely needs the binding to move
 // to the openbao-operator, which already creates the ServiceAccount it binds.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1355 (deleteBarbicanAuthDelegatorBinding) to delete clusterrolebindings.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:801 (deleteOwnedEnsembleObject) to delete rolebindings and roles.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:792 (deleteOwnedEnsembleObject) to get rolebindings and roles.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:815 (deleteOwnedEnsembleObject) to delete rolebindings and roles.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:805 (deleteOwnedEnsembleObject) to get rolebindings and roles.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterrolebindings,verbs=get;create;patch;delete
 // Kubernetes refuses a binding to a ClusterRole whose permissions the author
 // does not hold. bind on that single name is the narrow exception that lets the
 // reconciler grant the OpenBao instance its TokenReview without holding
 // TokenReview itself; no other ClusterRole is bindable.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:264 (ensureBarbicanOpenBao) to bind clusterroles.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:268 (ensureBarbicanOpenBao) to bind clusterroles.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames="system:auth-delegator",verbs=bind
 // domains, projects, roles, roleassignments, regions. Minted/owned by
 // reconcileKORC and reconcileCatalog; users + domains are imported (unmanaged) so
@@ -538,7 +543,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // kubernetes.io/service-account-token Secret for any account and read the token
 // out of it. Removing it for real needs the grant to be authored by the
 // openbao-operator, which owns the instance the account belongs to.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:267 (ensureBarbicanOpenBao) to create serviceaccounts/token.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:271 (ensureBarbicanOpenBao) to create serviceaccounts/token.
 // +kubebuilder:rbac:groups=core,resources=serviceaccounts/token,verbs=create
 // Read-only on the single well-known EndpointSlice default/kubernetes, which
 // carries the addresses the API server answers on. A dedicated Barbican secret
@@ -1823,7 +1828,7 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 	// For each such kind both its Owns leg and its cross-namespace Watches leg (see
 	// the cross-namespace block above) are co-located under one guard because both
 	// informers target the same CRD and both would block manager start when it is
-	// not served. The two openbao.org kinds join them: the openbao-operator is
+	// not served. The two kubebao.org kinds join them: the openbao-operator is
 	// installed only for a Barbican that takes a dedicated secret store, so a
 	// ControlPlane without one runs on a cluster that never served them. The
 	// RabbitmqCluster kind joins them because messaging is opt-in: a Keystone-only

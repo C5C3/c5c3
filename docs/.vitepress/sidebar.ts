@@ -99,6 +99,7 @@ const sidebar: DefaultTheme.Sidebar = [
           { text: 'Enable Barbican Operator Metrics', link: '/guides/barbican/enable-barbican-operator-metrics' },
           { text: 'Enable Barbican Operator NetworkPolicy', link: '/guides/barbican/enable-barbican-operator-networkpolicy' },
           { text: 'Migrate Barbican DB to Dynamic Credentials', link: '/guides/barbican/migrate-barbican-db-to-dynamic-credentials' },
+          { text: 'Migrate openbao-operator to kubebao.org', link: '/guides/barbican/migrate-openbao-operator-to-kubebao' },
         ],
       },
       {

@@ -6,12 +6,13 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -310,6 +311,19 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 		}
 
 		available, err := r.ensureBarbicanOpenBao(ctx, children, cp)
+		if errors.Is(err, errOpenBaoAPIGroupMigrationPending) {
+			logger.Info("dedicated OpenBao instance awaits the API-group migration, deferring Barbican projection",
+				"instance", barbicanOpenBaoName(cp))
+			conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+				Type:               conditionTypeBarbicanReady,
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: cp.Generation,
+				Reason:             "OpenBaoAPIGroupMigrationPending",
+				Message: fmt.Sprintf("the dedicated OpenBao instance %q still exists in the openbao.org API group; migrate it "+
+					"as docs/guides/barbican/migrate-openbao-operator-to-kubebao.md describes", barbicanOpenBaoName(cp)),
+			})
+			return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
+		}
 		if err != nil {
 			conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
 				Type:               conditionTypeBarbicanReady,

@@ -1579,9 +1579,9 @@ teardown_external_cluster() {
   # tenant RBAC grants no read on the root token self-init never writes.
   # DeletePVCs skips that step and deletes the instance's PVCs, which step 4
   # would delete anyway.
-  if kubectl get openbaoclusters.openbao.org openbao-instance -n openstack >/dev/null 2>&1; then
+  if kubectl get openbaoclusters.kubebao.org openbao-instance -n openstack >/dev/null 2>&1; then
     log "Setting deletionPolicy DeletePVCs on the proving OpenBao instance..."
-    kubectl patch openbaoclusters.openbao.org openbao-instance -n openstack --type merge \
+    kubectl patch openbaoclusters.kubebao.org openbao-instance -n openstack --type merge \
       -p '{"spec":{"deletionPolicy":"DeletePVCs"}}' >/dev/null
   fi
   delete_and_wait "the infrastructure overlay" -k "${OVERLAY_ROOT}/infrastructure"

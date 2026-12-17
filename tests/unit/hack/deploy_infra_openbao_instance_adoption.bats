@@ -14,7 +14,7 @@
 # The assertions are static line-ordering checks over the script text, in the
 # style of the sibling deploy_infra_gateway_crds.bats wiring checks:
 #
-#   1. openbaoclusters.openbao.org is in the wait_for_crds argument list, so the
+#   1. openbaoclusters.kubebao.org is in the wait_for_crds argument list, so the
 #      overlay apply cannot race the operator's CRD registration.
 #   2. The ExternalSecret is waited for BEFORE the ownership proof is attached —
 #      the patch targets a Secret that ESO has not necessarily materialized yet.
@@ -45,16 +45,16 @@ line_of() {
 }
 
 # --- Test 1: the OpenBaoCluster CRD is awaited before the overlay apply ---
-@test "wait_for_crds covers openbaoclusters.openbao.org" {
+@test "wait_for_crds covers openbaoclusters.kubebao.org" {
   assert_file_matches "the CRD the overlay's OpenBaoCluster needs is awaited" \
-    "$DEPLOY_INFRA_SH" "openbaoclusters.openbao.org"
+    "$DEPLOY_INFRA_SH" "openbaoclusters.kubebao.org"
 
   # The name must sit inside the wait_for_crds argument list, not merely
   # somewhere in the file: the list is what blocks the apply.
   local in_arg_list
   in_arg_list="$(sed -n '/wait_for_crds "${POD_TIMEOUT}"/,/^$/p' "$DEPLOY_INFRA_SH" \
-    | grep -c 'openbaoclusters.openbao.org' || true)"
-  assert_eq "openbaoclusters.openbao.org is an argument of wait_for_crds" \
+    | grep -c 'openbaoclusters.kubebao.org' || true)"
+  assert_eq "openbaoclusters.kubebao.org is an argument of wait_for_crds" \
     "1" "${in_arg_list// /}"
 }
 
@@ -67,7 +67,7 @@ line_of() {
   # spec.network.apiServerEndpointIPs, so the payload's exact shape is not a stable
   # anchor. That the patch still clears spec.paused is asserted by
   # tests/unit/deploy/openbao_instance_overlay.bats.
-  unpause="$(line_of 'kubectl patch openbaocluster openbao-instance')"
+  unpause="$(line_of 'kubectl patch openbaoclusters.kubebao.org openbao-instance')"
 
   assert_before "the ExternalSecret is waited for before the ownership proof" \
     "$wait_es" "$proof"
@@ -82,9 +82,9 @@ line_of() {
   # spec.network.apiServerEndpointIPs, so the payload's exact shape is not a stable
   # anchor. That the patch still clears spec.paused is asserted by
   # tests/unit/deploy/openbao_instance_overlay.bats.
-  unpause="$(line_of 'kubectl patch openbaocluster openbao-instance')"
+  unpause="$(line_of 'kubectl patch openbaoclusters.kubebao.org openbao-instance')"
   garage_wait="$(line_of 'kubectl wait garagecluster/garage')"
-  available_wait="$(line_of 'kubectl wait openbaocluster/openbao-instance')"
+  available_wait="$(line_of 'kubectl wait openbaoclusters.kubebao.org/openbao-instance')"
 
   assert_before "the instance is un-paused before the blocking GarageCluster wait" \
     "$unpause" "$garage_wait"

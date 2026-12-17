@@ -1175,14 +1175,14 @@ YAML
 
   # Backslashes are stripped so the check holds for either quoting style.
   local unpause_patch
-  unpause_patch="$(grep -A2 'kubectl patch openbaocluster openbao-instance' "$DEPLOY_INFRA_SH" |
+  unpause_patch="$(grep -A2 'kubectl patch openbaoclusters.kubebao.org openbao-instance' "$DEPLOY_INFRA_SH" |
     tr -d '\\' | tr '\n' ' ')"
   assert_contains "the un-pause patch carries egressRules" "$unpause_patch" '"egressRules":'
   assert_contains "the un-pause patch carries apiServerEndpointIPs" "$unpause_patch" '"apiServerEndpointIPs":'
   assert_contains "the un-pause patch clears spec.paused" "$unpause_patch" '"paused":false'
   assert_before "resolve_api_server_egress runs before the un-pause patch" \
     "$(grep -nE '^[[:space:]]+resolve_api_server_egress$' "$DEPLOY_INFRA_SH" | head -1 | cut -d: -f1)" \
-    "$(line_of 'kubectl patch openbaocluster openbao-instance')"
+    "$(line_of 'kubectl patch openbaoclusters.kubebao.org openbao-instance')"
 
   assert_contains "the external Step 1 branch runs check_external_cluster" \
     "$(grep -A3 -F 'Step 1/8: External cluster (EXTERNAL_CLUSTER=true)' "$DEPLOY_INFRA_SH")" \

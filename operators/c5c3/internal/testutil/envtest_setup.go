@@ -10,11 +10,11 @@ import (
 	"context"
 	"testing"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -139,7 +139,7 @@ func CRDDirectoryPaths() []string {
 // prove the ControlPlane controller starts when those kinds are unserved. K-ORC IS
 // served — its fake CRDs are part of the common fake dirs — because the K-ORC kinds
 // are Owned unconditionally as hard dependencies (see optionalWatchObjects in
-// crd_presence.go): the manager would fail to start without them. The two openbao.org kinds ARE served too, since their fake
+// crd_presence.go): the manager would fail to start without them. The two kubebao.org kinds ARE served too, since their fake
 // CRDs ship in those same common dirs, so the baseline also covers the mixed case a
 // guarded leg has to survive: some optional CRDs installed, others not. Tests
 // therefore exercise the intended partial state — the guarded service-operator legs

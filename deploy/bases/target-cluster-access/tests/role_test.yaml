@@ -49,11 +49,11 @@ tests:
     asserts:
       - lengthEqual:
           path: rules
-          count: 24
+          count: 25
         documentIndex: 0
       - lengthEqual:
           path: rules
-          count: 24
+          count: 25
         documentIndex: 1
 
   # The order watches span every namespace of the registration, so a placed
@@ -373,7 +373,7 @@ tests:
         documentIndex: 1
       - lengthEqual:
           path: rules
-          count: 24
+          count: 25
         documentIndex: 1
 
   # A namespace that hosts no node-level workload carries no DaemonSet write.
@@ -524,7 +524,7 @@ tests:
           path: rules
           content:
             apiGroups:
-              - openbao.org
+              - kubebao.org
             resources:
               - openbaoclusters
               - openbaotenants
@@ -536,6 +536,21 @@ tests:
               - update
               - patch
               - delete
+
+  - it: should grant get-only on the instances of the legacy openbao.org group
+    set:
+      namespaces:
+        - openstack
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - openbao.org
+            resources:
+              - openbaoclusters
+            verbs:
+              - get
 
   - it: should grant read-only on endpointslices for the tunnel
     set:

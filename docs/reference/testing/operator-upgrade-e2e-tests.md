@@ -80,6 +80,12 @@ starting point. Check its chart and image before updating the corresponding
 development images under `sha-<commit>` and `latest`. A distribution tag
 selects previously published components through its lock.
 
+The barbican pin names 0.9.0, the first component version of barbican-operator
+that uses `kubebao.org`. barbican-operator 0.8.0 and older watch the `openbao.org`
+API group, which openbao-operator 0.7.0 no longer serves, so they cannot start
+beside it. The barbican upgrade job fails at the baseline fetch until a
+distribution candidate publishes 0.9.0.
+
 ## Suite contract
 
 Every suite except keystone's runs these six steps. Each step has a `catch`

@@ -1125,7 +1125,7 @@ recreating a store deletes the secrets stored in it. To see which tenant admits
 a namespace:
 
 ```bash
-kubectl get openbaotenants -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,TARGET:.spec.targetNamespace,PROVISIONED:.status.provisioned
+kubectl get openbaotenants.kubebao.org -A -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,TARGET:.spec.targetNamespace,PROVISIONED:.status.provisioned
 ```
 
 A downgrade to an operator that predates this tenant leaves it behind in the
@@ -1133,7 +1133,7 @@ openbao-operator namespace, the one `openbaoOperator.namespace` named (default
 `openbao-operator-system`). Remove it with:
 
 ```bash
-kubectl delete openbaotenant -n <openbaoOperator.namespace> -l c5c3.io/controlplane-name=<cp>,c5c3.io/controlplane-namespace=<ns>
+kubectl delete openbaotenants.kubebao.org -n <openbaoOperator.namespace> -l c5c3.io/controlplane-name=<cp>,c5c3.io/controlplane-namespace=<ns>
 ```
 
 ### BarbicanExternalSecretStoreSpec

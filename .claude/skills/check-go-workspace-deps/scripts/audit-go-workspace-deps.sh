@@ -40,7 +40,7 @@ SHARED_DEPS=(
   "k8s.io/apimachinery"
   "k8s.io/client-go"
   "k8s.io/apiextensions-apiserver"
-  "github.com/dc-tec/openbao-operator"
+  "github.com/kubebao/openbao-operator"
 )
 
 # dep_version <go.mod> <module path> — the version a go.mod requires for the

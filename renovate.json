@@ -893,6 +893,12 @@
       "groupName": "openbao-operator chart"
     },
     {
+      "description": "The openbao-operator Go module moves with the chart tag by hand; see tests/unit/deploy/openbao_operator_pin_lockstep.bats",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/kubebao/openbao-operator"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["custom.regex"],
       "matchFileNames": ["deploy/bases/operators/sources/rabbitmq-cluster-operator.yaml"],
       "matchPackageNames": ["rabbitmq/cluster-operator"],

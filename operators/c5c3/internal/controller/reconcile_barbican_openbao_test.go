@@ -12,7 +12,7 @@ import (
 	"errors"
 	"testing"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -20,6 +20,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -324,7 +325,7 @@ func TestEnsureBarbicanOpenBao_ProjectsInstanceSpec(t *testing.T) {
 
 	instance := getBarbicanOpenBaoCluster(t, r, cp)
 	g.Expect(instance.Name).To(Equal("cp-barbican-bao"))
-	g.Expect(instance.Spec.Version).To(Equal("2.7.2"))
+	g.Expect(instance.Spec.Version).To(Equal("2.7.3"))
 	g.Expect(instance.Spec.Profile).To(Equal(openbaov1alpha1.ProfileDevelopment))
 	g.Expect(instance.Spec.Replicas).To(Equal(int32(1)))
 	g.Expect(instance.Spec.Storage.Size).To(Equal("1Gi"))
@@ -1161,7 +1162,7 @@ func forbidTenantApply() interceptor.Funcs {
 	return interceptor.Funcs{
 		Apply: func(ctx context.Context, cl client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
 			if o, ok := obj.(client.Object); ok && o.GetObjectKind().GroupVersionKind().Kind == "OpenBaoTenant" {
-				return apierrors.NewForbidden(schema.GroupResource{Group: "openbao.org", Resource: "openbaotenants"},
+				return apierrors.NewForbidden(schema.GroupResource{Group: "kubebao.org", Resource: "openbaotenants"},
 					o.GetName(), errors.New(`User "system:serviceaccount:c5c3-system:c5c3-operator" cannot patch resource "openbaotenants"`))
 			}
 			return cl.Apply(ctx, obj, opts...)
@@ -1674,4 +1675,264 @@ func TestEnsureBarbicanOpenBao_CarriesOverLiveSelfInit(t *testing.T) {
 	g.Expect(kubernetesAuthHost(g, instance)).To(Equal("https://kubernetes.default.svc"),
 		"spec.selfInit is carried over from the live object, never re-projected")
 	g.Expect(instance.ResourceVersion).To(Equal(resourceVersion), "the instance is not updated")
+}
+
+// TestEnsureBarbicanOpenBao_CreatesTheInstanceInTargetMode pins the pair the
+// openbao-operator admits no new instance without: controllerJWTMode Target and the
+// self-init OIDC bootstrap, the latter with the operator's own defaults.
+func TestEnsureBarbicanOpenBao_CreatesTheInstanceInTargetMode(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := barbicanOpenBaoControlPlane()
+	r := barbicanOpenBaoReconciler(t, cp)
+
+	_, err := r.ensureBarbicanOpenBao(context.Background(), r.Client, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	instance := getBarbicanOpenBaoCluster(t, r, cp)
+	g.Expect(instance.Spec.ControllerJWTMode).To(Equal(openbaov1alpha1.ControllerJWTModeTarget))
+	g.Expect(instance.Spec.SelfInit).NotTo(BeNil())
+	g.Expect(instance.Spec.SelfInit.OIDC).To(Equal(&openbaov1alpha1.SelfInitOIDCConfig{Enabled: true}),
+		"audience, issuer and additional subjects stay the openbao-operator's defaults")
+}
+
+// TestEnsureBarbicanOpenBao_CarriesOverTheControllerJWTMode pins that a live
+// instance keeps the mode it has. An instance migrated from the openbao.org group
+// carries neither the mode nor the OIDC bootstrap, and switching it to Target would
+// lock the openbao-operator out of it.
+func TestEnsureBarbicanOpenBao_CarriesOverTheControllerJWTMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode openbaov1alpha1.ControllerJWTMode
+		oidc *openbaov1alpha1.SelfInitOIDCConfig
+	}{
+		{name: "migrated instance stays Shared"},
+		{
+			name: "Target instance stays Target",
+			mode: openbaov1alpha1.ControllerJWTModeTarget,
+			oidc: &openbaov1alpha1.SelfInitOIDCConfig{Enabled: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			cp := barbicanOpenBaoControlPlane()
+			r := barbicanOpenBaoReconciler(t, cp)
+
+			_, err := r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			live := getBarbicanOpenBaoCluster(t, r, cp)
+			live.Spec.ControllerJWTMode = tc.mode
+			live.Spec.SelfInit.OIDC = tc.oidc
+			g.Expect(r.Update(ctx, live)).To(Succeed())
+			resourceVersion := getBarbicanOpenBaoCluster(t, r, cp).ResourceVersion
+
+			_, err = r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			instance := getBarbicanOpenBaoCluster(t, r, cp)
+			g.Expect(instance.Spec.ControllerJWTMode).To(Equal(tc.mode))
+			g.Expect(instance.Spec.SelfInit.OIDC).To(Equal(tc.oidc))
+			g.Expect(instance.ResourceVersion).To(Equal(resourceVersion), "the instance is not updated")
+		})
+	}
+}
+
+// coLocatedBarbicanOpenBaoControlPlane is barbicanOpenBaoControlPlane with the
+// Barbican service in the ControlPlane's own namespace, where the instance is
+// claimed by a controller reference rather than by labels.
+func coLocatedBarbicanOpenBaoControlPlane() *c5c3v1alpha1.ControlPlane {
+	cp := barbicanOpenBaoControlPlane()
+	cp.Spec.Services.Barbican.Namespace = nil
+	return cp
+}
+
+// TestEnsureBarbicanOpenBao_ReclaimsACoLocatedInstance covers the instance the
+// openbao-operator's API-group migration hands back without its controller
+// reference. The reference is what deletes the instance with its ControlPlane, so
+// it is restored although no spec field differs.
+func TestEnsureBarbicanOpenBao_ReclaimsACoLocatedInstance(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := coLocatedBarbicanOpenBaoControlPlane()
+	r := barbicanOpenBaoReconciler(t, cp)
+
+	_, err := r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	stripped := getBarbicanOpenBaoCluster(t, r, cp)
+	g.Expect(metav1.IsControlledBy(stripped, cp)).To(BeTrue(), "precondition: a co-located instance is owned")
+	stripped.OwnerReferences = nil
+	g.Expect(r.Update(ctx, stripped)).To(Succeed())
+	before := getBarbicanOpenBaoCluster(t, r, cp)
+
+	_, err = r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	instance := getBarbicanOpenBaoCluster(t, r, cp)
+	g.Expect(metav1.IsControlledBy(instance, cp)).To(BeTrue())
+	g.Expect(instance.ResourceVersion).NotTo(Equal(before.ResourceVersion))
+	g.Expect(instance.Spec).To(Equal(before.Spec))
+}
+
+// TestEnsureBarbicanOpenBao_ReclaimSkipsRemoteAndCrossNamespaceInstances pins the
+// two instances an owner reference cannot name the ControlPlane from: the label
+// claim stays the only one.
+func TestEnsureBarbicanOpenBao_ReclaimSkipsRemoteAndCrossNamespaceInstances(t *testing.T) {
+	t.Run("another namespace", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ctx := context.Background()
+		cp := barbicanOpenBaoControlPlane()
+		g.Expect(cp.BarbicanNamespace()).NotTo(Equal(cp.Namespace), "precondition")
+		r := barbicanOpenBaoReconciler(t, cp)
+
+		for range 2 {
+			_, err := r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		}
+		g.Expect(getBarbicanOpenBaoCluster(t, r, cp).OwnerReferences).To(BeEmpty())
+	})
+
+	t.Run("remote cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ctx := context.Background()
+		cp := placedBarbicanOpenBaoControlPlane("remote-a")
+		r, _ := splitBarbicanOpenBaoReconciler(t, cp, nil,
+			[]client.Object{defaultKubernetesEndpointSlice(), defaultKubernetesService()})
+		children := barbicanOpenBaoChildrenClient(t, r, cp)
+
+		for range 2 {
+			_, err := r.ensureBarbicanOpenBao(ctx, children, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		}
+		instance := &openbaov1alpha1.OpenBaoCluster{}
+		g.Expect(children.Get(ctx, types.NamespacedName{
+			Name: barbicanOpenBaoName(cp), Namespace: cp.BarbicanNamespace(),
+		}, instance)).To(Succeed())
+		g.Expect(instance.OwnerReferences).To(BeEmpty())
+	})
+}
+
+// TestEnsureBarbicanOpenBao_ReclaimKeepsAForeignController pins that the re-claim
+// fills an empty slot only.
+func TestEnsureBarbicanOpenBao_ReclaimKeepsAForeignController(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := coLocatedBarbicanOpenBaoControlPlane()
+	r := barbicanOpenBaoReconciler(t, cp)
+
+	_, err := r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	foreign := []metav1.OwnerReference{{
+		APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid", Controller: ptr.To(true),
+	}}
+	live := getBarbicanOpenBaoCluster(t, r, cp)
+	live.OwnerReferences = foreign
+	g.Expect(r.Update(ctx, live)).To(Succeed())
+
+	// Whether the pass then refuses the instance or leaves it alone is
+	// refuseForeignAdoption's decision; the reference survives either way.
+	_, _ = r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+
+	g.Expect(getBarbicanOpenBaoCluster(t, r, cp).OwnerReferences).To(Equal(foreign))
+}
+
+// TestEnsureBarbicanOpenBao_ReclaimUpdateConflictIsWrapped pins that a re-claim
+// that loses a write race surfaces as the conflict it is.
+func TestEnsureBarbicanOpenBao_ReclaimUpdateConflictIsWrapped(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := coLocatedBarbicanOpenBaoControlPlane()
+	conflict := false
+	r := barbicanOpenBaoReconcilerWith(t, cp, interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if _, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok && conflict {
+				return apierrors.NewConflict(
+					schema.GroupResource{Group: openbaov1alpha1.GroupVersion.Group, Resource: "openbaoclusters"},
+					obj.GetName(), errors.New("the object has been modified"))
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	}, seedAPIServerObjects(nil)...)
+
+	_, err := r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	stripped := getBarbicanOpenBaoCluster(t, r, cp)
+	stripped.OwnerReferences = nil
+	g.Expect(r.Update(ctx, stripped)).To(Succeed())
+	conflict = true
+
+	_, err = r.ensureBarbicanOpenBao(ctx, r.Client, cp)
+
+	g.Expect(apierrors.IsConflict(err)).To(BeTrue(), "got %v", err)
+	g.Expect(err).To(MatchError(HavePrefix("updating owned OpenBaoCluster")))
+}
+
+// answerLegacyOpenBaoCluster answers the read of the openbao.org OpenBaoCluster with
+// err, nil standing for a live one, and counts the creates of the kubebao.org kind.
+func answerLegacyOpenBaoCluster(err error, creates *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if u, ok := obj.(*unstructured.Unstructured); ok && u.GroupVersionKind() == legacyOpenBaoClusterGVK {
+				return err
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if _, ok := obj.(*openbaov1alpha1.OpenBaoCluster); ok {
+				*creates++
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	}
+}
+
+// TestEnsureBarbicanOpenBao_LegacyOpenBaoClusterGuard covers the read that precedes
+// every create. An instance left in the openbao.org group owns the StatefulSet, PVC
+// and unseal Secret names a second one would take.
+func TestEnsureBarbicanOpenBao_LegacyOpenBaoClusterGuard(t *testing.T) {
+	gr := schema.GroupResource{Group: legacyOpenBaoClusterGVK.Group, Resource: "openbaoclusters"}
+	for _, tc := range []struct {
+		name    string
+		answer  error
+		creates int
+		check   func(g Gomega, err error)
+	}{
+		{
+			name: "a live legacy instance holds the create",
+			check: func(g Gomega, err error) {
+				g.Expect(errors.Is(err, errOpenBaoAPIGroupMigrationPending)).To(BeTrue(), "got %v", err)
+			},
+		},
+		{
+			name:    "no legacy instance",
+			answer:  apierrors.NewNotFound(gr, "absent"),
+			creates: 1,
+			check:   func(g Gomega, err error) { g.Expect(err).NotTo(HaveOccurred()) },
+		},
+		{
+			name:    "the legacy group is not served",
+			answer:  &meta.NoKindMatchError{GroupKind: legacyOpenBaoClusterGVK.GroupKind()},
+			creates: 1,
+			check:   func(g Gomega, err error) { g.Expect(err).NotTo(HaveOccurred()) },
+		},
+		{
+			name:   "an unreadable legacy group fails closed",
+			answer: apierrors.NewForbidden(gr, "unreadable", errors.New("no get")),
+			check: func(g Gomega, err error) {
+				g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "got %v", err)
+				g.Expect(err).To(MatchError(HavePrefix("checking for an openbao.org OpenBaoCluster")))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := barbicanOpenBaoControlPlane()
+			creates := 0
+			r := barbicanOpenBaoReconcilerWith(t, cp, answerLegacyOpenBaoCluster(tc.answer, &creates), seedAPIServerObjects(nil)...)
+
+			_, err := r.ensureBarbicanOpenBao(context.Background(), r.Client, cp)
+
+			tc.check(g, err)
+			g.Expect(creates).To(Equal(tc.creates))
+		})
+	}
 }

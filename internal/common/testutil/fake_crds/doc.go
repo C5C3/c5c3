@@ -15,7 +15,7 @@
 //	k-orc/               — openstack.k-orc.cloud CRDs (ApplicationCredential, Service, Endpoint, User, Domain, Project, Role, RoleAssignment, Region)
 //	mariadb-operator/    — k8s.mariadb.com CRDs (MariaDB, MaxScale, Database, Grant, User)
 //	memcached-operator/  — memcached.c5c3.io CRDs (Memcached)
-//	openbao-operator/    — openbao.org CRDs (OpenBaoCluster)
+//	openbao-operator/    — kubebao.org CRDs (OpenBaoCluster)
 //	rabbitmq-operator/   — rabbitmq.com CRDs (RabbitmqCluster, Vhost, User, Permission)
 //	vertical-pod-autoscaler/ — autoscaling.k8s.io CRDs (VerticalPodAutoscaler, the upstream VPA 1.8.1 schema)
 package fake_crds

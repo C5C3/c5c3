@@ -560,7 +560,7 @@ this layer.
 | --- | --- |
 | Target namespace | `openbao-operator-system` |
 | Chart | `openbao-operator` |
-| Version constraint | `0.5.3`, pinned by artifact digest |
+| Version constraint | `0.7.0`, pinned by artifact digest |
 | Source | `openbao-operator` OCIRepository, referenced via `spec.chartRef` |
 | Dependencies | `cert-manager` in `cert-manager` namespace |
 
@@ -572,7 +572,7 @@ manages is described under [OpenBao Proving Instance](#openbao-proving-instance)
 shared management OpenBao ([OpenBao](#openbao) below) stays on the upstream Helm chart
 and is untouched by this operator.
 
-The chart ships ValidatingAdmissionPolicies and requires Kubernetes 1.33 or newer. The
+The chart ships ValidatingAdmissionPolicies and requires Kubernetes 1.34 or newer. The
 operator needs no certificate of its own from cert-manager, but the instance TLS
 Certificates do, and `dependsOn: cert-manager` keeps this release behind the same base
 layer as garage-operator.
@@ -630,7 +630,7 @@ and the operator holds cluster-wide RBAC over the namespace that stores the inst
 key. Two weaker pins were rejected. The
 `>=x <1.0.0` range garage-operator uses would install every future 0.x release of an
 individual-owned GHCR namespace within the 30-minute reconcile interval. An exact chart
-version on a HelmRepository is not sufficient. `0.5.3` is a mutable OCI tag,
+version on a HelmRepository is not sufficient. `0.7.0` is a mutable OCI tag,
 and Flux tracks the resolved artifact digest. If someone re-pushes that tag
 with different bytes, Flux upgrades the release without a Git change or review.
 Pinning `spec.ref.digest` on the OCIRepository is what makes every change to what runs
@@ -642,33 +642,22 @@ Renovate keeps that pin from becoming a freeze. Its native Flux manager reads
 in `renovate.json` that rewrites the tag and the digest in the same pull request. The
 entry never automerges: every bump of this operator is a human decision.
 
-**Upgrading.** On an existing deployment, upgrade the `openbao-operator` release to
-0.5.3 before you roll out a c5c3-operator whose `defaultOpenBaoVersion` is 2.7.2. The
-upstream 0.5.1 release notes require the operator upgrade before an instance moves to
-OpenBao 2.7, and what a 0.4.2 operator does with a 2.7 instance is not verified. Nothing
-enforces the order: the `c5c3-operator` HelmRelease has no `dependsOn` on this release.
-On the kind path the overlay applies `openbao-instance` with `paused: true`, and
-`hack/deploy-infra.sh` un-pauses it after the OpenBao bootstrap. The script's Helm
-release wait reads only the `Ready` condition, which a release keeps from the previous
-chart until Flux has installed the new one, so on a re-run the order rests on Flux
-finishing the upgrade before the un-pause. In an in-place upgrade from chart 0.4.2 it
-finished 12 seconds before. The upgrade from chart 0.4.2 changes three things. The manager and
-helper images come from `ghcr.io/kubebao/`. The provisioner requests 64Mi of memory with
-a 128Mi limit, where 0.4.2 set 32Mi and 64Mi. The 0.5.3 `OpenBaoCluster` CRD stores
-`spec.resources`, which the 0.4.2 schema pruned, so the dedicated instance a
-ControlPlane projects runs under the `secretStore` sizing of its profile from then on.
-The version change replaces that instance's pod, and the new pod also carries the init
-container of the new operator, which the 0.5.3 release notes require after a manager
-upgrade.
+**Upgrading.** openbao-operator 0.7.0 serves only the `kubebao.org` API group and
+reconciles nothing in `openbao.org`, so applying this pin over an older chart leaves
+every existing instance running without an operator. An installation on 0.5.3 goes
+through 0.6.3 and upstream's `api-migration` command instead; follow
+[Migrate openbao-operator to kubebao.org](../../guides/barbican/migrate-openbao-operator-to-kubebao.md).
+Nothing enforces the order: neither the `c5c3-operator` nor the `barbican-operator`
+HelmRelease has a `dependsOn` on this release, and both follow the newest chart.
 
 **Rolling back.** The openbao-operator does not downgrade OpenBao. It refuses a
 `spec.version` below the instance's `status.currentVersion`, records `DowngradeBlocked`
 in `status.workload.lastError`, and leaves the instance's StatefulSet as it is. A
 c5c3-operator rolled back to a build whose `defaultOpenBaoVersion` is 2.6.2, by hand or
 by the upgrade remediation of the `c5c3-operator` HelmRelease, projects 2.6.2 onto every
-dedicated instance that already runs 2.7.2. Those instances keep running 2.7.2, and the
+dedicated instance that already runs 2.7.3. Those instances keep running 2.7.3, and the
 openbao-operator reconciles nothing else of their workload until a c5c3-operator that
-projects 2.7.2 or newer runs again. Recover from this rollback with a forward
+projects 2.7.3 or newer runs again. Recover from this rollback with a forward
 fix to the c5c3-operator; lowering `spec.version` cannot restore the workload.
 
 ### OpenBao
@@ -1451,7 +1440,7 @@ on. All live in the `openstack` namespace except the cluster-scoped ClusterRoleB
 | `Certificate` | `cert-manager.io/v1` | `openbao-instance-tls-ca` | Delivers the trust-domain CA into the fixed-name Secret the operator reads (data key `ca.crt`) |
 | `ServiceAccount` | `v1` | `openbao-instance-provisioner` | Client identity the Kubernetes-auth role `provisioner` binds to |
 | `ClusterRoleBinding` | `rbac.authorization.k8s.io/v1` | `openbao-instance-auth-delegator` | Grants `system:auth-delegator` to the operator-created instance ServiceAccount `openbao-instance-serviceaccount` |
-| `OpenBaoCluster` | `openbao.org/v1alpha1` | `openbao-instance` | Profile `Development`, version `2.7.2`, one replica, 1Gi raft storage, TLS mode `External`, static seal, self-init enabled, applied `paused`, API-server egress patched in at deploy time |
+| `OpenBaoCluster` | `kubebao.org/v1alpha1` | `openbao-instance` | Profile `Development`, version `2.7.3`, one replica, 1Gi raft storage, TLS mode `External`, static seal, self-init with the OIDC bootstrap, `controllerJWTMode` `Target`, applied `paused`, API-server egress patched in at deploy time |
 
 **Tenant.** `deploy/bases/devstack/infrastructure/openbao-tenant.yaml` declares the
 `OpenBaoTenant` `openstack` that admits the `openstack` namespace to the multi-tenant
@@ -1471,7 +1460,7 @@ fails when the two differ:
 | LimitRange (`Container`) | `defaultRequest.cpu` | `100m` |
 | LimitRange (`Container`) | `defaultRequest.memory` | `128Mi` |
 
-The spec starts from the provisioner defaults of chart 0.5.3. `pods` rises from 50 to
+The spec starts from the provisioner defaults of chart 0.7.0. `pods` rises from 50 to
 100: a `Standard` ControlPlane with its three-member OVN central runs 55 pods, and up to
 77 with CronJobs and a rollout's surge. The requests stay. Every limit of the defaults is
 left out. A `limits.cpu: 40` or `limits.memory: 128Gi` quota rejects every pod that sets
@@ -3180,7 +3169,7 @@ The base overlay also labels every namespace it renders with
 Gardener shoot, and Gardener's `kubernetes-service-host` webhook sets
 `KUBERNETES_SERVICE_HOST` in every new pod to the API server's DNS name, so
 that pods bypass the node-local apiserver-proxy. The stack's NetworkPolicies
-expect the address instead. openbao-operator 0.5.3 reads the variable as an IP
+expect the address instead. openbao-operator 0.7.0 reads the variable as an IP
 address when it derives the API-server egress of the policy it renders over an
 `OpenBaoCluster`; a name makes the read fail, the fallback (`get` on Service
 `default/kubernetes`) is outside the operator's RBAC, and the instance stays at

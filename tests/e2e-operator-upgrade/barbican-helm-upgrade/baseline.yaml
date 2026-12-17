@@ -6,6 +6,9 @@
 # chart oci://ghcr.io/c5c3/charts/barbican-operator and the image
 # ghcr.io/c5c3/barbican-operator at this version, read by
 # hack/ci-fetch-released-operator.sh. Renovate does not track the pin.
-# docs/reference/testing/operator-upgrade-e2e-tests.md gives the bump rule,
-# the reason Renovate leaves it alone, and the v* tag hazard.
-version: "0.7.0"
+# docs/reference/testing/operator-upgrade-e2e-tests.md says how to choose it.
+#
+# 0.9.0 is the first component version that uses kubebao.org. barbican-operator
+# 0.8.0 and older watch the openbao.org API group, which openbao-operator 0.7.0
+# does not serve, so they never start on the stack this suite runs on.
+version: "0.9.0"

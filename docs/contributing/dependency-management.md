@@ -589,6 +589,18 @@ release:
   Chainsaw suites and reviews `internal/common/bootstrap/` for any
   signature changes.
 
+### openbao-operator Go module
+
+The c5c3 and barbican operators compile against the API types of
+`github.com/kubebao/openbao-operator`, whose release tags carry no `v`, so Go and
+Renovate cannot follow them as versions. Renovate is off for the module. When the
+"openbao-operator chart" pull request moves `ref.tag` in
+`deploy/bases/operators/sources/openbao-operator.yaml`, move the module in the same
+pull request: run `go get github.com/kubebao/openbao-operator@<commit of the tag>` and
+`go mod tidy` in `operators/barbican` and `operators/c5c3`, regenerate the vendor
+hashes, and update the `Go API module` comment above `ref:`.
+`tests/unit/deploy/openbao_operator_pin_lockstep.bats` fails until all three agree.
+
 ### Kubebuilder / operator-sdk markers
 
 Marker generation (`controller-gen`) is pinned via `CONTROLLER_GEN_VERSION`

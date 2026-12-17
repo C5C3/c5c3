@@ -35,6 +35,11 @@
 #     the default LimitRange and quota, its quota admits 100 pods, and its
 #     overrides set no limit.
 #
+#   - the instance and the tenant are kubebao.org objects, and the instance sets
+#     controllerJWTMode Target with the self-init OIDC bootstrap. The
+#     openbao-operator serves no other group and admits no new instance without
+#     the pair.
+#
 # Usage: bin/bats tests/unit/deploy/openbao_instance_overlay.bats
 
 load '../../lib/bats/common'
@@ -210,7 +215,7 @@ provisioner_k8s_role"
   # its PVC. The single patch is therefore the contract, not a tidiness preference.
   # Backslashes are stripped so the assertions hold for either shell quoting style.
   local unpause_patch
-  unpause_patch="$(grep -A2 'kubectl patch openbaocluster openbao-instance' "$DEPLOY_SCRIPT" |
+  unpause_patch="$(grep -A2 'kubectl patch openbaoclusters.kubebao.org openbao-instance' "$DEPLOY_SCRIPT" |
     tr -d '\\' | tr '\n' ' ')"
   assert_contains "the un-pause patch carries apiServerEndpointIPs" \
     "$unpause_patch" "apiServerEndpointIPs"
@@ -226,4 +231,18 @@ provisioner_k8s_role"
     'select(.kind == "OpenBaoCluster") | .spec.network.apiServerEndpointIPs // "null"' \
     "$INSTANCE_FILE" 2>/dev/null | head -n1)"
   assert_eq "the overlay hardcodes no API-server endpoint IPs" "null" "$overlay_ips"
+}
+
+# --- Test 6: the API group and the operator login every new instance needs ---
+@test "the instance and the tenant are kubebao.org objects and the instance runs in Target mode" {
+  require_tool yq
+
+  assert_eq "the instance's API group" "kubebao.org/v1alpha1" \
+    "$(yq -N 'select(.kind == "OpenBaoCluster") | .apiVersion' "$INSTANCE_FILE")"
+  assert_eq "the instance's controllerJWTMode" "Target" \
+    "$(yq -N 'select(.kind == "OpenBaoCluster") | .spec.controllerJWTMode' "$INSTANCE_FILE")"
+  assert_eq "the instance's self-init OIDC bootstrap" "true" \
+    "$(yq -N 'select(.kind == "OpenBaoCluster") | .spec.selfInit.oidc.enabled' "$INSTANCE_FILE")"
+  assert_eq "the tenant's API group" "kubebao.org/v1alpha1" \
+    "$(yq -N 'select(.kind == "OpenBaoTenant") | .apiVersion' "${INSTANCE_FILE%instance.yaml}tenant.yaml")"
 }

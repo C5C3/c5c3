@@ -328,7 +328,7 @@ lf_preflight() {
   lf_exists "Secret openstack/ceph-client-cinder" secret ceph-client-cinder -n openstack
   lf_exists "CRD controlplanes.c5c3.io" crd controlplanes.c5c3.io
   lf_exists "CRD ovncentrals.ovn.openstack.c5c3.io" crd ovncentrals.ovn.openstack.c5c3.io
-  lf_exists "CRD openbaotenants.openbao.org" crd openbaotenants.openbao.org
+  lf_exists "CRD openbaotenants.kubebao.org" crd openbaotenants.kubebao.org
   if ! memory="$(lf_memory)"; then
     lf_check_fail "cannot sum the free memory requests (kubectl's or jq's error is above)"
   fi
@@ -634,7 +634,7 @@ lf_run() {
 # RBAC it granted in the namespace, until the OpenBao instance there is gone.
 lf_no_tenant_targets() {
   local out names
-  out="$(kubectl get openbaotenants -n "$LF_TENANT_NAMESPACE" -o json 2>&1)" || {
+  out="$(kubectl get openbaotenants.kubebao.org -n "$LF_TENANT_NAMESPACE" -o json 2>&1)" || {
     lf_first_line "$out"
     return 1
   }
@@ -700,7 +700,7 @@ lf_down() {
   # here; the openbao-operator holds it until the ControlPlane's instance is
   # gone.
   lf_down_step "delete the OpenBaoTenant ${LF_TENANT_NAMESPACE}/${NAMESPACE} of an earlier up" \
-    kubectl delete openbaotenant "$NAMESPACE" -n "$LF_TENANT_NAMESPACE" --ignore-not-found --wait --timeout="${LF_WAIT_GONE}s"
+    kubectl delete openbaotenants.kubebao.org "$NAMESPACE" -n "$LF_TENANT_NAMESPACE" --ignore-not-found --wait --timeout="${LF_WAIT_GONE}s"
   # The namespace goes last: deleted while a tenant still admits it, it takes
   # the tenant RBAC with it, and the OpenBao instance's finalizer can no
   # longer run. A tenant somebody made by hand stops down by name here.

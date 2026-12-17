@@ -8,11 +8,12 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -809,6 +810,47 @@ func TestReconcileBarbican_RegistrationNotFoundAfterEnsureHolds(t *testing.T) {
 	var list barbicanv1alpha1.BarbicanList
 	g.Expect(r.Client.List(context.Background(), &list)).To(Succeed())
 	g.Expect(list.Items).To(BeEmpty())
+}
+
+// TestReconcileBarbican_OpenBaoAPIGroupMigrationPendingHoldsTheProjection covers a
+// cluster whose openbao-operator serves kubebao.org while the dedicated instance was
+// never migrated: Barbican waits under a reason that names the guide, and nothing is
+// projected beside the old instance.
+func TestReconcileBarbican_OpenBaoAPIGroupMigrationPendingHoldsTheProjection(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := barbicanControlPlane()
+	s := barbicanTestScheme(t)
+	// The gates helper seeds the migrated instance; this cluster has none.
+	seeded := slices.DeleteFunc(
+		withBarbicanTenantStore(withReadyBarbicanRegistration(withBarbicanGatesPassed([]client.Object{cp}))),
+		func(o client.Object) bool { _, ok := o.(*openbaov1alpha1.OpenBaoCluster); return ok })
+	creates := 0
+	c := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(seedAPIServerObjects(seeded)...).
+		WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &barbicanv1alpha1.Barbican{},
+			&openbaov1alpha1.OpenBaoCluster{}, &c5c3v1alpha1.KeystoneService{}).
+		WithInterceptorFuncs(answerLegacyOpenBaoCluster(nil, &creates)).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+	res, err := r.reconcileBarbican(ctx, cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+	cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeBarbicanReady)
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("OpenBaoAPIGroupMigrationPending"))
+	g.Expect(cond.Message).To(ContainSubstring(barbicanOpenBaoName(cp)))
+	g.Expect(cond.Message).To(ContainSubstring("docs/guides/barbican/migrate-openbao-operator-to-kubebao.md"))
+
+	g.Expect(creates).To(BeZero(), "no instance is created beside the old one")
+	var stores barbicanv1alpha1.BarbicanSecretStoreList
+	g.Expect(c.List(ctx, &stores)).To(Succeed())
+	g.Expect(stores.Items).To(BeEmpty())
+	var barbicans barbicanv1alpha1.BarbicanList
+	g.Expect(c.List(ctx, &barbicans)).To(Succeed())
+	g.Expect(barbicans.Items).To(BeEmpty())
 }
 
 // TestReconcileBarbican_TenantApplyErrorReportsBarbicanOpenBaoError covers the

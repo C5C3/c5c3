@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	openbaov1alpha1 "github.com/dc-tec/openbao-operator/api/v1alpha1"
+	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -311,7 +311,7 @@ type BarbicanSecretStoreReconciler struct {
 // renders it as a Role/RoleBinding per rbac.secretStoreNamespaces key, with
 // resourceNames narrowed to the accounts listed under that key, so it is not
 // expressible as a kubebuilder marker.
-// +kubebuilder:rbac:groups=openbao.org,resources=openbaoclusters,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kubebao.org,resources=openbaoclusters,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch
 
 // Reconcile drives one BarbicanSecretStore CR: resolve the store's AppRole

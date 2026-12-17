@@ -178,8 +178,8 @@ spec:
             keystones.keystone.openstack.c5c3.io \
             barbicans.barbican.openstack.c5c3.io \
             barbicansecretstores.barbican.openstack.c5c3.io \
-            openbaoclusters.openbao.org \
-            openbaotenants.openbao.org \
+            openbaoclusters.kubebao.org \
+            openbaotenants.kubebao.org \
             applicationcredentials.openstack.k-orc.cloud \
             services.openstack.k-orc.cloud \
             endpoints.openstack.k-orc.cloud \
@@ -349,7 +349,7 @@ spec:
           for kv in \
             "barbicans.barbican.openstack.c5c3.io ${BARBICAN_CR}" \
             "barbicansecretstores.barbican.openstack.c5c3.io ${BARBICAN_STORE}" \
-            "openbaoclusters.openbao.org ${BARBICAN_BAO}" \
+            "openbaoclusters.kubebao.org ${BARBICAN_BAO}" \
             "persistentvolumeclaim ${BARBICAN_BAO_PVC}"; do
             set -- $kv
             kubectl get "$1" "$2" -n "${CP_NS}" >/dev/null \
@@ -416,7 +416,7 @@ spec:
           # widest window of the group.
           wait_gone barbicans.barbican.openstack.c5c3.io "${BARBICAN_CR}" 300
           wait_gone barbicansecretstores.barbican.openstack.c5c3.io "${BARBICAN_STORE}" 300
-          wait_gone openbaoclusters.openbao.org "${BARBICAN_BAO}" 600
+          wait_gone openbaoclusters.kubebao.org "${BARBICAN_BAO}" 600
           wait_gone persistentvolumeclaim "${BARBICAN_BAO_PVC}" 300
           wait_gone_cluster_scoped clusterrolebinding "${BARBICAN_BAO_CRB}" 300
 
@@ -471,7 +471,7 @@ spec:
           kubectl get services.openstack.k-orc.cloud,endpoints.openstack.k-orc.cloud,users.openstack.k-orc.cloud,projects.openstack.k-orc.cloud,roles.openstack.k-orc.cloud,roleassignments.openstack.k-orc.cloud,domains.openstack.k-orc.cloud -n "${NAMESPACE}" -l c5c3.io/keystoneservice-name=deletion-orch-barbican 2>&1 || true
           echo "=== Barbican ensemble (may be Terminating or gone) ==="
           kubectl get barbicans.barbican.openstack.c5c3.io,barbicansecretstores.barbican.openstack.c5c3.io -n "${NAMESPACE}" 2>&1 || true
-          kubectl get openbaoclusters.openbao.org,pvc -n "${NAMESPACE}" 2>&1 || true
+          kubectl get openbaoclusters.kubebao.org,pvc -n "${NAMESPACE}" 2>&1 || true
           kubectl get clusterrolebinding \
             -l "c5c3.io/controlplane-name=deletion-orch,c5c3.io/controlplane-namespace=${NAMESPACE}" 2>&1 || true
           echo "=== barbican-operator logs (last 100 lines) ==="
