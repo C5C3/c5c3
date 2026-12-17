@@ -1484,7 +1484,7 @@ func TestIntegration_VPA_CreatedWhenOptedInAndDeletedWhenRemoved(t *testing.T) {
 }
 
 // An opt-in with InPlaceOrRecreate reaches the VPA. The fake VPA CRD is
-// upstream's 1.8.0 schema, so the apply proves that schema admits what the
+// upstream's 1.8.1 schema, so the apply proves that schema admits what the
 // operator renders for the mode.
 func TestIntegration_VPA_InPlaceOrRecreateReachesTheVPA(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
