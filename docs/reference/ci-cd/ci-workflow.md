@@ -2718,7 +2718,7 @@ not re-run on push. The job uses the operator matrix from `changes`. It builds f
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `platform-pair` composite action | Converts `linux/amd64` → `linux-amd64` for artifact names |
 | 3 | `registry-login` composite action | Authenticates to GHCR (`github.actor` / `GITHUB_TOKEN`); skopeo in step 5 reads the credentials `docker login` wrote |
-| 4 | `setup-nix` composite action | Installs Nix and reads the `cobaltcore` Cachix cache, pushing to it with `CACHIX_AUTH_TOKEN` on a push to `main` and never on a `v*` tag push |
+| 4 | `setup-nix` composite action | Installs Nix and reads the `c5c3` Cachix cache, pushing to it with `CACHIX_AUTH_TOKEN` on a push to `main` and never on a `v*` tag push |
 | 5 | `build-nix-image` composite action | Builds the flake attribute `<operator>-operator-image`, scans its store paths with vulnix (report artifact `vulnix-operator-<operator>-<platform-pair>`), pushes the stream by digest with skopeo as an OCI manifest (`manifest-format: oci`), so the index of `merge-operator-images` can carry an annotation, and exports the digest as the artifact `digests-operator-<operator>-<platform-pair>`, retention: 1 day |
 
 **Matrix strategy:**
@@ -3070,8 +3070,8 @@ with `ci-nix-build-e2e-images.sh: malformed line '<line>'`, a `BUILD_OVN` withou
 `OVN_VERSION` with `ci-nix-build-e2e-images.sh: BUILD_OVN is true but OVN_VERSION is
 empty`, both before nix runs, and a missing attribute or a
 failed build with nix's exit status; an empty image set prints
-`ci-nix-build-e2e-images.sh: nothing to build` and exits 0. Nix substitutes from `cache.nixos.org` and, once the script's
-`CACHIX_PUBLIC_KEY` constant names the key of the `cobaltcore` cache, from that cache.
+`ci-nix-build-e2e-images.sh: nothing to build` and exits 0. Nix substitutes from `cache.nixos.org` and from the
+`c5c3` Cachix cache, whose public key the script's `CACHIX_PUBLIC_KEY` constant holds.
 Before anything else it adds the workspace to git's `safe.directory`, because the
 container's root does not own the checkout, and its `EXIT` trap hands `.nix-e2e/` back
 to the owner of the workspace. `tests/unit/ci/nix_e2e_build.bats` drives it with

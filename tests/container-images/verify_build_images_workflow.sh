@@ -240,7 +240,7 @@ test_libvirt_jobs() {
   done
 }
 
-# assert_cachix_step <job> — the job installs Nix and reads the cobaltcore
+# assert_cachix_step <job> — the job installs Nix and reads the c5c3
 # cache through the setup-nix action (test_setup_nix_action), once, and hands
 # it CACHIX_AUTH_TOKEN to push with on a push or dispatch run of main or a
 # stable/ branch, and the empty string everywhere else.
@@ -256,7 +256,7 @@ assert_cachix_step() {
 
 # --- setup-nix: Nix and the Cachix cache of every flake job ---
 test_setup_nix_action() {
-  echo "Test: setup-nix installs Nix and reads the cobaltcore cache, pushing only with a token"
+  echo "Test: setup-nix installs Nix and reads the c5c3 cache, pushing only with a token"
 
   local uses
   uses=$(yq_raw '.runs.steps[].uses | select(. != null)' "$ACTION_SETUP_NIX" || true)
@@ -270,7 +270,7 @@ test_setup_nix_action() {
     'uses: cachix/cachix-action@[0-9a-f]\{40\} # v[0-9]'
 
   local cachix='.runs.steps[] | select(.uses != null and (.uses | test("^cachix/cachix-action@")))'
-  assert_eq "the Cachix step reads the cobaltcore cache" "cobaltcore" \
+  assert_eq "the Cachix step reads the c5c3 cache" "c5c3" \
     "$(yq_raw "$cachix | .with.name" "$ACTION_SETUP_NIX" || true)"
   assert_eq "the Cachix step authenticates with the token input" \
     '${{ inputs.cachix-auth-token }}' "$(yq_raw "$cachix | .with.authToken" "$ACTION_SETUP_NIX" || true)"

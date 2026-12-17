@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Composite action that installs Nix and adds the cobaltcore Cachix cache, for
+# Composite action that installs Nix and adds the c5c3 Cachix cache, for
 # every job of build-images.yaml that builds from the flake. The cache only
 # saves build time: a missing or unreachable cache fails no build, which then
 # substitutes from cache.nixos.org. A composite action cannot read secrets, so
@@ -10,7 +10,7 @@
 
 name: Set up Nix
 description: >
-  Install Nix and read the cobaltcore Cachix cache, pushing what the job
+  Install Nix and read the c5c3 Cachix cache, pushing what the job
   builds when a Cachix auth token is passed.
 
 inputs:
@@ -31,7 +31,7 @@ runs:
     - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
       continue-on-error: true
       with:
-        name: cobaltcore
+        name: c5c3
         authToken: ${{ inputs.cachix-auth-token }}
         skipPush: ${{ inputs.cachix-auth-token == '' }}
         pushFilter: ${{ inputs.push-filter }}

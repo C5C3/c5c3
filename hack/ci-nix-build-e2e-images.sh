@@ -52,9 +52,9 @@
 # image's nixbld users have the uids of the build users of a Nix daemon on the
 # host, and such a daemon kills every process of a build uid whenever one of
 # its own builds ends, a container build included. Nix
-# substitutes from cache.nixos.org and, once CACHIX_PUBLIC_KEY is set, from
-# the cobaltcore Cachix cache; an unreachable cache only warns and Nix builds
-# the rest from source. The flake is evaluated as a git checkout owned by the
+# substitutes from cache.nixos.org and the c5c3 Cachix cache, which main and
+# stable/** fill; an unreachable cache only warns and Nix builds the rest from
+# source. The flake is evaluated as a git checkout owned by the
 # runner's user, which git refuses without the safe.directory entry. The EXIT
 # trap hands .nix-e2e to the owner of the workspace, so the runner can clean
 # the files the container's root wrote.
@@ -68,11 +68,10 @@ set -euo pipefail
 git config --global --add safe.directory "$GITHUB_WORKSPACE"
 cd "$GITHUB_WORKSPACE"
 
-# The public signing key of the cobaltcore Cachix cache, .publicSigningKeys[0]
-# of https://app.cachix.org/api/v1/cache/cobaltcore. Empty while the cache
-# does not exist (the API answered 401 on 2026-10-15): without a key the cache
-# is not passed to Nix.
-CACHIX_PUBLIC_KEY=""
+# The public signing key of the c5c3 Cachix cache, .publicSigningKeys[0] of
+# https://app.cachix.org/api/v1/cache/c5c3. It is no secret: Nix checks the
+# signature of every path from the cache against it.
+CACHIX_PUBLIC_KEY="c5c3.cachix.org-1:vpOfBeiogaCqR/wNhG2TxmxLT7Nyal/G+pLEHycNRqM="
 
 NIX=(nix --extra-experimental-features 'nix-command flakes')
 OUT=.nix-e2e
@@ -138,12 +137,6 @@ if [ "${#images[@]}" -eq 0 ]; then
   exit 0
 fi
 
-substituters=()
-if [ -n "$CACHIX_PUBLIC_KEY" ]; then
-  substituters=(--option extra-substituters https://cobaltcore.cachix.org
-    --option extra-trusted-public-keys "$CACHIX_PUBLIC_KEY")
-fi
-
 jobs=$(nproc)
 members=()
 for i in $(seq 1 "$jobs"); do
@@ -154,7 +147,8 @@ done
 
 echo "::group::Building ${attrs[*]}"
 "${NIX[@]}" build --option sandbox false --option build-users-group e2ebld --max-jobs "$jobs" \
-  ${substituters[@]+"${substituters[@]}"} \
+  --option extra-substituters https://c5c3.cachix.org \
+  --option extra-trusted-public-keys "$CACHIX_PUBLIC_KEY" \
   "${attrs[@]}" --print-build-logs --out-link "$OUT/result"
 echo "::endgroup::"
 

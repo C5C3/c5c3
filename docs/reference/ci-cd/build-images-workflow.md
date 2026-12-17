@@ -299,7 +299,7 @@ Builds a flake image attribute. Its inputs and steps are documented under
 
 ### setup-nix
 
-Installs Nix with `cachix/install-nix-action` and adds the Cachix cache `cobaltcore`
+Installs Nix with `cachix/install-nix-action` and adds the Cachix cache `c5c3`
 with `cachix/cachix-action`, which runs with `continue-on-error: true`: a cache that
 does not exist or does not answer fails no build, which then substitutes from
 `cache.nixos.org`. A composite action cannot read secrets, so the job passes the
@@ -514,7 +514,7 @@ The gate of every Nix-built image.
 | `timeout-minutes` | `15` |
 | Permissions | `contents: read` |
 
-The job installs Nix and adds the Cachix cache `cobaltcore` through the
+The job installs Nix and adds the Cachix cache `c5c3` through the
 [`setup-nix`](#setup-nix) composite action, and runs three commands:
 
 ```bash
@@ -574,7 +574,7 @@ the `nixpkgs-images` revision `flake.lock` pins
 ([Nix Image Build](./nix-image-build.md#source-built-images)). The image carries no
 OpenStack code, so the job pair has no release matrix. The two-platform build job
 depends on `changes`, `nix-flake-check` and `prepare`, installs Nix, adds the Cachix
-cache `cobaltcore` and calls [`build-nix-image`](#build-nix-image) with the attribute
+cache `c5c3` and calls [`build-nix-image`](#build-nix-image) with the attribute
 `keystone-federation-proxy-image`. On a pull request the action loads the amd64 image
 locally for the inline Grype scan and the
 `tests/container-images/verify_keystone_federation_proxy.sh` verify script; on a push
@@ -597,7 +597,7 @@ Nix-built image: the root flake builds it from `images/backup-shifter/image.nix`
 `OVNCentral` backup CronJob, which the operator renders only when `spec.backup.s3` is
 set. Like the federation proxy, the image carries no OpenStack code, so the job pair
 has no release matrix. The two-platform build job depends on `changes`,
-`nix-flake-check` and `prepare`, installs Nix, adds the Cachix cache `cobaltcore` and
+`nix-flake-check` and `prepare`, installs Nix, adds the Cachix cache `c5c3` and
 calls [`build-nix-image`](#build-nix-image) with the attribute `backup-shifter-image`.
 On a pull request the action loads the amd64 image locally for the inline Grype scan
 and the `tests/container-images/verify_backup_shifter.sh` verify script; on a push it
@@ -621,7 +621,7 @@ of issue #1142 runs it as a DaemonSet beside `nova-compute`. Like the backup shi
 the image carries no OpenStack code, so the job pair has no release matrix. The
 two-platform build job depends on `changes`, `nix-flake-check` and `prepare`, has 60
 minutes for the first build per `nixpkgs-images` revision, which compiles libvirt and
-QEMU, installs Nix with the Cachix cache `cobaltcore` and calls
+QEMU, installs Nix with the Cachix cache `c5c3` and calls
 [`build-nix-image`](#build-nix-image) with the attribute `libvirt-image`. On a pull
 request the action loads the amd64 image locally for the inline Grype scan and the
 `tests/container-images/verify_libvirt.sh` verify script, which starts `libvirtd` and
@@ -826,7 +826,7 @@ writes from them, and the `nix build` of this job.
 | 2 | Derive tags | `.github/actions/derive-service-tags` | Composite action. Computes image name and all tags (see [Tag Schema](#tag-schema)). Passes no `image` input, so the image is named after the service |
 | 3 | Prepare platform pair | `.github/actions/platform-pair` | Converts `linux/amd64` → `linux-amd64` for artifact names |
 | 4 | Setup Docker registry | `.github/actions/setup-docker-registry` | Buildx + GHCR login (cosign disabled) |
-| 5 | Set up Nix | `.github/actions/setup-nix` | Installs Nix and reads the `cobaltcore` cache; pushes only with `CACHIX_AUTH_TOKEN` set; an unreachable cache fails no build |
+| 5 | Set up Nix | `.github/actions/setup-nix` | Installs Nix and reads the `c5c3` cache; pushes only with `CACHIX_AUTH_TOKEN` set; an unreachable cache fails no build |
 | 6 | Resolve flake attribute | Shell | Writes `attribute=<service>-<release with _>-image` (`keystone-2026_1-image`), because a flake attribute cannot contain a dot |
 | 7 | Build service image | `.github/actions/build-nix-image` | Builds the attribute and scans its store paths with vulnix (artifact `vulnix-<service>-<release>-<platform-pair>`). Non-PR: pushes the stream by digest with skopeo, digest uploaded as artifact `digests-service-<service>-<release>-<platform-pair>`. PR: loads the stream, tags it with the composite tag, Grype scan of the loaded image (`scan-mode: image`; no SARIF upload), then `verify_${{ matrix.service }}.sh` against it |
 | 8 | Checkout service source | `.github/actions/checkout-service-source` | Resolves source ref, clones upstream, applies patches and constraint overrides into `src/<service>`. It runs after the build because it edits `releases/<release>/upper-constraints.txt` in place, and the build has to evaluate an unmodified tree |
@@ -1179,7 +1179,7 @@ executes, where a pull request ends, and what a push merges, attests and signs.
 The service images build from Nix through `build-nix-image` and run their unit
 tests as Nix builds. The table lists the differences aspect by aspect.
 
-![The image build workflow on its two paths. On every run, nix-flake-check runs nix flake check, the Nix lint and the checks of the flake, and nix-lock-check runs hack/nix-lock.sh --check to compare the locks and the image pins with their inputs. On every run but a manual run on a ref other than main or stable/**, generate-matrix works out the services, releases and platforms. build-service-images waits for all three, test-service-images for nix-lock-check and generate-matrix. On a pull request, build-service-images builds each service image with nix build for linux/amd64 only, scans its store paths with vulnix and uploads the report as an artifact, loads the image into the local Docker daemon, scans it with Grype without a report upload, runs tests/container-images/verify_{service}.sh and checks the option catalog of the services that have one. test-service-images runs the upstream unit tests as the Nix build .#{service}-{release_}-test-run and its check. The run ends there, and no service image is pushed. On a push or a manual run on main or stable/**, build-service-images builds for amd64 and arm64, each on its own runner, scans the store paths with vulnix, pushes by digest with skopeo and exports the digest as one artifact per platform. merge-service-images creates and pushes the manifest with the tags of the Tag Schema, generates a CycloneDX SBOM, scans the SBOM with Grype and uploads the report to the Security tab, attests the SBOM and the build provenance, and signs the image with cosign. verify-service-images pulls the image from ghcr.io and runs the verify script and the option catalog check once merge-service-images and test-service-images have passed. ghcr.io holds {service} alone, pushed on a push. No base image exists: a build reads nothing from ghcr.io, and the Cachix cache cobaltcore serves store paths when it is reachable. A manual run, workflow_dispatch, on main or stable/** takes the push path; on any other ref generate-matrix and every image job are skipped. The workflow has no tag trigger.](../../diagrams/ci-image-publish.svg)
+![The image build workflow on its two paths. On every run, nix-flake-check runs nix flake check, the Nix lint and the checks of the flake, and nix-lock-check runs hack/nix-lock.sh --check to compare the locks and the image pins with their inputs. On every run but a manual run on a ref other than main or stable/**, generate-matrix works out the services, releases and platforms. build-service-images waits for all three, test-service-images for nix-lock-check and generate-matrix. On a pull request, build-service-images builds each service image with nix build for linux/amd64 only, scans its store paths with vulnix and uploads the report as an artifact, loads the image into the local Docker daemon, scans it with Grype without a report upload, runs tests/container-images/verify_{service}.sh and checks the option catalog of the services that have one. test-service-images runs the upstream unit tests as the Nix build .#{service}-{release_}-test-run and its check. The run ends there, and no service image is pushed. On a push or a manual run on main or stable/**, build-service-images builds for amd64 and arm64, each on its own runner, scans the store paths with vulnix, pushes by digest with skopeo and exports the digest as one artifact per platform. merge-service-images creates and pushes the manifest with the tags of the Tag Schema, generates a CycloneDX SBOM, scans the SBOM with Grype and uploads the report to the Security tab, attests the SBOM and the build provenance, and signs the image with cosign. verify-service-images pulls the image from ghcr.io and runs the verify script and the option catalog check once merge-service-images and test-service-images have passed. ghcr.io holds {service} alone, pushed on a push. No base image exists: a build reads nothing from ghcr.io, and the Cachix cache c5c3 serves store paths when it is reachable. A manual run, workflow_dispatch, on main or stable/** takes the push path; on any other ref generate-matrix and every image job are skipped. The workflow has no tag trigger.](../../diagrams/ci-image-publish.svg)
 
 The workflow behaves differently depending on the trigger event:
 
@@ -1212,7 +1212,7 @@ PRs build only `linux/amd64`. The arm64 images are built and verified on push.
 ## GHA Caching
 
 No job of this workflow uses a `type=gha` cache. Every image is built by Nix, and the
-build jobs and `test-service-images` read the Cachix cache `cobaltcore`
+build jobs and `test-service-images` read the Cachix cache `c5c3`
 ([Binary cache](./nix-image-build.md#binary-cache)).
 
 ## Action Pinning

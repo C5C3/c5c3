@@ -656,14 +656,14 @@ writes the group `e2ebld` (gid 40000) and one user per job
 (uids from 40001) to the container's account files and passes
 `--option build-users-group e2ebld`. It does not use the image's `nixbld`
 users: they have the uids of a host Nix daemon's build users, and that daemon
-kills every process of a build uid when one of its own builds ends. Nix substitutes from `cache.nixos.org` and,
-once the script's `CACHIX_PUBLIC_KEY` is set, from the `cobaltcore` cache; an
+kills every process of a build uid when one of its own builds ends. Nix substitutes from `cache.nixos.org` and
+from the `c5c3` cache, whose public key the script's `CACHIX_PUBLIC_KEY` holds; an
 unreachable cache only warns. [CI Workflow](./ci-workflow.md) describes the job
 and the images it builds.
 
 ## Binary cache
 
-The build jobs read and write the Cachix cache `cobaltcore`. The
+The build jobs read and write the public Cachix cache `c5c3`. The
 `.github/actions/setup-nix` composite action installs Nix and runs
 `cachix/cachix-action`, which adds the cache as a substituter, in every job
 that builds from the flake, so every build reads it. A push or dispatch run on
