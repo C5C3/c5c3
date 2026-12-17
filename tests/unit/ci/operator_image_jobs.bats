@@ -8,6 +8,8 @@
 #     build-nix-image with the Cachix cache of setup-nix, pushes it by digest
 #     as an OCI manifest and exports the digest artifact merge-operator-images
 #     downloads;
+#   - build-and-push also builds <op>-operator-cover-image on amd64, which
+#     fills the cache for the e2e builds and publishes nothing;
 #   - the manifest step of merge-operator-images passes every index
 #     annotation of docker/metadata-action and the revision annotation
 #     hack/ci-resolve-e2e-images.sh reads to `docker buildx imagetools
@@ -132,6 +134,18 @@ run_merge() {
   assert_not_contains "build-and-push runs no BuildKit build" "$job" "docker/build-push-action"
   assert_contains "merge-operator-images downloads the digest artifacts build-and-push exports" \
     "$(job_step merge-operator-images "Download digests")" 'pattern: digests-operator-${{ matrix.operator }}-*'
+}
+
+@test "build-and-push builds the cover image on amd64 for the cache and fails no publish over it" {
+  local step line
+  step=$(job_step build-and-push "Build the cover image for the cache")
+  for line in \
+    "if: matrix.platform.name == 'linux/amd64'" \
+    "continue-on-error: true" \
+    'OPERATOR: ${{ matrix.operator }}' \
+    'nix build ".#${OPERATOR}-operator-cover-image"'; do
+    soft assert_contains "the step has '$line'" "$step" "$line"
+  done
 }
 
 @test "docker/metadata-action writes its annotations for the index, with the image's static values" {

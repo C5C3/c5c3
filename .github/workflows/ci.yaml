@@ -1537,6 +1537,19 @@ jobs:
           # is an OCI index, which can carry the revision annotation.
           manifest-format: oci
 
+      # No run publishes the coverage-instrumented image. Building it here
+      # pushes its store paths to the Cachix cache, from which
+      # build-e2e-images of a pull request fetches them. That job builds for
+      # amd64 alone. A failed or slow build costs the cache an entry and
+      # blocks no publish.
+      - name: Build the cover image for the cache
+        if: matrix.platform.name == 'linux/amd64'
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          OPERATOR: ${{ matrix.operator }}
+        run: nix build ".#${OPERATOR}-operator-cover-image" --no-link --print-build-logs
+
   # Assemble per-platform digests into multi-arch manifest lists, push with
   # development tags (SHA and latest) and sign the index with cosign.
   merge-operator-images:

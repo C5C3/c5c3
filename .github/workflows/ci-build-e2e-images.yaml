@@ -121,7 +121,8 @@ jobs:
       # behind is built here instead. When e2e-operator, e2e-chaos or tempest
       # will run, the resolver also adds the coverage-instrumented image of
       # every operator (<op>-operator:cover), which those three jobs deploy;
-      # main publishes none, so all ten are built.
+      # main publishes none, so all ten are built here, from the Cachix cache
+      # where build-and-push of ci.yaml has filled it.
       - name: Resolve images
         id: images
         env:

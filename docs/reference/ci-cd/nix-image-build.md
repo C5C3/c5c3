@@ -707,6 +707,11 @@ gh api -X POST repos/C5C3/cobaltcore/environments/cachix/deployment-branch-polic
 gh secret set CACHIX_AUTH_TOKEN --env cachix -R C5C3/cobaltcore
 ```
 
+`main` publishes no coverage-instrumented operator image, but `build-and-push`
+of `ci.yaml` builds the amd64 one of each operator it publishes, so that
+`build-e2e-images` finds it in the cache. The step runs with
+`continue-on-error: true` and a limit of 15 minutes, so it blocks no publish.
+
 [CI Security Model](./ci-security.md#tokens-credentials-and-permissions)
 describes the token beside the other credentials.
 
