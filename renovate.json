@@ -15,6 +15,7 @@
     "nix/locks/**"
   ],
   "platformAutomerge": false,
+  "rebaseWhen": "conflicted",
   "postUpdateOptions": ["gomodTidy", "gomodTidyAll"],
   "nix": {
     "enabled": true,

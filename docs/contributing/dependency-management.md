@@ -45,7 +45,10 @@ auto-merge, and no top-level `automerge` is set).
 
 Renovate performs the merge itself: `platformAutomerge` is set to `false` at the top
 level, so an automergeable PR never goes to GitHub's own auto-merge. Renovate merges
-it once every check on the PR head has succeeded, because `ignoreTests` is left unset.
+it once every check on the PR head has succeeded and the branch is up to date,
+because `ignoreTests` is left unset. Renovate automatically rebases only conflicted
+branches (`rebaseWhen: "conflicted"`), not branches that are merely behind `main`.
+If an automergeable PR is behind, use its rebase/retry checkbox to update it.
 Note for operators: `main` currently defines no required status checks, and GitHub's
 auto-merge waits for required checks alone. Tightening branch protection is a
 repository-settings change and cannot be made from files in this repository.
