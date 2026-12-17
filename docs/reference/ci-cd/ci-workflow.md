@@ -2720,6 +2720,7 @@ not re-run on push. The job uses the operator matrix from `changes`. It builds f
 | 3 | `registry-login` composite action | Authenticates to GHCR (`github.actor` / `GITHUB_TOKEN`); skopeo in step 5 reads the credentials `docker login` wrote |
 | 4 | `setup-nix` composite action | Installs Nix and reads the `c5c3` Cachix cache, pushing to it with `CACHIX_AUTH_TOKEN` on a push to `main` and never on a `v*` tag push |
 | 5 | `build-nix-image` composite action | Builds the flake attribute `<operator>-operator-image`, scans its store paths with vulnix (report artifact `vulnix-operator-<operator>-<platform-pair>`), pushes the stream by digest with skopeo as an OCI manifest (`manifest-format: oci`), so the index of `merge-operator-images` can carry an annotation, and exports the digest as the artifact `digests-operator-<operator>-<platform-pair>`, retention: 1 day |
+| 6 | Build the cover image for the cache | `linux/amd64` only. Builds `<operator>-operator-cover-image`, which no run publishes, so that the Cachix cache holds it for `build-e2e-images`; `continue-on-error: true` and a limit of 15 minutes keep it from blocking a publish |
 
 **Matrix strategy:**
 
