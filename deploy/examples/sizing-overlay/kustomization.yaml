@@ -231,7 +231,7 @@ patches:
                 path: /spec/template/spec/containers/0/resources/requests/memory
                 value: 128Mi
 
-  # The FluxInstance: spec.kustomize.patches (flux-operator v0.60.0, the
+  # The FluxInstance: spec.kustomize.patches (flux-operator v0.65.0, the
   # version hack/deploy-infra.sh installs) patches the Flux controllers the
   # flux-operator renders. An entry names one controller; source-controller,
   # kustomize-controller and notification-controller take the same entry with

@@ -35,8 +35,8 @@
 #     operator's own `flux-operator` workload names. Forcing `flux-web`
 #     keeps the Web UI's Deployment / Service / ServiceAccount cleanly
 #     namespaced under a distinct identity.
-# Values validated against flux-operator Helm chart 0.47.x — when
-# bumping to 0.48.x or beyond, re-verify that each flag above still
+# Values validated against flux-operator Helm chart 0.65.x — when
+# bumping to 0.66.x or beyond, re-verify that each flag above still
 # carries the semantics documented here (chart maintainers may rename
 # or restructure `web.*` keys across minor versions).
 #
@@ -65,7 +65,7 @@ spec:
   # This keeps the kind-only addon self-contained — no extra
   # ResourceSetInputProvider CR to maintain.
   inputs:
-    - version: "0.61.x"
+    - version: "0.65.x"
   resources:
     - apiVersion: source.toolkit.fluxcd.io/v1
       kind: OCIRepository
