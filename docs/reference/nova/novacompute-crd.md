@@ -736,7 +736,7 @@ For each zone of its `Pending` and `Active` nodes the pool ensures an aggregate
 named after the zone, carrying it as its availability zone, and, while it is
 not being deleted, the zone-less `tenant_filter_tests`. The pool never adds a
 host to an aggregate. openstack-hypervisor-operator (hvo) decides which hosts
-the aggregates hold. The statements about hvo are as read at `a2baf3f`, the
+the aggregates hold. The statements about hvo are as read at `420830b`, the
 commit `images/openstack-hypervisor-operator/source.json` pins:
 
 1. While hvo onboards a host, it keeps the host in the zone's aggregate and
@@ -763,9 +763,9 @@ commit `images/openstack-hypervisor-operator/source.json` pins:
    the zone lists it twice, so the value names only the aggregates beyond the
    zone's. Every name in it must exist; a missing one fails the apply with
    `aggregates not found`, as in item 1.
-4. Once a terminating Hypervisor is evicted (`Evicting=False`), the list is
-   empty and the host leaves every aggregate. Offboarding waits until the host
-   is in none.
+4. Once a Hypervisor whose `spec.maintenance` is `termination` or `auto` is
+   evicted (`Evicting=False`), the list is empty and the host leaves every
+   aggregate. Offboarding waits until the host is in none.
 
 The pool reports an `Active` node that is in no aggregate of its zone as
 `AggregatesReady=True` under `NodesOutsideZoneAggregate`, with the node and its
@@ -807,22 +807,22 @@ The pool never writes the traits of a resource provider itself. It writes each
 node's list into `spec.customTraits` of the node's Hypervisor
 (`kvm.cloud.sap/v1`, cluster-scoped, named after the Node), and
 openstack-hypervisor-operator (hvo) applies it. The statements about hvo are as
-read at `a2baf3f`:
+read at `420830b`:
 
 1. hvo creates one Hypervisor per Node labelled
    `nova.openstack.cloud.sap/virt-driver`. Its traits controller acts only while
-   `spec.lifecycleEnabled` is true, `spec.maintenance` is not `termination`, and
-   onboarding has reached `Handover` or finished. A node that joins a pool
-   carries the pool's traits from `Handover` on.
-2. It compares `spec.customTraits` in order with the `CUSTOM_` subset of
-   `status.traits`. It adds the missing traits and removes the extra ones in one
-   `PUT /resource_providers/{uuid}/traits`, writes the provider's sorted trait
-   list to `status.traits`, and sets `TraitsUpdated`: `True` with reason
-   `Succeeded`, or `False` with reason `Failed` and Placement's error. The pool
-   writes the list in the order hvo stores, so an applied list compares equal
-   and hvo calls Placement no more. A custom trait the list does not name is
-   removed, which is why no second writer of provider traits can coexist with
-   hvo.
+   `spec.lifecycleEnabled` is true, `spec.maintenance` is neither `termination`
+   nor `auto`, and onboarding has reached `Handover` or finished. A node that
+   joins a pool carries the pool's traits from `Handover` on.
+2. It compares `spec.customTraits`, whatever its order, with the `CUSTOM_`
+   subset of `status.traits`. When they differ, it reads the provider's traits
+   from Placement, adds the missing ones and removes the extra ones in one
+   `PUT /resource_providers/{uuid}/traits`, and writes the provider's sorted trait
+   list to `status.traits`. It sets `TraitsUpdated`: `True` with reason
+   `Succeeded`, also when nothing differs, or `False` with reason `Failed` and
+   Placement's error. An applied list compares equal, so hvo calls Placement no
+   more. A custom trait the list does not name is removed, which is why no
+   second writer of provider traits can coexist with hvo.
 3. hvo creates no trait, and Placement refuses an unknown one with a 400 that
    holds onboarding at `Handover`. The pool therefore creates every trait a node
    desires and does not carry yet before it writes the list, and writes no list
@@ -944,8 +944,10 @@ namespace, for example with a ValidatingAdmissionPolicy that denies a
 `tls-libvirt-*` Secret anywhere else.
 
 A compute cluster runs with openstack-hypervisor-operator's certificate. It
-lives 47 days, carries the node's InternalIP and ExternalIP addresses as IP
-SANs, and comes from the Issuer that the operator's `--certificate-issuer-name`
+lives 47 days, carries the node's routable InternalIP and ExternalIP addresses as
+IP SANs, with the addresses Calico reports for the interfaces that match the
+operator's `--certificate-interface-include-regex` (`^vlan_[0-9]+$` in the
+chart), and comes from the Issuer that the operator's `--certificate-issuer-name`
 names in its `--certificate-namespace`. The deployment provides that Issuer.
 `Hypervisor.spec.createCertManagerCertificate` stays false, its default, on
 every Hypervisor. The operator issues its certificate for every hypervisor node
@@ -1023,7 +1025,7 @@ deleted, or for every node when the CR is deleted:
 
 On a compute cluster openstack-hypervisor-operator (hvo) empties the host
 before the pool label comes off. The figure draws that order, and its numbers
-are the steps below. The statements about hvo are as read at `a2baf3f`, the
+are the steps below. The statements about hvo are as read at `420830b`, the
 commit `images/openstack-hypervisor-operator/source.json` pins.
 
 ![The drain of a compute node under the hypervisor operator, in seven numbered steps across four lanes: a person, the hypervisor operator, the NovaCompute pool and the Nova API. 1: the person sets spec.maintenance of the Hypervisor resource to manual. 2: the hypervisor operator disables the compute service of the node in Nova. 3: it creates an Eviction, which migrates every server away, and sets status.evicted. Up to here clearing spec.maintenance reverts the drain. 4: the person removes the pool label from the Node, and the pool turns the node Draining. 5: the pool counts the servers on the host and finds none; the service is disabled already. 6: the pool turns the node Releasing, releases its pod and waits until it is gone. 7: the pool deletes the compute service, and Nova drops the host mapping, the resource providers and the aggregate membership. That delete is the point of no return. Without the hypervisor operator the order starts at step 4: the pool disables the service itself, and a person moves the servers.](../../diagrams/compute-node-drain.svg)
@@ -1031,8 +1033,10 @@ commit `images/openstack-hypervisor-operator/source.json` pins.
 1. A person sets `spec.maintenance: manual` on the node's `Hypervisor`.
 2. hvo disables the compute service, with the reason
    `Hypervisor CRD: spec.maintenance=manual`.
-3. hvo creates an `Eviction` named after the node. It migrates every server
-   away, and hvo sets `status.evicted` to `true`. Up to here clearing
+3. hvo waits until no migration targets the host, aborting the live migrations
+   Nova can still abort, and creates an `Eviction` named after the node. It
+   migrates every server away. Once Placement holds no allocation against the
+   host, hvo sets `status.evicted` to `true`. Up to here clearing
    `spec.maintenance` makes hvo enable the service and delete the Eviction.
 4. The person removes the pool label from the Node. The node goes `Draining`.
    From here on `spec.maintenance` stays set: the pool never enables a

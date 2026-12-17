@@ -60,9 +60,9 @@ run_resolve() {
 # Test 2: a well-formed fixture prints its value
 # ---------------------------------------------------------------------------
 @test "a well-formed pin prints the commit" {
-  run_resolve "$(fixture valid.json '{"rev": "a2baf3f4002e39ff93f105fae9594b357ba55b21", "hash": "sha256-x", "vendorHash": "sha256-y"}')"
+  run_resolve "$(fixture valid.json '{"rev": "420830b445e61b44c5aad1ad17ce648d7fb0f2e9", "hash": "sha256-x", "vendorHash": "sha256-y"}')"
   assert_eq "resolver exits 0 on a valid pin" "0" "$RC"
-  assert_eq "resolver prints the commit" "a2baf3f4002e39ff93f105fae9594b357ba55b21" "$STDOUT"
+  assert_eq "resolver prints the commit" "420830b445e61b44c5aad1ad17ce648d7fb0f2e9" "$STDOUT"
   assert_eq "resolver prints nothing on stderr" "" "$STDERR"
 }
 

@@ -23,10 +23,7 @@
 # docs/reference/infrastructure/infrastructure-manifests.md name its alerts
 # and query counts beside the chart tag they were read from, and
 # tests/unit/docs/infrastructure_manifests_lab_prometheus.bats fails while
-# that tag differs from ref.tag. hvo-release.yaml's post-renderer patch on
-# the PrometheusRules writes hvo's ref.tag into their version label, and
-# tests/unit/deploy/metal_stack_hypervisor.bats fails while that value
-# differs from ref.tag.
+# that tag differs from ref.tag.
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository
@@ -42,8 +39,8 @@ spec:
     mediaType: application/vnd.cncf.helm.chart.content.v1.tar+gzip
     operation: copy
   ref:
-    tag: "1.2.3_sha-a2baf3f"
-    digest: "sha256:a2442e53f92dc13bc5ab29ece620766388bb72624de8e922aa660b8e82ff360f"
+    tag: "1.5.1_sha-420830b"
+    digest: "sha256:2a2769621e080932ebf6be2e79d10955586f46b5a86707dca354af8ed1ea9063"
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: OCIRepository

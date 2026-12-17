@@ -3181,15 +3181,14 @@ metal-stack lab (see
   the log shows `--- PASS: TestLiveMigrateAutoBody`. `go test -run` exits 0
   with `[no tests to run]` when the test is missing, so `require_pass` is what
   catches a patch that lost its test hunk
-- Runs `TestHypervisorCreatedWithDefaultHighAvailability` and
-  `TestTraitsInSyncSetsTraitsUpdated`, the tests of patches 0002 and 0003, in
-  one `go test` of `./internal/controller/`, and fails unless the log shows the
-  top-level `--- PASS:` line of each. The `-run` expression does not match the
-  package's Ginkgo entry point, `TestControllers` in `suite_test.go`, so the
-  run needs no envtest binary. The space after each test name in the grep
+- Runs `TestHypervisorCreatedWithDefaultHighAvailability`, the test of patch
+  0002, in a `go test` of `./internal/controller/hypervisor/`, and fails unless
+  the log shows its top-level `--- PASS:` line. The `-run` expression does not
+  match the package's Ginkgo entry point, `TestHypervisor` in `suite_test.go`,
+  so the run needs no envtest binary. The space after the test name in the grep
   keeps a subtest's PASS line from matching
 - Runs `TestServiceClientInterface` and `TestProviderClientCACert`, the tests of
-  patches 0004 and 0005, in one `go test` of `./internal/openstack/`, and fails
+  patches 0003 and 0004, in one `go test` of `./internal/openstack/`, and fails
   unless the log shows `--- PASS: TestServiceClientInterface ` and
   `--- PASS: TestProviderClientCACert ` with the same trailing space. The
   `-run` expression does not match that package's Ginkgo entry point,
@@ -3203,17 +3202,20 @@ metal-stack lab (see
 `nix log .#openstack-hypervisor-operator-image.manager` shows the `--- PASS:`
 lines of a build.
 
-**Why `main`:** `main` has the required `--agent-namespaces` flag, the
-offboarding taint and parallel migrations in an Eviction
-(`--eviction-concurrency`). The latest tag, v1.2.3, has none of them. Upstream
-publishes a chart for every `main` commit, version `1.2.3+sha-<short>` with
-`appVersion` `sha-<full commit>`, and that chart renders the image as
+**Why `main`:** the pin went to `main` when no tag had the required
+`--agent-namespaces` flag, the offboarding taint and parallel migrations in an
+Eviction (`--eviction-concurrency`). The latest tag, v1.5.1, has all three. It
+lacks the derived `Hypervisor.status.hypervisorId` of the pinned commit, which
+the [`seed-compute-id`](../nova/novacompute-crd.md#the-node-identity) init
+container of a NovaCompute pod matches. Upstream publishes a chart for every
+`main` commit, version `<last tag>+sha-<short>` with `appVersion`
+`sha-<full commit>`, and that chart renders the image as
 `<repository>:<appVersion>`. Upstream pushes no image under that tag for a
 `main` commit, only a moving `latest`. This image is published as
 `sha-<commit>`, so the chart of the pinned commit runs it with only the
 repository overridden.
 
-**Source patches:** five files under
+**Source patches:** four files under
 `images/openstack-hypervisor-operator/patches/`, applied in order. Each brings a
 plain Go test outside upstream's Ginkgo suite, which the build step runs.
 
@@ -3230,8 +3232,8 @@ Go test `TestLiveMigrateAutoBody` that pins the body; no upstream test pins
 it.
 
 `0002-hypervisor-make-the-high-availability-default-configurable.patch`.
-Upstream's `HypervisorController.Reconcile`
-(`internal/controller/hypervisor_controller.go`) creates every `Hypervisor`
+Upstream's `Controller.Reconcile`
+(`internal/controller/hypervisor/controller.go`) creates every `Hypervisor`
 with `spec.highAvailability: true`, and onboarding then waits for the
 `HaEnabled` condition, which only SAP's kvm-ha-service sets. The patch adds the
 flag `--default-high-availability` (default `true`, upstream's behaviour) and
@@ -3240,17 +3242,7 @@ writes its value on create; an existing `Hypervisor` keeps its value.
 fake client and asserts `true` for the default and `false` once the flag's
 variable is `false`. The lab release sets the flag to `false`.
 
-`0003-traits-report-traitsupdated-when-nothing-differs.patch`. Upstream's
-`TraitsController.Reconcile` (`internal/controller/traits_controller.go`) sets
-`TraitsUpdated` only on the path that calls Placement, so only when a custom
-trait differs, while onboarding and the aggregates controller wait for
-`TraitsUpdated=True`. The patch sets the condition, reason `Succeeded` and the
-message `Custom traits are in sync`, when nothing differs, without calling
-Placement and without writing `status.traits`. `TestTraitsInSyncSetsTraitsUpdated`
-runs the controller with no Placement client: the condition in `Handover`, no
-second write on a repeat, and no condition in `Testing`.
-
-`0004-openstack-select-the-catalog-interface-with-os-interface.patch`.
+`0003-openstack-select-the-catalog-interface-with-os-interface.patch`.
 Upstream's `ServiceClientFromProvider` (`internal/openstack/service_client.go`)
 builds every OpenStack client of the operator from an empty
 `gophercloud.EndpointOpts`, so hvo reads the catalog's `public` endpoints and
@@ -3267,7 +3259,7 @@ leading space or a trailing newline (no lookup happens) and for a locator
 error. The lab release sets `internal`, whose endpoints are the in-cluster
 Service URLs.
 
-`0005-openstack-read-the-ca-bundle-from-os-cacert.patch`. Upstream's
+`0004-openstack-read-the-ca-bundle-from-os-cacert.patch`. Upstream's
 `NewProviderClient` (`internal/openstack/service_client.go`) logs in through
 `clientconfig.AuthenticatedClient`, which reads no CA setting, so hvo verifies
 Keystone and the catalog endpoints against the system roots of its process.
@@ -3312,21 +3304,24 @@ commit on which a patch no longer applies fails the build in the patch phase;
 that patch is then re-cut against the new commit. Once upstream carries a
 patch's change, the patch is dropped together with its checks in
 `patch-checks.sh`: for 0001 `check_live_migrate_opts` and the
-`TestLiveMigrateAutoBody` run, for 0002 and 0003 the test's name in the
-controller `go test` run and its `require_pass`, and that run itself once
-neither test is left, and for 0004 and 0005 the same in the `go test` run of
-`./internal/openstack/`. With the last patch gone, `patches/` can go too.
+`TestLiveMigrateAutoBody` run, for 0002 the `go test` run of
+`./internal/controller/hypervisor/` and its `require_pass`, and for 0003 and
+0004 the test's name in the `go test` run of `./internal/openstack/` and its
+`require_pass`, and that run itself once neither test is left. With the last
+patch gone, `patches/` can go too.
 A pin move also checks what
 [Connect a Compute Cluster](../../guides/nova/connect-a-compute-cluster.md),
 [Drain a Compute Node](../../guides/nova/drain-a-compute-node.md) and the
 table [Namespaces on a compute cluster](../target-clusters.md#namespaces-on-a-compute-cluster)
 say about hvo against the new commit, and updates the commit the two guides
-name.
+name. The namespace and the host name hvo derives `status.hypervisorId` from
+have to match `seedComputeIDScript` of the nova-operator
+(`operators/nova/internal/controller/reconcile_novacompute_daemonset.go`).
 
 **Image contract check:** `tests/container-images/verify_hvo.sh` runs five
 tests against a built image. `manager --version` names `sha-<pin>` and ends
 with the pin. `manager --help` lists `-agent-namespaces` and
-`-eviction-concurrency`, which v1.2.3 does not have, and
+`-eviction-concurrency`, which the chart passes, and
 `-default-high-availability`, which only patch 0002 brings. The image runs
 `/usr/bin/manager` as `65532:65532`, and its `io.c5c3.upstream-commit` label
 equals the pin. The script reads the usage text instead of starting the binary
@@ -3713,8 +3708,7 @@ bash tests/container-images/verify_hvo.sh \
 `nix log .#openstack-hypervisor-operator-image.manager` prints the
 `--- PASS:` lines of `TestLiveMigrateAutoBody`,
 `TestHypervisorCreatedWithDefaultHighAvailability`,
-`TestTraitsInSyncSetsTraitsUpdated`, `TestServiceClientInterface` and
-`TestProviderClientCACert`.
+`TestServiceClientInterface` and `TestProviderClientCACert`.
 
 ### Building kvm-node-agent locally
 

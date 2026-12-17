@@ -5,9 +5,9 @@ openstack: select the catalog interface with OS_INTERFACE
 
 ServiceClientFromProvider in internal/openstack/service_client.go
 builds every OpenStack client of the operator (compute, placement,
-image and network, through GetServiceClient) from an empty
-gophercloud.EndpointOpts, and ApplyDefaults sets its Availability to
-public. hvo therefore reads the catalog's public endpoints alone. In a
+image, network and block storage, through GetServiceClient) from an
+empty gophercloud.EndpointOpts, and ApplyDefaults sets its Availability
+to public. hvo therefore reads the catalog's public endpoints alone. In a
 cluster whose public URLs do not resolve from a pod, such as a gateway
 name that resolves to the loopback address, the operator reaches no
 service, while the catalog's internal endpoints, the in-cluster
@@ -29,7 +29,7 @@ with an endpoint locator that records the options it gets, so it runs
 without envtest; the CobaltCore OpenStack image build runs it and fails
 when it does not pass.
 
-Applies-to: cobaltcore-dev/openstack-hypervisor-operator main @ a2baf3f4002e39ff93f105fae9594b357ba55b21
+Applies-to: cobaltcore-dev/openstack-hypervisor-operator main @ 420830b445e61b44c5aad1ad17ce648d7fb0f2e9
 
 Upstream status: not submitted
 

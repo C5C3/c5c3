@@ -15,10 +15,9 @@
 # it names; the password goes into the chart's own Secret.
 #
 # The values that differ from the chart's defaults, and why:
-#   - fullnameOverride is hypervisor-operator: the chart names its metrics
-#     Service <fullname>-controller-manager-metrics-service, and with the
-#     release name as fullname that is 64 characters, one over the limit,
-#     so the install fails.
+#   - fullnameOverride is hypervisor-operator, the prefix of every object the
+#     chart renders. The default is the release name, which the chart cuts in
+#     the metrics Service's name to stay within 63 characters.
 #   - osAuthUrl is the in-cluster Keystone URL. The auth Secret carries the
 #     public https://keystone.<suffix>/v3 of the Gateway, whose certificate
 #     the lab CA signs, which the pod does not trust; under
@@ -30,16 +29,21 @@
 #   - agentNamespaces is openstack, where the NovaCompute, OVNChassis and
 #     metadata agent pods run: an offboarding waits for them to leave the
 #     node.
+#   - onboardingTimeout is "0", which turns the timeout off. At the chart's
+#     default, 1h, hvo deletes the Node object of a hypervisor whose
+#     onboarding has been in progress for that long, so that a machine
+#     controller replaces the machine. The lab has no such controller. A
+#     stalled onboarding would take the node out of the cluster, with the
+#     labels its pools select it by.
 #   - The ServiceMonitor and the PrometheusRules are on, with or without
 #     Prometheus on the cluster. Without a Prometheus Operator they are inert
 #     objects; the Prometheus of ../prometheus (WITH_PROMETHEUS=true) picks
 #     them up without a second apply. The prometheus-operator-crds release of
 #     the base stack installs the PrometheusRule CRD, so the API server
-#     checks both rules on every lab, and they need the fourth patch below.
-#     This directory is applied by hand after the deploy, so a switch that
-#     followed WITH_PROMETHEUS would need a second variant of it. The objects
-#     the chart renders, its alerts and which of them have data on the lab:
-#     the hvo rows of `### Lab hypervisors` in
+#     checks both rules on every lab. This directory is applied by hand after
+#     the deploy, so a switch that followed WITH_PROMETHEUS would need a second
+#     variant of it. The objects the chart renders, its alerts and which of
+#     them have data on the lab: the hvo rows of `### Lab hypervisors` in
 #     docs/reference/infrastructure/infrastructure-manifests.md.
 #   - The dashboards and the custom-resource metrics ConfigMaps stay off. The
 #     chart's dashboard is a Perses dashboard, which Grafana cannot load;
@@ -48,16 +52,19 @@
 #     kube-state-metrics with the chart's config, which the lab does not run,
 #     so the alerts that read kube_customresource_* series never have data.
 #
-# hvo takes the compute, placement, image and network endpoints from the
-# catalog interface OS_INTERFACE names (patch 0004 of the image), and the
-# chart has no value for the variable, so the post-renderer sets internal.
+# hvo takes the compute, placement, image, network and block-storage endpoints
+# from the catalog interface OS_INTERFACE names (patch 0003 of the image), and
+# the chart has no value for the variable, so the post-renderer sets internal.
 # The internal endpoints are the in-cluster Service URLs over plain HTTP, so
-# the pod needs neither a host alias nor the lab CA. The
-# post-renderer also sets imagePullPolicy Always, which the chart has no
+# the pod needs neither a host alias nor the lab CA. hvo builds all five
+# clients at its start and exits when the catalog lacks one of the services,
+# so the ControlPlane has to run Cinder too.
+#
+# The post-renderer also sets imagePullPolicy Always, which the chart has no
 # value for either: build-images.yaml moves the tag sha-<commit> to every
 # main build, so the tag changes content whenever patches/ changes. A node
 # that cached an image without patch 0002 would start a binary that refuses
-# the flag below, and one without patch 0004 ignores the variable and dials
+# the flag below, and one without patch 0003 ignores the variable and dials
 # the public URLs.
 #
 # The post-renderer's second patch appends one argument to the list the chart
@@ -78,27 +85,6 @@
 # a token Secret in openstack. The endpoint keeps the chart's
 # insecureSkipVerify, so Prometheus sends the token to a certificate it does
 # not verify.
-#
-# The fourth patch replaces the app.kubernetes.io/version label of both
-# PrometheusRules. The chart's monitoringLabels helper writes .Chart.Version
-# into it unsanitized, where its labels helper writes .Chart.AppVersion.
-# Upstream publishes the chart of every main commit as
-# <last tag>+sha-<commit>, and helm-controller sets the build metadata of a
-# chart pinned by digest to the digest's first 12 characters, so the label
-# reads <version>+<first 12 characters of ref.digest>; a tagged chart would
-# carry a '+' too. A label value may not: the API server rejects both rules,
-# and the install stalls (Stalled=True, RetriesExceeded) after the Deployment
-# and the RBAC exist. The hypervisors onboard, so the failure shows only when
-# the quick start's wait for the release runs out (#1302). The chart's
-# prometheusRules.labels value cannot help, since it adds a second key of the
-# same name. The patch writes the ref.tag of sources.yaml, the version with
-# its '+' replaced by '_' as the chart's own chart helper does. The value
-# moves with the pin, and tests/unit/deploy/metal_stack_hypervisor.bats
-# fails while the two differ. The dashboards use the same helper and stay
-# off. Reported upstream as
-# https://github.com/cobaltcore-dev/openstack-hypervisor-operator/issues/361;
-# the patch goes once the pinned chart carries the fix, and the test's render
-# of the chart fails then.
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -149,6 +135,7 @@ spec:
           osAuthUrl: http://controlplane-keystone.openstack.svc:5000/v3
           certificateNamespace: hypervisor-system
           agentNamespaces: openstack
+          onboardingTimeout: "0"
     serviceMonitor:
       enabled: true
     prometheusRules:
@@ -194,11 +181,3 @@ spec:
               - op: add
                 path: /spec/endpoints/0/bearerTokenFile
                 value: /var/run/secrets/kubernetes.io/serviceaccount/token
-          # The chart writes its version, with a '+', into this label of both
-          # PrometheusRules; the value is the ref.tag of sources.yaml.
-          - target:
-              kind: PrometheusRule
-            patch: |
-              - op: replace
-                path: /metadata/labels/app.kubernetes.io~1version
-                value: 1.2.3_sha-a2baf3f

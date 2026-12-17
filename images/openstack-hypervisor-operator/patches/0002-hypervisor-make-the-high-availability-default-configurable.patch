@@ -3,21 +3,21 @@ SPDX-License-Identifier: Apache-2.0
 
 Hypervisor: make the default of spec.highAvailability configurable
 
-HypervisorController.Reconcile in internal/controller/
-hypervisor_controller.go builds every Hypervisor it creates from a
-literal with HighAvailability: true. In the Handover phase,
-OnboardingController.completeOnboarding returns without a requeue while
-spec.highAvailability is true and the HaEnabled condition is not, and
-only an HA service (SAP's kvm-ha-service) sets that condition. Where no
-such service runs, onboarding never finishes until someone patches the
-field to false on every Hypervisor, again for each node that joins
+Controller.Reconcile in internal/controller/hypervisor/controller.go
+builds every Hypervisor it creates from a literal with
+HighAvailability: true. In the Handover phase, completeOnboarding in
+internal/controller/onboarding/controller.go returns without a requeue
+while spec.highAvailability is true and the HaEnabled condition is not,
+and only an HA service (SAP's kvm-ha-service) sets that condition. Where
+no such service runs, onboarding never finishes until someone patches
+the field to false on every Hypervisor, again for each node that joins
 later and for each Hypervisor that is recreated.
 
 The --default-high-availability flag (default true, the behaviour
 without the flag) sets the value the controller writes on create. The
 flag is read on create only, so an existing Hypervisor keeps its value.
-The literal in hypervisor_taint_controller.go stays: that controller
-only reads into it.
+The literal in internal/controller/hypervisortaint/controller.go stays:
+that controller only reads into it.
 
 No upstream test pins the created spec. The patch adds
 TestHypervisorCreatedWithDefaultHighAvailability, a plain Go test
@@ -25,15 +25,15 @@ outside the Ginkgo suite with controller-runtime's fake client, so it
 runs without envtest; the CobaltCore OpenStack image build runs it and
 fails when it does not pass.
 
-Applies-to: cobaltcore-dev/openstack-hypervisor-operator main @ a2baf3f4002e39ff93f105fae9594b357ba55b21
+Applies-to: cobaltcore-dev/openstack-hypervisor-operator main @ 420830b445e61b44c5aad1ad17ce648d7fb0f2e9
 
 Upstream status: not submitted
 
 diff --git a/cmd/main.go b/cmd/main.go
-index 41982a5..a7f48ea 100644
+index 8e76d85..03b47da 100644
 --- a/cmd/main.go
 +++ b/cmd/main.go
-@@ -114,6 +114,10 @@ func main() {
+@@ -127,6 +127,10 @@ func main() {
  		"Comma-separated TRAIT=N overrides for per-host migration concurrency, e.g. "+
  			"CUSTOM_HANA_EXCLUSIVE_HOST=1,CUSTOM_FOO=2. The lowest matching trait limit wins.")
  
@@ -41,14 +41,14 @@ index 41982a5..a7f48ea 100644
 +		"Value of spec.highAvailability on a Hypervisor the operator creates. Onboarding waits for the "+
 +			"HaEnabled condition while the field is true, so set it to false where no HA service sets that condition.")
 +
- 	flag.StringVar(&certificateNamespace, "certificate-namespace", "monsoon3", "The namespace for the certificates. ")
- 	flag.StringVar(&certificateIssuerName, "certificate-issuer-name", "nova-hypervisor-agents-ca-issuer",
- 		"Name of the certificate issuer.")
-diff --git a/internal/controller/hypervisor_controller.go b/internal/controller/hypervisor_controller.go
-index 76685d9..c027251 100644
---- a/internal/controller/hypervisor_controller.go
-+++ b/internal/controller/hypervisor_controller.go
-@@ -91,7 +91,7 @@ func (hv *HypervisorController) Reconcile(ctx context.Context, req ctrl.Request)
+ 	flag.DurationVar(&onboardingTimeout, "onboarding-timeout", time.Hour,
+ 		"Maximum duration an onboarding attempt may stay in progress before the Node is deleted to trigger replacement. 0 disables the timeout.")
+ 
+diff --git a/internal/controller/hypervisor/controller.go b/internal/controller/hypervisor/controller.go
+index 97fdfba..37f8147 100644
+--- a/internal/controller/hypervisor/controller.go
++++ b/internal/controller/hypervisor/controller.go
+@@ -92,7 +92,7 @@ func (hv *Controller) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Res
  		Name:   node.Name,
  		Labels: map[string]string{},
  		Spec: kvmv1.HypervisorSpec{
@@ -57,12 +57,12 @@ index 76685d9..c027251 100644
  			InstallCertificate: true,
  		},
  	}
-diff --git a/internal/controller/hypervisor_default_ha_test.go b/internal/controller/hypervisor_default_ha_test.go
+diff --git a/internal/controller/hypervisor/default_ha_test.go b/internal/controller/hypervisor/default_ha_test.go
 new file mode 100644
-index 0000000..1790716
+index 0000000..28cc9ef
 --- /dev/null
-+++ b/internal/controller/hypervisor_default_ha_test.go
-@@ -0,0 +1,81 @@
++++ b/internal/controller/hypervisor/default_ha_test.go
+@@ -0,0 +1,83 @@
 +/*
 +SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company and cobaltcore-dev contributors
 +SPDX-License-Identifier: Apache-2.0
@@ -80,7 +80,7 @@ index 0000000..1790716
 +limitations under the License.
 +*/
 +
-+package controller
++package hypervisor
 +
 +import (
 +	"testing"
@@ -111,8 +111,10 @@ index 0000000..1790716
 +			t.Fatalf("adding the kvm scheme: %v", err)
 +		}
 +		node := &corev1.Node{Name: "node-a"}
-+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node).Build()
-+		hc := &HypervisorController{Client: c, Scheme: scheme}
++		// The controller applies status.hypervisorId right after the create.
++		c := fake.NewClientBuilder().WithScheme(scheme).
++			WithStatusSubresource(&kvmv1.Hypervisor{}).WithObjects(node).Build()
++		hc := &Controller{Client: c, Scheme: scheme}
 +
 +		key := types.NamespacedName{Name: "node-a"}
 +		if _, err := hc.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
