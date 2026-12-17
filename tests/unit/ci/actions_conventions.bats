@@ -7,8 +7,9 @@
 # every workflow under .github/workflows/ follows: the SPDX header, an explicit
 # shell on every composite run: step, the sbom input checks of
 # supply-chain-attest, a SHA pin on every external uses: reference, no token
-# persisted by actions/checkout, no ${{ }} expansion inside a run: script, and
-# no write scope in the top-level permissions of a workflow.
+# persisted by actions/checkout, no $HOME in the path: of an actions/cache step,
+# no ${{ }} expansion inside a run: script, and no write scope in the top-level
+# permissions of a workflow.
 #
 # None of these is checked anywhere else. actionlint lints the workflows only,
 # and checks no pins. The runner rejects a composite run: step without shell:
@@ -20,7 +21,9 @@
 # reference is pinned by its image digest instead. A checkout that keeps its
 # token writes it into the git configuration of the workspace, where every
 # later step and every script the job runs can read it; no workflow runs a git
-# command that needs it. GitHub substitutes a ${{ }} expansion into a run:
+# command that needs it. actions/cache expands ~ in a path and no variable, so
+# it looks for a directory named $HOME, saves nothing and lets the job pass
+# (#2026). GitHub substitutes a ${{ }} expansion into a run:
 # script before the shell parses it, so a value that holds shell syntax runs as
 # code; a step passes the value through its env: instead, and the script reads
 # the variable. A top-level write scope reaches every job of the workflow; the
@@ -91,6 +94,18 @@ unpersisted_checkouts() {
     step_report "$f" \
       '(.value.uses // "" | test("^actions/checkout@")) and .value.with["persist-credentials"] != false' \
       'actions/checkout without persist-credentials: false'
+  done
+}
+
+# home_cache_paths <file>...
+# Echoes every actions/cache, actions/cache/restore and actions/cache/save
+# step whose path: names $HOME or ${HOME}, which the action does not expand.
+home_cache_paths() {
+  local f
+  for f in "$@"; do
+    step_report "$f" \
+      '(.value.uses // "" | test("^actions/cache(/restore|/save)?@")) and (.value.with.path // "" | test("[$][{]?HOME"))' \
+      "actions/cache does not expand \$HOME in path:, write ~"
   done
 }
 
@@ -321,6 +336,60 @@ EOF
     "$(rel "$wf"): job build, step 1: actions/checkout without persist-credentials: false
 $(rel "$wf"): job build, step 2 (Check out with history): actions/checkout without persist-credentials: false
 $(rel "$action"): job runs, step 1: actions/checkout without persist-credentials: false" "$output"
+}
+
+@test "no cache step names \$HOME in its path:" {
+  require_mikefarah_yq
+  local found
+  found="$(cat ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"} |
+    grep -cE '^[[:space:]]*(- )?uses: actions/cache(/restore|/save)?@' || true)"
+  assert_gte "the workflows and actions hold a cache step" "$found" 1
+
+  run home_cache_paths ${ACTION_FILES[@]+"${ACTION_FILES[@]}"} \
+    ${WORKFLOW_FILES[@]+"${WORKFLOW_FILES[@]}"}
+  assert_eq "every cache path is one actions/cache expands" "" "$output"
+  assert_eq "the check exits 0" 0 "$status"
+}
+
+@test "a cache step with \$HOME in its path: is reported, one with ~ is not" {
+  require_mikefarah_yq
+  local wf="$BATS_TEST_TMPDIR/workflow.yaml" action="$BATS_TEST_TMPDIR/action.yaml"
+  cat >"$wf" <<'EOF'
+jobs:
+  lint:
+    steps:
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: $HOME/.cache/golangci-lint
+          key: lint
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/go/bin/gofumpt
+          key: gofumpt
+      - name: Restore two directories
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ${HOME}/go/pkg/mod
+          key: go
+      - run: ls "$HOME/.cache"
+EOF
+  cat >"$action" <<'EOF'
+runs:
+  using: composite
+  steps:
+    - name: Save the tools
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: $HOME/.local/bin
+        key: tools
+EOF
+  run home_cache_paths "$wf" "$action"
+  assert_eq "both spellings are named in a workflow and an action, nothing else" \
+    "$(rel "$wf"): job lint, step 1: actions/cache does not expand \$HOME in path:, write ~
+$(rel "$wf"): job lint, step 3 (Restore two directories): actions/cache does not expand \$HOME in path:, write ~
+$(rel "$action"): job runs, step 1 (Save the tools): actions/cache does not expand \$HOME in path:, write ~" "$output"
 }
 
 @test "every MATRIX_ variable sits in the env: of the step that reads it" {
