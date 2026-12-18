@@ -16,9 +16,10 @@
 #     one overrides it
 #   - the versioning: helm rule for charts from a type: oci HelmRepository, and
 #     a chart version spelling (x.y.z or >=…) that rule can read
-#   - the exclusions: the c5c3-charts releases this repository publishes, and
-#     exactly the files a customManager also reads (one owner per pin, never
-#     none)
+#   - the exclusions: the c5c3-charts releases this repository publishes, the
+#     releases whose chart comes from a GitRepository and carries no version,
+#     and exactly the files a customManager also reads (one owner per pin,
+#     never none)
 #   - the per-chart policies: bump plus automerged minor/patch for gateway-helm
 #     and headlamp, exact csi-driver-nfs and rook-ceph pins with majors
 #     disabled and minor/patch unmerged, the frr-k8s chart and its two images
@@ -79,17 +80,20 @@ chart_of() {
 
 # chart_versions <file> — one line per HelmRelease document in the file: the
 # first indented version: value with its quotes stripped, or <missing>. A
-# release on a chartRef prints nothing. Any indentation and quoting is read, so
-# a version Renovate cannot use is reported rather than skipped.
+# release on a chartRef prints nothing, and so does a release whose chart
+# sourceRef is a GitRepository (an indented kind: GitRepository line), because
+# Flux ignores a version for such a chart. Any indentation and quoting is read,
+# so a version Renovate cannot use is reported rather than skipped.
 chart_versions() {
   awk -v sq="'" '
     function flush() {
-      if (kind == "HelmRelease" && !ref) print (ver == "" ? "<missing>" : ver)
-      kind = ""; ver = ""; ref = 0
+      if (kind == "HelmRelease" && !ref && !git) print (ver == "" ? "<missing>" : ver)
+      kind = ""; ver = ""; ref = 0; git = 0
     }
     /^---/ { flush(); next }
     /^kind:/ { kind = $2 }
     /^[[:space:]]+chartRef:/ { ref = 1 }
+    /^[[:space:]]+kind:[[:space:]]+GitRepository[[:space:]]*$/ { git = 1 }
     ver == "" && /^[[:space:]]+version:/ {
       ver = $0
       sub(/^[[:space:]]+version:[[:space:]]*/, "", ver)

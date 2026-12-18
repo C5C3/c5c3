@@ -27,8 +27,8 @@
 #       enforced mechanically)
 #   R8  every HelmRelease chart version under deploy/bases/operators/releases/ and
 #       deploy/overlays/kind/ has one owner, the flux manager or a customManager (the
-#       c5c3-charts releases are excluded by design), and is spelled x.y.z or
-#       >=…
+#       c5c3-charts releases are excluded by design, and a chart from a
+#       GitRepository is unversioned by design), and is spelled x.y.z or >=…
 #   R9  every input of flake.lock has original.type github, the nix manager
 #       and its lockFileMaintenance are enabled, and a packageRules entry
 #       matches the nix manager
@@ -665,15 +665,19 @@ else
     # One line per HelmRelease document: the first indented version: value with
     # its quotes stripped, or <missing>. Any indentation and quoting is read, so
     # a version Renovate cannot use is reported rather than skipped. A release
-    # on a chartRef (releases/openbao-operator.yaml) prints nothing.
+    # on a chartRef (releases/openbao-operator.yaml) prints nothing. A release
+    # whose chart sourceRef is a GitRepository (an indented kind: GitRepository
+    # line) prints <git>: Flux ignores a version for such a chart.
     vers=$(awk -v sq="'" '
       function flush() {
-        if (kind == "HelmRelease" && !ref) print (ver == "" ? "<missing>" : ver)
-        kind = ""; ver = ""; ref = 0
+        if (kind == "HelmRelease" && git) print "<git>"
+        else if (kind == "HelmRelease" && !ref) print (ver == "" ? "<missing>" : ver)
+        kind = ""; ver = ""; ref = 0; git = 0
       }
       /^---/ { flush(); next }
       /^kind:/ { kind = $2 }
       /^[[:space:]]+chartRef:/ { ref = 1 }
+      /^[[:space:]]+kind:[[:space:]]+GitRepository[[:space:]]*$/ { git = 1 }
       ver == "" && /^[[:space:]]+version:/ {
         ver = $0
         sub(/^[[:space:]]+version:[[:space:]]*/, "", ver)
@@ -686,6 +690,10 @@ else
     ' "${f}")
     [[ -z "${vers}" ]] && continue
     r8_seen=$((r8_seen + 1))
+    if grep -qx '<git>' <<<"${vers}"; then
+      info "${f}: chart from a GitRepository, unversioned by design"
+      continue
+    fi
     if grep -qE '^[[:space:]]+name: c5c3-charts[[:space:]]*$' "${f}"; then
       info "${f}: ${vers} excluded by design (c5c3-charts)"
       continue

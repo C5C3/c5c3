@@ -66,13 +66,18 @@ setup_file() {
 EOF
   printf '# Git refs\n\nkeystone: "29.0.0"\n' >"$tree/releases/2026.1/source-refs.yaml"
   printf 'KIND_VERSION="v0.33.0"\n' >"$tree/hack/install-tools.sh"
-  # One release per form that R8 accepts: x.y.z, a range from >= on, a chartRef.
+  # One release per form that R8 accepts: x.y.z, a range from >= on, a chartRef,
+  # and in a file of its own a chart from a GitRepository, which R8 reports and
+  # checks no further.
   {
     write_release '"1.2.3"'
     printf -- '---\n'
     write_release '">=1.2.3 <2.0.0"'
     printf -- '---\nkind: HelmRelease\nspec:\n  chartRef:\n    name: app\n'
   } >"$tree/deploy/bases/devstack/base/app.yaml"
+  printf '%s\n' 'kind: HelmRelease' 'spec:' '  chart:' '    spec:' '      chart: ./charts/app' \
+    '      reconcileStrategy: Revision' '      sourceRef:' '        kind: GitRepository' \
+    '        name: charts' >"$tree/deploy/bases/devstack/base/git.yaml"
   printf 'KIND_VERSION ?= v0.33.0\n' >"$tree/Makefile"
   printf 'env:\n  KIND_VERSION: v0.33.0\n' >"$tree/.github/workflows/ci.yaml"
   printf '{"nodes": {"nixpkgs": {"original": {"type": "github"}}, "root": {}}}\n' >"$tree/flake.lock"
@@ -146,6 +151,7 @@ assert_findings() {
   assert_line "[PASS] KIND_VERSION in lockstep: Makefile v0.33.0 == ci.yaml v0.33.0"
   assert_line "[PASS] deploy/bases/devstack/base/app.yaml: chart version 1.2.3 owned by the flux manager"
   assert_line "[PASS] deploy/bases/devstack/base/app.yaml: chart version >=1.2.3 <2.0.0 owned by the flux manager"
+  assert_line "[INFO] deploy/bases/devstack/base/git.yaml: chart from a GitRepository, unversioned by design"
   assert_line "[PASS] R9: flake.lock input nixpkgs has original.type github"
 }
 
