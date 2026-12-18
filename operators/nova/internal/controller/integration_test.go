@@ -637,6 +637,39 @@ func expectControlledByNova(t testing.TB, obj client.Object, novaName, what stri
 
 // --- Tests ---
 
+func TestIntegrationNova_MariaDBChildWatch(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			c, ctx, _ := setupEnvTestWithController(t, func(r *NovaReconciler) {
+				r.WatchMariaDBChildren = enabled
+			})
+			ns := createTestNamespace(t, ctx, c)
+			createNovaPrerequisites(t, ctx, c, ns)
+			g.Expect(c.Create(ctx, integrationNovaCR(integrationNovaName, ns, nil))).To(Succeed())
+
+			key := client.ObjectKey{Namespace: ns, Name: integrationNovaName + "-api"}
+			eventuallyExists(t, ctx, c, key, &mariadbv1alpha1.Database{}, "MariaDB Database", eventuallyTimeout)
+			// Let initial owned-resource events drain before changing only status.
+			g.Consistently(func() bool {
+				return apierrors.IsNotFound(c.Get(ctx, key, &mariadbv1alpha1.User{}))
+			}, 3*time.Second, pollInterval).Should(BeTrue())
+			g.Expect(simulators.SimulateDatabaseReady(ctx, c, key)).To(Succeed())
+			if enabled {
+				g.Eventually(func() error {
+					return c.Get(ctx, key, &mariadbv1alpha1.User{})
+				}, 15*time.Second, pollInterval).Should(Succeed(), "status update should wake Nova")
+			} else {
+				g.Consistently(func() bool {
+					return apierrors.IsNotFound(c.Get(ctx, key, &mariadbv1alpha1.User{}))
+				}, 5*time.Second, pollInterval).Should(BeTrue(), "default-off watch must not wake Nova")
+			}
+		})
+	}
+}
+
 // TestIntegrationNova_Lifecycle walks one Nova from an empty namespace through
 // its two provisioned schemas, the cell map its migration Job reports, the five
 // projected workloads and the compute contract, to a disabled console proxy and
@@ -648,7 +681,10 @@ func TestIntegrationNova_Lifecycle(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 
 	doer := commontestutil.NewSwitchableDoer(http.StatusOK)
-	c, ctx, _ := setupEnvTestWithController(t, func(r *NovaReconciler) { r.HTTPClient = doer })
+	c, ctx, _ := setupEnvTestWithController(t, func(r *NovaReconciler) {
+		r.HTTPClient = doer
+		r.WatchMariaDBChildren = true
+	})
 	ns := createTestNamespace(t, ctx, c)
 	createNovaPrerequisites(t, ctx, c, ns)
 
@@ -1157,7 +1193,7 @@ func TestIntegrationNova_UpgradeCycle_ExpandMigrateContract(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	g := NewGomegaWithT(t)
 
-	c, ctx, _ := setupEnvTestWithController(t)
+	c, ctx, _ := setupEnvTestWithController(t, func(r *NovaReconciler) { r.WatchMariaDBChildren = true })
 	ns := createTestNamespace(t, ctx, c)
 	createNovaPrerequisites(t, ctx, c, ns)
 

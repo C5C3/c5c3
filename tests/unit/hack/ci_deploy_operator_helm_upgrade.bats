@@ -208,3 +208,31 @@ set_args() {
   assert_file_not_matches "the webhook wait never runs" "$STUB_DIR/calls.log" \
     "get mutatingwebhookconfigurations"
 }
+
+@test "MariaDB child watches are opt-in and Nova-only" {
+  local tmp
+  new_tmp
+  run run_deploy "$tmp" nova
+  assert_eq "default deploy succeeds" "0" "$status"
+  assert_not_contains "default Nova has no watch flag" "$(release_line install)" "watch-mariadb-children"
+
+  new_tmp
+  NOVA_WATCH_MARIADB_CHILDREN=true run run_deploy "$tmp" nova
+  assert_eq "enabled deploy succeeds" "0" "$status"
+  assert_contains "Nova gets the watch argument" "$(release_line install)" \
+    '--set-json extraArgs=["--watch-mariadb-children=true"]'
+
+  new_tmp
+  NOVA_WATCH_MARIADB_CHILDREN=true run run_deploy "$tmp" keystone
+  assert_eq "other operator deploy succeeds" "0" "$status"
+  assert_not_contains "other operator gets no watch flag" "$(release_line install)" "watch-mariadb-children"
+}
+
+@test "invalid MariaDB watch setting fails before deployment" {
+  local tmp
+  new_tmp
+  NOVA_WATCH_MARIADB_CHILDREN=yes run run_deploy "$tmp" nova
+  assert_nonzero_exit "invalid setting fails" "$status"
+  assert_contains "error names setting" "$output" "NOVA_WATCH_MARIADB_CHILDREN='yes' is not true or false"
+  assert_eq "helm is never called" "" "$(stub_calls helm)"
+}

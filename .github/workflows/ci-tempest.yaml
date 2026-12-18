@@ -373,6 +373,7 @@ jobs:
         run: hack/ci-deploy-operator.sh
         env:
           OPERATOR: nova
+          NOVA_WATCH_MARIADB_CHILDREN: "true"
           IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/nova-operator
           NAMESPACE: nova-system
       # Every service deploys the Keystone CR from its own config-dir (the

@@ -36,6 +36,14 @@ kind; the [NovaCompute](#novacompute) controller runs the second kind, a node
 pool of a compute cluster, on a pipeline of its own, and shares the
 instrumenter and the metric vectors with it.
 
+The Nova operator accepts `--watch-mariadb-children=true` to watch locally owned
+MariaDB Database, User and Grant resources, including status changes. This can
+advance schema provisioning without waiting for the 30-second database requeue.
+The flag defaults to false and can be passed through the chart's `extraArgs`.
+Each watch is skipped if its CRD is absent at startup; install the CRDs before
+starting the operator to enable all three watches. Remote child watches are
+unchanged by the flag.
+
 ## Pipeline
 
 ![The sub-reconciler pipeline of the Nova operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecrets, TransportURLSecret, Config, ComputeConfig, Database, Conductor, Scheduler, Metadata, ConsoleProxy, Deployment, DBArchive, then a parallel group of HTTPRoute, MetadataHTTPRoute, ConsoleHTTPRoute, HealthCheck, HPA, VPA and NetworkPolicy. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecrets, TransportURLSecret and Config report through SecretsReady. Secrets hands on the credential values and two digests, DBConnectionSecrets the two DSN digests, TransportURLSecret the transport URL, its digest and the broker egress port, and Config the name of the ConfigMap. ComputeConfig reads the transport URL and the values, Database and DBArchive the ConfigMap name, the five workload steps the digests, and Deployment sets status.endpoint. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-nova-pipeline.svg)
