@@ -7,9 +7,11 @@
 # builds from the same commits, so chart and image come from one branch.
 # Charts reach oci://ghcr.io/c5c3/charts only through a component release
 # (#1870), so a released chart can lag main's image by any number of RBAC,
-# CRD and webhook changes. The release bundle does not use this source: its
-# install.yaml points each release at a signed, digest-pinned OCIRepository
-# instead.
+# CRD and webhook changes. hack/refresh-operator-image-digests.sh fetches this
+# source before it pins an image digest, so the chart artifact is never up to
+# one source interval older than the images it pins. The release bundle does
+# not use this source: its install.yaml points each release at a signed,
+# digest-pinned OCIRepository instead.
 #
 # The source is never suspended: Step 3 of the Quick Start installs
 # keystone-operator from it after a plain make deploy-infra.

@@ -108,9 +108,11 @@ If a download or image pull fails, run `make teardown-infra` and repeat Step 2.
 After a feature merges to `main`, refresh the operator digests. The images use
 the mutable `:latest` tag, so
 deploy-infra pins them to the digest current at deploy time (per-operator
-image-digest ConfigMaps consumed by the HelmReleases via `valuesFrom`). After
-run `make refresh-operator-digests` against the running cluster. It re-resolves
-the digests, updates the ConfigMaps, and
+image-digest ConfigMaps consumed by the HelmReleases via `valuesFrom`). Run
+`make refresh-operator-digests` against the running cluster. It first has the
+`c5c3-operator-charts` GitRepository fetch `main` and logs
+`Operator charts at <revision>.`, so the charts are as new as the images. Then
+it re-resolves the digests, updates the ConfigMaps, and
 requests a Flux reconcile so the operators roll to the freshly built images.
 You do not need to redeploy. The helper prefers `docker buildx`, but falls back
 to `curl` if Docker is unavailable.

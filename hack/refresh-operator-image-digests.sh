@@ -19,6 +19,15 @@
 # rendered pod spec (repository:tag@digest), which forces a pull and a
 # rollout.
 #
+# The HelmReleases install their charts from main through the Flux
+# GitRepository c5c3-operator-charts in flux-system. Before it pins an
+# image, the script has that source fetch main (the
+# reconcile.fluxcd.io/requestedAt annotation, then a wait for
+# .status.lastHandledReconcileAt to match), so the chart artifact is never
+# up to one source interval (1h) older than the images it pins. A source
+# that is absent, suspended, does not fetch within CHART_SOURCE_TIMEOUT or
+# is not Ready stops the script before any ConfigMap is read or written.
+#
 # Usage:
 #   hack/refresh-operator-image-digests.sh    (or: make refresh-operator-digests)
 #
@@ -33,8 +42,17 @@
 # curl to resolve digests. Per-image resolve failures are logged and skipped
 # so one unreachable image does not block the others; the exit code is non-zero
 # when any image could not be refreshed.
+#
+# Environment:
+#   CHART_SOURCE_TIMEOUT  seconds to wait for the chart source to fetch
+#                         (default: 300)
 
 set -euo pipefail
+
+# The GitRepository the operator HelmReleases take their charts from.
+CHART_SOURCE="gitrepository/c5c3-operator-charts"
+CHART_SOURCE_NAMESPACE="flux-system"
+CHART_SOURCE_TIMEOUT="${CHART_SOURCE_TIMEOUT:-300}"
 
 # Targets as `<helmrelease name>|<namespace>|<image ref>` tuples (same
 # bash-3.2-safe idiom as REGISTRY_CACHE_UPSTREAMS in deploy-infra.sh). The
@@ -283,6 +301,56 @@ annotate_helmrelease_reconcile() {
 }
 
 # ---------------------------------------------------------------------------
+# refresh_chart_source — Have the chart source fetch main and wait for it.
+# Requests a reconcile with a new reconcile.fluxcd.io/requestedAt token, waits
+# until the source-controller reports that token as handled, and requires the
+# source to be Ready with an artifact revision. Logs the revision. Returns
+# non-zero with an ERROR line when the source cannot be read, is suspended,
+# does not fetch within CHART_SOURCE_TIMEOUT seconds or is not Ready. Each
+# step checks its own status, because main calls this where set -e is off.
+# ---------------------------------------------------------------------------
+refresh_chart_source() {
+  local suspend token state status revision message
+  if ! suspend=$(kubectl get "${CHART_SOURCE}" -n "${CHART_SOURCE_NAMESPACE}" \
+    -o jsonpath='{.spec.suspend}'); then
+    log "ERROR: cannot read ${CHART_SOURCE} in ${CHART_SOURCE_NAMESPACE}; run make deploy-infra to create it."
+    return 1
+  fi
+  if [[ "${suspend}" == "true" ]]; then
+    log "ERROR: ${CHART_SOURCE} is suspended; resume it before pinning operator images."
+    return 1
+  fi
+  token="$(date +%s%N)"
+  if ! kubectl annotate "${CHART_SOURCE}" -n "${CHART_SOURCE_NAMESPACE}" \
+    "reconcile.fluxcd.io/requestedAt=${token}" --overwrite; then
+    log "ERROR: cannot annotate ${CHART_SOURCE} in ${CHART_SOURCE_NAMESPACE}."
+    return 1
+  fi
+  if ! kubectl wait "${CHART_SOURCE}" -n "${CHART_SOURCE_NAMESPACE}" \
+    --for="jsonpath={.status.lastHandledReconcileAt}=${token}" \
+    --timeout="${CHART_SOURCE_TIMEOUT}s"; then
+    log "ERROR: ${CHART_SOURCE} did not fetch within ${CHART_SOURCE_TIMEOUT}s."
+    return 1
+  fi
+  # The message comes last: read leaves any further | in it.
+  if ! state=$(kubectl get "${CHART_SOURCE}" -n "${CHART_SOURCE_NAMESPACE}" \
+    -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}|{.status.artifact.revision}|{.status.conditions[?(@.type=="Ready")].message}'); then
+    log "ERROR: cannot read the status of ${CHART_SOURCE} in ${CHART_SOURCE_NAMESPACE}."
+    return 1
+  fi
+  IFS='|' read -r status revision message <<<"${state}"
+  if [[ "${status}" != "True" ]]; then
+    log "ERROR: ${CHART_SOURCE} is not Ready: ${message}"
+    return 1
+  fi
+  if [[ -z "${revision}" ]]; then
+    log "ERROR: ${CHART_SOURCE} reports no artifact revision."
+    return 1
+  fi
+  log "Operator charts at ${revision}."
+}
+
+# ---------------------------------------------------------------------------
 # refresh_operator_image_digests — Resolve every target image's digest, apply
 # the per-operator ConfigMaps, and request a HelmRelease reconcile for each
 # digest that changed. Returns non-zero when any image failed to resolve.
@@ -316,6 +384,7 @@ refresh_operator_image_digests() {
 
 main() {
   preflight
+  refresh_chart_source || exit 1
   log "Refreshing operator image digest ConfigMaps..."
   refresh_operator_image_digests
   log "Operator image digests refreshed."
