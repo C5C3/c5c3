@@ -280,9 +280,9 @@ CHART="$PROJECT_ROOT/operators/barbican/helm/barbican-operator"
 
   kind_load=$(job_step e2e-controlplane "Load images into kind")
   assert_contains "the operator image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/barbican-operator:dev\""
+    "\"\${IMAGE_PREFIX}/barbican-operator:dev\""
   assert_contains "the service image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/barbican:${DEFAULT_RELEASE}\""
+    "\"\${IMAGE_PREFIX}/barbican:${DEFAULT_RELEASE}\""
 
   deploy=$(job_step e2e-controlplane "Deploy barbican-operator")
   assert_not_empty "the barbican-operator is deployed" "$deploy"

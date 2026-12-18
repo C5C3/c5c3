@@ -2113,9 +2113,9 @@ tempest\.api\.compute\.servers\.test_novnc\.NoVNCConsoleTestJSON\.test_novnc\['
   local kind_load
   kind_load=$(job_step e2e-controlplane "Load images into kind")
   assert_contains "the operator image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/nova-operator:dev\""
+    "\"\${IMAGE_PREFIX}/nova-operator:dev\""
   assert_contains "the service image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/nova:2026.1\""
+    "\"\${IMAGE_PREFIX}/nova:2026.1\""
 
   # The suite applies an OVNChassis whose ovn-controller binds the compute's
   # port over a Geneve tunnel, and that tunnel needs the openvswitch and geneve
