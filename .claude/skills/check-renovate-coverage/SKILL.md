@@ -133,6 +133,10 @@ inventory. Exit code `1` means at least one `[FAIL]`. Interpret:
   `version:` of each `kind: HelmRelease` document, in any quoting)
   under `deploy/bases/` and `deploy/overlays/kind/` has one
   owner. A HelmRelease with neither a version nor a `chartRef` fails.
+  A file whose HelmRelease takes its chart from a GitRepository (an
+  indented `kind: GitRepository` line under its `sourceRef`) is
+  reported as `[INFO] … chart from a GitRepository, unversioned by
+  design` and gets no other R8 check: Flux ignores a version there.
   A release from the `c5c3-charts` source is checked first and
   reported as `[INFO] … excluded by design (c5c3-charts)`. Otherwise
   the release fails when no manager claims its file (unowned), when a
