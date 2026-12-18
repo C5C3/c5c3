@@ -231,9 +231,9 @@ CHART="$PROJECT_ROOT/operators/horizon/helm/horizon-operator"
 
   kind_load=$(job_step e2e-controlplane "Load images into kind")
   assert_contains "the operator image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/horizon-operator:dev\""
+    "\"\${IMAGE_PREFIX}/horizon-operator:dev\""
   assert_contains "the service image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/horizon:${DEFAULT_RELEASE}\""
+    "\"\${IMAGE_PREFIX}/horizon:${DEFAULT_RELEASE}\""
 
   deploy=$(job_step e2e-controlplane "Deploy horizon-operator")
   assert_not_empty "the horizon-operator is deployed" "$deploy"

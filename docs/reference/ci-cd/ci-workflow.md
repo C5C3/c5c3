@@ -2008,6 +2008,8 @@ stack so CI can deploy the operator images under test. The job loads both
 service releases for the full-chain upgrade and deploys one replica per
 operator to match the kind devstack for the
 [node budget check](../testing/controlplane-e2e-tests.md#node-budget-link-6z).
+The images are loaded into kind in one call so shared layers are saved and
+imported once.
 
 The job runs the full chain first and then the registration, order, health,
 security, isolation and deletion suites. Each runs separately on the shared

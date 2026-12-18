@@ -938,9 +938,9 @@ conf_value() {
   local kind_load
   kind_load=$(job_step e2e-controlplane "Load images into kind")
   assert_contains "the operator image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/cinder-operator:dev\""
+    "\"\${IMAGE_PREFIX}/cinder-operator:dev\""
   assert_contains "the service image reaches the node" "$kind_load" \
-    "kind load docker-image \"\${IMAGE_PREFIX}/cinder:2026.1\""
+    "\"\${IMAGE_PREFIX}/cinder:2026.1\""
 
   # The suite mounts its volume and backup shares from the kind NFS export and
   # takes a vhost on the shared broker. deploy-infra.sh installs neither by

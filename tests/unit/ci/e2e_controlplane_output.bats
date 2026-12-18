@@ -303,9 +303,23 @@ run_resolve() {
       soft assert_eq "the job pulls ${svc}:${release}" "1" \
         "$(awk -v ref="$ref" '{ sub(/^[[:space:]]+/, "") } $0 == ref { n++ } END { print n + 0 }' <<<"$pulls")"
       soft assert_contains "the job loads ${svc}:${release} into kind" \
-        "$loads" "kind load docker-image \"\${IMAGE_PREFIX}/${svc}:${release}\" --name"
+        "$loads" "\"\${IMAGE_PREFIX}/${svc}:${release}\""
     done
   done
+}
+
+@test "the ControlPlane job loads all pulled images in one kind call" {
+  require_tool yq
+  local workflow script images actual expected
+  workflow="$(job_workflow e2e-controlplane)"
+  script="$(yq -r '.jobs.e2e-controlplane.steps[] | select(.name == "Load images into kind") | .run' "$workflow")"
+  images="$(yq -r '.jobs.e2e-controlplane.steps[] | select(.name == "Load E2E images") | .with.images' "$workflow" |
+    sed -e 's|${{ env.IMAGE_PREFIX }}|example.test/c5c3|g' -e 's|${{ env.OVN_VERSION }}|test-ovn|g')"
+  assert_not_empty "the job pulls images" "$images"
+  expected="$(printf 'load\ndocker-image\n%s\n--name\ntest-cluster' "$images")"
+  actual="$(printf '%s\n' 'kind() { printf "%s\n" "$@"; }' "$script" |
+    IMAGE_PREFIX=example.test/c5c3 OVN_VERSION=test-ovn KIND_CLUSTER=test-cluster bash -s)"
+  assert_eq "kind receives exactly the pulled images in one call" "$expected" "$actual"
 }
 
 @test "the autoscaling job runs its suite on a cluster with metrics-server" {
