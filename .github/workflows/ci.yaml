@@ -357,7 +357,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         if: github.event_name == 'pull_request'
         with:
-          node-version: 26.13.0
+          node-version: 26.15.1
           package-manager-cache: false
       - name: Test component and distribution releases offline
         if: github.event_name == 'pull_request'
