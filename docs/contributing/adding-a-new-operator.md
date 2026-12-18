@@ -180,7 +180,11 @@ bottom when scaffolding `operators/<op>/`:
   mirroring `tests/e2e/keystone/`), plus at least one chaos suite under
   `tests/e2e-chaos/`.
 - **Deploy stack:** a flux HelmRelease under `deploy/bases/operators/releases/`
-  with the matching kind-overlay suspend patch, plus the literal lists in
+  that installs `./operators/<op>/helm/<op>-operator` from the
+  `c5c3-operator-charts` GitRepository with `reconcileStrategy: Revision` and no
+  version (`tests/unit/deploy/operator_chart_source.bats` fails while a chart
+  directory has no such release), with the matching kind-overlay suspend patch,
+  plus the literal lists in
   `hack/deploy-infra.sh` (the un-suspend step and the ServiceMonitor toggle)
   and the target tuple in `hack/refresh-operator-image-digests.sh`. An
   operator missing from the un-suspend list wedges the ControlPlane cache

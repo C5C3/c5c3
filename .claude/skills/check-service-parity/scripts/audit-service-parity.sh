@@ -349,8 +349,8 @@ for svc in ${SERVICES}; do
   # that never enters the respective mechanism is not flagged.
 
   # The shared development base suspends the self-built operator HelmReleases (dev
-  # image vs published chart); the WITH_CONTROLPLANE flux branch must
-  # un-suspend every one of them.
+  # image vs the chart Flux installs from main); the WITH_CONTROLPLANE flux
+  # branch must un-suspend every one of them.
   if grep -qE "name: ${svc}-operator" deploy/bases/devstack/base/kustomization.yaml; then
     t=0
     grep -A1 "kubectl patch helmrelease ${svc}-operator -n ${svc}-system" hack/deploy-infra.sh \

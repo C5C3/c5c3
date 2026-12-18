@@ -34,8 +34,9 @@ name: Custom image
 # The e2e job brings up the Quick Start (ControlPlane) on its own kind
 # cluster, on self-hosted like every e2e job: deploy-infra runs with
 # WITH_CONTROLPLANE=true and WITH_CONTROLPLANE_CR=true and nothing else, so
-# the operators come from the charts and images main published, what a
-# downstream team runs, and the bundled ControlPlane controlplane is applied.
+# the operators come from main's charts (the c5c3-operator-charts
+# GitRepository) and main's :latest images, what a downstream team runs, and
+# the bundled ControlPlane controlplane is applied.
 # The job loads the image into Docker and then into the kind node with the
 # guide's kind load docker-image. It runs the example's suite, which patches
 # services.keystone.image and patches it away again. It does not log in to

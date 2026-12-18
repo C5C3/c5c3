@@ -18,7 +18,7 @@ figs["deploy-keystone-operator-helmrelease"] = chain_figure(
     "How the Flux helm-controller installs the keystone-operator HelmRelease",
     [
         ("Reconcile the HelmRelease", ["checks dependsOn: cert-manager, mariadb-operator,", "memcached-operator and external-secrets are ready"]),
-        ("Fetch the chart", ["from the c5c3-charts OCI HelmRepository"]),
+        ("Fetch the chart", ["from the c5c3-operator-charts GitRepository (main)"]),
         ("Install the CRDs", ["from crds/: keystones.yaml and", "keystoneidentitybackends.yaml"]),
         ("Render the templates", ["chart defaults merged with the HelmRelease values:",
                                   "ServiceAccount, ClusterRole, ClusterRoleBinding, Deployment, Service,",

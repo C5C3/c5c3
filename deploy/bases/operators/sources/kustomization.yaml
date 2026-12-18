@@ -12,6 +12,7 @@ resources:
   - external-secrets.yaml
   - openbao.yaml
   - c5c3-charts.yaml
+  - c5c3-operator-charts.yaml
   - k-orc.yaml
   - prometheus-community.yaml
   - garage-operator.yaml

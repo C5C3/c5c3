@@ -89,8 +89,10 @@ KIND_HOST_PORT=8443 WITH_CONTROLPLANE=true make deploy-infra
 `WITH_CONTROLPLANE=true` brings up the shared infrastructure and then the
 ControlPlane operator stack (keystone-operator, horizon-operator,
 glance-operator, placement-operator, barbican-operator, ovn-operator,
-neutron-operator, cinder-operator, nova-operator, K-ORC, c5c3-operator) from
-the published charts. It does not create the `ControlPlane` CR itself; you
+neutron-operator, cinder-operator, nova-operator, K-ORC, c5c3-operator). Flux
+installs each operator chart from `main`, the branch the `:latest` images are
+built from, through the `c5c3-operator-charts` GitRepository. The command does
+not create the `ControlPlane` CR itself; you
 create and apply that in Step 4. The command returns once the operator
 releases are Ready and the cluster admits the manifests of Steps 3 and 4.
 The RabbitMQ Cluster Operator that serves the managed bus

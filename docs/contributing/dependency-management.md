@@ -220,6 +220,10 @@ Two more rules make the manager work on the sources of this repository:
 Two rules switch the manager off. The `c5c3-charts` releases match
 `ghcr.io/c5c3/charts/**`, the `url` of `deploy/bases/operators/sources/c5c3-charts.yaml`
 without `oci://`: this repository publishes those charts and sets their ranges itself.
+On the default path `c5c3-charts` serves only the memcached-operator chart. The ten
+CobaltCore OpenStack operator releases install their chart from `main` through the
+`c5c3-operator-charts` GitRepository and carry no version, so the manager finds no range
+in them.
 The other rule lists every file a customManager reads, including both K-ORC
 source and image pins:
 

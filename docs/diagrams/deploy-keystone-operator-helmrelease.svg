@@ -13,7 +13,7 @@
 <text x="60" y="187.2" font-size="20" font-weight="700" fill="#FDFCF9" text-anchor="middle">2</text>
 <polyline points="297.5,116 297.5,141.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="297.5,152 290.3,137 304.7,137" fill="#3A4452"/>
-<text x="515" y="187.2" font-size="20" font-weight="400" fill="#55606E">from the c5c3-charts OCI HelmRepository</text>
+<text x="515" y="187.2" font-size="20" font-weight="400" fill="#55606E">from the c5c3-operator-charts GitRepository (main)</text>
 <rect x="100" y="244" width="395" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="297.5" y="280.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Install the CRDs</text>
 <circle cx="60" cy="272" r="16" fill="#17202B"/>

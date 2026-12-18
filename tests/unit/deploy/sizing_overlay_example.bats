@@ -10,15 +10,16 @@
 #   - kustomize build succeeds for the overlay and for its infrastructure/
 #     phase. A failed build fails the test and prints kustomize's stderr.
 #   - every value the overlay patches lands on the rendered object: the
-#     keystone-operator chart version floor and the keystone-operator and
-#     cert-manager HelmRelease values, the JSON6902 patch the k-orc and
-#     rabbitmq-cluster-operator Flux Kustomizations and the FluxInstance
-#     carry, and the MariaDB, MaxScale and Memcached CR fields.
+#     keystone-operator and cert-manager HelmRelease values, the JSON6902
+#     patch the k-orc and rabbitmq-cluster-operator Flux Kustomizations and
+#     the FluxInstance carry, and the MariaDB, MaxScale and Memcached CR
+#     fields.
 #   - the base phase renders the PriorityClass both phases' patches
 #     reference, and the infrastructure phase does not, so deleting that
 #     phase leaves the class in place.
-#   - the keystone-operator chart version range keeps the base's upper
-#     bound, which the patch would otherwise replace.
+#   - the keystone-operator patch leaves spec.chart as the base has it: the
+#     chart comes from main through the c5c3-operator-charts GitRepository,
+#     which carries the placement keys, and Flux ignores a version there.
 #   - each Flux Kustomization and the FluxInstance carries exactly one patch
 #     entry with the stated target, and only add operations.
 #   - the fields the patches must not touch survive: the keystone-operator
@@ -190,19 +191,10 @@ op_value() {
   hr="$(obj "$OVERLAY" HelmRelease keystone-operator keystone-system)"
   base_hr="$(obj "$BASE" HelmRelease keystone-operator keystone-system)"
 
-  # Charts before 0.11.0 reject the placement keys through their values
-  # schema, and the base's floor of 0.8.0 still admits such a chart.
-  assert_eq "the chart version floor admits the placement keys" \
-    ">=0.11.0 <1.0.0" "$(val "$hr" '.spec.chart.spec.version')"
-  # The patch replaces the base's whole range. Once the base moves its upper
-  # bound, a stale one here holds the release on an older chart, and Flux
-  # downgrades a release that already runs a newer one.
-  assert_eq "the chart version range keeps the base's upper bound" \
-    "$(val "$base_hr" '.spec.chart.spec.version' | sed 's/^[^ ]* //')" \
-    "$(val "$hr" '.spec.chart.spec.version' | sed 's/^[^ ]* //')"
-  assert_eq "the rest of spec.chart equals the base" \
-    "$(cjson "$base_hr" '.spec.chart | del(.spec.version)')" \
-    "$(cjson "$hr" '.spec.chart | del(.spec.version)')"
+  # The chart comes from main, whose operator-library accepts the placement
+  # keys, so the patch leaves spec.chart alone.
+  assert_eq "spec.chart equals the base" \
+    "$(cjson "$base_hr" '.spec.chart')" "$(cjson "$hr" '.spec.chart')"
   assert_eq "replicas" "1" "$(val "$hr" '.spec.values.replicas')"
   assert_eq "resources.requests.cpu" "20m" "$(val "$hr" '.spec.values.resources.requests.cpu')"
   assert_eq "resources.requests.memory" "96Mi" "$(val "$hr" '.spec.values.resources.requests.memory')"

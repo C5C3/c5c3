@@ -56,16 +56,7 @@ patches:
           server:
             dataStorage:
               storageClass: local-path
-  # A CobaltCore OpenStack operator chart: a merge patch on
-  # spec.chart.spec.version and spec.values. nodeSelector, tolerations and
-  # priorityClassName need keystone-operator chart 0.11.0 or later
-  # (operator-library 0.9.0); an older chart rejects them through its values
-  # schema, so the patch raises the release's version floor with them. The patch
-  # replaces the base's whole range, so it repeats the base's upper bound;
-  # re-check it whenever the base moves. A patch copied to one of the other nine
-  # operator releases raises that release's floor to its chart version of the
-  # same change: barbican, glance, neutron, ovn and placement 0.3.0, c5c3
-  # 0.14.0, horizon 0.4.0, cinder and nova 0.2.0.
+  # A CobaltCore OpenStack operator chart: a merge patch on spec.values.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -79,9 +70,6 @@ patches:
         name: keystone-operator
         namespace: keystone-system
       spec:
-        chart:
-          spec:
-            version: ">=0.11.0 <1.0.0"
         values:
           # One replica fits a single-node cluster; keep two for HA.
           replicas: 1

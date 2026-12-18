@@ -137,10 +137,13 @@ render_dir() {
     "cert-manager external-secrets keystone-operator mariadb-operator memcached-operator" \
     "$(render_value "$rendered" "$hr | [.spec.dependsOn[].name] | sort | join(\" \")")"
 
-  assert_eq "the release installs the nova-operator chart" \
-    "nova-operator" "$(render_value "$rendered" "$hr | .spec.chart.spec.chart")"
-  assert_eq "the chart range floors at the first published version" \
-    ">=0.1.0 <1.0.0" "$(render_value "$rendered" "$hr | .spec.chart.spec.version")"
+  assert_eq "the release installs the nova-operator chart directory of main" \
+    "./operators/nova/helm/nova-operator" "$(render_value "$rendered" "$hr | .spec.chart.spec.chart")"
+  assert_eq "the chart comes from the c5c3-operator-charts GitRepository" \
+    "GitRepository/flux-system/c5c3-operator-charts" \
+    "$(render_value "$rendered" "$hr | .spec.chart.spec.sourceRef | .kind + \"/\" + .namespace + \"/\" + .name")"
+  assert_eq "every main commit upgrades the release" \
+    "Revision" "$(render_value "$rendered" "$hr | .spec.chart.spec.reconcileStrategy")"
 
   # The digest ConfigMap is optional, so the Quick Start renders the release
   # unchanged when hack/refresh-operator-image-digests.sh never ran.

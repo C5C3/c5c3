@@ -1053,7 +1053,7 @@ EOF
   # page against the real files.
   copy="$(mktemp -d "$TMP_ROOT/copy.XXXXXX")"
   cp "$page" "$copy/page.md"
-  rewrite "$copy/page.md" 's/^| \*\*Total\*\* | \*\*52\*\* | |/| **Total** | **51** | |/'
-  assert_eq "a copy with another total" "total differs: manifests 52, table 51" \
+  rewrite "$copy/page.md" 's/^| \*\*Total\*\* | \*\*53\*\* | |/| **Total** | **52** | |/'
+  assert_eq "a copy with another total" "total differs: manifests 53, table 52" \
     "$(check_resource_counts "$flux" "$copy/page.md")"
 }

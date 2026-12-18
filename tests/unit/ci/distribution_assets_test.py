@@ -102,6 +102,14 @@ class Distribution(unittest.TestCase):
             write(bases / f"releases/{name}.yaml", json.dumps({
                 "kind": "HelmRelease", "metadata": {"name": name, "namespace": "test"}, "spec": {},
             }))
+        # The default deploy path takes keystone-operator's chart from main through a GitRepository.
+        write(bases / "releases/keystone-operator.yaml", json.dumps({
+            "kind": "HelmRelease", "metadata": {"name": "keystone-operator", "namespace": "test"},
+            "spec": {"chart": {"spec": {
+                "chart": "./operators/keystone/helm/keystone-operator", "reconcileStrategy": "Revision",
+                "sourceRef": {"kind": "GitRepository", "name": "c5c3-operator-charts", "namespace": "flux-system"},
+            }}},
+        }))
         self.lock = self.cwd / "components.lock.json"
         self.registry = {}
         for name, p in (self.pins["components"] | self.pins["upstream"]).items():
@@ -148,6 +156,13 @@ class Distribution(unittest.TestCase):
         original = {p.name: p.read_bytes() for p in directory.iterdir()}
         self.assertEqual(json.loads(original["components.lock.json"]), self.pins)
         self.assertEqual(json.loads(original["release-manifest.json"])["candidate"], "v" + RC)
+        # The bundle pins the Git-sourced release to its signed chart, whatever source deploy/ names.
+        items = json.loads(original["install.yaml"])["items"]
+        keystone = next(i for i in items if i["kind"] == "HelmRelease" and i["metadata"]["name"] == "keystone-operator")
+        self.assertEqual(keystone["spec"]["chartRef"],
+                         {"kind": "OCIRepository", "name": "keystone-operator", "namespace": "flux-system"})
+        self.assertNotIn("chart", keystone["spec"])
+        self.assertEqual([i for i in items if i["kind"] == "GitRepository"], [])
         self.cli("candidate")
         self.assertEqual(original, {p.name: p.read_bytes() for p in directory.iterdir()})
         directory.rename(self.cwd / "published")

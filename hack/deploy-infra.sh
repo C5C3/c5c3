@@ -344,17 +344,18 @@ CONTROLPLANE_NAME="${CONTROLPLANE_NAME:-controlplane}"
 
 # Selects HOW the ControlPlane operator stack (keystone-operator, K-ORC,
 # c5c3-operator) is provided under WITH_CONTROLPLANE=true:
-#   flux     — the default: deploy the published c5c3-operator chart and the
-#              K-ORC Flux GitRepository/Kustomization. Step 3 resumes the nine
-#              service operators and k-orc, and the WITH_CONTROLPLANE step
-#              resumes the c5c3-operator once k-orc is Ready.
+#   flux     — the default: deploy the c5c3-operator chart from main through
+#              the c5c3-operator-charts Flux GitRepository, and the K-ORC Flux
+#              GitRepository/Kustomization. Step 3 resumes the nine service
+#              operators and k-orc, and the WITH_CONTROLPLANE step resumes the
+#              c5c3-operator once k-orc is Ready.
 #   external — the operators are deployed OUT OF BAND (e.g. the e2e-controlplane
 #              CI job installs keystone-operator + c5c3-operator as local dev
 #              images via hack/ci-deploy-operator.sh and K-ORC via
 #              hack/ci-deploy-korc.sh). deploy-infra then only prepares the
 #              shared prerequisites (TLS issuers, OpenBao + per-CR seeding, ESO
 #              store) and SUSPENDS the Flux ControlPlane stack so it does not
-#              fight the dev operators or block on the GHCR-published chart.
+#              fight the dev operators or block on the chart from main.
 # Ignored unless WITH_CONTROLPLANE=true.
 CONTROLPLANE_OPERATORS="${CONTROLPLANE_OPERATORS:-flux}"
 
@@ -3521,7 +3522,7 @@ main() {
   log "ControlPlane stack  : ${WITH_CONTROLPLANE} (set WITH_CONTROLPLANE=true to provision infra via the c5c3 ControlPlane)"
   log "Infrastructure only : ${INFRA_ONLY} (set INFRA_ONLY=true for a target cluster that runs no CobaltCore OpenStack operator)"
   if [[ "${WITH_CONTROLPLANE}" == "true" ]]; then
-    log "ControlPlane operators : ${CONTROLPLANE_OPERATORS} (flux = published chart + K-ORC Flux source; external = operators deployed out of band)"
+    log "ControlPlane operators : ${CONTROLPLANE_OPERATORS} (flux = charts from main via the c5c3-operator-charts GitRepository + K-ORC Flux source; external = operators deployed out of band)"
     log "ControlPlane backing   : MariaDB replicas=${CONTROLPLANE_DB_REPLICAS:-<profile>} (>1 = Galera) storage=${CONTROLPLANE_DB_STORAGE:-<profile>}, Memcached replicas=${CONTROLPLANE_CACHE_REPLICAS:-<profile>} (unset = the CR's sizing profile; pin via CONTROLPLANE_DB_REPLICAS / CONTROLPLANE_DB_STORAGE / CONTROLPLANE_CACHE_REPLICAS)"
   fi
   log ""
@@ -3937,16 +3938,18 @@ main() {
   # default leaves it suspended so the bring-up stays light and the keystone E2E
   # path is unchanged.
   if [[ "${WITH_CONTROLPLANE}" == "true" && "${CONTROLPLANE_OPERATORS}" == "flux" ]]; then
-    # Deploy the full ControlPlane stack via Flux from the published c5c3-operator
-    # chart and the K-ORC GitRepository/Kustomization. The kind base overlay
+    # Deploy the full ControlPlane stack via Flux from main's c5c3-operator
+    # chart (the c5c3-operator-charts GitRepository, which no branch here
+    # suspends) and the K-ORC GitRepository/Kustomization. The kind base overlay
     # suspends the keystone-, horizon-, glance-, placement-, barbican-, ovn-,
     # neutron-, cinder- and nova-operator HelmReleases for the local-build E2E
     # path; un-suspend all nine here so the projected service CRs can
     # reconcile.
     # The base applies the c5c3-operator HelmRelease and the k-orc
     # Kustomization suspended as well (see
-    # deploy/bases/devstack/base/kustomization.yaml), and the c5c3-charts and
-    # k-orc sources active. The c5c3-operator stays suspended here: the
+    # deploy/bases/devstack/base/kustomization.yaml), and the
+    # c5c3-operator-charts, c5c3-charts and k-orc sources active. The
+    # c5c3-operator stays suspended here: the
     # WITH_CONTROLPLANE step below waits for the k-orc Kustomization and only
     # then resumes the release, so the operator pod first starts with the
     # K-ORC CRDs in place. The Kustomization is lifted here, with the
@@ -4620,7 +4623,8 @@ main() {
       # The nine service operators and the c5c3-operator must be Ready, and one
       # CRD per operator registered, before a ControlPlane or an OVNCentral can
       # be admitted. The CRD list is fixed instead of read from the chart
-      # directories: Flux installs the published charts, which can lag this
+      # directories: Flux installs main's charts through the
+      # c5c3-operator-charts GitRepository, and they can differ from this
       # checkout. INFRA_ONLY=true keeps every operator suspended, so nothing
       # here could become Ready in that mode.
       if [[ "${INFRA_ONLY}" != "true" ]]; then
