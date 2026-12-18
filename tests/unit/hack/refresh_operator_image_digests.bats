@@ -7,6 +7,9 @@
 # the self-built operators' :latest images, rendering/applying the
 # per-operator image-digest ConfigMaps, requesting a HelmRelease reconcile
 # only when the digest changed, and tolerating per-image resolve failures.
+# main has the c5c3-operator-charts GitRepository fetch main first, and stops
+# before any ConfigMap is read or written when the source cannot be read, is
+# suspended, cannot be annotated, does not fetch in time or is not Ready.
 # Also asserts (structurally) that hack/deploy-infra.sh calls the script only
 # inside the WITH_CONTROLPLANE=true CONTROLPLANE_OPERATORS=flux branch and
 # best-effort.
@@ -397,4 +400,159 @@ run_refresh() {
     assert_eq "call precedes the external-operators elif" "1" "$((call_line < elif_line ? 1 : 0))"
     assert_contains "call is best-effort" "$(sed -n "${call_line},$((call_line + 1))p" "$DEPLOY_INFRA_SH")" "||"
   fi
+}
+
+# ---------------------------------------------------------------------------
+# main: the chart source fetches before any digest is pinned
+# ---------------------------------------------------------------------------
+
+CHART_REVISION="main@sha1:0123456789abcdef0123456789abcdef01234567"
+
+# stub_chart_source
+# A GitRepository c5c3-operator-charts that is not suspended, takes the
+# annotation, reports it handled and is Ready at $CHART_REVISION. A test
+# declares a newer rule to change one answer.
+stub_chart_source() {
+  stub_on kubectl 'get gitrepository/c5c3-operator-charts *spec.suspend*' --out ''
+  stub_on kubectl 'get gitrepository/c5c3-operator-charts *Ready*' \
+    --out-raw "True|$CHART_REVISION|stored artifact for revision '$CHART_REVISION'"
+}
+
+# run_main <tmp dir> [env assignments...]
+# Sources the script with stubs on PATH, the chart source of
+# stub_chart_source and the stored ConfigMaps, and runs main. Echoes the
+# combined output; the return code is the exit code of main.
+run_main() {
+  local tmp="$1"
+  shift
+  (
+    for assignment in "$@"; do
+      export "${assignment?}"
+    done
+    export PATH="$STUB_DIR/bin:$PATH"
+    export KUBECTL_APPLY_LOG="$tmp/apply.log"
+    touch "$KUBECTL_APPLY_LOG"
+    # shellcheck source=/dev/null
+    source "$REFRESH_SH"
+    main
+  ) 2>&1
+}
+
+# call_line <extended regular expression> — The line number of the first
+# line of calls.log the expression selects, or nothing.
+call_line() {
+  grep -nE -- "$1" "$STUB_DIR/calls.log" | sed -n '1s/:.*//p'
+}
+
+# assert_chart_source_stops <output> <rc> <tmp dir> <message>
+# main exited 1 with the message and wrote no ConfigMap.
+assert_chart_source_stops() {
+  assert_eq "main exits 1" "1" "$2"
+  assert_contains "the error names the cause" "$1" "$4"
+  assert_eq "no ConfigMap is applied" "" "$(cat "$3/apply.log")"
+  assert_eq "no ConfigMap is read" "" "$(stub_calls_matching '^kubectl get configmap ')"
+  assert_not_contains "no digest is pinned" "$1" "pinned to"
+}
+
+@test "main fetches the chart source before it pins a digest" {
+  make_stubs
+  stub_chart_source
+  local tmp="$BATS_TEST_TMPDIR" out rc=0
+  out=$(run_main "$tmp") || rc=$?
+
+  assert_eq "main exits 0" "0" "$rc"
+  assert_contains "the revision is logged" "$out" "Operator charts at $CHART_REVISION."
+
+  local annotate wait apply token
+  annotate="$(call_line '^kubectl annotate gitrepository/c5c3-operator-charts -n flux-system ')"
+  wait="$(call_line '^kubectl wait gitrepository/c5c3-operator-charts -n flux-system ')"
+  apply="$(call_line '^kubectl apply ')"
+  assert_before "the annotation precedes the wait" "$annotate" "$wait"
+  assert_before "the wait precedes the first ConfigMap" "$wait" "$apply"
+  assert_before "the revision is logged before the first pin" \
+    "$(grep -n -m1 'Operator charts at' <<<"$out" | cut -d: -f1)" \
+    "$(grep -n -m1 'pinned to' <<<"$out" | cut -d: -f1)"
+
+  token="$(stub_calls_matching '^kubectl annotate gitrepository/' | sed -n 's/.*reconcile\.fluxcd\.io\/requestedAt=\([0-9]*\).*/\1/p')"
+  assert_not_empty "the annotation carries a token" "$token"
+  assert_contains "the wait waits for that token, 300 s by default" \
+    "$(stub_calls_matching '^kubectl wait gitrepository/')" \
+    "--for=jsonpath={.status.lastHandledReconcileAt}=$token --timeout=300s"
+  assert_eq "ten ConfigMaps are applied" "10" "$(grep -c '^--- kubectl apply' "$tmp/apply.log")"
+}
+
+@test "main stops when the chart source cannot be read" {
+  make_stubs
+  stub_chart_source
+  stub_on kubectl 'get gitrepository/c5c3-operator-charts *spec.suspend*' \
+    --err 'Error from server (NotFound): gitrepositories.source.toolkit.fluxcd.io "c5c3-operator-charts" not found' --rc 1
+  local out rc=0
+  out=$(run_main "$BATS_TEST_TMPDIR") || rc=$?
+  assert_chart_source_stops "$out" "$rc" "$BATS_TEST_TMPDIR" \
+    "ERROR: cannot read gitrepository/c5c3-operator-charts in flux-system; run make deploy-infra to create it."
+  assert_eq "nothing is annotated" "" "$(stub_calls_matching '^kubectl annotate ')"
+}
+
+@test "main stops when the chart source is suspended" {
+  make_stubs
+  stub_chart_source
+  stub_on kubectl 'get gitrepository/c5c3-operator-charts *spec.suspend*' --out-raw 'true'
+  local out rc=0
+  out=$(run_main "$BATS_TEST_TMPDIR") || rc=$?
+  assert_chart_source_stops "$out" "$rc" "$BATS_TEST_TMPDIR" \
+    "ERROR: gitrepository/c5c3-operator-charts is suspended; resume it before pinning operator images."
+  assert_eq "nothing is annotated" "" "$(stub_calls_matching '^kubectl annotate ')"
+}
+
+@test "main stops when the chart source cannot be annotated" {
+  make_stubs
+  stub_chart_source
+  stub_on kubectl 'annotate gitrepository/c5c3-operator-charts *' --err 'error: forbidden' --rc 1
+  local out rc=0
+  out=$(run_main "$BATS_TEST_TMPDIR") || rc=$?
+  assert_chart_source_stops "$out" "$rc" "$BATS_TEST_TMPDIR" \
+    "ERROR: cannot annotate gitrepository/c5c3-operator-charts in flux-system."
+  assert_eq "nothing waits for a token that was never set" "" "$(stub_calls_matching '^kubectl wait ')"
+}
+
+@test "main stops when the chart source does not fetch in time" {
+  make_stubs
+  stub_chart_source
+  stub_on kubectl 'wait gitrepository/c5c3-operator-charts *' \
+    --err 'error: timed out waiting for the condition on gitrepositories/c5c3-operator-charts' --rc 1
+  local out rc=0
+  out=$(run_main "$BATS_TEST_TMPDIR") || rc=$?
+  assert_chart_source_stops "$out" "$rc" "$BATS_TEST_TMPDIR" \
+    "ERROR: gitrepository/c5c3-operator-charts did not fetch within 300s."
+}
+
+@test "main stops when the status of the chart source cannot be read" {
+  make_stubs
+  stub_chart_source
+  stub_on kubectl 'get gitrepository/c5c3-operator-charts *Ready*' --err 'error: the server is currently unable to handle the request' --rc 1
+  local out rc=0
+  out=$(run_main "$BATS_TEST_TMPDIR") || rc=$?
+  assert_chart_source_stops "$out" "$rc" "$BATS_TEST_TMPDIR" \
+    "ERROR: cannot read the status of gitrepository/c5c3-operator-charts in flux-system."
+}
+
+@test "main stops when the chart source is not Ready" {
+  make_stubs
+  stub_chart_source
+  stub_on kubectl 'get gitrepository/c5c3-operator-charts *Ready*' \
+    --out-raw "False|$CHART_REVISION|failed to checkout and determine revision"
+  local out rc=0
+  out=$(run_main "$BATS_TEST_TMPDIR") || rc=$?
+  assert_chart_source_stops "$out" "$rc" "$BATS_TEST_TMPDIR" \
+    "ERROR: gitrepository/c5c3-operator-charts is not Ready: failed to checkout and determine revision"
+}
+
+@test "main stops when the chart source reports no artifact revision" {
+  make_stubs
+  stub_chart_source
+  stub_on kubectl 'get gitrepository/c5c3-operator-charts *Ready*' --out-raw 'True||stored artifact'
+  local out rc=0
+  out=$(run_main "$BATS_TEST_TMPDIR") || rc=$?
+  assert_chart_source_stops "$out" "$rc" "$BATS_TEST_TMPDIR" \
+    "ERROR: gitrepository/c5c3-operator-charts reports no artifact revision."
 }
