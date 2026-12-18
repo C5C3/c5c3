@@ -7,15 +7,16 @@ name: Flux path
 # Brings up the ControlPlane devstack every night the way
 # docs/quick-start-controlplane.md tells a user to (#1531). deploy-infra runs
 # with WITH_CONTROLPLANE=true and nothing else, so it takes its default
-# operator path: the operator charts and images main published, and K-ORC from
-# its Flux source. hack/ci-quick-start-controlplane.sh then runs Steps 3 to 6
-# with the page's own YAML blocks: the full CR of the quick start (Keystone,
-# Horizon, Glance, Placement, Barbican, Neutron and Nova over a referenced
-# OVNCentral), not the Keystone and Horizon CR that WITH_CONTROLPLANE_CR=true
-# applies. The run fails when that ControlPlane does not become Ready. Every
-# e2e job in ci.yaml installs operators built from the checkout instead, so
-# only this run sees a published chart, image digest, K-ORC pin or quick start
-# CR that breaks a new user's first command.
+# operator path: the operator charts from main through the
+# c5c3-operator-charts GitRepository, the :latest images main pushed, and K-ORC
+# from its Flux source. hack/ci-quick-start-controlplane.sh then runs Steps 3
+# to 6 with the page's own YAML blocks: the full CR of the quick start
+# (Keystone, Horizon, Glance, Placement, Barbican, Neutron and Nova over a
+# referenced OVNCentral), not the Keystone and Horizon CR that
+# WITH_CONTROLPLANE_CR=true applies. The run fails when that ControlPlane
+# does not become Ready. Every e2e job in ci.yaml installs operators built
+# from the checkout instead, so only this run sees a chart on main, image
+# digest, K-ORC pin or quick start CR that breaks a new user's first command.
 #
 # The job runs on self-hosted, like every e2e job and performance.yaml: the
 # page asks for 16 GB for the container runtime alone. It starts at 02:45 UTC,
@@ -26,7 +27,7 @@ name: Flux path
 # red", or comments on the open one (hack/ci-report-red-run.sh). A human
 # closes it once the cause is fixed; a green night does not. Only the report
 # job may write issues, and it runs on a GitHub-hosted runner: the self-hosted
-# job installs published charts and never holds a write token. A dispatch or
+# job installs charts from main and never holds a write token. A dispatch or
 # pull request run never reports.
 #
 # The pull_request trigger proves a change to this file or its two scripts on

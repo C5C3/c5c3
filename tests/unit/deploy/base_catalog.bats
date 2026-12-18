@@ -181,8 +181,8 @@ assert_eq "the Flux base owns exactly the independently applied runtime CR" \
   "$(cat "$BATS_TEST_TMPDIR/raw-fluxinstance.json")" "$(cat "$BATS_TEST_TMPDIR/flux-runtime.json")"
 
 for raw in cert-manager external-secrets garage-operator mariadb-operator openbao \
-  c5c3-charts k-orc openbao-operator prometheus-community rabbitmq-cluster-operator \
-  messaging-topology-operator; do
+  c5c3-charts c5c3-operator-charts k-orc openbao-operator prometheus-community \
+  rabbitmq-cluster-operator messaging-topology-operator; do
   canonicalize < "$PROJECT_ROOT/deploy/bases/operators/sources/$raw.yaml" > "$BATS_TEST_TMPDIR/raw-source.json"
   soft assert_json "$raw source remains readable inside its owning base" \
     "$BATS_TEST_TMPDIR/raw-source.json" 'length == 1 and

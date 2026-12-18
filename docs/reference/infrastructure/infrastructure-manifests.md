@@ -229,14 +229,28 @@ cannot hand different bytes to a controller that runs with cluster-wide RBAC.
 This source is applied by a Flux `Kustomization` as well; see
 [RabbitMQ Cluster Operator](#rabbitmq-cluster-operator).
 
+**The CobaltCore OpenStack operator charts come from `main` of this repository.**
+`sources/c5c3-operator-charts.yaml` is a `GitRepository` in `flux-system` at
+`interval: 1h` on `ref.branch: main` of `https://github.com/C5C3/c5c3`.
+`spec.sparseCheckout` limits the checkout to `operators`, and `spec.ignore` keeps the
+chart directories under `operators/*/helm/`, the `operator-library` chart the ten
+charts depend on included. The ten operator HelmReleases install their chart by path
+from it, with `reconcileStrategy: Revision` and no version, so each new `main` commit
+upgrades them. Their `:latest` images come from the same commits. A released chart in
+`oci://ghcr.io/c5c3/charts` appears only with a component release from a `release/*`
+branch and can lag those images by any number of RBAC, CRD or webhook changes.
+`hack/deploy-infra.sh` never suspends this source, because Step 3 of the Quick Start
+installs keystone-operator from it after a plain `make deploy-infra`.
+`tests/unit/deploy/operator_chart_source.bats` checks the source and the ten releases.
+
 The `chaos-mesh` HelmRepository ships in the shared opt-in base at
 `deploy/bases/chaos-mesh/source.yaml` — it is intentionally absent
 from `deploy/bases/operators/{sources,kustomization.yaml}`. See
 [Chaos Mesh (development opt-in)](#chaos-mesh-development-opt-in).
 
 The `c5c3-charts`, `prometheus-community`, and `garage-operator` repositories are
-OCI-type sources (`spec.type: oci`). `c5c3-charts` hosts internally-built operator
-charts (e.g., memcached-operator) in the GitHub Container Registry;
+OCI-type sources (`spec.type: oci`). `c5c3-charts` serves the memcached-operator
+chart from the GitHub Container Registry;
 `prometheus-community` hosts Prometheus community charts (e.g.,
 prometheus-operator-crds); `garage-operator` is the first **third-party** OCI-type
 source and hosts the upstream garage-operator chart. For every OCI-type HelmRepository
@@ -736,9 +750,9 @@ operator interface, and the runnable mTLS-enforcement probe.
 | Property | Value |
 | --- | --- |
 | Target namespace | `keystone-system` (controller); operator-managed Keystone workload remains in `openstack` |
-| Chart | `keystone-operator` |
-| Version constraint | `>=0.8.0 <1.0.0` (floor = first chart whose values schema accepts `image.digest`) |
-| Source | `c5c3-charts` HelmRepository (shared OCI registry) |
+| Chart | `./operators/keystone/helm/keystone-operator` |
+| Version constraint | none: `reconcileStrategy: Revision`, Flux ignores a version for a chart from a GitRepository |
+| Source | `c5c3-operator-charts` GitRepository (`main` of this repository) |
 | Dependencies | `cert-manager`, `mariadb-operator`, `memcached-operator`, `external-secrets` |
 
 The Keystone Operator manages OpenStack Keystone identity service instances. It depends
@@ -751,7 +765,7 @@ provisioning, memcached-operator for caching, and external-secrets for secret ma
 | --- | --- | --- |
 | `replicas` | `2` | Run 2 controller replicas for HA |
 | `leaderElection.enabled` | `true` | Enable leader election for HA |
-| `image.tag` | `latest` | Use latest image until a versioned release publishes a semver tag |
+| `image.tag` | `latest` | `main` pushes `:latest` from the commits the chart comes from |
 | `image.digest` | _(injected)_ | Optional immutable digest merged in via the `valuesFrom` ConfigMap; absent by default |
 
 The release carries an optional `valuesFrom` reference to a
@@ -1018,9 +1032,9 @@ guard the YAML shape the managers anchor on.
 | Property | Value |
 | --- | --- |
 | Target namespace | `c5c3-system` |
-| Chart | `c5c3-operator` |
-| Version constraint | `>=0.7.0 <1.0.0` (floor = first chart whose values schema accepts `image.digest`) |
-| Source | `c5c3-charts` HelmRepository (shared OCI registry) |
+| Chart | `./operators/c5c3/helm/c5c3-operator` |
+| Version constraint | none: `reconcileStrategy: Revision`, Flux ignores a version for a chart from a GitRepository |
+| Source | `c5c3-operator-charts` GitRepository (`main` of this repository) |
 | Dependencies | `external-secrets`, `mariadb-operator`, `memcached-operator` |
 
 The c5c3-operator runs the `ControlPlane` reconciler that orchestrates a Keystone
@@ -1044,7 +1058,7 @@ contract see the [`ControlPlane` reconciler reference](../c5c3/controlplane-reco
 | --- | --- | --- |
 | `replicas` | `2` | Run 2 controller replicas for HA |
 | `leaderElection.enabled` | `true` | Enable leader election for HA |
-| `image.tag` | `latest` | Use latest image until a versioned release publishes a semver tag |
+| `image.tag` | `latest` | `main` pushes `:latest` from the commits the chart comes from |
 | `image.digest` | _(injected)_ | Optional immutable digest merged in via the `valuesFrom` ConfigMap; absent by default |
 
 The release consumes the same image-digest `valuesFrom` mechanism as the
@@ -1053,12 +1067,13 @@ keystone-operator release above (a `c5c3-operator-image-digest` ConfigMap in
 
 ## HelmRelease–HelmRepository Cross-Reference
 
-Each HelmRelease `sourceRef.name` must match a HelmRepository `metadata.name` in
-`sources/`. This table shows the mapping. The `openbao-operator` release is the one
+Each HelmRelease `sourceRef.name` must match the `metadata.name` of a source in
+`sources/`: a HelmRepository, or the `c5c3-operator-charts` GitRepository for the ten
+CobaltCore OpenStack operator releases. This table shows the mapping. The `openbao-operator` release is the one
 exception: it names its source through `spec.chartRef` instead, because that source is an
 OCIRepository.
 
-| HelmRelease | `sourceRef.name` | HelmRepository file |
+| HelmRelease | `sourceRef.name` | Source file |
 | --- | --- | --- |
 | `cert-manager` | `cert-manager` | `sources/cert-manager.yaml` |
 | `prometheus-operator-crds` | `prometheus-community` | `sources/prometheus-community.yaml` |
@@ -1069,16 +1084,16 @@ OCIRepository.
 | `openbao` | `openbao` | `sources/openbao.yaml` |
 | `garage-operator` | `garage-operator` | `sources/garage-operator.yaml` |
 | `openbao-operator` | `openbao-operator` (`chartRef`) | `sources/openbao-operator.yaml` |
-| `keystone-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `horizon-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `glance-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `placement-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `barbican-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `ovn-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `neutron-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `cinder-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `nova-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
-| `c5c3-operator` | `c5c3-charts` | `sources/c5c3-charts.yaml` |
+| `keystone-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `horizon-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `glance-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `placement-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `barbican-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `ovn-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `neutron-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `cinder-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `nova-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
+| `c5c3-operator` | `c5c3-operator-charts` (GitRepository) | `sources/c5c3-operator-charts.yaml` |
 
 `k-orc` and `rabbitmq-cluster-operator` are not in this table: each is a Flux
 `Kustomization` whose `sourceRef` is a `GitRepository` (`sources/k-orc.yaml` and
@@ -1755,17 +1770,17 @@ The operator base owns namespaces, sources and controller reconciliation objects
 Flux must already be ready. The Flux runtime, shared OpenBao server, TLS and
 ControlPlane operator each have their own base and lifecycle gate.
 
-**Resource count:** 32 files producing 52 Kubernetes resources.
+**Resource count:** 33 files producing 53 Kubernetes resources.
 
 | Category | Count | Resources |
 | --- | --- | --- |
 | Namespace | 21 | cert-manager, mariadb-system, external-secrets, monitoring, memcached-system, openstack, shared-services, keystone-system, horizon-system, glance-system, placement-system, barbican-system, ovn-system, neutron-system, cinder-system, nova-system, c5c3-system, garage-system, orc-system, openbao-operator-system, rabbitmq-system |
 | HelmRepository | 7 | cert-manager, mariadb-operator, external-secrets, openbao, c5c3-charts, prometheus-community, garage-operator |
 | OCIRepository | 1 | openbao-operator |
-| GitRepository | 3 | k-orc, rabbitmq-cluster-operator, messaging-topology-operator |
+| GitRepository | 4 | c5c3-operator-charts, k-orc, rabbitmq-cluster-operator, messaging-topology-operator |
 | HelmRelease | 17 | cert-manager, mariadb-operator-crds, prometheus-operator-crds, mariadb-operator, memcached-operator, external-secrets, garage-operator, openbao-operator, ovn-operator, keystone-operator, horizon-operator, glance-operator, placement-operator, cinder-operator, nova-operator, barbican-operator, neutron-operator |
 | Kustomization | 3 | k-orc, rabbitmq-cluster-operator, messaging-topology-operator |
-| **Total** | **52** | |
+| **Total** | **53** | |
 
 The `chaos-mesh` HelmRepository, HelmRelease, and Namespace ship in the
 shared opt-in base at `deploy/bases/chaos-mesh/` and are not
@@ -1827,8 +1842,8 @@ kubectl wait fluxinstance/flux -n flux-system --for=condition=Ready --timeout=60
 kubectl apply -k deploy/bases/operators/
 ```
 
-This applies 52 resources from the operator base: 21 namespaces, 11 sources
-(7 HelmRepository, 1 OCIRepository, 3 GitRepository), 17 HelmReleases and
+This applies 53 resources from the operator base: 21 namespaces, 12 sources
+(7 HelmRepository, 1 OCIRepository, 4 GitRepository), 17 HelmReleases and
 3 Flux Kustomizations (K-ORC, the RabbitMQ Cluster Operator and the RabbitMQ
 Messaging Topology Operator). FluxCD resolves controller dependencies.
 
@@ -2030,14 +2045,11 @@ or the flux-operator applies to the rendered Deployment:
 2. A chart value the shipped release sets can be removed only by setting it to
    `null` in the patch; omitting the key keeps the shipped value.
 3. The `nodeSelector`, `tolerations` and `priorityClassName` keys of the
-   CobaltCore OpenStack operator charts need operator-library 0.9.0:
-   keystone-operator 0.11.0, c5c3-operator 0.14.0, horizon-operator 0.4.0,
-   cinder-operator and nova-operator 0.2.0, the other five charts 0.3.0, or
-   later. An older chart rejects the keys through its values schema, and the
-   HelmRelease reports the failure in its `Ready` condition. The shipped
-   releases' `spec.chart.spec.version` floors still admit such a chart, so a
-   patch that sets the keys raises the floor to the version above as well, as
-   the example does for keystone-operator with `>=0.11.0 <1.0.0`.
+   CobaltCore OpenStack operator charts need operator-library 0.9.0 or later.
+   The shipped releases install each chart from `main`, whose charts carry a
+   newer operator-library, and Flux ignores a version for such a chart, so a
+   patch that sets the keys leaves `spec.chart` alone, as the example does for
+   keystone-operator.
 
 ## Extensibility
 
@@ -4091,8 +4103,8 @@ in CI and the lab's own run `Minimal`, with one MariaDB without Galera, one
 broker and single-member Raft clusters, so none of these faults has run
 before. Per D2 of [#1386](https://github.com/c5c3/cobaltcore/issues/1386) the
 runs are lab-only: no CI job, nightly or gate runs them. They test the operators
-the lab installs from the charts published from `main`
-(`deploy/bases/controlplane-operator/helmrelease.yaml`); the suites and the script
+the lab installs from the charts on `main` through the `c5c3-operator-charts`
+GitRepository (`deploy/bases/controlplane-operator/helmrelease.yaml`); the suites and the script
 come from the branch that runs them.
 
 Each suite is a Chainsaw test that drives the workload and consistency harness
@@ -4957,7 +4969,7 @@ objects, so every block names `minReplicas`, `null` where the case has none.
 | V6 | `InPlaceOrRecreate`, the same VPA, patched | 1 | `100m` | the same UID and restart count, and `100m` as the spec's and the running request |
 
 V5 and V6 apply the VPA by hand. The lab installs the operators from the
-charts published from `main` (`deploy/bases/controlplane-operator/helmrelease.yaml`),
+charts on `main` (`deploy/bases/controlplane-operator/helmrelease.yaml`),
 and a release older than the mode refuses it in a ControlPlane block, so the
 two cases do not depend on the release the lab runs. The VPA
 `lab-placement-inplace` is the one `BuildVPA` renders for the mode, under a

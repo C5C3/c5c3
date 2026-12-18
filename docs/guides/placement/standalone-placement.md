@@ -54,7 +54,7 @@ credentials Secret `keystone-admin`, the shared `openstack-db` and
 
 ## Step 1: Install the placement-operator
 
-The Quick Start already applied the `c5c3-charts` HelmRepository source, and the
+The Quick Start already applied the `c5c3-operator-charts` GitRepository source, and the
 kind overlay ships the `placement-operator` HelmRelease suspended. Applying the
 release manifest clears the suspension and lets Flux install the chart:
 

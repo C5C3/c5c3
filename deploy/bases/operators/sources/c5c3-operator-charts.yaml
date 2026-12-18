@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The ten CobaltCore OpenStack operator charts, from main of this repository.
+# The default deploy path runs each operator's :latest image, which main
+# builds from the same commits, so chart and image come from one branch.
+# Charts reach oci://ghcr.io/c5c3/charts only through a component release
+# (#1870), so a released chart can lag main's image by any number of RBAC,
+# CRD and webhook changes. The release bundle does not use this source: its
+# install.yaml points each release at a signed, digest-pinned OCIRepository
+# instead.
+#
+# The source is never suspended: Step 3 of the Quick Start installs
+# keystone-operator from it after a plain make deploy-infra.
+# tests/unit/deploy/operator_chart_source.bats checks this document and that
+# every operator chart directory has its HelmRelease on it.
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: c5c3-operator-charts
+  namespace: flux-system
+spec:
+  interval: 1h
+  url: https://github.com/C5C3/c5c3
+  ref:
+    branch: main
+  sparseCheckout:
+    - operators
+  ignore: |
+    # Keep the operator charts and the operator-library chart they depend on.
+    /*
+    !/operators/
+    /operators/*/*
+    !/operators/*/helm/

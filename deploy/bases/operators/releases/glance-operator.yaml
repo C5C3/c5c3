@@ -29,22 +29,18 @@ spec:
       namespace: keystone-system
   chart:
     spec:
-      chart: glance-operator
-      # Floor 0.1.0: the first published chart, whose values schema already
-      # accepts image.digest. Older charts do not exist — this operator is
-      # first published to GHCR when this release lands on main.
-      version: ">=0.1.0 <1.0.0"
+      chart: ./operators/glance/helm/glance-operator
+      reconcileStrategy: Revision
       sourceRef:
-        kind: HelmRepository
-        name: c5c3-charts
+        kind: GitRepository
+        name: c5c3-operator-charts
         namespace: flux-system
   values:
     replicas: 2
     leaderElection:
       enabled: true
     image:
-      # Use latest until a versioned release (v* git tag) publishes a semver image tag.
-      # The chart default (appVersion) only works once 0.1.0 has been released.
+      # The chart comes from main, and main pushes :latest from the same commits.
       tag: latest
   # image.digest is injected from a ConfigMap that
   # hack/refresh-operator-image-digests.sh (re)applies at deploy time on the

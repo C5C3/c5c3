@@ -1756,17 +1756,18 @@ The script's budget is `exec: 45m`, with `catch` 5m, `finally` 15m and
 [ControlPlane quick start](../../quick-start-controlplane.md) against `main`
 every night, the way the page tells a user to. It runs
 `WITH_CONTROLPLANE=true make deploy-infra` on its default
-`CONTROLPLANE_OPERATORS=flux` path, so the operators come from the charts and
-images `main` published and K-ORC from its Flux source. Then
+`CONTROLPLANE_OPERATORS=flux` path, so the operators come from the charts on
+`main`, through the `c5c3-operator-charts` GitRepository, and the `:latest`
+images `main` pushed, and K-ORC from its Flux source. Then
 `hack/ci-quick-start-controlplane.sh up` runs Steps 3 to 6 of the page with the
 page's full CR: Keystone, Horizon, Glance, Placement, Barbican, Neutron and Nova
 over a referenced OVNCentral. The run fails when the ControlPlane
 `controlplane` in `openstack` does not become `Ready`.
 
 The `e2e-controlplane` job proves the same chain on operators built from the
-checkout. Only this run installs what `main` published, so it is the one that
-sees a chart that no longer installs, an operator digest that no longer
-resolves, an expired K-ORC tag or a quick start CR the published operators
+checkout. Only this run installs what `main` serves a user, so it is the one
+that sees a chart that no longer installs, an operator digest that no longer
+resolves, an expired K-ORC tag or a quick start CR the operators of `main`
 reject.
 
 ### Triggers and jobs

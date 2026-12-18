@@ -647,12 +647,13 @@ mariadb-operator).
 | Name | `keystone-operator` |
 | Target namespace | `keystone-system` |
 | Reconciliation interval | `30m` |
-| Chart | `keystone-operator` |
-| Version constraint | `>=0.8.0 <1.0.0` |
-| Source | `c5c3-charts` HelmRepository in `flux-system` namespace |
+| Chart | `./operators/keystone/helm/keystone-operator` |
+| Reconcile strategy | `Revision`: every new `main` commit upgrades the release |
+| Source | `c5c3-operator-charts` GitRepository (`main` of `C5C3/c5c3`) in `flux-system` namespace |
 
-The lower bound is `0.8.0`, the first chart version whose schema accepts
-`image.digest`.
+The release names no chart version. Flux ignores a version for a chart from a
+GitRepository, and the chart comes from the branch the `:latest` image is built
+from.
 
 **Helm values applied by the HelmRelease:**
 
@@ -660,7 +661,7 @@ The lower bound is `0.8.0`, the first chart version whose schema accepts
 | --- | --- | --- |
 | `replicas` | `2` | High availability with leader election |
 | `leaderElection.enabled` | `true` | Single active controller with 2 replicas |
-| `image.tag` | `latest` | Uses the latest image on the default deployment path |
+| `image.tag` | `latest` | `main` pushes `:latest` from the commits the chart comes from |
 | `image.digest` | From `keystone-operator-image-digest` ConfigMap | Optional digest pin on the `WITH_CONTROLPLANE` Flux path |
 
 The ConfigMap is referenced through optional `valuesFrom`; when it is absent,
@@ -776,4 +777,4 @@ upgrade:
 
 End-to-end deployment flow from FluxCD reconciliation to operator startup:
 
-![How the Flux helm-controller installs the keystone-operator HelmRelease, in seven steps. It reconciles the HelmRelease, checking that cert-manager, mariadb-operator, memcached-operator and external-secrets are ready; fetches the chart from the c5c3-charts OCI HelmRepository; installs the Keystone and KeystoneIdentityBackend CRDs from crds/; renders the templates with chart defaults and HelmRelease values, yielding the ServiceAccount, ClusterRole, ClusterRoleBinding, Deployment, Service, PodDisruptionBudget, Issuer, Certificate, the two webhook configurations, and the NetworkPolicy and ServiceMonitor when opted in; applies namespaced resources in keystone-system and cluster-scoped resources at cluster scope; cert-manager fills the webhook configurations' caBundle from the Certificate through the inject-ca-from annotation; and the operator pods start, where leader election picks the active replica that begins reconciling Keystone resources.](../../diagrams/deploy-keystone-operator-helmrelease.svg)
+![How the Flux helm-controller installs the keystone-operator HelmRelease, in seven steps. It reconciles the HelmRelease, checking that cert-manager, mariadb-operator, memcached-operator and external-secrets are ready; fetches the chart from the c5c3-operator-charts GitRepository on main; installs the Keystone and KeystoneIdentityBackend CRDs from crds/; renders the templates with chart defaults and HelmRelease values, yielding the ServiceAccount, ClusterRole, ClusterRoleBinding, Deployment, Service, PodDisruptionBudget, Issuer, Certificate, the two webhook configurations, and the NetworkPolicy and ServiceMonitor when opted in; applies namespaced resources in keystone-system and cluster-scoped resources at cluster scope; cert-manager fills the webhook configurations' caBundle from the Certificate through the inject-ca-from annotation; and the operator pods start, where leader election picks the active replica that begins reconciling Keystone resources.](../../diagrams/deploy-keystone-operator-helmrelease.svg)

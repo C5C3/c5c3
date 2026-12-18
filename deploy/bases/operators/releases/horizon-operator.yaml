@@ -27,23 +27,18 @@ spec:
       namespace: keystone-system
   chart:
     spec:
-      chart: horizon-operator
-      # Floor 0.2.0: the first chart whose values schema accepts image.digest.
-      # Older published charts reject the digest injected via valuesFrom
-      # (additionalProperties: false), so resolving them would fail Helm's
-      # values validation once the image-digest ConfigMap exists.
-      version: ">=0.2.0 <1.0.0"
+      chart: ./operators/horizon/helm/horizon-operator
+      reconcileStrategy: Revision
       sourceRef:
-        kind: HelmRepository
-        name: c5c3-charts
+        kind: GitRepository
+        name: c5c3-operator-charts
         namespace: flux-system
   values:
     replicas: 2
     leaderElection:
       enabled: true
     image:
-      # Use latest until a versioned release (v* git tag) publishes a semver image tag.
-      # The chart default (appVersion) only works once 0.1.0 has been released.
+      # The chart comes from main, and main pushes :latest from the same commits.
       tag: latest
   # image.digest is injected from a ConfigMap that
   # hack/refresh-operator-image-digests.sh (re)applies at deploy time on the

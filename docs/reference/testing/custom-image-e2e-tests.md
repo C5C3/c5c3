@@ -30,7 +30,9 @@ it builds the keystone image with the certificate of a stand-in CA in both CA
 stores, and proves in the running pod that the clients of Keystone trust an
 endpoint that CA signed.
 
-The deployment uses the operator charts and images `main` published, as the
+The deployment uses the operator charts on `main`, through the
+`c5c3-operator-charts` GitRepository, and the `:latest` images `main` pushed,
+as the
 [Scheduled Flux path run](./controlplane-e2e-tests.md#scheduled-flux-path-run)
 does, because that is what a downstream team runs. Every e2e job of `ci.yaml`
 installs operators built from the checkout instead.

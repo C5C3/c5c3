@@ -106,9 +106,9 @@ patches:
   # and the CI's `helm install` now target the keystone-system Namespace
   # so the historical ownership-annotation conflict
   # caused by the prior openstack-vs-default-namespace mismatch (fix-001)
-  # no longer applies. The suspend is still required because the published
-  # chart and the locally built dev image cannot share the same release
-  # name without one overwriting the other.
+  # no longer applies. The suspend is still required because the chart Flux
+  # installs from main and the locally built dev image cannot share the same
+  # release name without one overwriting the other.
   #
   # One replica instead of the chart default of 2, so the devstack stays
   # within the node budget. The CONTROLPLANE_OPERATORS=flux path of
@@ -134,9 +134,9 @@ patches:
 
   # horizon-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -156,9 +156,9 @@ patches:
 
   # glance-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -178,9 +178,9 @@ patches:
 
   # placement-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -200,9 +200,9 @@ patches:
 
   # barbican-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -222,9 +222,9 @@ patches:
 
   # ovn-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -244,9 +244,9 @@ patches:
 
   # neutron-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -266,9 +266,9 @@ patches:
 
   # cinder-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -288,9 +288,9 @@ patches:
 
   # nova-operator: suspend Flux management in kind for the same reason as
   # keystone-operator above — the e2e CI job installs it manually with a
-  # locally built dev image, and the published chart and the dev image cannot
-  # share the same release name without one overwriting the other. It runs
-  # one replica, like keystone-operator.
+  # locally built dev image, and the chart Flux installs from main and the
+  # dev image cannot share the same release name without one overwriting the
+  # other. It runs one replica, like keystone-operator.
   - target:
       group: helm.toolkit.fluxcd.io
       version: v2
@@ -309,8 +309,8 @@ patches:
           replicas: 1
 
   # c5c3-operator: one replica, like keystone-operator, and suspended like
-  # the nine service operators, so that Flux cannot install the published
-  # chart before hack/deploy-infra.sh reaches its ControlPlane block. The
+  # the nine service operators, so that Flux cannot install the chart from
+  # main before hack/deploy-infra.sh reaches its ControlPlane block. The
   # CONTROLPLANE_OPERATORS=flux path resumes it once the k-orc Kustomization
   # below is Ready.
   - target:

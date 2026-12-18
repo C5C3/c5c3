@@ -51,7 +51,7 @@ spec:
   # ── Step 1: the operator release is installed and suspended ─────────────
   # The release itself comes from deploy/bases/operators/releases/nova-operator.yaml;
   # the kind base overlay patches `suspend: true` onto it. A release that
-  # reconciles here would install the published chart over the dev image the
+  # reconciles here would install the chart from main over the dev image the
   # e2e-operator job installs under the same release name.
   - try:
     - assert:

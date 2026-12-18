@@ -687,14 +687,15 @@ operator's ServiceMonitor and is the canonical non-kind path.
 The Keystone operator is distributed as a Helm chart. There are two ways to deploy it depending on
 your goal.
 
-### Option A: From GHCR (recommended for users)
+### Option A: Through Flux from `main` (recommended)
 
-Install the published chart directly from the GHCR OCI registry. Flux reconciles updates
-automatically:
+Install the chart from `main` of this repository, the branch the operator's `:latest` image
+is built from. Flux fetches it through the `c5c3-operator-charts` GitRepository and
+upgrades the release on every new `main` commit:
 
 ```bash
-# Add the HelmRepository source (already present if you ran make deploy-infra)
-kubectl apply -f deploy/bases/operators/sources/c5c3-charts.yaml
+# Add the GitRepository source (already present if you ran make deploy-infra)
+kubectl apply -f deploy/bases/operators/sources/c5c3-operator-charts.yaml
 
 # Apply the HelmRelease — Flux installs the chart and keeps it reconciled
 kubectl apply -f deploy/bases/operators/releases/keystone-operator.yaml
@@ -706,8 +707,9 @@ kubectl wait helmrelease/keystone-operator \
   --timeout=120s
 ```
 
-The `HelmRelease` references chart version `>=0.8.0 <1.0.0` from the `c5c3-charts` repository and
-deploys 2 replicas with leader election enabled.
+The `HelmRelease` installs `./operators/keystone/helm/keystone-operator` from the
+`c5c3-operator-charts` GitRepository with no version: `reconcileStrategy: Revision` ties the
+release to the source's `main` commit. It deploys 2 replicas with leader election enabled.
 
 ### Option B: From the local Helm chart (recommended for development)
 
