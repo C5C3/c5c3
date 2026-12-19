@@ -1,0 +1,188 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+policy: initialize enforcer before publishing it
+
+Backport of upstream commit 5036ca8c95 (master, 2026-07-24, Change-Id
+Ied00a78b3a7c71b1fc6ac73ed35d6bf9001ae547, by joongkeekwak). Nova 34.1.0
+contains it, 33.1.0 does not, and stable/2026.1 has no backport.
+
+`init()` (nova/policy.py) of 33.1.0 assigns the module's `_ENFORCER` as
+soon as `policy.Enforcer(...)` returns, and only then calls
+`register_rules()` and `load_rules()` on it. `authorize()` calls
+`init()` first. In a process with more than one thread, a caller that
+arrives while another thread is still inside `init()` finds `_ENFORCER`
+set and authorizes against an enforcer without its rules, which raises
+`PolicyNotRegistered`. Upstream fixed it after such failures in
+Kolla-Ansible CI (`network:attach_external_network`, Launchpad bug
+2161699). The window opens once per process, at its first requests, so
+every pod start and every rollout opens it. The nova-operator runs four
+uWSGI threads per API process by default since C5C3/c5c3#1960.
+
+Measured on 2026-12-19 without a network and without a configuration
+file: eight threads of a new process call `init()` at the same time, and
+a process counts when one of them got an enforcer whose default rules
+were not all registered yet. That happened in 45 of 200 new processes of
+the 2026.1 image of C5C3/c5c3 main, and in 0 of 200 with the patch. The
+2026.2 image (34.1.0) gave 0 of 200.
+
+The upstream commit builds the enforcer in a local variable under
+`lockutils.lock('nova-policy-init')`, registers and loads its rules, and
+assigns `_ENFORCER` last. A caller that finds `_ENFORCER` set does not
+take the lock. The cherry-pick applies to 33.1.0 without a conflict, and
+its added and removed lines equal those of the upstream commit.
+
+Tests: the upstream test hunk travels inside the patch unchanged. It
+adds a test to nova/tests/unit/test_policy.py,
+`PolicyInitTestCase.test_concurrent_init_serializes_and_builds_enforcer_once`,
+which fails on 33.1.0 without the change to policy.py. No other upstream
+test moves.
+
+Proof: test_policy_enforcer_published_patch_applied in
+tests/container-images/verify_nova.sh (Test 22) asserts in the built
+image, with the default rules of a configuration parsed without a file,
+that a thread which calls `policy.init()` while another thread registers
+the rules gets that thread's enforcer with
+`os_compute_api:servers:create` registered and loaded. The nova-compute
+image is built from the same lock and gets the patch with it.
+
+The patch needs no operator configuration. No 2026.2 twin: 34.1.0
+carries upstream commit 5036ca8c95.
+
+Applies to nova 33.1.0 (2026.1).
+
+Upstream status: merged on master as 5036ca8c95 (2026-07-24,
+Closes-Bug: #2161699), not backported to stable/2026.1.
+
+diff --git a/nova/policy.py b/nova/policy.py
+index 0d1ede0bef..9e30bfa403 100644
+--- a/nova/policy.py
++++ b/nova/policy.py
+@@ -17,6 +17,7 @@
+ import copy
+ import re
+ 
++from oslo_concurrency import lockutils
+ from oslo_config import cfg
+ from oslo_log import log as logging
+ from oslo_policy import policy
+@@ -67,23 +68,32 @@ def init(policy_file=None, rules=None, default_rule=None, use_conf=True,
+     global saved_file_rules
+ 
+     if not _ENFORCER:
+-        _ENFORCER = policy.Enforcer(
+-            CONF,
+-            policy_file=policy_file,
+-            rules=rules,
+-            default_rule=default_rule,
+-            use_conf=use_conf)
+-        # NOTE(gmann): Explicitly disable the warnings for policies
+-        # changing their default check_str. During policy-defaults-refresh
+-        # work, all the policy defaults have been changed and warning for
+-        # each policy started filling the logs limit for various tool.
+-        # Once we move to new defaults only world then we can enable these
+-        # warning again.
+-        _ENFORCER.suppress_default_change_warnings = True
+-        if suppress_deprecation_warnings:
+-            _ENFORCER.suppress_deprecation_warnings = True
+-        register_rules(_ENFORCER)
+-        _ENFORCER.load_rules()
++        with lockutils.lock('nova-policy-init'):
++            # Re-check under the lock: another caller may have finished
++            # initializing the enforcer while we were waiting to acquire it.
++            if not _ENFORCER:
++                enforcer = policy.Enforcer(
++                    CONF,
++                    policy_file=policy_file,
++                    rules=rules,
++                    default_rule=default_rule,
++                    use_conf=use_conf)
++                # NOTE(gmann): Explicitly disable the warnings for policies
++                # changing their default check_str. During
++                # policy-defaults-refresh work, all the policy defaults have
++                # been changed and warning for each policy started filling
++                # the logs limit for various tool. Once we move to new
++                # defaults only world then we can enable these warning again.
++                enforcer.suppress_default_change_warnings = True
++                if suppress_deprecation_warnings:
++                    enforcer.suppress_deprecation_warnings = True
++                register_rules(enforcer)
++                enforcer.load_rules()
++
++                # Only expose the enforcer once it is fully initialized, so
++                # concurrent callers can never observe a partially
++                # initialized enforcer.
++                _ENFORCER = enforcer
+ 
+     # Only the rules which are loaded from file may be changed.
+     current_file_rules = _ENFORCER.file_rules
+diff --git a/nova/tests/unit/test_policy.py b/nova/tests/unit/test_policy.py
+index 03873bfce0..d8e2597d5f 100644
+--- a/nova/tests/unit/test_policy.py
++++ b/nova/tests/unit/test_policy.py
+@@ -16,6 +16,8 @@
+ """Test of Policy Engine For Nova."""
+ 
+ import os.path
++import threading
++import time
+ from unittest import mock
+ 
+ from oslo_policy import policy as oslo_policy
+@@ -65,6 +67,56 @@ class PolicyFileTestCase(test.NoDBTestCase):
+                               self.context, action, self.target)
+ 
+ 
++class PolicyInitTestCase(test.NoDBTestCase):
++    def setUp(self):
++        super().setUp()
++        policy.reset()
++        self.addCleanup(policy.reset)
++
++    def test_concurrent_init_serializes_and_builds_enforcer_once(self):
++        context_ = context.RequestContext(
++            'fake-user', 'fake-project', is_admin=True, roles=['admin'])
++        real_register_rules = policy.register_rules
++        call_count = 0
++        building = threading.Event()
++        second_call_attempted = threading.Event()
++
++        def blocking_register_rules(enforcer):
++            nonlocal call_count
++            call_count += 1
++            if call_count == 1:
++                building.set()
++                # Wait for the second caller to start trying to init, then
++                # give it time to block on the lock, before we finish
++                # building and publish the enforcer.
++                second_call_attempted.wait(timeout=2)
++                time.sleep(0.1)
++            real_register_rules(enforcer)
++
++        errors = []
++
++        def second_caller():
++            building.wait(timeout=2)
++            second_call_attempted.set()
++            try:
++                policy.authorize(
++                    context_, servers_policy.NETWORK_ATTACH_EXTERNAL, {})
++            except Exception as e:
++                errors.append(e)
++
++        with mock.patch.object(
++                policy, 'register_rules',
++                side_effect=blocking_register_rules):
++            t = threading.Thread(target=second_caller)
++            t.start()
++            policy.init(suppress_deprecation_warnings=True)
++            t.join(timeout=5)
++
++        self.assertFalse(t.is_alive())
++        self.assertEqual([], errors)
++        self.assertEqual(1, call_count)
++
++
+ class PolicyTestCase(test.NoDBTestCase):
+     def setUp(self):
+         super(PolicyTestCase, self).setUp()

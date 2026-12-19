@@ -2607,6 +2607,28 @@ terminate tests of patch 0003 pass unchanged, and `verify_nova.sh` drives a
 failed start through a lost database in the built image. Upstream status: not
 yet proposed.
 
+**Source patch:**
+`patches/nova/2026.1/0006-policy-initialize-enforcer-before-publishing-it.patch`
+backports upstream commit
+[5036ca8c95](https://github.com/openstack/nova/commit/5036ca8c95cfac96e931ec7ceb1446ebe86c8327)
+to 33.1.0. There `init()` in `nova/policy.py` assigns the policy enforcer to the
+module before it registers the rules, so a thread that calls `authorize()`
+during the build raises `PolicyNotRegistered`. Kolla-Ansible CI hit that
+([Launchpad bug 2161699](https://bugs.launchpad.net/nova/+bug/2161699)). The
+commit builds the enforcer in a local variable under
+`lockutils.lock('nova-policy-init')`, registers and loads its rules, and assigns
+`_ENFORCER` last. In a new process without a network and without a configuration
+file, eight threads that called `init()` at the same time got an enforcer with
+missing rules in 45 of 200 processes of the 2026.1 image of `main` and in 0 of
+200 with the patch. The commit brings
+`PolicyInitTestCase.test_concurrent_init_serializes_and_builds_enforcer_once`,
+and no other test moves. The nova-compute image is built from the same lock and
+gets the patch too. 2026.2 needs no patch, because 34.1.0 carries the commit:
+its image gave 0 of 200. Test 22 of `verify_nova.sh` checks the behaviour in the
+images of both releases. The patch needs no operator configuration. Upstream
+status: merged on master as 5036ca8c95 (2026-07-24), not backported to
+`stable/2026.1`.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -2634,7 +2656,7 @@ runs counted 16,803 tests at 33.0.0, with 63 skips and 2 expected failures, and
 environment-dependent failure.
 
 **Image contract check:** `tests/container-images/verify_nova.sh` is the hard
-gate. Its 16 tests cover `nova-manage --version` and `nova-status --help`, the
+gate. Its 22 tests cover `nova-manage --version` and `nova-status --help`, the
 importability of `nova` and of `nova.virt.fake`, `os_vif`, `os_brick`,
 `websockify`, `oslo_privsep` and `oslo_limit`, together with the
 `ModuleNotFoundError` an `import libvirt` has to raise. Then come the three
@@ -2663,20 +2685,26 @@ and owned by 42424 along with their parent, and an x509 keypair: the test
 calls `generate_winrm_x509_cert` from `nova/crypto.py`, which runs
 `openssl req` and `openssl pkcs12` the way nova-api does for
 `POST /os-keypairs` with `"type": "x509"`, and expects a PEM certificate.
-The last test checks that `[cache] socket_timeout` bounds the pymemcache client
+Test 15 checks that `[cache] socket_timeout` bounds the pymemcache client
 of the [library patch](#service-images).
+Test 22 lets a second thread call `policy.init()` while the first registers
+the rules, and fails unless the second gets the first thread's enforcer with
+`os_compute_api:servers:create` registered and loaded. It fails on a 2026.1
+image without patch 0006 and passes on 2026.2 without a patch.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 63 assertions.
-Pointed at a cinder image the script exits 1 with 40 of them failing. The 23
-that pass are the non-root, build-tool, uwsgi and sudo checks, the absence of
+Both release images pass all 96 assertions.
+Pointed at a cinder image the script exits 1 with 51 of them failing. The 45
+that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
+checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error
 message there), six assertions of the probe test that hold without the
-probe, and the pymemcache bound, which the cinder image carries too.
+probe, and the pymemcache and castellan bounds, which the cinder image
+carries too.
 
 **Build and verify:**
 

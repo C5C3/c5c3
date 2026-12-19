@@ -1094,7 +1094,7 @@ test_changes_job_gates_matrix_jobs() {
     "$pr_paths" "tests/lib/policy_enforcer.sh"
   assert_contains "the push trigger names the policy enforcer helper" \
     "$push_paths" "tests/lib/policy_enforcer.sh"
-  for svc in cinder neutron; do
+  for svc in cinder neutron nova; do
     assert_contains "the svc_${svc} filter covers the policy enforcer helper" \
       "$(path_filters | yq_raw ".svc_${svc}[]" - || true)" "tests/lib/policy_enforcer.sh"
   done

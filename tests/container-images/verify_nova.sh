@@ -22,6 +22,8 @@ source "$SCRIPT_DIR/../lib/assertions.sh"
 source "$SCRIPT_DIR/../lib/build_tools.sh"
 # shellcheck source=tests/lib/castellan.sh
 source "$SCRIPT_DIR/../lib/castellan.sh"
+# shellcheck source=tests/lib/policy_enforcer.sh
+source "$SCRIPT_DIR/../lib/policy_enforcer.sh"
 # shellcheck source=tests/lib/pymemcache.sh
 source "$SCRIPT_DIR/../lib/pymemcache.sh"
 # shellcheck source=tests/lib/uwsgi.sh
@@ -813,6 +815,18 @@ test_castellan_barbican_session_bounded() {
   assert_castellan_barbican_session_bounded
 }
 
+# --- Test 22: a second thread gets the policy enforcer with its rules ---
+test_policy_enforcer_published_patch_applied() {
+  echo "Test: a thread that asks during the build of the policy enforcer gets its rules"
+  # Proves the 2026.1 image build applied
+  # patches/nova/2026.1/0006-policy-initialize-enforcer-before-publishing-it.patch,
+  # the backport of upstream commit 5036ca8c95. 34.1.0 (2026.2) carries the
+  # commit, so the test passes there without a patch. authorize() calls
+  # policy.init(), and on an enforcer without its rules it raises
+  # PolicyNotRegistered.
+  assert_policy_enforcer_published nova os_compute_api:servers:create
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -858,6 +872,8 @@ echo ""
 test_failed_start_reverts_task_state_after_a_lost_database
 echo ""
 test_castellan_barbican_session_bounded
+echo ""
+test_policy_enforcer_published_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
