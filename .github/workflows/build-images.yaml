@@ -222,6 +222,7 @@ jobs:
               - 'tests/container-images/verify_nova.sh'
               - 'tests/lib/pymemcache.sh'
               - 'tests/lib/castellan.sh'
+              - 'tests/lib/policy_enforcer.sh'
               # The compute image is built from nova's lock, patches and
               # constraints and rides the nova service name.
               - 'images/nova-compute/**'
