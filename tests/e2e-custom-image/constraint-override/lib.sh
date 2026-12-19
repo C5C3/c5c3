@@ -4,16 +4,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Helpers of the constraint-override suite, of the registry suite,
-# tests/e2e-custom-image-registry/, and of the private-ca suite,
-# tests/e2e-custom-image/private-ca/. The scripts of chainsaw-test.yaml
+# tests/e2e-custom-image-registry/, and of the private-ca and source-patch
+# suites, tests/e2e-custom-image/private-ca/ and
+# tests/e2e-custom-image/source-patch/. The scripts of chainsaw-test.yaml
 # source this file as ./lib.sh, since Chainsaw runs a script in the suite
 # directory. The rollout step and the cleanup of patch-image of the registry
 # suite source it as ../e2e-custom-image/constraint-override/lib.sh, and
-# those of the private-ca suite as ../constraint-override/lib.sh.
-# tests/unit/ci/custom_image_suite.bats tests the helpers, and
-# tests/unit/ci/custom_image_registry_suite.bats and
-# tests/unit/ci/custom_image_private_ca_suite.bats run the scripts of the
-# other two suites with them.
+# those of the private-ca and source-patch suites as
+# ../constraint-override/lib.sh. tests/unit/ci/custom_image_suite.bats tests
+# the helpers, and tests/unit/ci/custom_image_registry_suite.bats,
+# tests/unit/ci/custom_image_private_ca_suite.bats and
+# tests/unit/ci/custom_image_source_patch_suite.bats run the scripts of the
+# other three suites with them.
 
 # old_keystone_pods <want> — Read pods on stdin, one per line as
 # "<name> <owner kind>/<owner name> <phase> <keystone image>", and print the
