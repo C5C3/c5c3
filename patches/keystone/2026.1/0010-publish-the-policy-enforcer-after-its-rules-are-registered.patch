@@ -1,0 +1,255 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Publish the policy enforcer after its rules are registered
+
+The `_enforcer` property of `RBACEnforcer`
+(keystone/common/rbac_enforcer/enforcer.py) assigns the shared
+`__ENFORCER` as soon as `common_policy.Enforcer(CONF)` returns, and only
+then sets the deprecation flags, calls `register_rules()` and sets
+`_warning_emitted`. It never calls `load_rules()`: the first `enforce()`
+does. Every policy check of a request reads the property. In a uWSGI
+process with more than one thread, a request that arrives while another
+thread is still inside the property finds `__ENFORCER` set and gets the
+enforcer without its rules. oslo.policy answers a rule it does not know
+with "not allowed", and an admin's request answers 403 "You are not
+authorized to perform the requested action: identity:create_project."
+The window opens once per process, at its first requests, so every pod
+start and every rollout opens it. The keystone-operator runs four uWSGI
+threads per process by default since C5C3/c5c3#1960. In the
+`keystone-pressure (2026.2)` leg of
+https://github.com/C5C3/c5c3/actions/runs/50484597596/job/155775999506,
+one of eight concurrent `POST /v3/projects` answered that 403 three
+seconds after the base Keystone was Ready. Upstream master has the same
+property.
+
+Measured on 2026-12-19 without a network and without a configuration
+file: eight threads of a new process read the enforcer at the same time,
+and a process counts when one of them got an enforcer whose default
+rules were not all registered yet. That happened in 199 of 200 new
+processes of the 2026.1 image of C5C3/c5c3 main and in 199 of 200 of the
+2026.2 image. With the patch it happened in 0 of 200 new processes of
+the 2026.1 image and in 0 of 200 of the 2026.2 image.
+
+The patch builds the enforcer in a local variable, registers its rules,
+sets `_warning_emitted`, loads the rules and assigns `__ENFORCER` last.
+A module-level lock, `_ENFORCER_LOCK`, lets one thread build while the
+others wait and then return the finished enforcer. A thread that finds
+`__ENFORCER` set returns without taking the lock, so a request after the
+first pays nothing for it. The check is repeated under the lock. A build
+that raises assigns nothing, the `with` statement releases the lock, and
+the exception reaches the caller as before, so the next read builds
+again. `_reset()` and the name of `__ENFORCER` stay. `register_rules()`
+is still called through `self`, because
+`_TestRBACEnforcerBase._setup_enforcer_object` replaces it on the
+instance. `_warning_emitted` is set before the enforcer is published,
+because `_check_deprecated_rule` reads it. Assigning `__ENFORCER` last
+without a lock would also keep an unfinished enforcer from a request,
+but every thread of the first burst would build an enforcer of its own.
+
+The `load_rules()` call is new for Keystone. Without it the published
+enforcer has an empty `rules` mapping, and every thread loads the rules
+at its own first `enforce()`. With a policy file
+(`spec.policyOverrides`), `Enforcer._load_policy_file` then replaces
+`rules` (`set_rules(overwrite=True)`) while another thread may be
+reading it. That second window was not observed: in the measurement of
+C5C3/c5c3#2056, eight threads were refused in none of 300 new processes
+without the call, with and without a policy file. With the call no
+thread gets the enforcer before its rules are loaded, which is what the
+policy modules of Barbican, Cinder, Neutron and Nova do.
+
+Tests: no upstream test reads the enforcer from two threads, and the
+patch adds three tests to `TestRBACEnforcer` in
+keystone/tests/unit/common/test_rbac_enforcer.py. Each resets the
+enforcer first and registers `_reset` as a clean-up.
+test_second_thread_gets_the_enforcer_with_its_rules replaces
+`register_rules` on the instance with a function that starts a second
+thread, which reads `RBACEnforcer()._enforcer`, and waits 0.5 s for it
+before it registers the rules. The second thread has to end up with an
+enforcer that has `identity:create_project` in `registered_rules` and in
+`rules`. Without the change to enforcer.py the thread returns at once
+with an empty enforcer and the test fails with `[(True, True)] !=
+[(False, False)]`. test_failed_build_publishes_nothing lets
+`register_rules` raise `RuntimeError` and asserts that the error reaches
+the caller, that nothing is published, that the lock is free, and that
+the next read returns an enforcer with the rule registered.
+test_published_enforcer_is_read_without_the_lock holds the lock and
+reads the published enforcer from a second thread, which has to end
+within 10 s. test_enforcer_auto_instantiated, which resets the enforcer
+and reads it again, and the REST tests of `_TestRBACEnforcerBase` pass
+unchanged.
+
+Proof: test_policy_enforcer_published_patch_applied in
+tests/container-images/verify_keystone.sh (Test 15) repeats the scenario
+of the first test in the built image, with the default rules of a
+configuration parsed without a file, and asserts that the published
+enforcer is the one the first thread built and has `_warning_emitted`.
+It is its own copy, so a change to that test has to be made there as
+well.
+
+The patch needs no operator configuration. The twins under
+patches/keystone/2026.1/ and patches/keystone/2026.2/ are identical
+apart from their Applies-to line: enforcer.py and test_rbac_enforcer.py
+are the same in keystone 29.1.0 and 30.0.0.
+
+Applies to keystone 29.1.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/keystone/common/rbac_enforcer/enforcer.py b/keystone/common/rbac_enforcer/enforcer.py
+index 153ec57bb..5e3107390 100644
+--- a/keystone/common/rbac_enforcer/enforcer.py
++++ b/keystone/common/rbac_enforcer/enforcer.py
+@@ -11,6 +11,7 @@
+ # under the License.
+ 
+ import functools
++import threading
+ 
+ import flask
+ from oslo_log import log
+@@ -39,6 +40,7 @@ _POSSIBLE_TARGET_ACTIONS = frozenset(
+     ]
+ )
+ _ENFORCEMENT_CHECK_ATTR = 'keystone:RBAC:enforcement_called'
++_ENFORCER_LOCK = threading.Lock()
+ 
+ 
+ class RBACEnforcer:
+@@ -142,8 +144,18 @@ class RBACEnforcer:
+     @property
+     def _enforcer(self):
+         # The raw oslo-policy enforcer object
+-        if self.__ENFORCER is None:
+-            self.__ENFORCER = common_policy.Enforcer(CONF)
++        enforcer = self.__ENFORCER
++        if enforcer is not None:
++            return enforcer
++        # A process with more than one thread can receive its first requests
++        # at the same time. The lock lets one of them build the enforcer, and
++        # the enforcer is published last, so that no thread gets an enforcer
++        # whose rules are not registered and loaded yet.
++        with _ENFORCER_LOCK:
++            enforcer = self.__ENFORCER
++            if enforcer is not None:
++                return enforcer
++            enforcer = common_policy.Enforcer(CONF)
+             # NOTE(cmurphy) when running in the keystone server, suppress
+             # deprecation warnings for individual policy rules. Instead, we log
+             # a single notification at enforcement time indicating the
+@@ -153,14 +165,16 @@ class RBACEnforcer:
+             # this code, in which case we do want the full deprecation warnings
+             # emitted for individual polcy rules.
+             if flask.has_request_context():
+-                self.__ENFORCER.suppress_deprecation_warnings = True
++                enforcer.suppress_deprecation_warnings = True
+             # NOTE(cmurphy) Tests may explicitly disable these warnings to
+             # prevent an explosion of test logs
+             if self.suppress_deprecation_warnings:
+-                self.__ENFORCER.suppress_deprecation_warnings = True
+-            self.register_rules(self.__ENFORCER)
+-            self.__ENFORCER._warning_emitted = False
+-        return self.__ENFORCER
++                enforcer.suppress_deprecation_warnings = True
++            self.register_rules(enforcer)
++            enforcer._warning_emitted = False
++            enforcer.load_rules()
++            self.__ENFORCER = enforcer
++        return enforcer
+ 
+     @staticmethod
+     def _extract_filter_values(filters):
+diff --git a/keystone/tests/unit/common/test_rbac_enforcer.py b/keystone/tests/unit/common/test_rbac_enforcer.py
+index f3cea97e7..c319f5022 100644
+--- a/keystone/tests/unit/common/test_rbac_enforcer.py
++++ b/keystone/tests/unit/common/test_rbac_enforcer.py
+@@ -10,6 +10,7 @@
+ # License for the specific language governing permissions and limitations
+ # under the License.
+ 
++import threading
+ from unittest import mock
+ import uuid
+ 
+@@ -48,6 +49,81 @@ class TestRBACEnforcer(unit.TestCase):
+         enforcer._reset()
+         self.assertIsNotNone(enforcer._enforcer)
+ 
++    def test_second_thread_gets_the_enforcer_with_its_rules(self):
++        enforcer = rbac_enforcer.enforcer.RBACEnforcer()
++        enforcer._reset()
++        self.addCleanup(enforcer._reset)
++        register_rules = rbac_enforcer.enforcer.RBACEnforcer.register_rules
++        rule = 'identity:create_project'
++        seen = []
++
++        def second_request():
++            oslo_enforcer = rbac_enforcer.enforcer.RBACEnforcer()._enforcer
++            seen.append(
++                (
++                    rule in oslo_enforcer.registered_rules,
++                    rule in oslo_enforcer.rules,
++                )
++            )
++
++        second = threading.Thread(target=second_request)
++
++        def register_rules_while_a_second_thread_asks(oslo_enforcer):
++            second.start()
++            # The second thread has to wait for the enforcer this thread is
++            # still building, so the join runs into its timeout. A thread
++            # that does not wait returns an enforcer without rules here.
++            second.join(timeout=0.5)
++            register_rules(oslo_enforcer)
++
++        with mock.patch.object(
++            enforcer,
++            'register_rules',
++            register_rules_while_a_second_thread_asks,
++        ):
++            first = enforcer._enforcer
++        second.join(timeout=10)
++
++        self.assertFalse(second.is_alive())
++        self.assertEqual([(True, True)], seen)
++        self.assertIs(first, enforcer._enforcer)
++
++    def test_failed_build_publishes_nothing(self):
++        enforcer = rbac_enforcer.enforcer.RBACEnforcer()
++        enforcer._reset()
++        self.addCleanup(enforcer._reset)
++
++        with mock.patch.object(
++            enforcer, 'register_rules', side_effect=RuntimeError('boom')
++        ):
++            self.assertRaises(RuntimeError, getattr, enforcer, '_enforcer')
++        self.assertIsNone(enforcer._RBACEnforcer__ENFORCER)
++        self.assertFalse(rbac_enforcer.enforcer._ENFORCER_LOCK.locked())
++
++        self.assertIn(
++            'identity:create_project', enforcer._enforcer.registered_rules
++        )
++
++    def test_published_enforcer_is_read_without_the_lock(self):
++        enforcer = rbac_enforcer.enforcer.RBACEnforcer()
++        enforcer._reset()
++        self.addCleanup(enforcer._reset)
++        published = enforcer._enforcer
++        seen = []
++
++        def request():
++            seen.append(rbac_enforcer.enforcer.RBACEnforcer()._enforcer)
++
++        reader = threading.Thread(target=request)
++        with rbac_enforcer.enforcer._ENFORCER_LOCK:
++            reader.start()
++            reader.join(timeout=10)
++            alive = reader.is_alive()
++        reader.join()
++
++        self.assertFalse(alive)
++        self.assertEqual([published], seen)
++
+ 
+ class _TestRBACEnforcerBase(rest.RestfulTestCase):
+     def setUp(self):
