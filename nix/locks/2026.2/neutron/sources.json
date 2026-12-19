@@ -6,6 +6,7 @@
   "patches": [
     "patches/neutron/2026.2/0001-count-the-vrf-addresses-of-a-peer-bridge-as-host-addresses.patch",
     "patches/neutron/2026.2/0002-resync-the-bgp-bridge-flows-every-five-seconds.patch",
-    "patches/neutron/2026.2/0003-leave-complete-bgp-mapping-keys-of-another-writer-alone.patch"
+    "patches/neutron/2026.2/0003-leave-complete-bgp-mapping-keys-of-another-writer-alone.patch",
+    "patches/neutron/2026.2/0004-publish-the-policy-enforcer-after-its-rules-are-registered.patch"
   ]
 }

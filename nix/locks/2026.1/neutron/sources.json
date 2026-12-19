@@ -3,5 +3,7 @@
   "rev": "d87ec8ef84f76a1fdd501cb70bef519c3b82e7b1",
   "hash": "sha256-sLpWSxI4FkYirQ9qSACEfBrL7/gzcZr22zh3nqSfcg0=",
   "project": "neutron",
-  "patches": []
+  "patches": [
+    "patches/neutron/2026.1/0001-publish-the-policy-enforcer-after-its-rules-are-registered.patch"
+  ]
 }

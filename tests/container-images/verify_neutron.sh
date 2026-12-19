@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/policy_enforcer.sh
+source "$SCRIPT_DIR/../lib/policy_enforcer.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -440,6 +442,18 @@ start("missing", "physnet1:br-ex", "")' 2>&1) || exit_code=$?
     "missing br-fab1:br-fab1,br-fab2:br-fab2,physnet1:br-ex br-fab1:br-fab1,br-fab2:br-fab2"
 }
 
+# --- Test 17: a second thread gets the policy enforcer with its rules ---
+test_policy_enforcer_published_patch_applied() {
+  echo "Test: a thread that asks during the build of the policy enforcer gets its rules"
+  # Proves the image build applied
+  # patches/neutron/2026.1/0001-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+  # or patches/neutron/2026.2/0004-publish-the-policy-enforcer-after-its-rules-are-registered.patch.
+  # Both releases carry the patch, so the test runs on both. check() and
+  # enforce() call policy.init(), and enforce() on an enforcer without its
+  # rules refuses the request.
+  assert_policy_enforcer_published neutron create_network
+}
+
 # --- Run all tests ---
 echo "=== neutron container verification tests ==="
 echo "Image: $IMAGE"
@@ -475,6 +489,8 @@ echo ""
 test_bgp_patch_flow_resync
 echo ""
 test_bgp_patch_complete_mapping_keys
+echo ""
+test_policy_enforcer_published_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

@@ -1874,8 +1874,43 @@ creates the empty key. The patch carries `GetPortMappingsTestCase` and
 test pins the rewrite. It touches no file of 0001 and 0002. There is no 2026.1
 twin, for the same reason as 0001. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/neutron/2026.1/0001-publish-the-policy-enforcer-after-its-rules-are-registered.patch`,
+the first patch for 2026.1, and its 2026.2 twin
+`patches/neutron/2026.2/0004-publish-the-policy-enforcer-after-its-rules-are-registered.patch`
+make `init()` in `neutron/policy.py` assign the policy enforcer to the module
+only after its rules are registered and loaded. Upstream assigns `_ENFORCER` as
+soon as the enforcer object exists, and then loads the `neutron.policies` entry
+points through stevedore, which took 0.17 s in the 29.0.0 image.
+`initialize_all()` in `neutron/pecan_wsgi/startup.py` ends with
+`policy.reset()`, so every worker builds the enforcer at its first policy check.
+With several uWSGI threads per process, a request that arrives during the build
+gets the enforcer without its rules: `enforce()` refuses it with
+`PolicyNotAuthorized: rule:get_network is disallowed by policy`. In the
+measurement of issue #2056, four threads saw that refusal in 600 of 800 first
+requests. `check(..., might_not_exist=True)` returns True for a rule that is not
+loaded yet, and the policy hook uses it to decide which attributes a response
+shows, so such a response can carry an attribute its policy hides. That is read
+from the code and was not measured. In a new process without a network and
+without a configuration file, eight threads that called `init()` at the same
+time got an enforcer with missing rules in 200 of 200 processes of the 2026.1
+image of `main` and in 200 of 200 of the 2026.2 image.
+
+The patches build the enforcer in a local variable under a lock, register and
+load its rules, and assign `_ENFORCER` last. A thread that finds `_ENFORCER` set
+does not take the lock, and a build that raises publishes nothing and frees the
+lock. With the patches, none of 200 new processes got an incomplete enforcer, in
+either image. `refresh()`, which clears the enforcer when the configuration is
+reloaded, stays as it is. No upstream test moves. The patches add
+`PolicyInitTestCase` to `neutron/tests/unit/test_policy.py` with the three tests
+of the [keystone](#keystone) patch. Test 17 of `verify_neutron.sh` runs
+`assert_policy_enforcer_published` from `tests/lib/policy_enforcer.sh`, which
+repeats the scenario of the first of them in the built image of both releases.
+It is its own copy, so a change to the unit test has to be made there as well.
+The patches need no operator configuration. Upstream status: not yet proposed.
+
 **Image contract check:** `tests/container-images/verify_neutron.sh` is the
-hard gate. Its 16 tests cover `neutron-db-manage --help` and
+hard gate. Its 17 tests cover `neutron-db-manage --help` and
 `neutron-status --help`, the importability of `neutron` and of the `ovs` and
 `ovsdbapp` client libraries, the presence of `api-paste.ini`, and `--help` on
 the four companion console scripts. `ovsdb-client --version` naming Open
@@ -1890,7 +1925,10 @@ table gets the bundle again, a bridge that carries its flows gets none, and
 the start hook starts one loop at 5 seconds. Test 16 drives the start event of
 patch 0003: a row that holds both mapping keys complete gets no write, and a
 row whose keys lack the peer bridges gets both. On an image older than
-neutron 29 tests 14 to 16 print a SKIP. The WSGI check inspects the module instead of importing it:
+neutron 29 tests 14 to 16 print a SKIP. Test 17 lets a second thread call
+`policy.init()` while the first registers the rules, and fails unless the
+second gets the first thread's enforcer with `create_network` registered and
+loaded; it runs on both releases. The WSGI check inspects the module instead of importing it:
 importing `neutron.wsgi.api` executes `server.boot_server(api.api_server)`,
 which reads the configuration the operator mounts and the bare image does not
 carry. So it pairs `importlib.util.find_spec` for the module path with an

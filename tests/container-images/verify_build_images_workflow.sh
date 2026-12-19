@@ -1094,8 +1094,10 @@ test_changes_job_gates_matrix_jobs() {
     "$pr_paths" "tests/lib/policy_enforcer.sh"
   assert_contains "the push trigger names the policy enforcer helper" \
     "$push_paths" "tests/lib/policy_enforcer.sh"
-  assert_contains "the svc_cinder filter covers the policy enforcer helper" \
-    "$(path_filters | yq_raw '.svc_cinder[]' - || true)" "tests/lib/policy_enforcer.sh"
+  for svc in cinder neutron; do
+    assert_contains "the svc_${svc} filter covers the policy enforcer helper" \
+      "$(path_filters | yq_raw ".svc_${svc}[]" - || true)" "tests/lib/policy_enforcer.sh"
+  done
   assert_contains "the base filter rebuilds every image whose verify script sources the build-tools helper" \
     "$(path_filters | yq_raw '.base[]' - || true)" \
     "tests/lib/build_tools.sh"
