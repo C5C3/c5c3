@@ -19,7 +19,7 @@ INSTALL_DIR="${INSTALL_DIR:-${HOME}/.local/bin}"
 CHAINSAW_VERSION="v0.2.15"
 FLUX_VERSION="2.10.2"
 KIND_VERSION="v0.33.0"
-KUBECTL_VERSION="v1.37.4"
+KUBECTL_VERSION="v1.38.0"
 
 # ---------------------------------------------------------------------------
 # Pinned SHA256 hashes.
