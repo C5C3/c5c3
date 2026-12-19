@@ -1,0 +1,485 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Filter projects by tag with one query and read only their ids
+
+Manager.list_projects in keystone/resource/core.py moves the tag
+filters (tags, tags-any, not-tags, not-tags-any) out of the hints,
+calls the driver's list_projects_by_tags, then list_projects for the
+page, and returns the refs of the page whose id is among the tagged
+refs. The tag filter applies after the page limit, so a page can hold
+fewer projects than the limit while more follow.
+Resource.list_projects_by_tags in keystone/resource/backends/sql.py
+computes the ids the filters select and then loads each of those
+projects in full, with the eager loads of its tags and options,
+although the manager uses only the ids. Resource._filter_ids_by_tags,
+which serves tags and not-tags, selects the project_tag rows whose
+name is among the requested tags and runs one more query per row for
+all tags of that row's project. Every page of a listing by tag
+therefore costs one statement per tagged project and a full load of
+every tagged project. Measured on 2026-12-19 in a Docker rig with
+mariadb:12.3.3, 4000 projects with three tags each and pages of 500,
+called in-process through the resource manager, the published
+CobaltCore OpenStack image ghcr.io/c5c3/keystone:2026.2 (keystone
+30.0.0) ran about 4010 statements per page and needed 19.39 s for the
+10 pages. The published 2026.1 image (keystone 29.1.0) shows the same
+pattern. The keystone-pressure job runs into it: after the
+effective-fan profile, dizzy lists the run's 4000 projects by tag,
+page by page, as one operation under its per-operation timeout of
+60 s, and on the CI runner the listing failed with "context deadline
+exceeded" (https://github.com/C5C3/c5c3/actions/runs/50182154069 and
+https://github.com/C5C3/c5c3/actions/runs/50060359517,
+C5C3/c5c3#2044).
+
+_filter_ids_by_tags now reads the matching project_tag rows with one
+statement and keeps a project when the names it carries contain every
+requested tag. The subset test stays in Python: under a
+case-insensitive collation, MariaDB's default, the IN clause also
+returns the stored tag foo for a requested Foo. Upstream rejects that
+project, and so does the comparison in Python, while a GROUP BY
+project_id HAVING COUNT in SQL would count it. The unit tests run on
+SQLite, which compares case-sensitively, so
+test_tags_filter_is_case_sensitive also feeds _filter_ids_by_tags the
+rows such a collation returns. Upstream appends an id once per
+matching row, the patch returns each id once, and every consumer
+treats the ids as a set. The four filter blocks of
+list_projects_by_tags move line for line into
+_list_project_ids_by_tags. The new list_project_ids_by_tags calls it
+in a read session and returns the ids only, and list_projects_by_tags
+calls it and keeps its signature and result for callers outside the
+tree. Manager.list_projects keeps the set of ids that
+list_project_ids_by_tags returns and filters the page with it. The
+pages, their order, hints.limit["truncated"] and the exceptions stay
+the same: the tag filter still applies after the page limit, the page
+query runs even when no project carries the tags, and a database error
+of the tag query propagates from Manager.list_projects without a
+partial page. The hidden root domain, which _filter_not_tags returns
+among the ids for not-tags and not-tags-any, drops out because
+Resource.list_projects filters it. _filter_not_tags, which serves
+not-tags and not-tags-any, still reads every project row, but only its
+id, in one statement, and looks each id up in a set of the excluded
+ids. Upstream loads every project there with the eager loads of its
+tags and options and scans the list of the excluded ids for each
+project. The patch needs no schema migration and no operator
+configuration.
+
+Tests: no upstream test moves. The nine tag filter tests of
+ResourceTestCase in keystone/tests/unit/test_v3_resource.py stay
+green: test_list_projects_filtering_by_tags,
+test_list_projects_filtering_by_tags_any,
+test_list_projects_filtering_by_not_tags,
+test_list_projects_filtering_by_not_tags_any,
+test_list_projects_filtering_multiple_tag_filters,
+test_list_projects_filtering_multiple_any_tag_filters,
+test_list_projects_filtering_conflict_tag_filters,
+test_list_projects_filtering_conflict_any_tag_filters and
+test_list_projects_by_tags_and_name. The patch adds the class
+SqlProjectTagFilter with twelve tests to
+keystone/tests/unit/test_backend_sql.py:
+test_tags_filter_statements_do_not_grow_with_the_tagged_projects,
+test_not_tags_filter_statements_do_not_grow_with_the_tagged_projects,
+test_tags_filter_returns_the_projects_that_carry_every_tag,
+test_tags_filter_with_a_repeated_tag,
+test_tags_filter_is_case_sensitive,
+test_tags_filter_without_a_match_returns_nothing,
+test_tags_filter_with_an_empty_value_returns_nothing,
+test_tags_filter_applies_after_the_page_limit,
+test_not_tags_filter_does_not_return_the_root_domain,
+test_list_project_ids_by_tags_selects_the_projects_of_list_projects_by_tags,
+test_list_projects_without_a_tag_filter_does_not_read_tags and
+test_tags_filter_lets_a_database_error_through. With only the test
+hunk applied, the two statement tests fail on the count and the last
+three raise AttributeError.
+
+Proof: test_project_tag_filter_patch_applied in
+tests/container-images/verify_keystone.sh lists projects by tag
+through the manager and the SQL driver of the built image against an
+in-memory SQLite database and asserts that the listing runs the same
+statements for 5 and for 50 tagged projects. An unpatched image exits
+with "list_projects with a tags filter ran 14 statements for 5 tagged
+projects and 59 for 50".
+
+In a second run of that rig on 2026-12-19, the image built with this
+patch listed the 4000 projects in 10 pages of at most 7
+statements in 0.96 s, and the published image of the same release
+needed 23.03 s with about 4010 statements per page.
+
+Applies to keystone 30.0.0 (2026.2).
+
+Upstream status: not yet proposed.
+
+diff --git a/keystone/resource/backends/sql.py b/keystone/resource/backends/sql.py
+index 249ffb00d..cea3394cb 100644
+--- a/keystone/resource/backends/sql.py
++++ b/keystone/resource/backends/sql.py
+@@ -207,37 +207,8 @@ class Resource(base.ResourceDriverBase):
+             return not project_refs
+ 
+     def list_projects_by_tags(self, filters):
+-        filtered_ids = []
+         with sql.session_for_read() as session:
+-            query = session.query(sql_model.ProjectTag)
+-            if 'tags' in filters.keys():
+-                filtered_ids += self._filter_ids_by_tags(
+-                    query, filters['tags'].split(',')
+-                )
+-            if 'tags-any' in filters.keys():
+-                any_tags = filters['tags-any'].split(',')
+-                subq = query.filter(sql_model.ProjectTag.name.in_(any_tags))
+-                any_tags = [ptag['project_id'] for ptag in subq]
+-                if 'tags' in filters.keys():
+-                    any_tags = set(any_tags) & set(filtered_ids)
+-                filtered_ids = any_tags
+-            if 'not-tags' in filters.keys():
+-                blacklist_ids = self._filter_ids_by_tags(
+-                    query, filters['not-tags'].split(',')
+-                )
+-                filtered_ids = self._filter_not_tags(
+-                    session, filtered_ids, blacklist_ids
+-                )
+-            if 'not-tags-any' in filters.keys():
+-                any_tags = filters['not-tags-any'].split(',')
+-                subq = query.filter(sql_model.ProjectTag.name.in_(any_tags))
+-                blacklist_ids = [ptag['project_id'] for ptag in subq]
+-                if 'not-tags' in filters.keys():
+-                    filtered_ids += blacklist_ids
+-                else:
+-                    filtered_ids = self._filter_not_tags(
+-                        session, filtered_ids, blacklist_ids
+-                    )
++            filtered_ids = self._list_project_ids_by_tags(session, filters)
+             if not filtered_ids:
+                 return []
+             query = session.query(sql_model.Project)
+@@ -248,21 +219,69 @@ class Resource(base.ResourceDriverBase):
+                 if not self._is_hidden_ref(project_ref)
+             ]
+ 
+-    def _filter_ids_by_tags(self, query, tags):
++    def list_project_ids_by_tags(self, filters):
++        """List the ids of the projects that the tag filters select.
++
++        :param filters: a dict that maps the filter names tags, tags-any,
++            not-tags and not-tags-any to a comma-separated list of tags
++        :returns: a list or a set of project ids. An id may repeat, and for
++            not-tags and not-tags-any the id of the hidden root domain is
++            among them, so a caller treats the result as a set.
++        """
++        with sql.session_for_read() as session:
++            return self._list_project_ids_by_tags(session, filters)
++
++    def _list_project_ids_by_tags(self, session, filters):
+         filtered_ids = []
+-        subq = query.filter(sql_model.ProjectTag.name.in_(tags))
+-        for ptag in subq:
+-            subq_tags = query.filter(
+-                sql_model.ProjectTag.project_id == ptag['project_id']
++        query = session.query(sql_model.ProjectTag)
++        if 'tags' in filters.keys():
++            filtered_ids += self._filter_ids_by_tags(
++                query, filters['tags'].split(',')
++            )
++        if 'tags-any' in filters.keys():
++            any_tags = filters['tags-any'].split(',')
++            subq = query.filter(sql_model.ProjectTag.name.in_(any_tags))
++            any_tags = [ptag['project_id'] for ptag in subq]
++            if 'tags' in filters.keys():
++                any_tags = set(any_tags) & set(filtered_ids)
++            filtered_ids = any_tags
++        if 'not-tags' in filters.keys():
++            blacklist_ids = self._filter_ids_by_tags(
++                query, filters['not-tags'].split(',')
+             )
+-            result = (x['name'] for x in subq_tags.all())
+-            if set(tags) <= set(result):
+-                filtered_ids.append(ptag['project_id'])
++            filtered_ids = self._filter_not_tags(
++                session, filtered_ids, blacklist_ids
++            )
++        if 'not-tags-any' in filters.keys():
++            any_tags = filters['not-tags-any'].split(',')
++            subq = query.filter(sql_model.ProjectTag.name.in_(any_tags))
++            blacklist_ids = [ptag['project_id'] for ptag in subq]
++            if 'not-tags' in filters.keys():
++                filtered_ids += blacklist_ids
++            else:
++                filtered_ids = self._filter_not_tags(
++                    session, filtered_ids, blacklist_ids
++                )
+         return filtered_ids
+ 
++    def _filter_ids_by_tags(self, query, tags):
++        # One statement for all projects. The subset test stays in Python:
++        # under a case-insensitive collation the IN clause also returns the
++        # stored tag foo for a requested Foo, and only the comparison in
++        # Python rejects it.
++        wanted = set(tags)
++        carried = {}
++        for ptag in query.filter(sql_model.ProjectTag.name.in_(wanted)):
++            carried.setdefault(ptag['project_id'], set()).add(ptag['name'])
++        return [pid for pid, names in carried.items() if wanted <= names]
++
+     def _filter_not_tags(self, session, filtered_ids, blacklist_ids):
+-        subq = session.query(sql_model.Project)
+-        valid_ids = [q['id'] for q in subq if q['id'] not in blacklist_ids]
++        blacklist = set(blacklist_ids)
++        valid_ids = [
++            pid
++            for (pid,) in session.query(sql_model.Project.id)
++            if pid not in blacklist
++        ]
+         if filtered_ids:
+             valid_ids = list(set(valid_ids) & set(filtered_ids))
+         return valid_ids
+diff --git a/keystone/resource/core.py b/keystone/resource/core.py
+index 827464bb5..799509dbf 100644
+--- a/keystone/resource/core.py
++++ b/keystone/resource/core.py
+@@ -994,10 +994,11 @@ class Manager(manager.Manager):
+                     tag_filters[f['name']] = f['value']
+                     hints.filters.remove(f)
+             if tag_filters:
+-                tag_refs = self.driver.list_projects_by_tags(tag_filters)
++                tag_ids = set(
++                    self.driver.list_project_ids_by_tags(tag_filters)
++                )
+                 project_refs = self.driver.list_projects(hints)
+-                ref_ids = [ref['id'] for ref in tag_refs]
+-                return [ref for ref in project_refs if ref['id'] in ref_ids]
++                return [ref for ref in project_refs if ref['id'] in tag_ids]
+         return self.driver.list_projects(hints or driver_hints.Hints())
+ 
+     # NOTE(henry-nash): list_projects_in_domain is actually an internal method
+diff --git a/keystone/tests/unit/test_backend_sql.py b/keystone/tests/unit/test_backend_sql.py
+index 5fe4bba39..ad30d2436 100644
+--- a/keystone/tests/unit/test_backend_sql.py
++++ b/keystone/tests/unit/test_backend_sql.py
+@@ -37,6 +37,8 @@ from keystone import exception
+ from keystone.identity.backends import sql_model as identity_sql
+ from keystone.limit.backends import sql as limit_sql
+ from keystone.resource.backends import base as resource
++from keystone.resource.backends import sql as resource_sql
++from keystone.resource.backends import sql_model as resource_sql_model
+ from keystone.tests import unit
+ from keystone.tests.unit.assignment import test_backends as assignment_tests
+ from keystone.tests.unit.catalog import test_backends as catalog_tests
+@@ -2006,3 +2008,219 @@ class SqlLimit(SqlTests, limit_tests.LimitTests):
+             id=uuid.uuid4().hex,
+         )
+         return PROVIDERS.unified_limit_api.create_limits([limit_1, limit_2])
++
++
++class SqlProjectTagFilter(SqlTests):
++    """List projects by tag through the manager and the SQL driver."""
++
++    def _new_project(self, tags, **kwargs):
++        ref = unit.new_project_ref(
++            domain_id=CONF.identity.default_domain_id, tags=tags, **kwargs
++        )
++        return PROVIDERS.resource_api.create_project(ref['id'], ref)['id']
++
++    def _list(self, name, value, limit=None, marker=None):
++        hints = driver_hints.Hints()
++        hints.add_filter(name, value)
++        if limit is not None:
++            hints.set_limit(limit)
++        hints.marker = marker
++        refs = PROVIDERS.resource_api.list_projects(hints=hints)
++        return [ref['id'] for ref in refs], hints
++
++    def _count_statements(self, call):
++        """Return how many SQL statements call runs, and its result."""
++        count = [0]
++
++        def count_statement(
++            conn, cursor, statement, parameters, context, executemany
++        ):
++            count[0] += 1
++
++        sqlalchemy.event.listen(
++            sqlalchemy.engine.Engine, 'before_cursor_execute', count_statement
++        )
++        self.addCleanup(
++            sqlalchemy.event.remove,
++            sqlalchemy.engine.Engine,
++            'before_cursor_execute',
++            count_statement,
++        )
++        result = call()
++        return count[0], result
++
++    def test_tags_filter_statements_do_not_grow_with_the_tagged_projects(self):
++        tag = uuid.uuid4().hex
++        tagged = [self._new_project([tag]) for _ in range(3)]
++        small, (ids, _) = self._count_statements(
++            lambda: self._list('tags', tag)
++        )
++        self.assertCountEqual(tagged, ids)
++        tagged += [self._new_project([tag]) for _ in range(9)]
++        large, (ids, _) = self._count_statements(
++            lambda: self._list('tags', tag)
++        )
++        self.assertCountEqual(tagged, ids)
++        self.assertEqual(small, large)
++
++    def test_not_tags_filter_statements_do_not_grow_with_the_tagged_projects(
++        self,
++    ):
++        tag = uuid.uuid4().hex
++        tagged = [self._new_project([tag]) for _ in range(3)]
++        small, (ids, _) = self._count_statements(
++            lambda: self._list('not-tags', tag)
++        )
++        self.assertNotEqual([], ids)
++        self.assertEqual(set(), set(tagged) & set(ids))
++        tagged += [self._new_project([tag]) for _ in range(9)]
++        large, (ids, _) = self._count_statements(
++            lambda: self._list('not-tags', tag)
++        )
++        self.assertNotEqual([], ids)
++        self.assertEqual(set(), set(tagged) & set(ids))
++        self.assertEqual(small, large)
++
++    def test_tags_filter_returns_the_projects_that_carry_every_tag(self):
++        a, b, c = (uuid.uuid4().hex for _ in range(3))
++        both = self._new_project([a, b])
++        more = self._new_project([a, b, c])
++        self._new_project([a])
++        ids, _ = self._list('tags', ','.join([a, b]))
++        self.assertCountEqual([both, more], ids)
++
++    def test_tags_filter_with_a_repeated_tag(self):
++        tag = uuid.uuid4().hex
++        tagged = [self._new_project([tag]) for _ in range(2)]
++        self._new_project([uuid.uuid4().hex])
++        ids, _ = self._list('tags', ','.join([tag, tag]))
++        self.assertCountEqual(tagged, ids)
++
++    def test_tags_filter_is_case_sensitive(self):
++        project = self._new_project(['foo'])
++        self.assertEqual([project], self._list('tags', 'foo')[0])
++        self.assertEqual([], self._list('tags', 'Foo')[0])
++        # SQLite compares tags case-sensitively. Under MariaDB's default
++        # collation the IN clause also returns the stored tag foo for a
++        # requested Foo, so feed the driver the rows such a collation
++        # returns, whatever the filter.
++        rows = [
++            {'project_id': project, 'name': 'foo'},
++            {'project_id': project, 'name': 'bar'},
++        ]
++        query = mock.MagicMock()
++        query.filter.return_value.__iter__.side_effect = lambda: iter(rows)
++        query.filter.return_value.all.return_value = rows
++        driver = PROVIDERS.resource_api.driver
++        self.assertEqual([], driver._filter_ids_by_tags(query, ['Foo', 'bar']))
++        self.assertEqual(
++            {project}, set(driver._filter_ids_by_tags(query, ['foo', 'bar']))
++        )
++
++    def test_tags_filter_without_a_match_returns_nothing(self):
++        self._new_project([uuid.uuid4().hex])
++        self.assertEqual([], self._list('tags', uuid.uuid4().hex)[0])
++
++    def test_tags_filter_with_an_empty_value_returns_nothing(self):
++        self._new_project([uuid.uuid4().hex])
++        self.assertEqual([], self._list('tags', '')[0])
++
++    def test_tags_filter_applies_after_the_page_limit(self):
++        # The ids sort after every other project, so the page that ends
++        # one project before the last one holds three of the four.
++        tag = uuid.uuid4().hex
++        tagged = sorted(
++            self._new_project([tag], id='zzzz' + uuid.uuid4().hex[:28])
++            for _ in range(4)
++        )
++        limit = (
++            len(
++                PROVIDERS.resource_api.driver.list_projects(
++                    driver_hints.Hints()
++                )
++            )
++            - 1
++        )
++        ids, hints = self._list('tags', tag, limit=limit)
++        self.assertEqual(tagged[:3], ids)
++        self.assertTrue(hints.limit['truncated'])
++        ids, _ = self._list('tags', tag, limit=limit, marker=tagged[2])
++        self.assertEqual(tagged[3:], ids)
++        # The page query runs even when no project carries the tag, so
++        # the cut page still reports truncated.
++        ids, hints = self._list('tags', uuid.uuid4().hex, limit=limit)
++        self.assertEqual([], ids)
++        self.assertTrue(hints.limit['truncated'])
++
++    def test_not_tags_filter_does_not_return_the_root_domain(self):
++        tag = uuid.uuid4().hex
++        tagged = self._new_project([tag])
++        untagged = self._new_project([])
++        ids, _ = self._list('not-tags', tag)
++        self.assertIn(untagged, ids)
++        self.assertNotIn(tagged, ids)
++        self.assertNotIn(resource.NULL_DOMAIN_ID, ids)
++
++    def test_list_project_ids_by_tags_selects_the_projects_of_list_projects_by_tags(
++        self,
++    ):
++        a, b, c = (uuid.uuid4().hex for _ in range(3))
++        for tags in ([a], [a, b], [b], [c]):
++            self._new_project(tags)
++        loaded = []
++
++        def on_load(target, context):
++            loaded.append(target)
++
++        sqlalchemy.event.listen(resource_sql_model.Project, 'load', on_load)
++        self.addCleanup(
++            sqlalchemy.event.remove,
++            resource_sql_model.Project,
++            'load',
++            on_load,
++        )
++        driver = PROVIDERS.resource_api.driver
++        for name in ('tags', 'tags-any', 'not-tags', 'not-tags-any'):
++            filters = {name: ','.join([a, b])}
++            del loaded[:]
++            ids = driver.list_project_ids_by_tags(filters)
++            # The ids come without loading a project.
++            self.assertEqual([], loaded, name)
++            refs = driver.list_projects_by_tags(filters)
++            self.assertNotEqual([], refs, name)
++            for ref in refs:
++                self.assertIn('name', ref, name)
++            self.assertEqual(
++                {ref['id'] for ref in refs},
++                set(ids) - {resource.NULL_DOMAIN_ID},
++                name,
++            )
++            if name.startswith('not-'):
++                # The manager drops the hidden root domain through the
++                # page query of list_projects.
++                self.assertIn(resource.NULL_DOMAIN_ID, ids, name)
++
++    def test_list_projects_without_a_tag_filter_does_not_read_tags(self):
++        hints = driver_hints.Hints()
++        hints.add_filter('name', uuid.uuid4().hex)
++        with mock.patch.object(
++            resource_sql.Resource, 'list_project_ids_by_tags'
++        ) as list_project_ids_by_tags:
++            self.assertEqual(
++                [], PROVIDERS.resource_api.list_projects(hints=hints)
++            )
++            self.assertNotEqual([], PROVIDERS.resource_api.list_projects())
++        list_project_ids_by_tags.assert_not_called()
++
++    def test_tags_filter_lets_a_database_error_through(self):
++        with mock.patch.object(
++            resource_sql.Resource,
++            'list_project_ids_by_tags',
++            side_effect=db_exception.DBConnectionError,
++        ):
++            self.assertRaises(
++                db_exception.DBConnectionError,
++                self._list,
++                'tags',
++                uuid.uuid4().hex,
++            )
