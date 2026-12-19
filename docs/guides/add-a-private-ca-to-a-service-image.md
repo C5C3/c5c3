@@ -363,6 +363,8 @@ The last command prints the three `200` lines of
   the fork, the inputs a branch may change, the build and its checks.
 - [Run a Custom OpenStack Service Image](./run-a-custom-service-image.md): the
   registry, the pull credentials and the digest pin for an image of your own.
+- [Carry a Source Patch on an OpenStack Service Image](./carry-a-source-patch-on-a-service-image.md):
+  a source patch of a branch beside the patches of the project.
 - [Downstream builds](../reference/ci-cd/nix-image-build.md#downstream-builds):
   the supported build path and the two CA stores of an image.
 - [ControlPlane CRD](../reference/c5c3/controlplane-crd.md): the

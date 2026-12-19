@@ -82,6 +82,10 @@ regenerates after the change:
 
 `nix/locks/` is derived and never edited by hand. `releases/<release>/upper-constraints.txt`
 is the upstream copy, and a branch changes it only through the override file.
+A source patch of the branch is numbered from `9001`, so it stays apart from
+the patches of the project.
+[Carry a Source Patch on an OpenStack Service Image](./carry-a-source-patch-on-a-service-image.md)
+walks one from the upstream tag to a running pod.
 
 ### 3. Change an input
 
@@ -315,6 +319,8 @@ vulnerability scans for it, stay with the team that builds it.
   registry, the pull credentials and the digest pin for this image.
 - [Add a Private CA to an OpenStack Service Image](./add-a-private-ca-to-a-service-image.md):
   the CA of an organization in both CA stores of the images of a branch.
+- [Carry a Source Patch on an OpenStack Service Image](./carry-a-source-patch-on-a-service-image.md):
+  a source patch of a branch beside the patches of the project.
 - [Nix Image Build](../reference/ci-cd/nix-image-build.md): the flake, the
   locks, and the build and unit-test attributes.
 - [Container Images](../reference/ci-cd/container-images.md): the release
