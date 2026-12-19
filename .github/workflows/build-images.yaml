@@ -29,6 +29,7 @@ name: Build Images
       - tests/lib/static_image.sh
       - tests/lib/pymemcache.sh
       - tests/lib/castellan.sh
+      - tests/lib/policy_enforcer.sh
       - .github/workflows/build-images.yaml
       - flake.nix
       - flake.lock
@@ -95,6 +96,7 @@ name: Build Images
       - tests/lib/static_image.sh
       - tests/lib/pymemcache.sh
       - tests/lib/castellan.sh
+      - tests/lib/policy_enforcer.sh
       - .github/workflows/build-images.yaml
       - flake.nix
       - flake.lock
@@ -210,6 +212,7 @@ jobs:
               - 'tests/container-images/verify_cinder.sh'
               - 'tests/lib/ceph_bindings.sh'
               - 'tests/lib/castellan.sh'
+              - 'tests/lib/policy_enforcer.sh'
             svc_nova:
               - 'images/nova/**'
               - 'nix/locks/*/nova/**'

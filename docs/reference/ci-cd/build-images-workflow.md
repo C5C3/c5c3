@@ -97,7 +97,9 @@ filters name. They name `tests/lib/pymemcache.sh` as well, the pymemcache bound 
 the keystone and nova verify scripts source, which the `svc_keystone` and `svc_nova`
 filters name, and `tests/lib/castellan.sh`, the castellan session bound check the nova,
 nova-compute and cinder verify scripts source, which the `svc_nova` and `svc_cinder`
-filters name. They name `tests/lib/uwsgi.sh`, and so does the `base` filter: the
+filters name. They name `tests/lib/policy_enforcer.sh`, the policy enforcer check the
+cinder verify script sources, which the `svc_cinder` filter names. They name
+`tests/lib/uwsgi.sh`, and so does the `base` filter: the
 uWSGI import and graceful-shutdown checks that the verify scripts of keystone,
 glance, placement, barbican, neutron, cinder, nova and horizon source.
 The pull-request list and the `svc_keystone` filter name `hack/keystone-preflight.py`:
