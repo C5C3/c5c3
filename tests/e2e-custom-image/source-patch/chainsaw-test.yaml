@@ -1,0 +1,173 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for docs/guides/carry-a-source-patch-on-a-service-image.md.
+# It runs the guide's steps on the Quick Start (ControlPlane) devstack:
+#   - the ControlPlane controlplane in openstack reports KeystoneReady;
+#   - the published Keystone prints the upstream message of
+#     keystone-manage domain_config_upload without --all and --domain-name;
+#   - 00-patch-image.yaml points services.keystone.image at
+#     localhost/keystone:2026.1-patch1, the Deployment controlplane-keystone
+#     rolls it out, and KeystoneReady is True;
+#   - the Keystone of the changed image prints the message of the demo
+#     patch.
+# message.py calls the method that prints the message and prints nothing
+# else. The steps compare its stdout alone and print its stdout and stderr on
+# a failure.
+#
+# Chainsaw runs the cleanups when the test ends: Keystone returns to the
+# published image, so a local run leaves the devstack as it found it, and a
+# second run finds the published image again.
+#
+# The suite expects the image built with the demo patch in the kind node. The
+# build job of .github/workflows/custom-image.yaml runs apply.sh, regenerates
+# the lock and builds the image, and the e2e job gets it from its artifact;
+# locally, follow the guide up to its kind load.
+#
+# ── devstack-named, concurrent: false ─────────────────────────────────
+# The suite patches the devstack's own ControlPlane, so it uses the names
+# that devstack produces. It lives outside tests/e2e/, runs alone on a
+# cluster of its own and never joins the parallel suite pool.
+#
+# Every script sets its own timeout, because the configuration's exec
+# timeout of 30s would cut the waits short. Chainsaw runs a script in the
+# suite directory, and the rollout script and the cleanup of patch-image
+# source the helpers of the constraint-override example from there as
+# ../constraint-override/lib.sh.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: custom-image-source-patch
+spec:
+  namespace: openstack
+  concurrent: false
+  timeouts:
+    cleanup: 12m
+  steps:
+  # ── Step 1: The devstack is there ────────────────────────────────────
+  # A cluster without the ControlPlane fails here, before anything is
+  # patched; the script says so at once instead of after the assert's wait.
+  - name: devstack
+    try:
+    - script:
+        timeout: 30s
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl get controlplane controlplane -n openstack >/dev/null || {
+            echo "ERROR: the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first"
+            exit 1
+          }
+    - assert:
+        timeout: 15m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+  # ── Step 2: The published image prints the upstream message ──────────
+  # Guide step 6. Any other output fails the step: a failed kubectl exec or
+  # an empty stdout proves nothing, and the patch message means an earlier
+  # run left Keystone on the changed image.
+  - name: unpatched
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          want='At least one option must be provided, use either --all or --domain-name'
+          rc=0
+          out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            python -c "$(cat message.py)" 2>"$err")" || rc=$?
+          if [ "$rc" -ne 0 ] || [ "$out" != "$want" ]; then
+            echo "ERROR: controlplane-keystone does not print the upstream message; go back to the published image first:"
+            printf '%s\n' "$out"
+            cat "$err"
+            exit 1
+          fi
+          echo "OK: controlplane-keystone prints the upstream message"
+  # ── Step 3: Point Keystone at the changed image ──────────────────────
+  # Guide step 7. Chainsaw's patch registers nothing for deletion, because
+  # the ControlPlane belongs to the devstack. The cleanup runs when the test
+  # ends and is the guide's "Go back to the published image". It waits for
+  # the Deployment to leave the changed image before the rollout, so the
+  # rollout status cannot read the old ReplicaSet as done
+  # (wait_keystone_left of the constraint-override example). Both waits
+  # share one budget of 600 s, inside the script's timeout.
+  - name: patch-image
+    try:
+    - patch:
+        file: 00-patch-image.yaml
+    cleanup:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ../constraint-override/lib.sh
+          kubectl patch controlplane controlplane -n openstack --type merge \
+            -p '{"spec":{"services":{"keystone":{"image":null}}}}'
+          wait_keystone_left localhost/keystone:2026.1-patch1 600
+  # ── Step 4: The Deployment runs the changed image ────────────────────
+  # The script waits for the image in the pod template, the rollout, and
+  # the old pods to go (wait_keystone_rollout of the constraint-override
+  # example), so the kubectl exec of proof cannot pick an old pod that is
+  # still terminating. A missing image shows in the catch as ErrImagePull
+  # or ImagePullBackOff.
+  - name: rollout
+    try:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ../constraint-override/lib.sh
+          wait_keystone_rollout localhost/keystone:2026.1-patch1 600
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'KeystoneReady']):
+            - status: "True"
+    catch:
+    - script:
+        timeout: 1m
+        content: |
+          kubectl get pods -n openstack -o wide 2>&1 || true
+          kubectl describe deploy/controlplane-keystone -n openstack 2>&1 || true
+          kubectl get events -n openstack --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+  # ── Step 5: The changed image prints the message of the patch ────────
+  # The Verification command of the guide.
+  - name: proof
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          want='No domain configuration chosen: pass --all for every file, or --domain-name for the file of one domain'
+          rc=0
+          out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            python -c "$(cat message.py)" 2>"$err")" || rc=$?
+          if [ "$rc" -ne 0 ] || [ "$out" != "$want" ]; then
+            echo "ERROR: controlplane-keystone does not print the message of the patch:"
+            printf '%s\n' "$out"
+            cat "$err"
+            exit 1
+          fi
+          echo "OK: controlplane-keystone prints the message of the patch"
