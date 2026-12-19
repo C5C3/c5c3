@@ -1,0 +1,57 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Say which option domain_config_upload lacks
+
+Demo patch of docs/guides/carry-a-source-patch-on-a-service-image.md. It
+stands in for the fix a downstream team carries, and the project does
+not ship it.
+
+keystone-manage domain_config_upload without --all and --domain-name
+prints "At least one option must be provided, use either --all or
+--domain-name" (DomainConfigUploadFiles.valid_options in
+keystone/cmd/cli.py). The patch rewords that message. The command still
+uploads nothing and exits 1.
+
+Tests: CliDomainConfigNoOptionsTestCase.test_config_upload in
+keystone/tests/unit/test_cli.py pins the message and moves with the
+patch.
+
+Proof: tests/e2e-custom-image/source-patch/message.py prints the message
+of the image it runs in.
+
+Applies to keystone 29.1.0 (2026.1).
+
+Upstream status: not proposed, a demo.
+
+diff --git a/keystone/cmd/cli.py b/keystone/cmd/cli.py
+index 52f7382de..94eba7268 100644
+--- a/keystone/cmd/cli.py
++++ b/keystone/cmd/cli.py
+@@ -1199,8 +1199,8 @@ class DomainConfigUploadFiles:
+         if CONF.command.all is False and CONF.command.domain_name is None:
+             print(
+                 _(
+-                    'At least one option must be provided, use either '
+-                    '--all or --domain-name'
++                    'No domain configuration chosen: pass --all for every '
++                    'file, or --domain-name for the file of one domain'
+                 )
+             )
+             return False
+diff --git a/keystone/tests/unit/test_cli.py b/keystone/tests/unit/test_cli.py
+index 9949439fe..d55aae567 100644
+--- a/keystone/tests/unit/test_cli.py
++++ b/keystone/tests/unit/test_cli.py
+@@ -775,8 +775,9 @@ class CliDomainConfigNoOptionsTestCase(CliDomainConfigAllTestCase):
+                 [
+                     mock.call(
+                         _(
+-                            'At least one option must be provided, use either '
+-                            '--all or --domain-name'
++                            'No domain configuration chosen: pass --all for '
++                            'every file, or --domain-name for the file of one '
++                            'domain'
+                         )
+                     )
+                 ]
