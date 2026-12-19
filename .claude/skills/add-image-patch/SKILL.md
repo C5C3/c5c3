@@ -99,9 +99,13 @@ the diffstat may go): see
 template and the phrasing the existing patches use.
 
 Name it `patches/<svc>/<release>/NNNN-<slug>.patch`: four digits, next free
-number in that directory, lowercase slug from the subject. `git apply` takes
-the files in glob order, so the number is the application order; a later
-patch may depend on an earlier one.
+number below `9000` in that directory, lowercase slug from the subject.
+`git apply` takes the files in glob order, so the number is the application
+order; a later patch may depend on an earlier one. Numbers from `9001`
+belong to downstream branches, which carry their own patches on top of the
+project's in the same directory
+(`docs/guides/carry-a-source-patch-on-a-service-image.md`). The project never
+takes one, so a merge of upstream never gives two patches one number.
 
 ### 3. Carry the upstream test hunks
 
