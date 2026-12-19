@@ -67,8 +67,9 @@ keystonemiddleware calls `fetch_token` with the token string only.
 Not covered: `RBACEnforcer._enforcer` in
 keystone/common/rbac_enforcer/enforcer.py publishes the policy enforcer
 before it registers the rules. A request that reaches a new process in
-that moment is refused with 403. barbican has the same defect, which
-patches/barbican/2026.1/0011 fixes.
+that moment is refused with 403.
+patches/keystone/2026.1/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+fixes that.
 
 Tests: no upstream test moves, because every test sends its requests from
 one thread. The patch adds two tests to `AuthContextMiddlewareTest` in

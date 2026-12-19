@@ -821,6 +821,75 @@ if seen != [api.NO_VALUE]:
   assert_eq "a request does not read the previous request's cache" "0" "$exit_code"
 }
 
+# --- Test 15: a second thread gets the policy enforcer with its rules ---
+test_policy_enforcer_published_patch_applied() {
+  echo "Test: a thread that asks during the build of the policy enforcer gets its rules"
+  # Proves the image build applied
+  # patches/keystone/2026.1/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+  # or its 2026.2 twin of the same name. The first read of
+  # RBACEnforcer()._enforcer runs with a register_rules that starts a second
+  # thread and waits 0.5 s for it before it registers the rules, the state a
+  # uWSGI process with several threads is in at its first requests. The
+  # second thread reads the enforcer as every policy check does. Patched, it
+  # waits for the first thread and gets the enforcer with
+  # identity:create_project registered and loaded. Unpatched, it returns at
+  # once with an enforcer that has neither, and enforce() on it refuses an
+  # admin. The configuration is parsed without a file, so the rules are the
+  # defaults. Stderr is echoed on failure.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import sys
+import threading
+from unittest import mock
+
+import keystone.conf
+from keystone.common.rbac_enforcer import enforcer
+
+keystone.conf.configure()
+keystone.conf.CONF([], project="keystone", default_config_files=[],
+                   default_config_dirs=[])
+
+rule = "identity:create_project"
+register_rules = enforcer.RBACEnforcer.register_rules
+seen = []
+
+
+def second_request():
+    oslo_enforcer = enforcer.RBACEnforcer()._enforcer
+    seen.append((rule in oslo_enforcer.registered_rules,
+                 rule in oslo_enforcer.rules))
+
+
+second = threading.Thread(target=second_request)
+
+
+def register_rules_while_a_second_thread_asks(oslo_enforcer):
+    second.start()
+    second.join(timeout=0.5)
+    register_rules(oslo_enforcer)
+
+
+rbac = enforcer.RBACEnforcer()
+with mock.patch.object(rbac, "register_rules",
+                       register_rules_while_a_second_thread_asks):
+    first = rbac._enforcer
+second.join(timeout=10)
+if second.is_alive():
+    sys.exit("the second thread never got an enforcer")
+if seen != [(True, True)]:
+    sys.exit("the second thread got an enforcer with (registered, loaded) "
+             "= %s" % seen)
+if first is not enforcer.RBACEnforcer()._enforcer:
+    sys.exit("the first thread did not publish the enforcer it built")
+if getattr(first, "_warning_emitted", None) is not False:
+    sys.exit("the published enforcer has no _warning_emitted")' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "a second thread gets the enforcer with its rules registered and loaded" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -852,6 +921,8 @@ echo ""
 test_request_token_per_thread_patch_applied
 echo ""
 test_request_local_cache_patch_applied
+echo ""
+test_policy_enforcer_published_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

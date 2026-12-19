@@ -565,6 +565,47 @@ on `stable/2026.1` as
 [1015602](https://review.opendev.org/c/openstack/keystone/+/1015602). No tag
 carries it yet, and the patches retire once the pinned tag does.
 
+**Source patch:**
+`patches/keystone/2026.1/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch`
+and its 2026.2 twin
+`patches/keystone/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch`
+make `RBACEnforcer._enforcer` in `keystone/common/rbac_enforcer/enforcer.py`
+hand out the oslo.policy enforcer only after its default rules are registered
+and loaded. Upstream stores the enforcer in a shared variable as soon as the
+object exists and registers the rules afterwards. With several uWSGI threads per
+process (see [uWSGI thread
+default](../../guides/day-2-operations.md#operator-upgrade-uwsgi-thread-default)),
+a request that reaches a new process while another thread builds the enforcer
+gets it without its rules. oslo.policy refuses a rule it does not know, so an
+admin gets 403 "You are not authorized to perform the requested action:
+identity:create_project." The `keystone-pressure (2026.2)` job saw that 403
+three seconds after its base Keystone was Ready. In a new process without a
+network and without a configuration file, eight threads that read the enforcer
+at the same time got one with missing rules in 199 of 200 processes of the
+2026.1 image of `main` and in 199 of 200 of the 2026.2 image.
+
+The patches build the enforcer in a local variable under a lock, register and
+load its rules, and assign the shared variable last. A thread that arrives
+meanwhile waits for the lock and then returns the finished enforcer, and a
+thread that finds the enforcer published does not take the lock. A build that
+raises publishes nothing and frees the lock, so the next request builds again.
+The `load_rules()` call is new for Keystone, whose upstream code leaves it to
+the first `enforce()` of every thread. With a policy file
+(`spec.policyOverrides`) that load replaces the rule mapping while another
+thread may read it. That window was not observed, and the call closes it. With
+the patches, 0 of 200 new processes of the 2026.1 image and 0 of 200 of the
+2026.2 image got an incomplete enforcer.
+
+No upstream test moves. The patches add three tests to `TestRBACEnforcer` in
+`keystone/tests/unit/common/test_rbac_enforcer.py`: a second thread that reads
+the enforcer while the first registers the rules gets the finished one, a failed
+build publishes nothing and frees the lock, and a published enforcer is read
+without the lock. `test_policy_enforcer_published_patch_applied` in
+`tests/container-images/verify_keystone.sh` repeats the scenario of the first of
+them in the built image. It is its own copy, so a change to the unit test has to
+be made there as well. The patches need no operator configuration. Upstream
+status: not yet proposed.
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock

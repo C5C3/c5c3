@@ -12,6 +12,7 @@
     "patches/keystone/2026.1/0006-report-truncation-when-max-db-limit-caps-a-list.patch",
     "patches/keystone/2026.1/0007-retry-limit-writes-that-conflict-with-a-concurrent-request.patch",
     "patches/keystone/2026.1/0008-keep-the-validated-token-of-a-request-per-thread.patch",
-    "patches/keystone/2026.1/0009-clear-the-request-local-cache-when-a-request-starts.patch"
+    "patches/keystone/2026.1/0009-clear-the-request-local-cache-when-a-request-starts.patch",
+    "patches/keystone/2026.1/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch"
   ]
 }
