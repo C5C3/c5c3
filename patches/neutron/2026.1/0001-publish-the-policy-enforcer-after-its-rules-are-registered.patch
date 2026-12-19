@@ -1,0 +1,241 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Publish the policy enforcer after its rules are registered
+
+`init()` (neutron/policy.py) assigns the module's `_ENFORCER` as soon as
+`policy.Enforcer(conf, policy_file=policy_file)` returns, and only then
+calls `register_rules()`, which loads the `neutron.policies` entry
+points through stevedore, and `load_rules(True)` on it.
+`initialize_all()` (neutron/pecan_wsgi/startup.py) ends with
+`policy.reset()`, so a worker starts without an enforcer, and `check`,
+`enforce` and `get_enforcer` call `init()`. In a uWSGI process with more
+than one thread, a request that arrives while another thread is still
+inside `init()` finds `_ENFORCER` set, skips the initialization and gets
+the enforcer without its rules. Its `enforce()` refuses a rule the
+enforcer does not know, for example with `PolicyNotAuthorized:
+rule:get_network is disallowed by policy`. `check(...,
+might_not_exist=True)` does the opposite and returns True for a rule
+that is not loaded, and neutron/pecan_wsgi/hooks/policy_enforcement.py
+uses it to decide which attributes a response shows. In the short phase
+in which only some rules are registered, a response can therefore carry
+an attribute its policy hides; that is read from the code and was not
+measured. The window opens once per process, at its first requests, so
+every pod start and every rollout opens it. The neutron-operator runs
+four uWSGI threads per process by default since C5C3/c5c3#1960. In the
+measurement of C5C3/c5c3#2056 the build took 0.17 s in the 29.0.0 image,
+most of it in the stevedore load, and with four threads 600 of 800 first
+requests ended in that `PolicyNotAuthorized`. Upstream master has the
+same `init()`.
+
+Measured on 2026-12-19 without a network and without a configuration
+file: eight threads of a new process call `init()` at the same time, and
+a process counts when one of them got an enforcer whose default rules
+were not all registered yet. That happened in 200 of 200 new processes
+of the 2026.1 image of C5C3/c5c3 main and in 200 of 200 of the 2026.2
+image. With the patch it happened in 0 of 200 new processes of the
+2026.1 image and in 0 of 200 of the 2026.2 image.
+
+The patch builds the enforcer in a local variable, registers and loads
+its rules, and assigns `_ENFORCER` last. A module-level lock,
+`_ENFORCER_LOCK`, lets one thread build while the others wait and then
+return the finished enforcer. A thread that finds `_ENFORCER` set
+returns without taking the lock, so a request after the first pays
+nothing for it. The check is repeated under the lock. A build that
+raises assigns nothing, the `with` statement releases the lock, and the
+exception reaches the caller as before, so the next call builds again.
+`reset()`, `refresh()` and the signature of `init()` stay, so tests that
+set `_ENFORCER` themselves keep working. `refresh()` still clears the
+enforcer under running requests when the configuration is reloaded; that
+is a different window from the one at process start.
+
+Tests: no upstream test runs `init()` from two threads, and the patch
+adds `PolicyInitTestCase` to neutron/tests/unit/test_policy.py. Its
+`setUp` calls `policy.reset()`, because `BaseTestCase.setUp` has built
+an enforcer already, and registers it as a clean-up.
+test_second_thread_gets_the_enforcer_with_its_rules replaces
+`policy.register_rules` with a function that starts a second thread,
+which calls `policy.init()` and reads `policy._ENFORCER`, and waits 0.5
+s for it before it registers the rules. The second thread has to end up
+with the first thread's enforcer, with `create_network` in
+`registered_rules` and in `rules`. Without the change to policy.py the
+thread returns at once with an empty enforcer and the test fails with
+`[(True, True)] != [(False, False)]`.
+test_failed_build_publishes_nothing lets `register_rules` raise
+`RuntimeError` and asserts that the error reaches the caller, that
+`_ENFORCER` stays unset, that the lock is free, and that the next
+`init()` builds an enforcer with the rule registered.
+test_published_enforcer_is_read_without_the_lock holds the lock and
+calls `init()` from a second thread, which has to end within 10 s. The
+other tests of the module, which call `policy.refresh()` and replace
+`init`, pass unchanged.
+
+Proof: test_policy_enforcer_published_patch_applied in
+tests/container-images/verify_neutron.sh (Test 17) runs
+assert_policy_enforcer_published from tests/lib/policy_enforcer.sh,
+which repeats the scenario of the first test in the built image of both
+releases, with the default rules of a configuration parsed without a
+file. It is its own copy, so a change to that test has to be made there
+as well.
+
+The patch needs no operator configuration. The twins
+patches/neutron/2026.1/0001-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+and
+patches/neutron/2026.2/0004-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+change neutron/policy.py the same way: `init()` is the same in 28.0.2
+and 29.0.0. test_policy.py differs between the tags (`tenant_id` and
+`project_id` targets), so each twin is cut from its own tag. The patches
+0001 to 0003 of 2026.2 touch neither file.
+
+Applies to neutron 28.0.2 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/neutron/policy.py b/neutron/policy.py
+index ae55d507d0..ef4f1dc133 100644
+--- a/neutron/policy.py
++++ b/neutron/policy.py
+@@ -18,6 +18,7 @@ import copy
+ import itertools
+ import re
+ import sys
++import threading
+ 
+ from neutron_lib.api import attributes
+ from neutron_lib.api.definitions import network as net_apidef
+@@ -39,6 +40,7 @@ from neutron.common import cache_utils as cache
+ LOG = logging.getLogger(__name__)
+ 
+ _ENFORCER = None
++_ENFORCER_LOCK = threading.Lock()
+ ADMIN_CTX_POLICY = 'context_is_admin'
+ ADVSVC_CTX_POLICY = 'context_is_advsvc'
+ 
+@@ -72,19 +74,31 @@ def init(conf=cfg.CONF, policy_file=None, suppress_deprecation_warnings=False):
+     """Init an instance of the Enforcer class."""
+ 
+     global _ENFORCER
+-    if not _ENFORCER:
+-        _ENFORCER = policy.Enforcer(conf, policy_file=policy_file)
++    if _ENFORCER:
++        return
++
++    # A process with more than one thread can receive its first requests at
++    # the same time. The lock lets one of them build the enforcer, and the
++    # global is assigned last, so that no thread gets an enforcer whose rules
++    # are not registered yet.
++    with _ENFORCER_LOCK:
++        if _ENFORCER:
++            return
++
++        enforcer = policy.Enforcer(conf, policy_file=policy_file)
+         # TODO(slaweq) Explictly disable the warnings for policies
+         # changing their default check_str. During policy-defaults-refresh
+         # work, all the policy defaults have been changed and warning for
+         # each policy started filling the logs limit for various tool.
+         # Once we move to new defaults only world then we can enable these
+         # warning again.
+-        _ENFORCER.suppress_default_change_warnings = True
++        enforcer.suppress_default_change_warnings = True
+         if suppress_deprecation_warnings:
+-            _ENFORCER.suppress_deprecation_warnings = True
+-        register_rules(_ENFORCER)
+-        _ENFORCER.load_rules(True)
++            enforcer.suppress_deprecation_warnings = True
++        register_rules(enforcer)
++        enforcer.load_rules(True)
++
++        _ENFORCER = enforcer
+ 
+ 
+ def refresh(policy_file=None):
+diff --git a/neutron/tests/unit/test_policy.py b/neutron/tests/unit/test_policy.py
+index 0249a0c8ff..07516d3592 100644
+--- a/neutron/tests/unit/test_policy.py
++++ b/neutron/tests/unit/test_policy.py
+@@ -17,6 +17,7 @@
+ 
+ import copy
+ import re
++import threading
+ from unittest import mock
+ 
+ from neutron_lib.api import attributes
+@@ -63,6 +64,77 @@ class PolicyFileTestCase(base.BaseTestCase):
+                           self.target)
+ 
+ 
++class PolicyInitTestCase(base.BaseTestCase):
++    def setUp(self):
++        super().setUp()
++        # BaseTestCase.setUp has initialized the enforcer already.
++        policy.reset()
++        self.addCleanup(policy.reset)
++
++    def test_second_thread_gets_the_enforcer_with_its_rules(self):
++        register_rules = policy.register_rules
++        rule = 'create_network'
++        registered_and_loaded = (True, True)
++        seen = []
++        got = []
++
++        def second_request():
++            policy.init()
++            enforcer = policy._ENFORCER
++            seen.append((rule in enforcer.registered_rules,
++                         rule in enforcer.rules))
++            got.append(enforcer)
++
++        second = threading.Thread(target=second_request)
++
++        def register_rules_while_a_second_thread_asks(enforcer):
++            second.start()
++            # The second thread has to wait for the enforcer this thread is
++            # still building, so the join runs into its timeout. A thread
++            # that does not wait returns an enforcer without rules here.
++            second.join(timeout=0.5)
++            register_rules(enforcer)
++
++        with mock.patch.object(policy, 'register_rules',
++                               register_rules_while_a_second_thread_asks):
++            policy.init()
++            first = policy._ENFORCER
++        second.join(timeout=10)
++
++        self.assertFalse(second.is_alive())
++        self.assertEqual([registered_and_loaded], seen)
++        self.assertEqual([first], got)
++
++    def test_failed_build_publishes_nothing(self):
++        with mock.patch.object(policy, 'register_rules',
++                               side_effect=RuntimeError('boom')):
++            self.assertRaises(RuntimeError, policy.init)
++        self.assertIsNone(policy._ENFORCER)
++        self.assertFalse(policy._ENFORCER_LOCK.locked())
++
++        policy.init()
++        self.assertIn('create_network', policy._ENFORCER.registered_rules)
++
++    def test_published_enforcer_is_read_without_the_lock(self):
++        policy.init()
++        published = policy._ENFORCER
++        seen = []
++
++        def request():
++            policy.init()
++            seen.append(policy._ENFORCER)
++
++        reader = threading.Thread(target=request)
++        with policy._ENFORCER_LOCK:
++            reader.start()
++            reader.join(timeout=10)
++            alive = reader.is_alive()
++        reader.join()
++
++        self.assertFalse(alive)
++        self.assertEqual([published], seen)
++
++
+ class PolicyTestCase(base.BaseTestCase):
+     def setUp(self):
+         super().setUp()

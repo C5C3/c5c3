@@ -204,6 +204,7 @@ jobs:
               - 'patches/neutron/**'
               - 'operators/neutron/api/v1alpha1/catalogs/**'
               - 'tests/container-images/verify_neutron.sh'
+              - 'tests/lib/policy_enforcer.sh'
             svc_cinder:
               - 'images/cinder/**'
               - 'nix/locks/*/cinder/**'
