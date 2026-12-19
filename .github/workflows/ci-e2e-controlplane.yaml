@@ -213,6 +213,7 @@ jobs:
         run: hack/ci-deploy-operator.sh
         env:
           OPERATOR: nova
+          NOVA_WATCH_MARIADB_CHILDREN: "true"
           IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/nova-operator
           NAMESPACE: nova-system
       - name: Deploy c5c3-operator

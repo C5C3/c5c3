@@ -103,6 +103,10 @@
 #                        (operator-library 0.12.0 or later) and fails on any
 #                        other. hack/ci-collect-e2e-coverage.sh reads the
 #                        counters back.
+#   NOVA_WATCH_MARIADB_CHILDREN
+#                      — "true" enables Nova's local MariaDB child watches.
+#                        Ignored for other operators; defaults to false. Do not
+#                        enable for a released image lacking the flag.
 #   KIND_CLUSTER       — The kind cluster whose nodes get the counter
 #                        directory (default: cobaltcore).
 #
@@ -153,6 +157,14 @@ case "${E2E_COVERAGE}" in
   true | false) ;;
   *)
     echo "::error::E2E_COVERAGE='${E2E_COVERAGE}' is not true or false"
+    exit 1
+    ;;
+esac
+NOVA_WATCH_MARIADB_CHILDREN="${NOVA_WATCH_MARIADB_CHILDREN:-false}"
+case "${NOVA_WATCH_MARIADB_CHILDREN}" in
+  true | false) ;;
+  *)
+    echo "::error::NOVA_WATCH_MARIADB_CHILDREN='${NOVA_WATCH_MARIADB_CHILDREN}' is not true or false"
     exit 1
     ;;
 esac
@@ -260,6 +272,9 @@ helm_args=(
   --set "image.tag=${IMAGE_TAG}"
   --set image.pullPolicy=Never
 )
+if [[ "${OPERATOR}" == "nova" ]] && [[ "${NOVA_WATCH_MARIADB_CHILDREN}" == "true" ]]; then
+  helm_args+=(--set-json 'extraArgs=["--watch-mariadb-children=true"]')
+fi
 if [[ "${WITH_PROMETHEUS}" == "true" ]]; then
   helm_args+=(--set "monitoring.serviceMonitor.enabled=true")
 fi

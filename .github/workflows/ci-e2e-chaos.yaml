@@ -626,6 +626,7 @@ jobs:
         run: hack/ci-deploy-operator.sh
         env:
           OPERATOR: nova
+          NOVA_WATCH_MARIADB_CHILDREN: "true"
           IMAGE_REPO: ${{ env.IMAGE_PREFIX }}/nova-operator
           NAMESPACE: nova-system
       # The config sets failFast: true, so on a pull request the first red
