@@ -331,15 +331,25 @@ Result: 1 FAIL" "$(tail -n 3 <<<"$output")"
   printf '%s\n' '## Tested by' 'chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone' >>"$dir/ok.md"
   printf '%s\n' '# A guide' >"$dir/no-prerequisites.md"
   printf '%s\n' '## Prerequisites' 'Nothing to set up.' >"$dir/no-devstack.md"
+  # A code import may name the language after the path, which is no part of
+  # the path.
+  cp "$dir/ok.md" "$dir/import-lang.md"
+  printf '%s\n' '<<< ./ok.md{md}' >>"$dir/import-lang.md"
+  cp "$dir/ok.md" "$dir/dead-import.md"
+  printf '%s\n' '<<< ./missing.patch{diff}' >>"$dir/dead-import.md"
 
   run_gate "$dir"
   assert_eq "the gate exits 1" 1 "$status"
-  assert_eq "each guide is one test, and only the clean one passes" \
-    "not ok $dir/no-devstack.md
+  assert_eq "each guide is one test, and only the clean ones pass" \
+    "not ok $dir/dead-import.md
+not ok $dir/no-devstack.md
 not ok $dir/no-prerequisites.md
 not ok $dir/no-suite.md
 not ok $dir/no-tested-by.md
+ok $dir/import-lang.md
 ok $dir/ok.md" "$(grep -E '^(not )?ok ' <<<"$output" | sed -E 's/ [0-9]+ / /' | LC_ALL=C sort)"
+  assert_contains "a code import of a missing file fails on it, without its language" "$output" \
+    "missing.patch does not exist"
   assert_contains "a guide without Prerequisites fails on it" "$output" \
     "no-prerequisites.md has no '## Prerequisites' heading"
   assert_contains "a guide without a Devstack container fails on it" "$output" \
