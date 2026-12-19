@@ -821,6 +821,75 @@ if seen != [api.NO_VALUE]:
   assert_eq "a request does not read the previous request's cache" "0" "$exit_code"
 }
 
+# --- Test 15: a project clean-up that lost to a concurrent request is retried ---
+test_project_cleanup_retry_patch_applied() {
+  echo "Test: a project clean-up whose transaction raises DBDeadlock is retried"
+  # Proves the image build applied
+  # patches/keystone/<release>/0010-retry-project-clean-up-writes-that-conflict-with-a-concurrent-request.patch
+  # (#2006). A project or domain delete commits the delete of the row first
+  # and then runs clean-up writes, each in a transaction of its own. Upstream
+  # retries none of the five below, so a write conflict with a concurrent
+  # request answers 500 and leaves the rows of the deleted project. Each
+  # method is called once with a first write transaction that raises
+  # DBDeadlock: the patched image opens a second one, an unpatched image lets
+  # the error escape. The sessions are mocked and the retry's wait is patched,
+  # so neither a database nor a configuration file is needed. Stderr is echoed
+  # on failure so the reason is named.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import sys
+from unittest import mock
+
+from oslo_db import exception as db_exc
+
+from keystone.assignment.backends import sql as assignment_sql
+from keystone.common import sql
+from keystone.credential.backends import sql as credential_sql
+from keystone.identity.backends import sql as identity_sql
+from keystone.trust.backends import sql as trust_sql
+
+assignments = object.__new__(assignment_sql.Assignment)
+credentials = object.__new__(credential_sql.Credential)
+trusts = object.__new__(trust_sql.Trust)
+identity = object.__new__(identity_sql.Identity)
+CALLS = (
+    ("delete_project_assignments",
+     lambda: assignments.delete_project_assignments("p")),
+    ("delete_credentials_for_project",
+     lambda: credentials.delete_credentials_for_project("p")),
+    ("delete_trusts_for_project",
+     lambda: trusts.delete_trusts_for_project("p")),
+    ("unset_default_project_id",
+     lambda: identity.unset_default_project_id("p")),
+    ("delete_domain_assignments",
+     lambda: assignments.delete_domain_assignments("d")),
+)
+for name, call in CALLS:
+    attempts = []
+
+    def session_for_write():
+        attempts.append(None)
+        if len(attempts) == 1:
+            raise db_exc.DBDeadlock()
+        return mock.MagicMock()
+
+    with mock.patch.object(sql, "session_for_write", session_for_write), \
+            mock.patch("time.sleep"):
+        try:
+            call()
+        except db_exc.DBDeadlock:
+            sys.exit("%s lets a DBDeadlock escape: the write is not retried"
+                     % name)
+    if len(attempts) != 2:
+        sys.exit("%s opened %d write transactions, want 2"
+                 % (name, len(attempts)))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "every project clean-up is retried after a DBDeadlock" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -852,6 +921,8 @@ echo ""
 test_request_token_per_thread_patch_applied
 echo ""
 test_request_local_cache_patch_applied
+echo ""
+test_project_cleanup_retry_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

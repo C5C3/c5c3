@@ -565,6 +565,86 @@ on `stable/2026.1` as
 [1015602](https://review.opendev.org/c/openstack/keystone/+/1015602). No tag
 carries it yet, and the patches retire once the pinned tag does.
 
+**Source patch:**
+`patches/keystone/2026.1/0010-retry-project-clean-up-writes-that-conflict-with-a-concurrent-request.patch`
+and its 2026.2 twin
+`patches/keystone/2026.2/0010-retry-project-clean-up-writes-that-conflict-with-a-concurrent-request.patch`
+retry five clean-up writes of a project or domain delete that conflict with a
+concurrent request (issue #2006). The twins differ in their `Applies to` line,
+and in the `index` line and the two hunk offsets of
+`keystone/assignment/backends/sql.py`, because keystone 30.0.0 removed a method
+from that file. `DELETE /v3/projects/{id}` and `DELETE /v3/domains/{id}` can
+answer 500 after the project or domain row is already deleted. Upstream
+`_delete_project` in `keystone/resource/core.py` first commits the delete of the
+row. It then deletes the role assignments, the credentials, the trusts and the
+limits of the project, clears it as the default project of its users, and
+invalidates the token cache. A domain delete runs these steps for each project
+of the domain and for the domain itself, and then deletes the grants on the
+domain. Each clean-up writes in a transaction of its own, and only the one for
+the limits has a retry (patch 0007). A write conflict with another request
+therefore ends the delete halfway, and a repeated `DELETE` answers 404 because
+the row is gone. When the clean-up of the grants, the credentials or the trusts
+fails, the ones after it up to the limits do not run, and the rows of all of
+them stay. `unset_default_project_id` runs after the limits, from the event of
+the project delete. When it fails, the users keep the id of the deleted project
+as their default. In both cases the token cache is not invalidated. A failure of
+the last domain clean-up leaves the grants on the domain. Two things trigger the
+conflict. When two Galera members take writes at the same time, as during a
+switch of the primary, the transaction that loses fails with error 1213. The two
+grant clean-ups read every grant of their types, so they also conflict with
+grants on other projects and domains. For the trusts and the default projects
+one writer is enough: on MariaDB 12.3.3 with `innodb_snapshot_isolation=ON` the
+clean-up fails with error 1020 when another request uses a trust of the project,
+when `trust_flush` removes one of its soft-deleted trusts, or when a user with
+this default project logs in for the first time that day. On a server without
+`innodb_snapshot_isolation` (MariaDB 11.4, or the setting `OFF`) these two
+clean-ups fail in another way. When another request deletes such a trust or user
+after the `SELECT`, its `UPDATE` matches no row, and SQLAlchemy raises
+`StaleDataError`. `trust_flush` and the delete of a user with this default
+project do that. The playground cluster (2026.1, keystone 29.0.0) answered two
+project deletes this way on 2026-12-11, while two Galera members took writes. A
+Docker rig with two Galera members (`mariadb:12.3.3`) deleted 300 projects or
+domains per method through the first member while two threads wrote through the
+second. On the published 2026.1 and 2026.2 images, 57 and 47 of the 300 deletes
+failed in `delete_project_assignments`, 10 and 1 in
+`delete_credentials_for_project`, 24 and 19 in `delete_trusts_for_project`, 81
+and 46 in `unset_default_project_id`, and 12 and 13 in
+`delete_domain_assignments`. With the patches no delete failed. Against one
+`mariadb:11.4.13`, a second connection deleted one of two users or trusts of the
+project after the clean-up had read them. Both published images answered
+`StaleDataError`, and the other user or trust still named the deleted project.
+With the patches both deletes returned. The patches put
+`retry_on_write_conflict` of patch 0004 on the grant and credential clean-ups,
+which delete with one bulk `DELETE`. The trust and user clean-ups read rows and
+update them by primary key. They get `retry_on_write_conflict_or_deleted_row`,
+which the patches add beside it, with the same count and waits, and it retries
+`StaleDataError` as well. The decorator of patch 0004 stays as it is, so the
+writes of the patches 0004 and 0007 do not retry `StaleDataError`. A retry opens
+a new transaction and works on the rows as committed. It also deletes a grant or
+credential and clears a default project that another request created meanwhile,
+and it keeps the `remaining_uses` or `last_active_at` that another request
+wrote. The waits, the log lines and, apart from `StaleDataError`, the retried
+errors are those of patch 0004 above. The waits between the attempts of one
+clean-up total 6.55 s at most. A project delete runs five clean-ups with this
+retry, the four for a project above and `delete_limits_for_project` of patch
+0007, so its waits total 32.75 s at most. A domain delete waits up to that sum
+for each project of the domain and once more for the domain itself, plus 6.55 s
+for `delete_domain_assignments`. The request holds one uWSGI thread throughout.
+When the retries run out, the request answers 500 and leaves the state described
+above. An attempt can also wait for a row lock. The two grant clean-ups and the
+credential clean-up also wait for uncommitted writes of other projects. A lock
+wait that ends with error 1205 is retried, so the lock waits and the waits
+between the attempts of one clean-up can add up to eleven times the lock wait
+timeout plus 6.55 s (556.55 s at the default of 50 s). The paragraph of patch
+0007 above says when a lock wait ends that way, and what the client sees. No
+existing upstream test moves; the patches add the class `SqlProjectCleanup` with
+twenty-four tests to `keystone/tests/unit/test_backend_sql.py`.
+`test_project_cleanup_retry_patch_applied` in
+`tests/container-images/verify_keystone.sh` makes the first write transaction of
+each method raise `DBDeadlock` in the built image and asserts that the method
+opens a second one. The patches need no operator configuration. Upstream status:
+not yet proposed.
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock
