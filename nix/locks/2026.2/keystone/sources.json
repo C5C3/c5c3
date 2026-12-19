@@ -13,6 +13,7 @@
     "patches/keystone/2026.2/0007-retry-limit-writes-that-conflict-with-a-concurrent-request.patch",
     "patches/keystone/2026.2/0008-keep-the-validated-token-of-a-request-per-thread.patch",
     "patches/keystone/2026.2/0009-clear-the-request-local-cache-when-a-request-starts.patch",
-    "patches/keystone/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch"
+    "patches/keystone/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch",
+    "patches/keystone/2026.2/0011-filter-projects-by-tag-with-one-query-and-read-only-their-ids.patch"
   ]
 }

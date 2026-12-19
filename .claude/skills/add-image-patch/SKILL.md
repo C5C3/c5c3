@@ -21,12 +21,12 @@ A downstream patch changes the upstream source **before** it is installed
 into the service image. It is the last resort: a fix in the operator, a
 config option, or a newer upstream tag is always preferable, because every
 patch has to be carried through every Renovate tag bump until upstream ships
-it. The repository carries eighty-six today
+it. The repository carries eighty-eight today
 (barbican 0001–0011 for 2026.1 and 0001–0010 for 2026.2,
 cinder 0001–0010 for 2026.1 and 0001–0009 for 2026.2,
 neutron 0001 for 2026.1 and 0001–0004 for 2026.2,
 nova 0001–0006 for 2026.1 and 0001–0005 for 2026.2,
-glance 0001, horizon 0001–0004 and keystone 0001–0010 per release);
+glance 0001, horizon 0001–0004 and keystone 0001–0011 per release);
 `check-image-patches.sh` lists them.
 
 ## How a patch reaches an image
