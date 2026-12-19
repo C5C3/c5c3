@@ -5,11 +5,12 @@
 
 # Verify the shape of .github/workflows/custom-image.yaml, the nightly that
 # builds the custom keystone images of
-# docs/guides/build-a-custom-service-image.md and
-# docs/guides/add-a-private-ca-to-a-service-image.md and deploys them on the
-# Quick Start (ControlPlane):
+# docs/guides/build-a-custom-service-image.md,
+# docs/guides/add-a-private-ca-to-a-service-image.md and
+# docs/guides/carry-a-source-patch-on-a-service-image.md and deploys them on
+# the Quick Start (ControlPlane):
 #   - the triggers (a 04:30 UTC schedule, workflow_dispatch, and pull_request
-#     on the workflow, the examples, the three guides, the registry suite, the
+#     on the workflow, the examples, the four guides, the registry suite, the
 #     scripts the flow runs, the helpers of tests/lib/ that verify_keystone.sh
 #     sources and none other, and the build inputs of the keystone image of
 #     2026.1), top-level permissions of contents: read alone, a concurrency
@@ -17,12 +18,15 @@
 #     the shell of every run step, KIND_CLUSTER and no kind pin of its own,
 #     no operator path or GHCR login of its own;
 #   - job build: the fork guard, ubuntu-latest, a 120-minute wall, no
-#     permissions of its own, fail-fast: false with the constraint-override
-#     and the private-ca rows, and its thirteen steps in order with the
-#     guide's commands; the lock steps and the version proof run only on a
-#     row with a distribution, the CA proof only on the private-ca row; the
-#     image and the example's stand-in/ are uploaded for one day, and no
-#     step may fail without failing the job;
+#     permissions of its own, fail-fast: false with the constraint-override,
+#     the private-ca and the source-patch rows, and its fifteen steps in
+#     order with the guide's commands; the lock is regenerated on a row with
+#     a distribution or a patch, the lock check and the version proof run
+#     only on a row with a distribution, the CA proof only on the private-ca
+#     row, the check that the lock lists the patch last only on a row with a
+#     patch, and the patch proof only on the source-patch row; the image and
+#     the example's stand-in/ are uploaded for one day, and no step may fail
+#     without failing the job;
 #   - job e2e: after build, the fork guard, self-hosted, a 75-minute wall,
 #     the matrix of build, its ten steps in order, with WITH_CONTROLPLANE
 #     and WITH_CONTROLPLANE_CR as the only env of the infrastructure step,
@@ -73,13 +77,29 @@ MATRIX="    strategy:
           - example: private-ca
             service: keystone
             release: \"2026.1\"
-            tag: 2026.1-ca1"
+            tag: 2026.1-ca1
+          - example: source-patch
+            service: keystone
+            release: \"2026.1\"
+            tag: 2026.1-patch1
+            patch: 9001-say-which-option-domain-config-upload-lacks.patch"
 # The if: of the steps that read the distribution of a row.
 WITH_DISTRIBUTION="        if: matrix.distribution != ''"
+# The if: of the step that regenerates the lock.
+WITH_DISTRIBUTION_OR_PATCH="        if: matrix.distribution != '' || matrix.patch != ''"
+# The if: of the step that reads the patch of a row.
+WITH_PATCH="        if: matrix.patch != ''"
+# The message of the demo patch of tests/e2e-custom-image/source-patch/.
+PATCH_MESSAGE="No domain configuration chosen: pass --all for every file, or --domain-name for the file of one domain"
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+# step_if <step block> — the if: line of the step, empty when it has none.
+step_if() {
+  grep -E '^        if: ' <<<"$1" || true
+}
 
 # verify_keystone_helpers — the files of tests/lib/ that verify_keystone.sh
 # sources, in its order, as entries of the paths filter. No other step of the
@@ -106,6 +126,7 @@ check_triggers() {
       - 'docs/guides/build-a-custom-service-image.md'
       - 'docs/guides/run-a-custom-service-image.md'
       - 'docs/guides/add-a-private-ca-to-a-service-image.md'
+      - 'docs/guides/carry-a-source-patch-on-a-service-image.md'
       - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
@@ -161,20 +182,22 @@ check_build_job() {
   assert_contains "it runs on ubuntu-latest" "$job" "    runs-on: ubuntu-latest"
   assert_contains "its wall is 120 minutes" "$job" "    timeout-minutes: 120"
   assert_not_contains "it widens no permission of the top level" "$job" "    permissions:"
-  assert_contains "its matrix holds both examples and lets each row run to its end" "$job" "$MATRIX"
+  assert_contains "its matrix holds the three examples and lets each row run to its end" "$job" "$MATRIX"
   assert_not_contains "no step may fail without failing the job" "$job" "continue-on-error"
-  assert_eq "its thirteen steps, in order" \
+  assert_eq "its fifteen steps, in order" \
     "actions/checkout
 cachix/install-nix-action
 Apply the example
 Regenerate the lock
 Check the lock
+Check the lock lists the patch
 Build and load the image
 Verify the image contract
 Check the option catalog
 Run the unit tests
 Prove the change in the image
 Prove the CA in the image
+Prove the patch in the image
 Tag and save the image
 Upload the image" "$(step_heads "$wf" build)"
 
@@ -190,13 +213,14 @@ Upload the image" "$(step_heads "$wf" build)"
   assert_contains "and the change is staged for the flake" "$step" "git add -A"
 
   step="$(CI_YAML="$wf" job_step build "Regenerate the lock")"
-  assert_contains "the lock is regenerated on a row with a distribution" "$step" "$WITH_DISTRIBUTION"
+  assert_eq "the lock is regenerated on a row with a distribution or a patch" \
+    "$WITH_DISTRIBUTION_OR_PATCH" "$(step_if "$step")"
   assert_contains "in the lock-tools shell" "$step" \
     'nix develop .#lock-tools --command bash hack/nix-lock.sh "$MATRIX_SERVICE" "$MATRIX_RELEASE"'
   assert_contains "and staged" "$step" "git add -A"
 
   step="$(CI_YAML="$wf" job_step build "Check the lock")"
-  assert_contains "the lock is checked on a row with a distribution" "$step" "$WITH_DISTRIBUTION"
+  assert_eq "the lock is checked on a row with a distribution" "$WITH_DISTRIBUTION" "$(step_if "$step")"
   assert_contains "the check reads the uv.lock of the service and release" "$step" \
     '"nix/locks/${MATRIX_RELEASE}/${MATRIX_SERVICE}/uv.lock"'
   assert_contains "and fails unless it pins the example's version" "$step" \
@@ -220,15 +244,15 @@ Upload the image" "$(step_heads "$wf" build)"
     'nix build ".#checks.x86_64-linux.${MATRIX_SERVICE}-${MATRIX_RELEASE//./_}-tests" --print-build-logs'
 
   step="$(CI_YAML="$wf" job_step build "Prove the change in the image")"
-  assert_contains "the version is proved on a row with a distribution" "$step" "$WITH_DISTRIBUTION"
+  assert_eq "the version is proved on a row with a distribution" "$WITH_DISTRIBUTION" "$(step_if "$step")"
   assert_contains "the proof reads the distribution's version in the image" "$step" \
     "python -c \"import importlib.metadata as m; print(m.version('\${MATRIX_DISTRIBUTION}'))\""
   assert_contains "and fails on another version" "$step" \
     '::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} carries ${MATRIX_DISTRIBUTION} ${got}, not ${MATRIX_VERSION}'
 
   step="$(CI_YAML="$wf" job_step build "Prove the CA in the image")"
-  assert_contains "the CA is proved on the private-ca row only" "$step" \
-    "        if: matrix.example == 'private-ca'"
+  assert_eq "the CA is proved on the private-ca row only" \
+    "        if: matrix.example == 'private-ca'" "$(step_if "$step")"
   assert_contains "with stores.py in the image and the CA file on stdin" "$step" \
     'docker run --rm -i "${MATRIX_SERVICE}:${MATRIX_RELEASE}" \
             python -c "$(cat tests/e2e-custom-image/private-ca/stores.py)" <nix/extra-ca-certificates.crt; then'
@@ -250,6 +274,39 @@ Upload the image" "$(step_heads "$wf" build)"
             tests/e2e-custom-image/${{ matrix.example }}/stand-in/'
   assert_contains "kept one day" "$step" "retention-days: 1"
   assert_contains "and an upload without the file fails" "$step" "if-no-files-found: error"
+}
+
+# check_patch_steps — on a row with a patch, the regenerated lock lists the
+# patch last, and on the source-patch row message.py prints the message of
+# the patch in the image.
+check_patch_steps() {
+  local wf="$1" step
+  step="$(CI_YAML="$wf" job_step build "Check the lock lists the patch")"
+  assert_eq "the lock is read on a row with a patch" "$WITH_PATCH" "$(step_if "$step")"
+  assert_eq "with the service, the release and the patch of the row as env" \
+    '          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+          MATRIX_PATCH: ${{ matrix.patch }}' "$(step_env "$wf" build "Check the lock lists the patch")"
+  assert_contains "the check wants the patch under patches/<service>/<release>/" "$step" \
+    'want="patches/${MATRIX_SERVICE}/${MATRIX_RELEASE}/${MATRIX_PATCH}"'
+  assert_contains "as the last entry of patches in the sources.json of the lock" "$step" \
+    "got=\"\$(jq -r '.patches[-1]' \"nix/locks/\${MATRIX_RELEASE}/\${MATRIX_SERVICE}/sources.json\")\""
+  assert_contains "and fails on another value" "$step" \
+    '::error::the regenerated lock does not list ${want} last'
+
+  step="$(CI_YAML="$wf" job_step build "Prove the patch in the image")"
+  assert_eq "the patch is proved on the source-patch row only" \
+    "        if: matrix.example == 'source-patch'" "$(step_if "$step")"
+  assert_eq "with the service, the release and the patch message as env" \
+    "          MATRIX_SERVICE: \${{ matrix.service }}
+          MATRIX_RELEASE: \${{ matrix.release }}
+          PATCH_MESSAGE: \"$PATCH_MESSAGE\"" "$(step_env "$wf" build "Prove the patch in the image")"
+  assert_contains "the proof runs message.py of the example in the image" "$step" \
+    'got="$(docker run --rm "${MATRIX_SERVICE}:${MATRIX_RELEASE}" \
+            python -c "$(cat tests/e2e-custom-image/source-patch/message.py)")"'
+  assert_contains "compares its stdout with the patch message" "$step" 'if [ "$got" != "$PATCH_MESSAGE" ]; then'
+  assert_contains "and fails on another message" "$step" \
+    "::error::\${MATRIX_SERVICE}:\${MATRIX_RELEASE} prints '\${got}', not the message of the patch"
 }
 
 check_e2e_job() {
@@ -380,6 +437,10 @@ $REPORT_STEP" "$(step_heads "$wf" report)"
 
 @test "job build runs the guide's flow and uploads the image" {
   check_build_job "$WORKFLOW"
+}
+
+@test "job build checks the lock on a row with a patch and proves the patch on the source-patch row" {
+  check_patch_steps "$WORKFLOW"
 }
 
 @test "job e2e deploys the image on the Quick Start (ControlPlane)" {
