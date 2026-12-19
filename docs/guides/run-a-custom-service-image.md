@@ -332,6 +332,9 @@ The last command prints the lines that [Verification](#verification) describes.
 
 - [Build a Custom OpenStack Service Image](./build-a-custom-service-image.md):
   the image this guide publishes.
+- [Add a Private CA to an OpenStack Service Image](./add-a-private-ca-to-a-service-image.md)
+  and [Carry a Source Patch on an OpenStack Service Image](./carry-a-source-patch-on-a-service-image.md):
+  two more changes a branch makes to the image before it publishes it.
 - [Keystone CRD `ImageSpec`](../reference/keystone/keystone-crd.md#imagespec):
   the image reference, its three forms and its pull policy.
 - [Pinning the Image by Digest](../reference/keystone/keystone-upgrade-flow.md#pinning-the-image-by-digest):
