@@ -24,6 +24,8 @@ source "$SCRIPT_DIR/../lib/build_tools.sh"
 source "$SCRIPT_DIR/../lib/castellan.sh"
 # shellcheck source=tests/lib/ceph_bindings.sh
 source "$SCRIPT_DIR/../lib/ceph_bindings.sh"
+# shellcheck source=tests/lib/policy_enforcer.sh
+source "$SCRIPT_DIR/../lib/policy_enforcer.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -913,6 +915,17 @@ test_castellan_barbican_session_bounded() {
   assert_castellan_barbican_session_bounded
 }
 
+# --- Test 18: a second thread gets the policy enforcer with its rules ---
+test_policy_enforcer_published_patch_applied() {
+  echo "Test: a thread that asks during the build of the policy enforcer gets its rules"
+  # Proves the image build applied
+  # patches/cinder/2026.1/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+  # or patches/cinder/2026.2/0009-publish-the-policy-enforcer-after-its-rules-are-registered.patch.
+  # Every RequestContext calls policy.init(), and authorize() on an enforcer
+  # without its rules raises PolicyNotRegistered.
+  assert_policy_enforcer_published cinder volume:create
+}
+
 # --- Run all tests ---
 echo "=== cinder container verification tests ==="
 echo "Image: $IMAGE"
@@ -960,6 +973,8 @@ echo ""
 test_state_directories
 echo ""
 test_castellan_barbican_session_bounded
+echo ""
+test_policy_enforcer_published_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

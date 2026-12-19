@@ -1,0 +1,224 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Publish the policy enforcer after its rules are registered
+
+`init()` (cinder/policy.py) assigns the module's `_ENFORCER` as soon as
+`policy.Enforcer(...)` returns, and only then calls `register_rules()`
+and `load_rules()` on it. Every request reaches it: the constructor of
+`RequestContext` (cinder/context.py) calls `policy.check_is_admin`, and
+`enforce`, `authorize`, `set_rules` and `get_enforcer` call `init()` as
+well. In a uWSGI process with more than one thread, a request that
+arrives while another thread is still inside `init()` finds `_ENFORCER`
+set, skips the initialization and gets the enforcer without its rules.
+Its `authorize()` then raises `PolicyNotRegistered`, and its `enforce()`
+refuses a rule it does not know. The window opens once per process, at
+its first requests, so every pod start and every rollout opens it. The
+cinder-operator runs four uWSGI threads per process by default since
+C5C3/c5c3#1960. In the 2026.1 image, eight threads that each built a
+`RequestContext` and authorized `volume:get_all` at the same time got an
+incomplete enforcer in 47 of 200 new processes in the measurement of
+C5C3/c5c3#2056, and one of the 1600 requests raised
+`PolicyNotRegistered: Policy volume:get_all has not been registered`.
+Upstream master has the same `init()`.
+
+Measured on 2026-12-19 without a network and without a configuration
+file: eight threads of a new process call `init()` at the same time, and
+a process counts when one of them got an enforcer whose default rules
+were not all registered yet. That happened in 24 of 200 new processes of
+the 2026.1 image of C5C3/c5c3 main and in 57 of 200 of the 2026.2 image.
+With the patch it happened in 0 of 200 new processes of the 2026.1 image
+and in 0 of 200 of the 2026.2 image.
+
+The patch builds the enforcer in a local variable, registers and loads
+its rules, and assigns `_ENFORCER` last. A module-level lock,
+`_ENFORCER_LOCK`, lets one thread build while the others wait and then
+return the finished enforcer. A thread that finds `_ENFORCER` set
+returns without taking the lock, so a request after the first pays
+nothing for it. The check is repeated under the lock. A build that
+raises assigns nothing, the `with` statement releases the lock, and the
+exception reaches the caller as before, so the next call builds again.
+`reset()` and the signature of `init()` stay, so tests that set
+`_ENFORCER` themselves keep working. The eventlet services (cinder/cmd/)
+monkey-patch before they import cinder/policy.py, so the lock is a green
+lock there.
+
+Tests: no upstream test runs `init()` from two threads, and the patch
+adds `PolicyInitTestCase` to cinder/tests/unit/test_policy.py. Its
+`setUp` calls `policy.reset()` and registers it as a clean-up.
+test_second_thread_gets_the_enforcer_with_its_rules replaces
+`policy.register_rules` with a function that starts a second thread,
+which calls `policy.init()` and reads `policy._ENFORCER`, and waits 0.5
+s for it before it registers the rules. The second thread has to end up
+with the first thread's enforcer, with `volume:create` in
+`registered_rules` and in `rules`. Without the change to policy.py the
+thread returns at once with an empty enforcer and the test fails with
+`[(True, True)] != [(False, False)]`.
+test_failed_build_publishes_nothing lets `register_rules` raise
+`RuntimeError` and asserts that the error reaches the caller, that
+`_ENFORCER` stays unset, that the lock is free, and that the next
+`init()` builds an enforcer with the rule registered.
+test_published_enforcer_is_read_without_the_lock holds the lock and
+calls `init()` from a second thread, which has to end within 10 s. The
+other tests of the module, which call `policy.reset()` and
+`policy.init()`, pass unchanged.
+
+Proof: test_policy_enforcer_published_patch_applied in
+tests/container-images/verify_cinder.sh (Test 18) runs
+assert_policy_enforcer_published from tests/lib/policy_enforcer.sh,
+which repeats the scenario of the first test in the built image, with
+the default rules of a configuration parsed without a file. It is its
+own copy, so a change to that test has to be made there as well.
+
+The patch needs no operator configuration. The twins
+patches/cinder/2026.1/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+and
+patches/cinder/2026.2/0009-publish-the-policy-enforcer-after-its-rules-are-registered.patch
+change `init()` the same way. 28.3.0 passes
+`fallback_to_json_file=False` to `policy.Enforcer` and 29.3.0 does not,
+and the `policy_opts` block above `_ENFORCER` differs, so the hunks
+differ in their context and line numbers. Each twin is cut from its own
+tag.
+
+Applies to cinder 28.3.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/cinder/policy.py b/cinder/policy.py
+index 54df7d409..5a9c3a9c2 100644
+--- a/cinder/policy.py
++++ b/cinder/policy.py
+@@ -16,6 +16,7 @@
+ """Policy Engine For Cinder"""
+ 
+ import sys
++import threading
+ import typing
+ from typing import Optional, Type
+ 
+@@ -42,6 +43,7 @@ policy_opts.set_defaults(
+     enforce_new_defaults=False)
+ 
+ _ENFORCER: Optional[policy.Enforcer] = None
++_ENFORCER_LOCK = threading.Lock()
+ 
+ 
+ def reset() -> None:
+@@ -60,13 +62,21 @@ def init(use_conf=True,
+ 
+     global _ENFORCER
+     if not _ENFORCER:
+-        _ENFORCER = policy.Enforcer(
+-            CONF,
+-            use_conf=use_conf,
+-            fallback_to_json_file=False)
+-        _ENFORCER.suppress_deprecation_warnings = suppress_deprecation_warnings
+-        register_rules(_ENFORCER)
+-        _ENFORCER.load_rules()
++        # A process with more than one thread can receive its first requests
++        # at the same time. The lock lets one of them build the enforcer, and
++        # the global is assigned last, so that no thread gets an enforcer
++        # whose rules are not registered yet.
++        with _ENFORCER_LOCK:
++            if not _ENFORCER:
++                enforcer = policy.Enforcer(
++                    CONF,
++                    use_conf=use_conf,
++                    fallback_to_json_file=False)
++                enforcer.suppress_deprecation_warnings = (
++                    suppress_deprecation_warnings)
++                register_rules(enforcer)
++                enforcer.load_rules()
++                _ENFORCER = enforcer
+ 
+     _ENFORCER = typing.cast(policy.Enforcer, _ENFORCER)
+ 
+diff --git a/cinder/tests/unit/test_policy.py b/cinder/tests/unit/test_policy.py
+index 41b16c664..681b26ac4 100644
+--- a/cinder/tests/unit/test_policy.py
++++ b/cinder/tests/unit/test_policy.py
+@@ -13,6 +13,7 @@
+ #    License for the specific language governing permissions and limitations
+ #    under the License.
+ import os.path
++import threading
+ from unittest import mock
+ 
+ from oslo_config import cfg
+@@ -58,6 +59,76 @@ class PolicyFileTestCase(test.TestCase):
+                               self.context, action, self.target)
+ 
+ 
++class PolicyInitTestCase(test.TestCase):
++
++    def setUp(self):
++        super(PolicyInitTestCase, self).setUp()
++        policy.reset()
++        self.addCleanup(policy.reset)
++
++    def test_second_thread_gets_the_enforcer_with_its_rules(self):
++        register_rules = policy.register_rules
++        rule = 'volume:create'
++        seen = []
++        got = []
++
++        def second_request():
++            policy.init()
++            enforcer = policy._ENFORCER
++            seen.append((rule in enforcer.registered_rules,
++                         rule in enforcer.rules))
++            got.append(enforcer)
++
++        second = threading.Thread(target=second_request)
++
++        def register_rules_while_a_second_thread_asks(enforcer):
++            second.start()
++            # The second thread has to wait for the enforcer this thread is
++            # still building, so the join runs into its timeout. A thread
++            # that does not wait returns an enforcer without rules here.
++            second.join(timeout=0.5)
++            register_rules(enforcer)
++
++        with mock.patch.object(policy, 'register_rules',
++                               register_rules_while_a_second_thread_asks):
++            policy.init()
++            first = policy._ENFORCER
++        second.join(timeout=10)
++
++        self.assertFalse(second.is_alive())
++        self.assertEqual([(True, True)], seen)
++        self.assertEqual([first], got)
++
++    def test_failed_build_publishes_nothing(self):
++        with mock.patch.object(policy, 'register_rules',
++                               side_effect=RuntimeError('boom')):
++            self.assertRaises(RuntimeError, policy.init)
++        self.assertIsNone(policy._ENFORCER)
++        self.assertFalse(policy._ENFORCER_LOCK.locked())
++
++        policy.init()
++        self.assertIn('volume:create', policy._ENFORCER.registered_rules)
++
++    def test_published_enforcer_is_read_without_the_lock(self):
++        policy.init()
++        published = policy._ENFORCER
++        seen = []
++
++        def request():
++            policy.init()
++            seen.append(policy._ENFORCER)
++
++        reader = threading.Thread(target=request)
++        with policy._ENFORCER_LOCK:
++            reader.start()
++            reader.join(timeout=10)
++            alive = reader.is_alive()
++        reader.join()
++
++        self.assertFalse(alive)
++        self.assertEqual([published], seen)
++
++
+ class PolicyTestCase(test.TestCase):
+ 
+     def setUp(self):

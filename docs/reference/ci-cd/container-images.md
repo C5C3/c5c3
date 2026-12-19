@@ -2158,6 +2158,33 @@ the option set and unset. `tests/container-images/verify_cinder.sh` drives
 `_keystone_client` against the built image with `http_connect_timeout = 7` and
 with the option unset. Upstream status: not yet proposed.
 
+`patches/cinder/2026.1/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch`
+and its 2026.2 twin
+`patches/cinder/2026.2/0009-publish-the-policy-enforcer-after-its-rules-are-registered.patch`
+make `init()` in `cinder/policy.py` assign the policy enforcer to the module
+only after its rules are registered and loaded. Every request reaches `init()`,
+because the constructor of `RequestContext` calls `policy.check_is_admin`.
+Upstream assigns `_ENFORCER` as soon as the enforcer object exists, so with
+several uWSGI threads per process a request that arrives during the build gets
+the enforcer without its rules, and `authorize()` raises `PolicyNotRegistered:
+Policy volume:get_all has not been registered`. In a new process without a
+network and without a configuration file, eight threads that called `init()` at
+the same time got an enforcer with missing rules in 24 of 200 processes of the
+2026.1 image of `main` and in 57 of 200 of the 2026.2 image. The patches build
+the enforcer in a local variable under a lock, register and load its rules, and
+assign `_ENFORCER` last. A thread that finds `_ENFORCER` set does not take the
+lock, and a build that raises publishes nothing and frees the lock. With the
+patches, none of 200 new processes got an incomplete enforcer, in either image.
+28.3.0 passes `fallback_to_json_file=False` to the enforcer and 29.3.0 does not,
+so the twins differ in context. No upstream test moves. The patches add
+`PolicyInitTestCase` to `cinder/tests/unit/test_policy.py` with the three tests
+of the [keystone](#keystone) patch. `test_policy_enforcer_published_patch_applied`
+in `verify_cinder.sh` runs `assert_policy_enforcer_published` from
+`tests/lib/policy_enforcer.sh`, which repeats the scenario of the first of them
+in the built image. It is its own copy, so a change to the unit test has to be
+made there as well. The patches need no operator configuration. Upstream status:
+not yet proposed.
+
 **Readiness probe:** `images/cinder/cinder-amqp-ready` is the exec readiness
 probe of the cinder-scheduler, cinder-volume and cinder-backup processes
 (decision D2 of issue #979). None of the three serves an HTTP port, so
@@ -2224,7 +2251,7 @@ the first run of the 29.0.0 suite counted 19,003 tests with no failure (18,984
 passed, 19 skipped).
 
 **Image contract check:** `tests/container-images/verify_cinder.sh` is the
-hard gate. Its 16 test functions cover `cinder-manage --version` and
+hard gate. Its 23 test functions cover `cinder-manage --version` and
 `cinder-status --help`, the importability of `cinder` and of `cinder.wsgi.wsgi`
 together with the driver and backend libraries (`os_brick`, castellan's
 Barbican key manager, `boto3`, `tooz`, `taskflow`, `oslo_privsep`), the four
@@ -2259,7 +2286,10 @@ manager (`CreateVolumeFromSpecTask._create_from_image_cache_or_download`) and
 `False`. The remaining tests check non-root execution, the absence of build
 tools, that uwsgi runs and imports `cinder`, and the five state directories,
 empty and owned by
-42424 along with their parent. The WSGI check
+42424 along with their parent. The last test lets a second thread call
+`policy.init()` while the first registers the rules, and fails unless the
+second gets the first thread's enforcer with `volume:create` registered and
+loaded. The WSGI check
 inspects `cinder.wsgi.api` instead of
 importing it: an import runs `initialize_application()` at module level and
 dies with `oslo_service.wsgi.ConfigNotFound` in a bare image. So it pairs
