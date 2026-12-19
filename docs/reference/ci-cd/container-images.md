@@ -898,7 +898,10 @@ and `rbd` resolve. The cinder image carries the same two modules.
 `pkgs.applyPatches` to the fetched source before the venv and the unit tests
 are built from it. Adding or retiring a patch is followed by `make nix-lock`;
 `nix-lock-check` fails until the lock names the new set. A patch keeps its
-`Applies-to` line and its assertion in the verify script.
+`Applies-to` line and its assertion in the verify script. A downstream branch
+numbers its own patches from `9001`, so they apply after every patch of the
+project, which stays below `9000`
+([Carry a Source Patch on an OpenStack Service Image](../../guides/carry-a-source-patch-on-a-service-image.md)).
 
 **Source patch:**
 `patches/glance/2026.1/0001-normalize-scheme-prefixed-s3-host-in-location-repair.patch`

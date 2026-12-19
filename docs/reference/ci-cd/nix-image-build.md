@@ -906,6 +906,11 @@ service images, tempest, backup-shifter, keystone-federation-proxy and ovn.
 The `certifi` change reaches every venv that holds `certifi`. The images of
 `nix/lib/static-image.nix` and the operator images stay as they are.
 
+A downstream branch numbers its source patches from `9001` in
+`patches/<service>/<release>/`, so they apply after the patches of the
+project, which stay below `9000`
+([Carry a Source Patch on an OpenStack Service Image](../../guides/carry-a-source-patch-on-a-service-image.md)).
+
 ## Renovate
 
 Renovate's `nix` manager re-locks the five inputs of `flake.lock` through
