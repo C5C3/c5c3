@@ -10,23 +10,28 @@ name: Custom image
 # of the matrix is one worked example under tests/e2e-custom-image/<example>/,
 # with an apply.sh that makes the change and a Chainsaw suite that deploys
 # the image. The constraint-override row is the example of that guide, the
-# private-ca row the one of docs/guides/add-a-private-ca-to-a-service-image.md.
+# private-ca row the one of docs/guides/add-a-private-ca-to-a-service-image.md,
+# and the source-patch row the one of
+# docs/guides/carry-a-source-patch-on-a-service-image.md.
 #
 # The build job runs the guide's commands on a GitHub-hosted runner, with the
 # Nix setup of the nix-lock-check job of build-images.yaml. It does not reuse
 # the unprivileged nixos/nix container of build-e2e-images, because
-# hack/nix-lock.sh has never run there. On a row with a distribution it
-# regenerates the lock, checks that the lock pins the example's version, and
-# after the build proves the version in the image; the private-ca row moves
-# no Python distribution and proves the CA in both CA stores of the image
-# with the example's stores.py instead. Every row builds the image, runs the
-# image contract check, the option catalog check and the upstream unit
-# tests, and hands the image tagged localhost/<service>:<tag> to the e2e job
-# as an artifact kept one day. The artifact also carries the example's
-# stand-in/, which the private-ca suite needs: the certificate and key of a
-# throwaway endpoint whose CA the image trusts. The key of that CA is gone
-# when stand-in.sh ends. A lock regeneration or a check that fails fails
-# the job before the upload, and the e2e job does not run.
+# hack/nix-lock.sh has never run there. On a row with a distribution or a
+# patch it regenerates the lock. With a distribution it checks that the lock
+# pins the example's version and after the build proves the version in the
+# image. With a patch it checks that sources.json of the lock lists the
+# example's patch last. The source-patch row proves its patch after the build
+# with the example's message.py. The private-ca row moves no Python
+# distribution and proves the CA in both CA stores of the image with the
+# example's stores.py instead. Every row builds the image, runs the image
+# contract check, the option catalog check and the upstream unit tests, and
+# hands the image tagged localhost/<service>:<tag> to the e2e job as an
+# artifact kept one day. The artifact also carries the example's stand-in/,
+# which the private-ca suite needs: the certificate and key of a throwaway
+# endpoint whose CA the image trusts. The key of that CA is gone when
+# stand-in.sh ends. A lock regeneration or a check that fails fails the job
+# before the upload, and the e2e job does not run.
 #
 # Both jobs set fail-fast: false, so a red row cancels no other row. The e2e
 # job still starts only after every build row is green.
@@ -58,7 +63,7 @@ name: Custom image
 # reports.
 #
 # The pull_request trigger runs the flow for a change to the workflow, the
-# examples, the registry suite, the three guides, the scripts it runs, or a
+# examples, the registry suite, the four guides, the scripts it runs, or a
 # build input of the keystone image of 2026.1, so a change that breaks a
 # fork turns its own pull request red and updates the guide and the example
 # in the same pull request. A fork's pull request does not run the jobs.
@@ -80,6 +85,7 @@ name: Custom image
       - 'docs/guides/build-a-custom-service-image.md'
       - 'docs/guides/run-a-custom-service-image.md'
       - 'docs/guides/add-a-private-ca-to-a-service-image.md'
+      - 'docs/guides/carry-a-source-patch-on-a-service-image.md'
       - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
@@ -139,6 +145,11 @@ jobs:
             service: keystone
             release: "2026.1"
             tag: 2026.1-ca1
+          - example: source-patch
+            service: keystone
+            release: "2026.1"
+            tag: 2026.1-patch1
+            patch: 9001-say-which-option-domain-config-upload-lacks.patch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -155,7 +166,7 @@ jobs:
           bash "tests/e2e-custom-image/${MATRIX_EXAMPLE}/apply.sh"
           git add -A
       - name: Regenerate the lock
-        if: matrix.distribution != ''
+        if: matrix.distribution != '' || matrix.patch != ''
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
           MATRIX_RELEASE: ${{ matrix.release }}
@@ -177,6 +188,22 @@ jobs:
             exit 1
           fi
           echo "nix/locks/${MATRIX_RELEASE}/${MATRIX_SERVICE}/uv.lock pins ${MATRIX_DISTRIBUTION} ${MATRIX_VERSION}"
+      # hack/nix-lock.sh lists the patches of the service and release in glob
+      # order, so the example's patch, numbered from 9001, comes last.
+      - name: Check the lock lists the patch
+        if: matrix.patch != ''
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+          MATRIX_PATCH: ${{ matrix.patch }}
+        run: |
+          want="patches/${MATRIX_SERVICE}/${MATRIX_RELEASE}/${MATRIX_PATCH}"
+          got="$(jq -r '.patches[-1]' "nix/locks/${MATRIX_RELEASE}/${MATRIX_SERVICE}/sources.json")"
+          if [ "$got" != "$want" ]; then
+            echo "::error::the regenerated lock does not list ${want} last"
+            exit 1
+          fi
+          echo "nix/locks/${MATRIX_RELEASE}/${MATRIX_SERVICE}/sources.json lists ${want} last"
       - name: Build and load the image
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
@@ -228,6 +255,23 @@ jobs:
             echo "::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} does not carry nix/extra-ca-certificates.crt in both CA stores"
             exit 1
           fi
+      # message.py of the source-patch example prints the message of
+      # keystone-manage domain_config_upload without --all and
+      # --domain-name, which the demo patch rewords.
+      - name: Prove the patch in the image
+        if: matrix.example == 'source-patch'
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+          PATCH_MESSAGE: "No domain configuration chosen: pass --all for every file, or --domain-name for the file of one domain"
+        run: |
+          got="$(docker run --rm "${MATRIX_SERVICE}:${MATRIX_RELEASE}" \
+            python -c "$(cat tests/e2e-custom-image/source-patch/message.py)")"
+          if [ "$got" != "$PATCH_MESSAGE" ]; then
+            echo "::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} prints '${got}', not the message of the patch"
+            exit 1
+          fi
+          echo "${MATRIX_SERVICE}:${MATRIX_RELEASE} prints the message of the patch"
       - name: Tag and save the image
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
@@ -269,6 +313,11 @@ jobs:
             service: keystone
             release: "2026.1"
             tag: 2026.1-ca1
+          - example: source-patch
+            service: keystone
+            release: "2026.1"
+            tag: 2026.1-patch1
+            patch: 9001-say-which-option-domain-config-upload-lacks.patch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
