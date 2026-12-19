@@ -890,6 +890,110 @@ if getattr(first, "_warning_emitted", None) is not False:
   assert_eq "a second thread gets the enforcer with its rules registered and loaded" "0" "$exit_code"
 }
 
+# --- Test 16: a project listing by tag runs a fixed number of statements ---
+test_project_tag_filter_patch_applied() {
+  echo "Test: a project listing by tag runs the same statements for 5 and for 50 tagged projects"
+  # Proves the image build applied
+  # patches/keystone/<release>/0011-filter-projects-by-tag-with-one-query-and-read-only-their-ids.patch
+  # (#2044). On every page of a listing by tag, upstream
+  # Manager.list_projects has the SQL driver load every project that carries
+  # the tag in full, and _filter_ids_by_tags runs one query per tagged
+  # project. The program runs the real manager code
+  # (Manager.list_projects.__wrapped__, under the response_truncated
+  # decorator) and the real SQL driver against an in-memory SQLite database,
+  # so it needs no backends, no configuration file and no key repository. It
+  # counts the statements of a tags listing with 5 and with 50 tagged
+  # projects and asserts that both counts are equal. An unpatched image
+  # exits with "list_projects with a tags filter ran 14 statements for 5
+  # tagged projects and 59 for 50". Stderr is echoed on failure so the
+  # reason is named.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import importlib
+import pkgutil
+import sys
+import uuid
+from unittest import mock
+
+import sqlalchemy
+
+import keystone
+import keystone.conf
+from keystone.common import driver_hints
+from keystone.common import sql
+from keystone.resource import core as resource_core
+from keystone.resource.backends import sql as resource_sql
+
+CONF = keystone.conf.CONF
+keystone.conf.configure()
+CONF([], project="keystone", default_config_files=[], default_config_dirs=[])
+sql.initialize()
+CONF.set_override("connection", "sqlite://", group="database")
+for module in pkgutil.walk_packages(keystone.__path__, "keystone."):
+    name = module.name
+    if ".tests" not in name and name.endswith((".sql", ".sql_model")):
+        importlib.import_module(name)
+with sql.session_for_write() as session:
+    sql.ModelBase.metadata.create_all(bind=session.get_bind())
+
+resource = resource_sql.Resource()
+manager = mock.Mock()
+manager.driver = resource
+domain_id = uuid.uuid4().hex
+resource.create_project(domain_id, {
+    "id": domain_id, "name": domain_id, "domain_id": None,
+    "is_domain": True, "enabled": True})
+TAG = "verify"
+count = [0]
+
+
+def on_exec(conn, cursor, statement, parameters, context, executemany):
+    count[0] += 1
+
+
+sqlalchemy.event.listen(
+    sqlalchemy.engine.Engine, "before_cursor_execute", on_exec)
+
+
+def create(number):
+    for _ in range(number):
+        pid = uuid.uuid4().hex
+        resource.create_project(pid, {
+            "id": pid, "name": pid, "domain_id": domain_id,
+            "parent_id": domain_id, "is_domain": False, "enabled": True,
+            "tags": [TAG, "other"]})
+
+
+def listing():
+    hints = driver_hints.Hints()
+    hints.add_filter("tags", TAG)
+    count[0] = 0
+    refs = resource_core.Manager.list_projects.__wrapped__(
+        manager, hints=hints)
+    return len(refs), count[0]
+
+
+SMALL, LARGE = 5, 50
+create(SMALL)
+found, small = listing()
+if found != SMALL:
+    sys.exit("%d projects carry the tag, the listing returned %d"
+             % (SMALL, found))
+create(LARGE - SMALL)
+found, large = listing()
+if found != LARGE:
+    sys.exit("%d projects carry the tag, the listing returned %d"
+             % (LARGE, found))
+if small != large:
+    sys.exit("list_projects with a tags filter ran %d statements for %d "
+             "tagged projects and %d for %d" % (small, SMALL, large, LARGE))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "a project listing by tag runs the same statements for 5 and for 50 tagged projects" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -923,6 +1027,8 @@ echo ""
 test_request_local_cache_patch_applied
 echo ""
 test_policy_enforcer_published_patch_applied
+echo ""
+test_project_tag_filter_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

@@ -606,6 +606,36 @@ them in the built image. It is its own copy, so a change to the unit test has to
 be made there as well. The patches need no operator configuration. Upstream
 status: not yet proposed.
 
+**Source patch:**
+`patches/keystone/2026.1/0011-filter-projects-by-tag-with-one-query-and-read-only-their-ids.patch`
+and its 2026.2 twin
+`patches/keystone/2026.2/0011-filter-projects-by-tag-with-one-query-and-read-only-their-ids.patch`
+give a project listing by tag (`GET /v3/projects?tags=...`) a fixed number of
+SQL statements per page (issue #2044). On every page of such a listing,
+upstream 29.1.0 and 30.0.0 run one statement per project that carries a
+requested tag in `_filter_ids_by_tags`. They then load every tagged project in
+full, although `Manager.list_projects` uses only the ids to filter the page.
+The `keystone-pressure` job runs into this cost: after the `effective-fan`
+profile, dizzy lists the run's 4000 projects by tag as one operation under its
+60 s timeout, and on the CI runner the listing failed with
+`context deadline exceeded`. The patches read the matching tag rows in
+`_filter_ids_by_tags` with one statement and add `list_project_ids_by_tags` to
+the SQL driver. The manager filters the page with the set of ids that method
+returns. For `not-tags` and `not-tags-any`, `_filter_not_tags` reads only the
+id of every project instead of loading every project with its tags and
+options. The tag filter still applies after the page limit, so the pages and
+their order do not change, and `list_projects_by_tags` stays for callers
+outside the tree. In a Docker rig with MariaDB 12.3.3, 4000 tagged projects and
+pages of 500, the published 2026.1 and 2026.2 images ran about 4010 statements
+per page and needed 17.92 s and 23.03 s for the listing. The images built with
+the patches ran at most 7 statements per page and needed 0.92 s and 0.96 s. No
+existing upstream test moves; the class `SqlProjectTagFilter` in
+`keystone/tests/unit/test_backend_sql.py` adds twelve tests.
+`test_project_tag_filter_patch_applied` in
+`tests/container-images/verify_keystone.sh` asserts that a listing by tag in
+the built image runs the same statements for 5 and for 50 tagged projects. The
+patches need no operator configuration. Upstream status: not yet proposed.
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock
