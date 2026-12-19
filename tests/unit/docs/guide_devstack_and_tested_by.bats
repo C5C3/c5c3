@@ -18,7 +18,9 @@
 #   (f) every VitePress code-import ("<<< ../...", relative to the guide) in
 #       the guide resolves to a file that exists, and when a "#region" is
 #       named the fixture carries the matching "# region <name>" /
-#       "# endregion <name>" markers.
+#       "# endregion <name>" markers. A trailing "{...}" with the lines to
+#       highlight or the language, as in "<<< ../x.patch{diff}", is no part
+#       of the path.
 #
 # VitePress does not fail the build on a dead snippet path, so (e) and (f) are
 # the enforcing gate for the tested-by references and the code-import wiring.
@@ -109,6 +111,7 @@ check_guide() {
   while IFS= read -r spec; do
     [[ -z "$spec" ]] && continue
     spec="${spec#<<< }"
+    spec="${spec%%[ {]*}"
     importfile="$(realpath -m --relative-to="$PROJECT_ROOT" "$(dirname "$file")/${spec%%#*}")"
     if [[ ! -f "$PROJECT_ROOT/$importfile" ]]; then
       soft fail "$name code-import target $importfile does not exist"
