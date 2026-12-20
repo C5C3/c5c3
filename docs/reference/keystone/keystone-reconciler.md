@@ -1811,10 +1811,11 @@ again rather than generated.
 | Volume `fernet-keys` | emptyDir (writable working copy; the rotate script writes files with `install -m 0400`) |
 | Volume `credential-keys` | Secret `{name}-credential-keys` (read-only, required by config, `defaultMode: 0400`) |
 | Volume `config` | ConfigMap `{configMapName}` |
+| Volume `db-tls` | Projected `ca.crt` from `spec.database.tls.caBundleSecretRef` and `tls.crt`, `tls.key` from `spec.database.tls.clientCertSecretRef` (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
 | Volume `domains` | Content-hashed domain configuration Secret, mounted at `/etc/keystone/domains` when identity backends are projected |
 | Volume `scripts` | ConfigMap `{name}-fernet-rotate-script-{hash}` (`defaultMode: 0555`) |
 | Volume `rotation-state` | emptyDir at `/rotation-state` in the rotate container; holds the rotated key set and the digest of the production keys it came from across container restarts |
-| Pod `fsGroup` | `42424` (openstack GID — grants the rotation Pod's UID 42424 group access to projected key files at mode `0400`) |
+| Pod `fsGroup` | `42424` (openstack GID — grants the rotation Pod's UID 42424 group access to the projected key files and database TLS files at mode `0400`) |
 | Rationale | The kubelet creates the mount directory of a Secret volume with mode `1777`, adds the setgid and group bits under `fsGroup`, and applies `defaultMode` to the files only. `defaultMode: 0400` plus `fsGroup: 42424` project each key as `0440 root:42424`, readable by UID 42424 through the group bit and by no other user. Upstream `keystone.common.fernet_utils.FernetUtils.validate_key_repository` logs the `WARNING` `key_repository is world readable` on the directory mode alone. Keystone [patch 0005](../ci-cd/container-images.md#keystone) makes it warn only when a key file is readable by others; an image without the patch logs the warning on every key load |
 
 **PushSecret:**
@@ -2035,10 +2036,11 @@ and generated when it does not.
 | Volume `credential-keys` | emptyDir (writable working copy; the rotate script writes files with `install -m 0400`) |
 | Volume `fernet-keys` | Secret `{name}-fernet-keys` (read-only, required by config, `defaultMode: 0400`) |
 | Volume `config` | ConfigMap `{configMapName}` |
+| Volume `db-tls` | Projected `ca.crt` from `spec.database.tls.caBundleSecretRef` and `tls.crt`, `tls.key` from `spec.database.tls.clientCertSecretRef` (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
 | Volume `domains` | Content-hashed domain configuration Secret, mounted at `/etc/keystone/domains` when identity backends are projected |
 | Volume `scripts` | ConfigMap `{name}-credential-rotate-script-{hash}` (`defaultMode: 0555`) |
 | Volume `rotation-state` | emptyDir at `/rotation-state` in the rotate container; holds the rotated key set and the digest of the production keys it came from across container restarts |
-| Pod `fsGroup` | `42424` (openstack GID — grants the rotation Pod's UID 42424 group access to projected key files at mode `0400`) |
+| Pod `fsGroup` | `42424` (openstack GID — grants the rotation Pod's UID 42424 group access to the projected key files and database TLS files at mode `0400`) |
 | Rationale | The kubelet creates the mount directory of a Secret volume with mode `1777`, adds the setgid and group bits under `fsGroup`, and applies `defaultMode` to the files only. `defaultMode: 0400` plus `fsGroup: 42424` project each key as `0440 root:42424`, readable by UID 42424 through the group bit and by no other user. Upstream `keystone.common.fernet_utils.FernetUtils.validate_key_repository` logs the `WARNING` `key_repository is world readable` on the directory mode alone. Keystone [patch 0005](../ci-cd/container-images.md#keystone) makes it warn only when a key file is readable by others; an image without the patch logs the warning on every key load |
 
 > **Note:** The `credential_rotate.sh` script runs `credential_migrate`,
@@ -3369,6 +3371,7 @@ delegations from the Keystone database. Three lifecycle paths:
 | Command | `["keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "trust_flush"]` + `spec.trustFlush.args` |
 | SecurityContext | `restrictedSecurityContext()` (PSS Restricted) |
 | RestartPolicy | `OnFailure` |
+| Pod `fsGroup` | `42424` (openstack GID), with or without database TLS: the database TLS files and the domains Secret are projected at mode `0400`, and the container's UID 42424 reads them through the group bit |
 | Dead peer | TCP keepalive sysctls on the pod (`net.ipv4.tcp_keepalive_time=60`, `net.ipv4.tcp_keepalive_intvl=10`, `net.ipv4.tcp_keepalive_probes=6`): the CronJob sets no deadline, so they are the bound on a read whose database peer vanished, which fails after 120 s and restarts under `OnFailure` ([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)) |
 
 **Volume Mounts:**
@@ -3378,7 +3381,17 @@ delegations from the Keystone database. Three lifecycle paths:
 | `config` | `/etc/keystone/keystone.conf.d/` | ConfigMap `{configMapName}` | Yes |
 | `fernet-keys` | `/etc/keystone/fernet-keys` | Secret `{name}-fernet-keys` | Yes |
 | `credential-keys` | `/etc/keystone/credential-keys` | Secret `{name}-credential-keys` | Yes |
+| `db-tls` | `/etc/keystone/db-tls/` | Projected CA bundle and client keypair Secrets (`defaultMode: 0400`), when database TLS is enabled | Yes |
 | `domains` | `/etc/keystone/domains` | Content-hashed domain configuration Secret, when identity backends are projected | Yes |
+
+When a Secret the pod mounts, or a key it projects from one, is missing at the
+time the CronJob fires, the pod waits in `ContainerCreating`. This holds for
+the database TLS Secrets and for the key Secrets `{name}-fernet-keys` and
+`{name}-credential-keys`. The CronJob keeps the default `Allow` concurrency
+policy and sets no `activeDeadlineSeconds`, so each firing adds one waiting
+pod, and each starts once the Secret it names exists. A firing after a change
+to `spec.database.tls` uses the new Secret names. A pod that waits for a name
+the spec no longer holds stays until its Job is deleted.
 
 **Deletion Helper (`deleteCronJob`):**
 
@@ -3935,8 +3948,8 @@ which comes from `{name}-db-connection`, unless the table says otherwise.
 | Jobs `-db-sync`, `-schema-check`, `-db-expand`, `-db-migrate`, `-db-contract` | The config ConfigMap; the domains Secret and the database TLS Secrets when they exist | The database URL | Nothing |
 | Job `-bootstrap` | The config ConfigMap, `{name}-fernet-keys`; the domains Secret and the database TLS Secrets when they exist | The database URL, and `BOOTSTRAP_PASSWORD` from the admin password Secret | Nothing |
 | Job `-policy-validation` | The config ConfigMap; the domains Secret when it exists | No Secret | Nothing |
-| CronJobs `-fernet-rotate`, `-credential-rotate` | The config ConfigMap, both key Secrets, the script ConfigMap; the domains Secret when it exists | The database URL | Patches its staging Secret |
-| CronJob `-trust-flush` | The config ConfigMap, both key Secrets; the domains Secret when it exists | The database URL | Nothing |
+| CronJobs `-fernet-rotate`, `-credential-rotate` | The config ConfigMap, both key Secrets, the script ConfigMap; the domains Secret and the database TLS Secrets when they exist | The database URL | Patches its staging Secret |
+| CronJob `-trust-flush` | The config ConfigMap, both key Secrets; the domains Secret and the database TLS Secrets when they exist | The database URL | Nothing |
 | CronJob `-admin-password-rotate` | Its script ConfigMap | No Secret | Patches `{name}-admin-password-rotation` |
 
 ---
