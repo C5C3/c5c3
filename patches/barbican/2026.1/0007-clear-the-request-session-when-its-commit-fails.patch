@@ -25,11 +25,13 @@ a rollback that raise alike. `remove()` works on a session in
 second clear finds no session in the registry and does nothing.
 Wrapping `repositories.commit` instead would not reach the hook,
 which holds the functions it was built with. The exception of the
-commit propagates as before, so the failing request still answers
-500. The commits inside handlers (barbican/api/controllers/orders.py
-and barbican/common/quota.py call `repo.commit()` themselves) need no
-change: their exception reaches pecan's `on_error`, and `after()` then
-rolls back and clears.
+commit propagates as before and leaves the pecan application, and
+uWSGI sends the failing request no response. Patch 0012 for 2026.1
+and 0011 for 2026.2 ("Answer errors that leave the API application")
+answer it. The commits inside handlers
+(barbican/api/controllers/orders.py and barbican/common/quota.py call
+`repo.commit()` themselves) need no change: their exception reaches
+pecan's `on_error`, and `after()` then rolls back and clears.
 
 Tests: no upstream test covers the hook, and the patch adds
 barbican/tests/api/test_hooks.py. Four unit tests drive `after()` with
