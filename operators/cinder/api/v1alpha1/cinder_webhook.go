@@ -135,6 +135,9 @@ func (w *CinderWebhook) SetupWebhookWithManager(mgr ctrl.Manager) error {
 // their own manifest. A CR that spells out spec.volume.deployment or
 // spec.backup.deployment therefore spells out replicas: 1 alongside it; the CEL
 // rules on CinderSpec reject anything else.
+//
+// A present spec.database.tls block with an empty mode takes
+// commonv1.DefaultDatabaseTLSMode, and an absent block stays absent.
 func (w *CinderWebhook) Default(_ context.Context, obj *Cinder) error {
 	// The three non-API Deployments resolve to one replica rather than the shared
 	// default of three. The scheduler is a peer that holds no state and may be
@@ -207,6 +210,9 @@ func (w *CinderWebhook) Default(_ context.Context, obj *Cinder) error {
 	if obj.Spec.KeyManager != nil && obj.Spec.KeyManager.Type == "" {
 		obj.Spec.KeyManager.Type = KeyManagerTypeBarbican
 	}
+
+	// A present database tls block with an empty mode takes the shared default.
+	obj.Spec.Database.TLS.Default()
 	return nil
 }
 
@@ -302,8 +308,11 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 	// +kubebuilder:validation:XValidation CEL rules on the shared commonv1 types,
 	// via the shared validators. Messaging is checked unconditionally because the
 	// block is required: every volume request travels the bus.
+	// validation.DatabaseTLS is the twin of the schema rules on a present
+	// database tls block.
 	allErrs = append(allErrs, validation.DatabaseXOR(specPath.Child("database"), &c.Spec.Database)...)
 	allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(specPath.Child("database"), &c.Spec.Database)...)
+	allErrs = append(allErrs, validation.DatabaseTLS(specPath.Child("database"), &c.Spec.Database)...)
 	allErrs = append(allErrs, validation.CacheXOR(specPath.Child("cache"), &c.Spec.Cache)...)
 	// spec.cache reaches the verbatim INI renderer the same way the typed fields
 	// below do: cache.ResolveServers derives the [coordination] backend_url and

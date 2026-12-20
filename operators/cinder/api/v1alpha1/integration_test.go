@@ -745,6 +745,43 @@ func TestIntegration_WebhookRejectsRBDNetworkWithHostBits(t *testing.T) {
 	expectRejected(t, err, "must be a canonical IPv4 CIDR such as 10.128.0.0/16 (host bits zero)")
 }
 
+// TestIntegration_WebhookDefaultsDatabaseTLSMode proves the mutating webhook
+// fills the empty mode of a present spec.database.tls block with
+// commonv1.DefaultDatabaseTLSMode, keeps an explicit mode, and never creates
+// the block.
+func TestIntegration_WebhookDefaultsDatabaseTLSMode(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTest(t)
+	ns := newNamespace(t, ctx, c, "database-tls-defaults-")
+
+	tls := func(mode string) *commonv1.DatabaseTLSSpec {
+		return &commonv1.DatabaseTLSSpec{
+			Mode:                mode,
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.DatabaseTLSSpec
+		want *commonv1.DatabaseTLSSpec
+	}{
+		{name: "cinder-no-mode", tls: tls(""), want: tls(commonv1.DefaultDatabaseTLSMode)},
+		{name: "cinder-disabled", tls: tls("disabled"), want: tls("disabled")},
+		{name: "cinder-no-tls"},
+	} {
+		obj := integrationCinder(tc.name, ns)
+		obj.Spec.Database.TLS = tc.tls
+		g.Expect(c.Create(ctx, obj)).To(Succeed(), tc.name)
+
+		got := &Cinder{}
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: tc.name, Namespace: ns}, got)).To(Succeed())
+		g.Expect(got.Spec.Database.TLS).To(Equal(tc.want), tc.name)
+	}
+}
+
 // TestIntegration_WebhookRejectsBackupRBDNetworkWithHostBits is the backup
 // target's twin: 10.128.0.1/22 passes the pattern, and the webhook refuses it
 // because it would end up as an ipBlock.cidr of the Ceph egress rule.
