@@ -182,6 +182,48 @@ func TestDatabaseTLSSpec_IsEnabled(t *testing.T) {
 	}
 }
 
+// TestDatabaseTLSSpec_Default backs the shared defaulting: a nil receiver is a
+// no-op, an empty mode becomes DefaultDatabaseTLSMode without touching the
+// Secret references, and every explicit mode stays as it is.
+func TestDatabaseTLSSpec_Default(t *testing.T) {
+	t.Run("nil receiver is a no-op", func(t *testing.T) {
+		var nilTLS *DatabaseTLSSpec
+		nilTLS.Default()
+		if nilTLS != nil {
+			t.Errorf("Default() on a nil *DatabaseTLSSpec must keep it nil, got %+v", nilTLS)
+		}
+	})
+
+	t.Run("empty mode becomes require", func(t *testing.T) {
+		tls := &DatabaseTLSSpec{
+			CABundleSecretRef:   SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
+			ClientCertSecretRef: SecretRefSpec{Name: "db-client"},
+		}
+		want := *tls
+		want.Mode = "require"
+		tls.Default()
+		if !reflect.DeepEqual(*tls, want) {
+			t.Errorf("Default() = %+v, want %+v", *tls, want)
+		}
+		if DefaultDatabaseTLSMode != "require" {
+			t.Errorf("DefaultDatabaseTLSMode = %q, want %q", DefaultDatabaseTLSMode, "require")
+		}
+		if !tls.IsEnabled() {
+			t.Errorf("IsEnabled() after Default() on an empty mode = false, want true")
+		}
+	})
+
+	for _, mode := range []string{"disabled", "prefer", "require", "verify-ca", "verify-full"} {
+		t.Run("explicit "+mode+" stays", func(t *testing.T) {
+			tls := &DatabaseTLSSpec{Mode: mode}
+			tls.Default()
+			if tls.Mode != mode {
+				t.Errorf("Default() changed mode %q to %q", mode, tls.Mode)
+			}
+		})
+	}
+}
+
 // TestDatabaseSpec_TLSField_OptionalPointer backs: a DatabaseSpec with
 // TLS == nil deep-copies to TLS == nil (unchanged plaintext behavior), and a
 // DatabaseSpec with TLS set round-trips through DeepCopy without aliasing the
