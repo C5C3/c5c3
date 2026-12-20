@@ -3258,7 +3258,7 @@ the pod's TCP keepalive sysctls end the read with error 2013.
 | 1 | Apply Keystone CR | `apply` + `assert` (5m) | `keystone-barbican-db-chaos` (database `keystone_barbican_db_chaos`) reaches `Ready=True/AllReady`; the probes and the workload authenticate against it |
 | 2 | Apply Barbican and its store | `apply` + `assert` (5m) + `assert` (5m) + `script` (6m) | `barbican-db-chaos` (database `barbican_db_chaos`) and `barbican-db-chaos-store` reach `Ready=True/AllReady`, the CR with `SecretStoresReady=True/AllStoresProjected`, and the API Deployment carries `OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`; `workload.sh start` waits for `READY` |
 | 3 | Inject NetworkChaos | `script` (1m) + `apply` + `script` (2m) | `workload.sh mark fault-start`, then `03-networkchaos.yaml`: `partition-mariadb-barbican` (`direction: both`, `duration: "600s"`) between the MariaDB pods and the API pods of `barbican-db-chaos`, then `kubectl wait --for=condition=AllInjected`. The step cleanup deletes it |
-| 4 | Assert fail-closed | `script` (5m) + `assert` (5m) | Pod `barbican-db-chaos-failclosed-probe`: `GET /healthcheck` answers 200, a token is still obtainable from `keystone-barbican-db-chaos`, and one `POST /v1/secrets` with `{"name": "db-outage-failclosed", "payload": "x", "payload_content_type": "text/plain"}`, bounded at 90 s, answers 5xx or times out. A 2xx or a 4xx fails the probe. A second `GET /healthcheck` answers 200 (`FAILCLOSED-OK`). The assert reads `BarbicanAPIReady=True/APIHealthy` on the CR |
+| 4 | Assert fail-closed | `script` (5m) + `assert` (5m) | Pod `barbican-db-chaos-failclosed-probe`: `GET /healthcheck` answers 200, a token is still obtainable from `keystone-barbican-db-chaos`, and one `POST /v1/secrets` with `{"name": "db-outage-failclosed", "payload": "x", "payload_content_type": "text/plain"}`, bounded at 90 s, answers 503 with a JSON body whose `code` is 503, or times out. A 2xx, a 4xx or another 5xx fails the probe. A second `GET /healthcheck` answers 200 (`FAILCLOSED-OK`). The assert reads `BarbicanAPIReady=True/APIHealthy` on the CR |
 | 5 | Lift the partition | `delete` + `script` (1m) | Removes `NetworkChaos/partition-mariadb-barbican`, then `workload.sh mark fault-end` |
 | 6 | Assert recovery | `script` (6m) | Pod `barbican-db-chaos-recovery-probe`: `GET /v1/secrets?name=db-outage-failclosed` lists nothing, and a fresh secret answers 201; the probe deletes what it created (`RECOVERY-OK`) |
 | 7 | Judge the workload | `script` (15m) | `workload.sh verify` waits out the recovery window, stops the workload and judges its records and consistency checks against the budget |
@@ -3301,7 +3301,7 @@ probe Job.
   worker loads the application again (`--lazy-apps`), and barbican connects to the
   database while it loads, with the operator's `max_retries = -1`. Under the
   partition that worker does not come back until the partition ends. With the socket
-  timeouts a request on a dead connection ends in a 500 within about 15 seconds
+  timeouts a request on a dead connection ends in a 503 within about 15 seconds
   (the 10-second read timeout, then the 5-second connect timeout of the fresh
   connection the pool tries) and the worker lives on.
 - Step 8 proves the kernel side of the

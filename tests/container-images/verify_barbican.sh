@@ -1221,6 +1221,211 @@ if "secrets:get" not in first.registered_rules:
   assert_eq "a second thread gets the enforcer with its rules registered" "0" "$exit_code"
 }
 
+# --- Test 19: an error that leaves the application is answered ---
+test_unexpected_error_answered_patch_applied() {
+  echo "Test: a failed commit or lookup answers 503 and an unexpected error a JSON 500"
+  # Proves both build paths applied
+  # patches/barbican/2026.1/0012-answer-errors-that-leave-the-api-application.patch
+  # and patches/barbican/2026.2/0011-answer-errors-that-leave-the-api-application.patch
+  # (#2061). Upstream lets an exception of the commit in pecan's transaction
+  # hook, and one that leaves a _lookup method, escape to uWSGI, which writes
+  # no response, and the --http-keepalive of the barbican-operator's command
+  # then holds an HTTP/1.1 client until the router's 60-second socket
+  # timeout. The test runs the operator's uWSGI command
+  # (reconcile_deployment_pin_test.go) with a WSGI file in place of the paste
+  # pipeline, which needs Keystone. The file serves
+  # build_wsgi_app(transactional=True) and sets the request context as Test 12
+  # does. Its database is a SQLite file, because each connection to an
+  # in-memory database gets a database of its own. A marker file switches
+  # each of three faults on for one request, in both workers: a commit that
+  # raises OperationalError for MariaDB error 1180, a commit that raises
+  # RuntimeError, and a get_secret_by_id that raises DBConnectionError. A
+  # failing commit rolls the DBAPI connection back first, so SQLite's write
+  # lock does not outlive the request. One keep-alive connection must get 503,
+  # 503 and a JSON 500 without the text of the error, then 201 and 200 for a
+  # POST and a GET without a fault, and uWSGI must log the 503 with a body.
+  # Against an unpatched image the client's 10-second timeout expires and the
+  # output names TimeoutError.
+  local script output exit_code=0
+  script=$(
+    cat <<'EOF'
+mkdir -p /tmp/verify
+/var/lib/openstack/bin/python - > /tmp/verify/schema.log 2>&1 <<'PY' ||
+from barbican.common import config
+from barbican.model import repositories as repo
+
+CONF = config.CONF
+CONF.set_override("connection", "sqlite:////tmp/verify/barbican.sqlite",
+                  "database")
+CONF.set_override("db_auto_create", True)
+repo.setup_database_engine_and_factory()
+PY
+  { cat /tmp/verify/schema.log; exit 1; }
+cat > /tmp/verify/verify_app.py <<'PY'
+import os
+
+from oslo_db import exception as db_exc
+import sqlalchemy
+from sqlalchemy import event
+
+from barbican.api import app
+from barbican.common import config
+from barbican import context
+from barbican.model import repositories as repo
+
+CONF = config.CONF
+CONF.set_override("connection", "sqlite:////tmp/verify/barbican.sqlite",
+                  "database")
+repo.setup_database_engine_and_factory()
+engine = repo.get_session().get_bind()
+repo.clear()
+
+
+def marked(name):
+    return os.path.exists("/tmp/verify/" + name)
+
+
+def commit(conn):
+    if marked("commit-operational"):
+        error = sqlalchemy.exc.OperationalError("COMMIT", None, Exception(
+            "(1180, 'Error while appending streaming replication fragment')"))
+    elif marked("commit-runtime"):
+        error = RuntimeError("verify-marker")
+    else:
+        return
+    conn.connection.dbapi_connection.rollback()
+    raise error
+
+
+event.listen(engine, "commit", commit)
+get_secret_by_id = repo.SecretRepo.get_secret_by_id
+
+
+def lookup(self, *args, **kwargs):
+    if marked("lookup-lost"):
+        raise db_exc.DBConnectionError()
+    return get_secret_by_id(self, *args, **kwargs)
+
+
+repo.SecretRepo.get_secret_by_id = lookup
+wsgi_app = app.build_wsgi_app(transactional=True)
+
+
+def application(environ, start_response):
+    ctx = context.RequestContext(project_id="verify", is_admin=True)
+    ctx.policy_enforcer = None
+    environ["barbican.context"] = ctx
+    return wsgi_app(environ, start_response)
+PY
+uwsgi --http :9311 --buffer-size 65535 --http-keepalive --log-master \
+  --log-format '%(method) %(uri) => generated %(rsize) bytes in %(msecs) msecs (%(proto) %(status))' \
+  --wsgi-file /tmp/verify/verify_app.py --max-fd 65536 --master --lazy-apps --need-app \
+  --hook-master-start "unix_signal:15 gracefully_kill_them_all" --shutdown-sockets --threaded-logger \
+  --processes 2 --threads 4 > /tmp/verify/uwsgi.log 2>&1 &
+/var/lib/openstack/bin/python - <<'PY' || { tail -n 20 /tmp/verify/uwsgi.log; exit 1; }
+import http.client
+import json
+import os
+import sys
+import time
+import uuid
+
+deadline = time.monotonic() + 60
+while True:
+    conn = http.client.HTTPConnection("127.0.0.1", 9311, timeout=5)
+    try:
+        conn.request("GET", "/secrets")
+        if conn.getresponse().status == 200:
+            break
+    except (OSError, http.client.HTTPException):
+        pass
+    finally:
+        conn.close()
+    if time.monotonic() > deadline:
+        sys.exit("GET /secrets did not answer 200 within 60 s")
+    time.sleep(1)
+
+# HTTP/1.1 without "Connection: close": the keep-alive connection that
+# upstream leaves without an answer for 60 seconds.
+conn = http.client.HTTPConnection("127.0.0.1", 9311, timeout=10)
+
+
+def send(what, method, path, body=None, marker=None):
+    if marker:
+        open("/tmp/verify/" + marker, "w").close()
+    try:
+        conn.request(method, path, body and json.dumps(body),
+                     {"Accept": "application/json",
+                      "Content-Type": "application/json"})
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode()
+    except (OSError, http.client.HTTPException) as exc:
+        sys.exit("%s: %s: %s" % (what, type(exc).__name__, exc))
+    finally:
+        if marker:
+            os.remove("/tmp/verify/" + marker)
+
+
+def error_of(data):
+    try:
+        body = json.loads(data)
+        return body["code"], body["title"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+unavailable = (503, (503, "Service Unavailable"))
+for what, method, path, marker, want, hidden in (
+        ("POST /secrets whose commit raises OperationalError", "POST",
+         "/secrets", "commit-operational", unavailable,
+         ("1180", "OperationalError")),
+        ("GET /secrets/<id> whose lookup loses the database", "GET",
+         "/secrets/%s" % uuid.uuid4(), "lookup-lost", unavailable,
+         ("DBConnectionError",)),
+        ("POST /secrets whose commit raises RuntimeError", "POST",
+         "/secrets", "commit-runtime", (500, (500, "Internal Server Error")),
+         ("verify-marker", "RuntimeError"))):
+    body = {"name": "verify"} if method == "POST" else None
+    status, data = send(what, method, path, body, marker)
+    if ((status, error_of(data)) != want
+            or any(text in data for text in hidden)):
+        sys.exit("%s answered %d: %s" % (what, status, data[:200]))
+
+# The connection and the sessions of the failed requests stay usable.
+for what, method, path, body, want in (
+        ("POST /secrets", "POST", "/secrets", {"name": "verify"}, 201),
+        ("GET /secrets", "GET", "/secrets", None, 200)):
+    status, data = send(what, method, path, body)
+    if status != want:
+        sys.exit("%s answered %d, expected %d: %s"
+                 % (what, status, want, data[:200]))
+PY
+# The master logs a request after the response is sent.
+answered=no
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if grep -Eq 'POST /secrets => generated [1-9][0-9]* bytes in [0-9]+ msecs \(HTTP/1\.1 503\)' \
+    /tmp/verify/uwsgi.log; then
+    answered=yes
+    break
+  fi
+  sleep 1
+done
+if [ "$answered" != yes ]; then
+  echo "uWSGI logged no answered 503 for POST /secrets"
+  tail -n 20 /tmp/verify/uwsgi.log
+  exit 1
+fi
+if grep -E '=> generated 0 bytes in [0-9]+ msecs \(HTTP/1\.1 500\)' /tmp/verify/uwsgi.log; then
+  exit 1
+fi
+EOF
+  )
+  output=$(docker run --rm "$IMAGE" sh -c "$script" 2>&1) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $output"
+
+  assert_eq "a failed commit or lookup answers 503 and an unexpected error a JSON 500 within the client timeout" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -1260,6 +1465,8 @@ echo ""
 test_db_clean_live_dependents_patch_applied
 echo ""
 test_policy_enforcer_published_patch_applied
+echo ""
+test_unexpected_error_answered_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

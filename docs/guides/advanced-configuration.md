@@ -185,8 +185,9 @@ environment variable with the value
 `connect_timeout=5&read_timeout=10&write_timeout=10`. oslo.db appends the value
 to the database URL, and pymysql applies it to every connection attempt and to
 every socket read and write. A request on a connection that a MariaDB outage
-killed ends in a 500 after about 15 seconds: the 10-second read timeout, then
-the 5-second connect timeout of the fresh connection the pool tries. A
+killed ends after about 15 seconds: the 10-second read timeout, then the
+5-second connect timeout of the fresh connection the pool tries. Keystone and
+Barbican answer it with 503, the other API front ends with 500. A
 connection attempt to a database that does not answer fails after 5 seconds
 with `OperationalError` 2003 instead of pymysql's default of 10, which frees the
 uWSGI thread sooner; 5 seconds still cover two lost SYN packets, which TCP
