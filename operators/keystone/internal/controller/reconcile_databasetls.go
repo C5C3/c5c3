@@ -274,8 +274,9 @@ func dbClientCertificate(keystone *keystonev1alpha1.Keystone) *certmanagerv1.Cer
 const dbTLSVolumeName = "db-tls"
 
 // dbTLSEnabled reports whether the Keystone CR requests TLS to the database;
-// the helper centralizes the nil/disabled gate so all callers (deployment +
-// job builders) decide identically.
+// the helper centralizes the nil/disabled gate so all callers (the API
+// Deployment, the database Jobs, the bootstrap pods, and the trust-flush and
+// key-rotation CronJobs) decide identically.
 func dbTLSEnabled(keystone *keystonev1alpha1.Keystone) bool {
 	return keystone.Spec.Database.TLS.IsEnabled()
 }
@@ -304,8 +305,10 @@ func dbTLSEnabled(keystone *keystonev1alpha1.Keystone) bool {
 // existing dbTLSMountPath constant (/etc/keystone/db-tls/) and the ssl_*
 // DSN paths derived from it stay a single source of truth. Splitting into
 // two mounts would force a parallel constant set and a DSN rewrite.
-// DefaultMode 0o400 mirrors the fernet-keys / credential-keys mode so the
-// openstack UID can read the material while group/world have no access.
+// DefaultMode 0o400 mirrors the fernet-keys / credential-keys mode. The
+// openstack UID reads the files through the pod's fsGroup
+// (deployment.OpenStackUID), which every caller has to set: without it the
+// files stay root:root and the container cannot read the client key.
 func dbTLSVolumeAndMount(keystone *keystonev1alpha1.Keystone) (corev1.Volume, corev1.VolumeMount) {
 	tlsSpec := keystone.Spec.Database.TLS
 	volume := corev1.Volume{

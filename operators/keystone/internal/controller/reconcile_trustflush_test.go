@@ -21,12 +21,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -132,6 +134,63 @@ func TestReconcileTrustFlush_TrustFlushSet_CronJobUpdated(t *testing.T) {
 	}, &cronJob)).To(Succeed())
 
 	g.Expect(cronJob.Spec.Schedule).To(Equal("*/30 * * * *"))
+}
+
+// TestReconcileTrustFlush_FollowsDatabaseTLS reconciles one Keystone three
+// times: without a tls block, with mode verify-full, and with mode disabled.
+// The CronJob it reads back after each pass gains the db-tls volume and mount
+// on an existing CronJob (the operator upgrade) and loses both again (the
+// switch back), while the pod keeps its fsGroup throughout.
+func TestReconcileTrustFlush_FollowsDatabaseTLS(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := trustFlushTestScheme()
+	ks := trustFlushTestKeystone()
+	ks.Spec.TrustFlush = &keystonev1alpha1.TrustFlushSpec{
+		Schedule: keystonev1alpha1.DefaultTrustFlushSchedule,
+	}
+	r := newTrustFlushTestReconciler(s, ks)
+	ctx := context.Background()
+
+	reconcileAndGet := func() corev1.PodSpec {
+		_, err := r.reconcileTrustFlush(ctx, r.Client, ks, "test-keystone-config-abc123", "")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(meta.IsStatusConditionTrue(ks.Status.Conditions, "TrustFlushReady")).To(BeTrue())
+		var cronJob batchv1.CronJob
+		g.Expect(r.Client.Get(ctx, types.NamespacedName{
+			Name: "test-keystone-trust-flush", Namespace: "default",
+		}, &cronJob)).To(Succeed())
+		spec := cronJob.Spec.JobTemplate.Spec.Template.Spec
+		g.Expect(spec.SecurityContext).NotTo(BeNil())
+		g.Expect(spec.SecurityContext.FSGroup).To(HaveValue(Equal(deployment.OpenStackUID)))
+		return spec
+	}
+
+	// Pass 1: no tls block, as on a CronJob an earlier operator created.
+	spec := reconcileAndGet()
+	g.Expect(findVolumeByName(spec.Volumes, "db-tls")).To(BeNil())
+	g.Expect(findVolumeMountByName(spec.Containers[0].VolumeMounts, "db-tls")).To(BeNil())
+
+	// Pass 2: database TLS switched on; the existing CronJob gains the files.
+	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
+		Mode:                "verify-full",
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+	}
+	spec = reconcileAndGet()
+	vol := findVolumeByName(spec.Volumes, "db-tls")
+	g.Expect(vol).NotTo(BeNil())
+	expectDBTLSProjection(g, vol.Projected, "db-server-ca", "test-keystone-db-client")
+	container := findContainerByName(spec.Containers, "trust-flush")
+	g.Expect(container).NotTo(BeNil())
+	g.Expect(container.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+		Name: "db-tls", MountPath: "/etc/keystone/db-tls/", ReadOnly: true,
+	}))
+
+	// Pass 3: mode disabled with both references still set; the files go.
+	ks.Spec.Database.TLS.Mode = "disabled"
+	spec = reconcileAndGet()
+	g.Expect(findVolumeByName(spec.Volumes, "db-tls")).To(BeNil())
+	g.Expect(findVolumeMountByName(spec.Containers[0].VolumeMounts, "db-tls")).To(BeNil())
 }
 
 func TestReconcileTrustFlush_ConditionObservedGeneration(t *testing.T) {
@@ -376,6 +435,40 @@ func TestTrustFlushCronJob_Suspend(t *testing.T) {
 	g.Expect(*cronJob2.Spec.Suspend).To(BeFalse())
 }
 
+// TestTrustFlushCronJob_ActiveJobDoesNotBlockLaterFirings pins the default
+// Allow concurrency policy and the missing Job deadline, with and without
+// database TLS. A pod that waits for a Secret the spec no longer names never
+// starts, and under Forbid its Job would skip every later firing; a deadline
+// could cut off the first flush of a large trust table.
+func TestTrustFlushCronJob_ActiveJobDoesNotBlockLaterFirings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.DatabaseTLSSpec
+	}{
+		{name: "without database TLS"},
+		{name: "with database TLS", tls: &commonv1.DatabaseTLSSpec{
+			Mode:                "require",
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := trustFlushTestKeystone()
+			ks.Spec.TrustFlush = &keystonev1alpha1.TrustFlushSpec{
+				Schedule: keystonev1alpha1.DefaultTrustFlushSchedule,
+			}
+			ks.Spec.Database.TLS = tc.tls
+
+			cronJob := trustFlushCronJob(ks, "test-keystone-config-abc123", "")
+
+			g.Expect(cronJob.Spec.ConcurrencyPolicy).To(
+				BeElementOf(batchv1.ConcurrencyPolicy(""), batchv1.AllowConcurrent))
+			g.Expect(cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds).To(BeNil())
+		})
+	}
+}
+
 func TestTrustFlushCronJob_ArgsIncluded(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := trustFlushTestKeystone()
@@ -507,10 +600,15 @@ func TestTrustFlushCronJob_SecurityContext(t *testing.T) {
 
 	container := findContainerByName(cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers, "trust-flush")
 	expectRestrictedSecurityContext(g, container)
-	// The trust flush has no deadline: the keepalive sysctls are its only bound
-	// on a connection whose database peer vanished.
+	// The fsGroup lets the openstack UID read the 0400 database TLS and
+	// domains files; it is set without database TLS too. The trust flush has
+	// no deadline: the keepalive sysctls are its only bound on a connection
+	// whose database peer vanished.
 	g.Expect(cronJob.Spec.JobTemplate.Spec.Template.Spec.SecurityContext).To(Equal(
-		&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}))
+		&corev1.PodSecurityContext{
+			FSGroup: ptr.To(deployment.OpenStackUID),
+			Sysctls: database.KeepaliveSysctls(),
+		}))
 }
 
 // TestTrustFlushCronJob_DBConnectionEnv verifies that the trust-flush container
