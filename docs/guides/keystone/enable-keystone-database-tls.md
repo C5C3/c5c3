@@ -89,15 +89,16 @@ the figure. `{name}` is `controlplane-keystone` here.
 
    ::: warning Do not enable `verify-full` against a plaintext MariaDB
    **Do not enable `verify-full` against a plaintext MariaDB.** It breaks the
-   connection, and the child Keystone reports `DatabaseReady=False`. The kind
-   overlay of the Quick Start devstacks turns server TLS off on `openstack-db`
-   and removes Galera and MaxScale for its single-node setup
-   (`deploy/kind/infrastructure/kustomization.yaml`); the production manifest
-   `deploy/flux-system/infrastructure/mariadb.yaml` sets
+   connection, and the child Keystone reports `DatabaseReady=False`. The
+   devstack base of the Quick Start devstacks turns server TLS off on
+   `openstack-db` and removes Galera and MaxScale for its single-node setup
+   (`deploy/bases/devstack/infrastructure/kustomization.yaml`); the production
+   manifest `deploy/bases/infrastructure/mariadb.yaml` sets
    `spec.tls.enabled=true` and `spec.tls.required=true`. The standalone flow at
-   the end of this guide needs a TLS-enabled MariaDB as well. Re-enabling TLS
-   on kind also requires restoring Galera and MaxScale; removing only the TLS
-   override is insufficient.
+   the end of this guide needs a TLS-enabled MariaDB as well. On kind, removing
+   the `spec.tls` override is enough: the single-node MariaDB then serves TLS
+   with a certificate from `openstack-db-ca-issuer`, without Galera and
+   MaxScale.
    :::
 
 4. **keystone-operator running.** Either via the Helm release in
@@ -293,6 +294,27 @@ except Exception as exc:
 
 Expected: `PLAINTEXT_REJECTED: …` from the server's TLS-required enforcement.
 
+### 4. A scheduled Job connects
+
+The trust-flush CronJob and the two key rotation CronJobs mount the `db-tls`
+volume as well. Run the trust flush once from its CronJob and wait for the Job
+to complete:
+
+```bash
+kubectl -n openstack create job controlplane-keystone-trust-flush-check \
+  --from=cronjob/controlplane-keystone-trust-flush
+kubectl -n openstack wait --for=condition=complete \
+  job/controlplane-keystone-trust-flush-check --timeout=120s
+```
+
+Expected: `job.batch/controlplane-keystone-trust-flush-check condition met`.
+`keystone-manage trust_flush` opened a connection with the client key from
+`/etc/keystone/db-tls/`. Delete the Job afterwards:
+
+```bash
+kubectl -n openstack delete job controlplane-keystone-trust-flush-check
+```
+
 ---
 
 ## Disabling
@@ -333,11 +355,11 @@ devstacks a standalone Keystone CR named `keystone` runs with no ControlPlane
 projecting it, and the shared `openstack-db` MariaDB of the kind overlay runs
 without server TLS. Before enabling client TLS, use a MariaDB with TLS and the
 `openstack-db-ca-issuer` trust setup for the managed client certificate. On
-kind, removing only the TLS override is insufficient: restore Galera and
-MaxScale as described in `deploy/kind/infrastructure/kustomization.yaml`. For a
-brownfield database, provide its trusted server CA bundle and client keypair
-through the two certificate references. Then set the `tls` block on the
-Keystone CR's own `spec.database`:
+kind, removing the `spec.tls` override from
+`deploy/bases/devstack/infrastructure/kustomization.yaml` is enough; Galera and
+MaxScale are not needed. For a brownfield database, provide its trusted server
+CA bundle and client keypair through the two certificate references. Then set
+the `tls` block on the Keystone CR's own `spec.database`:
 
 ```bash
 kubectl -n openstack patch keystone keystone --type merge --patch '
@@ -387,7 +409,10 @@ mechanics through this standalone flow.
 
 The canonical check verifies `DatabaseTLSReady=True` and the encrypted live
 connection against a standalone Keystone CR. It also checks plaintext
-rejection when `openstack-db` sets `spec.tls.required=true`. The suite runs
+rejection when `openstack-db` sets `spec.tls.required=true`. It then runs a
+manual Job from the trust-flush CronJob and one from the credential-rotation
+CronJob, and checks that both complete and that the rotation's log holds
+`Credential keys staging Secret updated successfully`. The suite runs
 these checks only when `openstack-db` has `spec.tls.enabled=true`; when TLS is
 disabled, as in the kind devstack, it prints `SKIP` and exits 0.
 

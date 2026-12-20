@@ -1169,6 +1169,7 @@ ever sees the object.
 | Container image | `{spec.image.repository}:{spec.image.tag}` |
 | Container command | `["keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "trust_flush"]` + `args` |
 | Container securityContext | `restrictedSecurityContext()` (PSS Restricted) |
+| `spec.jobTemplate.spec.template.spec.securityContext.fsGroup` | `42424` (the openstack GID), with or without database TLS: the `db-tls` and `domains` files are projected at mode `0400`, and the container's UID 42424 reads them through the group bit |
 | Container resources | `spec.jobs.resources`, resolved per resource (`70m` CPU request, `368Mi` memory request and limit by default); see [JobSpec](#jobspec) |
 | `spec.jobTemplate.spec.template.spec.priorityClassName` | `spec.jobs.priorityClassName`, else `spec.deployment.priorityClassName` |
 | `nodeSelector`, `tolerations`, `affinity` | `spec.jobs`, else `spec.deployment` (of the affinity, only `nodeAffinity`) |
@@ -1177,13 +1178,16 @@ ever sees the object.
 ### Volume Mounts
 
 The trust-flush container mounts the same configuration and key volumes as the
-Deployment, all read-only:
+Deployment and, when they apply, the database TLS files and the domain
+configuration, all read-only:
 
 | Volume Name | Mount Path | Source | ReadOnly |
 | --- | --- | --- | --- |
 | `config` | `/etc/keystone/keystone.conf.d/` | ConfigMap `{configMapName}` | Yes |
 | `fernet-keys` | `/etc/keystone/fernet-keys` | Secret `{name}-fernet-keys` | Yes |
 | `credential-keys` | `/etc/keystone/credential-keys` | Secret `{name}-credential-keys` | Yes |
+| `db-tls` | `/etc/keystone/db-tls/` | `ca.crt` from `database.tls.caBundleSecretRef` and `tls.crt`, `tls.key` from `database.tls.clientCertSecretRef` (`defaultMode: 0400`), when database TLS is enabled | Yes |
+| `domains` | `/etc/keystone/domains` | Content-hashed domain configuration Secret (`defaultMode: 0400`), when identity backends are projected | Yes |
 
 ### Example
 
