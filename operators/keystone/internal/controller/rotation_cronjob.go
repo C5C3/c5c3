@@ -75,6 +75,9 @@ const (
 //     restores the key set it saved in the rotation-state emptyDir.
 //  4. PATCHes the updated keys onto the staging Secret using the pod's
 //     ServiceAccount.
+//  5. Mounts the database TLS files at /etc/keystone/db-tls/ while database
+//     TLS is enabled, because the container receives OS_DATABASE__CONNECTION,
+//     which names them. Both key kinds get the mount through this builder.
 //
 // It is parameterised by keyRotationParams so the Fernet and credential
 // CronJobs, which differ only in the secret-name pair, env-var name, and script,
@@ -93,25 +96,19 @@ func keyRotationCronJob(keystone *keystonev1alpha1.Keystone, configMapName, scri
 	keyVolName := p.keyKind + "-keys"
 	otherVolName := p.otherKeyKind + "-keys"
 
-	// Project the per-domain identity-backend config so keystone-manage
-	// rotation commands see the same domain-specific driver files the API
-	// pods load; empty when no backend is projected.
-	var extraVolumes []corev1.Volume
-	var extraMounts []corev1.VolumeMount
-	if domainsSecretName != "" {
-		domVol, domMount := domainsVolumeAndMount(domainsSecretName)
-		extraVolumes = append(extraVolumes, domVol)
-		extraMounts = append(extraMounts, domMount)
-	}
+	// Project the database TLS files and the per-domain identity-backend
+	// config the rotation commands read, each when it applies.
+	extraVolumes, extraMounts := dbClientVolumes(keystone, domainsSecretName)
 
 	podSpec := corev1.PodSpec{
 		ServiceAccountName: name,
 		RestartPolicy:      corev1.RestartPolicyOnFailure,
 		// FSGroup makes the kubelet group-own mounted Secret volumes by
 		// the openstack GID, so DefaultMode 0o400 projects the key files
-		// as 0440 root:42424 and the openstack UID reads them via the
-		// group bit. Without it, kubelet would project files as root:root
-		// mode 0o400 and the openstack process could not read them. The
+		// and the database TLS files as 0440 root:42424 and the openstack
+		// UID reads them via the group bit. Without it, kubelet would
+		// project files as root:root mode 0o400 and the openstack process
+		// could not read them. The
 		// kubelet leaves every mount point, Secret and emptyDir alike, open
 		// to others; validate_key_repository of the patched Keystone image
 		// (keystone patch 0005) logs "key_repository is world readable"
@@ -206,8 +203,8 @@ func keyRotationCronJob(keystone *keystonev1alpha1.Keystone, configMapName, scri
 			},
 		},
 	}
-	// Append the per-domain identity-backend volume/mount when a backend is
-	// projected, apply the Job pod settings and the keepalive sysctls of a pod
+	// Append the database TLS and per-domain identity-backend volumes and
+	// mounts, apply the Job pod settings and the keepalive sysctls of a pod
 	// with a database connection, then wrap the pod spec in the shared CronJob
 	// boilerplate.
 	podSpec.Volumes = append(podSpec.Volumes, extraVolumes...)
