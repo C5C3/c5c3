@@ -365,6 +365,43 @@ func TestIntegration_WebhookDefaultsServiceUser(t *testing.T) {
 	g.Expect(got.Spec.ServiceUser.SecretRef.Key).To(Equal("password"))
 }
 
+// TestIntegration_WebhookDefaultsDatabaseTLSMode proves the mutating webhook
+// fills the empty mode of a present spec.database.tls block with
+// commonv1.DefaultDatabaseTLSMode, keeps an explicit mode, and never creates
+// the block.
+func TestIntegration_WebhookDefaultsDatabaseTLSMode(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTest(t)
+	ns := newNamespace(t, ctx, c, "database-tls-defaults-")
+
+	tls := func(mode string) *commonv1.DatabaseTLSSpec {
+		return &commonv1.DatabaseTLSSpec{
+			Mode:                mode,
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.DatabaseTLSSpec
+		want *commonv1.DatabaseTLSSpec
+	}{
+		{name: "glance-no-mode", tls: tls(""), want: tls(commonv1.DefaultDatabaseTLSMode)},
+		{name: "glance-disabled", tls: tls("disabled"), want: tls("disabled")},
+		{name: "glance-no-tls"},
+	} {
+		obj := integrationGlance(tc.name, ns)
+		obj.Spec.Database.TLS = tc.tls
+		g.Expect(c.Create(ctx, obj)).To(Succeed(), tc.name)
+
+		got := &Glance{}
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: tc.name, Namespace: ns}, got)).To(Succeed())
+		g.Expect(got.Spec.Database.TLS).To(Equal(tc.want), tc.name)
+	}
+}
+
 // TestIntegration_WebhookRejectsReservedBackendName proves the validating
 // webhook rejects a backend whose metadata.name uses the reserved os-glance-
 // store-section prefix.
