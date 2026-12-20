@@ -235,10 +235,12 @@ type DatabaseSpec struct {
 // DatabaseSpec so the canonical shape can be reused by sibling operators.
 //
 // The single Mode enum is the on/off discriminator: a present tls block means
-// "on" (the defaulting webhook materializes an empty mode to "require"), and TLS
-// is enabled exactly when mode is neither empty nor "disabled". The "disabled"
-// value lets an operator keep the certificate references while turning
-// verification off, without deleting the block.
+// "on", and TLS is enabled exactly when mode is neither empty nor "disabled".
+// The defaulting webhook of every operator that embeds DatabaseSpec (Keystone,
+// Glance, Placement, Barbican, Neutron, Cinder, Nova and the ControlPlane)
+// calls Default, which fills an empty mode with DefaultDatabaseTLSMode. The
+// "disabled" value lets an operator keep the certificate references while
+// turning verification off, without deleting the block.
 type DatabaseTLSSpec struct {
 	// Mode selects the TLS verification strength applied to the connection:
 	//   - disabled:       TLS is off; certificate references are ignored.
@@ -261,11 +263,26 @@ type DatabaseTLSSpec struct {
 
 // IsEnabled reports whether the database TLS block requests an encrypted
 // connection. A nil receiver (no tls block) is disabled; a present block is
-// enabled unless its mode is empty or "disabled". The defaulting webhook
-// materializes an empty mode to "require", so an enabled block reaching the
-// reconciler always carries a concrete mode.
+// enabled unless its mode is empty or "disabled". The defaulting webhooks fill
+// an empty mode with DefaultDatabaseTLSMode on every write, so an empty mode
+// reaches a reconciler only on a resource stored before its operator's webhook
+// called Default; that resource stays disabled until its next write.
 func (t *DatabaseTLSSpec) IsEnabled() bool {
 	return t != nil && t.Mode != "" && t.Mode != "disabled"
+}
+
+// DefaultDatabaseTLSMode is the mode a defaulting webhook writes into a
+// present tls block whose mode is empty.
+const DefaultDatabaseTLSMode = "require"
+
+// Default fills an empty Mode with DefaultDatabaseTLSMode. A nil receiver is
+// a no-op, so a webhook calls it on an absent block without a guard. It never
+// creates the block and never touches the two Secret references.
+func (t *DatabaseTLSSpec) Default() {
+	if t == nil || t.Mode != "" {
+		return
+	}
+	t.Mode = DefaultDatabaseTLSMode
 }
 
 // UpgradePhase represents the current phase of a database upgrade.
