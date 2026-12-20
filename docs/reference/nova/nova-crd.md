@@ -282,7 +282,8 @@ does not replace it.
 
 The validating webhook accumulates every violation into one admission response.
 It repeats the schema-layer rules as defense in depth (the image tag-or-digest
-rule, both databases' mutual-exclusivity and Dynamic-requires-clusterRef rules,
+rule, both databases' mutual-exclusivity, Dynamic-requires-clusterRef and TLS
+rules,
 the database rules and transition rules above, the console rule, the remote-compute
 rule as a `Required` error on `spec.messaging.tls`, the `https` scheme of
 `spec.remoteCompute.keystoneEndpoint`, the cache and messaging rules,
@@ -372,6 +373,34 @@ the budget must allow one voluntary eviction at the lower replica bound,
 `spec.autoscaling.minReplicas` while it is set and `spec.api.deployment.replicas`
 otherwise. An update that lowers either below what the budget tolerates is
 rejected.
+
+The defaulting webhook fills an empty `mode` of a present `spec.apiDatabase.tls`
+or `spec.database.tls` block with `require`, `commonv1.DefaultDatabaseTLSMode`.
+It defaults the two blocks independently, never adds either block, and leaves an
+explicit mode as written. The validating webhook checks each block with
+`validation.DatabaseTLS`, the twin of the schema's `Enum` marker on `mode` and of
+`MinLength=1` on the two Secret names. It rejects a mode outside `disabled`,
+`prefer`, `require`, `verify-ca` and `verify-full`, and, while TLS is enabled,
+an empty `caBundleSecretRef.name` or `clientCertSecretRef.name`. Each error
+names its block, `spec.apiDatabase.tls` or `spec.database.tls`.
+[DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
+fields.
+
+A Nova admitted before its operator wrote this default keeps the empty modes.
+The reconciler reads an empty mode as disabled, so its pods connect to that
+schema in clear text until the next write of the CR. Every update passes the
+defaulting webhook, which stores `require` and turns TLS on. The workloads that
+connect to the database roll, and their new pods mount both Secrets through the
+`api-db-tls` or `cell-db-tls` volume. A Secret that does not exist holds those
+pods in `ContainerCreating`. A Nova that a ControlPlane manages takes the mode
+without a write by a person: the ControlPlane applies its children on every
+pass, so the first pass after the nova-operator upgrade stores `require`.
+An explicit `mode: disabled` keeps the clear-text connection of its block.
+Written before the upgrade, it survives it; written after the switch, it turns
+TLS off again. For a Nova that a ControlPlane manages, the mode goes into the
+ControlPlane's database block, which the ControlPlane projects onto both blocks
+and every other service that uses it. Downgrading the nova-operator does not
+turn TLS off, because the stored `require` stays.
 
 ## Rendered configuration
 

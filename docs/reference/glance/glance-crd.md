@@ -866,7 +866,8 @@ enables Glance.
 
 The validating webhook accumulates every violation into one admission response,
 reusing the shared validators: replicas floor, image tag-or-digest rule, the
-database mutual-exclusivity and Dynamic-requires-clusterRef rules, cache
+database mutual-exclusivity and Dynamic-requires-clusterRef rules, the
+database TLS checks, cache
 mutual-exclusivity, secret-store-ref shape, both Keystone endpoint URL shapes,
 logging enums (including the per-logger-level map, which has no schema-layer
 counterpart), the graceful-termination cross-field arithmetic
@@ -942,6 +943,32 @@ the budget must allow one voluntary eviction at the lower replica bound,
 `spec.autoscaling.minReplicas` while it is set and `spec.deployment.replicas`
 otherwise. An update that lowers either below what the budget tolerates is
 rejected.
+
+The defaulting webhook fills an empty `mode` of a present `spec.database.tls`
+block with `require`, `commonv1.DefaultDatabaseTLSMode`. It never adds the
+block, and an explicit mode stays as written. The validating webhook checks the
+block with `validation.DatabaseTLS`, the twin of the schema's `Enum` marker on
+`mode` and of `MinLength=1` on the two Secret names. It rejects a mode outside
+`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`, and, while TLS is
+enabled, an empty `caBundleSecretRef.name` or `clientCertSecretRef.name`.
+[DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
+fields.
+
+A Glance admitted before its operator wrote this default keeps the empty mode.
+The reconciler reads an empty mode as disabled, so its pods connect to the
+database in clear text until the next write of the CR. Every update passes the
+defaulting webhook, which stores `require` and turns TLS on. The workloads that connect to
+the database roll, and their new pods mount both Secrets through the `db-tls`
+volume. A Secret that does not exist holds those pods in `ContainerCreating`.
+A Glance that a ControlPlane manages takes the mode without a write by a person:
+the ControlPlane applies its children on every pass, so the first pass after
+the glance-operator upgrade stores `require`.
+An explicit `mode: disabled` keeps the clear-text connection. Written before
+the upgrade, it survives it; written after the switch, it turns TLS off again.
+For a Glance that a ControlPlane manages, the mode goes into the ControlPlane's
+database block, which the ControlPlane projects onto every service that uses
+it. Downgrading the glance-operator does not turn TLS off, because the stored
+`require` stays.
 
 ## Status
 

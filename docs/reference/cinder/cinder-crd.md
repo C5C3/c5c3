@@ -213,7 +213,8 @@ time.
 The validating webhook accumulates every violation into one admission response.
 It repeats the schema-layer rules as defense in depth (image tag-or-digest rule,
 the database, cache and messaging mutual-exclusivity rules, the
-Dynamic-requires-clusterRef rule, the secret-store-ref shape, the replica floor,
+Dynamic-requires-clusterRef rule, the database TLS checks, the secret-store-ref
+shape, the replica floor,
 the autoscaling bounds including the implicit `minReplicas` default from
 `spec.api.deployment.replicas` and a non-zero `spec.api.deployment.resources`
 request for each utilization target, the network-policy ingress source, the gateway
@@ -273,6 +274,34 @@ the budget must allow one voluntary eviction at the lower replica bound,
 `spec.autoscaling.minReplicas` while it is set and `spec.api.deployment.replicas`
 otherwise. An update that lowers either below what the budget tolerates is
 rejected.
+
+The defaulting webhook fills an empty `mode` of a present `spec.database.tls`
+block with `require`, `commonv1.DefaultDatabaseTLSMode`. It never adds the
+block, and an explicit mode stays as written. The validating webhook checks the
+block with `validation.DatabaseTLS`, the twin of the schema's `Enum` marker on
+`mode` and of `MinLength=1` on the two Secret names. It rejects a mode outside
+`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`, and, while TLS is
+enabled, an empty `caBundleSecretRef.name` or `clientCertSecretRef.name`.
+[DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
+fields.
+
+A Cinder admitted before its operator wrote this default keeps the empty mode.
+The reconciler reads an empty mode as disabled, so its pods connect to the
+database in clear text until the next write of the CR. Every update passes the
+defaulting webhook, which stores `require` and turns TLS on. The workloads that connect to
+the database roll, and their new pods mount both Secrets through the `db-tls`
+volume. A Secret that does not exist holds those pods in `ContainerCreating`.
+The `Recreate` volume and backup Deployments stop their running pod before the
+new one waits.
+A Cinder that a ControlPlane manages takes the mode without a write by a person:
+the ControlPlane applies its children on every pass, so the first pass after
+the cinder-operator upgrade stores `require`.
+An explicit `mode: disabled` keeps the clear-text connection. Written before
+the upgrade, it survives it; written after the switch, it turns TLS off again.
+For a Cinder that a ControlPlane manages, the mode goes into the ControlPlane's
+database block, which the ControlPlane projects onto every service that uses
+it. Downgrading the cinder-operator does not turn TLS off, because the stored
+`require` stays.
 
 ## Rendered configuration
 

@@ -3513,11 +3513,27 @@ source of truth.
 
 > **Note on `DatabaseSpec.tls` / `CacheSpec`:** the `commonv1` shapes carry the
 > full Keystone field set, including the optional `database.tls` block.
-> Those fields are part of the reused struct and are validated by the API server,
-> but the ControlPlane reconciler projects the `DatabaseSpec`/`CacheSpec` onto the
-> Keystone CR verbatim — TLS behavior is therefore governed by the
-> [Keystone DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) on the
-> projected child, not re-implemented in the aggregate.
+> Those fields are part of the reused struct and are validated by the API server.
+> The ControlPlane webhook fills an empty `tls.mode` with `require` in
+> `spec.infrastructure.database` and in every dedicated database block, and
+> checks the mode and both reference names (see
+> [Validation Rules](#validation-rules)). The reconciler projects the shared
+> block, or a service's dedicated block, verbatim onto every service child:
+> Keystone, Glance, Placement, Barbican, Neutron, Cinder, and both Nova blocks.
+> TLS behavior is therefore governed by the
+> [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) on each child,
+> not re-implemented in the aggregate. The ControlPlane applies every child on
+> each pass, and the child's own defaulting webhook runs on that apply. A child
+> of a ControlPlane stored with a `tls` block and no `mode` therefore takes
+> `require` at the first pass after its operator's upgrade, without a write to
+> the ControlPlane. The ControlPlane keeps the empty mode, and reads it as
+> disabled, until its own next write. An explicit `mode: disabled` in a
+> ControlPlane block reaches every child that block feeds: written before the
+> service operators' upgrade, it keeps them in clear text, and written after
+> it, it turns TLS off again. On the shared block it also turns TLS off for the
+> Keystone child, whose webhook already filled the empty mode with `require`.
+> Downgrading a service operator does not turn TLS off, because its child keeps
+> the stored `require`.
 
 ---
 
@@ -3729,6 +3745,7 @@ short-circuit on the first error.
 | Messaging brownfield Secret name required | `spec.infrastructure.messaging.secretRef.name` | `field.Required` | A brownfield `secretRef` with an empty `name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
 | Messaging CA bundle name required | `spec.infrastructure.messaging.tls.caBundleSecretRef.name` | `field.Required` | A `tls` block with an empty `caBundleSecretRef.name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
 | Messaging TLS is brownfield-only | `spec.infrastructure.messaging.tls` | `field.Invalid` | A `tls` block beside a managed `clusterRef`. `ensureRabbitMQ` projects the replica count and the sizing but no listener, so the owned `RabbitmqCluster` comes up on the operator's default, plaintext listener and the requested client trust would never be honoured. **Webhook-only**: the shared `commonv1.MessagingSpec` must not carry a c5c3-specific CEL rule the keystone operator would inherit. |
+| Database TLS mode and certificate references | `spec.infrastructure.database.tls.{mode,caBundleSecretRef.name,clientCertSecretRef.name}`, and the same leaves under `spec.services.<service>.dedicatedBackingServices.database.tls` | `field.NotSupported` / `field.Required` | A `mode` outside `disabled`, `prefer`, `require`, `verify-ca` and `verify-full` (`NotSupported`), or, while TLS is enabled, an empty reference name (`Required`: `must be set when <path>.tls is enabled`). An empty `mode` passes, because the defaulting webhook fills it first. Checked by the shared `validation.DatabaseTLS`, the twin of the `Enum` marker on `mode` and of `MinLength=1` on the reference names. |
 | Database replicas quorum | `spec.infrastructure.database.replicas` | `field.Invalid` | Value is exactly `2`. The managed-mode projection turns any `replicas > 1` into a Galera cluster, and a two-node Galera cluster cannot hold a majority — a single pod disruption then loses quorum. Replicas must be 1 (standalone) or >=3. The CRD marker enforces only `Minimum=1` (the shared `commonv1.DatabaseSpec` must not carry a c5c3-specific CEL rule the keystone operator, which ignores `replicas`, would inherit), so this check is **webhook-only**; a zero value (defaulting bypassed) is left to the reconciler's floor. |
 | Sizing forbidden in External mode | `spec.sizing` | `field.Forbidden` | `spec.sizing` is set while `services.keystone.mode` is `External`. Message: `forbidden when services.keystone.mode is External (no workload is deployed)`. **Webhook-only.** |
 | Sizing requests within limits | `spec.sizing[.<component>].resources.requests.<resource>` | `field.Invalid` | A request exceeds the limit of the same resource. Checked on the values as written and, on create and on an update that changes `spec.sizing`, on the merged sizing, where a profile's request can meet the ControlPlane's limit. An error the written values already produced is not repeated for the merged ones. The merged checks (this row and the three below) are skipped while the `SizingProfile` `spec.sizing.profileRef` names does not exist, because the merge is unknown; restoring the profile runs them (see [SizingProfile](#sizingprofile)). **Webhook-only.** |
@@ -4202,14 +4219,14 @@ added, removed or renamed entry passes.
 | Adoption frozen once Managed | `spec.services.keystone.adoption` and its `installedRelease`, `fernetKeysSecretRef`, `credentialKeysSecretRef`, `endpointType`, `identityServiceName` | The old object is Managed and the block was added or removed, or one of these fields changed. CEL-backed, webhook twin |
 | Adopting Keystone block kept once Managed | `spec.services.keystone` | The old object is Managed with an adoption and the new object drops `services.keystone`: "services.keystone cannot be removed while services.keystone.adoption is set and services.keystone.mode is Managed" (`field.Required`). CEL-backed on `spec.services`, webhook twin |
 | Infrastructure presence immutable | `spec.infrastructure` | The block was added or removed (presence flip) while the mode is unchanged and the old object is not External |
-| Database move declared | `spec.infrastructure.database` | `host` to `clusterRef` with `databaseMove` added. Admitted only on a ControlPlane that adopts its Keystone in Managed mode ("a database move is declared only on a ControlPlane that adopts its Keystone in Managed mode"), at `AdoptionReady=True/KeyRotationReleased` for the old generation ("declaring a database move requires AdoptionReady=True/KeyRotationReleased for generation {n}: …"), from a database without enabled `tls`, with `source.host`, `.port` and `.secretRef` equal to the old database ("must equal the former spec.infrastructure.database.host \"{host}\"" and likewise), the same database name, and no other change ("the update that declares a database move changes nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove") |
+| Database move declared | `spec.infrastructure.database` | `host` to `clusterRef` with `databaseMove` added. Admitted only on a ControlPlane that adopts its Keystone in Managed mode ("a database move is declared only on a ControlPlane that adopts its Keystone in Managed mode"), at `AdoptionReady=True/KeyRotationReleased` for the old generation ("declaring a database move requires AdoptionReady=True/KeyRotationReleased for generation {n}: …"), from a database without enabled `tls` (a `tls` block stored without a `mode` counts as enabled, because the defaulting webhook fills it with `require`), with `source.host`, `.port` and `.secretRef` equal to the old database ("must equal the former spec.infrastructure.database.host \"{host}\"" and likewise), the same database name, and no other change ("the update that declares a database move changes nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove"). The comparison reads the stored object with the `tls` mode the defaulting webhook writes into each database block, so that mode alone is no change |
 | Database move reverted | `spec.infrastructure.database` | `clusterRef` to `host` with `databaseMove` removed. The new `host`, `port` and `secretRef` must equal the old `source` ("must equal services.keystone.adoption.databaseMove.source.host \"{host}\" to revert the move" and likewise), the old `cutover` must be `Hold`, the database name stays, and either the old object carries no `status.adoption.databaseMove`, or its `DatabaseMoveReady` reports the old generation ("DatabaseMoveReady has not observed generation {n}; wait for it before the revert") and neither `sourceFrozenAt` nor `switchedAt` is set |
 | Database move block | `spec.services.keystone.adoption.databaseMove` and its `method`, `source`, `cutover` | The block is added to a database that is already managed; `method` or `source` changes while the block exists ("… is immutable while the block exists"); `cutover` returns from `Proceed` to `Hold` once `switchedAt` is set; the block leaves a managed database before `completedAt` is set ("services.keystone.adoption.databaseMove can be removed from a managed database only after status.adoption.databaseMove.completedAt is set; …") |
 | Database mode immutable | `spec.infrastructure.database` | `clusterRef` nil-ness changed (managed ↔ brownfield) outside the declare and the revert of a database move |
 | Database clusterRef.name immutable | `spec.infrastructure.database.clusterRef.name` | Both managed, but the name changed |
 | Database name immutable | `spec.infrastructure.database.database` | The database name changed |
 | Database replicas immutable | `spec.infrastructure.database.replicas` | The value changed. `replicas` is projected into the managed MariaDB child's replica count and derived Galera topology, so a live edit would drive a destructive Update on the owned cluster (toggling Galera off or scaling a running Galera cluster down); the topology can only be changed safely by recreating the control plane. A stored `0`, which only a ControlPlane an older operator admitted against a CRD without the `3` default carries, compares as `3`, the count that operator provisioned, so it migrates once to an explicit `3`. |
-| Cache move | `spec.infrastructure.cache` | `servers` to `clusterRef` on a ControlPlane that adopts its Keystone. Admitted in Managed mode only, at `AdoptionReady=True/KeyRotationReleased` for the old generation, once `spec.infrastructure.database.clusterRef` is set and a declared database move has `completedAt`, and only when nothing but `spec.infrastructure.cache` changes |
+| Cache move | `spec.infrastructure.cache` | `servers` to `clusterRef` on a ControlPlane that adopts its Keystone. Admitted in Managed mode only, at `AdoptionReady=True/KeyRotationReleased` for the old generation, once `spec.infrastructure.database.clusterRef` is set and a declared database move has `completedAt`, and only when nothing but `spec.infrastructure.cache` changes. The comparison reads the stored object with the `tls` mode the defaulting webhook writes into each database block |
 | Cache mode immutable | `spec.infrastructure.cache` | `clusterRef` nil-ness changed (managed ↔ brownfield) outside the cache move of an adopted Keystone |
 | Cache clusterRef.name immutable | `spec.infrastructure.cache.clusterRef.name` | Both managed, but the name changed |
 | Messaging removal rejected | `spec.infrastructure.messaging` | A block was declared on the old revision and is absent on the new one, in **either** mode: "spec.infrastructure.messaging cannot be removed once declared: …". Adding the block is allowed; the brownfield removal is rejected because admitting it would launder the mode freeze below into a two-step flip. |
@@ -4297,12 +4314,15 @@ with an empty mode), then branches on the mode:
   managed CR still round-trips unchanged.
 - **Webhook-only defaults** — materialized by the webhook with **no**
   `+kubebuilder:default` marker. These are the shared-`commonv1`-leaf defaults
-  (`database.database`, `database.secretRef.name`, `cache.backend`,
-  `passwordSecretRef.name`, `passwordSecretRef.key`) and the two managed
-  `clusterRef` names (`openstack-db`, `openstack-memcached`). They carry no
-  marker because the `commonv1` `DatabaseSpec` / `CacheSpec` / `SecretRefSpec`
-  types are reused by the Keystone CRD, and a c5c3-specific `+kubebuilder:default`
-  on those shared types would leak into Keystone's CRD. The two managed
+  (`database.database`, `database.secretRef.name`, `database.tls.mode`,
+  `cache.backend`, `passwordSecretRef.name`, `passwordSecretRef.key`) and the
+  two managed `clusterRef` names (`openstack-db`, `openstack-memcached`). They
+  carry no marker because the `commonv1` `DatabaseSpec` / `CacheSpec` /
+  `SecretRefSpec` types are reused by the Keystone CRD, and a c5c3-specific
+  `+kubebuilder:default` on those shared types would leak into Keystone's CRD.
+  `database.tls.mode` has a second reason: the API server applies a schema
+  default when it reads a stored object, so a marker would turn TLS on at the
+  CRD upgrade instead of at the next write. The two managed
   `clusterRef` names are **brownfield-guarded**: they are only invented when the
   brownfield discriminator (`database.host` / `cache.servers`) is unset, so the
   database/cache XOR validation still passes for a brownfield CR.
@@ -4347,6 +4367,7 @@ markers' documented values where a marker also exists.
 | `spec.infrastructure.cache.clusterRef.name` | `len(servers) == 0` (managed mode) | `"openstack-memcached"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.database.replicas`, and the same field of every dedicated database | `== 0`, non-External mode or an adoption's block | the resolved sizing's `database.replicas` (`3` under `Standard`) | Webhook-only |
 | `spec.infrastructure.database.storageSize`, and the same field of every dedicated database | `== ""`, non-External mode or an adoption's block | the resolved sizing's `database.storageSize` (`100Gi` under `Standard`) | Webhook-only |
+| `spec.infrastructure.database.tls.mode`, and the same field of every dedicated database | `tls` present, `mode == ""`, non-External mode | `"require"` (`commonv1.DefaultDatabaseTLSMode`) | Webhook-only |
 | `spec.infrastructure.messaging.clusterRef.name` | messaging block present, `secretRef == nil` (managed mode) | `"openstack-rabbitmq"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.messaging.secretRef.key` | messaging block present, `secretRef` set, `key == ""` | `"transport_url"` | Webhook-only |
 | `spec.infrastructure.messaging.tls.caBundleSecretRef.key` | messaging block present, `tls` set, `key == ""` | `"ca.crt"` | Webhook-only |
