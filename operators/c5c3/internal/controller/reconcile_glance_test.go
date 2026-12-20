@@ -1124,6 +1124,53 @@ func TestReconcileGlance_DatabaseBrownfieldLeavesCredentialsModeUntouched(t *tes
 	}, &esov1.ExternalSecret{})).NotTo(Succeed())
 }
 
+// TestReconcileGlance_ProjectsDatabaseTLSVerbatim pins the tls block of the
+// projected database: the Glance child takes the block as the ControlPlane
+// stores it, an empty mode included, so the child's own defaulting webhook
+// fills the mode on the apply. A dedicated database's block wins over the
+// shared one.
+func TestReconcileGlance_ProjectsDatabaseTLSVerbatim(t *testing.T) {
+	sharedTLS := &commonv1.DatabaseTLSSpec{
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
+
+	t.Run("shared block without a mode", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := glanceControlPlane()
+		cp.Spec.Infrastructure.Database.TLS = sharedTLS.DeepCopy()
+		r := newGlanceTestReconciler(t, cp)
+
+		_, err := r.reconcileGlance(context.Background(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getProjectedGlance(t, r.Client, cp).Spec.Database.TLS).To(Equal(sharedTLS))
+	})
+
+	t.Run("dedicated block wins over the shared one", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		dedicatedTLS := &commonv1.DatabaseTLSSpec{
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "glance-db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "glance-db-client"},
+		}
+		cp := glanceControlPlane()
+		cp.Spec.Infrastructure.Database.TLS = sharedTLS.DeepCopy()
+		cp.Spec.Services.Glance.DedicatedBackingServices = &c5c3v1alpha1.GlanceDedicatedBackingServicesSpec{
+			Database: &commonv1.DatabaseSpec{
+				ClusterRef: &corev1.LocalObjectReference{Name: "cp-glance-db"},
+				Database:   "glance",
+				SecretRef:  commonv1.SecretRefSpec{Name: "glance-db"},
+				Replicas:   1,
+				TLS:        dedicatedTLS.DeepCopy(),
+			},
+		}
+		r := newGlanceTestReconciler(t, cp)
+
+		_, err := r.reconcileGlance(context.Background(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getProjectedGlance(t, r.Client, cp).Spec.Database.TLS).To(Equal(dedicatedTLS))
+	})
+}
+
 func TestReconcileGlance_CacheDeepCopiedFromInfrastructure(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := glanceControlPlane()

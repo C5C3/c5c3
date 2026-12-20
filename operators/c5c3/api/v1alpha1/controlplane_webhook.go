@@ -2781,8 +2781,9 @@ func (w *ControlPlaneWebhook) SetupWebhookWithManager(mgr ctrl.Manager) error {
 //
 // The managed clusterRef is invented only when the brownfield discriminator
 // (host) is unset, so an explicit brownfield endpoint is never coerced into
-// managed mode and the database XOR check still passes. Idempotent: only zero
-// values are filled.
+// managed mode and the database XOR check still passes. A present tls block
+// with an empty mode takes commonv1.DefaultDatabaseTLSMode; an absent one stays
+// absent. Idempotent: only zero values are filled.
 func defaultDatabaseLeaves(db *commonv1.DatabaseSpec, clusterRefName string) {
 	if db.Database == "" {
 		db.Database = DefaultDatabaseName
@@ -2797,6 +2798,7 @@ func defaultDatabaseLeaves(db *commonv1.DatabaseSpec, clusterRefName string) {
 			db.ClusterRef.Name = clusterRefName
 		}
 	}
+	db.TLS.Default()
 }
 
 // defaultCacheLeaves materializes the well-known leaves of a CacheSpec — the
@@ -3415,6 +3417,9 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 		db := infra.Database
 		allErrs = append(allErrs, validation.DatabaseXOR(specPath.Child("infrastructure", "database"), &db)...)
 		allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(specPath.Child("infrastructure", "database"), &db)...)
+		// The twin of the schema rules on a present tls block: the mode enum and
+		// both certificate reference names while TLS is enabled.
+		allErrs = append(allErrs, validation.DatabaseTLS(specPath.Child("infrastructure", "database"), &db)...)
 
 		allErrs = append(allErrs, validateDatabaseReplicas(specPath.Child("infrastructure", "database"), &db)...)
 
@@ -4309,8 +4314,9 @@ func declaredDedicatedBackingServices(cp *ControlPlane) []dedicatedBackingServic
 // validateDedicatedBackingServices enforces the rules on the per-service
 // dedicated backing-service blocks. It mirrors the declarative constraints as
 // defense-in-depth for callers that bypass CRD schema admission (the
-// at-least-one-class CEL rule, and the database/cache XORs carried by the shared
-// commonv1 types) and adds the rules the CRD schema cannot express:
+// at-least-one-class CEL rule, the database/cache XORs carried by the shared
+// commonv1 types, and the database TLS enum and reference names) and adds the
+// rules the CRD schema cannot express:
 //
 //   - A dedicated MANAGED database may not use credentialsMode Dynamic. The
 //     OpenBao database engine has exactly one connection and role per NAMESPACE
@@ -4357,6 +4363,7 @@ func validateDedicatedBackingServices(cp *ControlPlane) field.ErrorList {
 			dbPath := d.path.Child("database")
 			allErrs = append(allErrs, validation.DatabaseXOR(dbPath, db)...)
 			allErrs = append(allErrs, validateDatabaseReplicas(dbPath, db)...)
+			allErrs = append(allErrs, validation.DatabaseTLS(dbPath, db)...)
 			// Strictly stronger than the shared block's Dynamic-requires-clusterRef
 			// rule (which the commonv1 CEL rule still carries): Dynamic is rejected on
 			// a dedicated database in EITHER mode.
@@ -5267,7 +5274,8 @@ func keyRotationReleasedMessage(what string, generation int64) string {
 //
 //   - the declare, host to clusterRef with the block added: the old object is
 //     a Managed adoption whose AdoptionReady is True/KeyRotationReleased at its
-//     generation, its database carries no enabled tls, the block's
+//     generation, its database carries no enabled tls (a tls block stored
+//     without a mode counts as enabled), the block's
 //     source.host, source.port and source.secretRef equal the old database,
 //     the database name stays, and nothing else changes;
 //   - the revert, clusterRef back to host with the block removed: the new
@@ -5326,12 +5334,33 @@ func validateDatabaseMoveTransition(oldObj, newObj *ControlPlane) (field.ErrorLi
 	return allErrs, false
 }
 
+// withDatabaseTLSDefaults returns a deep copy of cp in which every
+// database block carries the tls mode Default writes. A ControlPlane stored
+// before its webhook filled the mode differs from its defaulted update in
+// that mode alone, so the checks that compare the whole stored spec with the
+// new one compare against this copy.
+func withDatabaseTLSDefaults(cp *ControlPlane) *ControlPlane {
+	out := cp.DeepCopy()
+	if out.Spec.Infrastructure != nil {
+		out.Spec.Infrastructure.Database.TLS.Default()
+	}
+	for _, d := range declaredDedicatedBackingServices(out) {
+		if d.db != nil {
+			d.db.TLS.Default()
+		}
+	}
+	return out
+}
+
 // validateDatabaseMoveDeclare holds the declare of a database move to the
-// rules validateDatabaseMoveTransition lists.
+// rules validateDatabaseMoveTransition lists. The database and spec of the
+// old object are read with the tls mode Default writes, so a tls block stored
+// without a mode counts as enabled.
 func validateDatabaseMoveDeclare(oldObj, newObj *ControlPlane) field.ErrorList {
 	dbPath := field.NewPath("spec", "infrastructure", "database")
 	srcPath := field.NewPath("spec", "services", "keystone", "adoption", "databaseMove", "source")
-	oldDB, newDB := &oldObj.Spec.Infrastructure.Database, &newObj.Spec.Infrastructure.Database
+	stored := withDatabaseTLSDefaults(oldObj)
+	oldDB, newDB := &stored.Spec.Infrastructure.Database, &newObj.Spec.Infrastructure.Database
 	src := newObj.KeystoneDatabaseMove().Source
 	var allErrs field.ErrorList
 
@@ -5367,7 +5396,7 @@ func validateDatabaseMoveDeclare(oldObj, newObj *ControlPlane) field.ErrorList {
 	rest := newObj.Spec.DeepCopy()
 	rest.Infrastructure.Database = *oldDB
 	rest.Services.Keystone.Adoption.DatabaseMove = nil
-	if !equality.Semantic.DeepEqual(&oldObj.Spec, rest) {
+	if !equality.Semantic.DeepEqual(&stored.Spec, rest) {
 		allErrs = append(allErrs, field.Forbidden(dbPath, "the update that declares a database move changes "+
 			"nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove"))
 	}
@@ -5429,7 +5458,8 @@ func validateDatabaseMoveRevert(oldObj, newObj *ControlPlane) field.ErrorList {
 // True/KeyRotationReleased at its generation, the old
 // spec.infrastructure.database.clusterRef is set, databaseMove is absent or
 // its completedAt is set, and the update changes nothing but
-// spec.infrastructure.cache. Every other update, including the reverse
+// spec.infrastructure.cache; the old spec is read with the tls mode Default
+// writes into its database blocks. Every other update, including the reverse
 // direction and the move on a ControlPlane without an adoption, gets no bool.
 func validateCacheMoveTransition(oldObj, newObj *ControlPlane) (field.ErrorList, bool) {
 	oldCache, newCache := &oldObj.Spec.Infrastructure.Cache, &newObj.Spec.Infrastructure.Cache
@@ -5460,7 +5490,7 @@ func validateCacheMoveTransition(oldObj, newObj *ControlPlane) (field.ErrorList,
 	}
 	rest := newObj.Spec.DeepCopy()
 	rest.Infrastructure.Cache = *oldCache
-	if !equality.Semantic.DeepEqual(&oldObj.Spec, rest) {
+	if !equality.Semantic.DeepEqual(&withDatabaseTLSDefaults(oldObj).Spec, rest) {
 		allErrs = append(allErrs, field.Forbidden(cachePath,
 			"the update that moves the cache to clusterRef changes nothing but spec.infrastructure.cache"))
 	}
