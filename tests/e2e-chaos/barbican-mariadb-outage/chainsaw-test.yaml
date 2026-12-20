@@ -10,10 +10,12 @@
 # keeps reporting itself healthy:
 #   - baseline: the workload streams are READY against a Ready Barbican
 #   - under the partition: GET /healthcheck stays 200 and a POST /v1/secrets
-#     named db-outage-failclosed FAILS the way a database outage fails (5xx or
-#     a bounded timeout, never a 4xx). A 4xx is not accepted: the suite exists
-#     to prove the DATABASE write fails closed, and an auth-pipeline regression
-#     that turns every write into a 401 would otherwise read as proof
+#     named db-outage-failclosed FAILS the way a database outage fails (a 503
+#     with Barbican's JSON error body, which patch 0012 gives an unavailable
+#     database, or a bounded timeout; never a 4xx or another 5xx). A 4xx is
+#     not accepted: the suite exists to prove the DATABASE write fails
+#     closed, and an auth-pipeline regression that turns every write into a
+#     401 would otherwise read as proof
 #   - under the partition: BarbicanAPIReady stays True/APIHealthy, as
 #     ../barbican-openbao-outage/ asserts it. The readiness probe GETs
 #     /healthcheck, which touches no table, so a database outage is invisible
@@ -260,11 +262,13 @@ spec:
           print("token in hand; the partition leaves identity traffic alone")
 
           # Fail-closed contract: the write needs the partitioned database, so it
-          # must not answer 2xx. A 5xx or a bounded timeout is the expected
-          # outcome. A 4xx is not accepted: an auth-pipeline regression that
-          # turns every write into a 401 would otherwise read as proof. One
-          # attempt only, bounded at 90 s: a retry could store a second record
-          # under the same name and blur what the recovery step reads.
+          # must not answer 2xx. A 503 with the JSON error body or a bounded
+          # timeout is the expected outcome; another 5xx means the 503 of patch
+          # 0012 is missing from the image. A 4xx is not accepted: an
+          # auth-pipeline regression that turns every write into a 401 would
+          # otherwise read as proof. One attempt only, bounded at 90 s: a retry
+          # could store a second record under the same name and blur what the
+          # recovery step reads.
           try:
               resp = call("POST", API + WRITE, data=json.dumps(BODY).encode(),
                           headers=headers(tok), timeout=90)
@@ -272,10 +276,19 @@ spec:
                   fail("POST %s returned %d during the partition -- the write did NOT fail closed" % (WRITE, resp.status))
               print("POST non-2xx %d during the partition (fail-closed OK)" % resp.status)
           except urllib.error.HTTPError as e:
+              body = e.read(300).decode("utf-8", "replace")
               if e.code < 500:
                   fail("POST %s -> HTTP %d during the partition: a client error does not prove the database failed closed: %s"
-                       % (WRITE, e.code, e.read(300).decode("utf-8", "replace")))
-              print("POST -> HTTP %d during the partition (fail-closed OK)" % e.code)
+                       % (WRITE, e.code, body))
+              if e.code != 503:
+                  fail("POST %s -> HTTP %d during the partition, want 503: %s" % (WRITE, e.code, body))
+              try:
+                  code = json.loads(body).get("code")
+              except ValueError:
+                  code = None
+              if code != 503:
+                  fail("POST %s -> 503 without the JSON error body: %s" % (WRITE, body))
+              print("POST -> HTTP 503 during the partition (fail-closed OK)")
           except NOANSWER as e:
               print("POST -> %r during the partition (fail-closed OK)" % e)
 

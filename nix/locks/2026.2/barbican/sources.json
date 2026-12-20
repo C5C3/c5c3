@@ -13,6 +13,7 @@
     "patches/barbican/2026.2/0007-delete-soft-deleted-dependents-with-their-parent-in-the-clean-up.patch",
     "patches/barbican/2026.2/0008-lock-the-secret-before-a-request-writes-below-it.patch",
     "patches/barbican/2026.2/0009-delete-live-dependents-with-their-soft-deleted-parent-in-the-clean-up.patch",
-    "patches/barbican/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch"
+    "patches/barbican/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch",
+    "patches/barbican/2026.2/0011-answer-errors-that-leave-the-api-application.patch"
   ]
 }

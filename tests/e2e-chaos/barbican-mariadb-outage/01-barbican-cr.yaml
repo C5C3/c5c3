@@ -25,7 +25,7 @@
 # on the API container by default (OS_DATABASE__CONNECTION_PARAMETERS valued
 # connect_timeout=5&read_timeout=10&write_timeout=10, which oslo.db appends to
 # the DSN), and this CR sets nothing, so this suite is where that default is
-# proven under a partition. A request on a dead connection ends in a 500
+# proven under a partition. A request on a dead connection ends in a 503
 # within about 15 s (the 10 s read timeout, then the 5 s connect timeout of
 # the fresh connection the pool tries), and the worker lives on. The bound
 # also ends the fail-closed write before the partition is lifted, so it

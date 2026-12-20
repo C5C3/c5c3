@@ -1554,18 +1554,20 @@ stores anything when its lock fails:
 
 | Lock | `innodb_lock_wait_timeout` is shorter, or there is no socket timeout | Operator default |
 |---|---|---|
-| First lock | One wait, then error 1205 and a 500. | One wait of about 10 s, then `DBConnectionError` and a 500. |
-| After a duplicate consumer or a lost project insert | One wait per lock, then error 1205 and a 500. If the earlier waits succeed, a payload `PUT` can wait twice and a `POST /consumers` three times. | One wait of about 10 s, then `DBConnectionError` and a 500. |
-| In the metadata writes | Error 1205 is retried. After a conflict, the waits and pauses add up to ten times the lock wait timeout plus 6.55 s (506.55 s at 50 s), then a 500. | The first wait that reaches about 10 s ends the request with `DBConnectionError` and a 500. Shorter waits can still add up over the retries. |
+| First lock | One wait, then error 1205 and a 500. | One wait of about 10 s, then `DBConnectionError` and a 503 (patch 0012, 2026.2: 0011). |
+| After a duplicate consumer or a lost project insert | One wait per lock, then error 1205 and a 500. If the earlier waits succeed, a payload `PUT` can wait twice and a `POST /consumers` three times. | One wait of about 10 s, then `DBConnectionError` and a 503 (patch 0012, 2026.2: 0011). |
+| In the metadata writes | Error 1205 is retried. After a conflict, the waits and pauses add up to ten times the lock wait timeout plus 6.55 s (506.55 s at 50 s), then a 500. | The first wait that reaches about 10 s ends the request with `DBConnectionError` and a 503 (patch 0012, 2026.2: 0011). Shorter waits can still add up over the retries. |
 
 `_lookup` is part of the routing, outside the error handling of the request
-methods. When an error leaves it, uWSGI logs the request with status 500 but
-sends no response. On an unpatched image whose lookup failed with error 1205,
+methods. When an error leaves it in an image without patch 0012
+(2026.2: 0011), uWSGI logs the request with status 500 but sends no
+response. On an unpatched image whose lookup failed with error 1205,
 the client received an empty reply after 63 s, with a lock wait timeout of 3 s
 and the uWSGI command of the operator. The patch handles an error of the early
 read and of the first lock with the `handle_exceptions` decorator of the request
 methods. It logs the error, and the client received the 500 after 3.05 s. An
-error of the query that loads the secret after the lock still sends no response.
+error of the query that loads the secret after the lock leaves `_lookup`, and
+patch 0012 (2026.2: 0011) below answers it.
 
 `_lookup` runs before the policy check. A request that the policy rejects
 therefore holds the lock until its 403 rolls the transaction back, but not while
@@ -1795,6 +1797,77 @@ the rules, and has to get an enforcer with `secrets:get` registered.
 `verify_barbican.sh` Test 18 runs the same check in the built image. Upstream
 status: not yet proposed.
 
+**Source patch:**
+`patches/barbican/2026.1/0012-answer-errors-that-leave-the-api-application.patch`
+and its 2026.2 twin
+`patches/barbican/2026.2/0011-answer-errors-that-leave-the-api-application.patch`
+answer every exception that leaves the API application with a JSON error, and
+an unavailable database with 503 (issue #2061). The twins make the same change.
+Their hunks for `test_secrets.py` differ in the `index` line and in their
+positions, because that file differs between 22.0.0 and 23.0.0.
+
+Pecan runs its `after` hooks once the response of the handler is built, and
+`TransactionHook.after()` commits there. A commit that raises leaves the pecan
+application before the response is sent. Routing does the same: the ten
+`_lookup` methods under `barbican/api/controllers/` run before any request
+handler and outside `handle_exceptions`, and pecan re-raises every exception
+that is not a WebOb HTTP exception. No filter of the paste pipeline catches such
+an exception. uWSGI logs the request as `generated 0 bytes ... (HTTP/1.1 500)`
+and sends nothing, and the `--http-keepalive` of the operator's uWSGI command
+holds the client until the HTTP router's 60-second socket timeout. A Galera
+member that loses its quorum fails every commit in flight with MariaDB error
+1180 and every later statement with error 1047. In the playground twelve
+`DELETE` requests waited 60 s each for a 504 of the Gateway, although their
+commits had failed after 5.6 s (C5C3/playground#263). Error 1180 reaches
+Barbican as a plain `sqlalchemy.exc.OperationalError`, because oslo.db turns
+only errors 1047, 2002, 2003, 2006 and 2013 into `DBConnectionError`.
+
+`build_wsgi_app` returns the pecan application inside the new
+`UnexpectedErrorWrapper`, so the upstream request tests drive the application
+that uWSGI serves. On an exception, the wrapper takes the status and the message
+from `generate_safe_exception_message` and answers with the JSON body of
+`JSONErrorHook`, with the keys `code`, `title` and `description`. The body never
+carries the text of the exception. The wrapper logs one ERROR record with the
+traceback on the logger `barbican.api.app`, and the record holds nothing of the
+request. `SystemExit` and other exceptions that are not an `Exception` pass
+through. `create_version_app` stays unwrapped: the version document reads no
+database and runs no transaction hook. The wrapper does not cover an exception
+raised while uWSGI iterates a response body. Pecan builds the body before its
+hooks run, so a failed commit cannot raise there.
+
+`generate_safe_exception_message` answers `DBConnectionError` and
+`sqlalchemy.exc.OperationalError` with 503 and `<operation> failure seen - the
+service is temporarily unavailable, please try again later.` All three callers
+get the 503. The `handle_exceptions` decorator of the request handlers answers
+it where upstream answers 500, the wrapper answers it, and `BaseTask.process` of
+the worker stores it as the `error_status_code` of a failed order, with the
+message as its error reason. One database outage thus has one status, as in
+keystone patch 0003, and keystoneauth retries a 503 when a caller sets
+`status_code_retries`. `DBDeadlock` and every other `DBError` keep the 500.
+`oslo_middleware.catch_errors` in the paste pipeline would log `req.as_text()`
+for every error it catches, which includes the secret payload of a
+`POST /v1/secrets`, and it answers 500 only. The uWSGI command keeps its
+`--http-keepalive`, as decided in issue #1610, and the patch needs no operator
+configuration.
+
+Two tests of earlier patches move. The request test of patch 0007 expects 503
+for a `POST /secrets/` whose commit raises `DBConnectionError`, where it
+expected the exception to leave the application. The lock test of patch 0009,
+renamed `test_write_whose_first_lock_fails_answers_500_or_503`, expects 500 for
+`DBDeadlock` and 503 for `DBConnectionError`. The patch adds three tests to
+`barbican/tests/api/test_init.py` for `DBConnectionError`, `OperationalError`
+and `DBDeadlock`, and the new `barbican/tests/api/test_app.py` for the wrapper.
+`barbican/tests/api/test_hooks.py` gains four request tests: a commit that
+raises `OperationalError` or `RuntimeError`, and a lookup and a request handler
+whose query loses the database. `barbican/tests/tasks/test_resources.py` checks
+the `error_status_code` and the error reason that a key order stores when its
+processing raises one of the three errors. `verify_barbican.sh` Test 19 runs the
+application of the built image under the operator's uWSGI command and sends its
+requests over one keep-alive connection. A failed commit and a failed lookup
+must answer 503, a commit that raises `RuntimeError` a JSON 500, and uWSGI must
+log the 503 with a body. Against an unpatched image the client's 10-second
+timeout expires. Upstream status: not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -1832,7 +1905,10 @@ ahead of their soft-deleted secret in batches of their own, except store
 metadata, which go with the secret, names each `key_id` among them, and names a
 secret that another table blocks, and keeps its rows and the `key_id` of a
 secret in an earlier batch, that a thread which asks for the policy enforcer
-while another thread registers the rules gets it with the rules,
+while another thread registers the rules gets it with the rules, that under the
+operator's uWSGI command a request whose commit raises `OperationalError` or
+whose secret lookup loses the database answers 503 with a JSON body and a
+commit that raises another error answers a JSON 500,
 non-root execution, and the absence of build tools. Both plugin halves are
 loaded through their entry-point metadata, which is how Barbican and
 Castellan resolve them at runtime. Importing by module path would pass against

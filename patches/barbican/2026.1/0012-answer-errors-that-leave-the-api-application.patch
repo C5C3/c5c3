@@ -1,0 +1,669 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Answer errors that leave the API application
+
+pecan runs the `after` hooks in the `finally` of its request loop
+(`PecanBase.__call__`, pecan 1.7.0 in the 2026.1 image, 1.8.0 in the
+2026.2 image), and `TransactionHook.after()` commits there. A commit
+that raises leaves `Pecan.__call__` after the response of the handler
+is built and before it is sent. Routing does the same: none of the ten
+`_lookup` methods under barbican/api/controllers/ uses
+`handle_exceptions`, and pecan re-raises every exception that is not a
+webob HTTP exception. `SecretsController._lookup` loads the secret with
+`get_secret_by_id`, whose query fails with MariaDB error 1047 on a
+Galera member without quorum. No filter of the pipeline the
+barbican-operator renders (`cors request_id http_proxy_to_wsgi
+authtoken context microversion apiapp`) catches such an exception. It
+reaches uWSGI, which logs `generated 0 bytes ... (HTTP/1.1 500)` and
+writes nothing, and the `--http-keepalive` of the operator's uWSGI
+command holds the client until the HTTP router's 60 s socket timeout.
+In the playground twelve `DELETE` requests waited 60 s each for a 504
+of the Gateway, although their commits had failed after 5.6 s
+(C5C3/playground#263, C5C3/cobaltcore#2061). Patch 0009 (2026.2:
+0008) measured an empty reply after 63 s for a lookup that failed with
+error 1205.
+
+A member that loses its quorum fails every commit in flight with error
+1180, which arrives as a plain `sqlalchemy.exc.OperationalError`. The
+filters of oslo.db's `enginefacade` turn errors 1047, 2002, 2003, 2006
+and 2013 into `DBConnectionError` and re-raise every other operational
+error unchanged.
+
+`build_wsgi_app` (barbican/api/app.py) returns the pecan application
+in the new `UnexpectedErrorWrapper`, so the application the upstream
+tests drive is the one uWSGI serves. The wrapper returns what the
+application returns. On an `Exception` it takes the status and the
+message of `generate_safe_exception_message` for the operation
+"System", logs the error with its traceback at ERROR on the logger
+`barbican.api.app`, and answers with the JSON body of `JSONErrorHook`:
+`{"code": <status>, "title": <reason phrase>, "description":
+<message>}`. The text of the exception never reaches the body, and the
+log record carries nothing of the request. An exception that is not an
+`Exception`, such as `SystemExit`, passes through. The wrapper calls
+`start_response` without `exc_info`, because the webob filters of the
+pipeline call the application through `Request.get_response`, which
+re-raises an `exc_info` passed to `start_response`.
+`create_version_app` stays unwrapped: the version document reads no
+database and runs no transaction hook. The `after` override of
+`BarbicanTransactionHook` from patch 0007 (2026.2: 0006) stays as it
+is; it clears the session and re-raises, and the wrapper answers. An
+exception raised while the server iterates a response body stays
+outside the wrapper, as before; pecan builds the body before its hooks
+run.
+
+`generate_safe_exception_message` (barbican/api/__init__.py) answers
+`DBConnectionError` and `sqlalchemy.exc.OperationalError` with 503 and
+"<operation> failure seen - the service is temporarily unavailable,
+please try again later.". Its callers are `handle_exceptions` of the
+request handlers, the wrapper, and `BaseTask.process` of the worker. A
+request handler whose statement fails this way answers 503 instead of
+500, and an order whose task fails this way stores 503 and the new
+message as its `error_status_code` and `error_reason`. A database
+outage thus has one status on every path, as in keystone's patch 0003,
+and keystoneauth retries a 503 when a caller sets
+`status_code_retries`. `DBDeadlock` and every other `DBError` keep the
+500.
+
+`oslo_middleware.catch_errors` in the pipeline would not do: it logs
+`req.as_text()` for every error it catches, which includes the request
+body, and the body of `POST /v1/secrets` carries the secret payload. It
+also answers 500 only. The uWSGI command stays as it is, as decided in
+C5C3/cobaltcore#1610. The patch needs no operator configuration.
+
+Tests: no upstream test names `DBConnectionError` or
+`OperationalError`, and two tests of earlier patches move. The request
+test `test_the_next_request_gets_a_new_session` in
+barbican/tests/api/test_hooks.py (patch 0007, 2026.2: 0006) expected
+the POST whose commit raises `DBConnectionError` to raise; it now
+expects 503 with `code` 503, and the following GET 200 as before.
+`test_write_whose_first_lock_fails_answers_500` in
+barbican/tests/api/controllers/test_secrets.py (patch 0009, 2026.2:
+0008) becomes `test_write_whose_first_lock_fails_answers_500_or_503`:
+its `DBDeadlock` case keeps the 500, its `DBConnectionError` case
+expects 503 "Secret lookup failure seen - the service is temporarily
+unavailable, please try again later.", and both still leave the
+metadata unchanged and let the next PUT answer 201. The patch adds:
+
+- test_init.py: `DBConnectionError` and `OperationalError` give 503
+  with the new message, `DBDeadlock` gives 500,
+- the new test_app.py: a stub application's response passes through
+  the wrapper unchanged, `RuntimeError('boom')` and `RuntimeError()`
+  answer the JSON 500 without the text of the exception,
+  `DBConnectionError` and `OperationalError` answer 503 "Service
+  Unavailable", `SystemExit` passes through, each answered error is
+  logged once at ERROR with its traceback, the log of a failed
+  `POST /v1/secrets` holds nothing of its body, and the answer passes
+  a webob filter that calls the wrapper through `Request.get_response`,
+- test_hooks.py: a commit that raises `OperationalError` answers 503
+  and one that raises `RuntimeError` a JSON 500 without its text, each
+  followed by a GET that answers 200, and with
+  `SecretRepo.get_secret_by_id` or `get_secret_list` raising
+  `DBConnectionError`, `GET /secrets/<uuid>` (the `_lookup` path) and
+  `GET /secrets/` (the handler path) answer 503,
+- tasks/test_resources.py: a key order whose processing raises
+  `DBConnectionError` or `OperationalError` stores 503 and the new
+  message as its `error_status_code` and `error_reason`, and one that
+  raises `DBDeadlock` stores 500.
+
+Without the hunks for app.py and __init__.py the 503 tests and the
+wrapper tests fail. No other upstream test moves: the whole suite passed
+with the patch set, 1,571 tests on 22.0.0 and 1,580 on 23.0.0.
+
+Proof: Test 19 of tests/container-images/verify_barbican.sh runs the
+application of the built image under the uWSGI command of the
+barbican-operator over one HTTP/1.1 keep-alive connection. A POST whose
+commit raises `OperationalError` and a lookup that raises
+`DBConnectionError` answer 503 with a JSON body, a commit that raises
+`RuntimeError` answers a JSON 500, and the next POST and GET on the
+same connection answer 201 and 200. uWSGI logs the 503 with a body.
+
+The twins under patches/barbican/2026.1/ and patches/barbican/2026.2/
+make the same change. The hunks for test_secrets.py differ in their
+`index` line and positions, because the file differs between the tags.
+
+Applies to barbican 22.0.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/barbican/api/__init__.py b/barbican/api/__init__.py
+index ba8a57c2..82ab0926 100644
+--- a/barbican/api/__init__.py
++++ b/barbican/api/__init__.py
+@@ -18,9 +18,11 @@ API handler for Barbican
+ """
+ import pkgutil
+ 
++from oslo_db import exception as db_exc
+ from oslo_policy import policy
+ from oslo_serialization import jsonutils as json
+ import pecan
++from sqlalchemy import exc as sa_exc
+ 
+ from barbican.common import config
+ from barbican.common import exception
+@@ -105,6 +107,15 @@ def generate_safe_exception_message(operation_name, excep):
+     except exception.BarbicanHTTPException as http_exception:
+         reason = http_exception.client_message
+         status = http_exception.status_code
++    except (db_exc.DBConnectionError, sa_exc.OperationalError):
++        # The connection is lost, or the server cannot run the statement,
++        # for example a Galera member without quorum (MariaDB errors 1047
++        # and 1180). keystoneauth retries a 503 when a caller sets
++        # status_code_retries. DBDeadlock and the other DBErrors keep 500.
++        message = u._('{operation} failure seen - the service is '
++                      'temporarily unavailable, please try again '
++                      'later.').format(operation=operation_name)
++        status = 503
+     except Exception:
+         message = u._('{operation} failure seen - please contact site '
+                       'administrator.').format(operation=operation_name)
+diff --git a/barbican/api/app.py b/barbican/api/app.py
+index 8f423c69..f1be6ae4 100644
+--- a/barbican/api/app.py
++++ b/barbican/api/app.py
+@@ -16,6 +16,7 @@
+ """
+ API application handler for Barbican
+ """
++import http.client
+ import os
+ 
+ from paste import deploy
+@@ -28,14 +29,18 @@ except ImportError:
+     newrelic_loaded = False
+ 
+ from oslo_log import log
++from oslo_serialization import jsonutils
+ 
++from barbican import api
+ from barbican.api.controllers import versions
+ from barbican.api import hooks
+ from barbican.common import config
++from barbican import i18n as u
+ from barbican.model import repositories
+ from barbican import queue
+ 
+ CONF = config.CONF
++LOG = log.getLogger(__name__)
+ 
+ if newrelic_loaded:
+     newrelic.agent.initialize(
+@@ -44,11 +49,57 @@ if newrelic_loaded:
+     )
+ 
+ 
++class UnexpectedErrorWrapper(object):
++    """Answers every exception that leaves the API application.
++
++    pecan re-raises an exception that is not a webob HTTP exception, for
++    example a commit of the transaction hook that fails or an error during
++    routing in a ``_lookup`` method. Without this wrapper the exception
++    reaches the WSGI server, which logs it and sends no response.
++
++    The wrapper answers with the status and the message of
++    :func:`barbican.api.generate_safe_exception_message` and the JSON body
++    of :class:`barbican.api.hooks.JSONErrorHook`. The text of the exception
++    never reaches the body; the log record carries the traceback. An
++    exception that is not an ``Exception``, such as ``SystemExit``, passes
++    through.
++    """
++
++    def __init__(self, application):
++        self.application = application
++
++    def __call__(self, environ, start_response):
++        try:
++            return self.application(environ, start_response)
++        except Exception as e:
++            status, message = api.generate_safe_exception_message(
++                u._('System'), e)
++            # In case intervening modules have disabled logging.
++            LOG.logger.disabled = False
++            LOG.exception('An error left the API application, answering '
++                          'HTTP %d', status)
++            title = http.client.responses[status]
++            body = jsonutils.dump_as_bytes({
++                'code': status,
++                'title': title,
++                'description': message
++            })
++            # No exc_info: the webob filters of the paste pipeline call
++            # this application through Request.get_response, which
++            # re-raises an exc_info passed to start_response.
++            start_response('%d %s' % (status, title), [
++                ('Content-Type', 'application/json'),
++                ('Content-Length', str(len(body)))
++            ])
++            return [body]
++
++
+ def build_wsgi_app(controller=None, transactional=False):
+     """WSGI application creation helper
+ 
+     :param controller: Overrides default application controller
+     :param transactional: Adds transaction hook for all requests
++    :returns: the pecan application in an UnexpectedErrorWrapper
+     """
+     request_hooks = [hooks.JSONErrorHook()]
+     if transactional:
+@@ -64,7 +115,7 @@ def build_wsgi_app(controller=None, transactional=False):
+     )
+     # clear the session created in controller initialization     60
+     repositories.clear()
+-    return wsgi_app
++    return UnexpectedErrorWrapper(wsgi_app)
+ 
+ 
+ def main_app(func):
+diff --git a/barbican/tests/api/controllers/test_secrets.py b/barbican/tests/api/controllers/test_secrets.py
+index 697c0cd6..fe16eb61 100644
+--- a/barbican/tests/api/controllers/test_secrets.py
++++ b/barbican/tests/api/controllers/test_secrets.py
+@@ -816,11 +816,13 @@ class WhenLockingTheSecretOfARequest(utils.BarbicanAPIBaseTestCase):
+         self.assertLess(resp.status_int, 400)
+         self.assertEqual(0, unread[0])
+ 
+-    def _assert_lookup_failed(self, resp):
+-        self.assertEqual(500, resp.status_int)
++    def _assert_lookup_failed(
++            self, resp, status=500,
++            description='Secret lookup failure seen - please contact site '
++                        'administrator.'):
++        self.assertEqual(status, resp.status_int)
+         self.assertEqual('application/json', resp.content_type)
+-        self.assertEqual('Secret lookup failure seen - please contact site '
+-                         'administrator.', resp.json['description'])
++        self.assertEqual(description, resp.json['description'])
+         self.assertEqual({'metadata': {'key': 'value'}},
+                          self._request('GET', '/metadata').json)
+ 
+@@ -840,10 +842,17 @@ class WhenLockingTheSecretOfARequest(utils.BarbicanAPIBaseTestCase):
+ 
+     @utils.parameterized_dataset({
+         # oslo.db raises DBDeadlock for MariaDB error 1205
+-        'lock_wait_timeout': [db_exc.DBDeadlock],
+-        'socket_timeout': [db_exc.DBConnectionError],
++        'lock_wait_timeout': [
++            db_exc.DBDeadlock, 500,
++            'Secret lookup failure seen - please contact site '
++            'administrator.'],
++        'socket_timeout': [
++            db_exc.DBConnectionError, 503,
++            'Secret lookup failure seen - the service is temporarily '
++            'unavailable, please try again later.'],
+     })
+-    def test_write_whose_first_lock_fails_answers_500(self, error):
++    def test_write_whose_first_lock_fails_answers_500_or_503(
++            self, error, status, description):
+         """Nothing is stored, and the next write gets a new session."""
+         real_lock = repositories.SecretRepo.lock_secret_by_id
+ 
+@@ -857,7 +866,7 @@ class WhenLockingTheSecretOfARequest(utils.BarbicanAPIBaseTestCase):
+             resp = self._request('PUT', '/metadata', metadata)
+ 
+         self.assertEqual(1, locks.call_count)
+-        self._assert_lookup_failed(resp)
++        self._assert_lookup_failed(resp, status, description)
+         self.assertEqual(
+             201, self._request('PUT', '/metadata', metadata).status_int)
+         self.assertEqual(metadata, self._request('GET', '/metadata').json)
+diff --git a/barbican/tests/api/test_app.py b/barbican/tests/api/test_app.py
+new file mode 100644
+index 00000000..427a270f
+--- /dev/null
++++ b/barbican/tests/api/test_app.py
+@@ -0,0 +1,148 @@
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#    http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++# implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""
++This test module tests the barbican.api.app module functionality.
++"""
++from oslo_db import exception as db_exc
++from sqlalchemy import exc as sa_exc
++import webob.dec
++import webtest
++
++from barbican.api import app
++from barbican.tests import utils
++
++
++def _answer(environ, start_response):
++    start_response('200 OK', [('Content-Type', 'text/plain'),
++                              ('X-Verify', 'passed')])
++    return [b'answered']
++
++
++def _raising(error):
++    def application(environ, start_response):
++        raise error
++    return application
++
++
++def _operational_error():
++    """Return the error SQLAlchemy raises for MariaDB error 1180."""
++    return sa_exc.OperationalError(
++        'COMMIT', None,
++        Exception("(1180, 'Error while appending streaming replication "
++                  "fragment')"))
++
++
++def _unexpected_error():
++    return RuntimeError('boom')
++
++
++@utils.parameterized_test_case
++class WhenAnErrorLeavesTheApplication(utils.BaseTestCase):
++    """Tests the UnexpectedErrorWrapper of build_wsgi_app."""
++
++    unavailable = {
++        'lost_connection': [db_exc.DBConnectionError],
++        'operational_error': [_operational_error],
++    }
++
++    def _get(self, application):
++        wrapped = app.UnexpectedErrorWrapper(application)
++        return webtest.TestApp(wrapped).get('/', expect_errors=True)
++
++    def _assert_answered_500(self, resp):
++        self.assertEqual(500, resp.status_int)
++        self.assertEqual('application/json', resp.content_type)
++        self.assertEqual({
++            'code': 500,
++            'title': 'Internal Server Error',
++            'description': 'System failure seen - please contact site '
++                           'administrator.'
++        }, resp.json)
++
++    def test_a_response_passes_through_unchanged(self):
++        resp = self._get(_answer)
++
++        self.assertEqual('200 OK', resp.status)
++        self.assertEqual('text/plain', resp.content_type)
++        self.assertEqual('passed', resp.headers['X-Verify'])
++        self.assertEqual(b'answered', resp.body)
++
++    def test_an_unexpected_error_answers_a_json_500(self):
++        resp = self._get(_raising(RuntimeError('boom')))
++
++        self._assert_answered_500(resp)
++        self.assertNotIn(b'boom', resp.body)
++
++    def test_an_error_without_a_message_answers_the_same_500(self):
++        resp = self._get(_raising(RuntimeError()))
++
++        self._assert_answered_500(resp)
++
++    @utils.parameterized_dataset(unavailable)
++    def test_a_lost_database_answers_503(self, error):
++        resp = self._get(_raising(error()))
++
++        self.assertEqual(503, resp.status_int)
++        self.assertEqual('application/json', resp.content_type)
++        self.assertEqual({
++            'code': 503,
++            'title': 'Service Unavailable',
++            'description': 'System failure seen - the service is '
++                           'temporarily unavailable, please try again '
++                           'later.'
++        }, resp.json)
++        self.assertNotIn(b'1180', resp.body)
++
++    def test_system_exit_passes_through(self):
++        wrapped = app.UnexpectedErrorWrapper(_raising(SystemExit(1)))
++
++        self.assertRaises(SystemExit, webtest.TestApp(wrapped).get, '/')
++
++    @utils.parameterized_dataset(dict(
++        unavailable, unexpected_error=[_unexpected_error]))
++    def test_each_answered_error_is_logged_with_its_traceback(self, error):
++        error = error()
++
++        with self.assertLogs('barbican.api.app', level='ERROR') as logs:
++            self._get(_raising(error))
++
++        self.assertEqual(1, len(logs.records))
++        record = logs.records[0]
++        self.assertEqual('ERROR', record.levelname)
++        self.assertIn('An error left the API application, answering HTTP',
++                      record.getMessage())
++        self.assertIs(error, record.exc_info[1])
++        self.assertIsNotNone(record.exc_info[2])
++
++    def test_the_log_carries_nothing_of_the_request(self):
++        wrapped = app.UnexpectedErrorWrapper(_raising(RuntimeError('boom')))
++
++        with self.assertLogs('barbican.api.app', level='ERROR') as logs:
++            resp = webtest.TestApp(wrapped).post_json(
++                '/v1/secrets', {'payload': 'secret-payload-marker'},
++                expect_errors=True)
++
++        self.assertNotIn('secret-payload-marker', '\n'.join(logs.output))
++        self.assertNotIn(b'secret-payload-marker', resp.body)
++
++    def test_the_answer_passes_a_webob_filter(self):
++        """A filter of the paste pipeline gets the answer, not the error."""
++        wrapped = app.UnexpectedErrorWrapper(_raising(RuntimeError('boom')))
++
++        @webob.dec.wsgify
++        def a_filter(req):
++            return req.get_response(wrapped)
++
++        self._assert_answered_500(
++            webtest.TestApp(a_filter).get('/', expect_errors=True))
+diff --git a/barbican/tests/api/test_hooks.py b/barbican/tests/api/test_hooks.py
+index 6c27878c..c2b12485 100644
+--- a/barbican/tests/api/test_hooks.py
++++ b/barbican/tests/api/test_hooks.py
+@@ -97,7 +97,7 @@ class WhenTheTransactionHookRunsAfterARequest(oslotest_base.BaseTestCase):
+ 
+ class WhenACommitFailsDuringARequest(utils.BarbicanAPIBaseTestCase):
+ 
+-    def test_the_next_request_gets_a_new_session(self):
++    def _fail_the_first_commit(self, error):
+         engine = repositories.get_session().get_bind()
+         calls = {'n': 0}
+ 
+@@ -108,13 +108,75 @@ class WhenACommitFailsDuringARequest(utils.BarbicanAPIBaseTestCase):
+                 # Without the rollback the test's single sqlite connection
+                 # stays inside the transaction.
+                 conn.connection.dbapi_connection.rollback()
+-                raise db_exc.DBConnectionError()
++                raise error
+ 
+         event.listen(engine, 'commit', _commit)
+         self.addCleanup(event.remove, engine, 'commit', _commit)
+ 
+-        self.assertRaises(db_exc.DBConnectionError, self.app.post_json,
+-                          '/secrets/', {'name': 'lost commit'})
++    def _post_a_secret(self):
++        return self.app.post_json('/secrets/', {'name': 'lost commit'},
++                                  expect_errors=True)
++
++    def _assert_the_next_request_succeeds(self):
+         resp = self.app.get('/secrets/', expect_errors=True)
+ 
+         self.assertEqual(200, resp.status_int)
++
++    def test_the_next_request_gets_a_new_session(self):
++        self._fail_the_first_commit(db_exc.DBConnectionError())
++
++        resp = self._post_a_secret()
++
++        self.assertEqual(503, resp.status_int)
++        self.assertEqual(503, resp.json['code'])
++        self._assert_the_next_request_succeeds()
++
++    def test_a_commit_that_raises_an_operational_error_answers_503(self):
++        # MariaDB error 1180, which oslo.db does not convert
++        self._fail_the_first_commit(sqlalchemy.exc.OperationalError(
++            'COMMIT', None, Exception('1180')))
++
++        resp = self._post_a_secret()
++
++        self.assertEqual(503, resp.status_int)
++        self.assertEqual('Service Unavailable', resp.json['title'])
++        self._assert_the_next_request_succeeds()
++
++    def test_an_unexpected_commit_error_answers_a_json_500(self):
++        self._fail_the_first_commit(RuntimeError('commit-marker'))
++
++        resp = self._post_a_secret()
++
++        self.assertEqual(500, resp.status_int)
++        self.assertEqual('application/json', resp.content_type)
++        self.assertEqual(500, resp.json['code'])
++        self.assertNotIn(b'commit-marker', resp.body)
++        self._assert_the_next_request_succeeds()
++
++
++class WhenTheDatabaseIsLostDuringARequest(utils.BarbicanAPIBaseTestCase):
++
++    def test_a_lost_database_in_the_secret_lookup_answers_503(self):
++        # SecretsController._lookup is part of the routing, outside the
++        # error handling of the request methods.
++        with mock.patch.object(repositories.SecretRepo, 'get_secret_by_id',
++                               side_effect=db_exc.DBConnectionError()):
++            resp = self.app.get(
++                '/secrets/{}'.format(utils.generate_test_valid_uuid()),
++                expect_errors=True)
++
++        self.assertEqual(503, resp.status_int)
++        self.assertEqual('application/json', resp.content_type)
++        self.assertEqual('System failure seen - the service is temporarily '
++                         'unavailable, please try again later.',
++                         resp.json['description'])
++
++    def test_a_lost_database_in_a_request_handler_answers_503(self):
++        with mock.patch.object(repositories.SecretRepo, 'get_secret_list',
++                               side_effect=db_exc.DBConnectionError()):
++            resp = self.app.get('/secrets/', expect_errors=True)
++
++        self.assertEqual(503, resp.status_int)
++        self.assertEqual('application/json', resp.content_type)
++        self.assertTrue(resp.json['description'].startswith(
++            'Secret(s) retrieval failure seen'), resp.json['description'])
+diff --git a/barbican/tests/api/test_init.py b/barbican/tests/api/test_init.py
+index f2d837c6..be5712bc 100644
+--- a/barbican/tests/api/test_init.py
++++ b/barbican/tests/api/test_init.py
+@@ -16,7 +16,9 @@ This test module tests the barbican.api.__init__.py module functionality.
+ """
+ from unittest import mock
+ 
++from oslo_db import exception as db_exc
+ from oslo_serialization import jsonutils as json
++from sqlalchemy import exc as sa_exc
+ 
+ from barbican import api
+ from barbican.common import exception
+@@ -94,3 +96,39 @@ class WhenInvokingGenerateSafeExceptionMessageFunction(utils.BaseTestCase):
+         self.assertEqual("operation issue seen - content-encoding of "
+                          "'application/octet-stream' not "
+                          "supported.", message)
++
++    def test_handle_lost_database_connection(self):
++        operation = 'operation'
++        test_excep = db_exc.DBConnectionError()
++
++        status, message = api.generate_safe_exception_message(
++            operation, test_excep)
++
++        self.assertEqual(503, status)
++        self.assertEqual("operation failure seen - the service is "
++                         "temporarily unavailable, please try again "
++                         "later.", message)
++
++    def test_handle_operational_error(self):
++        operation = 'operation'
++        test_excep = sa_exc.OperationalError(
++            'COMMIT', None, Exception('1180'))
++
++        status, message = api.generate_safe_exception_message(
++            operation, test_excep)
++
++        self.assertEqual(503, status)
++        self.assertEqual("operation failure seen - the service is "
++                         "temporarily unavailable, please try again "
++                         "later.", message)
++
++    def test_handle_deadlock(self):
++        operation = 'operation'
++        test_excep = db_exc.DBDeadlock()
++
++        status, message = api.generate_safe_exception_message(
++            operation, test_excep)
++
++        self.assertEqual(500, status)
++        self.assertEqual("operation failure seen - please contact site "
++                         "administrator.", message)
+diff --git a/barbican/tests/tasks/test_resources.py b/barbican/tests/tasks/test_resources.py
+index 749c20a5..fa17ad49 100644
+--- a/barbican/tests/tasks/test_resources.py
++++ b/barbican/tests/tasks/test_resources.py
+@@ -15,7 +15,9 @@
+ 
+ from unittest import mock
+ 
++from oslo_db import exception as db_exc
+ from oslo_utils import timeutils
++from sqlalchemy import exc as sa_exc
+ 
+ from barbican import i18n as u
+ from barbican.model import models
+@@ -156,6 +158,7 @@ class WhenUsingOrderTaskHelper(BaseOrderTestCase):
+         self.order_repo.save.assert_called_once_with(self.order)
+ 
+ 
++@utils.parameterized_test_case
+ class WhenBeginningKeyTypeOrder(BaseOrderTestCase):
+ 
+     def setUp(self):
+@@ -214,6 +217,36 @@ class WhenBeginningKeyTypeOrder(BaseOrderTestCase):
+         self.assertEqual(u._('Process TypeOrder failure seen - please contact '
+                              'site administrator.'), self.order.error_reason)
+ 
++    @utils.parameterized_dataset({
++        'lost_connection': [
++            db_exc.DBConnectionError(), 503,
++            'Process TypeOrder failure seen - the service is temporarily '
++            'unavailable, please try again later.'],
++        'operational_error': [
++            sa_exc.OperationalError('COMMIT', None, Exception('1180')), 503,
++            'Process TypeOrder failure seen - the service is temporarily '
++            'unavailable, please try again later.'],
++        'deadlock': [
++            db_exc.DBDeadlock(), 500,
++            'Process TypeOrder failure seen - please contact site '
++            'administrator.'],
++    })
++    def test_should_fail_during_processing_on_a_database_error(
++            self, error, status, reason):
++        # The order stores the status a request would answer.
++        self.project_repo.get = mock.MagicMock(side_effect=error)
++
++        self.assertRaises(
++            type(error),
++            self.resource.process,
++            self.order.id,
++            self.external_project_id,
++        )
++
++        self.assertEqual(models.States.ERROR, self.order.status)
++        self.assertEqual(status, self.order.error_status_code)
++        self.assertEqual(reason, self.order.error_reason)
++
+     @mock.patch('barbican.plugin.resources.generate_secret')
+     def test_should_fail_during_success_report_fail(self,
+                                                     mock_generate_secret):
