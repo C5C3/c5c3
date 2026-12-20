@@ -73,6 +73,29 @@ func keystoneJobPod(keystone *keystonev1alpha1.Keystone) job.PodSettings {
 	return job.ResolvePodSettings(keystone.Spec.Jobs, &keystone.Spec.Deployment)
 }
 
+// dbClientVolumes returns the extra volumes and mounts of a Job or CronJob pod
+// whose container receives OS_DATABASE__CONNECTION: the database TLS files that
+// the connection string's ssl_* parameters name, while database TLS is enabled,
+// then the per-domain identity-backend config, when a backend is projected, so
+// keystone-manage sees the same domain-specific driver files the API pods load.
+// Both are projected at mode 0400, so the pod has to set fsGroup
+// deployment.OpenStackUID.
+func dbClientVolumes(keystone *keystonev1alpha1.Keystone, domainsSecretName string) ([]corev1.Volume, []corev1.VolumeMount) {
+	var volumes []corev1.Volume
+	var mounts []corev1.VolumeMount
+	if dbTLSEnabled(keystone) {
+		tlsVol, tlsMount := dbTLSVolumeAndMount(keystone)
+		volumes = append(volumes, tlsVol)
+		mounts = append(mounts, tlsMount)
+	}
+	if domainsSecretName != "" {
+		domVol, domMount := domainsVolumeAndMount(domainsSecretName)
+		volumes = append(volumes, domVol)
+		mounts = append(mounts, domMount)
+	}
+	return volumes, mounts
+}
+
 // keystoneJobSetParams derives the shared migration-Job inputs from the Keystone
 // CR: the config mount, the DB-connection env override, the db-tls and per-domain
 // volumes, the Job pod settings, the db-sync script and the schema-check
@@ -86,18 +109,7 @@ func keystoneJobSetParams(keystone *keystonev1alpha1.Keystone, configMapName, do
 	// identically. Then project the per-domain identity-backend config so
 	// keystone-manage sees the same domain-specific driver files the API pods
 	// load; an empty name (no backend projected) appends nothing.
-	var extraVolumes []corev1.Volume
-	var extraMounts []corev1.VolumeMount
-	if dbTLSEnabled(keystone) {
-		tlsVol, tlsMount := dbTLSVolumeAndMount(keystone)
-		extraVolumes = append(extraVolumes, tlsVol)
-		extraMounts = append(extraMounts, tlsMount)
-	}
-	if domainsSecretName != "" {
-		domVol, domMount := domainsVolumeAndMount(domainsSecretName)
-		extraVolumes = append(extraVolumes, domVol)
-		extraMounts = append(extraMounts, domMount)
-	}
+	extraVolumes, extraMounts := dbClientVolumes(keystone, domainsSecretName)
 	// Drop the schema an interrupted first db_sync left, then run db_sync
 	// (scripts/db_sync_reset.py). An adopted Keystone runs the plain db_sync in
 	// every pass: its database belongs to the existing Keystone, so no code
