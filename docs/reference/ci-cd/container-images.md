@@ -1426,9 +1426,10 @@ thread in `prepared` state, the thread's next request gets the same session,
 and its first statement fails with `InvalidRequestError`, so one stalled
 commit fails two requests or more (issue #1830). The patch runs pecan's
 `after()` in a `try` and `repositories.clear()` in its `finally`. The
-exception of the commit propagates as before, and the failing request still
-answers 500. On the success path the second clear finds no session and does
-nothing. The patch needs no operator configuration. No upstream test covers
+exception of the commit leaves the application as before, and uWSGI sends the
+failing request no response; patch 0012 (2026.2: 0011) below answers it. On
+the success path the second clear finds no session and does nothing. The
+patch needs no operator configuration. No upstream test covers
 the hook; the patch adds `barbican/tests/api/test_hooks.py`. Four unit tests
 drive `after()` with a raising commit, a raising rollback, a request that is
 not transactional and a successful commit. A request test makes the commit
