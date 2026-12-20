@@ -155,6 +155,89 @@ func TestDynamicCredentialsRequireClusterRef(t *testing.T) {
 	g.Expect(DynamicCredentialsRequireClusterRef(testPath, &staticBrownfield)).To(gomega.BeEmpty())
 }
 
+// TestDatabaseTLS backs the shared webhook twin of the DatabaseTLSSpec schema
+// rules: an absent block and an empty mode pass, an out-of-enum mode is
+// NotSupported, and an enabled block needs both certificate reference names.
+func TestDatabaseTLS(t *testing.T) {
+	refs := func(mode string) *commonv1.DatabaseTLSSpec {
+		return &commonv1.DatabaseTLSSpec{
+			Mode:                mode,
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		}
+	}
+
+	t.Run("nil db and absent tls block pass", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		g.Expect(DatabaseTLS(testPath, nil)).To(gomega.BeEmpty())
+		g.Expect(DatabaseTLS(testPath, &commonv1.DatabaseSpec{})).To(gomega.BeEmpty())
+	})
+
+	accepted := []struct {
+		name string
+		tls  *commonv1.DatabaseTLSSpec
+	}{
+		{"empty mode with references", refs("")},
+		{"empty mode without references", &commonv1.DatabaseTLSSpec{}},
+		{"disabled without references", &commonv1.DatabaseTLSSpec{Mode: "disabled"}},
+		{"prefer with references", refs("prefer")},
+		{"require with references", refs("require")},
+		{"verify-ca with references", refs("verify-ca")},
+		{"verify-full with references", refs("verify-full")},
+	}
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			g.Expect(DatabaseTLS(testPath, &commonv1.DatabaseSpec{TLS: tc.tls})).To(gomega.BeEmpty())
+		})
+	}
+
+	t.Run("out-of-enum mode is not supported", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		errs := DatabaseTLS(testPath, &commonv1.DatabaseSpec{TLS: refs("bogus")})
+		g.Expect(errs).To(gomega.HaveLen(1))
+		g.Expect(errs[0].Type).To(gomega.Equal(field.ErrorTypeNotSupported))
+		g.Expect(errs[0].Field).To(gomega.Equal("spec.test.tls.mode"))
+	})
+
+	t.Run("enabled without the CA bundle name", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		tls := refs("require")
+		tls.CABundleSecretRef.Name = ""
+		errs := DatabaseTLS(testPath, &commonv1.DatabaseSpec{TLS: tls})
+		g.Expect(errs).To(gomega.HaveLen(1))
+		g.Expect(errs[0].Type).To(gomega.Equal(field.ErrorTypeRequired))
+		g.Expect(errs[0].Field).To(gomega.Equal("spec.test.tls.caBundleSecretRef.name"))
+		g.Expect(errs[0].Detail).To(gomega.Equal("must be set when spec.test.tls is enabled"))
+	})
+
+	t.Run("enabled without the client certificate name", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		tls := refs("require")
+		tls.ClientCertSecretRef.Name = ""
+		errs := DatabaseTLS(testPath, &commonv1.DatabaseSpec{TLS: tls})
+		g.Expect(errs).To(gomega.HaveLen(1))
+		g.Expect(errs[0].Type).To(gomega.Equal(field.ErrorTypeRequired))
+		g.Expect(errs[0].Field).To(gomega.Equal("spec.test.tls.clientCertSecretRef.name"))
+		g.Expect(errs[0].Detail).To(gomega.Equal("must be set when spec.test.tls is enabled"))
+	})
+
+	t.Run("enabled without both names", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		errs := DatabaseTLS(testPath, &commonv1.DatabaseSpec{TLS: &commonv1.DatabaseTLSSpec{Mode: "require"}})
+		g.Expect(errs).To(gomega.HaveLen(2))
+		g.Expect(errs[0].Field).To(gomega.Equal("spec.test.tls.caBundleSecretRef.name"))
+		g.Expect(errs[1].Field).To(gomega.Equal("spec.test.tls.clientCertSecretRef.name"))
+	})
+
+	t.Run("error paths follow fldPath", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		errs := DatabaseTLS(field.NewPath("spec", "apiDatabase"), &commonv1.DatabaseSpec{TLS: refs("bogus")})
+		g.Expect(errs).To(gomega.HaveLen(1))
+		g.Expect(errs[0].Field).To(gomega.Equal("spec.apiDatabase.tls.mode"))
+	})
+}
+
 func TestCronSchedule(t *testing.T) {
 	g := gomega.NewWithT(t)
 

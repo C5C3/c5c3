@@ -162,6 +162,39 @@ func DynamicCredentialsRequireClusterRef(fldPath *field.Path, db *commonv1.Datab
 	return nil
 }
 
+// databaseTLSModes is the enum of commonv1.DatabaseTLSSpec.Mode, in the order
+// of its +kubebuilder:validation:Enum marker.
+var databaseTLSModes = []string{"disabled", "prefer", "require", "verify-ca", "verify-full"}
+
+// DatabaseTLS is the webhook twin of the schema rules on db.TLS: the Enum
+// marker on DatabaseTLSSpec.Mode and MinLength=1 on the SecretRefSpec.Name of
+// both required certificate references. fldPath is the path of the database
+// block. A nil db or an absent tls block passes. An empty mode passes too: it
+// reaches the validator only when the defaulting webhook, which fills it with
+// commonv1.DefaultDatabaseTLSMode, was bypassed. While the block is enabled,
+// both reference names must be set.
+func DatabaseTLS(fldPath *field.Path, db *commonv1.DatabaseSpec) field.ErrorList {
+	if db == nil || db.TLS == nil {
+		return nil
+	}
+	tls := db.TLS
+	tlsPath := fldPath.Child("tls")
+	var allErrs field.ErrorList
+	if tls.Mode != "" && !slices.Contains(databaseTLSModes, tls.Mode) {
+		allErrs = append(allErrs, field.NotSupported(tlsPath.Child("mode"), tls.Mode, databaseTLSModes))
+	}
+	if tls.IsEnabled() {
+		detail := "must be set when " + tlsPath.String() + " is enabled"
+		if tls.CABundleSecretRef.Name == "" {
+			allErrs = append(allErrs, field.Required(tlsPath.Child("caBundleSecretRef", "name"), detail))
+		}
+		if tls.ClientCertSecretRef.Name == "" {
+			allErrs = append(allErrs, field.Required(tlsPath.Child("clientCertSecretRef", "name"), detail))
+		}
+	}
+	return allErrs
+}
+
 // CronSchedule rejects a schedule cron.ParseStandard cannot parse. Callers
 // keep their own empty-schedule guards — the required-vs-defaulted semantics
 // (and the message naming the default) are per-field policy.
