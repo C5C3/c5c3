@@ -631,6 +631,27 @@ func TestGlanceValidateCreate_RejectionTable(t *testing.T) {
 			},
 			wantSub: `spec.podDisruptionBudget.minAvailable: Invalid value: "1": allows no voluntary eviction at a lower replica bound of 1`,
 		},
+		{
+			name:    "database tls mode outside the enum rejected",
+			mutate:  func(o *Glance) { o.Spec.Database.TLS = validDatabaseTLS("bogus") },
+			wantSub: `spec.database.tls.mode: Unsupported value: "bogus"`,
+		},
+		{
+			name: "database tls enabled without a CA bundle name rejected",
+			mutate: func(o *Glance) {
+				o.Spec.Database.TLS = validDatabaseTLS("require")
+				o.Spec.Database.TLS.CABundleSecretRef.Name = ""
+			},
+			wantSub: "spec.database.tls.caBundleSecretRef.name: Required value: must be set when spec.database.tls is enabled",
+		},
+		{
+			name: "database tls enabled without a client certificate name rejected",
+			mutate: func(o *Glance) {
+				o.Spec.Database.TLS = validDatabaseTLS("require")
+				o.Spec.Database.TLS.ClientCertSecretRef.Name = ""
+			},
+			wantSub: "spec.database.tls.clientCertSecretRef.name: Required value: must be set when spec.database.tls is enabled",
+		},
 	}
 
 	for _, tc := range tests {
@@ -645,6 +666,93 @@ func TestGlanceValidateCreate_RejectionTable(t *testing.T) {
 			g.Expect(err.Error()).To(gomega.ContainSubstring(tc.wantSub))
 		})
 	}
+}
+
+// validDatabaseTLS returns a database tls block with both certificate
+// references and the given mode.
+func validDatabaseTLS(mode string) *commonv1.DatabaseTLSSpec {
+	return &commonv1.DatabaseTLSSpec{
+		Mode:                mode,
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
+}
+
+// TestGlanceDefault_DatabaseTLSMode pins the database TLS defaulting: a present
+// block with an empty mode takes commonv1.DefaultDatabaseTLSMode and keeps both
+// references, an absent block stays absent, and an explicit mode stays as
+// written.
+func TestGlanceDefault_DatabaseTLSMode(t *testing.T) {
+	w := &GlanceWebhook{}
+
+	t.Run("empty mode becomes require", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validGlance()
+		obj.Spec.Database.TLS = validDatabaseTLS("")
+		g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+		g.Expect(obj.Spec.Database.TLS.Mode).To(gomega.Equal("require"))
+		g.Expect(obj.Spec.Database.TLS).To(gomega.Equal(validDatabaseTLS(commonv1.DefaultDatabaseTLSMode)))
+	})
+
+	t.Run("absent block stays absent", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validGlance()
+		g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+		g.Expect(obj.Spec.Database.TLS).To(gomega.BeNil())
+	})
+
+	for _, mode := range []string{"disabled", "verify-full"} {
+		t.Run("explicit "+mode+" stays", func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validGlance()
+			obj.Spec.Database.TLS = validDatabaseTLS(mode)
+			g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+			g.Expect(obj.Spec.Database.TLS).To(gomega.Equal(validDatabaseTLS(mode)))
+		})
+	}
+}
+
+// TestGlanceValidateCreate_DatabaseTLSAccepted pins the admitting side of the
+// database TLS checks: every enabled mode with both references, and disabled
+// without them.
+func TestGlanceValidateCreate_DatabaseTLSAccepted(t *testing.T) {
+	cases := map[string]*commonv1.DatabaseTLSSpec{
+		"prefer":                      validDatabaseTLS("prefer"),
+		"require":                     validDatabaseTLS("require"),
+		"verify-ca":                   validDatabaseTLS("verify-ca"),
+		"verify-full":                 validDatabaseTLS("verify-full"),
+		"disabled without references": {Mode: "disabled"},
+	}
+	for name, tls := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validGlance()
+			obj.Spec.Database.TLS = tls
+
+			_, err := (&GlanceWebhook{}).ValidateCreate(context.Background(), obj)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+		})
+	}
+}
+
+// TestGlanceValidateUpdate_AdmitsDefaultedDatabaseTLSMode pins the first write
+// of a Glance stored with a tls block and an empty mode: the update the
+// defaulting webhook turns into mode require is admitted.
+func TestGlanceValidateUpdate_AdmitsDefaultedDatabaseTLSMode(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &GlanceWebhook{}
+	stored := validGlance()
+	stored.Spec.Database.TLS = validDatabaseTLS("")
+	g.Expect(w.Default(context.Background(), stored)).To(gomega.Succeed())
+	// A Glance stored before its webhook filled the mode.
+	stored.Spec.Database.TLS.Mode = ""
+
+	newObj := stored.DeepCopy()
+	g.Expect(w.Default(context.Background(), newObj)).To(gomega.Succeed())
+	g.Expect(newObj.Spec.Database.TLS.Mode).To(gomega.Equal(commonv1.DefaultDatabaseTLSMode))
+
+	_, err := w.ValidateUpdate(context.Background(), stored, newObj)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
 // A podDisruptionBudget that allows one voluntary eviction at the lower
