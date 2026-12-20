@@ -1929,22 +1929,38 @@ or on a qualifying MaxScale, rolls once.
 
 ### DatabaseTLSSpec
 
-Configures opt-in TLS (and mutual TLS) for the Keystone-to-database connection.
-Referenced as an optional pointer from
-[`DatabaseSpec`](#databasespec); a `nil` value preserves the previous plaintext
-behavior.
+Configures opt-in TLS (and mutual TLS) for a database connection. It is the
+optional `tls` pointer of [`DatabaseSpec`](#databasespec), so every operator that
+embeds `DatabaseSpec` carries it: Keystone, Glance, Placement, Barbican,
+Neutron, Cinder, Nova (in `spec.apiDatabase` and `spec.database`) and the
+ControlPlane (in `spec.infrastructure.database` and in every dedicated database
+block). A `nil` value keeps the connection in plaintext.
 
 The single `mode` enum is the on/off discriminator. TLS is **enabled** only
-when `mode` is neither empty nor `"disabled"`. In the normal admission path, the
-defaulting webhook sets an empty `mode` in a present `tls` block to
-`"require"`. The `"disabled"` value turns TLS off while keeping the certificate
-references in the spec.
+when `mode` is neither empty nor `"disabled"`. The defaulting webhook of each of
+these operators calls `(*DatabaseTLSSpec).Default()`, which writes
+`commonv1.DefaultDatabaseTLSMode` (`"require"`) into a present `tls` block with
+an empty `mode` and never creates the block. The validating webhook of each
+calls `validation.DatabaseTLS`, which checks `mode` against the enum and, while
+TLS is enabled, requires both reference names. The `"disabled"` value turns TLS
+off while keeping the certificate references in the spec.
+
+A resource admitted before its operator wrote this default keeps an empty
+`mode`. The reconcilers read an empty `mode` as disabled, so the resource keeps
+a clear-text connection until its next write, which passes the defaulting
+webhook and turns TLS on.
+
+An explicit `mode: disabled` keeps the connection in clear text. Written into
+the block before the operator's upgrade, it survives the upgrade, because the
+defaulting webhook fills only an empty `mode`. Written after the switch, it
+turns TLS off again. Downgrading the operator does not: the earlier webhook
+leaves the stored `require` as written, and the reconcilers read it as enabled.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `mode` | `string` | No | `"require"` (defaulted by the webhook when `tls` is non-nil and `mode` is empty) | Verification strength applied to the connection. Enum: `disabled`, `prefer`, `require`, `verify-ca`, `verify-full`. `disabled` turns TLS off (certificate references are ignored); `prefer`/`require` encrypt the connection only (no peer verification); `verify-ca` additionally verifies the server certificate chain against the trusted CA bundle; `verify-full` additionally verifies that the server hostname matches the certificate identity. When TLS is enabled the operator provisions the client certificate (`<name>-db-client`), appends the `ssl_*` DSN parameters, and mounts the certificate material into every workload that opens a connection. |
-| `caBundleSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes (when enabled) | — | Secret holding the server CA bundle the client trusts when verifying the database endpoint. Required by both the CRD CEL rule and the validating webhook when TLS is enabled (`mode` is neither empty nor `"disabled"`). |
-| `clientCertSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes (when enabled) | — | Secret holding the client keypair presented to the database for mutual TLS. In managed mode (`database.clusterRef` set) the operator provisions a cert-manager `Certificate` into a Secret named `<name>-db-client`; in brownfield mode (`database.host` set) the keypair must be supplied out-of-band. Required by both the CRD CEL rule and the validating webhook when TLS is enabled. |
+| `mode` | `string` | No | `"require"` (`commonv1.DefaultDatabaseTLSMode`, written by the defaulting webhook when `tls` is non-nil and `mode` is empty) | Verification strength applied to the connection. Enum: `disabled`, `prefer`, `require`, `verify-ca`, `verify-full`. `disabled` turns TLS off (certificate references are ignored); `prefer`/`require` encrypt the connection only (no peer verification); `verify-ca` additionally verifies the server certificate chain against the trusted CA bundle; `verify-full` additionally verifies that the server hostname matches the certificate identity. When TLS is enabled the operator appends the `ssl_*` DSN parameters and mounts the certificate material into every workload that opens a connection. The keystone-operator also provisions the client certificate (`<name>-db-client`). |
+| `caBundleSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes | — | Secret holding the server CA bundle the client trusts when verifying the database endpoint. The schema requires the property, and `MinLength=1` on its `name` rejects an empty name. `validation.DatabaseTLS` repeats the name check in every embedding operator's webhook while TLS is enabled (`mode` is neither empty nor `"disabled"`), and Keystone's CRD also carries a CEL rule on `spec.database` for it. |
+| `clientCertSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes | — | Secret holding the client keypair presented to the database for mutual TLS. For Keystone in managed mode (`database.clusterRef` set) the operator provisions a cert-manager `Certificate` into a Secret named `<name>-db-client`; in brownfield mode (`database.host` set) and for every other operator the keypair must be supplied out-of-band. The schema and `validation.DatabaseTLS` check its `name` the same way as for `caBundleSecretRef`. |
 
 #### Mode → connect-args mapping {#mode-connect-args-mapping}
 
@@ -2182,7 +2198,7 @@ Sets spec fields to their documented defaults when they carry zero values. Expli
 | `spec.bootstrap.region` | `== ""` | `"RegionOne"` |
 | `spec.uwsgi.processes` | `== 0` (when `spec.uwsgi` is non-nil) | `2` — webhook only; when `spec.uwsgi` is `nil`, the reconciler applies this default internally. |
 | `spec.uwsgi.httpKeepAlive` | Field absent from JSON payload | `true` — the field is a nil-preserving `*bool`, so the defaulting webhook restores the documented default when the pointer is nil, while preserving an explicit `false`. See [HTTPKeepAlive defaulting](#httpkeepalive-defaulting). |
-| `spec.database.tls.mode` | `spec.database.tls != nil && mode == ""` | `"require"` — `DefaultDatabaseTLSMode` in `keystone_webhook.go`. Only materialized when the `tls` block is explicitly present; the webhook never materializes the block itself. |
+| `spec.database.tls.mode` | `spec.database.tls != nil && mode == ""` | `"require"`: `commonv1.DefaultDatabaseTLSMode`, which `DefaultDatabaseTLSMode` in `keystone_webhook.go` aliases, written by `(*DatabaseTLSSpec).Default()`. Only set when the `tls` block is explicitly present; the webhook never creates the block itself. |
 
 **Not defaulted by the webhook:**
 
@@ -2236,9 +2252,9 @@ single `apierrors.NewInvalid` error. It does **not** short-circuit on the first 
 | Replicas minimum | `spec.deployment.replicas` | `field.Invalid` | `replicas < 1`. Defense-in-depth alongside the `+kubebuilder:validation:Minimum=1` marker. |
 | Cache mutual exclusivity | `spec.cache` | `field.Invalid` | Both `clusterRef` and `servers` set, or neither. Defense-in-depth alongside the CEL XValidation rule. |
 | Database mutual exclusivity | `spec.database` | `field.Invalid` | Both `clusterRef` and `host` set, or neither. Defense-in-depth alongside the CEL XValidation rule. |
-| Database TLS mode out-of-enum | `spec.database.tls.mode` | `field.NotSupported` | `tls.mode` is non-empty but not one of `disabled`/`prefer`/`require`/`verify-ca`/`verify-full`. Defense-in-depth alongside the `+kubebuilder:validation:Enum` marker. Empty `mode` is tolerated because `Default()` materializes `"require"` before validation in the normal admission path. |
-| Database TLS caBundleSecretRef required | `spec.database.tls.caBundleSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) but `caBundleSecretRef.name` is empty. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. |
-| Database TLS clientCertSecretRef required | `spec.database.tls.clientCertSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) but `clientCertSecretRef.name` is empty. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. |
+| Database TLS mode out-of-enum | `spec.database.tls.mode` | `field.NotSupported` | `tls.mode` is non-empty but not one of `disabled`/`prefer`/`require`/`verify-ca`/`verify-full`, checked by the shared `validation.DatabaseTLS`. Defense-in-depth alongside the `+kubebuilder:validation:Enum` marker. Empty `mode` is tolerated because `Default()` writes `"require"` before validation in the normal admission path. |
+| Database TLS caBundleSecretRef required | `spec.database.tls.caBundleSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) but `caBundleSecretRef.name` is empty, checked by `validation.DatabaseTLS` with the detail `must be set when spec.database.tls is enabled`. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. |
+| Database TLS clientCertSecretRef required | `spec.database.tls.clientCertSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) but `clientCertSecretRef.name` is empty, checked by `validation.DatabaseTLS` with the detail `must be set when spec.database.tls is enabled`. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. |
 | Fernet maxActiveKeys minimum | `spec.fernet.maxActiveKeys` | `field.Invalid` | `maxActiveKeys < 3`. Defense-in-depth alongside the `+kubebuilder:validation:Minimum=3` marker. |
 | Fernet schedule required | `spec.fernet.rotationSchedule` | `field.Required` | Empty after admission (bypass paths). |
 | Fernet cron expression | `spec.fernet.rotationSchedule` | `field.Invalid` | `cron.ParseStandard()` fails. Error message includes the parse failure details. |
