@@ -907,6 +907,54 @@ func TestNovaValidateCreate_RejectionTable(t *testing.T) {
 			wantPath: "spec.podDisruptionBudget.minAvailable",
 			wantSub:  "allows no voluntary eviction at a lower replica bound of 1",
 		},
+		{
+			name:     "apiDatabase tls mode outside the enum rejected",
+			mutate:   func(o *Nova) { o.Spec.APIDatabase.TLS = validDatabaseTLS("bogus") },
+			wantPath: "spec.apiDatabase.tls.mode",
+			wantSub:  `Unsupported value: "bogus"`,
+		},
+		{
+			name:     "database tls mode outside the enum rejected",
+			mutate:   func(o *Nova) { o.Spec.Database.TLS = validDatabaseTLS("bogus") },
+			wantPath: "spec.database.tls.mode",
+			wantSub:  `Unsupported value: "bogus"`,
+		},
+		{
+			name: "apiDatabase tls enabled without a CA bundle name rejected",
+			mutate: func(o *Nova) {
+				o.Spec.APIDatabase.TLS = validDatabaseTLS("require")
+				o.Spec.APIDatabase.TLS.CABundleSecretRef.Name = ""
+			},
+			wantPath: "spec.apiDatabase.tls.caBundleSecretRef.name",
+			wantSub:  "must be set when spec.apiDatabase.tls is enabled",
+		},
+		{
+			name: "apiDatabase tls enabled without a client certificate name rejected",
+			mutate: func(o *Nova) {
+				o.Spec.APIDatabase.TLS = validDatabaseTLS("require")
+				o.Spec.APIDatabase.TLS.ClientCertSecretRef.Name = ""
+			},
+			wantPath: "spec.apiDatabase.tls.clientCertSecretRef.name",
+			wantSub:  "must be set when spec.apiDatabase.tls is enabled",
+		},
+		{
+			name: "database tls enabled without a CA bundle name rejected",
+			mutate: func(o *Nova) {
+				o.Spec.Database.TLS = validDatabaseTLS("require")
+				o.Spec.Database.TLS.CABundleSecretRef.Name = ""
+			},
+			wantPath: "spec.database.tls.caBundleSecretRef.name",
+			wantSub:  "must be set when spec.database.tls is enabled",
+		},
+		{
+			name: "database tls enabled without a client certificate name rejected",
+			mutate: func(o *Nova) {
+				o.Spec.Database.TLS = validDatabaseTLS("require")
+				o.Spec.Database.TLS.ClientCertSecretRef.Name = ""
+			},
+			wantPath: "spec.database.tls.clientCertSecretRef.name",
+			wantSub:  "must be set when spec.database.tls is enabled",
+		},
 	}
 
 	for _, tc := range tests {
@@ -922,6 +970,120 @@ func TestNovaValidateCreate_RejectionTable(t *testing.T) {
 			g.Expect(err.Error()).To(gomega.ContainSubstring(tc.wantPath))
 		})
 	}
+}
+
+// validDatabaseTLS returns a database tls block with both certificate
+// references and the given mode.
+func validDatabaseTLS(mode string) *commonv1.DatabaseTLSSpec {
+	return &commonv1.DatabaseTLSSpec{
+		Mode:                mode,
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
+}
+
+// TestNovaDefault_DatabaseTLSMode pins the database TLS defaulting of both
+// blocks: a present block with an empty mode takes
+// commonv1.DefaultDatabaseTLSMode and keeps both references, an absent block
+// stays absent, an explicit mode stays as written, and each block is defaulted
+// on its own.
+func TestNovaDefault_DatabaseTLSMode(t *testing.T) {
+	w := &NovaWebhook{}
+
+	t.Run("empty mode becomes require in both blocks", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validNova()
+		obj.Spec.APIDatabase.TLS = validDatabaseTLS("")
+		obj.Spec.Database.TLS = validDatabaseTLS("")
+		g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+		g.Expect(obj.Spec.APIDatabase.TLS).To(gomega.Equal(validDatabaseTLS("require")))
+		g.Expect(obj.Spec.Database.TLS).To(gomega.Equal(validDatabaseTLS(commonv1.DefaultDatabaseTLSMode)))
+	})
+
+	t.Run("absent blocks stay absent", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validNova()
+		g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+		g.Expect(obj.Spec.APIDatabase.TLS).To(gomega.BeNil())
+		g.Expect(obj.Spec.Database.TLS).To(gomega.BeNil())
+	})
+
+	t.Run("apiDatabase defaulted, database absent", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validNova()
+		obj.Spec.APIDatabase.TLS = validDatabaseTLS("")
+		g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+		g.Expect(obj.Spec.APIDatabase.TLS.Mode).To(gomega.Equal("require"))
+		g.Expect(obj.Spec.Database.TLS).To(gomega.BeNil())
+	})
+
+	t.Run("database defaulted, apiDatabase absent", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		obj := validNova()
+		obj.Spec.Database.TLS = validDatabaseTLS("")
+		g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+		g.Expect(obj.Spec.Database.TLS.Mode).To(gomega.Equal("require"))
+		g.Expect(obj.Spec.APIDatabase.TLS).To(gomega.BeNil())
+	})
+
+	for _, mode := range []string{"disabled", "verify-full"} {
+		t.Run("explicit "+mode+" stays", func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validNova()
+			obj.Spec.APIDatabase.TLS = validDatabaseTLS(mode)
+			obj.Spec.Database.TLS = validDatabaseTLS(mode)
+			g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+			g.Expect(obj.Spec.APIDatabase.TLS).To(gomega.Equal(validDatabaseTLS(mode)))
+			g.Expect(obj.Spec.Database.TLS).To(gomega.Equal(validDatabaseTLS(mode)))
+		})
+	}
+}
+
+// TestNovaValidateCreate_DatabaseTLSAccepted pins the admitting side of the
+// database TLS checks on both blocks: every enabled mode with both
+// references, and disabled without them.
+func TestNovaValidateCreate_DatabaseTLSAccepted(t *testing.T) {
+	cases := map[string]func() *commonv1.DatabaseTLSSpec{
+		"prefer":                      func() *commonv1.DatabaseTLSSpec { return validDatabaseTLS("prefer") },
+		"require":                     func() *commonv1.DatabaseTLSSpec { return validDatabaseTLS("require") },
+		"verify-ca":                   func() *commonv1.DatabaseTLSSpec { return validDatabaseTLS("verify-ca") },
+		"verify-full":                 func() *commonv1.DatabaseTLSSpec { return validDatabaseTLS("verify-full") },
+		"disabled without references": func() *commonv1.DatabaseTLSSpec { return &commonv1.DatabaseTLSSpec{Mode: "disabled"} },
+	}
+	for name, tls := range cases {
+		t.Run(name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validNova()
+			obj.Spec.APIDatabase.TLS = tls()
+			obj.Spec.Database.TLS = tls()
+
+			_, err := (&NovaWebhook{}).ValidateCreate(context.Background(), obj)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+		})
+	}
+}
+
+// TestNovaValidateUpdate_AdmitsDefaultedDatabaseTLSMode pins the first write
+// of a Nova stored with two tls blocks and empty modes: the update the
+// defaulting webhook turns into mode require is admitted.
+func TestNovaValidateUpdate_AdmitsDefaultedDatabaseTLSMode(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &NovaWebhook{}
+	stored := validNova()
+	stored.Spec.APIDatabase.TLS = validDatabaseTLS("")
+	stored.Spec.Database.TLS = validDatabaseTLS("")
+	g.Expect(w.Default(context.Background(), stored)).To(gomega.Succeed())
+	// A Nova stored before its webhook filled the modes.
+	stored.Spec.APIDatabase.TLS.Mode = ""
+	stored.Spec.Database.TLS.Mode = ""
+
+	newObj := stored.DeepCopy()
+	g.Expect(w.Default(context.Background(), newObj)).To(gomega.Succeed())
+	g.Expect(newObj.Spec.APIDatabase.TLS.Mode).To(gomega.Equal(commonv1.DefaultDatabaseTLSMode))
+	g.Expect(newObj.Spec.Database.TLS.Mode).To(gomega.Equal(commonv1.DefaultDatabaseTLSMode))
+
+	_, err := w.ValidateUpdate(context.Background(), stored, newObj)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
 // A podDisruptionBudget that allows one voluntary eviction at the lower
