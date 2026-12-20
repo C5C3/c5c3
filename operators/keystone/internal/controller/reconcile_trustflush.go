@@ -90,7 +90,8 @@ func (r *KeystoneReconciler) reconcileTrustFlush(ctx context.Context, children c
 
 // trustFlushCronJob builds the CronJob that periodically purges expired trust
 // delegations. The CronJob runs keystone-manage trust_flush against the
-// database via the mounted keystone configuration.
+// database via the mounted keystone configuration, and mounts the database TLS
+// files at /etc/keystone/db-tls/ while database TLS is enabled.
 func trustFlushCronJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) *batchv1.CronJob {
 	image := keystone.Spec.Image.Reference()
 	pullPolicy := keystone.Spec.Image.EffectivePullPolicy()
@@ -99,16 +100,9 @@ func trustFlushCronJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 
 	cmd := append([]string{"keystone-manage", "--config-dir=/etc/keystone/keystone.conf.d/", "trust_flush"}, keystone.Spec.TrustFlush.Args...)
 
-	// Project the per-domain identity-backend config so keystone-manage
-	// trust_flush sees the same domain-specific driver files the API pods
-	// load; empty when no backend is projected.
-	var extraVolumes []corev1.Volume
-	var extraMounts []corev1.VolumeMount
-	if domainsSecretName != "" {
-		domVol, domMount := domainsVolumeAndMount(domainsSecretName)
-		extraVolumes = append(extraVolumes, domVol)
-		extraMounts = append(extraMounts, domMount)
-	}
+	// Project the database TLS files and the per-domain identity-backend
+	// config keystone-manage trust_flush reads, each when it applies.
+	extraVolumes, extraMounts := dbClientVolumes(keystone, domainsSecretName)
 
 	cronJob := &batchv1.CronJob{
 		ObjectMeta: metav1.ObjectMeta{
@@ -119,6 +113,12 @@ func trustFlushCronJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 		Spec: batchv1.CronJobSpec{
 			Schedule: keystone.Spec.TrustFlush.Schedule,
 			Suspend:  ptr.To(keystone.Spec.TrustFlush.Suspend),
+			// The CronJob keeps the default Allow concurrency policy and sets
+			// no deadline. Under Forbid, a Job whose pod never starts (it
+			// names a Secret the spec no longer holds, or its image never
+			// pulls) would skip every later firing, and a deadline could cut
+			// off the first flush of a large trust table, which deletes in
+			// one transaction.
 			JobTemplate: batchv1.JobTemplateSpec{
 				Spec: batchv1.JobSpec{
 					Template: corev1.PodTemplateSpec{
@@ -127,6 +127,11 @@ func trustFlushCronJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 						},
 						Spec: corev1.PodSpec{
 							RestartPolicy: corev1.RestartPolicyOnFailure,
+							// The database TLS files and the domains Secret are
+							// projected at mode 0400. Without the fsGroup they stay
+							// root:root, and the container, running as the openstack
+							// UID, cannot read the client key it connects with.
+							SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)},
 							Containers: []corev1.Container{{
 								Name:            "trust-flush",
 								Image:           image,
