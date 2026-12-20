@@ -3005,33 +3005,40 @@ func TestReconcileDeployment_PDBFallbackLogged(t *testing.T) {
 	}
 }
 
+// keystoneWorkloadPodSpecs builds the pod spec of every workload the operator
+// renders from a Keystone, keyed by workload name, with no identity backend
+// projected. It sets spec.trustFlush and spec.passwordRotation on ks, so both
+// optional CronJobs render. The tests that pin a contract every pod has to
+// honour iterate over it.
+func keystoneWorkloadPodSpecs(ks *keystonev1alpha1.Keystone, fed *federationProjection) map[string]corev1.PodSpec {
+	const cm, domains = "keystone-config-abc123", ""
+	ks.Spec.TrustFlush = &keystonev1alpha1.TrustFlushSpec{Schedule: "0 * * * *"}
+	ks.Spec.PasswordRotation = &keystonev1alpha1.PasswordRotationSpec{Schedule: "0 0 1 * *"}
+	cronPod := func(cj *batchv1.CronJob) corev1.PodSpec { return cj.Spec.JobTemplate.Spec.Template.Spec }
+	return map[string]corev1.PodSpec{
+		"api":                     buildKeystoneDeployment(ks, cm, "", domains, fed).Spec.Template.Spec,
+		"db-sync":                 buildDBSyncJob(ks, cm, domains).Spec.Template.Spec,
+		"schema-check":            buildSchemaCheckJob(ks, cm, domains).Spec.Template.Spec,
+		"adoption-schema-check":   buildAdoptionSchemaCheckJob(ks, cm, domains).Spec.Template.Spec,
+		"db-expand":               buildExpandJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
+		"db-migrate":              buildMigrateJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
+		"db-contract":             buildContractJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
+		"bootstrap":               buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template.Spec,
+		"admin-password":          buildAdminPasswordJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template.Spec,
+		"policy-validation":       buildPolicyValidationJob(ks, cm, domains).Spec.Template.Spec,
+		"fernet-rotate":           cronPod(fernetRotationCronJob(ks, cm, "keystone-scripts", domains)),
+		"credential-rotate":       cronPod(credentialRotationCronJob(ks, cm, "keystone-scripts", domains)),
+		"trust-flush":             cronPod(trustFlushCronJob(ks, cm, domains)),
+		"admin-password-rotation": cronPod(adminPasswordRotationCronJob(ks, "keystone-scripts")),
+	}
+}
+
 // TestKeystoneWorkloads_ImagePullPolicy pins the pull policy of every
 // container and init container of every workload the operator renders from
 // spec.image (and the federation sidecar from spec.federation.proxyImage): a
 // tag without pullPolicy resolves to Always, a digest to IfNotPresent, and an
 // explicit pullPolicy wins over both.
 func TestKeystoneWorkloads_ImagePullPolicy(t *testing.T) {
-	const cm, domains = "keystone-config-abc123", ""
-	podSpecs := func(ks *keystonev1alpha1.Keystone, fed *federationProjection) map[string]corev1.PodSpec {
-		ks.Spec.TrustFlush = &keystonev1alpha1.TrustFlushSpec{Schedule: "0 * * * *"}
-		ks.Spec.PasswordRotation = &keystonev1alpha1.PasswordRotationSpec{Schedule: "0 0 1 * *"}
-		cronPod := func(cj *batchv1.CronJob) corev1.PodSpec { return cj.Spec.JobTemplate.Spec.Template.Spec }
-		return map[string]corev1.PodSpec{
-			"api":                     buildKeystoneDeployment(ks, cm, "", domains, fed).Spec.Template.Spec,
-			"db-sync":                 buildDBSyncJob(ks, cm, domains).Spec.Template.Spec,
-			"schema-check":            buildSchemaCheckJob(ks, cm, domains).Spec.Template.Spec,
-			"db-expand":               buildExpandJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
-			"db-migrate":              buildMigrateJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
-			"db-contract":             buildContractJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
-			"bootstrap":               buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template.Spec,
-			"policy-validation":       buildPolicyValidationJob(ks, cm, domains).Spec.Template.Spec,
-			"fernet-rotate":           cronPod(fernetRotationCronJob(ks, cm, "keystone-scripts", domains)),
-			"credential-rotate":       cronPod(credentialRotationCronJob(ks, cm, "keystone-scripts", domains)),
-			"trust-flush":             cronPod(trustFlushCronJob(ks, cm, domains)),
-			"admin-password-rotation": cronPod(adminPasswordRotationCronJob(ks, "keystone-scripts")),
-		}
-	}
-
 	for _, tc := range []struct {
 		name   string
 		mutate func(*commonv1.ImageSpec)
@@ -3052,8 +3059,8 @@ func TestKeystoneWorkloads_ImagePullPolicy(t *testing.T) {
 			fed := pinFederationProjection()
 			tc.mutate(&fed.ProxyImage)
 
-			specs := podSpecs(ks, fed)
-			g.Expect(specs).To(HaveLen(12))
+			specs := keystoneWorkloadPodSpecs(ks, fed)
+			g.Expect(specs).To(HaveLen(14))
 			for name, spec := range specs {
 				containers := append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...)
 				g.Expect(containers).NotTo(BeEmpty(), name)
@@ -3066,6 +3073,143 @@ func TestKeystoneWorkloads_ImagePullPolicy(t *testing.T) {
 			g.Expect(specs["credential-rotate"].InitContainers).To(BeEmpty())
 		})
 	}
+}
+
+// TestKeystoneWorkloads_MountTheDBTLSMaterial guards the database TLS files.
+// While database TLS is enabled, the connection string in
+// OS_DATABASE__CONNECTION names ca.crt, tls.crt and tls.key under
+// /etc/keystone/db-tls/, so every pod with a container that carries the
+// variable has exactly one db-tls volume, and every such container mounts it
+// read-only there. The guard asserts how many pods that is, so a pod that
+// stops receiving the variable, or a new one that receives it, needs a
+// decision here. Each such pod also carries the fsGroup that lets the
+// openstack UID read the 0400 files. Without database TLS no pod carries the
+// volume or the mount.
+func TestKeystoneWorkloads_MountTheDBTLSMaterial(t *testing.T) {
+	const cm, domainsSecret = "keystone-config-abc123", "test-keystone-domains-abcd1234"
+	dbTLSMount := corev1.VolumeMount{Name: "db-tls", MountPath: "/etc/keystone/db-tls/", ReadOnly: true}
+
+	containersOf := func(spec corev1.PodSpec) []corev1.Container {
+		return append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...)
+	}
+	carriesConn := func(c corev1.Container) bool {
+		for _, e := range c.Env {
+			if e.Name == database.ConnectionEnvVarName {
+				return true
+			}
+		}
+		return false
+	}
+	volumesNamed := func(spec corev1.PodSpec, name string) int {
+		n := 0
+		for _, v := range spec.Volumes {
+			if v.Name == name {
+				n++
+			}
+		}
+		return n
+	}
+	mountsNamed := func(c corev1.Container, name string) int {
+		n := 0
+		for _, m := range c.VolumeMounts {
+			if m.Name == name {
+				n++
+			}
+		}
+		return n
+	}
+	tlsSpec := func(mode string) *commonv1.DatabaseTLSSpec {
+		return &commonv1.DatabaseTLSSpec{
+			Mode:                mode,
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		}
+	}
+
+	for _, mode := range []string{"prefer", "require", "verify-ca", "verify-full"} {
+		t.Run("enabled/"+mode, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := dbTLSManagedKeystoneForJobs()
+			ks.Spec.Database.TLS.Mode = mode
+
+			specs := keystoneWorkloadPodSpecs(ks, pinFederationProjection())
+			g.Expect(specs).To(HaveLen(14))
+			var connecting, others []string
+			for name, spec := range specs {
+				carries := false
+				for _, c := range containersOf(spec) {
+					carries = carries || carriesConn(c)
+				}
+				if !carries {
+					others = append(others, name)
+					g.Expect(volumesNamed(spec, "db-tls")).To(BeZero(), name)
+					continue
+				}
+				connecting = append(connecting, name)
+				t.Run(name, func(t *testing.T) {
+					g := NewGomegaWithT(t)
+					g.Expect(spec.SecurityContext).NotTo(BeNil(), "pod securityContext")
+					g.Expect(spec.SecurityContext.FSGroup).To(HaveValue(Equal(deployment.OpenStackUID)), "fsGroup")
+					g.Expect(volumesNamed(spec, "db-tls")).To(Equal(1), "db-tls volumes")
+					if vol := findVolumeByName(spec.Volumes, "db-tls"); vol != nil {
+						expectDBTLSProjection(g, vol.Projected, "db-server-ca", "test-keystone-db-client")
+					}
+					for _, c := range containersOf(spec) {
+						if carriesConn(c) {
+							g.Expect(c.VolumeMounts).To(ContainElement(dbTLSMount), c.Name)
+						}
+					}
+				})
+			}
+			g.Expect(connecting).To(HaveLen(12), "pods with a container that carries %s", database.ConnectionEnvVarName)
+			g.Expect(others).To(ConsistOf("policy-validation", "admin-password-rotation"))
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.DatabaseTLSSpec
+	}{
+		{name: "no tls block", tls: nil},
+		{name: "mode disabled", tls: tlsSpec("disabled")},
+		// IsEnabled reads an empty mode as disabled; the webhook fills it
+		// with require before a CR reaches the reconciler.
+		{name: "empty mode", tls: tlsSpec("")},
+	} {
+		t.Run("disabled/"+tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks := managedKeystone()
+			ks.Spec.Database.TLS = tc.tls
+
+			specs := keystoneWorkloadPodSpecs(ks, pinFederationProjection())
+			g.Expect(specs).To(HaveLen(14))
+			for name, spec := range specs {
+				g.Expect(volumesNamed(spec, "db-tls")).To(BeZero(), name)
+				for _, c := range containersOf(spec) {
+					g.Expect(mountsNamed(c, "db-tls")).To(BeZero(), "%s/%s", name, c.Name)
+				}
+			}
+		})
+	}
+
+	t.Run("with an identity backend", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := dbTLSManagedKeystoneForJobs()
+		ks.Spec.TrustFlush = &keystonev1alpha1.TrustFlushSpec{Schedule: "0 * * * *"}
+		cronPod := func(cj *batchv1.CronJob) corev1.PodSpec { return cj.Spec.JobTemplate.Spec.Template.Spec }
+
+		for name, spec := range map[string]corev1.PodSpec{
+			"trust-flush":       cronPod(trustFlushCronJob(ks, cm, domainsSecret)),
+			"fernet-rotate":     cronPod(fernetRotationCronJob(ks, cm, "keystone-scripts", domainsSecret)),
+			"credential-rotate": cronPod(credentialRotationCronJob(ks, cm, "keystone-scripts", domainsSecret)),
+		} {
+			g.Expect(volumesNamed(spec, "db-tls")).To(Equal(1), name)
+			g.Expect(volumesNamed(spec, domainsVolumeName)).To(Equal(1), name)
+			g.Expect(spec.Containers).To(HaveLen(1), name)
+			g.Expect(mountsNamed(spec.Containers[0], "db-tls")).To(Equal(1), name)
+			g.Expect(mountsNamed(spec.Containers[0], domainsVolumeName)).To(Equal(1), name)
+		}
+	})
 }
 
 // TestBuildKeystoneDeployment_FederationProxyPullPolicy pins that the two
