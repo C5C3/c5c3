@@ -801,6 +801,50 @@ func TestValidateCreate_AcceptsQuorumSafeDatabaseReplicas(t *testing.T) {
 	}
 }
 
+// TestValidateCreate_RejectsDatabaseTLS verifies the webhook twin of the schema
+// rules on a database tls block, for the shared block and a dedicated one: the
+// mode enum, and both reference names while TLS is enabled.
+func TestValidateCreate_RejectsDatabaseTLS(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+
+	t.Run("shared mode outside the enum", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := validControlPlane()
+		cp.Spec.Infrastructure.Database.TLS = databaseTLS("bogus")
+
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(MatchError(ContainSubstring(`spec.infrastructure.database.tls.mode: Unsupported value: "bogus"`)))
+	})
+
+	t.Run("shared tls enabled without a CA bundle name", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := validControlPlane()
+		cp.Spec.Infrastructure.Database.TLS = databaseTLS("require")
+		cp.Spec.Infrastructure.Database.TLS.CABundleSecretRef.Name = ""
+
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(MatchError(ContainSubstring("spec.infrastructure.database.tls.caBundleSecretRef.name: " +
+			"Required value: must be set when spec.infrastructure.database.tls is enabled")))
+	})
+
+	t.Run("dedicated Glance mode outside the enum", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := glanceControlPlane()
+		cp.Spec.Services.Glance.DedicatedBackingServices = &GlanceDedicatedBackingServicesSpec{
+			Database: &commonv1.DatabaseSpec{
+				ClusterRef: &corev1.LocalObjectReference{Name: "glance-db"},
+				Database:   "glance",
+				SecretRef:  commonv1.SecretRefSpec{Name: "glance-db"},
+				TLS:        databaseTLS("bogus"),
+			},
+		}
+
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(MatchError(ContainSubstring(
+			`spec.services.glance.dedicatedBackingServices.database.tls.mode: Unsupported value: "bogus"`)))
+	})
+}
+
 func TestValidateCreate_RejectsCacheBothSet(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}
@@ -3789,6 +3833,131 @@ func TestDefault_GlanceBrownfieldDedicatedNotCoercedIntoManaged(t *testing.T) {
 	db := cp.Spec.Services.Glance.DedicatedBackingServices.Database
 	g.Expect(db.ClusterRef).To(BeNil(), "a brownfield dedicated database must not grow a managed clusterRef")
 	g.Expect(db.CredentialsMode).To(BeEmpty(), "Static is only materialized for a MANAGED dedicated database")
+}
+
+// databaseTLS returns a database tls block with both certificate references
+// and the given mode.
+func databaseTLS(mode string) *commonv1.DatabaseTLSSpec {
+	return &commonv1.DatabaseTLSSpec{
+		Mode:                mode,
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
+}
+
+// TestDefault_DatabaseTLSMode pins the database TLS defaulting of the shared
+// and the dedicated database blocks: a present tls block with an empty mode
+// takes commonv1.DefaultDatabaseTLSMode and keeps its references, an absent
+// one stays absent, an explicit mode stays as written, and a second pass
+// changes nothing.
+func TestDefault_DatabaseTLSMode(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	withTLS := func(shared, glance *commonv1.DatabaseTLSSpec) *ControlPlane {
+		cp := glanceControlPlane()
+		cp.Spec.Infrastructure.Database.TLS = shared
+		cp.Spec.Services.Glance.DedicatedBackingServices = &GlanceDedicatedBackingServicesSpec{
+			Database: &commonv1.DatabaseSpec{TLS: glance},
+		}
+		return cp
+	}
+
+	t.Run("empty mode becomes require in the shared and the dedicated block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := withTLS(databaseTLS(""), databaseTLS(""))
+
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.Database.TLS).To(Equal(databaseTLS(commonv1.DefaultDatabaseTLSMode)))
+		g.Expect(cp.Spec.Services.Glance.DedicatedBackingServices.Database.TLS).To(Equal(databaseTLS("require")))
+
+		first := cp.DeepCopy()
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp).To(Equal(first), "a second Default pass changes nothing")
+	})
+
+	t.Run("absent blocks stay absent", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := withTLS(nil, nil)
+
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.Database.TLS).To(BeNil())
+		g.Expect(cp.Spec.Services.Glance.DedicatedBackingServices.Database.TLS).To(BeNil())
+	})
+
+	t.Run("explicit disabled stays", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := withTLS(databaseTLS("disabled"), databaseTLS("disabled"))
+
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.Database.TLS).To(Equal(databaseTLS("disabled")))
+		g.Expect(cp.Spec.Services.Glance.DedicatedBackingServices.Database.TLS).To(Equal(databaseTLS("disabled")))
+	})
+}
+
+// TestValidateUpdate_AdmitsDefaultedDatabaseTLSMode verifies that an ordinary
+// update of a ControlPlane stored before its webhook filled the database tls
+// mode is admitted. The update changes a label only, so after Default it
+// differs from the stored object in the mode alone.
+func TestValidateUpdate_AdmitsDefaultedDatabaseTLSMode(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	shared := func(cp *ControlPlane) *commonv1.DatabaseTLSSpec { return cp.Spec.Infrastructure.Database.TLS }
+	for _, tc := range []struct {
+		name  string
+		build func(t *testing.T) *ControlPlane
+		tls   func(cp *ControlPlane) *commonv1.DatabaseTLSSpec
+	}{
+		{
+			name: "shared block",
+			build: func(*testing.T) *ControlPlane {
+				cp := glanceControlPlane()
+				cp.Spec.Infrastructure.Database.TLS = databaseTLS("")
+				return cp
+			},
+			tls: shared,
+		},
+		{
+			name: "shared block on a Managed adopting ControlPlane",
+			build: func(t *testing.T) *ControlPlane {
+				cp := adoptingManagedControlPlane(t)
+				cp.Spec.Infrastructure.Database.TLS = databaseTLS("")
+				return cp
+			},
+			tls: shared,
+		},
+		{
+			name: "dedicated Glance block",
+			build: func(*testing.T) *ControlPlane {
+				cp := glanceControlPlane()
+				cp.Spec.Services.Glance.DedicatedBackingServices = &GlanceDedicatedBackingServicesSpec{
+					Database: &commonv1.DatabaseSpec{
+						ClusterRef: &corev1.LocalObjectReference{Name: "glance-db"},
+						Database:   "glance",
+						SecretRef:  commonv1.SecretRefSpec{Name: "glance-db"},
+						TLS:        databaseTLS(""),
+					},
+				}
+				return cp
+			},
+			tls: func(cp *ControlPlane) *commonv1.DatabaseTLSSpec {
+				return cp.Spec.Services.Glance.DedicatedBackingServices.Database.TLS
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			stored := tc.build(t)
+			g.Expect(w.Default(context.Background(), stored)).To(Succeed())
+			// A ControlPlane stored before its webhook filled the mode.
+			tc.tls(stored).Mode = ""
+
+			update := stored.DeepCopy()
+			update.Labels = map[string]string{"touched": "true"}
+			g.Expect(w.Default(context.Background(), update)).To(Succeed())
+			g.Expect(tc.tls(update).Mode).To(Equal(commonv1.DefaultDatabaseTLSMode))
+
+			_, err := w.ValidateUpdate(context.Background(), stored, update)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
 }
 
 // TestValidateCreate_AcceptsGlanceControlPlane pins the admissible baseline.

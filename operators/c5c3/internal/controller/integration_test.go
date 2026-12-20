@@ -8205,6 +8205,36 @@ func TestIntegration_Messaging_Defaulting(t *testing.T) {
 	g.Expect(err.Error()).To(ContainSubstring("cannot be removed once declared"))
 }
 
+// TestIntegration_DatabaseTLS_Defaulting verifies through the real API server
+// that the defaulting webhook fills the empty mode of a present
+// spec.infrastructure.database.tls block with commonv1.DefaultDatabaseTLSMode
+// and keeps both certificate references.
+func TestIntegration_DatabaseTLS_Defaulting(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-database-tls-default-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create test namespace")
+
+	cp := integrationManagedControlPlane("cp", ns.Name)
+	cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
+	g.Expect(c.Create(ctx, cp)).To(Succeed(), "a tls block without a mode must be admitted")
+
+	defaulted := &c5c3v1alpha1.ControlPlane{}
+	g.Expect(c.Get(ctx, types.NamespacedName{Name: cp.Name, Namespace: ns.Name}, defaulted)).
+		To(Succeed(), "re-fetch the defaulted ControlPlane")
+	g.Expect(defaulted.Spec.Infrastructure.Database.TLS).To(Equal(&commonv1.DatabaseTLSSpec{
+		Mode:                commonv1.DefaultDatabaseTLSMode,
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}), "the defaulting webhook must store mode require and keep both references")
+}
+
 // updateTakeoverControlPlane applies mutate to the live ControlPlane under
 // RetryOnConflict, since the controller writes the CR concurrently. A webhook
 // denial is returned as is.

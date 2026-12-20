@@ -1746,6 +1746,28 @@ func TestReconcileNova_DedicatedDatabaseProjectsStatic(t *testing.T) {
 	}
 }
 
+// TestReconcileNova_ProjectsDatabaseTLSVerbatim pins the tls block of both
+// projected database blocks: each takes the shared block as the ControlPlane
+// stores it, an empty mode included, so the child's own defaulting webhook
+// fills the mode on the apply.
+func TestReconcileNova_ProjectsDatabaseTLSVerbatim(t *testing.T) {
+	g := NewGomegaWithT(t)
+	sharedTLS := &commonv1.DatabaseTLSSpec{
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
+	cp := novaControlPlane()
+	cp.Spec.Infrastructure.Database.TLS = sharedTLS.DeepCopy()
+	r := newNovaTestReconciler(t, cp)
+
+	_, err := r.reconcileNova(context.Background(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	nv := getProjectedNova(t, r.Client, cp)
+	g.Expect(nv.Spec.APIDatabase.TLS).To(Equal(sharedTLS))
+	g.Expect(nv.Spec.Database.TLS).To(Equal(sharedTLS))
+}
+
 // TestReconcileNova_ProjectsThreadDefaultLeavesTuningBlocksUnset pins the
 // Placement posture on the blocks the ControlPlane deliberately does not drive:
 // the child-side defaults stay authoritative, and tuning them stays a

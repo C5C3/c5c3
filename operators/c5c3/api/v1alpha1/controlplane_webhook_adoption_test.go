@@ -375,7 +375,11 @@ func TestValidate_ManagedAdoptionRules(t *testing.T) {
 	t.Run("database tls on a Managed adopting ControlPlane", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := adoptingManagedControlPlane(t)
-		cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
+		cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
+			Mode:                "require",
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		}
 
 		g.Expect(w.validate(cp)).To(BeEmpty(), "the attach-check restriction applies to External mode only")
 	})
@@ -695,6 +699,15 @@ func releasedControlPlane(t *testing.T) *ControlPlane {
 	cp.Spec.Services.Keystone.Adoption.KeyRotation = KeystoneAdoptionKeyRotationReleased
 	cp.Spec.Services.Keystone.Adoption.ExistingBackends = []string{"keystone-backend.kolla:5000"}
 	return withAdoptionReady(cp, metav1.ConditionTrue, AdoptionReasonKeyRotationReleased, cp.Generation)
+}
+
+// storedTLSWithoutMode returns the database tls block of a ControlPlane
+// stored before its webhook filled the mode: both references and no mode.
+func storedTLSWithoutMode() *commonv1.DatabaseTLSSpec {
+	return &commonv1.DatabaseTLSSpec{
+		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+	}
 }
 
 // declaredMove returns the update of old that declares a database move: the
@@ -1071,6 +1084,18 @@ func TestValidateDatabaseMoveTransition(t *testing.T) {
 			wantSub: []string{"spec.infrastructure.database.tls", "a database move is not supported from a database with spec.infrastructure.database.tls enabled"},
 		},
 		{
+			// The defaulting webhook fills an empty mode with require, so a tls
+			// block stored without a mode counts as enabled.
+			name: "declare from a database with a tls block without a mode",
+			old: func(t *testing.T) *ControlPlane {
+				cp := releasedControlPlane(t)
+				cp.Spec.Infrastructure.Database.TLS = storedTLSWithoutMode()
+				return cp
+			},
+			update:  declare,
+			wantSub: []string{"spec.infrastructure.database.tls", "a database move is not supported from a database with spec.infrastructure.database.tls enabled"},
+		},
+		{
 			name: "declare that also changes the cache",
 			old:  releasedControlPlane,
 			update: func(old *ControlPlane) *ControlPlane {
@@ -1242,6 +1267,29 @@ func TestValidateDatabaseMoveTransition(t *testing.T) {
 		update func(old *ControlPlane) *ControlPlane
 	}{
 		{name: "declare Replication", old: releasedControlPlane, update: declare},
+		{
+			// The defaulting webhook fills the mode of the dedicated block in the
+			// update, and the whole-spec comparison of the declare reads the
+			// stored object with that mode.
+			name: "declare beside a dedicated database whose stored tls block has no mode",
+			old: func(t *testing.T) *ControlPlane {
+				cp := releasedControlPlane(t)
+				cp.Spec.Services.Placement = &ServicePlacementSpec{
+					DedicatedBackingServices: &PlacementDedicatedBackingServicesSpec{Database: &commonv1.DatabaseSpec{
+						ClusterRef: &corev1.LocalObjectReference{Name: "service-db"},
+						Database:   "service",
+						SecretRef:  commonv1.SecretRefSpec{Name: "service-db"},
+						TLS:        storedTLSWithoutMode(),
+					}},
+				}
+				return cp
+			},
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Placement.DedicatedBackingServices.Database.TLS.Mode = commonv1.DefaultDatabaseTLSMode
+				return cp
+			},
+		},
 		{
 			name: "declare DumpRestore with nodes",
 			old:  releasedControlPlane,
@@ -1423,6 +1471,16 @@ func TestValidateCacheMoveTransition(t *testing.T) {
 		g := NewGomegaWithT(t)
 		old := completedMove(t)
 		_, err := w.ValidateUpdate(context.Background(), old, toClusterRef(old))
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+
+	t.Run("with a stored database tls block without a mode", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		old := completedMove(t)
+		old.Spec.Infrastructure.Database.TLS = storedTLSWithoutMode()
+		update := toClusterRef(old)
+		update.Spec.Infrastructure.Database.TLS.Mode = commonv1.DefaultDatabaseTLSMode
+		_, err := w.ValidateUpdate(context.Background(), old, update)
 		g.Expect(err).NotTo(HaveOccurred())
 	})
 
