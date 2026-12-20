@@ -515,6 +515,47 @@ func TestIntegration_WebhookDefaultsServiceUser(t *testing.T) {
 	g.Expect(got.Spec.ServiceUser.SecretRef.Key).To(Equal("password"))
 }
 
+// TestIntegration_WebhookDefaultsDatabaseTLSMode proves the mutating webhook
+// fills the empty mode of a present tls block in spec.apiDatabase and in
+// spec.database with commonv1.DefaultDatabaseTLSMode, keeps an explicit mode,
+// and never creates either block.
+func TestIntegration_WebhookDefaultsDatabaseTLSMode(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTest(t)
+	ns := newNamespace(t, ctx, c, "database-tls-defaults-")
+
+	tls := func(mode string) *commonv1.DatabaseTLSSpec {
+		return &commonv1.DatabaseTLSSpec{
+			Mode:                mode,
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		mode *string
+		want *commonv1.DatabaseTLSSpec
+	}{
+		{name: "nova-no-mode", mode: ptr.To(""), want: tls(commonv1.DefaultDatabaseTLSMode)},
+		{name: "nova-disabled", mode: ptr.To("disabled"), want: tls("disabled")},
+		{name: "nova-no-tls"},
+	} {
+		obj := integrationNova(tc.name, ns)
+		if tc.mode != nil {
+			obj.Spec.APIDatabase.TLS = tls(*tc.mode)
+			obj.Spec.Database.TLS = tls(*tc.mode)
+		}
+		g.Expect(c.Create(ctx, obj)).To(Succeed(), tc.name)
+
+		got := &Nova{}
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: tc.name, Namespace: ns}, got)).To(Succeed())
+		g.Expect(got.Spec.APIDatabase.TLS).To(Equal(tc.want), tc.name+" apiDatabase")
+		g.Expect(got.Spec.Database.TLS).To(Equal(tc.want), tc.name+" database")
+	}
+}
+
 // TestIntegration_WebhookDefaultsAbsentDeploymentBlocks proves the absent-block
 // path through the real API server: a manifest that names none of the five
 // Deployment blocks comes back with one replica on the four non-API ones, the

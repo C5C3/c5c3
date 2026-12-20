@@ -193,6 +193,10 @@ func (w *NovaWebhook) SetupWebhookWithManager(mgr ctrl.Manager) error {
 // block that sets anything else arrives here with replicas already at 3, and
 // rewriting that to 1 would silently overwrite a value the submitter can see in
 // their own manifest.
+//
+// A present spec.apiDatabase.tls or spec.database.tls block with an empty mode
+// takes commonv1.DefaultDatabaseTLSMode; each block is defaulted on its own,
+// and an absent block stays absent.
 func (w *NovaWebhook) Default(_ context.Context, obj *Nova) error {
 	// The three non-API Deployments resolve to one replica rather than the shared
 	// default of three. All three are peers that hold nothing between requests
@@ -301,6 +305,11 @@ func (w *NovaWebhook) Default(_ context.Context, obj *Nova) error {
 	if rc := obj.Spec.RemoteCompute; rc != nil && rc.TransportURLSecretRef.Key == "" {
 		rc.TransportURLSecretRef.Key = commonv1.DefaultTransportURLSecretKey
 	}
+
+	// Each database tls block takes the shared default mode when it is
+	// present with an empty one.
+	obj.Spec.APIDatabase.TLS.Default()
+	obj.Spec.Database.TLS.Default()
 	return nil
 }
 
@@ -452,13 +461,16 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorLi
 	// Dynamic-requires-clusterRef checks alongside the
 	// +kubebuilder:validation:XValidation CEL rules on the shared commonv1 types,
 	// via the shared validators. Both database blocks are checked: each carries
-	// its own connection and its own credential.
+	// its own connection and its own credential. validation.DatabaseTLS is the
+	// twin of the schema rules on a present tls block.
 	apiDatabasePath := specPath.Child("apiDatabase")
 	databasePath := specPath.Child("database")
 	allErrs = append(allErrs, validation.DatabaseXOR(apiDatabasePath, &n.Spec.APIDatabase)...)
 	allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(apiDatabasePath, &n.Spec.APIDatabase)...)
+	allErrs = append(allErrs, validation.DatabaseTLS(apiDatabasePath, &n.Spec.APIDatabase)...)
 	allErrs = append(allErrs, validation.DatabaseXOR(databasePath, &n.Spec.Database)...)
 	allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(databasePath, &n.Spec.Database)...)
+	allErrs = append(allErrs, validation.DatabaseTLS(databasePath, &n.Spec.Database)...)
 
 	// Defense-in-depth twins of the database CEL rules on NovaSpec and on
 	// spec.database. The messages repeat the rules' text so both gates say the
