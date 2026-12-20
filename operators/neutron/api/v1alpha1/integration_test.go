@@ -389,6 +389,43 @@ func TestIntegration_WebhookDefaults(t *testing.T) {
 	})
 }
 
+// TestIntegration_WebhookDefaultsDatabaseTLSMode proves the mutating webhook
+// fills the empty mode of a present spec.database.tls block with
+// commonv1.DefaultDatabaseTLSMode, keeps an explicit mode, and never creates
+// the block.
+func TestIntegration_WebhookDefaultsDatabaseTLSMode(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTest(t)
+	ns := newNamespace(t, ctx, c, "database-tls-defaults-")
+
+	tls := func(mode string) *commonv1.DatabaseTLSSpec {
+		return &commonv1.DatabaseTLSSpec{
+			Mode:                mode,
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.DatabaseTLSSpec
+		want *commonv1.DatabaseTLSSpec
+	}{
+		{name: "neutron-no-mode", tls: tls(""), want: tls(commonv1.DefaultDatabaseTLSMode)},
+		{name: "neutron-disabled", tls: tls("disabled"), want: tls("disabled")},
+		{name: "neutron-no-tls"},
+	} {
+		obj := integrationNeutron(tc.name, ns)
+		obj.Spec.Database.TLS = tc.tls
+		g.Expect(c.Create(ctx, obj)).To(Succeed(), tc.name)
+
+		got := &Neutron{}
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: tc.name, Namespace: ns}, got)).To(Succeed())
+		g.Expect(got.Spec.Database.TLS).To(Equal(tc.want), tc.name)
+	}
+}
+
 // TestIntegration_WebhookFinalizerRemovalAfterPriorityClassDeleted sends the
 // finalizer removal through the real admission chain. The defaulting webhook
 // runs on it before the validating one, so the deletion bypass holds only while

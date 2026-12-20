@@ -84,6 +84,9 @@ func (w *NeutronWebhook) SetupWebhookWithManager(mgr ctrl.Manager) error {
 // non-mutating discipline: optional pointer blocks are only partially filled when
 // explicitly present, except spec.logging which is materialized so downstream
 // reconciler code never sees a nil pointer.
+//
+// A present spec.database.tls block with an empty mode takes
+// commonv1.DefaultDatabaseTLSMode, and an absent block stays absent.
 func (w *NeutronWebhook) Default(_ context.Context, obj *Neutron) error {
 	// Shared-type defaults (replicas) are applied by the
 	// commonv1.DeploymentSpec Default method so they cannot drift across
@@ -150,6 +153,9 @@ func (w *NeutronWebhook) Default(_ context.Context, obj *Neutron) error {
 	if obj.Spec.APIServer != nil {
 		obj.Spec.APIServer.UWSGI.Default()
 	}
+
+	// A present database tls block with an empty mode takes the shared default.
+	obj.Spec.Database.TLS.Default()
 	return nil
 }
 
@@ -262,8 +268,11 @@ func (w *NeutronWebhook) validate(
 	// Dynamic-requires-clusterRef checks alongside the
 	// +kubebuilder:validation:XValidation CEL rules on the shared commonv1 types,
 	// via the shared validators.
+	// validation.DatabaseTLS is the twin of the schema rules on a present
+	// database tls block.
 	allErrs = append(allErrs, validation.DatabaseXOR(specPath.Child("database"), &n.Spec.Database)...)
 	allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(specPath.Child("database"), &n.Spec.Database)...)
+	allErrs = append(allErrs, validation.DatabaseTLS(specPath.Child("database"), &n.Spec.Database)...)
 	allErrs = append(allErrs, validation.CacheXOR(specPath.Child("cache"), &n.Spec.Cache)...)
 	// spec.cache reaches the verbatim INI renderer the same way the typed fields
 	// below do: cache.ResolveServers derives [keystone_authtoken].memcached_servers
