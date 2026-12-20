@@ -84,14 +84,12 @@ const (
 	// +kubebuilder:default marker on PasswordRotationSpec.PasswordLength.
 	DefaultPasswordRotationLength int32 = 32
 
-	// DefaultDatabaseTLSMode is the verification strength materialized by the
-	// defaulting webhook when spec.database.tls is present with an empty mode
-	// "require" encrypts the connection without peer
-	// verification — the safe, least-surprising baseline that still works
-	// against a self-signed/internal CA before verify-ca/verify-full is opted
-	// into. It is the single source of truth shared by Default() and the
-	// webhook validation enum so the baseline cannot drift across call sites.
-	DefaultDatabaseTLSMode = "require"
+	// DefaultDatabaseTLSMode is the verification strength the defaulting
+	// webhook writes when spec.database.tls is present with an empty mode. It
+	// aliases commonv1.DefaultDatabaseTLSMode, which every operator that
+	// embeds DatabaseSpec shares, and stays exported because tests and the
+	// reference docs name it.
+	DefaultDatabaseTLSMode = commonv1.DefaultDatabaseTLSMode
 
 	// DefaultAdminPasswordMinLength is the floor for the generated admin-password
 	// length. It is the single source of truth shared by the webhook
@@ -200,19 +198,12 @@ func (w *KeystoneWebhook) Default(_ context.Context, obj *Keystone) error {
 	}
 	obj.Spec.Logging.Default()
 	// Non-mutating database TLS defaulting. We deliberately
-	// do NOT materialize spec.database.tls when it is nil, and we never set
-	// .enabled — TLS is strictly opt-in, so an upgrade of a previously
-	// plaintext CR must not silently turn encryption on (which would also
-	// trigger Certificate provisioning). This mirrors the TrustFlush /
-	// UWSGI / Logging non-mutating discipline above: only partial-fill a
-	// zero-valued sub-field when the parent block is explicitly present.
-	// When the block is present with an empty mode we materialize the
-	// documented baseline "require" (encrypt the connection) so the DSN
-	// builder and reconciler have a single source of truth; an explicit mode
-	// is left untouched.
-	if obj.Spec.Database.TLS != nil && obj.Spec.Database.TLS.Mode == "" {
-		obj.Spec.Database.TLS.Mode = DefaultDatabaseTLSMode
-	}
+	// do NOT materialize spec.database.tls when it is nil — TLS is strictly
+	// opt-in, so an upgrade of a previously plaintext CR must not silently
+	// turn encryption on (which would also trigger Certificate provisioning).
+	// A present block with an empty mode takes DefaultDatabaseTLSMode; an
+	// explicit mode is left untouched.
+	obj.Spec.Database.TLS.Default()
 	// Default the database credentials mode to Static (operator-managed
 	// MariaDB User/Grant with a long-lived password from secretRef) when unset,
 	// so the reconciler and the leaf +kubebuilder:default marker agree in the
@@ -544,49 +535,9 @@ func (w *KeystoneWebhook) validate(ctx context.Context, k *Keystone, extra field
 
 	// Defense-in-depth database TLS validation alongside the
 	// +kubebuilder:validation:Enum marker on DatabaseTLSSpec.Mode and the
-	// +kubebuilder:validation:XValidation CEL rule on KeystoneSpec.Database
-	// (task 2.1). The tls block is an optional pointer: a nil tls means
-	// plaintext (pre- behavior) and is skipped here. When set, mode
-	// (when non-empty) must be one of the documented enum values, and an
-	// enabled connection requires both certificate secret references so the
-	// reconciler can mount the trust bundle and client keypair (SHARED TLS CONTRACT, kept consistent with the CRD CEL rule).
-	if k.Spec.Database.TLS != nil {
-		tls := k.Spec.Database.TLS
-		tlsPath := specPath.Child("database", "tls")
-		// Mirror the +kubebuilder:validation:Enum=disabled;prefer;require;verify-ca;verify-full
-		// marker. Empty mode is tolerated here because Default() materializes
-		// the documented baseline before validation in the normal admission
-		// path; an empty mode reaching validate() is still a valid no-op.
-		switch tls.Mode {
-		case "", "disabled", "prefer", "require", "verify-ca", "verify-full":
-			// Valid (or to-be-defaulted) mode.
-		default:
-			allErrs = append(allErrs, field.NotSupported(
-				tlsPath.Child("mode"),
-				tls.Mode,
-				[]string{"disabled", "prefer", "require", "verify-ca", "verify-full"},
-			))
-		}
-		// When TLS is enabled (mode is neither empty nor "disabled"), both the
-		// server CA bundle (to verify the database endpoint) and the client
-		// keypair (presented for mutual TLS) must be referenced. A missing ref
-		// would leave the reconciler unable to assemble the DSN / mount the
-		// certificate material.
-		if tls.IsEnabled() {
-			if tls.CABundleSecretRef.Name == "" {
-				allErrs = append(allErrs, field.Required(
-					tlsPath.Child("caBundleSecretRef", "name"),
-					"caBundleSecretRef.name must be set when database.tls is enabled",
-				))
-			}
-			if tls.ClientCertSecretRef.Name == "" {
-				allErrs = append(allErrs, field.Required(
-					tlsPath.Child("clientCertSecretRef", "name"),
-					"clientCertSecretRef.name must be set when database.tls is enabled",
-				))
-			}
-		}
-	}
+	// +kubebuilder:validation:XValidation CEL rule on KeystoneSpec.Database:
+	// the mode enum, and both certificate references while TLS is enabled.
+	allErrs = append(allErrs, validation.DatabaseTLS(specPath.Child("database"), &k.Spec.Database)...)
 
 	// Validate cron expression for Fernet key rotation schedule.
 	// NOTE: RotationSchedule is populated by the +kubebuilder:default CRD marker
