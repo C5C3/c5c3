@@ -385,6 +385,43 @@ func TestIntegration_SecretStoreFinalizerRemovalAfterReplacement(t *testing.T) {
 	g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &BarbicanSecretStore{}))).To(BeTrue())
 }
 
+// TestIntegration_WebhookDefaultsDatabaseTLSMode proves the mutating webhook
+// fills the empty mode of a present spec.database.tls block with
+// commonv1.DefaultDatabaseTLSMode, keeps an explicit mode, and never creates
+// the block.
+func TestIntegration_WebhookDefaultsDatabaseTLSMode(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTest(t)
+	ns := newNamespace(t, ctx, c, "database-tls-defaults-")
+
+	tls := func(mode string) *commonv1.DatabaseTLSSpec {
+		return &commonv1.DatabaseTLSSpec{
+			Mode:                mode,
+			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.DatabaseTLSSpec
+		want *commonv1.DatabaseTLSSpec
+	}{
+		{name: "barbican-no-mode", tls: tls(""), want: tls(commonv1.DefaultDatabaseTLSMode)},
+		{name: "barbican-disabled", tls: tls("disabled"), want: tls("disabled")},
+		{name: "barbican-no-tls"},
+	} {
+		obj := integrationBarbican(tc.name, ns)
+		obj.Spec.Database.TLS = tc.tls
+		g.Expect(c.Create(ctx, obj)).To(Succeed(), tc.name)
+
+		got := &Barbican{}
+		g.Expect(c.Get(ctx, types.NamespacedName{Name: tc.name, Namespace: ns}, got)).To(Succeed())
+		g.Expect(got.Spec.Database.TLS).To(Equal(tc.want), tc.name)
+	}
+}
+
 // TestIntegration_WebhookDefaultsServiceUser proves the mutating webhook fills
 // the service-user identity defaults and the secretRef key on a minimal CR that
 // supplies only the password Secret name.
