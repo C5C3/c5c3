@@ -11,17 +11,26 @@
 #     Ssl_cipher in SHOW STATUS — proving the live connection is encrypted.
 #   - A plaintext connection (no ssl_*) is rejected by MariaDB/MaxScale when
 #     deploy/bases/infrastructure/mariadb.yaml sets spec.tls.required=true.
+#   - A manual Job from each of the two CronJobs that open a database
+#     connection, keystone-dbtls-trust-flush and keystone-dbtls-credential-rotate,
+#     completes over TLS, and the rotation logs that it updated the staging
+#     Secret. The Fernet rotation CronJob is left out: it opens no database
+#     connection. Both Jobs are owned by their CronJob, so deleting the Keystone
+#     CR in the cleanup removes them.
 #
 # Scope gating — runtime presence check (+ the chaos-mesh-health pattern):
 #
 # Production (deploy/bases/infrastructure/mariadb.yaml) enables TLS via
 # serverCertIssuerRef/clientCertIssuerRef on a full Galera+MaxScale cluster.
-# The kind overlay (deploy/overlays/kind/infrastructure/kustomization.yaml) patches
-# spec.tls.enabled=false because Galera+MaxScale are disabled in the single-node
-# shape this CI runs on, so MariaDB cannot terminate TLS against the shared
-# openstack-db-ca-issuer. The chainsaw assertions below would time out at
-# db_sync (server rejects the verify-full handshake because mariadbd is not
-# serving a cert from that issuer) before the operator can reach Ready=True.
+# The devstack base (deploy/bases/devstack/infrastructure/kustomization.yaml)
+# patches spec.tls.enabled=false. Setting spec.tls on openstack-db (enabled,
+# required, and serverCertIssuerRef and clientCertIssuerRef naming
+# openstack-db-ca-issuer) is enough on the single-node kind shape; Galera and
+# MaxScale are not needed. On such a cluster db_sync still fails in mode
+# verify-full with CERTIFICATE_VERIFY_FAILED, a client-side defect: for
+# verify-ca and verify-full the DSN builder (internal/common/database/dsn.go)
+# adds ssl_verify_cert, and SQLAlchemy with pymysql then drops ssl_ca, so the
+# server certificate is checked against the system trust store.
 #
 # To stay default-safe under any overlay we consolidate the entire flow into a
 # single script step with a precondition guard at the top: if MariaDB
@@ -41,13 +50,13 @@ metadata:
   name: keystone-database-tls
 spec:
   namespace: openstack
-  # Single 6m timeout budget covers: precondition probe (<1s), CR apply (~1s),
+  # Single 10m timeout budget covers: precondition probe (<1s), CR apply (~1s),
   # kubectl wait for Ready (≤5m allowance for db_sync), Ssl_cipher probe (~5s),
-  # plaintext-rejection probe (~5s). Above the longest realistic worst case so
-  # chainsaw does not kill the script mid-execution and obscure a per-step
-  # failure with a generic timeout.
+  # plaintext-rejection probe (~5s), and the two manual CronJob Jobs (≤2m wait
+  # each). Above the longest realistic worst case so chainsaw does not kill the
+  # script mid-execution and obscure a per-step failure with a generic timeout.
   timeouts:
-    exec: 6m
+    exec: 10m
   steps:
   - name: dbtls-flow
     # Cleanup runs regardless of try outcome (including the SKIP exit 0 path),
@@ -63,7 +72,7 @@ spec:
           namespace: openstack
     try:
     - script:
-        timeout: 6m
+        timeout: 10m
         shell: bash
         content: |
           set -euo pipefail
@@ -78,9 +87,11 @@ spec:
           if [ "${TLS_ENABLED}" != "true" ]; then
             echo "SKIP: MariaDB openstack-db has spec.tls.enabled != true (got '${TLS_ENABLED}')."
             echo "      Production (deploy/bases/infrastructure/mariadb.yaml) enables TLS;"
-            echo "      the kind overlay (deploy/overlays/kind/infrastructure/kustomization.yaml) disables"
-            echo "      it for single-node Galera/MaxScale constraints. Re-enable spec.tls in the"
-            echo " kind overlay (and Galera/MaxScale) to exercise the full path here."
+            echo "      the devstack base (deploy/bases/devstack/infrastructure/kustomization.yaml)"
+            echo "      disables it. Set spec.tls on openstack-db (enabled, required, both issuer"
+            echo "      refs naming openstack-db-ca-issuer) to exercise the full path here;"
+            echo "      Galera and MaxScale are not needed. See the header for the db_sync"
+            echo "      defect of mode verify-full."
             exit 0
           fi
           echo "OK: MariaDB spec.tls.enabled=true — running chainsaw assertions"
@@ -230,6 +241,31 @@ spec:
             fi
             echo "OK: plaintext connection was rejected by MariaDB/MaxScale"
           fi
+
+          # ── Step 5: Run both database-bound CronJobs once over TLS ──
+          # trust_flush and the credential rotation's credential_migrate open
+          # a database connection with the DSN's ssl_* files, so each Job
+          # completes only when its pod mounts /etc/keystone/db-tls/ and can
+          # read the client key. The step runs after the probes, so an API
+          # rollout the rotation may trigger does not disturb Steps 3 and 4.
+          kubectl create job keystone-dbtls-manual-trust-flush \
+            --from=cronjob/keystone-dbtls-trust-flush -n openstack
+          kubectl wait --for=condition=complete \
+            job/keystone-dbtls-manual-trust-flush -n openstack --timeout=120s
+          echo "OK: manual trust flush Job completed"
+
+          kubectl create job keystone-dbtls-manual-credential-rotate \
+            --from=cronjob/keystone-dbtls-credential-rotate -n openstack
+          kubectl wait --for=condition=complete \
+            job/keystone-dbtls-manual-credential-rotate -n openstack --timeout=120s
+          JOB_LOG=$(kubectl logs -n openstack \
+            job/keystone-dbtls-manual-credential-rotate -c credential-rotate)
+          if ! grep -qF 'Credential keys staging Secret updated successfully' <<<"${JOB_LOG}"; then
+            echo "FAIL: the manual credential rotation Job did not report the staging Secret update"
+            printf '%s\n' "${JOB_LOG}"
+            exit 1
+          fi
+          echo "OK: manual credential rotation Job updated the staging Secret"
 
           echo "OK: full TLS/mTLS flow verified"
     catch:
