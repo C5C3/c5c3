@@ -1221,20 +1221,27 @@ e2e-nova-libvirt:
 .PHONY: e2e-custom-image
 # e2e-custom-image runs the suites of tests/e2e-custom-image/, one per worked
 # example: constraint-override of docs/guides/build-a-custom-service-image.md,
-# private-ca of docs/guides/add-a-private-ca-to-a-service-image.md and
-# source-patch of docs/guides/carry-a-source-patch-on-a-service-image.md. Each
-# suite patches services.keystone.image of the ControlPlane controlplane in
-# openstack to the example's custom image, proves the change in the running
-# pod, and patches the override away again. The suites live OUTSIDE tests/e2e/
-# because they patch the devstack's own ControlPlane and so must not join the
-# parallel suite pool of make e2e. .github/workflows/custom-image.yaml builds
-# the images and runs the suites every night; locally, follow the three example
-# guides up to their kind load first, so the node holds
-# localhost/keystone:2026.1-custom1, localhost/keystone:2026.1-ca1 and
-# localhost/keystone:2026.1-patch1, and
+# private-ca of docs/guides/add-a-private-ca-to-a-service-image.md,
+# source-patch of docs/guides/carry-a-source-patch-on-a-service-image.md and
+# extra-packages of docs/guides/add-packages-to-a-service-image.md. Each
+# keystone suite patches services.keystone.image of the ControlPlane
+# controlplane in openstack to the example's custom image, proves the change
+# in the running pod, and patches the override away again; the extra-packages
+# suite does the same with services.neutron.image and extraConfig. The suites
+# live OUTSIDE tests/e2e/ because they patch the devstack's own ControlPlane
+# and so must not join the parallel suite pool of make e2e.
+# .github/workflows/custom-image.yaml builds the images and runs the suites
+# every night; locally, follow the four example guides up to their kind load
+# first, so the node holds localhost/keystone:2026.1-custom1,
+# localhost/keystone:2026.1-ca1, localhost/keystone:2026.1-patch1 and
+# localhost/neutron:2026.1-fwaas1, and
 # tests/e2e-custom-image/private-ca/stand-in/ holds the stand-in that apply.sh
-# wrote. One suite runs alone, such as chainsaw test --config
-# tests/e2e/chainsaw-config.yaml tests/e2e-custom-image/private-ca/.
+# wrote. The extra-packages suite also needs the network service, which the
+# bundled ControlPlane of WITH_CONTROLPLANE_CR=true lacks; add it with the
+# commands of "Reproducing a night locally" in
+# docs/reference/testing/custom-image-e2e-tests.md. One suite runs alone, such
+# as chainsaw test --config tests/e2e/chainsaw-config.yaml
+# tests/e2e-custom-image/private-ca/.
 #
 # The preflights are kept separate so each failure names its own cause: no
 # reachable cluster, and a cluster without the Quick Start (ControlPlane).

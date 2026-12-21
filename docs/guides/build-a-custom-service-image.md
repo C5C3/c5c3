@@ -72,11 +72,11 @@ regenerates after the change:
 | --- | --- | --- |
 | [Upstream source ref of a service](../reference/ci-cd/container-images.md#release-configuration) | `releases/<release>/source-refs.yaml` | the lock of that service |
 | [Version of one Python dependency](../reference/ci-cd/container-images.md#constraint-overrides) | `overrides/<release>/constraints.txt` | the lock of every service of the release that the branch builds |
-| [Extras and additional Python packages](../reference/ci-cd/container-images.md#release-configuration) | `releases/<release>/extra-packages.yaml` | the lock of that service |
+| [Extras and additional Python packages](../reference/ci-cd/container-images.md#release-configuration) ([example](./add-packages-to-a-service-image.md)) | `releases/<release>/extra-packages.yaml` | the lock of that service |
 | [Source patches](../reference/ci-cd/nix-image-build.md#python-environments-and-locks) | `patches/<service>/<release>/*.patch` | the lock of that service, whose `sources.json` lists them |
 | [Release-independent pins](../reference/ci-cd/nix-image-build.md#python-environments-and-locks) | `nix/base-requirements.txt` | every lock |
 | [Unit tests left out of a run](../reference/ci-cd/nix-image-build.md#unit-tests) | `releases/<release>/test-excludes/<service>.txt` | nothing |
-| [System packages, files and state directories](../reference/ci-cd/nix-image-build.md#service-images) | `images/<service>/image.nix` | nothing |
+| [System packages, files and state directories](../reference/ci-cd/nix-image-build.md#service-images) ([example](./add-packages-to-a-service-image.md)) | `images/<service>/image.nix` | nothing |
 | [The nixpkgs revision](../reference/ci-cd/nix-image-build.md#flake-layout) | `flake.lock` | nothing; every image rebuilds |
 | [An additional CA certificate](./add-a-private-ca-to-a-service-image.md) | `nix/extra-ca-certificates.crt` and the diff on `nix/lib/fhs-layout.nix` and `nix/lib/python-env.nix` | nothing; every image rebuilds |
 
@@ -321,6 +321,9 @@ vulnerability scans for it, stay with the team that builds it.
   the CA of an organization in both CA stores of the images of a branch.
 - [Carry a Source Patch on an OpenStack Service Image](./carry-a-source-patch-on-a-service-image.md):
   a source patch of a branch beside the patches of the project.
+- [Add Packages to an OpenStack Service Image](./add-packages-to-a-service-image.md):
+  a Python package and a program in the neutron image, with the plugin they
+  carry loaded through `extraConfig`.
 - [Nix Image Build](../reference/ci-cd/nix-image-build.md): the flake, the
   locks, and the build and unit-test attributes.
 - [Container Images](../reference/ci-cd/container-images.md): the release

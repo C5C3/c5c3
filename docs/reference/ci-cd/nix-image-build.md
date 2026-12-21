@@ -911,6 +911,12 @@ A downstream branch numbers its source patches from `9001` in
 project, which stay below `9000`
 ([Carry a Source Patch on an OpenStack Service Image](../../guides/carry-a-source-patch-on-a-service-image.md)).
 
+A downstream branch adds a Python package to
+`releases/<release>/extra-packages.yaml`, pins it in
+`overrides/<release>/constraints.txt` when upstream does not, and adds a
+program to `packages` in `images/<service>/image.nix`
+([Add Packages to an OpenStack Service Image](../../guides/add-packages-to-a-service-image.md)).
+
 ## Renovate
 
 Renovate's `nix` manager re-locks the five inputs of `flake.lock` through
