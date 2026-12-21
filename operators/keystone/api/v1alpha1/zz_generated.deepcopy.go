@@ -456,6 +456,11 @@ func (in *KeystoneSpec) DeepCopyInto(out *KeystoneSpec) {
 		*out = new(types.TargetClusterRefSpec)
 		**out = **in
 	}
+	if in.TrustBundleSecretRef != nil {
+		in, out := &in.TrustBundleSecretRef, &out.TrustBundleSecretRef
+		*out = new(types.SecretRefSpec)
+		**out = **in
+	}
 	if in.Autoscaling != nil {
 		in, out := &in.Autoscaling, &out.Autoscaling
 		*out = new(AutoscalingSpec)

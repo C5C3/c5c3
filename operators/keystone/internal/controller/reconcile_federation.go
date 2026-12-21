@@ -489,10 +489,10 @@ func newHardenedMetadataClient(allowCIDRs []*net.IPNet) *http.Client {
 }
 
 // federationMetadataClient returns the injected HTTPDoer (test seam) or a
-// hardened, SSRF-guarded client for the discovery fetch. The shared
-// httpClient() seam is deliberately not reused here: its default
-// http.DefaultClient follows redirects and dials any address, and the
-// health-check path legitimately targets an in-cluster (private) Service.
+// hardened, SSRF-guarded client for the discovery fetch. It does not use
+// commonreconcile.HealthProbeDoer: that client follows redirects and dials any
+// address, and the health check legitimately targets an in-cluster (private)
+// Service.
 func (r *KeystoneReconciler) federationMetadataClient() HTTPDoer {
 	if r.HTTPClient != nil {
 		return r.HTTPClient

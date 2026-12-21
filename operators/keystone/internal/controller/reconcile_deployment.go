@@ -26,6 +26,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -133,8 +134,8 @@ func dbReadinessProbe() *corev1.Probe {
 // stamped into a pod-template annotation in every credentials mode to roll the
 // Deployment on every DSN change. The DSN of spec.errorTracking is an env var
 // too and gets an annotation of its own (errorTrackingDSNHashAnnotation).
-func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection) (ctrl.Result, error) {
-	deploy := buildKeystoneDeployment(keystone, configMapName, dbConnectionHash, domainsSecretName, fed)
+func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection, trust *commontls.TrustBundle) (ctrl.Result, error) {
+	deploy := buildKeystoneDeployment(keystone, configMapName, dbConnectionHash, domainsSecretName, fed, trust)
 	// With spec.errorTracking, reconcileSecrets has seen the Secret in this pass.
 	// When it is gone by now, the next pass stops there and names the reason.
 	dsnHash, err := errortracking.DSNHash(ctx, children, keystone.Namespace, keystone.Spec.ErrorTracking)
@@ -310,7 +311,10 @@ const dbConnectionHashAnnotation = "keystone.c5c3.io/db-connection-hash"
 // again on every new DSN, and each Job reads the Secret when its pod starts.
 const errorTrackingDSNHashAnnotation = "keystone.c5c3.io/error-tracking-dsn-hash"
 
-func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection) *appsv1.Deployment {
+// buildKeystoneDeployment constructs the Keystone API Deployment, with the
+// mod_auth_openidc sidecar while fed is set. Every container mounts trust, and
+// its hash on the pod template restarts the pods when the bundle changes.
+func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection, trust *commontls.TrustBundle) *appsv1.Deployment {
 	federationActive := fed != nil
 	fernetSecretName := fmt.Sprintf("%s-fernet-keys", keystone.Name)
 	credentialSecretName := fmt.Sprintf("%s-credential-keys", keystone.Name)
@@ -330,7 +334,7 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 		Labels:         componentLabels(keystone, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(keystone),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: keystoneConnectionCapSizing(keystone)},
-		PodAnnotations: podAnnotations,
+		PodAnnotations: trust.PodAnnotations(podAnnotations),
 		Deployment:     &keystone.Spec.Deployment,
 		Autoscaling:    keystone.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads),
@@ -430,6 +434,7 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 		deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes,
 			buildFederationVolumes(fed)...)
 	}
+	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }
 

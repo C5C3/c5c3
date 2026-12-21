@@ -166,7 +166,7 @@ func opaqueSecret(name string, data map[string][]byte) *corev1.Secret {
 func expectWaitingForErrorTrackingDSN(t *testing.T, ks *keystonev1alpha1.Keystone, r *KeystoneReconciler, message string) {
 	t.Helper()
 	g := NewGomegaWithT(t)
-	result, err := r.reconcileSecrets(t.Context(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(t.Context(), r.Client, ks)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
 
@@ -213,7 +213,7 @@ func TestReconcileSecrets_ErrorTrackingDSNReady(t *testing.T) {
 			ks, r, read := errorTrackingSecretsReconciler(dsn.DeepCopy())
 			tc.mutate(ks)
 
-			result, err := r.reconcileSecrets(t.Context(), r.Client, ks)
+			result, _, err := r.reconcileSecrets(t.Context(), r.Client, ks)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(result).To(Equal(ctrl.Result{}))
 			g.Expect(meta.IsStatusConditionTrue(ks.Status.Conditions, "SecretsReady")).To(BeTrue())
@@ -231,7 +231,7 @@ func TestReconcileSecrets_ErrorTrackingDSNOnChildrenCluster(t *testing.T) {
 	children := r.Client
 	r.Client = fake.NewClientBuilder().WithScheme(r.Scheme).Build()
 
-	result, err := r.reconcileSecrets(t.Context(), children, ks)
+	result, _, err := r.reconcileSecrets(t.Context(), children, ks)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{}))
 	g.Expect(meta.IsStatusConditionTrue(ks.Status.Conditions, "SecretsReady")).To(BeTrue())
@@ -268,7 +268,7 @@ func TestReconcileSecrets_BothReady(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{}))
@@ -308,7 +308,7 @@ func TestReconcileSecrets_MaterializedValid_ESNotReady_StillReady(t *testing.T) 
 		Build()
 	r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{}))
 
@@ -343,7 +343,7 @@ func TestReconcileSecrets_SecretMissingKeys_ESReady_MissingKeysMessage(t *testin
 		Build()
 	r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
 
@@ -375,7 +375,7 @@ func TestReconcileSecrets_DBCredentialsNotReady(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -411,7 +411,7 @@ func TestReconcileSecrets_DBCredentialsExternalSecretMissing(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -449,7 +449,7 @@ func TestReconcileSecrets_AdminCredentialsNotReady(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -490,7 +490,7 @@ func TestReconcileSecrets_ErrorFetchingExternalSecret(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	_, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("simulated API server error"))
@@ -517,7 +517,7 @@ func TestReconcileSecrets_DBNotReady_ConditionMessage(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	_, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -552,7 +552,7 @@ func TestReconcileSecrets_AdminNotReady_ConditionMessage(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	_, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -587,7 +587,7 @@ func TestReconcileSecrets_DBSecretMissingKeys(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -629,7 +629,7 @@ func TestReconcileSecrets_AdminSecretMissingKeys(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -663,7 +663,7 @@ func TestReconcileSecrets_BothNotReady_DBCheckFirst(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -700,7 +700,7 @@ func TestReconcileSecrets_StoreNotReady(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -756,7 +756,7 @@ func TestReconcileSecrets_NamespacedStoreReady_GatesThroughTenantStore(t *testin
 		Build()
 
 	r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{}))
@@ -787,7 +787,7 @@ func TestReconcileSecrets_NamespacedStoreMissing_SetsCondition(t *testing.T) {
 		Build()
 
 	r := &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -817,7 +817,7 @@ func TestReconcileSecrets_StoreMissing(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	result, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -855,7 +855,7 @@ func TestReconcileSecrets_StoreGetErrorSurfaces(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	_, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("simulated API server error"))
@@ -885,7 +885,7 @@ func TestReconcileSecrets_StoreCheckedBeforeExternalSecret(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	_, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -924,7 +924,7 @@ func TestReconcileSecrets_ConditionObservedGeneration(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	_, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "SecretsReady")
@@ -954,7 +954,7 @@ func TestReconcileSecrets_ConditionObservedGeneration(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err = r3.reconcileSecrets(context.Background(), r3.Client, ks3)
+	_, _, err = r3.reconcileSecrets(context.Background(), r3.Client, ks3)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond3 := meta.FindStatusCondition(ks3.Status.Conditions, "SecretsReady")
@@ -988,7 +988,7 @@ func TestReconcileSecrets_ConditionObservedGeneration(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err = r4.reconcileSecrets(context.Background(), r4.Client, ks4)
+	_, _, err = r4.reconcileSecrets(context.Background(), r4.Client, ks4)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond4 := meta.FindStatusCondition(ks4.Status.Conditions, "SecretsReady")
@@ -1023,7 +1023,7 @@ func TestReconcileSecrets_ConditionObservedGeneration(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err = r2.reconcileSecrets(context.Background(), r2.Client, ks2)
+	_, _, err = r2.reconcileSecrets(context.Background(), r2.Client, ks2)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond2 := meta.FindStatusCondition(ks2.Status.Conditions, "SecretsReady")
@@ -1966,7 +1966,7 @@ func TestReconcileSecrets_NamespaceScopedRefusesClusterStore(t *testing.T) {
 		Build()
 	r := &KeystoneReconciler{Client: c, Scheme: secretsTestScheme(), Recorder: record.NewFakeRecorder(10), NamespaceScoped: true}
 
-	res, err := r.reconcileSecrets(context.Background(), r.Client, ks)
+	res, _, err := r.reconcileSecrets(context.Background(), r.Client, ks)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))

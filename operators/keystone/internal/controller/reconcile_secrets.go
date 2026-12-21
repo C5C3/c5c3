@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
@@ -55,14 +56,15 @@ const esoPushSecretFinalizer = "pushsecret.externalsecrets.io/finalizer"
 const esoCleanupFinalizer = "external-secrets.io/cleanup"
 
 // reconcileSecrets checks that ESO-provided Kubernetes Secrets exist before
-// proceeding. It verifies the DB credentials and admin credentials
-// ExternalSecrets are ready, and with spec.errorTracking the Secret that holds
-// the DSN. Both the selected store and the credential
-// Secrets are read on the children cluster: they are materialised beside the
-// workload that consumes them.
+// proceeding, and returns the resolved trust bundle. It verifies the DB
+// credentials and admin credentials ExternalSecrets are ready, and with
+// spec.errorTracking the Secret that holds the DSN, then the bundle
+// spec.trustBundleSecretRef names. The selected store, the credential Secrets
+// and the bundle are read on the children cluster: they are materialised beside
+// the workload that consumes them.
 func (r *KeystoneReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	keystone *keystonev1alpha1.Keystone,
-) (ctrl.Result, error) {
+) (ctrl.Result, *commontls.TrustBundle, error) {
 	// Check the selected secret store first so upstream backend outages surface
 	// as SecretsReady=False even while per-ExternalSecret caches still report
 	// Ready=True from their last successful sync. The store is the one this
@@ -75,10 +77,10 @@ func (r *KeystoneReconciler) reconcileSecrets(ctx context.Context, children clie
 		secrets.EffectiveStoreRef(keystone.Spec.SecretStoreRef), keystone.Namespace, r.NamespaceScoped,
 		&keystone.Status.Conditions, keystone.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, nil, err
 	}
 	if !storeReady {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil, nil
 	}
 
 	// Validate the credential Secrets from a declarative (secretRef,
@@ -109,10 +111,16 @@ func (r *KeystoneReconciler) reconcileSecrets(ctx context.Context, children clie
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&keystone.Status.Conditions, keystone.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, nil, err
 	}
 	if !ready {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil, nil
+	}
+
+	trust, _, err := commontls.ResolveTrustBundle(ctx, children, keystone.Namespace, keystone.Spec.TrustBundleSecretRef)
+	if err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&keystone.Status.Conditions, keystone.Generation, "SecretsReady", err)
+		return res, nil, err
 	}
 
 	conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
@@ -121,7 +129,7 @@ func (r *KeystoneReconciler) reconcileSecrets(ctx context.Context, children clie
 		ObservedGeneration: keystone.Generation,
 		Reason:             "SecretsAvailable",
 	})
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, trust, nil
 }
 
 // openBaoBackupPushSecretNames returns the names of the backup PushSecrets

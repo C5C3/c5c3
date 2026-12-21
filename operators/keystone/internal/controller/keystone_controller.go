@@ -49,6 +49,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -64,8 +65,8 @@ const keystoneFinalizer = "keystone.openstack.c5c3.io/finalizer"
 // KeystoneSecretNameIndexKey is the field-indexer key under which Keystone
 // CRs are indexed by the union of their referenced Secret names
 // (spec.database.secretRef.name, spec.bootstrap.adminPasswordSecretRef.name,
-// spec.errorTracking.dsnSecretRef.name and the key import Secrets of
-// spec.adoption).
+// spec.trustBundleSecretRef.name, spec.errorTracking.dsnSecretRef.name and the
+// key import Secrets of spec.adoption).
 // Used by SetupWithManager to register the indexer and by
 // secretToKeystoneMapper to perform an O(1) reverse lookup, replacing the
 // prior unfiltered List of all Keystone CRs in the namespace.
@@ -75,9 +76,9 @@ const KeystoneSecretNameIndexKey = "spec.secretRefs.name"
 // keystoneSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under KeystoneSecretNameIndexKey. It returns the deduplicated, non-empty
 // union of Secret names referenced by a Keystone CR — spec.database.secretRef.name,
-// spec.bootstrap.adminPasswordSecretRef.name, with error tracking
-// spec.errorTracking.dsnSecretRef.name, and for an adopted Keystone
-// spec.adoption.fernetKeysSecretRef.name and
+// spec.bootstrap.adminPasswordSecretRef.name, spec.trustBundleSecretRef.name,
+// with error tracking spec.errorTracking.dsnSecretRef.name, and for an adopted
+// Keystone spec.adoption.fernetKeysSecretRef.name and
 // spec.adoption.credentialKeysSecretRef.name — so the field indexer can
 // resolve a Secret event to the referencing CR(s) without listing every
 // Keystone in the namespace.
@@ -89,6 +90,9 @@ func keystoneSecretNameExtractor(obj client.Object) []string {
 		return nil
 	}
 	candidates := []string{ks.Spec.Database.SecretRef.Name, ks.Spec.Bootstrap.AdminPasswordSecretRef.Name}
+	if ks.Spec.TrustBundleSecretRef != nil {
+		candidates = append(candidates, ks.Spec.TrustBundleSecretRef.Name)
+	}
 	if et := ks.Spec.ErrorTracking; et != nil {
 		candidates = append(candidates, et.DSNSecretRef.Name)
 	}
@@ -245,6 +249,11 @@ type KeystoneReconciler struct {
 	Scheme     *runtime.Scheme
 	Recorder   record.EventRecorder
 	HTTPClient HTTPDoer
+
+	// TrustClients holds, per Keystone CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef names. The health check of an unplaced Keystone
+	// uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// Resolver resolves the target cluster a Keystone CR names in
 	// spec.targetClusterRef into the client its children are read and written
@@ -561,9 +570,17 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 	// sidecar container/Service/NetworkPolicy shape, and the federation
 	// Secret pruning.
 	var federation *federationProjection
+	// trust is the bundle spec.trustBundleSecretRef names, resolved by
+	// reconcileSecrets (nil without one). reconcileDeployment mounts it.
+	var trust *commontls.TrustBundle
 	pipeline := []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileSecrets(ctx, children, keystone)
+			var (
+				res ctrl.Result
+				err error
+			)
+			res, trust, err = r.reconcileSecrets(ctx, children, keystone)
+			return res, err
 		}},
 		// reconcileDatabaseTLS provisions the client certificate Keystone
 		// presents to MariaDB/MaxScale for mutual TLS. It runs after Secrets (the
@@ -655,7 +672,7 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 			return r.reconcilePolicyValidation(ctx, children, keystone, configMapName, domainsSecretName)
 		}},
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, keystone, configMapName, dbConnectionHash, domainsSecretName, federation)
+			return r.reconcileDeployment(ctx, children, keystone, configMapName, dbConnectionHash, domainsSecretName, federation, trust)
 		}},
 		// Prune stale immutable ConfigMaps and domains Secrets once every
 		// Deployment replica runs the current revisions: reconcileDeployment
@@ -839,6 +856,7 @@ func (r *KeystoneReconciler) reconcileDelete(ctx context.Context, children clien
 	// A CR already gone runs the clean-up below as well: it is keyed on the
 	// name and namespace alone.
 	r.forget(client.ObjectKeyFromObject(keystone))
+	r.TrustClients.Forget(client.ObjectKeyFromObject(keystone))
 	return ctrl.Result{}, nil
 }
 

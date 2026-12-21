@@ -3915,7 +3915,7 @@ func TestKeystoneJobs_PodSettings(t *testing.T) {
 			}
 			g.Expect(specs["fernet-rotate"].InitContainers).To(BeEmpty())
 			if tc.deployment != nil {
-				deploy := buildKeystoneDeployment(ks, cm, "", "", nil)
+				deploy := buildKeystoneDeployment(ks, cm, "", "", nil, nil)
 				g.Expect(deploy.Spec.Template.Spec.PriorityClassName).To(Equal(*tc.deployment))
 			}
 		})
