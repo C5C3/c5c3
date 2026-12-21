@@ -25,19 +25,20 @@ import (
 // while the metadata shared secret's key exists but carries no value.
 const conditionReasonMetadataSharedSecretEmpty = "MetadataSharedSecretEmpty"
 
-// secretValues carries what reconcileSecrets read once the gates passed. The
-// three strings feed the compute contract, the Secret a nova-compute
+// secretValues carries what reconcileSecrets read once the gates passed. All of
+// it feeds the compute contract, the Secret a nova-compute
 // outside this cluster reads to join the control plane: the service-user
 // password authenticates its calls, the metadata shared secret is the value the
 // Neutron metadata agent signs proxied requests with, and messagingCA is the
 // broker's CA bundle. messagingCA is empty when spec.messaging.tls is unset,
-// which is the plaintext bus. trustBundle is the bundle every Nova pod mounts,
-// nil when spec.trustBundleSecretRef is unset.
+// which is the plaintext bus. trustBundle is the bundle every Nova pod mounts and
+// trustBundlePEM its content, both nil when spec.trustBundleSecretRef is unset.
 type secretValues struct {
 	serviceUserPassword  string
 	metadataSharedSecret string
 	messagingCA          string
 	trustBundle          *commontls.TrustBundle
+	trustBundlePEM       []byte
 }
 
 // effectiveServiceUserKey returns the Secret data key holding the service-user
@@ -227,7 +228,7 @@ func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.C
 			return ctrl.Result{}, secretValues{}, fmt.Errorf("reading the messaging CA bundle: %w", err)
 		}
 	}
-	values.trustBundle, _, err = commontls.ResolveTrustBundle(ctx, children, nova.Namespace, nova.Spec.TrustBundleSecretRef)
+	values.trustBundle, values.trustBundlePEM, err = commontls.ResolveTrustBundle(ctx, children, nova.Namespace, nova.Spec.TrustBundleSecretRef)
 	if err != nil {
 		res, err := commonreconcile.WaitForTrustBundle(&nova.Status.Conditions, nova.Generation, "SecretsReady", err)
 		return res, secretValues{}, err

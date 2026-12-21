@@ -578,6 +578,65 @@ func TestReconcileComputeConfig_DropsTheCABundleWhenTheBusLeavesTLS(t *testing.T
 	g.Expect(secret.Data).NotTo(HaveKey(caBundleKey))
 }
 
+// TestApplyComputeContract_CarriesTheTrustBundle covers the key that comes and
+// goes with spec.trustBundleSecretRef: both contracts carry the bundle while the
+// Nova names one, and drop the key once it does not.
+func TestApplyComputeContract_CarriesTheTrustBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+	bundle := testCABundle(t)
+	nova := remoteComputeNova()
+	nova.Spec.TrustBundleSecretRef = &commonv1.SecretRefSpec{Name: trustBundleName}
+	r := newNovaTestReconciler(append(trustBundlePrerequisites(), nova, novaMessagingCASecret(),
+		remoteTransportSecret(testRemoteTransportURL), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))...)
+	publish := func() (local, remote *corev1.Secret) {
+		_, values, err := r.reconcileSecrets(t.Context(), r.Client, nova)
+		g.Expect(err).NotTo(HaveOccurred())
+		_, err = r.reconcileComputeConfig(t.Context(), r.Client, nova, testComputeTransportURL, values)
+		g.Expect(err).NotTo(HaveOccurred())
+		return publishedComputeConfig(t, r.Client, nova), publishedRemoteComputeConfig(t, r.Client, nova)
+	}
+
+	local, remote := publish()
+	g.Expect(local.Data).To(HaveLen(7))
+	g.Expect(local.Data).To(HaveKeyWithValue("trust-bundle.crt", bundle))
+	g.Expect(remote.Data).To(HaveLen(7))
+	g.Expect(remote.Data).To(HaveKeyWithValue("trust-bundle.crt", bundle))
+
+	nova.Spec.TrustBundleSecretRef = nil
+	local, remote = publish()
+	g.Expect(local.Data).To(HaveLen(6))
+	g.Expect(local.Data).NotTo(HaveKey("trust-bundle.crt"))
+	g.Expect(remote.Data).To(HaveLen(6))
+	g.Expect(remote.Data).NotTo(HaveKey("trust-bundle.crt"))
+}
+
+// TestApplyComputeContract_KeepsTheEndpointCAOptions pins that the trust bundle
+// is a key beside the endpoint CA bundle: the remote fragment with its cafile
+// options is the same with and without it.
+func TestApplyComputeContract_KeepsTheEndpointCAOptions(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := endpointCANova()
+	endpointCA := testCABundle(t)
+	r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL),
+		endpointCASecret(map[string][]byte{"ca.crt": endpointCA}))
+	publish := func(values secretValues) map[string][]byte {
+		_, err := r.reconcileComputeConfig(t.Context(), r.Client, nova, testComputeTransportURL, values)
+		g.Expect(err).NotTo(HaveOccurred())
+		return publishedRemoteComputeConfig(t, r.Client, nova).Data
+	}
+
+	without := publish(computeSecretValues())
+	values := computeSecretValues()
+	values.trustBundlePEM = testCABundle(t)
+	with := publish(values)
+
+	g.Expect(with[endpointCABundleKey]).To(Equal(endpointCA))
+	g.Expect(with[trustBundleKey]).To(Equal(values.trustBundlePEM))
+	g.Expect(string(with[computeConfigFragmentKey])).To(ContainSubstring("cafile = "))
+	delete(with, trustBundleKey)
+	g.Expect(with).To(Equal(without))
+}
+
 // TestReconcileComputeConfig_ReplacesStaleFragment covers the reason the name is
 // stable: a compute mounts the Secret by name, so a rotated password or a
 // changed fragment has to reach it through the same object rather than through a
