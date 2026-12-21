@@ -11,14 +11,25 @@ SPDX-License-Identifier: Apache-2.0
 # How-to: Add a Private CA to an OpenStack Service Image
 
 A team that runs CobaltCore OpenStack in its own data center has HTTPS
-endpoints whose certificates its own CA signed. The clients in a service image
-read two CA stores, and all of them trust such an endpoint only when that CA is
-in both. This guide adds
-the CA with a diff that a downstream branch carries on two library files of
-the build. It builds the keystone image of release 2026.1 and ends with
-`controlplane-keystone` on `localhost/keystone:2026.1-ca1`, where `urllib`,
+endpoints whose certificates its own CA signed. Under a ControlPlane, that CA
+goes into `spec.certificateAuthority.additionalTrustBundleSecretRefs`, and the
+published images stay:
+[Use Your Own Certificate Authority](./use-your-own-certificate-authority.md).
+
+This guide is for a service resource that names no trust bundle, such as a
+Keystone CR without a ControlPlane. The clients in its pods read two CA stores
+of the service image, and all of them trust such an endpoint only when the CA
+is in both. The guide adds the CA with a diff that a downstream branch carries
+on two library files of the build. It builds the keystone image of release
+2026.1 and deploys it as `localhost/keystone:2026.1-ca1`, where `urllib`,
 `requests` and `keystoneauth1` all trust an endpoint that a stand-in for the CA
 of an organization signed.
+
+The steps run on the ControlPlane devstack, whose pods name a trust bundle.
+Each check therefore unsets `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`, so the
+clients read the stores of the image.
+[Standalone Keystone, without a ControlPlane](#standalone-keystone-without-a-controlplane)
+runs the image where no resource sets the two variables.
 
 [Build a Custom OpenStack Service Image](./build-a-custom-service-image.md)
 explains the fork, the build, the checks and the deployment. This guide links
@@ -37,6 +48,7 @@ needs a new Secret and no new image. These connections have such a field:
 
 | Connection | Field | Page |
 | --- | --- | --- |
+| Every HTTPS call of the services of a ControlPlane | `spec.certificateAuthority.additionalTrustBundleSecretRefs` of the ControlPlane | [Use Your Own Certificate Authority](./use-your-own-certificate-authority.md) |
 | Database | `tls.caBundleSecretRef` of the database | [Enable Keystone Database TLS](./keystone/enable-keystone-database-tls.md) |
 | Message bus | `tls.caBundleSecretRef` of the messaging block | [`MessagingTLSSpec`](../reference/c5c3/controlplane-crd.md#messagingtlsspec) |
 | LDAP backend | `caBundleSecretRef` of the LDAP TLS block | [Attach an LDAP Domain Backend](./keystone/ldap-domain-backend.md) |
@@ -46,10 +58,18 @@ needs a new Secret and no new image. These connections have such a field:
 | Public endpoints, seen from a compute cluster | `endpointCABundleSecretRef` | [Connect a Compute Cluster](./nova/connect-a-compute-cluster.md) |
 | Nova metadata API, seen from the metadata agent | `spec.novaMetadata.caBundleSecretRef` | [`NovaMetadataSpec`](../reference/neutron/neutron-metadata-agent-crd.md#novametadataspec) |
 
-The image is the place for an HTTPS endpoint that a service calls and that none
-of these fields covers. No resource takes extra environment variables or
-volumes, and the build has no input for a CA, so the diff of this guide is the
-way to reach such an endpoint.
+The first row covers every client that reads one of the two variables. The
+c5c3-operator writes the CA into the trust bundle of the ControlPlane, and the
+service operators set the variables to that bundle in every container. A CA
+that is only in the image is then not trusted, because the variables replace
+the stores of the image.
+
+The image is the place for an endpoint that a service resource without
+`spec.trustBundleSecretRef` calls and that none of the other rows covers. Such
+a resource takes no extra environment variables or volumes, and the build has
+no input for a CA, so the diff of this guide is the way to reach the endpoint.
+A service resource of your own can also name a Secret with a complete bundle in
+`spec.trustBundleSecretRef` and keep the published image.
 
 ## Which store a client reads
 
@@ -57,19 +77,22 @@ Every Python service image carries two CA stores. The system bundle
 `/etc/ssl/certs/ca-certificates.crt` comes from nixpkgs through
 `nix/lib/fhs-layout.nix`. The `cacert.pem` of the Python package `certifi` sits
 in the venv of the service. The image environment holds `PATH` and `LANG`
-alone, and no operator sets `SSL_CERT_FILE` or `REQUESTS_CA_BUNDLE` on a pod,
-so neither store points at the other:
+alone, so neither store points at the other. The operators set `SSL_CERT_FILE`
+and `REQUESTS_CA_BUNDLE` only on the pods of a resource that names a trust
+bundle:
 
 | Client | Store it reads | Variable that moves it |
 | --- | --- | --- |
 | Python `ssl` default context: `urllib`, `http.client`, a plain `urllib3.PoolManager` | system bundle | `SSL_CERT_FILE` |
 | `requests`, and `keystoneauth1` through it | `certifi` | `REQUESTS_CA_BUNDLE` |
 | `botocore`, `swiftclient` | `certifi` | `REQUESTS_CA_BUNDLE` |
-| `httplib2` | `certifi` | none of the two |
+| `httplib2` | `certifi` | reads neither variable |
 
+`httplib2` reads the `certifi` store under a ControlPlane too, so a CA of the
+trust bundle does not reach it, and the image is the only place for such a CA.
 With the CA in the system bundle alone, `urllib` connects, and `requests` and
 `keystoneauth1` fail with `CERTIFICATE_VERIFY_FAILED`. With the CA in both
-stores, every client of the table connects and no variable is needed. The suite
+stores and both variables unset, every client of the table connects. The suite
 of [Tested by](#tested-by) checks the rows of `urllib`, `requests` and
 `keystoneauth1` in the keystone image every night. The rows of `botocore`,
 `swiftclient` and `httplib2` come from a single test in the cinder image of
@@ -204,7 +227,7 @@ Secret. The key comes from `stand-in/` and never from a manifest.
 Keystone still runs the published image:
 
 ```bash
-kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- python -c "$(cat tests/e2e-custom-image/private-ca/clients.py)" https://private-ca-endpoint.openstack.svc/
+kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE python -c "$(cat tests/e2e-custom-image/private-ca/clients.py)" https://private-ca-endpoint.openstack.svc/
 ```
 
 The command prints:
@@ -214,6 +237,9 @@ urllib refused: unable to get local issuer certificate
 requests refused: unable to get local issuer certificate
 keystoneauth1 refused: unable to get local issuer certificate
 ```
+
+`env -u` removes the two variables of the trust bundle for this one call, so
+the clients read the stores of the image.
 
 `clients.py` calls the URL with each of the three clients and prints the HTTP
 status, or the reason of a refusal:
@@ -247,7 +273,7 @@ guide.
 kubectl wait controlplane/controlplane -n openstack --for=condition=KeystoneReady --timeout=10m
 kubectl get deploy controlplane-keystone -n openstack -o jsonpath='{.spec.template.spec.containers[0].image}'
 kubectl rollout status deploy/controlplane-keystone -n openstack --timeout=10m
-kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- python -c "$(cat tests/e2e-custom-image/private-ca/clients.py)" https://private-ca-endpoint.openstack.svc/
+kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE python -c "$(cat tests/e2e-custom-image/private-ca/clients.py)" https://private-ca-endpoint.openstack.svc/
 ```
 
 The second command prints `localhost/keystone:2026.1-ca1`, and the last one
@@ -258,6 +284,18 @@ urllib 200
 requests 200
 keystoneauth1 200
 ```
+
+With the environment of the pod, the same image refuses the endpoint:
+
+```bash
+kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- python -c "$(cat tests/e2e-custom-image/private-ca/clients.py)" https://private-ca-endpoint.openstack.svc/
+```
+
+The command prints the three `refused` lines of
+[step 6](#_6-see-the-published-image-refuse-the-endpoint). The clients read the
+trust bundle of the ControlPlane, and the stand-in CA is not in it. To add it,
+see
+[Move the CA of an existing ControlPlane into the trust bundle](#move-the-ca-of-an-existing-controlplane-into-the-trust-bundle).
 
 ## Renew the CA
 
@@ -287,6 +325,46 @@ CA in three rounds, so no endpoint is refused in between:
 3. Once every endpoint serves a certificate of the new CA, remove the old
    certificate from the file, commit, and build and roll out once more under
    the next tag.
+
+## Move the CA of an existing ControlPlane into the trust bundle
+
+A c5c3-operator that knows `spec.certificateAuthority` writes a trust bundle for
+every ControlPlane, also for one without that field. Its first pass after an
+upgrade restarts the service pods with `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`
+set to the bundle. A CA that only the image carries is not trusted from then on,
+and `CertificateAuthorityReady` is `True` nevertheless. The CA has to go into the
+bundle:
+
+1. Before the upgrade, store the certificate of the CA in a Secret in the
+   namespace of the ControlPlane:
+
+   ```bash
+   kubectl create secret generic example-org-private-ca -n openstack \
+     --from-file=ca.crt=nix/extra-ca-certificates.crt
+   ```
+
+2. Upgrade the operators, and name the Secret right after it. The endpoints that
+   the CA signed are refused until the bundle holds the CA. A `merge` patch
+   replaces the whole list, so name the entries that should stay as well:
+
+   ```bash
+   kubectl patch controlplane controlplane -n openstack --type merge -p \
+     '{"spec":{"certificateAuthority":{"additionalTrustBundleSecretRefs":[{"name":"example-org-private-ca"}]}}}'
+   ```
+
+3. Wait until the pods run the new bundle, as in
+   [Verification](./use-your-own-certificate-authority.md#verification) of the CA
+   guide, and call an endpoint with the environment of the pod:
+
+   ```bash
+   kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- python -c "$(cat tests/e2e-custom-image/private-ca/clients.py)" https://private-ca-endpoint.openstack.svc/
+   ```
+
+   The command prints the three `200` lines of [Verification](#verification).
+
+4. [Go back to the published image](#go-back-to-the-published-image). Keep the
+   image only for an `httplib2` client that calls such an endpoint, because
+   `httplib2` reads the `certifi` store of the image.
 
 ## Follow upstream
 
@@ -323,6 +401,7 @@ After the merge, rebuild the image and repeat steps 3 and 4.
 | `apply.sh: <file> holds no PEM certificate` | The file is empty, holds a DER certificate, or holds no certificate. | Convert a DER certificate with `openssl x509 -inform der -in <file> -out <file>.crt` and pass the result. |
 | `apply.sh: <file> holds a certificate block that does not parse` | A certificate of the file is cut short or has broken base64, or its END line runs into the next BEGIN line. OpenSSL refuses a whole CA file with such a block, so `requests` and `keystoneauth1` would reach no HTTPS host at all. | Export the certificates again, each block complete and on lines of its own, and pass the new file. |
 | `clients.py` prints `refused: unable to get local issuer certificate` after the rollout | The chain of the endpoint ends at another CA than the one in the image, such as a Secret made from an older stand-in. | Make the Secret from the stand-in whose CA the image carries, or build the image with the CA that signed the endpoint. |
+| `clients.py` prints `refused: unable to get local issuer certificate`, and `stores.py` finds the CA in both stores | The command ran without `env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE` in a pod that names a trust bundle. | Repeat it with `env -u` to test the image. To trust the CA in a ControlPlane, follow [Use Your Own Certificate Authority](./use-your-own-certificate-authority.md). |
 | `clients.py` prints `refused: certificate has expired` | The stand-in is older than 30 days. | [Go back to the published image](#go-back-to-the-published-image), run `git apply -R tests/e2e-custom-image/private-ca/nix-lib.diff` and `git rm nix/extra-ca-certificates.crt`, and repeat the steps from step 1, which writes a new stand-in. |
 | `clients.py` prints `refused: Hostname mismatch, certificate is not valid for '<host>'.` | The URL names a host that the certificate does not carry. | Call the endpoint by a name of its certificate. The stand-in carries `private-ca-endpoint.openstack.svc` and `private-ca-endpoint.openstack.svc.cluster.local`. |
 
@@ -355,10 +434,13 @@ kubectl exec -n openstack deploy/keystone -c keystone -- python -c "$(cat tests/
 ```
 
 The last command prints the three `200` lines of
-[Verification](#verification).
+[Verification](#verification). It needs no `env -u`: the Keystone CR `keystone`
+names no `spec.trustBundleSecretRef`, so the operator sets neither variable.
 
 ## See also
 
+- [Use Your Own Certificate Authority](./use-your-own-certificate-authority.md):
+  the CA of an organization in the trust bundle of a ControlPlane.
 - [Build a Custom OpenStack Service Image](./build-a-custom-service-image.md):
   the fork, the inputs a branch may change, the build and its checks.
 - [Run a Custom OpenStack Service Image](./run-a-custom-service-image.md): the
