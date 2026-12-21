@@ -228,6 +228,7 @@ func TestReconcileSecretStores_ManagedRendersSections(t *testing.T) {
 		"ssl_ca_crt_file": secretStoreCAFilePath,
 		"approle_role_id": "role-id-value",
 		"kv_mountpoint":   "barbican",
+		"timeout":         "30",
 	}))
 	// The AppRole secret ID travels only as OS_VAULT_PLUGIN__APPROLE_SECRET_ID.
 	for name, section := range projection.sections {
@@ -307,6 +308,7 @@ func TestReconcileSecretStores_BrownfieldVariants(t *testing.T) {
 			g.Expect(plugin).To(HaveKeyWithValue("use_ssl", tc.wantUseSSL))
 			g.Expect(plugin).To(HaveKeyWithValue("kv_mountpoint", "kv"))
 			g.Expect(plugin).To(HaveKeyWithValue("approle_role_id", "brownfield-role"))
+			g.Expect(plugin).To(HaveKeyWithValue("timeout", "30"))
 			if tc.wantCAFile {
 				g.Expect(plugin).To(HaveKeyWithValue("ssl_ca_crt_file", secretStoreCAFilePath))
 				g.Expect(projection.caSecretName).To(Equal(tc.caBundle))
@@ -390,7 +392,7 @@ func TestReconcileSecretStores_ExtraOptions(t *testing.T) {
 			name:         "empty map merges nothing",
 			extraOptions: map[string]string{},
 			assert: func(g *WithT, plugin map[string]string) {
-				g.Expect(plugin).To(HaveLen(5))
+				g.Expect(plugin).To(HaveLen(6))
 			},
 		},
 		{
@@ -427,6 +429,16 @@ func TestReconcileSecretStores_ExtraOptions(t *testing.T) {
 			assert: func(g *WithT, plugin map[string]string) {
 				g.Expect(plugin).To(HaveKeyWithValue("kv_mountpoint", "barbican"))
 				g.Expect(plugin).To(HaveKeyWithValue("approle_role_id", "role-id-value"))
+			},
+		},
+		// The renderer writes the bound for every store, so the "did I already
+		// write this key" check keeps an extraOptions timeout from replacing it
+		// on a CR that reached etcd without the validating webhook.
+		{
+			name:         "the request timeout is not overridden",
+			extraOptions: map[string]string{"timeout": "5"},
+			assert: func(g *WithT, plugin map[string]string) {
+				g.Expect(plugin).To(HaveKeyWithValue("timeout", "30"))
 			},
 		},
 		{

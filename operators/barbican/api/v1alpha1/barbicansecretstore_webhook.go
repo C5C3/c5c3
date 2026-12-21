@@ -133,8 +133,12 @@ var barbicanReservedStoreNames = map[string]struct{}{
 // never carry, mapped to the spec field that owns each. The first group is the
 // [vault_plugin] options the operator derives from the typed store spec (a
 // duplicate would silently shadow — or be shadowed by — the derived value
-// depending on render order); the second is the three structural
-// [secretstore:<name>] options that make the section a secret store at all.
+// depending on render order), plus timeout, the one key of that group the
+// operator renders as a fixed bound instead of deriving it from the spec: the
+// renderer drops an extraOptions entry for a key it wrote, so without the entry
+// a timeout there would be accepted and then ignored without a word. The second
+// group is the three structural [secretstore:<name>] options that make the
+// section a secret store at all.
 //
 //nolint:gosec // G101 false positive: vault plugin option names and spec field paths, not credentials.
 var openBaoExtraOptionsDenylist = map[string]string{
@@ -146,6 +150,7 @@ var openBaoExtraOptionsDenylist = map[string]string{
 	"root_token_id":     "the operator (the plugin authenticates through a mount-scoped AppRole, so a root token is never rendered)",
 	"kv_mountpoint":     "spec.openBao.kvMountpoint",
 	"namespace":         "spec.openBao.namespace",
+	"timeout":           "the operator (rendered as 30; set [vault_plugin] timeout in spec.extraConfig of the Barbican to change it)",
 
 	"secret_store_plugin": "the operator (secret-store section wiring)",
 	"crypto_plugin":       "the operator (secret-store section wiring)",

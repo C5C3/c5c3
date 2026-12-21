@@ -187,6 +187,14 @@ rejected as an INI-injection guard.
 | --- | --- |
 | Derived from the typed store spec | `vault_url`, `use_ssl`, `ssl_ca_crt_file`, `approle_role_id`, `approle_secret_id`, `root_token_id`, `kv_mountpoint`, `namespace` |
 | Structural secret-store wiring | `secret_store_plugin`, `crypto_plugin`, `global_default` |
+| Rendered by the operator | `timeout` |
+
+The operator writes `timeout` into `[vault_plugin]` for every store, so an
+`extraOptions` entry for it would be dropped without a word; the webhook names
+`[vault_plugin] timeout` in `spec.extraConfig` of the Barbican instead (see
+[Request timeout](#request-timeout)). A stored CR that already carries the key
+keeps working and renders `30`, and the webhook rejects its next update until
+the entry is removed.
 
 The renderer consults the same predicate when it merges `extraOptions` into the
 plugin section. An exists check alone would only cover the keys the operator
@@ -249,6 +257,25 @@ key ID. The behaviour comes from a downstream source patch
 ([Container Images](../ci-cd/container-images.md#barbican)), and
 `tests/e2e/c5c3/full-controlplane-keystone` asserts the row after its secret
 round trip.
+
+## Request timeout
+
+The barbican-operator renders `[vault_plugin] timeout = 30`. Each request the
+vault plugin sends to the store, the AppRole login included, ends after 30
+seconds without an answer, both while it connects and while it reads the
+answer. Set `[vault_plugin] timeout` in `spec.extraConfig` of the Barbican to
+change the bound, or `services.barbican.extraConfig` on a ControlPlane; the
+override is reported through `ExtraConfigHealthy`
+([Barbican CRD](./barbican-crd.md#defaulting-and-validation)).
+
+A client whose request needs an unreachable store gets HTTP 500 with Barbican's
+JSON body, for example `Secret creation failure seen` for a `POST /v1/secrets`.
+Barbican logs the cause: `Read timed out. (read timeout=30.0)` when the store
+accepted the connection and stopped answering, a connect timeout when a new
+connection got no answer. A write that the store completes after Barbican gave
+up stays in the store, and Barbican holds no reference to it. The option comes
+from a downstream source patch
+([Container Images](../ci-cd/container-images.md#barbican)).
 
 ## Default-Store Semantics
 

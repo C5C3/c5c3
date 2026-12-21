@@ -345,7 +345,8 @@ Every other owned key is honored and reported. The registry covers `[DEFAULT]`
 (`db_auto_create`, `host_href`), `[database]` (`connection`, `max_retries`,
 `connection_recycle_time`), the `[keystone_authtoken]` keys
 `keystoneauth.Section` renders, the `[secretstore]` registry pair, the
-`[vault_plugin]` options derived from the attached store, `[queue] enable`, and
+`[vault_plugin]` options derived from the attached store and its request
+`timeout`, `[queue] enable`, and
 `[oslo_policy]` (`enforce_new_defaults`, `policy_file`).
 The registry includes conditionally rendered keys even when the renderer omits
 them.
@@ -370,6 +371,29 @@ sets `ExtraConfigHealthy=False`. The operator upgrade that brings the key
 changes the rendered config Secret once, so the pods that mount it roll once; a
 value a deployment already sets through `spec.extraConfig` stays in force and is
 reported from then on.
+
+`[vault_plugin] timeout` is rendered as `30` whenever a store is projected, for
+a managed and a brownfield store alike. It bounds each request that Barbican's
+vault plugin sends to the secret store, the AppRole login included, and covers
+the connection and each read of the answer. Without the key the image keeps
+castellan's 60 seconds. uWSGI's HTTP router closes the client's connection after
+the same 60 seconds, so the plugin's error would arrive when nobody listens.
+With the bound, a request against an unreachable store answers HTTP 500 with
+Barbican's JSON body after about 30 seconds and frees its worker thread. The
+bound applies to each call to the store: a key pair is two writes, and a request
+whose AppRole token has expired logs in first, so such a request can take
+longer ([Request timeout](./barbican-secret-store-crd.md#request-timeout)).
+
+The key is honored and reported: `spec.extraConfig.vault_plugin.timeout`
+changes the bound and sets `ExtraConfigHealthy=False`. Admission does not check
+the value, as for every other `extraConfig` key. A value below 1, one that is
+not a finite number, or one above 2147483.647 seconds (about 24.8 days) makes
+Barbican log `Problem seen creating plugin: 'vault_plugin'`
+when it loads the plugin. The pods stay ready, and every request that needs the
+store fails. An empty value (`timeout =`) keeps castellan's 60 seconds. The
+operator upgrade that brings the key changes the rendered config Secret once,
+so the API pods roll once. A pod whose image predates the barbican patch ignores
+the key and keeps the 60 seconds.
 
 `spec.policyOverrides` rules sit on top of the secure-RBAC defaults that
 `[oslo_policy] enforce_new_defaults = true` turns on (see

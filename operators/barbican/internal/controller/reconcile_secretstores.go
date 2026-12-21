@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -60,6 +61,17 @@ const (
 // mount, and the runtime cannot create a nested mountpoint inside a read-only
 // Secret tmpfs.
 const secretStoreCAFilePath = "/etc/barbican-secret-store-ca/" + barbicanv1alpha1.OpenBaoCAKey
+
+// vaultRequestTimeoutSeconds is the [vault_plugin] timeout the operator renders:
+// the bound of each request barbican's vault plugin sends to the secret store,
+// the AppRole login included, which castellan applies to the connection and to
+// each read of the answer. Without the key the plugin keeps castellan's 60
+// seconds, the same socket timeout after which uWSGI's HTTP router closes the
+// client's connection, so the plugin's error would arrive when nobody listens.
+// With 30 seconds a request against an unreachable store answers Barbican's own
+// HTTP 500 and frees its worker thread after half the time (issue #2065).
+// spec.extraConfig.vault_plugin.timeout overrides it as a reported owned key.
+const vaultRequestTimeoutSeconds = 30
 
 // secretStoreProjection is the result the secret-store sub-reconciler hands
 // downstream (the config, deployment and networkpolicy steps). A zero value
@@ -439,6 +451,7 @@ func (r *BarbicanReconciler) renderVaultPlugin(
 		"use_ssl":         fmt.Sprintf("%t", strings.HasPrefix(vaultURL, "https://")),
 		"approle_role_id": roleID,
 		"kv_mountpoint":   spec.KVMountpoint,
+		"timeout":         strconv.Itoa(vaultRequestTimeoutSeconds),
 	}
 	// Written only when a bundle exists: without one the pods verify the server
 	// against their system trust store, and pointing the option at a file nothing

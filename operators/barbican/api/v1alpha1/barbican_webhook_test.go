@@ -925,6 +925,35 @@ func TestBarbicanValidate_ExtraConfigPolicyDefaultsOverrideAdmitted(t *testing.T
 	})
 }
 
+// [vault_plugin] timeout is a Reported owned key that both catalogs list, so an
+// override that raises the bound of the requests to the secret store is admitted
+// without a warning on every release; the Barbican reports it through
+// ExtraConfigHealthy instead. A misspelled key stays an unknown option.
+func TestBarbicanValidate_ExtraConfigStoreTimeoutAdmitted(t *testing.T) {
+	for _, release := range []string{"2026.1", "2026.2"} {
+		t.Run(release, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			w := &BarbicanWebhook{}
+
+			obj := validBarbican()
+			obj.Spec.OpenStackRelease = release
+			obj.Spec.ExtraConfig = map[string]map[string]string{
+				"vault_plugin": {"timeout": "45"},
+			}
+			warnings, err := w.ValidateCreate(context.Background(), obj)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(warnings).To(gomega.BeEmpty())
+
+			obj.Spec.ExtraConfig = map[string]map[string]string{
+				"vault_plugin": {"timeouts": "45"},
+			}
+			_, err = w.ValidateCreate(context.Background(), obj)
+			g.Expect(err).To(gomega.HaveOccurred())
+			g.Expect(err.Error()).To(gomega.ContainSubstring("no such option in the barbican " + release + " option catalog"))
+		})
+	}
+}
+
 // A release the build ships no catalog for must not block admission: the check
 // fails open with exactly one warning, and the two misses are distinguishable.
 func TestBarbicanValidate_ExtraConfigFailsOpenWithoutCatalog(t *testing.T) {
