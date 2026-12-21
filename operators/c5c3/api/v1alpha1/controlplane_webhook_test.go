@@ -12445,3 +12445,130 @@ func TestValidateUpdate_WarnsOnReducedBarbicanDBCleanRetention(t *testing.T) {
 		g.Expect(warnBarbicanDBCleanRetention(withRetention(ptr.To(int32(1))), without)).To(BeNil())
 	})
 }
+
+// --- certificateAuthority ---
+
+func TestDefault_CertificateAuthority(t *testing.T) {
+	for name, base := range map[string]func() *ControlPlane{
+		"managed":  validControlPlane,
+		"external": externalControlPlane,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &ControlPlaneWebhook{}
+			cp := base()
+
+			g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+			g.Expect(cp.Spec.CertificateAuthority).To(BeNil(), "the webhook never creates the block")
+
+			cp.Spec.CertificateAuthority = &CertificateAuthoritySpec{
+				IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca"},
+				AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{
+					{Name: "partner-ca"},
+					{Name: "partner-ca", Key: "next.pem"},
+				},
+			}
+			want := &CertificateAuthoritySpec{
+				IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca", Kind: "ClusterIssuer"},
+				AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{
+					{Name: "partner-ca", Key: "ca.crt"},
+					{Name: "partner-ca", Key: "next.pem"},
+				},
+			}
+			g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+			g.Expect(cp.Spec.CertificateAuthority).To(Equal(want))
+			g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+			g.Expect(cp.Spec.CertificateAuthority).To(Equal(want), "a second pass changes nothing")
+
+			cp.Spec.CertificateAuthority.IssuerRef.Kind = "Issuer"
+			g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+			g.Expect(cp.Spec.CertificateAuthority.IssuerRef.Kind).To(Equal("Issuer"), "an explicit kind is kept")
+		})
+	}
+}
+
+func TestValidateCreate_CertificateAuthority(t *testing.T) {
+	const path = "spec.certificateAuthority"
+	external := func(ca *CertificateAuthoritySpec) *ControlPlane {
+		cp := externalControlPlane()
+		cp.Spec.CertificateAuthority = ca
+		return cp
+	}
+	managed := func(ca *CertificateAuthoritySpec) *ControlPlane {
+		cp := validControlPlane()
+		cp.Spec.CertificateAuthority = ca
+		return cp
+	}
+	for _, tc := range []struct {
+		name string
+		cp   *ControlPlane
+		want field.ErrorList // type and field only
+	}{
+		{name: "no block", cp: managed(nil)},
+		{name: "an empty block", cp: managed(&CertificateAuthoritySpec{})},
+		{name: "a namespaced issuer", cp: managed(&CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca", Kind: "Issuer"}})},
+		{name: "External mode", cp: external(&CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca", Kind: "ClusterIssuer"}})},
+		{
+			name: "one Secret under two keys",
+			cp:   managed(&CertificateAuthoritySpec{AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{{Name: "a"}, {Name: "a", Key: "b"}, {Name: "b"}}}),
+		},
+		{
+			name: "an empty issuer name",
+			cp:   managed(&CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Kind: "ClusterIssuer"}}),
+			want: field.ErrorList{{Type: field.ErrorTypeRequired, Field: path + ".issuerRef.name"}},
+		},
+		{
+			name: "an unknown issuer kind",
+			cp:   managed(&CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca", Kind: "Foo"}}),
+			want: field.ErrorList{{Type: field.ErrorTypeNotSupported, Field: path + ".issuerRef.kind"}},
+		},
+		{
+			name: "a repeated Secret and key",
+			cp:   managed(&CertificateAuthoritySpec{AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{{Name: "a", Key: "b"}, {Name: "c"}, {Name: "a", Key: "b"}}}),
+			want: field.ErrorList{{Type: field.ErrorTypeDuplicate, Field: path + ".additionalTrustBundleSecretRefs[2]"}},
+		},
+		{
+			name: "an absent key repeats ca.crt",
+			cp:   managed(&CertificateAuthoritySpec{AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{{Name: "a", Key: "ca.crt"}, {Name: "a"}}}),
+			want: field.ErrorList{{Type: field.ErrorTypeDuplicate, Field: path + ".additionalTrustBundleSecretRefs[1]"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &ControlPlaneWebhook{}
+
+			errs := validateCertificateAuthority(tc.cp)
+			g.Expect(errs).To(HaveLen(len(tc.want)))
+			for i, want := range tc.want {
+				g.Expect(errs[i].Type).To(Equal(want.Type))
+				g.Expect(errs[i].Field).To(Equal(want.Field))
+			}
+
+			_, err := w.ValidateCreate(context.Background(), tc.cp)
+			if len(tc.want) == 0 {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(MatchError(ContainSubstring(tc.want[0].Field)))
+		})
+	}
+}
+
+func TestValidateUpdate_CertificateAuthorityIsMutable(t *testing.T) {
+	blocks := []*CertificateAuthoritySpec{
+		nil,
+		{IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca", Kind: "ClusterIssuer"}},
+		{IssuerRef: &commonv1.IssuerRefSpec{Name: "other-ca", Kind: "Issuer"}, AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{{Name: "a", Key: "ca.crt"}}},
+		{AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{{Name: "b", Key: "ca.crt"}}},
+	}
+	w := &ControlPlaneWebhook{}
+	for i := range blocks {
+		for j := range blocks {
+			g := NewGomegaWithT(t)
+			oldCP, newCP := validControlPlane(), validControlPlane()
+			oldCP.Spec.CertificateAuthority, newCP.Spec.CertificateAuthority = blocks[i], blocks[j]
+			_, err := w.ValidateUpdate(context.Background(), oldCP, newCP)
+			g.Expect(err).NotTo(HaveOccurred(), "block %d to block %d", i, j)
+		}
+	}
+}

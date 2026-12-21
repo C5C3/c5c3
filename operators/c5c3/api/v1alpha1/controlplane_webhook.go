@@ -5,6 +5,7 @@
 package v1alpha1
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -158,6 +159,10 @@ const (
 	// marker (the same discipline as passwordSecretRef.Key). "ca.crt" matches the
 	// PEM key K-ORC reads inline from the credentials Secret.
 	DefaultCABundleSecretKey = "ca.crt"
+	// DefaultIssuerKind is materialized when
+	// spec.certificateAuthority.issuerRef.kind is empty. It mirrors the
+	// +kubebuilder:default=ClusterIssuer marker on commonv1.IssuerRefSpec.Kind.
+	DefaultIssuerKind = commonv1.ClusterIssuerKind
 	// DefaultAdminUserName is materialized when
 	// spec.korc.adminCredential.userName is empty. Webhook-only: the field carries
 	// a +kubebuilder:default=admin marker for the normal admission path.
@@ -2966,6 +2971,21 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 		}
 	}
 
+	// The certificateAuthority block takes its defaults in both modes: it is
+	// admitted in External mode, where it has no effect. The kind mirrors the
+	// +kubebuilder:default=ClusterIssuer marker on commonv1.IssuerRefSpec; the key
+	// default is webhook-only, like that of every other CA bundle reference.
+	if ca := obj.Spec.CertificateAuthority; ca != nil {
+		if ca.IssuerRef != nil && ca.IssuerRef.Kind == "" {
+			ca.IssuerRef.Kind = DefaultIssuerKind
+		}
+		for i := range ca.AdditionalTrustBundleSecretRefs {
+			if ca.AdditionalTrustBundleSecretRefs[i].Key == "" {
+				ca.AdditionalTrustBundleSecretRefs[i].Key = DefaultCABundleSecretKey
+			}
+		}
+	}
+
 	if obj.IsExternalKeystone() {
 		// External mode: the ControlPlane manages identity against a pre-existing
 		// Keystone and provisions NO backing services, so the infrastructure
@@ -3414,6 +3434,8 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 	// twin of the CRD markers on commonv1.SecretStoreRefSpec.
 	allErrs = append(allErrs, validation.SecretStoreRef(specPath.Child("secretStoreRef"), cp.Spec.SecretStoreRef)...)
 
+	allErrs = append(allErrs, validateCertificateAuthority(cp)...)
+
 	// spec.infrastructure is optional at the Go/CRD layer now (External keystone
 	// mode omits it), so the database/cache checks only run when the block is
 	// present. The mode-conditional required/forbidden rules for the block itself
@@ -3771,6 +3793,41 @@ func (w *ControlPlaneWebhook) validateSizingReferences(
 		oldSpec = &oldSizing.SizingSpec
 	}
 	return append(allErrs, validateNewPriorityClasses(ctx, w.Client, sizingPath, oldSpec, &s.SizingSpec)...)
+}
+
+// validateCertificateAuthority checks spec.certificateAuthority. The name and
+// kind checks on issuerRef are the twins of the markers on commonv1.IssuerRefSpec.
+// The duplicate check is webhook-only: a reference without a key and one that
+// names ca.crt are the same entry, which a schema list-map key cannot see. The
+// block is mutable and is admitted in External mode, where it has no effect.
+func validateCertificateAuthority(cp *ControlPlane) field.ErrorList {
+	ca := cp.Spec.CertificateAuthority
+	if ca == nil {
+		return nil
+	}
+	path := field.NewPath("spec", "certificateAuthority")
+	var allErrs field.ErrorList
+
+	if ref := ca.IssuerRef; ref != nil {
+		if ref.Name == "" {
+			allErrs = append(allErrs, field.Required(path.Child("issuerRef", "name"),
+				"must name a cert-manager issuer"))
+		}
+		if kinds := []string{commonv1.IssuerKind, commonv1.ClusterIssuerKind}; ref.Kind != "" && !slices.Contains(kinds, ref.Kind) {
+			allErrs = append(allErrs, field.NotSupported(path.Child("issuerRef", "kind"), ref.Kind, kinds))
+		}
+	}
+
+	seen := make(map[commonv1.SecretRefSpec]struct{}, len(ca.AdditionalTrustBundleSecretRefs))
+	for i, ref := range ca.AdditionalTrustBundleSecretRefs {
+		ref.Key = cmp.Or(ref.Key, DefaultCABundleSecretKey)
+		if _, dup := seen[ref]; dup {
+			allErrs = append(allErrs, field.Duplicate(path.Child("additionalTrustBundleSecretRefs").Index(i),
+				ref.Name+"/"+ref.Key))
+		}
+		seen[ref] = struct{}{}
+	}
+	return allErrs
 }
 
 // namespaceNamePattern mirrors the Pattern marker on ServiceNamespaceSpec.Name:
