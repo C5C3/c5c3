@@ -257,7 +257,7 @@ func TestReconcileBGPCleanup_WaitsForThePluginFreeRollout(t *testing.T) {
 		{
 			name: "the API Deployment mounts the previous ConfigMap",
 			mutate: func(n *neutronv1alpha1.Neutron, _ []client.Object) []client.Object {
-				api := buildNeutronDeployment(n, "neutron-config-with-bgp", "", "", "", "", "")
+				api := buildNeutronDeployment(n, "neutron-config-with-bgp", "", "", "", "", "", nil)
 				markDeploymentRolledOut(api)
 				return append(readyWorkerDeployments(n), api)
 			},

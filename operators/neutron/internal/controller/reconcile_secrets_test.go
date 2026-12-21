@@ -43,11 +43,11 @@ func TestReconcileSecrets_StoreGate(t *testing.T) {
 			}
 			r := newNeutronTestReconciler(objs...)
 
-			res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+			res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(values.authTokenDigest).To(BeEmpty())
 			cond := neutronCondition(neutron, "SecretsReady")
 			g.Expect(cond).NotTo(BeNil())
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -102,11 +102,11 @@ func TestReconcileSecrets_CredentialGates(t *testing.T) {
 			objs := append([]client.Object{neutron, readyClusterSecretStore(openBaoClusterStoreName)}, tc.secrets...)
 			r := newNeutronTestReconciler(objs...)
 
-			res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+			res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(values.authTokenDigest).To(BeEmpty())
 			cond := neutronCondition(neutron, "SecretsReady")
 			g.Expect(cond).NotTo(BeNil())
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -122,12 +122,12 @@ func TestReconcileSecrets_AllPresentReturnsDigest(t *testing.T) {
 		readyClusterSecretStore(openBaoClusterStoreName),
 		neutronDBSecret(), neutronServiceUserSecret("svc-pw"))
 
-	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+	res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 	// The digest is the SHA-256 of the service-user password and is stable.
-	g.Expect(digest).To(Equal(secrets.AdminPasswordDigest("svc-pw")))
+	g.Expect(values.authTokenDigest).To(Equal(secrets.AdminPasswordDigest("svc-pw")))
 
 	cond := neutronCondition(neutron, "SecretsReady")
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -138,9 +138,9 @@ func TestReconcileSecrets_AllPresentReturnsDigest(t *testing.T) {
 	rotated := newNeutronTestReconciler(neutron,
 		readyClusterSecretStore(openBaoClusterStoreName),
 		neutronDBSecret(), neutronServiceUserSecret("rotated-pw"))
-	_, rotatedDigest, _, err := rotated.reconcileSecrets(context.Background(), rotated.Client, neutron)
+	_, rotatedValues, err := rotated.reconcileSecrets(context.Background(), rotated.Client, neutron)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(rotatedDigest).NotTo(Equal(digest))
+	g.Expect(rotatedValues.authTokenDigest).NotTo(Equal(values.authTokenDigest))
 }
 
 // TestReconcileSecrets_NonDefaultServiceUserKey covers the CR that names its own
@@ -157,10 +157,10 @@ func TestReconcileSecrets_NonDefaultServiceUserKey(t *testing.T) {
 	r := newNeutronTestReconciler(neutron,
 		readyClusterSecretStore(openBaoClusterStoreName), neutronDBSecret(), serviceUser)
 
-	_, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+	_, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(digest).To(Equal(secrets.AdminPasswordDigest("keyed-pw")))
+	g.Expect(values.authTokenDigest).To(Equal(secrets.AdminPasswordDigest("keyed-pw")))
 
 	// A CR that bypassed the defaulting webhook carries no key and falls back to
 	// "password".
@@ -201,12 +201,12 @@ func TestReconcileSecrets_NovaNotifierGate(t *testing.T) {
 			}
 			r := newNeutronTestReconciler(objs...)
 
-			res, digest, notifierDigest, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+			res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-			g.Expect(digest).To(BeEmpty())
-			g.Expect(notifierDigest).To(BeEmpty())
+			g.Expect(values.authTokenDigest).To(BeEmpty())
+			g.Expect(values.novaNotifierDigest).To(BeEmpty())
 			cond := neutronCondition(neutron, "SecretsReady")
 			g.Expect(cond).NotTo(BeNil())
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -221,12 +221,12 @@ func TestReconcileSecrets_NovaNotifierGate(t *testing.T) {
 		r := newNeutronTestReconciler(neutron, readyClusterSecretStore(openBaoClusterStoreName),
 			neutronDBSecret(), neutronServiceUserSecret("svc-pw"), neutronNovaNotifierSecret("nova-pw"))
 
-		res, digest, notifierDigest, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+		res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
-		g.Expect(digest).To(Equal(secrets.AdminPasswordDigest("svc-pw")))
-		g.Expect(notifierDigest).To(Equal(secrets.AdminPasswordDigest("nova-pw")))
+		g.Expect(values.authTokenDigest).To(Equal(secrets.AdminPasswordDigest("svc-pw")))
+		g.Expect(values.novaNotifierDigest).To(Equal(secrets.AdminPasswordDigest("nova-pw")))
 		cond := neutronCondition(neutron, "SecretsReady")
 		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		g.Expect(cond.Reason).To(Equal("SecretsAvailable"))
@@ -249,9 +249,9 @@ func TestReconcileSecrets_EachPasswordRollsUnderItsOwnDigest(t *testing.T) {
 		r := newNeutronTestReconciler(neutron, readyClusterSecretStore(openBaoClusterStoreName),
 			neutronDBSecret(), neutronServiceUserSecret(servicePassword),
 			neutronNovaNotifierSecret(notifierPassword))
-		_, authtoken, notifier, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+		_, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 		g.Expect(err).NotTo(HaveOccurred())
-		return authtoken, notifier
+		return values.authTokenDigest, values.novaNotifierDigest
 	}
 
 	baseAuth, baseNotifier := digestsFor("svc-pw", "nova-pw")
@@ -271,10 +271,10 @@ func TestReconcileSecrets_EachPasswordRollsUnderItsOwnDigest(t *testing.T) {
 	neutron := validNeutron()
 	r := newNeutronTestReconciler(neutron, readyClusterSecretStore(openBaoClusterStoreName),
 		neutronDBSecret(), neutronServiceUserSecret("svc-pw"))
-	_, withoutNova, notifierWithoutNova, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+	_, withoutNova, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(withoutNova).To(Equal(baseAuth))
-	g.Expect(notifierWithoutNova).To(BeEmpty())
+	g.Expect(withoutNova.authTokenDigest).To(Equal(baseAuth))
+	g.Expect(withoutNova.novaNotifierDigest).To(BeEmpty())
 }
 
 // TestReconcileSecrets_NonDefaultNovaNotifierKey covers a notifier Secret that
@@ -293,12 +293,12 @@ func TestReconcileSecrets_NonDefaultNovaNotifierKey(t *testing.T) {
 	r := newNeutronTestReconciler(neutron, readyClusterSecretStore(openBaoClusterStoreName),
 		neutronDBSecret(), neutronServiceUserSecret("svc-pw"), notifier)
 
-	res, digest, notifierDigest, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+	res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(Equal(secrets.AdminPasswordDigest("svc-pw")))
-	g.Expect(notifierDigest).To(Equal(secrets.AdminPasswordDigest("keyed-nova-pw")))
+	g.Expect(values.authTokenDigest).To(Equal(secrets.AdminPasswordDigest("svc-pw")))
+	g.Expect(values.novaNotifierDigest).To(Equal(secrets.AdminPasswordDigest("keyed-nova-pw")))
 	cond := neutronCondition(neutron, "SecretsReady")
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -335,13 +335,13 @@ func TestReconcileSecrets_NovaNotifierReadErrorPropagatesWrapped(t *testing.T) {
 		Build()
 	r := &NeutronReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-	res, digest, notifierDigest, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+	res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 	g.Expect(err).To(MatchError(boom), "the client error must stay unwrappable")
 	g.Expect(err).To(MatchError(ContainSubstring("reading the nova notifier password value:")))
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(BeEmpty())
-	g.Expect(notifierDigest).To(BeEmpty())
+	g.Expect(values.authTokenDigest).To(BeEmpty())
+	g.Expect(values.novaNotifierDigest).To(BeEmpty())
 }
 
 // TestReconcileSecrets_ReadErrorPropagatesWrapped covers the read that happens
@@ -375,12 +375,12 @@ func TestReconcileSecrets_ReadErrorPropagatesWrapped(t *testing.T) {
 		Build()
 	r := &NeutronReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+	res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 	g.Expect(err).To(MatchError(boom), "the client error must stay unwrappable")
 	g.Expect(err).To(MatchError(ContainSubstring("reading service-user password value:")))
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(values.authTokenDigest).To(BeEmpty())
 }
 
 // TestReconcileSecrets_NamespaceScopedRefusesClusterStore pins the refusal a
@@ -398,12 +398,12 @@ func TestReconcileSecrets_NamespaceScopedRefusesClusterStore(t *testing.T) {
 		Build()
 	r := &NeutronReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10), NamespaceScoped: true}
 
-	res, authtokenDigest, novaNotifierDigest, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
+	res, values, err := r.reconcileSecrets(context.Background(), r.Client, neutron)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-	g.Expect(authtokenDigest).To(BeEmpty())
-	g.Expect(novaNotifierDigest).To(BeEmpty())
+	g.Expect(values.authTokenDigest).To(BeEmpty())
+	g.Expect(values.novaNotifierDigest).To(BeEmpty())
 	cond := neutronCondition(neutron, "SecretsReady")
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -424,12 +424,12 @@ func TestRotatedNotifierPasswordChangesOnlyItsAnnotation(t *testing.T) {
 	r := newNeutronTestReconciler(neutron, readyClusterSecretStore(openBaoClusterStoreName),
 		neutronDBSecret(), neutronServiceUserSecret("pw"), neutronNovaNotifierSecret("first"))
 	pass := func() (map[string]string, string) {
-		res, authtoken, notifier, err := r.reconcileSecrets(ctx, r.Client, neutron)
+		res, values, err := r.reconcileSecrets(ctx, r.Client, neutron)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
 		_, configMapName, err := r.reconcileConfig(ctx, r.Client, neutron, resolvedForConfig())
 		g.Expect(err).NotTo(HaveOccurred())
-		return neutronPodAnnotations("dsn", authtoken, "transport", "ovn", notifier), configMapName
+		return neutronPodAnnotations("dsn", values.authTokenDigest, "transport", "ovn", values.novaNotifierDigest), configMapName
 	}
 	before, configBefore := pass()
 

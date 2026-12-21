@@ -36,7 +36,7 @@ const (
 // readyWorkerDeployment returns one worker Deployment with the status of a
 // completed rollout.
 func readyWorkerDeployment(neutron *neutronv1alpha1.Neutron, component string, command []string) *appsv1.Deployment {
-	deploy := buildWorkerDeployment(neutron, component, command, deploymentConfigMapName, "", "", "", "", "")
+	deploy := buildWorkerDeployment(neutron, component, command, deploymentConfigMapName, "", "", "", "", "", nil)
 	markDeploymentRolledOut(deploy)
 	return deploy
 }
@@ -59,7 +59,7 @@ func TestReconcileWorkers_ProjectsBothWorkloads(t *testing.T) {
 	neutron := validNeutron()
 	r := newNeutronTestReconciler(neutron)
 
-	_, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+	_, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cases := []struct {
@@ -131,7 +131,7 @@ func TestReconcileWorkers_MountsTheSharedWorkloadVolumes(t *testing.T) {
 	neutron := validNeutron()
 
 	deploy := buildWorkerDeployment(neutron, componentPeriodicWorkers,
-		neutronCommand("neutron-periodic-workers"), deploymentConfigMapName, "dsn", "auth", "amqp", "ovn", "nova")
+		neutronCommand("neutron-periodic-workers"), deploymentConfigMapName, "dsn", "auth", "amqp", "ovn", "nova", nil)
 
 	volumes, mounts := neutronWorkloadVolumes(neutron, deploymentConfigMapName)
 	g.Expect(deploy.Spec.Template.Spec.Volumes).To(Equal(volumes))
@@ -148,7 +148,7 @@ func TestBuildWorkerDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 	for _, w := range neutronWorkers {
 		t.Run(w.component, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			deploy := buildWorkerDeployment(neutron, w.component, w.command, deploymentConfigMapName, "", "", "", "", "")
+			deploy := buildWorkerDeployment(neutron, w.component, w.command, deploymentConfigMapName, "", "", "", "", "", nil)
 			g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "112"))
 			g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
 		})
@@ -168,7 +168,7 @@ func TestReconcileWorkers_WaitsForBothDeployments(t *testing.T) {
 		ready := readyWorkerDeployment(neutron, componentPeriodicWorkers, neutronCommand("neutron-periodic-workers"))
 		r := newNeutronTestReconciler(neutron, ready)
 
-		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -186,7 +186,7 @@ func TestReconcileWorkers_WaitsForBothDeployments(t *testing.T) {
 		surging.Status.Replicas++
 		r := newNeutronTestReconciler(append(workers, neutron)...)
 
-		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -204,7 +204,7 @@ func TestReconcileWorkers_WaitsForBothDeployments(t *testing.T) {
 		})
 		r := newNeutronTestReconciler(append(workers, neutron)...)
 
-		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -219,7 +219,7 @@ func TestReconcileWorkers_WaitsForBothDeployments(t *testing.T) {
 		neutron := validNeutron()
 		r := newNeutronTestReconciler(append(readyWorkerDeployments(neutron), neutron)...)
 
-		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+		res, err := r.reconcileWorkers(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
@@ -239,7 +239,7 @@ func TestReconcileWorkers_ApplyFailureNamesTheDeployment(t *testing.T) {
 	boom := errors.New("admission webhook rejected the Deployment")
 	r := failingApplyReconciler(boom, "Deployment", ovnMaintenanceName, neutron)
 
-	_, err := r.reconcileWorkers(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "")
+	_, err := r.reconcileWorkers(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring " + ovnMaintenanceName + " Deployment:")))
@@ -256,7 +256,7 @@ func TestBuildWorkerDeployment_RendersResourceDefaults(t *testing.T) {
 		t.Run(component, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 
-			deploy := buildWorkerDeployment(validNeutron(), component, nil, deploymentConfigMapName, "", "", "", "", "")
+			deploy := buildWorkerDeployment(validNeutron(), component, nil, deploymentConfigMapName, "", "", "", "", "", nil)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults("368Mi")))
 		})

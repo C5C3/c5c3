@@ -413,6 +413,11 @@ func (in *NeutronSpec) DeepCopyInto(out *NeutronSpec) {
 		*out = new(types.TargetClusterRefSpec)
 		**out = **in
 	}
+	if in.TrustBundleSecretRef != nil {
+		in, out := &in.TrustBundleSecretRef, &out.TrustBundleSecretRef
+		*out = new(types.SecretRefSpec)
+		**out = **in
+	}
 	if in.ExtraConfig != nil {
 		in, out := &in.ExtraConfig, &out.ExtraConfig
 		*out = make(map[string]map[string]string, len(*in))

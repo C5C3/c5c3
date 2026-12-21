@@ -266,7 +266,7 @@ func buildBGPCleanupJob(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoin
 			},
 		},
 	}
-	job.ResolvePodSettingsWithRequestFloor(neutron.Spec.Jobs, &neutron.Spec.Deployment).
+	withTrustBundle(neutron, job.ResolvePodSettingsWithRequestFloor(neutron.Spec.Jobs, &neutron.Spec.Deployment)).
 		Apply(&cleanup.Spec.Template.Spec)
 	return cleanup
 }

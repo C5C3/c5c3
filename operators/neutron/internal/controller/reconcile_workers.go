@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -109,10 +110,12 @@ func workerSelectorLabels(neutron *neutronv1alpha1.Neutron, component string) ma
 // The five digests are the API Deployment's, stamped for the same reason: both
 // worker processes read the database, the broker and the notifier password
 // through env-injected credentials and mount the OVN client identity, so a
-// rotation has to roll them too.
+// rotation has to roll them too. trust is the bundle both Deployments mount, nil
+// without one.
 func (r *NeutronReconciler) reconcileWorkers(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
+	trust *commontls.TrustBundle,
 ) (ctrl.Result, error) {
 	// Both Deployments are applied before either is judged, so one stalled
 	// worker does not hold back the template of the other. A worker counts once
@@ -122,7 +125,7 @@ func (r *NeutronReconciler) reconcileWorkers(ctx context.Context, children clien
 	var stalled *metav1.Condition
 	for _, worker := range neutronWorkers {
 		deploy := buildWorkerDeployment(neutron, worker.component, worker.command,
-			configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)
+			configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest, trust)
 		ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, neutron, deploy)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("ensuring %s Deployment: %w", deploy.Name, err)
@@ -174,15 +177,16 @@ func (r *NeutronReconciler) reconcileWorkers(ctx context.Context, children clien
 // against.
 func buildWorkerDeployment(neutron *neutronv1alpha1.Neutron, component string, command []string,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
+	trust *commontls.TrustBundle,
 ) *appsv1.Deployment {
 	volumes, mounts := neutronWorkloadVolumes(neutron, configMapName)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      neutron.Namespace,
 		Name:           workerDeploymentName(neutron, component),
 		Labels:         componentLabels(neutron, component),
 		SelectorLabels: workerSelectorLabels(neutron, component),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: neutronConnectionCapSizing(neutron)},
-		PodAnnotations: neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest),
+		PodAnnotations: trust.PodAnnotations(neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)),
 		Deployment:     &neutron.Spec.Workers.Deployment,
 		// The worker replica count is spec.workers.deployment.replicas alone: no
 		// HorizontalPodAutoscaler targets these Deployments, so nothing else owns
@@ -200,4 +204,6 @@ func buildWorkerDeployment(neutron *neutronv1alpha1.Neutron, component string, c
 		},
 		Volumes: volumes,
 	})
+	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }

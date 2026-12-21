@@ -273,7 +273,7 @@ func buildOVNDBSyncCronJob(neutron *neutronv1alpha1.Neutron, configMapName strin
 			},
 		},
 	}
-	job.ResolvePodSettingsWithRequestFloor(neutron.Spec.Jobs, &neutron.Spec.Deployment).
+	withTrustBundle(neutron, job.ResolvePodSettingsWithRequestFloor(neutron.Spec.Jobs, &neutron.Spec.Deployment)).
 		Apply(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	database.ApplyKeepaliveSysctls(&cronJob.Spec.JobTemplate.Spec.Template.Spec)
 	return cronJob
