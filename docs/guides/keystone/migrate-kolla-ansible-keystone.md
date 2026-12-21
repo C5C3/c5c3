@@ -1,0 +1,640 @@
+---
+title: Migrate a Kolla-Ansible Keystone
+quadrant: operator
+---
+
+<!--
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+-->
+
+# Migrate a Kolla-Ansible Keystone
+
+This guide moves the Keystone of a Kolla-Ansible deployment to CobaltCore
+OpenStack while its clients keep using it. A ControlPlane adopts the running
+Keystone, starts a managed Keystone beside it on the same database and the same
+Fernet keys, and takes over its traffic behind HAProxy. After that it takes over
+the key rotation, the catalog, the database and the cache. Users, projects,
+roles, credentials, ids and catalog URLs stay as they are.
+
+Logins and token checks go on from step 3 to step 10. Keystone refuses writes for
+a short time in step 9. When your `keystone.conf` sets an option of
+`[security_compliance]` that records activity at login, such as
+`disable_user_account_days_inactive`, a login is a write and fails during that
+time. Steps 2 and 11 restart the load balancer containers of Kolla-Ansible, and
+step 2 also restarts MariaDB. Plan these two for a maintenance window, and step 9
+as well when your logins write.
+
+## Prerequisites
+
+::: info Devstack
+This guide is written against the
+[Quick Start (ControlPlane)](../../quick-start-controlplane.md).
+
+```bash
+KIND_HOST_PORT=8443 WITH_CONTROLPLANE=true make deploy-infra
+```
+
+Follow it through its final Verify step, so the operators and the shared
+infrastructure (OpenBao, External Secrets, K-ORC) are running. This guide adds a
+second ControlPlane in its own namespace, and the `controlplane` in `openstack`
+stays as it is.
+:::
+
+You also need a Kolla-Ansible deployment of OpenStack 2026.1 that runs its
+containers with Docker, root on its controllers, and access to its deployment
+host. The cluster must reach the VIP and, on every controller, the ports of
+Keystone (5000), MariaDB (3306) and Memcached (11211). The controllers must reach
+a NodePort of the cluster. The commands of this guide run from a checkout of this
+repository unless a step names another host.
+
+## Names, addresses and scripts
+
+The manifests come from the end-to-end suite and carry its names. Replace them
+with yours:
+
+| In the suite | In your installation |
+| --- | --- |
+| `brownfield-kolla` | The namespace of the ControlPlane. It holds one ControlPlane. |
+| `controlplane-kolla` | The name of the ControlPlane. Its Keystone resource is `controlplane-kolla-keystone`. |
+| `198.18.0.250` | The VIP, or the name in front of it, as the catalog URLs carry it. |
+| `198.18.0.10` | The API address of a controller. |
+| `<node>:30500` | A cluster address the controllers reach, with the NodePort of step 6. HAProxy gets this one server for Keystone. With more than one node, use an address that stays reachable when a node fails, such as that of a load balancer in front of the NodePort. |
+
+The scripts for the Kolla-Ansible side are in
+`tests/e2e-brownfield-kolla/kolla/`. Copy that directory to the deployment host
+and to every controller, put `hack/keystone-preflight.py` beside `preflight.sh`,
+and run the scripts as root in the directory. They call `docker`; with Podman as
+the container engine, replace it in your copy. They read `/etc/kolla`, where
+`preflight.sh` needs `admin-openrc.sh` and `move-account.sh` needs
+`passwords.yml`. Kolla-Ansible keeps both on the deployment host, so copy them to
+the controller for the run and delete the copies afterwards.
+
+This command prints the type, status and reason of every condition. The steps
+below name the reason to wait for:
+
+```bash
+kubectl -n brownfield-kolla get controlplane controlplane-kolla \
+  -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\n"}{end}'
+```
+
+`kubectl wait --for=condition=AdoptionReady` compares the status alone. The
+condition is already `True` with another reason before most steps, so the command
+would return at once.
+
+::: warning The way back ends twice
+After the release in step 7 the managed Keystone runs
+`keystone-manage credential_migrate`, and the Kolla-Ansible Keystone can no
+longer read the credentials in the database. After `cutover: Proceed` completes
+in step 9, new writes exist only in the managed MariaDB. Before step 7 you can
+undo every step.
+:::
+
+## Steps
+
+### 1. Run the preflight
+
+The preflight reads the configuration, the schema version and the catalog of the
+Kolla-Ansible Keystone and changes nothing. Its bundle holds no password and no
+key. Run `preflight.sh` on every controller with a new directory as its argument,
+such as `bash preflight.sh "$HOME/keystone-preflight/$(hostname)"`:
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/preflight.sh#preflight
+
+Copy the bundles into your checkout and judge them together. The names here are
+those of three controllers:
+
+```bash
+python3 hack/keystone-preflight.py report --release 2026.1 \
+  --out keystone-preflight/report \
+  keystone-preflight/ctl1 keystone-preflight/ctl2 keystone-preflight/ctl3
+```
+
+Exit code 1 means that the report found a `stop`, such as another release or an
+unfinished schema migration. Resolve it and run both commands again. Decide on
+every `unmapped` finding, since no field of the ControlPlane takes that setting.
+[Keystone Preflight](../../reference/keystone/keystone-preflight.md) explains each
+finding. The report writes `controlplane-fragment.yaml` for step 5, and
+`policy-configmap.yaml` when your Keystone has a policy file of its own.
+
+**Way back.** There is nothing to undo.
+
+### 2. Prepare the Kolla-Ansible deployment
+
+Later steps need three things that Kolla-Ansible does not set up: two options of
+MariaDB for the replication, the admin level on the socket of HAProxy, and the
+managed Keystone as a server in HAProxy. This step brings all three in with one
+`reconfigure`. The run restarts MariaDB and the containers `haproxy`, `proxysql`
+and `keepalived`. The suite runs it on one controller before it starts the load,
+so it does not show how clients see the restarts.
+
+Install these lines as `/etc/kolla/config/galera.cnf` on the deployment host, or
+add them to the `[mysqld]` section of the file you have:
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/galera.cnf#galera{ini}
+
+Set the level of the socket in `globals.yml`:
+
+```yaml
+haproxy_socket_level_admin: "yes"
+```
+
+`haproxy-override.sh` writes a template override for the Keystone configuration
+of HAProxy, with the server `cobaltcore` in maintenance in each Keystone backend.
+Run it on the deployment host with the address of the table above, as
+`COBALTCORE_BACKEND=<node>:30500 bash haproxy-override.sh`. It starts from
+`/etc/kolla/haproxy/services.d/keystone.cfg`, the file Kolla-Ansible rendered on a
+controller. When the deployment host is another machine, copy that file to the
+same path there first.
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/haproxy-override.sh#haproxy-override
+
+The managed Keystone answers in plain HTTP on the NodePort. When HAProxy reaches
+the Kolla-Ansible Keystone over TLS (`kolla_enable_tls_backend`), the move would
+send passwords and tokens unencrypted from the controllers to the cluster, so the
+script fails. Add `COBALTCORE_PLAINTEXT=yes` to the command only when you trust
+the network between them.
+
+Then apply all three changes:
+
+```bash
+kolla-ansible reconfigure -i <inventory> --tags mariadb,loadbalancer
+```
+
+Afterwards the file `services.d/keystone.cfg` on every controller equals the
+override in `/etc/kolla/config/haproxy-config/keystone.cfg`. Check that the socket
+answers with `bash haproxy-cmd.sh 'show version'` on every controller:
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/haproxy-cmd.sh#haproxy-cmd
+
+The database move uses an account of its own, `c5c3_move`. Choose a password for
+it, keep it for step 9, and create the account on one controller; Galera
+replicates it to the others. The script first checks that both options of MariaDB
+are `ON`.
+
+```bash
+printf 'Password for c5c3_move: '
+IFS= read -r -s MOVE_PASSWORD
+printf '\n'
+export MOVE_PASSWORD
+bash move-account.sh
+unset MOVE_PASSWORD
+```
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/move-account.sh#move-account
+
+**Way back.** Run `DROP USER 'c5c3_move'@'%'` as root of MariaDB. Delete the two
+files under `/etc/kolla/config/`, take the line out of `globals.yml`, and run the
+same `reconfigure` again, which restarts the same containers.
+
+### 3. Adopt the Keystone in External mode
+
+Follow [Adopt an External Keystone](./adopt-external-keystone.md) with the
+manifest of this suite. Create the namespace `brownfield-kolla` and put
+Kolla-Ansible's `keystone_admin_password` into the Secret `kolla-admin-password`
+under the key `password`. `authURL` is the address clients use. With TLS on the
+VIP, use its `https://` address. The certificate must then come from a public CA,
+because the takeover does not accept `external.caBundleSecretRef`.
+
+<<< ../../../tests/e2e-brownfield-kolla/02-controlplane-kolla.yaml#controlplane
+
+```bash
+kubectl apply -f tests/e2e-brownfield-kolla/02-controlplane-kolla.yaml
+kubectl -n brownfield-kolla wait controlplane/controlplane-kolla \
+  --for=condition=Ready --timeout=15m
+```
+
+**Way back.** Delete every `KeystoneService` registration first and the
+ControlPlane after it, as the last step of that guide describes. Deleting a
+registration also deletes its service user, so register services after step 7 when
+you can wait. The suite runs this way back once and compares the rows of Keystone
+with those from before the adoption.
+
+### 4. Attach the database, the cache and the keys
+
+The ControlPlane now learns where the Kolla-Ansible Keystone keeps its data, and
+that Keystone goes on serving every request.
+
+Only one side may rotate the Fernet keys, so `export-keys.sh` stops the rotation
+of Kolla-Ansible before it copies them. Run it on every controller, since each has
+a rotation of its own, with a new directory as its argument. The keys are the
+same on all of them, and one copy is enough. A deployment that never rotated has
+two keys and one that did has three. The import takes both sets, and rejects one
+with more than three keys.
+
+From here on, run `kolla-ansible` only with the tags of the services you change.
+Without `--tags`, or with the tag `keystone`, it starts the containers that this
+guide stops. Before step 7 that brings back the rotation of Kolla-Ansible, and from
+its second run on, tokens of one Keystone fail at the other. After step 7 it brings
+back a Keystone that cannot read the credentials, and after step 9 one that works
+on the frozen database.
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/export-keys.sh#export-keys
+
+Copy one of the directories to your checkout as `kolla-fernet-keys`, create the
+Secret from it, and delete every copy:
+
+```bash
+kubectl create secret generic kolla-fernet-keys -n brownfield-kolla \
+  --from-file=kolla-fernet-keys
+rm -r kolla-fernet-keys
+```
+
+Kolla-Ansible sets up no credential keys, and `credential_keys.null_key` in the
+`report.json` of step 1 is then `true`. When it is `false`, your Keystone encrypts
+credentials with keys of its own. Copy the files of `[credential] key_repository`
+out of the container `keystone` as well, and create the Secret
+`kolla-credential-keys` from them. Name it in the manifests of this step and of
+step 5, since the field cannot be added later. Without it, the managed Keystone
+cannot read the credentials you have:
+
+```yaml
+adoption:
+  credentialKeysSecretRef:
+    name: kolla-credential-keys
+```
+
+The next Secret holds the database account of Keystone. Its password is
+`keystone_database_password` in `passwords.yml`:
+
+```bash
+printf 'keystone_database_password: '
+IFS= read -r -s PW
+printf '\n'
+printf '%s' "$PW" | kubectl create secret generic kolla-keystone-db \
+  -n brownfield-kolla --from-literal=username=keystone \
+  --from-file=password=/dev/stdin
+unset PW
+```
+
+The manifest adds `spec.infrastructure` and `services.keystone.adoption` to the
+one of step 3. `database.host` names a MariaDB node, since ProxySQL answers at the
+VIP and the replication of step 9 needs the node itself. With several controllers,
+the managed Keystone depends on that one node until step 9 completes.
+List the Memcached of every controller in `cache.servers`.
+
+<<< ../../../tests/e2e-brownfield-kolla/07-controlplane-kolla-attach.yaml#controlplane
+
+```bash
+kubectl apply -f tests/e2e-brownfield-kolla/07-controlplane-kolla-attach.yaml
+```
+
+The operator checks the schema, the credentials and the cache. Wait for
+`AdoptionReady` with status `True` and reason `AttachValidated`.
+
+**Way back.** Apply `02-controlplane-kolla.yaml` again, which removes the attach.
+Then start the rotation of Kolla-Ansible on every controller with
+`systemctl enable --now kolla-keystone_fernet-container.service`.
+
+### 5. Switch to Managed
+
+This manifest sets `mode: Managed` and drops the `external` block. Admission
+rejects the switch when the infrastructure, the adoption or the admin credential
+differs from step 4.
+
+<<< ../../../tests/e2e-brownfield-kolla/08-controlplane-kolla-managed.yaml#controlplane
+
+When the preflight wrote a `policy-configmap.yaml`, apply it to the namespace
+first. Then merge the fragment of the preflight into the manifest and apply the
+result:
+
+```bash
+kubectl patch --local --type merge \
+  --patch-file keystone-preflight/report/controlplane-fragment.yaml \
+  -f tests/e2e-brownfield-kolla/08-controlplane-kolla-managed.yaml -o yaml |
+  kubectl apply -f -
+```
+
+The managed Keystone starts beside the Kolla-Ansible one, on the same database and
+with the same Fernet keys, so each accepts the tokens of the other. It rotates no
+keys, runs no bootstrap and leaves the catalog alone. Wait for `Ready` with status
+`True` and `AdoptionReady` with reason `KeyRotationPaused`. If the report lists
+LDAP or federation backends, create their `KeystoneIdentityBackend` resources
+before you move the traffic; see
+[Identity backends](../../reference/keystone/keystone-preflight.md#identity-backends).
+
+**Way back.** Admission rejects a return to External mode. Delete the
+registrations and the ControlPlane as in step 3. The rows stay in the database of
+Kolla-Ansible, whose Keystone serves all along. Start its rotation again as in
+step 4, or start over at step 3.
+
+### 6. Move the traffic
+
+HAProxy reaches the managed Keystone through a NodePort. The selector names the
+Keystone resource of the ControlPlane:
+
+<<< ../../../tests/e2e-brownfield-kolla/10-keystone-nodeport.yaml#nodeport
+
+```bash
+kubectl apply -f tests/e2e-brownfield-kolla/10-keystone-nodeport.yaml
+```
+
+The port 30500 is now open on every node, for every source and in plain HTTP.
+Limit it to the controllers with a firewall rule.
+
+Run `curl -f http://<node>:30500/healthcheck` on every controller. Continue when
+it answers on all of them, and run `traffic-move.sh` on every controller, also on
+those that do not hold the VIP now. The script lets HAProxy check the server
+`cobaltcore`, gives it the requests once a check passed, and drains the other
+servers, all without a reload of HAProxy. When no check passes within 120 seconds,
+`cobaltcore` returns to maintenance and the other servers keep the requests.
+A Kolla-Ansible server that you put into maintenance yourself stays there, also on
+the way back.
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/traffic-move.sh#traffic-move
+
+Until step 7 writes the move to disk, it exists only in the memory of HAProxy. A
+restart of the container `haproxy`, or a `kolla-ansible` run that restarts it,
+undoes it on that controller, and requests go to the Kolla-Ansible Keystone again.
+Run `traffic-move.sh` again after such a restart.
+
+**Way back.** Run `bash traffic-move.sh back` on every controller. It gives the
+requests to the servers of Kolla-Ansible once one of them passes its check, and
+puts `cobaltcore` into maintenance. The suite runs this way back once under the
+load and then moves the traffic again.
+
+### 7. Stop the Kolla-Ansible Keystone and release the key rotation
+
+The managed Keystone may rotate keys once the Kolla-Ansible Keystone no longer
+runs. The operator checks this itself: it connects to every address in
+`existingBackends` and releases the rotation when none accepts a connection. List
+every controller and leave out the VIP, which goes on answering:
+
+<<< ../../../tests/e2e-brownfield-kolla/11-release.yaml#release
+
+Back up the database right before the release, which rewrites the credentials in
+place. Run this on a controller that has `passwords.yml`, as in step 2:
+
+```bash
+(
+  umask 077
+  MYSQL_PWD="$(sed -n 's/^database_password:[[:space:]]*//p' /etc/kolla/passwords.yml)"
+  export MYSQL_PWD
+  docker exec -e MYSQL_PWD mariadb mariadb-dump -uroot --single-transaction \
+    keystone >keystone-before-release.sql
+)
+tail -n 1 keystone-before-release.sql
+```
+
+The last line of a complete dump starts with `-- Dump completed`. The file holds
+password hashes and the encrypted credentials, so store it like a key.
+
+A mistyped address accepts no connection and counts as stopped. So test each
+address with `curl http://<controller>:5000/v3` first, and apply the patch while
+the Kolla-Ansible Keystone still runs:
+
+```bash
+kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type merge \
+  --patch-file tests/e2e-brownfield-kolla/11-release.yaml
+```
+
+`AdoptionReady` turns `False` with reason `WaitingForExistingKeystoneToStop`. Its
+message names every address that still accepts connections. When it names all of
+your controllers, run `stop-keystone.sh` on each of them:
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/stop-keystone.sh#stop-keystone
+
+Write the traffic move to disk right after that. HAProxy still starts from a file
+that names the stopped servers, so a restart would end every login at the VIP. Run
+`haproxy-persist.sh` on the deployment host. It leaves `cobaltcore` as the only
+server in the override:
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/haproxy-persist.sh#haproxy-persist
+
+Then replace the content of `/etc/kolla/haproxy/services.d/keystone.cfg` on every
+controller with that of the override,
+`/etc/kolla/config/haproxy-config/keystone.cfg`, and keep the owner and the mode
+of the file. The container `haproxy` reads it when it starts, so nothing restarts
+now.
+
+The operator repeats its check every 30 seconds. Then it starts the rotation of
+the Fernet and credential keys and moves the admin password into OpenBao. The
+password itself stays the same. Wait for `AdoptionReady` with status `True` and
+reason `KeyRotationReleased`.
+
+**Way back.** While the Kolla-Ansible Keystone still runs, the way back of step 6
+and then that of step 5 work; `keyRotation` itself cannot return to `Paused`.
+After the release there is none, for the reason in the warning above. For a
+recovery by hand, the dump holds the rows of the table `credential` that the
+Kolla-Ansible Keystone can read, without the credentials created since.
+
+### 8. Take over the catalog
+
+So far the ControlPlane only reads the identity service, its region and its
+endpoints. This patch makes it their owner:
+
+<<< ../../../tests/e2e-brownfield-kolla/12-catalog.yaml#catalog
+
+```bash
+kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type merge \
+  --patch-file tests/e2e-brownfield-kolla/12-catalog.yaml
+```
+
+Wait for `CatalogReady` with reason `CatalogRegistered`. The rows keep their ids
+and URLs, which `openstack endpoint list --service identity` shows.
+
+**Way back.** There is none, since `catalogManagement` cannot return to
+`Imported`. The rows in the catalog are the same as before the step.
+
+### 9. Move the database
+
+The managed MariaDB copies the `keystone` database and then replicates it from the
+Kolla-Ansible MariaDB, while Keystone goes on using the source. Create the Secret
+for the account of step 2:
+
+```bash
+printf 'Password of c5c3_move: '
+IFS= read -r -s PW
+printf '\n'
+printf '%s' "$PW" | kubectl create secret generic kolla-move-admin \
+  -n brownfield-kolla --from-literal=username=c5c3_move \
+  --from-file=password=/dev/stdin
+unset PW
+```
+
+The patch replaces the address of the source with a managed MariaDB and declares
+the move. The suite takes one replica with 512 MiB to fit on a kind node. Set
+`replicas` and `storageSize` to what you want to keep, or remove both lines for
+the defaults, since admission rejects a later change. With more than one MariaDB
+node, list the `host:port` of each in `source.nodes`.
+
+<<< ../../../tests/e2e-brownfield-kolla/13-database-move.yaml#database-move
+
+```bash
+kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type merge \
+  --patch-file tests/e2e-brownfield-kolla/13-database-move.yaml
+```
+
+Admission takes this patch only while `AdoptionReady` reports
+`KeyRotationReleased` for the latest change. If it refuses, wait a moment and
+send the patch again. Keystone gets its new database account from OpenBao, which
+needs one onboarding per ControlPlane once the MariaDB is ready:
+
+```bash
+kubectl wait --for=create mariadb/kolla-mariadb -n brownfield-kolla --timeout=10m
+kubectl wait --for=condition=Ready mariadb/kolla-mariadb -n brownfield-kolla \
+  --timeout=10m
+
+export BAO_TOKEN=$(kubectl get secret openbao-init-keys -n shared-services \
+  -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')
+deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh \
+  brownfield-kolla controlplane-kolla
+unset BAO_TOKEN
+```
+
+The Secret `openbao-init-keys` exists on kind only. Against a production OpenBao,
+use a token with write access to `database/mariadb/*`. Then wait for
+`DatabaseMoveReady` with reason `ReadyForCutover`. The replication now follows the
+source, and you choose the time for the rest.
+
+Before the cutover, check with `helm list -A` that the charts keystone-operator
+and c5c3-operator come from the same CobaltCore OpenStack release. An older
+keystone-operator rejects the switch after the source is frozen. Keystone then
+refuses writes until you upgrade that chart, and there is no way back any more.
+
+The next patch starts the cutover. The operator takes the write access of
+Keystone's account on the source, waits until the managed MariaDB has every
+transaction, and moves Keystone to it. Token checks continue, and so do logins
+that write nothing. Requests that write fail until Keystone runs on the managed
+MariaDB:
+
+<<< ../../../tests/e2e-brownfield-kolla/14-database-cutover.yaml#cutover
+
+```bash
+kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type merge \
+  --patch-file tests/e2e-brownfield-kolla/14-database-cutover.yaml
+```
+
+Wait for `DatabaseMoveReady` with reason `Completed`. The suite accepts at most
+300 seconds of refused writes and records the measured time. See
+[The database move](../../reference/c5c3/controlplane-crd.md#the-database-move)
+for the checks and jobs behind each reason.
+
+**Way back.** While `cutover` is `Hold`, this patch returns to the source and
+drops the replication:
+
+```bash
+kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type json -p '[
+  {"op": "replace", "path": "/spec/infrastructure/database", "value":
+    {"host": "198.18.0.10", "port": 3306, "database": "keystone",
+     "secretRef": {"name": "kolla-keystone-db"}}},
+  {"op": "remove", "path": "/spec/services/keystone/adoption/databaseMove"}
+]'
+```
+
+The managed MariaDB and its volume stay until you delete them. During the
+cutover, set `cutover` back to `Hold`, and the operator gives the source its write
+access back. Admission accepts this until
+`status.adoption.databaseMove.switchedAt` is set, and after that there is no way
+back. A cutover that fails returns the write access by itself and reports
+`CutoverFailed`; set `cutover` to `Hold` before you try again.
+
+### 10. Move the cache
+
+The cache holds nothing that has to move, so Keystone starts with an empty one:
+
+<<< ../../../tests/e2e-brownfield-kolla/15-cache-move.yaml#cache-move
+
+```bash
+kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type merge \
+  --patch-file tests/e2e-brownfield-kolla/15-cache-move.yaml
+```
+
+`Ready` was already `True` before the patch. Wait until it holds for the latest
+change and the Keystone resource names the new cache:
+
+```bash
+until kubectl -n brownfield-kolla get controlplane controlplane-kolla -o json |
+  jq -e '.metadata.generation as $g | any(.status.conditions[];
+    .type == "Ready" and .status == "True" and .observedGeneration == $g)' >/dev/null &&
+  [ "$(kubectl -n brownfield-kolla get keystone controlplane-kolla-keystone \
+    -o jsonpath='{.spec.cache.clusterRef.name}')" = kolla-memcached ]; do
+  sleep 5
+done
+```
+
+Keystone then uses nothing of Kolla-Ansible but its load balancer.
+
+**Way back.** There is none, since admission rejects a return to `servers`.
+
+### 11. Remove the Kolla-Ansible remains
+
+The traffic move is in the override since step 7. Remove the line
+`haproxy_socket_level_admin` from `globals.yml`, so the socket of HAProxy returns
+to its default level, and apply the change:
+
+```bash
+kolla-ansible reconfigure -i <inventory> --tags loadbalancer
+```
+
+This run restarts `haproxy`, `proxysql` and `keepalived`. With one controller the
+VIP is gone for that time. Then remove the containers and the Fernet volume with
+`remove-keystone.sh` on every controller:
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/remove-keystone.sh#remove-keystone
+
+The rule of step 4 stays in force: a `kolla-ansible` run without `--tags`, or with
+the tag `keystone`, creates these containers again.
+
+Remove the block `services.keystone.adoption.databaseMove` of the finished move
+from the ControlPlane. The managed MariaDB then loses its replication options and
+restarts once, as step 5 of
+[The database move](../../reference/c5c3/controlplane-crd.md#the-database-move)
+describes. The suite does not cover this change.
+
+Stop MariaDB and Memcached only when no other service of the deployment uses them.
+Run `stop-backing-services.sh` on every controller:
+
+<<< ../../../tests/e2e-brownfield-kolla/kolla/stop-backing-services.sh#stop-backing-services
+
+Where MariaDB stays, drop the account of the move with
+`DROP USER 'c5c3_move'@'%'` as root. Delete the Secret `kolla-move-admin` in either
+case. The old `keystone` database stays as a copy until you drop it.
+
+**Way back.** Without the Fernet volume there is none. It would not help either,
+since step 7 ended the way back to the Kolla-Ansible Keystone.
+
+### 12. Move the VIP or the DNS name
+
+The suite does not cover this step. HAProxy of Kolla-Ansible still stands in front
+of the managed Keystone, and the catalog still names its address. Move the address
+when you want to retire that load balancer:
+
+- If Keystone has a DNS name of its own (`keystone_internal_fqdn` and
+  `keystone_external_fqdn`), point the name at CobaltCore OpenStack.
+- If the catalog names the VIP, move the VIP after the last service has left
+  Kolla-Ansible, since the VIP serves the APIs of all of them.
+
+Expose the managed Keystone first, for example with
+[`services.keystone.gateway`](../../reference/c5c3/controlplane-crd.md#servicekeystonespec).
+Whatever answers at the address needs the scheme, host and port of the catalog
+URLs, because the endpoint rows did not change. Then request a token at the public
+and at the internal URL.
+
+**Way back.** Point the name or the VIP at the HAProxy of Kolla-Ansible again. It
+forwards to the managed Keystone as long as the Service `keystone-nodeport`
+exists.
+
+## See also
+
+- [KeystoneAdoptionSpec](../../reference/c5c3/controlplane-crd.md#keystoneadoptionspec):
+  the fields behind steps 4 to 9 and their rules.
+- [AdoptionReady and DatabaseMoveReady](../../reference/c5c3/controlplane-crd.md#adoptionready):
+  every reason of the two conditions.
+- [Brownfield Keystone Adoption](../../future/brownfield-keystone-adoption.md):
+  the decisions behind the order of the steps.
+
+## Tested by
+
+```bash
+chainsaw test --test-dir tests/e2e-brownfield-kolla
+```
+
+The suite deploys Kolla-Ansible on one controller next to the kind cluster and
+runs steps 1 to 11, with a continuous load from step 3 until the old containers
+are gone. It requires that no login and no token check fails, that writes fail for
+at most 300 seconds, and that the database copy and the rows of Keystone match the
+original. It writes the traffic move to disk only after the load, with the
+`reconfigure` of step 11, and it takes no backup.
+[Brownfield Kolla E2E Tests](../../reference/testing/brownfield-kolla-e2e-tests.md)
+describes the test bed.
