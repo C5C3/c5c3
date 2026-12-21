@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 LOCK = Path("components.lock.json")
@@ -34,6 +35,7 @@ WORKFLOWS = "https://github.com/C5C3/c5c3/.github/workflows/"
 COMPONENT_SIGNER = (re.escape(WORKFLOWS + "component-release.yaml@refs/heads/")
                     + r"release/(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 CHART_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
+COSIGN_LOCK = threading.Lock()
 
 
 def require(ok, message):
@@ -64,7 +66,10 @@ def inventory():
 def verify_signature(ref, revision, identity):
     args = ["cosign", "verify", "--certificate-identity-regexp", "^" + identity + "$",
             "--certificate-oidc-issuer", ISSUER, "--certificate-github-workflow-sha", revision]
-    run(*args, ref)
+    # Cosign writes and reads back root.json in the workers' shared TUF
+    # cache. Serialize those subprocesses while keeping registry reads parallel.
+    with COSIGN_LOCK:
+        run(*args, ref)
 
 
 def signing_revision(ref, identity):
