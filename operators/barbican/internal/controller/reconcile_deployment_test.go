@@ -42,7 +42,7 @@ func projectionWithCA() secretStoreProjection {
 // readyBarbicanDeployment returns the desired Deployment with a fully converged,
 // available status, so a seeded fixture drives the ready arm of the step.
 func readyBarbicanDeployment(barbican *barbicanv1alpha1.Barbican) *appsv1.Deployment {
-	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil)
 	replicas := *deploy.Spec.Replicas
 	deploy.Generation = 1
 	deploy.Status.ObservedGeneration = 1
@@ -88,7 +88,7 @@ func TestReconcileDeployment_InvalidProjectionCreatesNothing(t *testing.T) {
 	r := newBarbicanTestReconciler(barbican)
 
 	res, err := r.reconcileDeployment(context.Background(), r.Client, barbican,
-		secretStoreProjection{}, deploymentConfigSecretName, "dsn", "auth")
+		secretStoreProjection{}, deploymentConfigSecretName, "dsn", "auth", nil)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue(), "a waiting projection must not requeue; the store watch wakes the CR")
@@ -111,7 +111,7 @@ func TestReconcileDeployment_CreatesWorkloadAndWaitsForRollout(t *testing.T) {
 	r := newBarbicanTestReconciler(barbican)
 
 	res, err := r.reconcileDeployment(context.Background(), r.Client, barbican,
-		validProjection(), deploymentConfigSecretName, "dsn", "auth")
+		validProjection(), deploymentConfigSecretName, "dsn", "auth", nil)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).NotTo(BeZero(), "an unavailable Deployment is polled")
@@ -140,7 +140,7 @@ func TestReconcileDeployment_SurgeReadyRolloutKeepsWaiting(t *testing.T) {
 	r := newBarbicanTestReconciler(barbican, surging)
 
 	res, err := r.reconcileDeployment(context.Background(), r.Client, barbican,
-		validProjection(), deploymentConfigSecretName, "", "")
+		validProjection(), deploymentConfigSecretName, "", "", nil)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).NotTo(BeZero())
@@ -180,7 +180,7 @@ func TestReconcileDeployment_ReadyStampsTheAdvertisedEndpoint(t *testing.T) {
 			r := newBarbicanTestReconciler(barbican, readyBarbicanDeployment(barbican))
 
 			res, err := r.reconcileDeployment(context.Background(), r.Client, barbican,
-				validProjection(), deploymentConfigSecretName, "", "")
+				validProjection(), deploymentConfigSecretName, "", "", nil)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.IsZero()).To(BeTrue())
@@ -205,7 +205,7 @@ func TestBuildBarbicanDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 		UWSGI: &barbicanv1alpha1.UWSGISpec{Processes: 4},
 	}
 
-	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil)
 
 	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "82"))
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
@@ -218,7 +218,7 @@ func TestBuildBarbicanDeployment_SecretIDTravelsAsAnEnvOverride(t *testing.T) {
 	g := NewGomegaWithT(t)
 	projection := validProjection()
 
-	deploy := buildBarbicanDeployment(testBarbican(), projection, deploymentConfigSecretName, "", "")
+	deploy := buildBarbicanDeployment(testBarbican(), projection, deploymentConfigSecretName, "", "", nil)
 
 	var secretIDEnv *corev1.EnvVar
 	env := deploy.Spec.Template.Spec.Containers[0].Env
@@ -240,14 +240,14 @@ func TestBuildBarbicanDeployment_SecretIDTravelsAsAnEnvOverride(t *testing.T) {
 func TestBuildBarbicanDeployment_SecretStoreCAVolume(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	without := buildBarbicanDeployment(testBarbican(), validProjection(), deploymentConfigSecretName, "", "")
+	without := buildBarbicanDeployment(testBarbican(), validProjection(), deploymentConfigSecretName, "", "", nil)
 	for _, v := range without.Spec.Template.Spec.Volumes {
 		g.Expect(v.Name).NotTo(Equal(secretStoreCAVolumeName),
 			"without a bundle the config omits ssl_ca_crt_file, so the mount would point at nothing")
 	}
 
 	projection := projectionWithCA()
-	deploy := buildBarbicanDeployment(testBarbican(), projection, deploymentConfigSecretName, "", "")
+	deploy := buildBarbicanDeployment(testBarbican(), projection, deploymentConfigSecretName, "", "", nil)
 
 	var caVolume *corev1.Volume
 	for i, v := range deploy.Spec.Template.Spec.Volumes {
@@ -325,8 +325,8 @@ func TestBuildBarbicanDeployment_ReMintedSecretIDRollsThePods(t *testing.T) {
 	after := validProjection()
 	after.secretIDDigest = "digest-after"
 
-	beforeAnnotations := buildBarbicanDeployment(barbican, before, deploymentConfigSecretName, "", "").Spec.Template.Annotations
-	afterAnnotations := buildBarbicanDeployment(barbican, after, deploymentConfigSecretName, "", "").Spec.Template.Annotations
+	beforeAnnotations := buildBarbicanDeployment(barbican, before, deploymentConfigSecretName, "", "", nil).Spec.Template.Annotations
+	afterAnnotations := buildBarbicanDeployment(barbican, after, deploymentConfigSecretName, "", "", nil).Spec.Template.Annotations
 
 	g.Expect(beforeAnnotations[secretStoreCredentialsHashAnnotation]).To(Equal("digest-before"))
 	g.Expect(afterAnnotations[secretStoreCredentialsHashAnnotation]).To(Equal("digest-after"))
@@ -342,7 +342,7 @@ func TestBuildBarbicanDeployment_StartupProbeOutlastsSlowColdStarts(t *testing.T
 	g := NewGomegaWithT(t)
 	barbican := testBarbican()
 
-	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil)
 	container := deploy.Spec.Template.Spec.Containers[0]
 
 	g.Expect(container.StartupProbe).NotTo(BeNil())
@@ -364,7 +364,7 @@ func TestBuildBarbicanDeployment_LivenessProbeDoesNotWaitOnAWorker(t *testing.T)
 	g := NewGomegaWithT(t)
 	barbican := testBarbican()
 
-	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+	deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil)
 	container := deploy.Spec.Template.Spec.Containers[0]
 	probe := container.LivenessProbe
 
@@ -387,7 +387,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 	t.Run("the default bounds the API database sockets", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		env := buildBarbicanDeployment(testBarbican(), validProjection(), deploymentConfigSecretName, "", "").
+		env := buildBarbicanDeployment(testBarbican(), validProjection(), deploymentConfigSecretName, "", "", nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(BeEmpty())
@@ -404,7 +404,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 			"database": {"connection_parameters": "read_timeout=60&write_timeout=60"},
 		}
 
-		env := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "").
+		env := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(ContainElement(HaveField("Name", "OS_DATABASE__CONNECTION_PARAMETERS")))
@@ -424,7 +424,7 @@ func TestReconcileDeployment_SelectorLatchReadsTheUncachedReader(t *testing.T) {
 		r := newBarbicanTestReconciler(barbican)
 
 		_, err := r.reconcileDeployment(context.Background(), r.Client, barbican,
-			validProjection(), deploymentConfigSecretName, "", "")
+			validProjection(), deploymentConfigSecretName, "", "", nil)
 		g.Expect(err).NotTo(HaveOccurred())
 
 		var svc corev1.Service
@@ -439,7 +439,7 @@ func TestReconcileDeployment_SelectorLatchReadsTheUncachedReader(t *testing.T) {
 		r.apiReader = narrowedServiceReader{barbican: barbican}
 
 		_, err := r.reconcileDeployment(context.Background(), r.Client, barbican,
-			validProjection(), deploymentConfigSecretName, "", "")
+			validProjection(), deploymentConfigSecretName, "", "", nil)
 		g.Expect(err).NotTo(HaveOccurred())
 
 		var svc corev1.Service
@@ -472,7 +472,7 @@ func TestDBCleanPodsNotSelectedByAPIService(t *testing.T) {
 
 	selector := labels.SelectorFromSet(buildBarbicanService(barbican, true).Spec.Selector)
 
-	apiPodLabels := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "").Spec.Template.Labels
+	apiPodLabels := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"the API pod template must satisfy the API Service selector")
 
@@ -516,7 +516,7 @@ func TestBuildBarbicanDeployment_RendersResourceDefaults(t *testing.T) {
 			barbican := testBarbican()
 			barbican.Spec.APIServer = tc.apiServer
 
-			deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+			deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults(tc.want)))
 		})
@@ -581,7 +581,7 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 func TestBarbicanWorkloads_ImagePullPolicy(t *testing.T) {
 	podSpecs := func(o *barbicanv1alpha1.Barbican) map[string]corev1.PodSpec {
 		return map[string]corev1.PodSpec{
-			"api":      buildBarbicanDeployment(o, validProjection(), deploymentConfigSecretName, "", "").Spec.Template.Spec,
+			"api":      buildBarbicanDeployment(o, validProjection(), deploymentConfigSecretName, "", "", nil).Spec.Template.Spec,
 			"db-sync":  database.SyncJob(barbicanJobSetParams(o, dbConfigSecretName)).Spec.Template.Spec,
 			"db-index": dbIndexJob(barbicanJobSetParams(o, dbConfigSecretName)).Spec.Template.Spec,
 			"db-clean": dbCleanCronJob(o, dbCleanConfigSecretName).Spec.JobTemplate.Spec.Template.Spec,
@@ -649,7 +649,7 @@ func TestBuildBarbicanDeployment_UWSGIThreadDefault(t *testing.T) {
 			barbican := testBarbican()
 			barbican.Spec.APIServer = tc.apiServer
 
-			deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "")
+			deploy := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil)
 
 			g.Expect(threadsOf(deploy.Spec.Template.Spec.Containers[0].Command)).To(Equal(tc.want))
 		})

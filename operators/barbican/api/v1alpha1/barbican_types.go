@@ -217,6 +217,25 @@ type BarbicanSpec struct {
 	// +optional
 	TargetClusterRef *commonv1.TargetClusterRefSpec `json:"targetClusterRef,omitempty"`
 
+	// TrustBundleSecretRef names the Secret key that holds a PEM bundle of CA
+	// certificates. The Secret lives in the namespace of this Barbican, on the
+	// cluster its children run on. The key defaults to ca.crt. Every container the
+	// operator creates for this Barbican mounts the bundle at
+	// /etc/c5c3/trust/ca-bundle.crt, and SSL_CERT_FILE and REQUESTS_CA_BUNDLE
+	// point at that file. A client that reads one of the two variables uses the
+	// bundle in place of the CA store of the image, so the bundle has to hold the
+	// public root certificates as well. The operator's own health check of this
+	// Barbican trusts the same bundle.
+	//
+	// A changed bundle restarts the Barbican API Deployment. A Job or CronJob pod
+	// reads the bundle the Secret holds when the pod starts. While the Secret or
+	// its key is missing, or the key holds no certificate, SecretsReady is False
+	// with reason WaitingForTrustBundle and the running pods are left alone. When
+	// omitted, the containers use the CA store of their image. The ControlPlane
+	// operator sets this field on the Barbican it owns.
+	// +optional
+	TrustBundleSecretRef *commonv1.SecretRefSpec `json:"trustBundleSecretRef,omitempty"`
+
 	// PolicyOverrides defines custom oslo.policy rules for the service.
 	// When set, the operator renders a policy.yaml and configures
 	// oslo_policy.policy_file automatically.

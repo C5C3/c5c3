@@ -20,11 +20,12 @@ import (
 )
 
 // secretToBarbicanMapper returns a MapFunc that maps Secret events to reconcile
-// requests for Barbican CRs that either reference the Secret by name (resolved
-// via the BarbicanSecretNameIndexKey field indexer) or own it via an
-// OwnerReference with Kind=Barbican and APIVersion in the Barbican API group. It
-// binds the shared watch.SecretToOwnersMapper to the Barbican types; the
-// group-only owner-ref match and the cached staleness Get live there.
+// requests for Barbican CRs that either reference the Secret by name, a
+// credential or the trust bundle (resolved via the BarbicanSecretNameIndexKey
+// field indexer), or own it via an OwnerReference with Kind=Barbican and
+// APIVersion in the Barbican API group. It binds the shared
+// watch.SecretToOwnersMapper to the Barbican types; the group-only owner-ref
+// match and the cached staleness Get live there.
 func secretToBarbicanMapper(c client.Reader) handler.MapFunc {
 	return watch.SecretToOwnersMapper(c, watch.SecretMapperConfig{
 		IndexKey:   BarbicanSecretNameIndexKey,

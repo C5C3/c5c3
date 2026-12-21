@@ -250,7 +250,7 @@ func TestBuildBarbicanNetworkPolicy_PodSelectorIsWide(t *testing.T) {
 
 	g.Expect(podSelector.MatchLabels).NotTo(HaveKey("app.kubernetes.io/component"))
 	selector := labels.SelectorFromSet(podSelector.MatchLabels)
-	apiPodLabels := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "").Spec.Template.Labels
+	apiPodLabels := buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "", "", nil).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"API pods must stay selected by the NetworkPolicy")
 	cleanPodLabels := dbCleanCronJob(barbican, deploymentConfigSecretName).Spec.JobTemplate.Spec.Template.Labels
