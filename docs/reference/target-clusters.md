@@ -400,6 +400,19 @@ order watch never syncs, which fails the cluster's engagement.
 [Assigned namespaces](#assigned-namespaces) gives the order in which to
 upgrade.
 
+The same holds for the two cert-manager issuer kinds. The Role of every placed
+namespace grants read and write on `issuers.cert-manager.io`, and the
+ClusterRole grants `get`, `list` and `watch` on
+`clusterissuers.cert-manager.io`. The c5c3-operator creates an Issuer in each
+namespace a ControlPlane places a service in and reads the issuer
+`spec.certificateAuthority.issuerRef` names; it writes no ClusterIssuer. Without
+the `issuers` rule its Issuer watch never syncs, which fails the cluster's
+engagement, and without the `clusterissuers` rule a ControlPlane that names a
+ClusterIssuer stays at `CertificateAuthorityReady=False`. Upgrade the release on
+every registered target cluster before the c5c3-operator, with the command
+above. See
+[The certificate authority on a target cluster](#the-certificate-authority-on-a-target-cluster).
+
 The OVN chassis layer (issue #903) needs a namespace it can run a node-level
 workload in, and `privilegedNamespaces` is the one value that provides it. Every
 entry is a namespace from `values.namespaces`; each gets its Namespace labelled
@@ -789,7 +802,7 @@ each namespace on the compute cluster needs.
 | Namespace | What runs there | What the operators write there | What it needs |
 | --- | --- | --- | --- |
 | The Nova namespace: `services.nova.namespace.name`, else the ControlPlane's. `novaRef` is namespace-local, so every pool of the Nova runs there | The `NovaCompute` pods | The c5c3 operator writes the compute contract `<nova>-compute-config` and hvo's credentials `<cp>-nova-hypervisor-operator-auth`, both labelled `nova.openstack.c5c3.io/compute-config-mirror: "true"`. While the ControlPlane is handed the CA bundle of the public endpoints, the first carries it as `endpoint-ca.crt` and the second as `ca.crt` | An entry in `values.namespaces` and in the registration's `namespaces`; an entry in `privilegedNamespaces`; an entry in hvo's `--agent-namespaces` (chart value `controllerManager.manager.env.agentNamespaces`, comma-separated, default `monsoon3`); no pod of the pool that tolerates `kvm.cloud.sap/offboarding:NoExecute` indefinitely |
-| The OVN central namespace: `services.neutron.ovn.centralRef.namespace`, else the ControlPlane's | The `OVNChassis` and `NeutronMetadataAgent` pods | The c5c3 operator writes `<cp>-nova-metadata-agent-secret` for the agents that name it, with the single key `shared_secret` and the label `neutron.openstack.c5c3.io/metadata-shared-secret-mirror: "true"` (see [On a compute cluster](./neutron/neutron-metadata-agent-crd.md#on-a-compute-cluster)). While the central runs on another cluster, the ovn-operator writes the chassis's copy of the central's client identity, `<chassis>-ovn-client` | Entries in `values.namespaces` and `privilegedNamespaces`, and the CA bundle the agent verifies the metadata Gateway with, which is not delivered and which the owner places. An entry in `--agent-namespaces` too, so hvo waits for the metadata agent |
+| The OVN central namespace: `services.neutron.ovn.centralRef.namespace`, else the ControlPlane's | The `OVNChassis` and `NeutronMetadataAgent` pods | The c5c3 operator writes `<cp>-nova-metadata-agent-secret` for the agents that name it, with the keys `shared_secret` and, while the compute contract carries one, `trust-bundle.crt`, and the label `neutron.openstack.c5c3.io/metadata-shared-secret-mirror: "true"` (see [On a compute cluster](./neutron/neutron-metadata-agent-crd.md#on-a-compute-cluster)). While the central runs on another cluster, the ovn-operator writes the chassis's copy of the central's client identity, `<chassis>-ovn-client` | Entries in `values.namespaces` and `privilegedNamespaces`, and the CA bundle the agent verifies the metadata Gateway with, which is not delivered and which the owner places. An entry in `--agent-namespaces` too, so hvo waits for the metadata agent |
 | hvo's `--certificate-namespace` | The `libvirt-<node>` Certificates and their `tls-libvirt-<node>` Secrets | Nothing | No entry in `values.namespaces`: the access chart grants Secret reads in every entry, and reading one of these Secrets opens every libvirtd of the migration domain (see [Live migration](./nova/novacompute-crd.md#live-migration)) |
 
 Both of the first two rows default to the ControlPlane's namespace, so one
@@ -1097,6 +1110,9 @@ What a placed service takes with it, and what stays behind:
 | The ESO tenant-store trio: `ServiceAccount`, `Certificate`, `SecretStore` | The service's cluster |
 | The database-credential quartet: `ServiceAccount`, `Certificate`, `VaultDynamicSecret`, `ExternalSecret` | The service's cluster |
 | The admin-password `ExternalSecret` | The service's cluster |
+| The trust bundle, `<cp>-trust-bundle` | The service's cluster, in the namespace of the service |
+| The copy of the internal CA's key pair and its Issuer, both `<cp>-internal-ca` (while no `issuerRef` is set) | The service's cluster, in the namespace of the service |
+| The CA `Certificate`, the probe `Certificate` and the recorded anchors, `<cp>-trust-anchors` | The management cluster |
 | Barbican's dedicated OpenBao ensemble, including the auth-delegator `ClusterRoleBinding` | The service's cluster |
 | A registration's service-account delivery objects: source Secret, `PushSecret`, `ExternalSecret`, and the Secret ESO materializes from it | The management cluster |
 | The mirrored `ExternalSecret` a placed built-in service reads, and the Secret ESO materializes from it | The service's cluster |
@@ -1196,8 +1212,8 @@ and the owned PushSecrets, on each placed cluster as well as at home, while the
 tenant store their OpenBao purge authenticates through is still alive. Then, per
 placed namespace: the service CRs, deleted on the management cluster and waited
 for, which is also what waits out each service operator's own remote sweep; then
-fifteen kinds selected by ownership label and deleted through the target's own
-credentials (`MariaDB`, `Memcached`, `SecretStore`, `Certificate`,
+sixteen kinds selected by ownership label and deleted through the target's own
+credentials (`MariaDB`, `Memcached`, `SecretStore`, `Certificate`, `Issuer`,
 `ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`, `ExternalSecret`,
 `PushSecret`, `VaultDynamicSecret`, `Password`, `OpenBaoTenant`,
 `OpenBaoCluster`); then,
@@ -1253,6 +1269,46 @@ named credential import Secret, the database Secret and the admin-password Secre
 before the attach check can pass, and the source account of a database move. The
 operator compares the two copies of the admin password and refuses to go on while
 they differ.
+
+### The certificate authority on a target cluster
+
+A ControlPlane has one
+[certificate authority](./c5c3/controlplane-crd.md#certificateauthorityspec) for
+all its clusters. Every namespace it places a service in gets the trust bundle,
+and an issuer that certificates can be requested from there. cert-manager issues
+a certificate on the cluster and in the namespace that hold its `Certificate`,
+so the issuer has to exist in each of these places.
+
+**The internal CA** is what a ControlPlane uses without an `issuerRef`. The
+c5c3-operator creates its key on the management cluster and copies the key pair,
+as the Secret `<cp>-internal-ca`, into each namespace, beside an Issuer of the
+same name. Whoever can read Secrets in one of these namespaces can sign
+certificates that every service and client of the ControlPlane trusts. On a
+target cluster these are:
+
+- the holder of the registration kubeconfig, because the access chart grants
+  Secret reads in every placed namespace;
+- cert-manager and External Secrets Operator, which read Secrets cluster-wide;
+- every person and every workload the owner of the cluster gives that read,
+  cluster administrators included.
+
+The operator deletes the copies when the ControlPlane is deleted. If that is
+more reach than the CA of a deployment may have, name an issuer instead. The
+operator copies nothing of a named issuer.
+
+**A named issuer** has to exist, `Ready`, on the management cluster and on every
+cluster the ControlPlane places a service on: a `ClusterIssuer` once per
+cluster, an `Issuer` in every namespace. All of them have to sign with the same
+CA. The operator reads the CA certificate from one certificate it requests in
+the ControlPlane's own namespace, so a CA that only a target cluster uses never
+reaches the bundle; add that one to
+`spec.certificateAuthority.additionalTrustBundleSecretRefs`.
+
+`CertificateAuthorityReady` names the namespace and the cluster of a missing
+issuer (`IssuerNotFound`, `IssuerNotReady`). On a target cluster without
+cert-manager it holds the reason `CertManagerUnavailable` and names the cluster.
+All later steps of the ControlPlane wait for this condition; see
+[its reasons](./c5c3/controlplane-crd.md#certificateauthorityready).
 
 ## Per-cluster capabilities
 
