@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The constraint override of the example in
+# docs/guides/add-packages-to-a-service-image.md. apply.sh appends the region
+# below to overrides/2026.1/constraints.txt.
+
+# region pin
+# Downstream: Firewall as a Service for neutron 28.
+neutron-fwaas===24.0.0
+# endregion pin

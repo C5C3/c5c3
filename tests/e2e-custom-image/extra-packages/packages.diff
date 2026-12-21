@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The change of docs/guides/add-packages-to-a-service-image.md, a diff a
+# downstream branch carries on the inputs of the neutron image of 2026.1. It
+# adds the Python package neutron-fwaas to releases/2026.1/extra-packages.yaml
+# and the system package ovn, for its command ovn-nbctl, to
+# images/neutron/image.nix. apply.sh beside this file applies it with
+# git apply, which skips these lines and the region markers, and then appends
+# the pin of constraints.txt to overrides/2026.1/constraints.txt; the pin is
+# no part of the diff, because a Renovate bump of the last line of that file
+# would break the context of a hunk there. The guide imports the regions.
+# tests/unit/ci/custom_image_extra_packages_apply.bats fails when the diff no
+# longer applies, and the pull request that changes either file updates it.
+# region python
+diff --git a/releases/2026.1/extra-packages.yaml b/releases/2026.1/extra-packages.yaml
+index 24d0086b8..41189fa4e 100644
+--- a/releases/2026.1/extra-packages.yaml
++++ b/releases/2026.1/extra-packages.yaml
+@@ -47,7 +47,10 @@ barbican:
+   pip_packages: []
+ neutron:
+   pip_extras: []
+-  pip_packages: []
++  pip_packages:
++    # Downstream: Firewall as a Service. upper-constraints.txt does not pin
++    # it, so overrides/2026.1/constraints.txt does.
++    - neutron-fwaas
+ cinder:
+   pip_extras: []
+   pip_packages: []
+# endregion python
+# region system
+diff --git a/images/neutron/image.nix b/images/neutron/image.nix
+index cb020c278..7a7e7f976 100644
+--- a/images/neutron/image.nix
++++ b/images/neutron/image.nix
+@@ -46,5 +46,8 @@ serviceImage {
+     # failed: No such file or directory', and no network gets its haproxy.
+     # The Docker image had /usr/sbin/sysctl from procps.
+     pkgs.procps
++    # Downstream: ovn-nbctl, which reads the ACLs that the firewall driver
++    # writes into the OVN Northbound database.
++    pkgs.ovn
+   ];
+ }
+# endregion system
