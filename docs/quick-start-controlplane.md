@@ -667,13 +667,13 @@ is the override for a store you manage yourself. See the
 
 ## Step 6: Watch the chain reconcile
 
-The aggregate `Ready` flips to `True` once all 23 sub-conditions are met. They
-do not form one line. The first seven are a blocking prefix, and each waits for
+The aggregate `Ready` flips to `True` once all 24 sub-conditions are met. They
+do not form one line. The first eight are a blocking prefix, and each waits for
 the one before it. The others belong to steps that all run on every pass, so
 several of them can be `False` at once, and each waits only for what the figure
 draws an arrow from.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](./diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](./diagrams/controlplane-gate-graph.svg)
 
 The conditions in call order, with what each waits for on this devstack:
 
@@ -681,7 +681,8 @@ The conditions in call order, with what each waits for on this devstack:
 | --- | --- |
 | `SizingReady` | Nothing |
 | `NamespacesReady` | `SizingReady`. Reads `True/NoDedicatedNamespaces` here: no service has a namespace of its own |
-| `InfrastructureReady` | `NamespacesReady`, then the backing services of `spec.infrastructure` |
+| `CertificateAuthorityReady` | `NamespacesReady`, then the certificate cert-manager issues for the CA of this ControlPlane |
+| `InfrastructureReady` | `CertificateAuthorityReady`, then the backing services of `spec.infrastructure` |
 | `ESOTenantStoreReady` | `InfrastructureReady`, then the secret store `openbao-tenant-store` |
 | `DBCredentialsReady` | `ESOTenantStoreReady`, then the onboarding of Step 5 |
 | `AdminPasswordReady` | `DBCredentialsReady`, then the admin password from OpenBao |

@@ -4639,12 +4639,12 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-three sub-reconcilers, one condition
+The ControlPlane status is driven by twenty-four sub-reconcilers, one condition
 type each. An aggregate `Ready` condition comes on top. The condition-type
 constants in `controlplane_controller.go` (`subConditionTypes`) are the single
 source of truth; call sites reference the constants rather than inline literals.
 
-The sub-reconcilers run in two phases. The first seven are a blocking prefix: a
+The sub-reconcilers run in two phases. The first eight are a blocking prefix: a
 step that has not converged requeues and ends the pass. The other sixteen run
 as one group on every pass, and none of them stops another. Ten steps gate
 **explicitly** on an earlier condition being `True` (`reconcileKeystone` on
@@ -4665,14 +4665,14 @@ for [`AdoptionReady`](#adoptionready) or
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
-`InfrastructureReady`, `ESOTenantStoreReady`, `DBCredentialsReady`,
-`AdminPasswordReady`, `KeystoneReady`, `AdoptionReady`, `DatabaseMoveReady`,
-`HorizonReady`, `KORCReady`, `AdminCredentialReady`, `CatalogReady`,
-`GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`, `NeutronReady`,
-`CinderReady`, `NovaReady`, `ServiceAccountsReady`,
+`CertificateAuthorityReady`, `InfrastructureReady`, `ESOTenantStoreReady`,
+`DBCredentialsReady`, `AdminPasswordReady`, `KeystoneReady`, `AdoptionReady`,
+`DatabaseMoveReady`, `HorizonReady`, `KORCReady`, `AdminCredentialReady`,
+`CatalogReady`, `GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`,
+`NeutronReady`, `CinderReady`, `NovaReady`, `ServiceAccountsReady`,
 `RegistrationTenantStoresReady` and `NamespaceAssignmentsReady`.
 
 `SizingReady` runs first because every later stage projects its children from
@@ -5272,7 +5272,7 @@ Set by `setReadyCondition`.
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `True` | `AllReady` | All twenty-three sub-conditions are `True` at the current generation, and the pass succeeded. |
+| `True` | `AllReady` | All twenty-four sub-conditions are `True` at the current generation, and the pass succeeded. |
 | `False` | `NotAllReady` | One or more sub-conditions are missing, not `True`, or observed at an earlier generation. The message names the first. |
 | `False` | `ReconcileError` | Every sub-condition is `True` at the current generation, but the pass returned an error. |
 

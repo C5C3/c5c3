@@ -167,6 +167,7 @@ const controlPlaneORCFinalizer = "c5c3.io/orc-teardown"
 var subConditionTypes = []string{
 	conditionTypeSizingReady,
 	conditionTypeNamespacesReady,
+	conditionTypeCertificateAuthorityReady,
 	conditionTypeInfrastructureReady,
 	conditionTypeESOTenantStoreReady,
 	conditionTypeDBCredentialsReady,
@@ -307,6 +308,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 	cache.MemcachedGVK,
 	esov1.SchemeGroupVersion.WithKind("SecretStore"),
 	certificateGVK,
+	issuerGVK,
 	corev1.SchemeGroupVersion.WithKind("ServiceAccount"),
 	rbacv1.SchemeGroupVersion.WithKind("Role"),
 	rbacv1.SchemeGroupVersion.WithKind("RoleBinding"),
@@ -523,6 +525,12 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Certificate the VaultDynamicSecret generator presents to the OpenBao listener.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_dbcredentials.go:800 (ensureDynamicDBCredentialObjects) to update certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
+// Required so reconcileCertificateAuthority can create the Issuers of the internal
+// CA, delete them when spec.certificateAuthority names an issuer instead, and read
+// the issuer it names, which may be a ClusterIssuer.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_certificate_authority.go:207 (ensureCertManagerObject) to update issuers.
+// +kubebuilder:rbac:groups=cert-manager.io,resources=issuers,verbs=get;list;watch;create;update;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=clusterissuers,verbs=get;list;watch
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // Required so reconcileDBCredentials can project (and clean up on a Static flip)
 // the per-ControlPlane ServiceAccount whose token the VaultDynamicSecret
@@ -698,16 +706,18 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 
 	// Run the sub-reconcilers in two phases via the shared table-driven chain.
 	//
-	// The blocking prefix — Sizing → Namespaces → Infrastructure → ESOTenantStore
-	// → DBCredentials → AdminPassword → Keystone — runs through RunPipeline and
-	// short-circuits at the first non-zero result or error, because each step
-	// genuinely feeds the next: a later step applying before its predecessor
-	// converged would fail or wedge.
+	// The blocking prefix — Sizing → Namespaces → CertificateAuthority →
+	// Infrastructure → ESOTenantStore → DBCredentials → AdminPassword → Keystone —
+	// runs through RunPipeline and short-circuits at the first non-zero result or
+	// error, because each step genuinely feeds the next: a later step applying
+	// before its predecessor converged would fail or wedge.
 	//
 	// The tail is a RunSequentialGroup of sixteen members (Adoption,
 	// DatabaseMove, Horizon, KORC, AdminCredential, Catalog, Glance, Placement,
 	// Barbican, OVN, Neutron, Cinder, Nova, ServiceAccounts,
-	// RegistrationTenantStores, NamespaceAssignments).
+	// RegistrationTenantStores, NamespaceAssignments) and one unnamed timer. The
+	// timer sets no condition and runs without instrumentation: it asks for the
+	// pass that takes a retired trust anchor out of the bundle.
 	// Running every member on every pass is safe: every member runs each pass, its
 	// condition always persists, the members' requeues aggregate to the shortest
 	// member interval, and one member's failure no longer suppresses its peers
@@ -775,6 +785,12 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		// to True immediately, so the step costs nothing.
 		{Name: "Namespaces", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileNamespaces(ctx, &cp)
+		}},
+		// CertificateAuthority runs ahead of everything that projects a child: each
+		// child names the trust bundle this step writes into its namespace, and a
+		// pod starts only once that Secret exists.
+		{Name: "CertificateAuthority", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileCertificateAuthority(ctx, &cp)
 		}},
 		{Name: "Infrastructure", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileInfrastructure(ctx, &cp)
@@ -925,6 +941,11 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 				// entry, on the entry's cluster, and nothing is written there.
 				{Name: "NamespaceAssignments", Fn: func(ctx context.Context) (ctrl.Result, error) {
 					return r.reconcileNamespaceAssignments(ctx, &cp)
+				}},
+				// The CertificateAuthority step cannot ask for its own next pass,
+				// because a requeue in the prefix ends the pass there.
+				{Fn: func(context.Context) (ctrl.Result, error) {
+					return ctrl.Result{RequeueAfter: anchorRetirementRequeue(&cp, orderClockNow(r.Now))}, nil
 				}},
 			})
 		}},
@@ -1259,7 +1280,10 @@ func (r *ControlPlaneReconciler) observedServiceReleases(ctx context.Context, cp
 //   - while spec.services.nova.hypervisorOperator is set, the consumer Secret of
 //     the hypervisor operator's registration
 //     (novaHypervisorOperatorCredentialsSecretName), so a rotation of that
-//     account rewrites the auth Secret and every mirror on the next pass.
+//     account rewrites the auth Secret and every mirror on the next pass;
+//   - the Secrets spec.certificateAuthority.additionalTrustBundleSecretRefs
+//     names, so a bundle that arrives or changes reaches every service of the
+//     ControlPlane without waiting for a requeue.
 //
 // Any two may name the same Secret, so the result is deduplicated: a duplicate
 // index entry would enqueue the same ControlPlane twice per Secret event.
@@ -1289,6 +1313,13 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 	if nv := cp.Spec.Services.Nova; nv != nil && nv.HypervisorOperator != nil {
 		if name := novaHypervisorOperatorCredentialsSecretName(cp); !slices.Contains(names, name) {
 			names = append(names, name)
+		}
+	}
+	if ca := cp.Spec.CertificateAuthority; ca != nil {
+		for _, ref := range ca.AdditionalTrustBundleSecretRefs {
+			if ref.Name != "" && !slices.Contains(names, ref.Name) {
+				names = append(names, ref.Name)
+			}
 		}
 	}
 	// The Secrets an adoption reads: both import Secrets, whose arrival
@@ -1652,6 +1683,9 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 	// Owns) so the c5c3 operator takes no cert-manager Go dependency.
 	certificate := &unstructured.Unstructured{}
 	certificate.SetGroupVersionKind(certificateGVK)
+	// The Issuers of the internal CA, so a deleted or edited one is restored.
+	issuer := &unstructured.Unstructured{}
+	issuer.SetGroupVersionKind(issuerGVK)
 
 	// The RabbitmqCluster kind is watched as an *unstructured.Unstructured
 	// carrying messaging.RabbitmqClusterGVK (the c5c3 operator takes no
@@ -1703,6 +1737,7 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		// budget is restored (ensureRabbitMQBudget).
 		Owns(&policyv1.PodDisruptionBudget{}, engageLocal, engageNoProviders).
 		Owns(certificate, engageLocal, engageNoProviders).
+		Owns(issuer, engageLocal, engageNoProviders).
 		Owns(&esov1.ExternalSecret{}, engageLocal, engageNoProviders).
 		Owns(&esov1alpha1.PushSecret{}, engageLocal, engageNoProviders).
 		Owns(&esgenv1alpha1.VaultDynamicSecret{}, engageLocal, engageNoProviders).
@@ -1818,6 +1853,7 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		{&mariadbv1alpha1.MariaDB{}, crossNamespaceChildMapper},
 		{memcached, crossNamespaceChildMapper},
 		{certificate, crossNamespaceChildMapper},
+		{issuer, crossNamespaceChildMapper},
 		{&esov1.ExternalSecret{}, crossNamespaceChildMapper},
 		{&esov1alpha1.PushSecret{}, crossNamespaceChildMapper},
 		{&esgenv1alpha1.VaultDynamicSecret{}, crossNamespaceChildMapper},

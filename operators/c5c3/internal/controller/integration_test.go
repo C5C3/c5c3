@@ -160,6 +160,9 @@ func startControlPlaneEnvTest(
 				Scheme:   mgr.GetScheme(),
 				Recorder: mgr.GetEventRecorderFor("controlplane-controller"),
 			}
+			if err := wireTestCertificateAuthority(t, mgr, r); err != nil {
+				return err
+			}
 			// Register the ControlPlane secret-name field indexer so
 			// secretToControlPlaneMapper's MatchingFields lookup works, mirroring
 			// what SetupWithManager does in production.
@@ -176,6 +179,8 @@ func startControlPlaneEnvTest(
 			memcached.SetGroupVersionKind(cache.MemcachedGVK)
 			certificate := &unstructured.Unstructured{}
 			certificate.SetGroupVersionKind(certificateGVK)
+			issuer := &unstructured.Unstructured{}
+			issuer.SetGroupVersionKind(issuerGVK)
 			rabbitmq := &unstructured.Unstructured{}
 			rabbitmq.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
 
@@ -197,6 +202,7 @@ func startControlPlaneEnvTest(
 				// a deleted budget is restored at watch latency.
 				Owns(&policyv1.PodDisruptionBudget{}).
 				Owns(certificate).
+				Owns(issuer).
 				Owns(&esov1.ExternalSecret{}).
 				Owns(&esov1alpha1.PushSecret{}).
 				Owns(&esgenv1alpha1.VaultDynamicSecret{}).

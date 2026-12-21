@@ -653,6 +653,9 @@ func TestControlPlaneSetup_ProjectedChildStatusReEnqueues(t *testing.T) {
 				Scheme:   mgr.GetScheme(),
 				Recorder: mgr.GetEventRecorderFor("controlplane-controller"),
 			}
+			if err := wireTestCertificateAuthority(t, mgr, r); err != nil {
+				return err
+			}
 			// A nil provider engages no target cluster, so every service stays on
 			// the management cluster and only the local legs are registered.
 			mcMgr, err := mcmanager.WithMultiCluster(mgr, nil)

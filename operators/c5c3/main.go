@@ -63,6 +63,13 @@ const (
 	barbicanOperatorServiceAccountEnv = "BARBICAN_OPERATOR_SERVICE_ACCOUNT"
 )
 
+// systemTrustBundleEnv names the environment that points the operator image at its
+// public roots (nix/lib/static-image.nix). The trust bundle of every ControlPlane
+// starts with the same file. A blank or unset value resolves to
+// /etc/ssl/certs/ca-certificates.crt, the fallback a programmatically constructed
+// reconciler gets.
+const systemTrustBundleEnv = "SSL_CERT_FILE"
+
 // openBaoOperatorNamespaceEnv names the environment the deploy stack sets to tell
 // the c5c3 operator where the openbao-operator runs. The OpenBaoTenant that
 // admits a dedicated Barbican store's namespace is created in that namespace.
@@ -180,6 +187,7 @@ func main() {
 					BarbicanOperatorNamespace:      strings.TrimSpace(os.Getenv(barbicanOperatorNamespaceEnv)),
 					BarbicanOperatorServiceAccount: strings.TrimSpace(os.Getenv(barbicanOperatorServiceAccountEnv)),
 					OpenBaoOperatorNamespace:       strings.TrimSpace(os.Getenv(openBaoOperatorNamespaceEnv)),
+					SystemTrustBundlePath:          strings.TrimSpace(os.Getenv(systemTrustBundleEnv)),
 					Resolver:                       mcMgr,
 				}).SetupWithManager(mcMgr); err != nil {
 					return err
