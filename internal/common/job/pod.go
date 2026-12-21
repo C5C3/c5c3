@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -20,7 +21,8 @@ import (
 var jobMemory = resource.MustParse("368Mi")
 
 // PodSettings is the resolved pod-level configuration of a Job or CronJob pod.
-// The zero value renders no resources, no priority class and no placement.
+// The zero value renders no resources, no priority class, no placement and no
+// trust bundle.
 type PodSettings struct {
 	// Resources is set on every container and init container of the pod.
 	Resources corev1.ResourceRequirements
@@ -28,6 +30,11 @@ type PodSettings struct {
 	PriorityClassName string
 	// Placement is rendered through deployment.ApplyNodePlacement.
 	Placement commonv1.NodePlacementSpec
+	// TrustBundle is the CA bundle the pod mounts; nil mounts none. The resolvers
+	// leave it nil, and the operator of a CR that names a bundle sets it. Its Hash
+	// is not used: a changed bundle must not change the pod template, because
+	// RunJob would then run a finished Job again.
+	TrustBundle *commontls.TrustBundle
 }
 
 // ResolvePodSettings resolves the settings of a Job or CronJob pod from the
@@ -112,8 +119,8 @@ func resolvePodSettings(spec *commonv1.JobSpec, fallback *commonv1.DeploymentSpe
 	return s
 }
 
-// Apply sets PriorityClassName and the placement on ps, and a copy of
-// Resources on every container and init container. A nil ps is a no-op.
+// Apply sets PriorityClassName, the placement and the trust bundle on ps, and a
+// copy of Resources on every container and init container. A nil ps is a no-op.
 func (s PodSettings) Apply(ps *corev1.PodSpec) {
 	if ps == nil {
 		return
@@ -126,4 +133,5 @@ func (s PodSettings) Apply(ps *corev1.PodSpec) {
 	for i := range ps.Containers {
 		ps.Containers[i].Resources = *s.Resources.DeepCopy()
 	}
+	s.TrustBundle.ApplyToPodSpec(ps)
 }
