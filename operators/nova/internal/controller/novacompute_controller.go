@@ -26,6 +26,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/computeapi"
@@ -240,6 +241,9 @@ type novaComputePass struct {
 	// together with the pool's own endpoint CA bundle while it names one.
 	configMapName string
 	configHash    string
+	// trustBundle is the bundle the contract carries, nil while it carries none.
+	// The DaemonSet step mounts it from the contract Secret.
+	trustBundle *commontls.TrustBundle
 
 	// daemonSetRendered is set when the DaemonSet step applied the DaemonSet
 	// rather than deleting it, so the VPA step targets only a DaemonSet that

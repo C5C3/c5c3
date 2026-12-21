@@ -283,3 +283,52 @@ func TestNovaDelete_ForgetsTheTrustClient(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(r.TrustClients.Client(client.ObjectKeyFromObject(nova), trust, bundle)).NotTo(BeIdenticalTo(before))
 }
+
+func TestNovaComputeConfig_ReadsTheTrustBundleKey(t *testing.T) {
+	bundle := testCABundle(t)
+	for _, tc := range []struct {
+		name  string
+		value []byte
+		want  *commontls.TrustBundle
+	}{
+		{name: "a bundle", value: bundle, want: &commontls.TrustBundle{SecretName: testContract, Key: "trust-bundle.crt"}},
+		{name: "no key"},
+		{name: "an empty key", value: []byte{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			contract := computeContractSecret("pw")
+			if tc.value != nil {
+				contract.Data["trust-bundle.crt"] = tc.value
+			}
+
+			_, pass := runPoolConfig(t, validNovaCompute(), contract)
+
+			g.Expect(pass.trustBundle).To(Equal(tc.want))
+			g.Expect(pass.configHash).To(Equal(computeConfigHash(contract)), "a changed bundle rolls the pool")
+		})
+	}
+}
+
+// TestBuildNovaComputeDaemonSet_MountsTheContractTrustBundle pins the four
+// containers of a pool whose contract carries a bundle, and the pool's own
+// endpoint CA bundle beside it. A contract without the key renders the pool the
+// golden of TestPinNovaComputeDaemonSet holds.
+func TestBuildNovaComputeDaemonSet_MountsTheContractTrustBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := validNovaCompute()
+	cr.Spec.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: testEndpointCASecret}
+	build := func(trust *commontls.TrustBundle) corev1.PodTemplateSpec {
+		return buildNovaComputeDaemonSet(cr, pinNovaComputeImage(), testContract, pinNovaComputeConfigMap,
+			pinNovaComputeHash, nil, trust).Spec.Template
+	}
+
+	with := build(&commontls.TrustBundle{SecretName: testContract, Key: "trust-bundle.crt"})
+	without := build(nil)
+
+	g.Expect(append(with.Spec.InitContainers, with.Spec.Containers...)).To(HaveLen(4))
+	g.Expect(testutil.TrustBundleProblems(with.Spec, testContract, "trust-bundle.crt")).To(BeEmpty())
+	g.Expect(with.Annotations).To(Equal(without.Annotations), "the contract hash alone rolls the pool")
+	g.Expect(with.Spec.Containers[0].VolumeMounts).To(ContainElements(without.Spec.Containers[0].VolumeMounts),
+		"the pool's endpoint CA bundle stays mounted")
+}

@@ -27,6 +27,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -174,7 +175,7 @@ func (r *NovaComputeReconciler) reconcileNovaComputeDaemonSet(ctx context.Contex
 	}
 
 	pass.daemonSetRendered = true
-	ds := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pass.configMapName, pass.configHash, affinity)
+	ds := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pass.configMapName, pass.configHash, affinity, pass.trustBundle)
 	live, ready, err := deployment.EnsureDaemonSet(ctx, children, r.Scheme, cr, ds)
 	if err != nil {
 		err = fmt.Errorf("ensuring nova-compute DaemonSet: %w", err)
@@ -306,13 +307,14 @@ func effectiveNovaComputeResources(cr *novav1alpha1.NovaCompute) corev1.Resource
 // buildNovaComputeDaemonSet builds the pool's DaemonSet: the init container that
 // creates instances_path on the node, the one that seeds the node's compute_id,
 // the gate that waits for the node's chassis, and nova-compute. All four
-// containers take effectiveNovaComputeResources(cr).
+// containers take effectiveNovaComputeResources(cr) and mount trust, the bundle of
+// the compute contract, while the contract carries one.
 //
 // There is no probe. Nova's own view of the service (up or down) is what the
 // Services step reports, and a liveness probe that restarted nova-compute
 // would interrupt the operations it is running on instances.
 func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.ImageSpec,
-	secretName, configMapName, configHash string, affinity *corev1.Affinity,
+	secretName, configMapName, configHash string, affinity *corev1.Affinity, trust *commontls.TrustBundle,
 ) *appsv1.DaemonSet {
 	ref := image.Reference()
 	pullPolicy := image.EffectivePullPolicy()
@@ -446,7 +448,7 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		}})
 	}
 
-	return deployment.BuildDaemonSet(deployment.DaemonSetParams{
+	ds := deployment.BuildDaemonSet(deployment.DaemonSetParams{
 		Namespace:      cr.Namespace,
 		Name:           novaComputeDaemonSetName(cr),
 		Labels:         naming.ComponentLabels(novaComputeAppName, cr.Name, novaComputeComponent),
@@ -468,6 +470,8 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		Containers:     containers,
 		Volumes:        volumes,
 	})
+	trust.ApplyToPodSpec(&ds.Spec.Template.Spec)
+	return ds
 }
 
 // hostPathVolume is a hostPath volume of the given type; "" performs no check.
