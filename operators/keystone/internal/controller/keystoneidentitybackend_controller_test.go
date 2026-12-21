@@ -29,6 +29,7 @@ import (
 	commonconditions "github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/keystone/internal/identity"
 	identityfake "github.com/c5c3/cobaltcore/operators/keystone/internal/identity/fake"
@@ -71,7 +72,7 @@ func newBackendTestReconciler(srv *identityfake.Server, objs ...runtime.Object) 
 		Client:   cb.Build(),
 		Scheme:   s,
 		Recorder: record.NewFakeRecorder(10),
-		IdentityClientFactory: func(_ string, creds identity.Credentials) identity.Client {
+		IdentityClientFactory: func(_ string, creds identity.Credentials, _ identity.HTTPDoer) identity.Client {
 			// Redirect the cluster-local endpoint to the fake server; the
 			// credentials flow through unchanged so bad-password paths stay
 			// exercisable.
@@ -1051,4 +1052,157 @@ func TestUpsertBackendCondition_TransientDemotionPreservesProvisioned(t *testing
 			g.Expect(cond.Reason).To(Equal(tc.wantReason))
 		})
 	}
+}
+
+func TestKeystoneTrustDoer_TrustsTheKeystoneBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+	url, bundle := testutil.TLSServer(t)
+	get := func(doer identity.HTTPDoer) error {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		resp, err := doer.Do(req)
+		if err != nil {
+			return err
+		}
+		return resp.Body.Close()
+	}
+	backend := testIdentityBackend("corp-ldap", "corp")
+	r := &KeystoneIdentityBackendReconciler{
+		Client: newTestReconciler(trustBundleSecret(map[string][]byte{"ca.crt": bundle})).Client,
+	}
+
+	trusting, err := r.keystoneTrustDoer(t.Context(), trustingKeystone(), backend)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(get(trusting)).To(Succeed())
+
+	plain, err := r.keystoneTrustDoer(t.Context(), testKeystone(), backend)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(plain).To(BeIdenticalTo(http.DefaultClient))
+	g.Expect(get(plain)).To(MatchError(ContainSubstring("certificate")))
+}
+
+// trustingKeystoneWithReadyAPI is testKeystoneWithReadyAPI with
+// spec.trustBundleSecretRef set to trustBundleName.
+func trustingKeystoneWithReadyAPI() *keystonev1alpha1.Keystone {
+	ks := testKeystoneWithReadyAPI()
+	ks.Spec.TrustBundleSecretRef = trustingKeystone().Spec.TrustBundleSecretRef
+	return ks
+}
+
+// TestIdentityBackendReconcile_WaitsForTheKeystoneTrustBundle covers a Keystone
+// whose bundle is missing: a backend with no domain yet waits, and one whose
+// domain is provisioned keeps DomainReady, because a missing bundle says nothing
+// about the domain and a demotion would take the backend out of Keystone.
+func TestIdentityBackendReconcile_WaitsForTheKeystoneTrustBundle(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     keystonev1alpha1.KeystoneIdentityBackendStatus
+		wantStatus metav1.ConditionStatus
+		wantReason string
+	}{
+		{name: "no domain yet", wantStatus: metav1.ConditionFalse, wantReason: commontls.ReasonWaitingForTrustBundle},
+		{
+			name:       "provisioned domain",
+			status:     testIdentityBackend("corp-ldap", "corp").Status,
+			wantStatus: metav1.ConditionTrue,
+			wantReason: "DomainProvisioned",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			srv := identityfake.NewServer(testAdminPassword)
+			t.Cleanup(srv.Close)
+			backend := testIdentityBackend("corp-ldap", "corp")
+			backend.Status = tc.status
+			r := newBackendTestReconciler(srv, trustingKeystoneWithReadyAPI(), backend, testAdminSecret())
+
+			result, err := reconcileBackendTwice(t, r, backend)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			g.Expect(srv.Requests()).To(BeEmpty(), "no call without the bundle")
+			cond := commonconditions.GetCondition(getBackend(t, r.Client, "corp-ldap").Status.Conditions, conditionTypeDomainReady)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(tc.wantStatus))
+			g.Expect(cond.Reason).To(Equal(tc.wantReason))
+		})
+	}
+}
+
+// TestIdentityClient_RunsOnTheTrustClient checks the transport at every place that
+// builds an identity client for an unplaced Keystone: provisioning, the domain
+// deletion policy and the federation teardown.
+func TestIdentityClient_RunsOnTheTrustClient(t *testing.T) {
+	_, bundle := testutil.TLSServer(t)
+	oidc := testOIDCBackend("corp-oidc", "corp")
+	oidc.DeletionTimestamp = ptr.To(metav1.Now())
+	oidc.Finalizers = []string{identityBackendFinalizerName}
+	for name, backend := range map[string]*keystonev1alpha1.KeystoneIdentityBackend{
+		"provisioning":           testIdentityBackend("corp-ldap", "corp"),
+		"domain deletion policy": deletingBackend("a-domain", keystonev1alpha1.DomainDeletionPolicyDelete, keystonev1alpha1.DomainModeManage),
+		"federation teardown":    oidc,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			srv := identityfake.NewServer(testAdminPassword)
+			t.Cleanup(srv.Close)
+			backend.Finalizers = []string{identityBackendFinalizerName}
+			ks := trustingKeystoneWithReadyAPI()
+			r := newBackendTestReconciler(srv, ks, backend, testAdminSecret(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))
+			var doers []identity.HTTPDoer
+			r.IdentityClientFactory = func(_ string, creds identity.Credentials, doer identity.HTTPDoer) identity.Client {
+				doers = append(doers, doer)
+				return identity.NewHTTPClient(srv.Endpoint(), creds, nil)
+			}
+			want, err := r.keystoneTrustDoer(t.Context(), ks, backend)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(want).NotTo(BeIdenticalTo(http.DefaultClient))
+
+			_, err = r.Reconcile(t.Context(), backendRequest(backend))
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(doers).To(HaveLen(1))
+			g.Expect(doers[0]).To(BeIdenticalTo(want))
+		})
+	}
+}
+
+// TestApplyDomainDeletionPolicy_DeletesWithoutTheTrustBundle covers a bundle that
+// is missing at the deletion. The API is plain HTTP inside the cluster, so the
+// domain goes: once the finalizer is released, no object is left to retry it.
+func TestApplyDomainDeletionPolicy_DeletesWithoutTheTrustBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+	srv := identityfake.NewServer(testAdminPassword)
+	t.Cleanup(srv.Close)
+	id := srv.SeedDomain("corp", "", true)
+	backend := deletingBackend(id, keystonev1alpha1.DomainDeletionPolicyDelete, keystonev1alpha1.DomainModeManage)
+	r := newBackendTestReconciler(srv, trustingKeystoneWithReadyAPI(), backend, testAdminSecret())
+
+	result, err := r.Reconcile(t.Context(), backendRequest(backend))
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.IsZero()).To(BeTrue())
+	g.Expect(srv.GetDomain(id)).To(BeNil(), "the domain is deleted")
+	expectBackendEventContaining(g, r, `Normal DomainDeleted Deleted domain "corp"`)
+	err = r.Get(t.Context(), client.ObjectKeyFromObject(backend), &keystonev1alpha1.KeystoneIdentityBackend{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "finalizer released, backend gone")
+}
+
+func TestIdentityBackendDelete_ForgetsTheTrustClient(t *testing.T) {
+	g := NewGomegaWithT(t)
+	srv := identityfake.NewServer(testAdminPassword)
+	t.Cleanup(srv.Close)
+	_, bundle := testutil.TLSServer(t)
+	id := srv.SeedDomain("corp", "", true)
+	backend := deletingBackend(id, keystonev1alpha1.DomainDeletionPolicyDelete, keystonev1alpha1.DomainModeManage)
+	ks := trustingKeystoneWithReadyAPI()
+	r := newBackendTestReconciler(srv, ks, backend, testAdminSecret(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))
+	before, err := r.keystoneTrustDoer(t.Context(), ks, backend)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	_, err = r.Reconcile(t.Context(), backendRequest(backend))
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(srv.GetDomain(id)).To(BeNil(), "the domain is deleted")
+	g.Expect(r.keystoneTrustDoer(t.Context(), ks, backend)).NotTo(BeIdenticalTo(before))
 }

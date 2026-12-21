@@ -790,6 +790,37 @@ func TestOIDCBackendDelete_UnresolvableTargetRetainsObjectsAndReleases(t *testin
 	g.Expect(err).To(HaveOccurred(), "the finalizer must be released even though the objects stay")
 }
 
+// TestOIDCBackendDelete_WithoutTheTrustBundleDeletesTheObjects covers a Keystone
+// whose bundle is gone. Its API is plain HTTP inside the cluster, so the teardown
+// removes the federation objects before it releases the finalizer.
+func TestOIDCBackendDelete_WithoutTheTrustBundleDeletesTheObjects(t *testing.T) {
+	g := NewGomegaWithT(t)
+	srv := identityfake.NewServer(testAdminPassword)
+	t.Cleanup(srv.Close)
+	srv.SeedRole("member")
+	backend := testOIDCBackend("corp-oidc", "corp")
+	ks := testKeystoneWithReadyAPI()
+	r := newBackendTestReconciler(srv, ks, backend, testAdminSecret())
+	_, err := reconcileBackendTwice(t, r, backend)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(srv.IdentityProvider("corp-oidc")).NotTo(BeNil())
+	g.Expect(r.Get(t.Context(), keystoneRequest.NamespacedName, ks)).To(Succeed())
+	ks.Spec.TrustBundleSecretRef = trustingKeystone().Spec.TrustBundleSecretRef
+	g.Expect(r.Update(t.Context(), ks)).To(Succeed())
+	g.Expect(r.Delete(t.Context(), getBackend(t, r.Client, "corp-oidc"))).To(Succeed())
+
+	result, err := r.Reconcile(t.Context(), backendRequest(backend))
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.IsZero()).To(BeTrue())
+	expectBackendEventContaining(g, r, "Normal FederationObjectsDeleted")
+	g.Expect(srv.IdentityProvider("corp-oidc")).To(BeNil())
+	g.Expect(srv.Mapping("corp-oidc-mapping")).To(BeNil())
+	g.Expect(srv.Protocol("corp-oidc", "openid")).To(BeNil())
+	err = r.Get(t.Context(), backendRequest(backend).NamespacedName, &keystonev1alpha1.KeystoneIdentityBackend{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "finalizer released, backend gone")
+}
+
 // testSAMLBackend returns a SAML backend attached to testKeystone() with one
 // IdP-gated mapping rule and one declarative group carrying a domain-scoped
 // role assignment. Status is empty — tests drive the full provisioning flow.

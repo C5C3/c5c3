@@ -410,11 +410,17 @@ func (r *KeystoneIdentityBackendReconciler) teardownFederationObjects(ctx contex
 	}
 
 	// A placed Keystone is dialled through the target API server's service
-	// proxy; an unplaced one passes a nil doer and keeps dialling the Service
-	// directly. The factory seam still wins wherever it is set, so a test
+	// proxy; an unplaced one is dialled at its Service, with the client that
+	// trusts its bundle. The factory seam still wins wherever it is set, so a test
 	// binding it to the fake identity server drives this teardown as it always
 	// did.
-	idc := r.identityClient(internalAPIURL(keystone), creds, proxy)
+	doer := proxy
+	if doer == nil {
+		if doer, err = r.keystoneTrustDoer(ctx, keystone, backend); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	idc := r.identityClient(internalAPIURL(keystone), creds, doer)
 
 	idpName := backend.EffectiveIdentityProviderName()
 	protocolID := backend.EffectiveProtocolID()
