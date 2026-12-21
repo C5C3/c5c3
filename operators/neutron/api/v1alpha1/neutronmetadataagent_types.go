@@ -26,6 +26,7 @@ const MetadataSharedSecretMirrorLabel = "neutron.openstack.c5c3.io/metadata-shar
 // spec.novaMetadata.sharedSecretRef names. The ControlPlane writes it beside the
 // shared secret it delivers to the agents on a compute cluster. An agent whose
 // Secret lacks the key verifies TLS with the CA store of its image.
+// spec.trustBundleSecretRef wins over the key.
 const MetadataAgentTrustBundleKey = "trust-bundle.crt"
 
 // +kubebuilder:object:root=true
@@ -170,6 +171,26 @@ type NeutronMetadataAgentSpec struct {
 	// spec).
 	// +optional
 	TargetClusterRef *commonv1.TargetClusterRefSpec `json:"targetClusterRef,omitempty"`
+
+	// TrustBundleSecretRef names the Secret key that holds a PEM bundle of CA
+	// certificates. The Secret lives in the agent's namespace, on the cluster its
+	// pods run on. The key defaults to ca.crt. The containers of the agent mount
+	// the bundle at /etc/c5c3/trust/ca-bundle.crt, and SSL_CERT_FILE and
+	// REQUESTS_CA_BUNDLE point at that file. A client that reads one of the two
+	// variables uses the bundle in place of the CA store of the image, so the
+	// bundle has to hold the public root certificates as well.
+	// spec.novaMetadata.caBundleSecretRef wins for the call to the Nova metadata
+	// API.
+	//
+	// A changed bundle rolls the DaemonSet. While the Secret or its key is
+	// missing, or the key holds no certificate, SecretsReady is False with reason
+	// WaitingForTrustBundle and the running pods are left alone. When omitted, the
+	// agent uses the bundle under the key trust-bundle.crt of the Secret
+	// spec.novaMetadata.sharedSecretRef names, and the CA store of its image when
+	// there is none. An agent on the cluster of its ControlPlane names the Secret
+	// <controlplane>-trust-bundle here.
+	// +optional
+	TrustBundleSecretRef *commonv1.SecretRefSpec `json:"trustBundleSecretRef,omitempty"`
 
 	// ExtraConfig provides free-form INI sections for
 	// neutron_ovn_metadata_agent.ini configuration not covered by explicit CRD

@@ -8,9 +8,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"testing"
 
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -577,6 +579,123 @@ func TestReconcileAgentSecrets_ReadsTheDeliveredKey(t *testing.T) {
 			g.Expect(res.IsZero()).To(BeTrue())
 			g.Expect(values.trustBundle).To(Equal(tc.want))
 			g.Expect(agentCondition(tc.cr, "SecretsReady").Status).To(Equal(metav1.ConditionTrue))
+		})
+	}
+}
+
+// trustingAgent is the agent fixture with a shared secret and with
+// spec.trustBundleSecretRef set to trustBundleName and no key.
+func trustingAgent() *neutronv1alpha1.NeutronMetadataAgent {
+	cr := withNovaMetadata("shared_secret")
+	cr.Spec.TrustBundleSecretRef = &commonv1.SecretRefSpec{Name: trustBundleName}
+	return cr
+}
+
+func TestReconcileAgentSecrets_ResolvesTheField(t *testing.T) {
+	_, bundle := testutil.TLSServer(t)
+	for name, cluster := range map[string]*commonv1.TargetClusterRefSpec{
+		"a local agent":               nil,
+		"an agent on another cluster": {Name: "compute-a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cr := trustingAgent()
+			cr.Spec.TargetClusterRef = cluster
+			r := newAgentTestReconciler(cr)
+			children := neutronFakeClientBuilder(deliveredSecret(nil),
+				trustBundleSecret(map[string][]byte{"ca.crt": bundle})).Build()
+
+			res, values, err := r.reconcileAgentSecrets(t.Context(), children, cr)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.IsZero()).To(BeTrue())
+			g.Expect(values.trustBundle).NotTo(BeNil())
+			g.Expect(values.trustBundle.SecretName).To(Equal(trustBundleName))
+			g.Expect(values.trustBundle.Key).To(Equal("ca.crt"))
+			g.Expect(values.trustBundle.Hash).To(HaveLen(64))
+		})
+	}
+}
+
+func TestReconcileAgentSecrets_FieldWinsOverTheDeliveredKey(t *testing.T) {
+	_, bundle := testutil.TLSServer(t)
+
+	t.Run("both hold a bundle", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cr := trustingAgent()
+		r := newAgentTestReconciler(cr, deliveredSecret(bundle), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))
+		_, values, err := r.reconcileAgentSecrets(t.Context(), r.Client, cr)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(values.trustBundle.SecretName).To(Equal(trustBundleName))
+	})
+	t.Run("the named Secret is missing", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cr := trustingAgent()
+		r := newAgentTestReconciler(cr, deliveredSecret(bundle))
+		res, values, err := r.reconcileAgentSecrets(t.Context(), r.Client, cr)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+		g.Expect(values.trustBundle).To(BeNil(), "the delivered bundle is no fallback for the field")
+	})
+}
+
+func TestReconcileAgentSecrets_WaitsForTheTrustBundle(t *testing.T) {
+	for name, secret := range unusableTrustBundles() {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cr := trustingAgent()
+			running := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "agent-config", agentSecretValues{})
+			objs := []client.Object{
+				cr, running, deliveredSecret(nil),
+				readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName), agentCentral(),
+			}
+			if secret != nil {
+				objs = append(objs, secret)
+			}
+			r := newAgentTestReconciler(objs...)
+			before := &appsv1.DaemonSet{}
+			g.Expect(r.Get(t.Context(), agentDaemonSetKey, before)).To(Succeed())
+
+			res, err := r.Reconcile(t.Context(), agentRequest)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			cond := agentCondition(getAgent(t, r.Client), "SecretsReady")
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(commontls.ReasonWaitingForTrustBundle))
+			g.Expect(cond.Message).To(ContainSubstring(trustBundleName))
+			after := &appsv1.DaemonSet{}
+			g.Expect(r.Get(t.Context(), agentDaemonSetKey, after)).To(Succeed())
+			g.Expect(after).To(Equal(before))
+		})
+	}
+}
+
+func TestReconcileAgentSecrets_ReturnsOtherReadErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, unreadable string
+		cr               *neutronv1alpha1.NeutronMetadataAgent
+	}{
+		{name: "the Secret the field names", unreadable: trustBundleName, cr: trustingAgent()},
+		{name: "the delivered Secret", unreadable: testAgentSharedSecretName, cr: withNovaMetadata("shared_secret")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			r := newAgentTestReconciler(tc.cr, deliveredSecret(nil))
+			children := interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if key.Name == tc.unreadable {
+						return errors.New("etcd is away")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			})
+
+			_, err := resolveAgentTrustBundle(t.Context(), children, tc.cr)
+
+			g.Expect(err).To(MatchError(And(
+				ContainSubstring("reading trust bundle Secret "+testNamespace+"/"+tc.unreadable+":"),
+				ContainSubstring("etcd is away"))))
 		})
 	}
 }

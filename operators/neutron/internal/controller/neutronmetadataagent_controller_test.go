@@ -449,3 +449,10 @@ func TestReconcileAgentDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.
 	g.Expect(updated.Finalizers).To(ConsistOf("foreign.example.com/keep-alive"),
 		"a completed sweep must release the remote-children finalizer and nothing else")
 }
+
+func TestAgentSecretNameExtractor_IndexesTheTrustBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	g.Expect(agentSecretNameExtractor(trustingAgent())).To(ConsistOf(testAgentSharedSecretName, trustBundleName))
+	g.Expect(agentSecretNameExtractor(withNovaMetadata("shared_secret"))).To(ConsistOf(testAgentSharedSecretName))
+}

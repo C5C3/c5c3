@@ -57,8 +57,9 @@ type agentSecretValues struct {
 // Inside spec.novaMetadata it gates on the shared secret and then on the CA
 // bundle named by caBundleSecretRef, each only while it is referenced. It then
 // gates on the broker CA bundle named by spec.messaging.tls.caBundleSecretRef
-// while that block is set, and only after every gate passes does it derive the
-// transport URL.
+// while that block is set. After those it resolves the trust bundle, which it
+// waits for only while spec.trustBundleSecretRef names it, and only after every
+// gate passes does it derive the transport URL.
 //
 // The Secrets are read and written through the children client: they are
 // materialised beside the pods that consume them.
@@ -120,8 +121,9 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 	}
 
 	var err error
-	if values.trustBundle, err = deliveredTrustBundle(ctx, children, cr); err != nil {
-		return ctrl.Result{}, values, err
+	if values.trustBundle, err = resolveAgentTrustBundle(ctx, children, cr); err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&cr.Status.Conditions, cr.Generation, "SecretsReady", err)
+		return res, values, err
 	}
 
 	// A rotated shared secret has to reach the running pods too: the agent
@@ -169,14 +171,20 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 	return ctrl.Result{}, values, nil
 }
 
-// deliveredTrustBundle returns the trust bundle the Secret
+// resolveAgentTrustBundle returns the trust bundle the agent's containers mount,
+// or nil when the agent has none. spec.trustBundleSecretRef decides whenever it is
+// set, and a bundle it names that is not there is
+// commontls.ErrTrustBundleUnavailable. Otherwise the bundle is the one the Secret
 // spec.novaMetadata.sharedSecretRef names carries under
-// neutronv1alpha1.MetadataAgentTrustBundleKey, or nil when it carries none. A
-// Secret without a usable value there is no wait: the key is optional, and the
-// shared secret beside it is all the agent needs to start.
-func deliveredTrustBundle(ctx context.Context, children client.Reader,
+// neutronv1alpha1.MetadataAgentTrustBundleKey. That key is optional, so a Secret
+// without a usable value there means no bundle rather than a wait.
+func resolveAgentTrustBundle(ctx context.Context, children client.Reader,
 	cr *neutronv1alpha1.NeutronMetadataAgent,
 ) (*commontls.TrustBundle, error) {
+	if cr.Spec.TrustBundleSecretRef != nil {
+		trust, _, err := commontls.ResolveTrustBundle(ctx, children, cr.Namespace, cr.Spec.TrustBundleSecretRef)
+		return trust, err
+	}
 	ref := agentSharedSecretRef(cr)
 	if ref == nil {
 		return nil, nil
