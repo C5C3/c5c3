@@ -46,7 +46,7 @@ describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Materializes the `rabbit://` URL into the derived `{name}-transport-url` Secret, digests it, and resolves the broker port the NetworkPolicy step opens; reports through `SecretsReady` | `SecretsReady` |
 | Backends | Renders every attached, credential-ready `CinderBackend` into its own content-hashed Secret and sweeps the base names nothing projects anymore. Waiting states never short-circuit the pipeline: with no backends, this step returns zero so later steps run; the `VolumeServices` step reports `VolumeServicesReady=False` with reason `NoBackends`. A backend's status flip re-enqueues through the watch | `BackendsReady` |
@@ -60,7 +60,7 @@ describes that pattern in full.
 | Deployment | Ensures the API Deployment, its Service (port 8776) and the PDB, and stamps `status.endpoint` once every replica runs the current pod template. Until then it reports `WaitingForDeployment`, or `ProgressDeadlineExceeded` for a rollout that stalled behind available old pods, and requeues after 10 s. Mid-upgrade it flips the `RollingUpdate` phase to `Contracting` once the rollout has fully converged | `DeploymentReady` |
 | DBPurge | Projects the `{name}-db-purge` CronJob and reports the newest terminal run it spawned. It runs before the parallel group rather than inside it, because it needs only the rendered config the Config step produced | `DBPurgeReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache | `CinderAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `CinderAPIReady` |
 | HPA | Creates and deletes the HorizontalPodAutoscaler of the API Deployment | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscalers of the API, scheduler, volume and backup Deployments through the shared VPA flow; a detached backend or a removed backup target loses its VPA with its Deployment | `VPAReady` |
 
@@ -92,7 +92,7 @@ and must not depool a Cinder whose API serves fine.
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMessagingCredentials`, `ConfigError` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMessagingCredentials`, `ConfigError`, `WaitingForTrustBundle` |
 | `BackendsReady` | `AllBackendsProjected`, `NoBackends` | `WaitingForBackends` |
 | `BackupBackendReady` | `BackupBackendProjected`, `NoBackupBackend` | `WaitingForBackupBackend`, `MultipleBackupBackends` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `ImageReleaseMismatch`, `DBSyncFailed`, `DBSyncInProgress`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
@@ -100,7 +100,7 @@ and must not depool a Cinder whose API serves fine.
 | `VolumeServicesReady` | `AllVolumeServicesReady` | `NoBackends`, `WaitingForVolumeServices`, `ServiceRemoveJobFailed` |
 | `BackupServiceReady` | `BackupServiceReady`, `BackupNotConfigured` | `WaitingForBackupService` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment`, `ProgressDeadlineExceeded` |
-| `CinderAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
+| `CinderAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
 | `HPAReady` | `HPAReady`, `HPANotRequired` | errors propagate |
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | errors propagate |
@@ -388,6 +388,25 @@ The projection Secrets of a backend or backup target this Cinder no longer
 projects are swept whole by the Backends and BackupBackend steps, with no
 history, since they name an export the Cinder no longer serves.
 
+## Trust bundle
+
+`spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
+What a container gets from it is the same for every service; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle).
+
+The Secrets step reads the bundle on the cluster of the pods, behind the
+credential gates, and hands it to the API, scheduler, volume and backup steps,
+whose pod templates carry its hash. A missing bundle sets `SecretsReady=False`
+with the reason `WaitingForTrustBundle`, requeues after 15 s and ends the pass,
+so the running pods keep their template. Jobs and CronJobs mount the bundle
+without the hash.
+
+The health check of a Cinder without `spec.targetClusterRef` uses a client that
+trusts the bundle and no other root. `TrustClients` on the reconciler holds one
+client per CR and replaces it when the bundle changes. The pass that releases
+the finalizer drops it. A bundle that is gone when the health check runs sets
+`CinderAPIReady=False` with the same reason.
+
 ## Requeue semantics
 
 | Interval | Constant | Used by |
@@ -419,13 +438,13 @@ Beyond the owned set it watches:
 
 - Secrets, mapped to the Cinder CRs that reference them by name through the
   `spec.secretRefs.name` field index (the union of
-  `spec.database.secretRef.name`, `spec.serviceUser.secretRef.name` and
-  `spec.messaging.secretRef.name`) or own them through an owner reference, and
-  to the parent Cinder of every `CinderBackend` whose key Secret they are,
-  through the CinderBackend `spec.secretRefs.name` field index
-  (`spec.rbd.keySecretRef.name`), and to the parent Cinder of the
-  `CinderBackupBackend` whose key Secret they are, through the
-  CinderBackupBackend `spec.secretRefs.name` field index
+  `spec.database.secretRef.name`, `spec.serviceUser.secretRef.name`,
+  `spec.messaging.secretRef.name` and `spec.trustBundleSecretRef.name`) or own
+  them through an owner reference, and to the parent Cinder of every
+  `CinderBackend` whose key Secret they are, through the CinderBackend
+  `spec.secretRefs.name` field index (`spec.rbd.keySecretRef.name`), and to the
+  parent Cinder of the `CinderBackupBackend` whose key Secret they are, through
+  the CinderBackupBackend `spec.secretRefs.name` field index
   (`spec.rbd.keySecretRef.name`). A Secret an RBD backend references therefore
   enqueues the backend's parent, so a rotated key re-renders the backend's
   Secret and rolls its volume service and the backup service; a Secret an RBD

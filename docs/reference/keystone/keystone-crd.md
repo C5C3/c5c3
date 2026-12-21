@@ -164,6 +164,7 @@ status:
 | `plugins` | `[]PluginSpec` | No | `nil` | Service plugins/drivers to configure. |
 | `policyOverrides` | [`*PolicySpec`](#policyspec) | No | `nil` | Custom oslo.policy rules. |
 | `secretStoreRef` | [`*SecretStoreRefSpec`](#secretstorerefspec) | No | `nil` | Selects the External Secrets store this Keystone routes its ExternalSecrets and backup PushSecrets through. When omitted, the shared cluster-scoped `ClusterSecretStore` named `openbao-cluster-store` is used, so existing deployments are unchanged. Set to a namespaced `SecretStore` in this Keystone's own namespace to reach OpenBao as a per-tenant identity. Normally projected from the owning ControlPlane rather than set here. |
+| `trustBundleSecretRef` | [`*SecretRefSpec`](#secretrefspec) | No | — | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The API pods and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](#trust-bundle) |
 | `targetClusterRef` | `*TargetClusterRefSpec` | No | — | Names the registered target cluster that receives this Keystone's children: the Deployment, the ConfigMaps, the Secrets, and the database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted, the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md). |
 | `autoscaling` | [`*AutoscalingSpec`](#autoscalingspec) | No | `nil` | Horizontal pod autoscaling configuration. When set, an HPA is created targeting the `{name}` Deployment. When removed, the HPA is deleted. |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](#poddisruptionbudgetspec) | No | `nil` | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound. |
@@ -2151,6 +2152,60 @@ expires (`[cache] expiration_time`, 600 s by default).
 | --- | --- | --- | --- |
 | `name` | `string` | Yes | Name of the Kubernetes Secret. Must be a non-empty DNS-1123 subdomain (`MinLength=1` plus `Pattern=^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`). Tightening the shared type rejects an empty Secret name on every consumer (database/admin/messaging/TLS refs). |
 | `key` | `string` | No | Key within the Secret's data. |
+
+### Trust bundle
+
+`spec.trustBundleSecretRef` is a [`SecretRefSpec`](#secretrefspec) on every
+service resource: Keystone, Glance, Placement, Barbican, Neutron, Cinder, Nova,
+Horizon and the
+[NeutronMetadataAgent](../neutron/neutron-metadata-agent-crd.md#the-trust-bundle).
+It names a Secret with a PEM bundle of CA certificates, in the namespace and on
+the cluster the pods run in. An empty `key` reads `ca.crt`. A
+[ControlPlane](../c5c3/controlplane-crd.md#certificateauthorityspec) sets the
+field on every service it creates, to the Secret `{controlplane}-trust-bundle`.
+
+Without the field nothing changes: a container verifies TLS peers with the trust
+stores of its image. With the field the operator adds this to every container
+and init container of the resource:
+
+| What | Value |
+| --- | --- |
+| Volume | `trust-bundle`, the key as one read-only file with mode `0444` |
+| Mount | `/etc/c5c3/trust/ca-bundle.crt` |
+| `SSL_CERT_FILE` | that path. OpenSSL and Python's `ssl` module read it |
+| `REQUESTS_CA_BUNDLE` | that path. `requests` reads it, and so does every OpenStack client built on it |
+
+A container that sets one of the two variables itself keeps its own value.
+
+The variables replace the trust stores of the image for the clients that read
+them, so the bundle has to hold the public roots too when a service calls
+publicly signed endpoints. The bundle of a ControlPlane holds them. A file that
+another field names for one connection still wins there: a database or broker
+CA, a `cafile` or `ca_certs_file` in the rendered configuration. A client that
+reads neither variable is not covered, `httplib2` for example.
+
+A process keeps the certificates it has loaded, so a changed bundle needs new
+pods. The pod template of each Deployment and DaemonSet carries the SHA-256 of
+the bundle as `cobaltcore.c5c3.io/trust-bundle-hash`, and a change rolls the
+pods. The pods of Jobs and CronJobs mount the bundle without the annotation, so
+a changed bundle runs no finished Job again; the next run of a CronJob reads the
+current file. Setting or removing the field does change the pod template of a
+Job, and the database Jobs of the current release, which are idempotent, run
+once more.
+
+While the Secret or its key is missing, or the value holds no PEM certificate,
+`SecretsReady` is `False` with the reason `WaitingForTrustBundle` and the
+operator looks again after 15 seconds. A PEM block of another type, such as a
+private key, stops the pass in the same way, because every pod gets a copy of the
+whole value. So does a malformed block, whose type cannot be told. Files joined
+without a line break between them make one. The pass ends there, so the running
+pods keep their template. The operator watches the Secret and reacts to a change
+without waiting for that interval.
+
+The operator's own calls to the service, the health check first of all, trust
+the same bundle. They read it from the cluster of the resource. A service with
+`spec.targetClusterRef` is probed through the API server of its cluster, whose
+credentials bring their own CA.
 
 ### SecretStoreRefSpec
 

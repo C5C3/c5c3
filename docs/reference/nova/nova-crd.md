@@ -54,6 +54,7 @@ Suspended (`.spec.suspend`) and Age.
 | `logging` | `LoggingSpec` | no | oslo.log derivation: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook to `text`/`INFO`/`debug: false` |
 | `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for options with no dedicated field. See [extraConfig](#extraconfig) |
 | `secretStoreRef` | `SecretStoreRefSpec` | no | Selects the External Secrets store `SecretsReady` is resolved against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used |
+| `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The pods of all five Deployments and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. It also travels to the computes, as the key `trust-bundle.crt` of the [compute contract](#compute-contract). See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
 | `targetClusterRef` | `TargetClusterRefSpec` | no | Names the registered target cluster that receives this Nova's children: the five Deployments, the Services, the ConfigMaps, the Secrets, the Jobs, the CronJob and the database CRs. The CR itself does not move, and neither do its status, its finalizers or the webhooks that admit it. Immutable (two CEL transition rules, mirrored by the webhook): adding, removing or renaming it strands the children on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Nova. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the `spec.dbArchive` CronJob included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `spec.dbArchive.suspend` pauses the archive CronJob only, while the rest of the CR keeps reconciling. See [Suspension](./nova-reconciler.md#suspension). |
 
@@ -692,12 +693,19 @@ would break that mount on every rotation.
 | `metadata_proxy_shared_secret` | The value the Neutron metadata agent signs proxied requests with |
 | `cell_name` | `cell1`, the single real cell the `db-sync` Job maps |
 | `ca.crt` | The broker's CA bundle, only while `spec.messaging.tls` is set |
+| `trust-bundle.crt` | The bundle [`spec.trustBundleSecretRef`](../keystone/keystone-crd.md#trust-bundle) names, only while the field is set |
 
 [The remote contract](#the-remote-contract) can carry one key more,
 `endpoint-ca.crt`. This Secret never does. Its catalog rows name in-cluster
 Services over plain HTTP. Its `auth_url` is `spec.keystoneEndpoint`, and a URL
-that uses `https` is verified against the system trust store of the image,
-unless the pool names a bundle of its own.
+that uses `https` is verified against `trust-bundle.crt`, or against the system
+trust store of the image without that key. A pool that names a bundle of its own
+uses that one.
+
+`trust-bundle.crt` is the general trust store of the compute pods, and no option
+of the fragment names it. The pods mount it like the control plane does and
+point `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` at it. The ControlPlane also reads the
+key to hand the bundle to the metadata agents of the compute cluster.
 
 The fragment carries `[DEFAULT]` (`use_stderr`, `debug`),
 `[keystone_authtoken]`, `[service_user]`, `[placement]`, `[neutron]`,
@@ -779,11 +787,11 @@ dials the addresses it carries.
 
 ![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
-The remote contract carries the same six keys, and a seventh, `endpoint-ca.crt`,
+The remote contract carries the same keys, and one more, `endpoint-ca.crt`,
 while `spec.remoteCompute.endpointCABundleSecretRef` is set. `password`,
-`metadata_proxy_shared_secret`, `cell_name` and `ca.crt` hold the same values,
-and the fragment has the same sections and the same mount path. It differs in
-five places:
+`metadata_proxy_shared_secret`, `cell_name`, `ca.crt` and `trust-bundle.crt`
+hold the same values, and the fragment has the same sections and the same mount
+path. It differs in five places:
 
 | Difference | In-cluster contract | Remote contract |
 | --- | --- | --- |

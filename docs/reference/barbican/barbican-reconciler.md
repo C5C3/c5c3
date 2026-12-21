@@ -50,7 +50,7 @@ describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the selected External Secrets store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected External Secrets store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | SecretStores | Aggregates the attached, credential-ready `BarbicanSecretStore`s into the secret-store sections of `barbican.conf`, records what it projected, and resolves the OpenBao egress hosts | `SecretStoresReady` |
 | NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS, database, Keystone, cache, and OpenBao egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
@@ -59,7 +59,7 @@ describes that pattern in full.
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, promotes `installedRelease`, then runs the `{name}-db-index` Job that builds the list-query indexes | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, Service (port 9311), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` once every replica runs the current pod template (`deployment.RolledOut`); until then `DeploymentReady` stays `False` with `WaitingForDeployment`. It creates nothing while the projection is invalid | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. It renders no request timeout, since barbican answers short JSON requests and the gateway implementation's default is the right cap | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/healthcheck` app through the shared TTL probe cache. The paste composite routes that path outside the authtoken pipeline, so a 2xx means the WSGI app serves requests without a token or a database round trip | `BarbicanAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/healthcheck` app through the shared TTL probe cache. The paste composite routes that path outside the authtoken pipeline, so a 2xx means the WSGI app serves requests without a token or a database round trip. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `BarbicanAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 
@@ -112,12 +112,12 @@ all ten conditions current and true gives `ReconcileError`; see
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError`, `WaitingForTrustBundle` |
 | `SecretStoresReady` | `AllStoresProjected` | `NoDefaultSecretStore`, `MultipleOpenBaoStores`, `WaitingForSecretStores` |
 | `DBCleanReady` | `DBCleanScheduled`, `DBCleanSuspended` | `DBCleanJobFailed`, `DBCleanBlocked`, `WaitingForSecretStores` |
 | `DatabaseReady` | `DatabaseSynced` | `WaitingForSecretStores`, `WaitingForDatabase`, `DBSyncInProgress`, `DBSyncFailed`, `DBIndexInProgress`, `DBIndexFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, plus the shared cluster-gate reason the provisioning flow sets while the referenced MariaDB is unavailable |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForSecretStores`, `WaitingForDeployment` |
-| `BarbicanAPIReady` | `APIHealthy` | `APIUnhealthy`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, plus the shared pre-endpoint wait the probe flow sets before `status.endpoint` is stamped |
+| `BarbicanAPIReady` | `APIHealthy` | `APIUnhealthy`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle`, plus the shared pre-endpoint wait the probe flow sets before `status.endpoint` is stamped |
 | `HPAReady` | `HPAReady`, `HPANotRequired` | — (errors propagate) |
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
@@ -378,13 +378,35 @@ dropped or renamed column) needs the API drained before the upgrade;
 `DatabaseReady` goes True the moment both Jobs complete and reports nothing about
 the rollout that follows.
 
+## Trust bundle
+
+`spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
+What a container gets from it is the same for every service; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle).
+
+The Secrets step reads the bundle on the cluster of the pods, behind the
+credential gates, and hands it to the Deployment step, whose pod template
+carries its hash. A missing bundle sets `SecretsReady=False` with the reason
+`WaitingForTrustBundle`, requeues after 15 s and ends the pass, so the running
+pods keep their template. Jobs and CronJobs mount the bundle without the
+hash.
+
+The health check of a Barbican without `spec.targetClusterRef` uses a client
+that trusts the bundle and no other root. `TrustClients` on the reconciler holds
+one client per CR and replaces it when the bundle changes. The pass that
+releases the finalizer drops it. A bundle that is gone when the health check
+runs sets `BarbicanAPIReady=False` with the same reason.
+
+The vault plugin of a store that names a CA bundle keeps verifying OpenBao with
+that file.
+
 ## Requeue semantics
 
 | Interval | Used by |
 | --- | --- |
 | 5s | The `{name}-db-index` Job wait |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
+| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
 | 30s | MariaDB and db-sync database wait, the finalizer hold on the pass that issued a MariaDB Delete, and every other waiting or failure state of the store controller |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 | 15m | Store credential revalidation: every pass for a brownfield store, and for a managed store whose secret ID has no TTL and therefore no refresh timer |
@@ -464,13 +486,14 @@ filtered out, so a status write does not re-wake the controller.
 Beyond the owned set it watches:
 
 - **Secrets**, mapped to the Barbican CRs that reference them. One field index
-  holds the deduplicated union of `spec.serviceUser.secretRef.name` and
-  `spec.database.secretRef.name`; a second holds the AppRole credentials and CA
-  bundle Secrets a brownfield store references, so a rotated store credential
-  re-renders the config through the store's parent. A managed store indexes under
-  nothing there, since it references no Secret by name. ESO-managed Secrets are
-  owned by the ExternalSecret controller, so an owner-reference watch alone would
-  never match them.
+  holds the deduplicated union of `spec.serviceUser.secretRef.name`,
+  `spec.database.secretRef.name` and `spec.trustBundleSecretRef.name`; a second
+  holds the AppRole credentials and CA bundle Secrets a brownfield store
+  references, so a rotated store credential re-renders the config through the
+  store's parent. A managed store indexes under nothing there, since it
+  references no Secret by name. ESO-managed Secrets are owned by the
+  ExternalSecret controller, so an owner-reference watch alone would never match
+  them.
 - **BarbicanSecretStores**, mapped to their parent, without a generation
   predicate: the status transitions are the signal. `CredentialsReady` turning
   True triggers projection and a `DeletionTimestamp` triggers de-projection.
