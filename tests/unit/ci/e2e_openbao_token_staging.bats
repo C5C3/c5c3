@@ -33,7 +33,7 @@ KILLED_EXEC_ERROR="ERROR: $STAGING_ERROR: the exec exited 137."
 UNPROVEN_EXEC_ERROR="ERROR: $STAGING_ERROR: the exec exited 1 and the pod is not known to be down."
 RUNNING_READ="-o jsonpath='{.status.containerStatuses[*].state.running}'"
 RUNNING_STATE='{"startedAt":"2026-11-01T18:58:59Z"}'
-EXPECTED_SITES=8
+EXPECTED_SITES=9
 TOKEN='token0123'
 
 # ---------------------------------------------------------------------------

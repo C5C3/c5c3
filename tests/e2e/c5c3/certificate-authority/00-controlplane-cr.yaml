@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# ControlPlane fixture for the certificate-authority E2E test.
+#
+# A Keystone-only managed plane without spec.certificateAuthority, so the
+# operator creates the internal CA. The suite patches the block in later. The
+# Minimal sizing profile sizes the backing services (single replica, small
+# volume) so the plane schedules on one node beside the full-chain suite's
+# stack.
+#
+# The name is the quick start's, so the objects the suite reads are the ones
+# docs/guides/use-your-own-certificate-authority.md names:
+# controlplane-internal-ca, controlplane-trust-bundle, controlplane-keystone.
+#
+# The CR carries NO metadata.namespace. Chainsaw runs the suite in its own
+# ephemeral namespace and the test applies this CR into it: the webhook admits
+# one ControlPlane per namespace, and the canonical
+# openstack/controlplane-keystone belongs to the full-chain suite. For the same
+# reason it sets neither a gateway nor a secretStoreRef, as in ../healthcheck/.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane
+spec:
+  openStackRelease: "2026.1"
+  region: RegionOne
+  infrastructure:
+    database:
+      clusterRef:
+        name: openstack-db
+      database: keystone
+      secretRef:
+        name: keystone-db
+    cache:
+      clusterRef:
+        name: openstack-memcached
+      backend: dogpile.cache.pymemcache
+  services:
+    keystone: {}
+  sizing:
+    profile: Minimal
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: keystone-admin
+        key: password
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven

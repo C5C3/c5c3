@@ -1,0 +1,563 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for the certificate authority of a ControlPlane
+# (spec.certificateAuthority). It brings up a Keystone-only plane without the
+# block and calls HTTPS endpoints from inside controlplane-keystone, with the
+# environment the keystone-operator gave the pod:
+#
+#   1. The operator creates the internal CA: CertificateAuthorityReady is True,
+#      the Issuer controlplane-internal-ca is Ready, and the status names it.
+#   2. Every container of the Keystone Deployment and of the finished db-sync
+#      Job has SSL_CERT_FILE and REQUESTS_CA_BUNDLE on the mounted bundle.
+#   3. The bundle in the pod holds the public roots and the internal CA.
+#   4. urllib, requests and keystoneauth1 trust an endpoint the internal CA
+#      signed.
+#   5. They refuse an endpoint from a CA outside the bundle, and trust it once
+#      additionalTrustBundleSecretRefs names a Secret with that CA.
+#   6. After a change of issuerRef the bundle holds the old and the new CA:
+#      the endpoint of the internal CA and one of the named issuer both answer,
+#      and the status gives the old anchor a retiresAt.
+#   7. An issuerRef that names nothing reports IssuerNotFound and leaves the
+#      bundle and the Keystone pods alone.
+#
+# clients.py makes every call and prints one line per client. The checks compare
+# its stdout alone and print its stderr on a failure.
+#
+# ── Its own ControlPlane, and the two seeds it needs ─────────────────────────
+# Like healthcheck, the suite brings up its plane in chainsaw's ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. It seeds
+# the per-CR admin password and the database-engine role with the scripts
+# deploy-infra runs. The named issuer is a ClusterIssuer, so its CA Secret lives
+# in the namespace cert-manager; its name carries the ephemeral namespace, and
+# finally deletes it.
+#
+# ── Presence guard ───────────────────────────────────────────────────────────
+# Mirrors the sibling c5c3 suites. The e2e-operator c5c3 matrix leg runs this
+# whole directory on a cluster carrying the stack's CRDs but none of its
+# operators, so the guard prints a SKIP line and exits 0 there.
+# E2E_REQUIRE_CONTROLPLANE_STACK=true flips the guard from SKIP to a hard
+# failure on the e2e-controlplane job, which IS meant to carry the stack.
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: c5c3-certificate-authority
+spec:
+  # A Keystone-only bring-up, two rollouts of Keystone, and a bounded teardown.
+  # cleanup covers the operators' bounded stall breakers on the failure path, as
+  # in healthcheck.
+  timeouts:
+    assert: 5m
+    exec: 40m
+    cleanup: 15m
+  steps:
+  - try:
+    - script:
+        timeout: 40m
+        # Chainsaw defaults to `sh`, which rejects `set -o pipefail`.
+        shell: bash
+        content: |
+          set -euo pipefail
+
+          CP_NS="${NAMESPACE}"
+          CP_NAME="controlplane"
+          KEYSTONE_CR="${CP_NAME}-keystone"
+          INTERNAL_CA="${CP_NAME}-internal-ca"
+          BUNDLE="${CP_NAME}-trust-bundle"
+          BUNDLE_FILE="/etc/c5c3/trust/ca-bundle.crt"
+          HASH_ANNOTATION="cobaltcore.c5c3.io/trust-bundle-hash"
+          NAMED_CA="${NAMESPACE}-named-ca"
+          TOKEN_FILE="/tmp/.bao-token-${NAMESPACE}"
+
+          REQUIRE_STACK="${E2E_REQUIRE_CONTROLPLANE_STACK:-false}"
+          skip_or_fail() { # <reason...>
+            if [ "${REQUIRE_STACK}" = "true" ]; then
+              echo "ERROR: $*"
+              echo "       E2E_REQUIRE_CONTROLPLANE_STACK=true — the ControlPlane"
+              echo "       stack is required on this job, so this is a hard failure."
+              exit 1
+            fi
+            echo "SKIP: $*"
+            exit 0
+          }
+
+          # ── Presence guard ────────────────────────────────────────────────
+          missing=""
+          for crd in \
+            controlplanes.c5c3.io \
+            keystones.keystone.openstack.c5c3.io \
+            mariadbs.k8s.mariadb.com \
+            memcacheds.memcached.c5c3.io \
+            applicationcredentials.openstack.k-orc.cloud \
+            users.openstack.k-orc.cloud \
+            projects.openstack.k-orc.cloud \
+            roles.openstack.k-orc.cloud \
+            roleassignments.openstack.k-orc.cloud \
+            services.openstack.k-orc.cloud \
+            endpoints.openstack.k-orc.cloud \
+            domains.openstack.k-orc.cloud \
+            regions.openstack.k-orc.cloud \
+            externalsecrets.external-secrets.io \
+            pushsecrets.external-secrets.io \
+            secretstores.external-secrets.io \
+            certificates.cert-manager.io \
+            issuers.cert-manager.io \
+            clusterissuers.cert-manager.io; do
+            if ! kubectl get crd "$crd" >/dev/null 2>&1; then
+              missing="${missing} ${crd}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            skip_or_fail "required CRDs not present:${missing}"
+          fi
+          if ! kubectl get clustersecretstore openbao-cluster-store >/dev/null 2>&1; then
+            skip_or_fail "openbao-cluster-store ClusterSecretStore not present."
+          fi
+          if ! kubectl get pod openbao-0 -n shared-services >/dev/null 2>&1; then
+            skip_or_fail "shared-services/openbao-0 not present."
+          fi
+          # The CRDs alone do not prove the stack: the e2e-operator (c5c3) leg
+          # installs them without the sibling operators. The probe captures via
+          # command substitution and retries, so a transient apiserver error is
+          # not read as "no pods".
+          operator_running() { # <app.kubernetes.io/name label value>
+            local pods
+            for _ in 1 2 3 4 5; do
+              if pods="$(kubectl get pods -A -l "app.kubernetes.io/name=$1" --no-headers 2>/dev/null)" \
+                && [ -n "${pods}" ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          if ! operator_running keystone-operator; then
+            skip_or_fail "no keystone-operator is running; the cluster carries the stack's CRDs only."
+          fi
+          if ! operator_running c5c3-operator; then
+            skip_or_fail "no c5c3-operator is running."
+          fi
+
+          # The root token stays out of argv, as in keystone-service: it is
+          # staged once on stdin under a per-namespace path, and only that path
+          # and the token's length travel on the command line. The export
+          # stays, because the two deploy/bases/shared-openbao/bootstrap scripts below read
+          # the token from their environment.
+          export BAO_TOKEN
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')"
+          if [ -z "${BAO_TOKEN}" ] || [ "${BAO_TOKEN}" = "null" ]; then
+            skip_or_fail "could not extract the OpenBao root token."
+          fi
+          # The shell stays alive until cat ends: containerd closes an exec's stdin on
+          # the first EOF of its stdout or stderr, so a last command that redirects
+          # stdout can lose the token (#1580). Exit 1 can mean a refused exec, a stream
+          # lost mid-exec or an API error, so it SKIPs only when a read of the pod
+          # succeeds and shows no running container. Every other failure stops the
+          # suite: exit 3 is a short file, and any other code is the remote exit of a
+          # pod that took the exec, such as 137 for a container killed with the token
+          # in flight.
+          stage_rc=0
+          printf '%s' "${BAO_TOKEN}" | kubectl exec -i -n shared-services openbao-0 -- \
+            sh -c 'umask 077; cat > "$1"; [ "$(wc -c < "$1")" -eq "$2" ] || exit 3' _ "${TOKEN_FILE}" "${#BAO_TOKEN}" || stage_rc=$?
+          case "${stage_rc}" in
+            0) ;;
+            1)
+              if ! bao_running="$(kubectl get pod openbao-0 -n shared-services -o jsonpath='{.status.containerStatuses[*].state.running}')" \
+                || [ -n "${bao_running}" ]; then
+                echo "ERROR: could not stage the OpenBao root token in openbao-0: the exec exited 1 and the pod is not known to be down."
+                exit 1
+              fi
+              skip_or_fail "could not stage the OpenBao root token in openbao-0."
+              ;;
+            3) echo "ERROR: could not stage the OpenBao root token in openbao-0: the staged file has the wrong size."; exit 1 ;;
+            *) echo "ERROR: could not stage the OpenBao root token in openbao-0: the exec exited ${stage_rc}."; exit 1 ;;
+          esac
+          bao_exec() {
+            kubectl exec -n shared-services openbao-0 -- \
+              env BAO_ADDR=https://127.0.0.1:8200 \
+              VAULT_CACERT=/openbao/tls/ca.crt \
+              VAULT_CLIENT_CERT=/openbao/client-tls/tls.crt \
+              VAULT_CLIENT_KEY=/openbao/client-tls/tls.key \
+              BAO_TOKEN_FILE="${TOKEN_FILE}" \
+              sh -c 'BAO_TOKEN="$(cat "${BAO_TOKEN_FILE}")"; export BAO_TOKEN; exec "$@"' _ "$@"
+          }
+          # bao read exits 2 on every failure and prints "No value found at" for
+          # a missing role alone. A failed read says nothing about the role, so
+          # it stops the suite in its own words.
+          if ! role_read="$(bao_exec bao read auth/kubernetes/management/role/eso-tenant 2>&1)"; then
+            if ! grep -q 'No value found at' <<<"${role_read}"; then
+              echo "ERROR: could not read the eso-tenant OpenBao auth role:"
+              echo "${role_read}"
+              exit 1
+            fi
+            skip_or_fail "the eso-tenant OpenBao auth role is not configured."
+          fi
+          echo "OK: prerequisites present — running the certificate-authority suite."
+
+          # ── Helpers ───────────────────────────────────────────────────────
+          # Explicit polls rather than `kubectl wait`, so a condition or an
+          # object that is briefly absent retries instead of erroring out, and
+          # the failure names the last observed status.
+          wait_condition() { # <resource> <name> <namespace> <conditionType> <expected> <timeoutSeconds>
+            local res="$1" name="$2" ns="$3" ctype="$4" want="$5" timeout="$6"
+            local deadline status
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              status="$(kubectl get "${res}" "${name}" -n "${ns}" \
+                -o "jsonpath={.status.conditions[?(@.type=='${ctype}')].status}" 2>/dev/null || true)"
+              if [ "${status}" = "${want}" ]; then
+                echo "OK: ${res}/${name} ${ctype}=${want}"
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "ERROR: ${res}/${name} ${ctype} not ${want} within ${timeout}s (last: '${status:-<none>}')"
+                kubectl get "${res}" "${name}" -n "${ns}" \
+                  -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
+                return 1
+              fi
+              sleep 5
+            done
+          }
+          wait_cp_condition() { # <conditionType> <timeoutSeconds>
+            wait_condition controlplane "${CP_NAME}" "${CP_NS}" "$1" True "$2"
+          }
+          cp_status() { # <jq expression on .status>
+            kubectl get controlplane "${CP_NAME}" -n "${CP_NS}" -o json | jq -c ".status | $1"
+          }
+          issuer_is() { # <kind> <name>
+            [ "$(cp_status '.certificateAuthority.issuerRef | {kind, name}')" = "{\"kind\":\"$1\",\"name\":\"$2\"}" ]
+          }
+          assert_eq() { # <description> <expected> <actual>
+            if [ "$2" != "$3" ]; then
+              echo "FAIL: $1: expected '$2', got '$3'"
+              exit 1
+            fi
+            echo "OK: $1"
+          }
+          # wait_until <description> <timeoutSeconds> <command...> polls the
+          # command until it succeeds, and prints its last output when it never
+          # does.
+          wait_until() {
+            local what="$1" timeout="$2" deadline out
+            shift 2
+            deadline=$(( $(date +%s) + timeout ))
+            until out="$("$@" 2>&1)"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${what}: not within ${timeout}s. Last output:"
+                printf '%s\n' "${out}"
+                exit 1
+              fi
+              sleep 3
+            done
+            echo "OK: ${what}"
+          }
+          # bundle_hash prints the SHA-256 of the bundle in the Secret, which is
+          # the value the keystone-operator writes on its pod template.
+          bundle_hash() {
+            kubectl get secret "${BUNDLE}" -n "${CP_NS}" -o json \
+              | jq -r '.data["ca.crt"]' | base64 -d | sha256sum | cut -d' ' -f1
+          }
+          template_hash() {
+            kubectl get deployment "${KEYSTONE_CR}" -n "${CP_NS}" -o json \
+              | jq -r --arg a "${HASH_ANNOTATION}" '.spec.template.metadata.annotations[$a] // ""'
+          }
+          # keystone_pod prints a Keystone API pod of the current bundle, and
+          # fails while the Deployment has a pod of an earlier one or one that is
+          # not ready: kubectl exec on the Deployment could pick that pod. Job
+          # pods carry the same labels, so the ReplicaSet owner tells them apart.
+          keystone_pod() {
+            kubectl get pods -n "${CP_NS}" -l "app.kubernetes.io/instance=${KEYSTONE_CR}" -o json \
+              | jq -er --arg a "${HASH_ANNOTATION}" --arg want "$(bundle_hash)" '
+                  [.items[] | select(any(.metadata.ownerReferences[]?; .kind == "ReplicaSet"))]
+                  | if length > 0 and all(.[];
+                        .metadata.annotations[$a] == $want
+                        and .metadata.deletionTimestamp == null
+                        and any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+                    then .[0].metadata.name
+                    else error("the Keystone pods do not run the bundle \($want) yet") end'
+          }
+          # A failed read is no change. Inside the test command its exit status
+          # would be lost, and the hash of the empty input would count as one.
+          bundle_changed() { # <hash before>
+            local now
+            now="$(bundle_hash)" && [ "${now}" != "$1" ]
+          }
+          # wait_bundle_rollout <hash before> waits until the ControlPlane has
+          # written another bundle and the Keystone pods run it.
+          wait_bundle_rollout() {
+            wait_until "the trust bundle changed" 300 bundle_changed "$1"
+            wait_until "every Keystone pod runs the new bundle" 600 keystone_pod
+          }
+          # make_ca <namespace> <name> <issuer kind> creates a CA of its own and
+          # an issuer that signs with it.
+          make_ca() {
+            kubectl apply -f - <<MANIFEST
+          apiVersion: cert-manager.io/v1
+          kind: Issuer
+          metadata:
+            name: $2-root
+            namespace: $1
+          spec:
+            selfSigned: {}
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: $2
+            namespace: $1
+          spec:
+            isCA: true
+            commonName: $2
+            secretName: $2
+            issuerRef:
+              name: $2-root
+              kind: Issuer
+              group: cert-manager.io
+          ---
+          apiVersion: cert-manager.io/v1
+          kind: $3
+          metadata:
+            name: $2
+            namespace: $1
+          spec:
+            ca:
+              secretName: $2
+          MANIFEST
+            wait_condition certificate "$2" "$1" Ready True 120
+            wait_condition "$(tr '[:upper:]' '[:lower:]' <<<"$3")" "$2" "$1" Ready True 120
+          }
+          # start_endpoint <name> <issuer> <issuer kind> applies endpoint.yaml
+          # for the issuer and waits until the Keystone pod can connect to it, so
+          # a later refusal cannot be a Service that is not routed yet.
+          start_endpoint() {
+            local reach
+            sed -e "s/ca-endpoint/$1/g" -e "s/name: ${INTERNAL_CA}\$/name: $2/" \
+              -e "s/kind: Issuer\$/kind: $3/" endpoint.yaml | kubectl apply -n "${CP_NS}" -f -
+            wait_condition certificate "$1" "${CP_NS}" Ready True 120
+            kubectl rollout status "deployment/$1" -n "${CP_NS}" --timeout=180s
+            reach="import socket, sys; socket.create_connection((sys.argv[1], 443), timeout=5).close()"
+            wait_until "$1 accepts connections from ${KEYSTONE_CR}" 60 \
+              kubectl exec -n "${CP_NS}" "$(keystone_pod)" -c keystone -- python -c "${reach}" "$1"
+          }
+          # assert_clients <name of the endpoint> <what every client prints>
+          # runs clients.py with the environment of the pod. clients.py exits 1
+          # when a client is refused, so the comparison decides, not the status.
+          CLIENT_ERR="$(mktemp)"
+          trap 'rm -f "${CLIENT_ERR}"' EXIT
+          assert_clients() {
+            local pod out want
+            pod="$(keystone_pod)"
+            out="$(kubectl exec -n "${CP_NS}" "${pod}" -c keystone -- \
+              python -c "$(cat clients.py)" "https://$1/" 2>"${CLIENT_ERR}")" || true
+            want="$(printf "%s $2\n" urllib requests keystoneauth1)"
+            if [ "${out}" != "${want}" ]; then
+              echo "FAIL: clients.py against $1 printed:"
+              printf '%s\n' "${out}"
+              cat "${CLIENT_ERR}"
+              echo "expected:"
+              printf '%s\n' "${want}"
+              exit 1
+            fi
+            echo "OK: every client gets '$2' from $1"
+          }
+          REFUSED="refused: unable to get local issuer certificate"
+
+          # ── Bring up the plane ────────────────────────────────────────────
+          KORC_CONTROLPLANES="${CP_NS}/${CP_NAME}" \
+            ../../../../deploy/bases/shared-openbao/bootstrap/write-bootstrap-secrets.sh
+          echo "OK: the per-CR admin-password path is seeded."
+          kubectl apply -n "${CP_NS}" -f 00-controlplane-cr.yaml
+
+          # ── 1. The internal CA ────────────────────────────────────────────
+          wait_cp_condition CertificateAuthorityReady 300
+          wait_condition issuer "${INTERNAL_CA}" "${CP_NS}" Ready True 60
+          wait_until "the status names the Issuer of the internal CA" 60 issuer_is Issuer "${INTERNAL_CA}"
+          assert_eq "the status names the Secret of the trust bundle" "\"${BUNDLE}\"" \
+            "$(cp_status '.certificateAuthority.trustBundleSecretName')"
+
+          wait_cp_condition InfrastructureReady 600
+          wait_condition mariadb openstack-db "${CP_NS}" Ready True 600
+          # The database-engine role is keyed on the service namespace, so it has
+          # to be onboarded for this plane's namespace before the dynamic DB
+          # credential can be issued.
+          ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${CP_NS}" "${CP_NAME}"
+          wait_cp_condition DBCredentialsReady 300
+          wait_cp_condition KeystoneReady 900
+
+          # ── 2. Every container has the two variables ──────────────────────
+          # without_trust <kind> <name> prints the containers whose variables do
+          # not point at the mounted bundle, or "no container".
+          without_trust() {
+            kubectl get "$1" "$2" -n "${CP_NS}" -o json | jq -r --arg file "${BUNDLE_FILE}" '
+              .spec.template.spec | (.initContainers // []) + .containers
+              | if length == 0 then "no container" else
+                  map(select(
+                    ((.env // []) | map({key: .name, value: .value}) | from_entries) as $env
+                    | $env.SSL_CERT_FILE != $file or $env.REQUESTS_CA_BUNDLE != $file)
+                    | .name) | join(" ") end'
+          }
+          assert_eq "every container of deployment/${KEYSTONE_CR} points at the bundle" "" \
+            "$(without_trust deployment "${KEYSTONE_CR}")"
+          wait_condition job "${KEYSTONE_CR}-db-sync" "${CP_NS}" Complete True 60
+          assert_eq "every container of job/${KEYSTONE_CR}-db-sync points at the bundle" "" \
+            "$(without_trust job "${KEYSTONE_CR}-db-sync")"
+
+          # ── 3. The bundle in the pod ──────────────────────────────────────
+          wait_until "every Keystone pod runs the current bundle" 300 keystone_pod
+          internal_anchor="$(cp_status '.certificateAuthority.anchors | if length == 1 and .[0].retiresAt == null then .[0].sha256 else error("not one current anchor: \(.)") end' | tr -d '"')"
+          count="$(kubectl exec -n "${CP_NS}" "$(keystone_pod)" -c keystone -- python -c '
+          import hashlib, os, re, ssl, sys
+          pem = open(os.environ["SSL_CERT_FILE"]).read()
+          certs = re.findall("-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.S)
+          if sys.argv[1] not in {hashlib.sha256(ssl.PEM_cert_to_DER_cert(c)).hexdigest() for c in certs}:
+              sys.exit("the bundle lacks the certificate " + sys.argv[1])
+          print(len(certs))
+          ' "${internal_anchor}")"
+          if [ "${count}" -lt 50 ]; then
+            echo "FAIL: the bundle in the pod holds ${count} certificates, expected the public roots (50 or more)"
+            exit 1
+          fi
+          echo "OK: the bundle in the pod holds ${count} certificates and the internal CA."
+
+          # ── 4. An endpoint of the internal CA ─────────────────────────────
+          start_endpoint ca-endpoint-internal "${INTERNAL_CA}" Issuer
+          assert_clients ca-endpoint-internal 200
+
+          # ── 5. An endpoint from outside, then an additional bundle ────────
+          make_ca "${CP_NS}" ca-outside Issuer
+          start_endpoint ca-endpoint-outside ca-outside Issuer
+          assert_clients ca-endpoint-outside "${REFUSED}"
+          kubectl get secret ca-outside -n "${CP_NS}" -o json \
+            | jq '{apiVersion, kind, type: "Opaque", metadata: {name: "ca-outside-bundle"}, data: {"ca.crt": .data["ca.crt"]}}' \
+            | kubectl apply -n "${CP_NS}" -f -
+          before="$(bundle_hash)"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p \
+            '{"spec":{"certificateAuthority":{"additionalTrustBundleSecretRefs":[{"name":"ca-outside-bundle"}]}}}'
+          wait_bundle_rollout "${before}"
+          assert_clients ca-endpoint-outside 200
+
+          # ── 6. A named issuer, and the overlap of the two CAs ─────────────
+          make_ca cert-manager "${NAMED_CA}" ClusterIssuer
+          before="$(bundle_hash)"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p \
+            "{\"spec\":{\"certificateAuthority\":{\"issuerRef\":{\"name\":\"${NAMED_CA}\",\"kind\":\"ClusterIssuer\"}}}}"
+          wait_bundle_rollout "${before}"
+          wait_until "the status names the ClusterIssuer" 120 issuer_is ClusterIssuer "${NAMED_CA}"
+          wait_cp_condition CertificateAuthorityReady 120
+          assert_eq "two anchors are listed, and only the internal CA retires" "[false,\"${internal_anchor}\"]" \
+            "$(cp_status '.certificateAuthority.anchors | if length == 2 then [.[0].retiresAt != null, (.[1] | select(.retiresAt != null).sha256)] else . end')"
+          start_endpoint ca-endpoint-named "${NAMED_CA}" ClusterIssuer
+          assert_clients ca-endpoint-named 200
+          assert_clients ca-endpoint-internal 200
+
+          # ── 7. An issuer that does not exist ──────────────────────────────
+          bundle_before="$(bundle_hash)"
+          template_before="$(template_hash)"
+          assert_eq "the Keystone pod template carries the hash of the bundle" "${bundle_before}" "${template_before}"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p \
+            '{"spec":{"certificateAuthority":{"issuerRef":{"name":"does-not-exist","kind":"ClusterIssuer"}}}}'
+          wait_condition controlplane "${CP_NAME}" "${CP_NS}" CertificateAuthorityReady False 120
+          assert_eq "the reason is IssuerNotFound" '["IssuerNotFound"]' \
+            "$(cp_status '[.conditions[] | select(.type == "CertificateAuthorityReady") | .reason]')"
+          # Long enough for several passes of both operators.
+          sleep 30
+          assert_eq "the bundle is the one from before" "${bundle_before}" "$(bundle_hash)"
+          assert_eq "the Keystone pod template is the one from before" "${template_before}" "$(template_hash)"
+          assert_clients ca-endpoint-named 200
+          echo "OK: the ControlPlane creates its CA, takes over a named issuer and keeps the last bundle."
+    catch:
+    - script:
+        # Pinned, because chainsaw applies the test's exec budget to every
+        # script operation, and an unpinned dump against a wedged apiserver
+        # would inherit 40m.
+        timeout: 5m
+        shell: bash
+        content: |
+          echo "=== ControlPlane ==="
+          kubectl get controlplane controlplane -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== ControlPlane conditions ==="
+          kubectl get controlplane controlplane -n "${NAMESPACE}" \
+            -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
+          echo "=== cert-manager objects ==="
+          kubectl get issuers,certificates,certificaterequests -n "${NAMESPACE}" -o wide 2>&1 || true
+          kubectl describe issuers,certificates -n "${NAMESPACE}" 2>&1 || true
+          kubectl get clusterissuer "${NAMESPACE}-named-ca" -o yaml 2>&1 || true
+          echo "=== Secrets (keys only) ==="
+          kubectl get secrets -n "${NAMESPACE}" 2>&1 || true
+          echo "=== Keystone child ==="
+          kubectl get keystone controlplane-keystone -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Pods ==="
+          kubectl get pods -n "${NAMESPACE}" -o wide 2>&1 || true
+          echo "=== Endpoints ==="
+          for endpoint in ca-endpoint-internal ca-endpoint-outside ca-endpoint-named; do
+            kubectl logs "deployment/${endpoint}" -n "${NAMESPACE}" --tail=40 2>&1 || true
+          done
+          echo "=== c5c3-operator ==="
+          kubectl get pods -A -l app.kubernetes.io/name=c5c3-operator -o wide 2>&1 || true
+          OPERATOR_NS="$(kubectl get pods -A -l app.kubernetes.io/name=c5c3-operator \
+            -o 'jsonpath={.items[0].metadata.namespace}' 2>/dev/null || true)"
+          kubectl logs -n "${OPERATOR_NS:-c5c3-system}" -l app.kubernetes.io/name=c5c3-operator --tail=150 --all-containers 2>&1 || true
+          echo "=== keystone-operator ==="
+          kubectl logs -n keystone-system -l app.kubernetes.io/name=keystone-operator --tail=100 --all-containers 2>&1 || true
+          echo "=== K-ORC controller ==="
+          kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 --all-containers 2>&1 || true
+          echo "=== cert-manager ==="
+          kubectl logs -n cert-manager deploy/cert-manager --tail=60 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
+    finally:
+    - script:
+        # Pinned for the same reason as catch. The waits below are bounded and
+        # add up to 480 s; 10m covers them plus the deletes that drive them, and
+        # keeps the suite's ceiling at exec + catch + finally + cleanup = 70m,
+        # the number .github/workflows/ci-e2e-controlplane.yaml budgets against.
+        timeout: 10m
+        shell: bash
+        content: |
+          # chainsaw owns the ephemeral namespace and reaps the ControlPlane
+          # with it. This block is the only ordered teardown: the plane's K-ORC
+          # children and its Keystone go while the identity plane behind them
+          # still serves the calls their finalizers make, then the plane. Every
+          # wait is bounded and best-effort; a finalizer that does not release in
+          # time is left to chainsaw's cleanup.
+          gone_within() { # <resource> <name> <namespace> <timeoutSeconds>
+            local deadline
+            deadline=$(( $(date +%s) + $4 ))
+            while kubectl get "$1" "$2" -n "$3" >/dev/null 2>&1; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "WARN: $1/$2 in $3 still present after $4s; leaving it to chainsaw cleanup"
+                return 1
+              fi
+              sleep 5
+            done
+            return 0
+          }
+          # The root token the try block staged in openbao-0 goes with the
+          # suite; the pod is shared with the other suites on the job.
+          kubectl exec -n shared-services openbao-0 -- \
+            rm -f "/tmp/.bao-token-${NAMESPACE}" 2>&1 || true
+
+          # The named issuer is cluster-scoped and its CA lives in cert-manager,
+          # so chainsaw's cleanup of the ephemeral namespace does not reach them.
+          NAMED_CA="${NAMESPACE}-named-ca"
+          kubectl delete clusterissuer "${NAMED_CA}" --ignore-not-found --wait=false 2>&1 || true
+          kubectl delete certificate/"${NAMED_CA}" issuer/"${NAMED_CA}-root" secret/"${NAMED_CA}" \
+            -n cert-manager --ignore-not-found --wait=false 2>&1 || true
+
+          kubectl delete controlplane controlplane -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+
+          CP_KORC_RESIDUE="users.openstack.k-orc.cloud,projects.openstack.k-orc.cloud,roles.openstack.k-orc.cloud,roleassignments.openstack.k-orc.cloud,services.openstack.k-orc.cloud,endpoints.openstack.k-orc.cloud,regions.openstack.k-orc.cloud,domains.openstack.k-orc.cloud,applicationcredentials.openstack.k-orc.cloud"
+          DRAIN_DEADLINE=$(( $(date +%s) + 180 ))
+          while [ "$(kubectl get "${CP_KORC_RESIDUE}" -n "${NAMESPACE}" --no-headers 2>/dev/null | grep -c .)" != "0" ]; do
+            if [ "$(date +%s)" -ge "${DRAIN_DEADLINE}" ]; then
+              echo "WARN: K-ORC residue still present after 180s; leaving it to the stall breakers"
+              break
+            fi
+            sleep 5
+          done
+          kubectl delete keystone controlplane-keystone -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          gone_within keystone controlplane-keystone "${NAMESPACE}" 120 || true
+          gone_within controlplane controlplane "${NAMESPACE}" 180 || true
