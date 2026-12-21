@@ -213,6 +213,7 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 		// freeze the value, so the update never carries a changed ref into the
 		// child's CEL transition rule.
 		horizon.Spec.TargetClusterRef = cp.Spec.Services.Horizon.TargetClusterRef.DeepCopy()
+		horizon.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
 
 		// Point the dashboard at the SAME Memcached the ControlPlane provisioned for
 		// it — its dedicated instance when it opted into one, the shared one

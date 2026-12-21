@@ -243,6 +243,7 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 	// Thread the service's target cluster onto the child verbatim; a nil source
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	glance.Spec.TargetClusterRef = cp.Spec.Services.Glance.TargetClusterRef.DeepCopy()
+	glance.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the
 	// per-service block, per-service winning key by key). Assigned

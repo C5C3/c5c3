@@ -215,6 +215,7 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 	// Thread the service's target cluster onto the child verbatim; a nil source
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	pl.Spec.TargetClusterRef = cp.Spec.Services.Placement.TargetClusterRef.DeepCopy()
+	pl.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the
 	// per-service block, per-service winning key by key). Assigned

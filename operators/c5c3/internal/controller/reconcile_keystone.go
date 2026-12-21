@@ -273,6 +273,7 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	// before. Both sides freeze the value (the ControlPlane webhook and the child's
 	// own CEL transition rule), so re-projecting it can never trip that freeze.
 	keystone.Spec.TargetClusterRef = cp.Spec.Services.Keystone.TargetClusterRef.DeepCopy()
+	keystone.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
 
 	// Project the federation proxy (mod_auth_openidc sidecar) image and its
 	// resources (spec.sizing.keystone.federationProxy) so attaching an OIDC

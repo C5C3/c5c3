@@ -2195,6 +2195,18 @@ func TestReconcileNova_ProjectsTheRegistration(t *testing.T) {
 
 // --- per-service target clusters ---
 
+func TestReconcileNova_ProjectsTheTrustBundleRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := novaControlPlane()
+	r := newNovaTestReconciler(t, cp)
+
+	_, err := r.reconcileNova(context.Background(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedNova(t, r.Client, cp).Spec.TrustBundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-trust-bundle", Key: "ca.crt"}))
+}
+
 // TestReconcileNova_ProjectsTheTargetClusterRef verifies the placement reaches
 // the child verbatim, the nova-operator owning everything on the target, and that
 // an unplaced service projects no ref.

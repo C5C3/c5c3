@@ -1172,6 +1172,21 @@ func TestDeleteOrphanedKeystone_CrossNamespace(t *testing.T) {
 
 // --- per-service target clusters ---
 
+func TestReconcileKeystone_ProjectsTheTrustBundleRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := keystoneControlPlane()
+	s := keystoneTestScheme(t)
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+		WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &keystonev1alpha1.Keystone{}).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+	_, err := r.reconcileKeystone(context.Background(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedKeystone(t, r.Client, cp).Spec.TrustBundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-trust-bundle", Key: "ca.crt"}))
+}
+
 // TestReconcileKeystone_ProjectsTheTargetClusterRef verifies the placement is
 // handed to the child VERBATIM. The Keystone CR itself stays on the management
 // cluster, so that one field is the whole hand-over: everything on the target is

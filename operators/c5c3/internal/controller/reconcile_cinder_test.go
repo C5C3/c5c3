@@ -2679,6 +2679,18 @@ func placedCinderControlPlane(targetCluster string) *c5c3v1alpha1.ControlPlane {
 	return cp
 }
 
+func TestReconcileCinder_ProjectsTheTrustBundleRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := cinderControlPlane()
+	r := newCinderTestReconciler(t, cp)
+
+	_, err := r.reconcileCinder(context.Background(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedCinder(t, r.Client, cp).Spec.TrustBundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-trust-bundle", Key: "ca.crt"}))
+}
+
 // TestReconcileCinder_ProjectsTheTargetClusterRef verifies the placement reaches the
 // child verbatim, the cinder-operator owning everything on the target, and that an
 // unplaced service projects no ref.

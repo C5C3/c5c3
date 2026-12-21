@@ -2246,6 +2246,18 @@ func placedNeutronControlPlane(targetCluster string) *c5c3v1alpha1.ControlPlane 
 	return cp
 }
 
+func TestReconcileNeutron_ProjectsTheTrustBundleRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := neutronControlPlane()
+	r := newNeutronTestReconciler(t, cp)
+
+	_, err := r.reconcileNeutron(context.Background(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedNeutron(t, r.Client, cp).Spec.TrustBundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-trust-bundle", Key: "ca.crt"}))
+}
+
 // TestReconcileNeutron_ProjectsTheTargetClusterRef verifies the placement reaches
 // the child verbatim, the neutron-operator owning everything on the target, and
 // that an unplaced service projects no ref.

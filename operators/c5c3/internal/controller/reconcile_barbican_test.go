@@ -2274,6 +2274,18 @@ func TestReconcileBarbican_UnresolvableTargetParksTheEnsemble(t *testing.T) {
 	}
 }
 
+func TestReconcileBarbican_ProjectsTheTrustBundleRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := barbicanControlPlane()
+	r := newBarbicanTestReconciler(t, cp)
+
+	_, err := r.reconcileBarbican(context.Background(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedBarbican(t, r.Client, cp).Spec.TrustBundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-trust-bundle", Key: "ca.crt"}))
+}
+
 // TestReconcileBarbican_ProjectsTheTargetClusterRef verifies the placement
 // reaches the child verbatim — the barbican-operator owns everything on the
 // target, so the ref is the whole hand-over — and that an unplaced service

@@ -526,6 +526,7 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// Thread the service's target cluster onto the child verbatim; a nil source
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	nv.Spec.TargetClusterRef = cp.Spec.Services.Nova.TargetClusterRef.DeepCopy()
+	nv.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the
 	// per-service block, per-service winning key by key). Assigned

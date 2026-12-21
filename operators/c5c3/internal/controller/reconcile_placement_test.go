@@ -1303,6 +1303,18 @@ func placedPlacementControlPlane(targetCluster string) *c5c3v1alpha1.ControlPlan
 	return cp
 }
 
+func TestReconcilePlacement_ProjectsTheTrustBundleRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := placementControlPlane()
+	r := newPlacementTestReconciler(t, cp)
+
+	_, err := r.reconcilePlacement(context.Background(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedPlacement(t, r.Client, cp).Spec.TrustBundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-trust-bundle", Key: "ca.crt"}))
+}
+
 // TestReconcilePlacement_ProjectsTheTargetClusterRef verifies the placement
 // reaches the child verbatim — the placement-operator owns everything on the
 // target, so the ref is the whole hand-over — and that an unplaced service
