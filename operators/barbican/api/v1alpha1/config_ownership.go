@@ -99,6 +99,9 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "vault_plugin", Key: "approle_role_id", OwnedBy: "operator-computed", Impact: "the value is read from the store's credentials Secret under role-id, which is the AppRole the mount's policy is bound to"},
 	{Section: "vault_plugin", Key: "kv_mountpoint", OwnedBy: "spec.openBao.kvMountpoint of the attached BarbicanSecretStore", Impact: "a managed store's AppRole policy is scoped to the provisioned mount, so another mountpoint is a path the credentials cannot read or write"},
 	{Section: "vault_plugin", Key: "namespace", OwnedBy: "spec.openBao.namespace of the attached BarbicanSecretStore", Impact: "the namespace scopes every request, so an override addresses a mount in a namespace the store was not provisioned in"},
+	// timeout is Reported, not Rejected: an override is how a deployment whose
+	// secret store legitimately answers slower raises the bound.
+	{Section: "vault_plugin", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound ends a request to a secret store that stops answering after 30 seconds; a higher value holds the API worker thread that long, and from 60 seconds on uWSGI's HTTP router has closed the client's connection before barbican answers"},
 	// approle_secret_id is never rendered into the file — it arrives through the
 	// OS_VAULT_PLUGIN__APPROLE_SECRET_ID env override sourced from the store's
 	// credentials Secret, so a file value is inert at runtime. It is Rejected for

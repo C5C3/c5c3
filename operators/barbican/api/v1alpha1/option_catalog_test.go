@@ -103,6 +103,8 @@ func TestBarbicanOptionCatalogs_OwnedSectionsAreEnumerated(t *testing.T) {
 			"release %s secretstore must list stores_lookup_suffix", rel)
 		g.Expect(catalog.Sections["vault_plugin"].Opts).To(gomega.ContainElement("approle_role_id"),
 			"release %s vault_plugin must list approle_role_id", rel)
+		g.Expect(catalog.Sections["vault_plugin"].Opts).To(gomega.ContainElement("timeout"),
+			"release %s vault_plugin must list timeout", rel)
 		for section := range catalog.Sections {
 			g.Expect(section).NotTo(gomega.HavePrefix("secretstore:"),
 				"release %s must not enumerate a per-store section (%s)", rel, section)

@@ -46,6 +46,7 @@ func validProjection() secretStoreProjection {
 				"use_ssl":         "true",
 				"approle_role_id": "role-id-value",
 				"kv_mountpoint":   "barbican",
+				"timeout":         "30",
 			},
 		},
 		credentialsSecretName: "primary" + approleSecretNameSuffix,
@@ -311,6 +312,66 @@ func TestReconcileConfig_PolicyDefaultsOverrideIsReported(t *testing.T) {
 				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 				g.Expect(cond.Reason).To(Equal(config.ConditionReasonOwnedKeysOverridden))
 				g.Expect(cond.Message).To(ContainSubstring("[oslo_policy] enforce_new_defaults (" + impact + ")"))
+				g.Expect(events).To(ContainElement(
+					HavePrefix(corev1.EventTypeWarning + " " + config.EventReasonExtraConfigOwnedKeyOverride),
+				))
+				return
+			}
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(cond.Reason).To(Equal(config.ConditionReasonNoOwnedKeysOverridden))
+			g.Expect(events).NotTo(ContainElement(ContainSubstring(config.EventReasonExtraConfigOwnedKeyOverride)))
+		})
+	}
+}
+
+// TestReconcileConfig_StoreTimeoutOverrideIsReported pins the Reported
+// treatment of [vault_plugin] timeout: an extraConfig value, an empty one
+// included, replaces the operator's 30 in the rendered file and is surfaced
+// through ExtraConfigHealthy and a Warning event. An empty value keeps the
+// plugin's own 60 seconds at runtime.
+func TestReconcileConfig_StoreTimeoutOverrideIsReported(t *testing.T) {
+	tests := []struct {
+		name         string
+		extraConfig  map[string]map[string]string
+		wantLine     string
+		wantReported bool
+	}{
+		{
+			name:         "a higher bound wins and is reported",
+			extraConfig:  map[string]map[string]string{"vault_plugin": {"timeout": "45"}},
+			wantLine:     "timeout = 45",
+			wantReported: true,
+		},
+		{
+			name:         "an empty value wins and is reported",
+			extraConfig:  map[string]map[string]string{"vault_plugin": {"timeout": ""}},
+			wantLine:     "timeout = ",
+			wantReported: true,
+		},
+		{
+			name:     "no extraConfig keeps the projected bound",
+			wantLine: "timeout = 30",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			barbican := testBarbican()
+			barbican.Spec.ExtraConfig = tc.extraConfig
+			r, secret := renderConfig(t, barbican, validProjection())
+
+			plugin := sectionOf(t, string(secret.Data[barbicanConfDataKey]), "vault_plugin")
+			var timeouts []string
+			g.Expect(plugin).To(ContainElement(HavePrefix("timeout ="), &timeouts))
+			g.Expect(timeouts).To(ConsistOf(tc.wantLine), "the file carries one timeout, the one that wins")
+
+			cond := barbicanCondition(barbican, config.ConditionTypeExtraConfigHealthy)
+			g.Expect(cond).NotTo(BeNil())
+			events := collectEvents(r.Recorder.(*record.FakeRecorder))
+			if tc.wantReported {
+				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(cond.Reason).To(Equal(config.ConditionReasonOwnedKeysOverridden))
+				g.Expect(cond.Message).To(ContainSubstring("[vault_plugin] timeout"))
 				g.Expect(events).To(ContainElement(
 					HavePrefix(corev1.EventTypeWarning + " " + config.EventReasonExtraConfigOwnedKeyOverride),
 				))

@@ -294,6 +294,11 @@ func TestBarbicanSecretStoreValidate_ExtraOptions(t *testing.T) {
 			wantSub: `option "namespace" is owned by spec.openBao.namespace`,
 		},
 		{
+			name:    "timeout rejected",
+			options: map[string]string{"timeout": "5"},
+			wantSub: `option "timeout" is owned by the operator (rendered as 30`,
+		},
+		{
 			name:    "secret_store_plugin rejected",
 			options: map[string]string{"secret_store_plugin": "store_crypto"},
 			wantSub: `option "secret_store_plugin" is owned by the operator (secret-store section wiring)`,

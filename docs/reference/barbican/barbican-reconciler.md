@@ -214,7 +214,9 @@ What it renders into the one content-hashed config Secret:
   second global default is a configuration error barbican refuses to start with.
 - `[vault_plugin]`, derived from the default store alone. It is process-global,
   and the single-OpenBao-store rule guarantees the default is the only store
-  that can contribute to it.
+  that can contribute to it. The section also carries `timeout = 30`, the bound
+  of each request to the store, which does not depend on the store;
+  `spec.extraConfig.vault_plugin.timeout` overrides it.
 
 `approle_secret_id` is never rendered. The AppRole secret ID reaches the pods as
 the `OS_VAULT_PLUGIN__APPROLE_SECRET_ID` environment variable, sourced from the

@@ -387,6 +387,7 @@
         "namespace",
         "root_token_id",
         "ssl_ca_crt_file",
+        "timeout",
         "use_ssl",
         "vault_url"
       ]
