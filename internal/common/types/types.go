@@ -415,6 +415,27 @@ type SecretRefSpec struct {
 	Key  string `json:"key,omitempty"`
 }
 
+// The kinds IssuerRefSpec.Kind accepts.
+const (
+	IssuerKind        = "Issuer"
+	ClusterIssuerKind = "ClusterIssuer"
+)
+
+// IssuerRefSpec references a cert-manager Issuer or ClusterIssuer. The API group
+// is always cert-manager.io.
+type IssuerRefSpec struct {
+	// Name is the issuer's name.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+
+	// Kind selects the issuer scope. An Issuer is looked up in every namespace
+	// that requests a certificate from it; a ClusterIssuer has no namespace.
+	// +optional
+	// +kubebuilder:default=ClusterIssuer
+	// +kubebuilder:validation:Enum=Issuer;ClusterIssuer
+	Kind string `json:"kind,omitempty"`
+}
+
 // SecretStoreRefKind names the External Secrets store scope a
 // SecretStoreRefSpec selects: the cluster-scoped ClusterSecretStore or the
 // namespaced SecretStore.
