@@ -4,7 +4,7 @@ templates:
   - templates/clusterrole.yaml
   - templates/clusterrolebinding.yaml
 tests:
-  - it: should carry only the four cluster-scoped rules by default
+  - it: should carry only the five cluster-scoped rules by default
     template: templates/clusterrole.yaml
     set:
       namespaces:
@@ -16,7 +16,7 @@ tests:
           of: ClusterRole
       - lengthEqual:
           path: rules
-          count: 4
+          count: 5
 
   - it: should grant read-only on namespaces
     template: templates/clusterrole.yaml
@@ -49,6 +49,27 @@ tests:
               - external-secrets.io
             resources:
               - clustersecretstores
+            verbs:
+              - get
+              - list
+              - watch
+
+  # A ClusterIssuer that spec.certificateAuthority.issuerRef names has to exist and
+  # be Ready on every cluster the ControlPlane places a service on. The operator
+  # reads it and never writes one, because it signs for the whole cluster.
+  - it: should grant read-only on clusterissuers
+    template: templates/clusterrole.yaml
+    set:
+      namespaces:
+        - openstack
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - cert-manager.io
+            resources:
+              - clusterissuers
             verbs:
               - get
               - list
@@ -102,11 +123,11 @@ tests:
               - get
               - list
               - watch
-      # And no second rule to hide a write in: four rules by default, each one
+      # And no second rule to hide a write in: five rules by default, each one
       # pinned by a test above.
       - lengthEqual:
           path: rules
-          count: 4
+          count: 5
 
   # Neither does the opt-in that does exist: authDelegatorBinding widens the
   # ClusterRoleBinding rule and leaves the node rule read-only.
@@ -154,7 +175,7 @@ tests:
     asserts:
       - lengthEqual:
           path: rules
-          count: 5
+          count: 6
       - equal:
           path: rules[3]
           value:
@@ -188,7 +209,7 @@ tests:
     asserts:
       - lengthEqual:
           path: rules
-          count: 6
+          count: 7
 
   # Every ControlPlane teardown reads the auth-delegator ClusterRoleBinding by
   # name before it releases its finalizer, dedicated OpenBao or not. Without the
@@ -254,7 +275,7 @@ tests:
     asserts:
       - lengthEqual:
           path: rules
-          count: 5
+          count: 6
       - contains:
           path: rules
           content:

@@ -49,11 +49,52 @@ tests:
     asserts:
       - lengthEqual:
           path: rules
-          count: 25
+          count: 26
         documentIndex: 0
       - lengthEqual:
           path: rules
-          count: 25
+          count: 26
+        documentIndex: 1
+
+  # The c5c3-operator copies the internal CA of a ControlPlane into every namespace
+  # it places a service in and creates the Issuer that signs with it there.
+  - it: should grant issuers in every namespace Role
+    set:
+      namespaces:
+        - openstack
+        - glance
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - cert-manager.io
+            resources:
+              - issuers
+            verbs:
+              - get
+              - list
+              - watch
+              - create
+              - update
+              - patch
+              - delete
+        documentIndex: 0
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - cert-manager.io
+            resources:
+              - issuers
+            verbs:
+              - get
+              - list
+              - watch
+              - create
+              - update
+              - patch
+              - delete
         documentIndex: 1
 
   # The order watches span every namespace of the registration, so a placed
@@ -373,7 +414,7 @@ tests:
         documentIndex: 1
       - lengthEqual:
           path: rules
-          count: 25
+          count: 26
         documentIndex: 1
 
   # A namespace that hosts no node-level workload carries no DaemonSet write.

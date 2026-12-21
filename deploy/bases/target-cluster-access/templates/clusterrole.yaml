@@ -127,3 +127,15 @@ rules:
     verbs:
       - bind
 {{- end }}
+  # cert-manager.io - clusterissuers (read-only)
+  # A ControlPlane whose spec.certificateAuthority.issuerRef names a ClusterIssuer
+  # needs that issuer on every cluster it places a service on. The c5c3-operator
+  # reads whether it exists and is Ready, and writes none.
+  - apiGroups:
+      - cert-manager.io
+    resources:
+      - clusterissuers
+    verbs:
+      - get
+      - list
+      - watch
