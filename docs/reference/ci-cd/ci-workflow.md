@@ -2322,14 +2322,19 @@ reads `skipped` and is filed too.
 
 ### e2e-brownfield-kolla
 
-Adopts a Keystone that Kolla-Ansible deployed, under a continuous load (#1951).
+Migrates a Keystone that Kolla-Ansible deployed, under a continuous load (#1951,
+#1952).
 `hack/ci-kolla-deploy.sh` deploys Kolla-Ansible 2026.1 into the privileged
 container `brownfield-kolla-host` on the Docker network `brownfield-kolla`,
 which the kind node joins. The suite `tests/e2e-brownfield-kolla/` seeds
-identity data, starts a load against the VIP, adopts that Keystone with an
-External-mode `ControlPlane`, registers a service and removes both again. The
-load must record no failed request, and the Keystone must hold the rows it held
-before the adoption.
+identity data, runs the preflight and starts a load against the VIP. It adopts
+that Keystone with an External-mode `ControlPlane`, goes back once and adopts
+again. Then it switches to Managed, moves the traffic, the key rotation, the
+catalog, the database and the cache, and removes the Kolla-Ansible Keystone. No
+login and no token check may fail, writes may fail for 300 seconds at most, and
+every row from before the migration must still be there. Tempest runs against the
+VIP at the end. The suite has eighteen steps. The load's `write` stream measures
+how long Keystone refuses writes.
 [Brownfield Kolla E2E Tests](../testing/brownfield-kolla-e2e-tests.md)
 describes the test bed, the suite, the load and the record.
 
@@ -2342,7 +2347,7 @@ does. The resolver sets the flag from the `tests_brownfield_kolla` class on a
 pull request, under `ci:full` and on every night.
 **Permissions:** `contents: read`, `packages: read`.
 
-The job runs on `self-hosted` with `timeout-minutes: 90` and
+The job runs on `self-hosted` with `timeout-minutes: 120` and
 `continue-on-error: true`, so a red run of it does not fail the workflow (see
 [Kernel-module-dependent suites](#kernel-module-dependent-suites)), and
 [report-nightly-brownfield-kolla](#report-nightly-brownfield-kolla) files a red
@@ -2364,12 +2369,12 @@ Kolla scripts and the suite write their measurements.
 | 10 | Deploy the ControlPlane operators | The [`deploy-keystone-controlplane-operators`](#composite-action-tests-deploy-keystone-controlplane-operators) composite action |
 | 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh` |
 | 12 | Probe reachability | `hack/ci-kolla-probe.sh reach` |
-| 13 | Run the suite | `chainsaw test` on `tests/e2e-brownfield-kolla/`; appends the row `suite<TAB><seconds>` to `timings.tsv` whatever Chainsaw returns, then ends with Chainsaw's status |
+| 13 | Run the suite | `chainsaw test` on `tests/e2e-brownfield-kolla/`, whose steps call `hack/ci-kolla-migrate.sh` and `hack/ci-run-tempest.sh`; appends the row `suite<TAB><seconds>` to `timings.tsv` whatever Chainsaw returns, then ends with Chainsaw's status |
 | 14 | Dump diagnostic info | `hack/ci-dump-diagnostics.sh` with `OPERATOR: c5c3`, `if: always()` |
 | 15 | Sweep | `hack/ci-kolla-sweep.sh`, `if: always()` |
 | 16 | Audit the runner | `hack/ci-kolla-sweep.sh --audit` into `audit-final.txt`, `if: always()` |
 | 17 | Write the record | `hack/ci-kolla-record.sh`, then `record.md` into the step summary, `if: always()` |
-| 18 | Upload the record | `_output/brownfield-kolla/` as `e2e-brownfield-kolla-record` for 14 days, `if: always()` |
+| 18 | Upload the record | `_output/brownfield-kolla/` without `tempest/config/tempest.conf`, which holds the admin password, as `e2e-brownfield-kolla-record` for 14 days, `if: always()`. The directory holds, among other files, `record.md`, `migration.tsv`, `dbcompare.tsv`, `load.tsv`, the `inventory-*.txt` files, `preflight/` and `tempest/` |
 | 19 | Upload JUnit report | `_output/reports/` as `e2e-brownfield-kolla-junit-report` for 14 days, `if: always()` |
 | 20 | Delete kind cluster | `hack/ci-delete-kind-cluster.sh`, `if: always()` |
 
@@ -3848,7 +3853,7 @@ The CI workflow depends on the following artifacts:
 | `hack/ci-cosign-sign.sh` | `merge-operator-images` and component release workflow | Signs one digest reference with cosign and verifies the signature against the workflow identity ([Cosign Signing](#cosign-signing)) |
 | `hack/ci-operator-upgrade-main-matrix.sh` | `operator-upgrade.yaml` | Selects the operators a push to `main` published, and maps the images their suites load |
 | `hack/ci-ensure-disk-space.sh` | `e2e-chaos` job, `multinode` entry; `e2e-brownfield-kolla` job | Prunes every unused image and the build cache when the runner's Docker disk has less free than the entry needs, and fails when it is still short |
-| `hack/ci-kolla-deploy.sh`, `hack/ci-kolla-probe.sh`, `hack/ci-kolla-sweep.sh`, `hack/ci-kolla-record.sh` | `e2e-brownfield-kolla` job; the sweep also before every kind cluster through `hack/ci-create-kind-cluster.sh` | Deploy, probe, remove and record the Kolla-Ansible test bed ([Brownfield Kolla E2E Tests](../testing/brownfield-kolla-e2e-tests.md#scripts)) |
+| `hack/ci-kolla-deploy.sh`, `hack/ci-kolla-probe.sh`, `hack/ci-kolla-migrate.sh`, `hack/ci-kolla-sweep.sh`, `hack/ci-kolla-record.sh` | `e2e-brownfield-kolla` job, `ci-kolla-migrate.sh` from the steps of its suite; the sweep also before every kind cluster through `hack/ci-create-kind-cluster.sh` | Deploy, probe, migrate, remove and record the Kolla-Ansible test bed; all five source `hack/ci-kolla-common.sh` ([Brownfield Kolla E2E Tests](../testing/brownfield-kolla-e2e-tests.md#scripts)) |
 | `hack/ci-report-nightly-brownfield-kolla.sh` | `report-nightly-brownfield-kolla` job | Reads the brownfield Kolla job of the night from the jobs listing and files a red one through `hack/ci-report-red-run.sh` |
 | `hack/ci-check-node-budget.sh` | `e2e-controlplane` job, through the full-chain suite's Link 6z | Fails when the pods on the kind node request more than 4000m CPU or 16Gi memory |
 | `hack/ci-vpa-recommendations.sh` | `e2e-controlplane`, `e2e-controlplane-sso`, `tempest` jobs under `ci:measure-sizing`, and by hand in the [lab measurement](../testing/sizing-calibration.md#lab-measurement) | Records the VPA recommendations of the `openstack` workloads for the [sizing measurement](#sizing-measurement); its `prepare` subcommand removes the MariaDB scale subresource on the lab, which refuses `WITH_VPA=true` |
