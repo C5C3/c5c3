@@ -1,0 +1,132 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# An HTTPS endpoint whose certificate a cert-manager issuer signed, for the
+# certificate-authority suite. It stands in for an endpoint a service calls.
+#
+# The suite applies it once per issuer into its own namespace. It replaces
+# ca-endpoint with the name of the endpoint, and the issuerRef with the issuer
+# under test. As written, the file is a valid endpoint signed by the internal CA
+# of the ControlPlane named controlplane.
+#
+# The certificate names the bare Service name, which resolves inside the
+# namespace, so the URL is https://ca-endpoint/ whatever the namespace is
+# called. server.py answers every GET with 200 and the body ok, and exits on
+# SIGTERM. It runs in the published keystone image, which the cluster has
+# already loaded. The pod runs restricted, as the endpoint of
+# tests/e2e-custom-image/private-ca/ does.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ca-endpoint
+spec:
+  secretName: ca-endpoint-tls
+  dnsNames:
+  - ca-endpoint
+  issuerRef:
+    name: controlplane-internal-ca
+    kind: Issuer
+    group: cert-manager.io
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ca-endpoint
+data:
+  server.py: |
+    import http.server
+    import signal
+    import ssl
+    import sys
+
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/tls/tls.crt", "/tls/tls.key")
+    server = http.server.ThreadingHTTPServer(("", 8443), Handler)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    # python is PID 1 of the container, and the kernel drops a SIGTERM that
+    # PID 1 has no handler for.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    server.serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ca-endpoint
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ca-endpoint
+  template:
+    metadata:
+      labels:
+        app: ca-endpoint
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 42424
+        runAsGroup: 42424
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: server
+        image: ghcr.io/c5c3/keystone:2026.1
+        imagePullPolicy: IfNotPresent
+        command: ["python", "/srv/server.py"]
+        ports:
+        - name: https
+          containerPort: 8443
+        readinessProbe:
+          tcpSocket:
+            port: 8443
+          periodSeconds: 2
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+          limits:
+            memory: 128Mi
+        volumeMounts:
+        - name: server
+          mountPath: /srv
+          readOnly: true
+        - name: tls
+          mountPath: /tls
+          readOnly: true
+      volumes:
+      - name: server
+        configMap:
+          name: ca-endpoint
+      - name: tls
+        secret:
+          secretName: ca-endpoint-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ca-endpoint
+spec:
+  selector:
+    app: ca-endpoint
+  ports:
+  - name: https
+    port: 443
+    targetPort: 8443
