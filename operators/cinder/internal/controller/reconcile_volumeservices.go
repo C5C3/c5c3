@@ -616,6 +616,7 @@ func buildVolumeDeployment(cinder *cinderv1alpha1.Cinder, backend backendProject
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return withFSGroupChangePolicy(deploy)
 }
 

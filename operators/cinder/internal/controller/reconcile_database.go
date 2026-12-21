@@ -27,6 +27,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
@@ -334,9 +335,12 @@ func cinderWorkloadEnv(cinder *cinderv1alpha1.Cinder) []corev1.EnvVar {
 }
 
 // cinderJobPod resolves the pod settings of every Cinder Job and CronJob:
-// spec.jobs, with spec.api.deployment as the fallback.
+// spec.jobs, with spec.api.deployment as the fallback, and the bundle
+// spec.trustBundleSecretRef names.
 func cinderJobPod(cinder *cinderv1alpha1.Cinder) job.PodSettings {
-	return job.ResolvePodSettings(cinder.Spec.Jobs, &cinder.Spec.API.Deployment)
+	settings := job.ResolvePodSettings(cinder.Spec.Jobs, &cinder.Spec.API.Deployment)
+	settings.TrustBundle = commontls.TrustBundleFromRef(cinder.Spec.TrustBundleSecretRef)
+	return settings
 }
 
 // cinderJobSetParams derives the shared migration-Job inputs from the Cinder CR:

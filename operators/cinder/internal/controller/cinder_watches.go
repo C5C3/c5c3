@@ -22,10 +22,11 @@ import (
 
 // CinderSecretNameIndexKey is the field-indexer key under which Cinder CRs are
 // indexed by the union of their referenced Secret names
-// (spec.database.secretRef.name, spec.serviceUser.secretRef.name and
-// spec.messaging.secretRef.name). Used by SetupWithManager to register the
-// indexer and by secretToCinderMapper to perform an O(1) reverse lookup instead
-// of an unfiltered List of all Cinder CRs in the namespace.
+// (spec.database.secretRef.name, spec.serviceUser.secretRef.name,
+// spec.messaging.secretRef.name and spec.trustBundleSecretRef.name). Used by
+// SetupWithManager to register the indexer and by secretToCinderMapper to perform
+// an O(1) reverse lookup instead of an unfiltered List of all Cinder CRs in the
+// namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const CinderSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -50,6 +51,9 @@ func cinderSecretNameExtractor(obj client.Object) []string {
 	}
 	if cinder.Spec.Messaging.SecretRef != nil {
 		referenced = append(referenced, cinder.Spec.Messaging.SecretRef.Name)
+	}
+	if cinder.Spec.TrustBundleSecretRef != nil {
+		referenced = append(referenced, cinder.Spec.TrustBundleSecretRef.Name)
 	}
 
 	names := make([]string, 0, len(referenced))
@@ -123,12 +127,13 @@ func cinderBackupBackendParentName(o client.Object) string {
 }
 
 // secretToCinderMapper returns a MapFunc that maps Secret events to reconcile
-// requests for Cinder CRs that either reference the Secret by name (resolved via
-// the CinderSecretNameIndexKey field indexer) or own it via an OwnerReference
-// with Kind=Cinder and an APIVersion in the Cinder API group (the derived
-// db-connection and transport-url Secrets, and the per-backend projections). It
-// binds the shared watch.SecretToOwnersMapper to the Cinder types; the
-// group-only owner-ref match and the cached staleness Get live there.
+// requests for Cinder CRs that either reference the Secret by name, a credential
+// or the trust bundle (resolved via the CinderSecretNameIndexKey field indexer),
+// or own it via an OwnerReference with Kind=Cinder and an APIVersion in the
+// Cinder API group (the derived db-connection and transport-url Secrets, and the
+// per-backend projections). It binds the shared watch.SecretToOwnersMapper to the
+// Cinder types; the group-only owner-ref match and the cached staleness Get live
+// there.
 // secretToCinderWithBackendsMapper and secretToCinderWithSatellitesMapper add
 // the satellite legs.
 func secretToCinderMapper(c client.Reader) handler.MapFunc {

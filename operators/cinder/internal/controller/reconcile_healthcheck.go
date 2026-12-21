@@ -6,14 +6,12 @@ package controller
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
-	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
 
@@ -24,15 +22,6 @@ const (
 	conditionReasonAPIUnhealthy     = "APIUnhealthy"
 	conditionReasonEndpointNotReady = healthcheck.ReasonEndpointNotReady
 )
-
-// httpClient returns the reconciler's HTTPClient if set, otherwise
-// http.DefaultClient.
-func (r *CinderReconciler) httpClient() healthcheck.HTTPDoer {
-	if r.HTTPClient != nil {
-		return r.HTTPClient
-	}
-	return http.DefaultClient
-}
 
 // cinderHealthCheckURL returns the cluster-local /healthcheck URL the probe
 // GETs. The oslo healthcheck middleware answers it without a token and without
@@ -48,19 +37,17 @@ func cinderHealthCheckURL(cinder *cinderv1alpha1.Cinder) string {
 // URL, independent of spec.gateway: it verifies API readiness, not the
 // ingress/DNS/cert/Gateway path status.endpoint may advertise externally.
 func (r *CinderReconciler) reconcileHealthCheck(ctx context.Context, cinder *cinderv1alpha1.Cinder) (ctrl.Result, error) {
-	// An injected HTTPClient wins whenever it is set. It is the test seam that
-	// drives the probe with a stub transport, placed or not, and no binary sets
-	// it. Otherwise a placed Cinder is probed through the target API server's
-	// service proxy, because its Service URL resolves on that cluster and
-	// nowhere else; an unplaced one keeps http.DefaultClient.
-	doer := r.httpClient()
-	if r.HTTPClient == nil {
-		var err error
-		doer, err = commonmulticluster.ResolveHTTPDoer(ctx, r.Resolver, cinder.Spec.TargetClusterRef, doer)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("resolving the health-probe transport for target cluster %q: %w",
-				cinder.Spec.TargetClusterRef.Name, err)
-		}
+	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
+		Injected:             r.HTTPClient,
+		Resolver:             r.Resolver,
+		TargetClusterRef:     cinder.Spec.TargetClusterRef,
+		TrustClients:         &r.TrustClients,
+		Reader:               r.Client,
+		Key:                  client.ObjectKeyFromObject(cinder),
+		TrustBundleSecretRef: cinder.Spec.TrustBundleSecretRef,
+	})
+	if err != nil {
+		return commonreconcile.WaitForTrustBundle(&cinder.Status.Conditions, cinder.Generation, conditionTypeCinderAPIReady, err)
 	}
 
 	return healthcheck.ReconcileProbe(ctx, healthcheck.ProbeFlowParams{

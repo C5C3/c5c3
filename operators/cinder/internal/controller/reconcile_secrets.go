@@ -15,6 +15,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
 
@@ -32,24 +33,25 @@ func effectiveServiceUserKey(cinder *cinderv1alpha1.Cinder) string {
 }
 
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before
-// proceeding and returns the SHA-256 digest of the service-user password. It
-// gates on the selected secret store first, then the database credentials and —
-// only for a Cinder that configures the Keystone integration — the service-user
-// credentials Secret, maintaining SecretsReady. The digest is stamped into a
-// pod-template annotation by the deployment step so a rotated service-user
-// password rolls the Cinder pods: the password is env-var-consumed (oslo.config
-// OS_KEYSTONE_AUTHTOKEN__PASSWORD), not volume-mounted, so it only takes effect
-// on a Pod restart.
+// proceeding and returns the SHA-256 digest of the service-user password and the
+// resolved trust bundle. It gates on the selected secret store first, then the
+// database credentials, then — only for a Cinder that configures the Keystone
+// integration — the service-user credentials Secret, then the bundle
+// spec.trustBundleSecretRef names, maintaining SecretsReady. The digest is
+// stamped into a pod-template annotation by the deployment step so a rotated
+// service-user password rolls the Cinder pods: the password is env-var-consumed
+// (oslo.config OS_KEYSTONE_AUTHTOKEN__PASSWORD), not volume-mounted, so it only
+// takes effect on a Pod restart.
 //
 // The digest is empty for a Cinder without spec.serviceUser. Such a deployment
 // runs without Keystone (the pairing rule on CinderSpec keeps the endpoint and
 // the service user together), so there is no password to roll the pods on.
 //
-// Both the selected store and the credential Secrets are read on the children
-// cluster: they are materialised beside the workload that consumes them.
+// The selected store, the credential Secrets and the bundle are read on the
+// children cluster: they are materialised beside the workload that consumes them.
 func (r *CinderReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	cinder *cinderv1alpha1.Cinder,
-) (ctrl.Result, string, error) {
+) (ctrl.Result, string, *commontls.TrustBundle, error) {
 	// Check the selected secret store first so upstream backend outages surface
 	// as SecretsReady=False even while per-ExternalSecret caches still report
 	// Ready=True from their last successful sync. The store is the one this
@@ -62,10 +64,10 @@ func (r *CinderReconciler) reconcileSecrets(ctx context.Context, children client
 		secrets.EffectiveStoreRef(cinder.Spec.SecretStoreRef), cinder.Namespace, r.NamespaceScoped,
 		&cinder.Status.Conditions, cinder.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if !storeReady {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Validate the credential Secrets from a declarative (secretRef, expectedKeys)
@@ -93,10 +95,10 @@ func (r *CinderReconciler) reconcileSecrets(ctx context.Context, children client
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&cinder.Status.Conditions, cinder.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if !ready {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Digest the service-user password so the deployment step can roll pods when
@@ -106,9 +108,15 @@ func (r *CinderReconciler) reconcileSecrets(ctx context.Context, children client
 		key := client.ObjectKey{Namespace: cinder.Namespace, Name: cinder.Spec.ServiceUser.SecretRef.Name}
 		value, verr := secrets.GetSecretValue(ctx, children, key, effectiveServiceUserKey(cinder))
 		if verr != nil {
-			return ctrl.Result{}, "", fmt.Errorf("reading service-user password value: %w", verr)
+			return ctrl.Result{}, "", nil, fmt.Errorf("reading service-user password value: %w", verr)
 		}
 		digest = secrets.AdminPasswordDigest(value)
+	}
+
+	trust, _, err := commontls.ResolveTrustBundle(ctx, children, cinder.Namespace, cinder.Spec.TrustBundleSecretRef)
+	if err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&cinder.Status.Conditions, cinder.Generation, "SecretsReady", err)
+		return res, "", nil, err
 	}
 
 	conditions.SetCondition(&cinder.Status.Conditions, metav1.Condition{
@@ -117,5 +125,5 @@ func (r *CinderReconciler) reconcileSecrets(ctx context.Context, children client
 		ObservedGeneration: cinder.Generation,
 		Reason:             "SecretsAvailable",
 	})
-	return ctrl.Result{}, digest, nil
+	return ctrl.Result{}, digest, trust, nil
 }
