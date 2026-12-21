@@ -119,7 +119,8 @@ func TestIntegration_CertificateAuthority_InternalCA(t *testing.T) {
 
 // TestIntegration_CertificateAuthority_DedicatedNamespaces places Keystone in a
 // namespace of its own and expects the bundle, the CA key pair and an Issuer
-// there, claimed by labels, and nothing of the three after the deletion.
+// there, claimed by labels. The deletion then takes the CA key pair out of the
+// ControlPlane's own namespace, where nothing garbage-collects it.
 func TestIntegration_CertificateAuthority_DedicatedNamespaces(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	g := NewGomegaWithT(t)
@@ -155,6 +156,13 @@ func TestIntegration_CertificateAuthority_DedicatedNamespaces(t *testing.T) {
 	bootstrap := certManagerObject(issuerGVK, identityNS, "cp-internal-ca-bootstrap")
 	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(bootstrap), bootstrap))).To(BeTrue(),
 		"only the ControlPlane's own namespace holds the bootstrap Issuer")
+
+	g.Expect(c.Delete(ctx, cp)).To(Succeed(), "delete the ControlPlane")
+	g.Eventually(func(ig Gomega) {
+		ig.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(cp), &c5c3v1alpha1.ControlPlane{}))).To(BeTrue())
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the ControlPlane should be released")
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(source), &corev1.Secret{}))).To(BeTrue(),
+		"the CA key pair must not outlive the ControlPlane")
 }
 
 // TestIntegration_CertificateAuthority_WakesAConvergedControlPlane covers the two
