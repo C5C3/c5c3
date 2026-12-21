@@ -931,7 +931,7 @@ func TestPinBarbicanDeployment(t *testing.T) {
 			g := NewWithT(t)
 
 			got, err := yaml.Marshal(buildBarbicanDeployment(
-				tc.barbican(), tc.projection(), pinConfigSecretName, tc.dsnDigest, tc.authtokenDigest,
+				tc.barbican(), tc.projection(), pinConfigSecretName, tc.dsnDigest, tc.authtokenDigest, nil,
 			))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),

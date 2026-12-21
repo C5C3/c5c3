@@ -28,6 +28,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
@@ -151,6 +152,7 @@ func componentLabels(barbican *barbicanv1alpha1.Barbican, component string) map[
 func (r *BarbicanReconciler) reconcileDeployment(
 	ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican,
 	projection secretStoreProjection, configSecretName, dsnDigest, authtokenDigest string,
+	trust *commontls.TrustBundle,
 ) (ctrl.Result, error) {
 	if !projection.valid {
 		conditions.SetCondition(&barbican.Status.Conditions, metav1.Condition{
@@ -163,7 +165,7 @@ func (r *BarbicanReconciler) reconcileDeployment(
 		return ctrl.Result{}, nil
 	}
 
-	deploy := buildBarbicanDeployment(barbican, projection, configSecretName, dsnDigest, authtokenDigest)
+	deploy := buildBarbicanDeployment(barbican, projection, configSecretName, dsnDigest, authtokenDigest, trust)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, barbican, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -267,10 +269,11 @@ func barbicanAPIMemory(barbican *barbicanv1alpha1.Barbican) resource.Quantity {
 // store's CA bundle and the db-tls client keypair are projected only when their
 // inputs exist. The database URL, the service-user password, and the AppRole
 // secret ID are injected via env vars so no credential material beyond the role
-// ID enters the config document.
+// ID enters the config document. The API container mounts trust, and its hash on
+// the pod template restarts the pods when the bundle changes.
 func buildBarbicanDeployment(
 	barbican *barbicanv1alpha1.Barbican, projection secretStoreProjection,
-	configSecretName, dsnDigest, authtokenDigest string,
+	configSecretName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle,
 ) *appsv1.Deployment {
 	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      barbican.Namespace,
@@ -278,7 +281,7 @@ func buildBarbicanDeployment(
 		Labels:         componentLabels(barbican, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(barbican),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: barbicanConnectionCapSizing(barbican)},
-		PodAnnotations: barbicanPodAnnotations(dsnDigest, authtokenDigest, projection.secretIDDigest),
+		PodAnnotations: trust.PodAnnotations(barbicanPodAnnotations(dsnDigest, authtokenDigest, projection.secretIDDigest)),
 		Deployment:     &barbican.Spec.Deployment,
 		Autoscaling:    barbican.Spec.Autoscaling,
 		DefaultMemory:  barbicanAPIMemory(barbican),
@@ -370,6 +373,7 @@ func buildBarbicanDeployment(
 			deploy.Spec.Template.Spec.Containers[0].VolumeMounts, tlsMount,
 		)
 	}
+	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }
 

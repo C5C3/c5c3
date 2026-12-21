@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
 
@@ -372,9 +373,12 @@ func checkImageReleaseMismatch(barbican *barbicanv1alpha1.Barbican) (ctrl.Result
 }
 
 // barbicanJobPod resolves the pod settings of the db-sync and db-index Jobs and
-// the db-clean CronJob: spec.jobs, with spec.deployment as the fallback.
+// the db-clean CronJob: spec.jobs, with spec.deployment as the fallback, and the
+// bundle spec.trustBundleSecretRef names.
 func barbicanJobPod(barbican *barbicanv1alpha1.Barbican) job.PodSettings {
-	return job.ResolvePodSettings(barbican.Spec.Jobs, &barbican.Spec.Deployment)
+	settings := job.ResolvePodSettings(barbican.Spec.Jobs, &barbican.Spec.Deployment)
+	settings.TrustBundle = commontls.TrustBundleFromRef(barbican.Spec.TrustBundleSecretRef)
+	return settings
 }
 
 // barbicanJobSetParams derives the shared migration-Job inputs from the Barbican

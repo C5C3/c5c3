@@ -15,6 +15,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
 
@@ -26,19 +27,20 @@ func effectiveServiceUserKey(barbican *barbicanv1alpha1.Barbican) string {
 }
 
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before
-// proceeding and returns the SHA-256 digest of the service-user password. It
-// gates on the selected secret store first, then the database credentials and
-// the service-user credentials Secrets, maintaining SecretsReady. The digest is
+// proceeding and returns the SHA-256 digest of the service-user password and the
+// resolved trust bundle. It gates on the selected secret store first, then the
+// database credentials and the service-user credentials Secrets, then the bundle
+// spec.trustBundleSecretRef names, maintaining SecretsReady. The digest is
 // stamped into a pod-template annotation by the deployment step so a rotated
 // service-user password rolls the Barbican pods — the password is
 // env-var-consumed (oslo.config OS_KEYSTONE_AUTHTOKEN__PASSWORD), not
 // volume-mounted, so it only takes effect on a Pod restart.
 //
-// The selected store and the credential Secrets are read on the children
-// cluster: they are materialised beside the workload that consumes them.
+// The selected store, the credential Secrets and the bundle are read on the
+// children cluster: they are materialised beside the workload that consumes them.
 func (r *BarbicanReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	barbican *barbicanv1alpha1.Barbican,
-) (ctrl.Result, string, error) {
+) (ctrl.Result, string, *commontls.TrustBundle, error) {
 	// Check the selected secret store first so upstream backend outages surface
 	// as SecretsReady=False even while per-ExternalSecret caches still report
 	// Ready=True from their last successful sync. The store is the one this
@@ -51,10 +53,10 @@ func (r *BarbicanReconciler) reconcileSecrets(ctx context.Context, children clie
 		secrets.EffectiveStoreRef(barbican.Spec.SecretStoreRef), barbican.Namespace, r.NamespaceScoped,
 		&barbican.Status.Conditions, barbican.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if !storeReady {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Validate the credential Secrets from a declarative (secretRef, expectedKeys)
@@ -81,10 +83,10 @@ func (r *BarbicanReconciler) reconcileSecrets(ctx context.Context, children clie
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&barbican.Status.Conditions, barbican.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if !ready {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Digest the service-user password so the deployment step can roll pods when
@@ -92,7 +94,13 @@ func (r *BarbicanReconciler) reconcileSecrets(ctx context.Context, children clie
 	key := client.ObjectKey{Namespace: barbican.Namespace, Name: barbican.Spec.ServiceUser.SecretRef.Name}
 	value, err := secrets.GetSecretValue(ctx, children, key, serviceUserKey)
 	if err != nil {
-		return ctrl.Result{}, "", fmt.Errorf("reading service-user password value: %w", err)
+		return ctrl.Result{}, "", nil, fmt.Errorf("reading service-user password value: %w", err)
+	}
+
+	trust, _, err := commontls.ResolveTrustBundle(ctx, children, barbican.Namespace, barbican.Spec.TrustBundleSecretRef)
+	if err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&barbican.Status.Conditions, barbican.Generation, "SecretsReady", err)
+		return res, "", nil, err
 	}
 
 	conditions.SetCondition(&barbican.Status.Conditions, metav1.Condition{
@@ -101,5 +109,5 @@ func (r *BarbicanReconciler) reconcileSecrets(ctx context.Context, children clie
 		ObservedGeneration: barbican.Generation,
 		Reason:             "SecretsAvailable",
 	})
-	return ctrl.Result{}, secrets.AdminPasswordDigest(value), nil
+	return ctrl.Result{}, secrets.AdminPasswordDigest(value), trust, nil
 }

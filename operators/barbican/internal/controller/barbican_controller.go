@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -40,6 +41,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
@@ -48,10 +50,10 @@ import (
 
 // BarbicanSecretNameIndexKey is the field-indexer key under which Barbican CRs
 // are indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name and spec.database.secretRef.name). Used by
-// SetupWithManager to register the indexer and by the Secret watch mapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Barbican
-// CRs in the namespace.
+// (spec.serviceUser.secretRef.name, spec.database.secretRef.name and
+// spec.trustBundleSecretRef.name). Used by SetupWithManager to register the
+// indexer and by the Secret watch mapper to perform an O(1) reverse lookup
+// instead of an unfiltered List of all Barbican CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const BarbicanSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -66,10 +68,10 @@ const BarbicanSecretStoreSecretNameIndexKey = "spec.openBao.server.secretRefs.na
 
 // barbicanSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under BarbicanSecretNameIndexKey. It returns the deduplicated, non-empty union
-// of Secret names referenced by a Barbican CR — spec.serviceUser.secretRef.name
-// and spec.database.secretRef.name — so the field indexer can resolve a Secret
-// event to the referencing CR(s) without listing every Barbican in the
-// namespace.
+// of Secret names referenced by a Barbican CR — spec.serviceUser.secretRef.name,
+// spec.database.secretRef.name and spec.trustBundleSecretRef.name — so the field
+// indexer can resolve a Secret event to the referencing CR(s) without listing
+// every Barbican in the namespace.
 func barbicanSecretNameExtractor(obj client.Object) []string {
 	barbican, ok := obj.(*barbicanv1alpha1.Barbican)
 	if !ok {
@@ -77,15 +79,16 @@ func barbicanSecretNameExtractor(obj client.Object) []string {
 		// return is safer than a panic if it ever does.
 		return nil
 	}
-	serviceUser := barbican.Spec.ServiceUser.SecretRef.Name
-	dbName := barbican.Spec.Database.SecretRef.Name
-
-	names := make([]string, 0, 2)
-	if serviceUser != "" {
-		names = append(names, serviceUser)
+	referenced := []string{barbican.Spec.ServiceUser.SecretRef.Name, barbican.Spec.Database.SecretRef.Name}
+	if barbican.Spec.TrustBundleSecretRef != nil {
+		referenced = append(referenced, barbican.Spec.TrustBundleSecretRef.Name)
 	}
-	if dbName != "" && dbName != serviceUser {
-		names = append(names, dbName)
+
+	names := make([]string, 0, len(referenced))
+	for _, name := range referenced {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	return names
 }
@@ -239,9 +242,14 @@ type BarbicanReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe.
 	MaxConcurrentReconciles int
 
-	// HTTPClient is the health-check client seam. Production leaves it nil so the
-	// health check uses http.DefaultClient; tests inject a stub transport.
+	// HTTPClient is the health-check client seam. Production leaves it nil, and
+	// commonreconcile.HealthProbeDoer picks the client; tests inject a stub transport.
 	HTTPClient healthcheck.HTTPDoer
+
+	// TrustClients holds, per Barbican CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef names. The health check of an unplaced Barbican
+	// uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// Resolver resolves the target cluster a Barbican CR names in
 	// spec.targetClusterRef into the client its children are read and written
@@ -464,12 +472,14 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 	// reconcile pass, captured by the step closures. authtokenDigest and
 	// dsnDigest are the content digests of the service-user password and the
 	// assembled DSN; the deployment step stamps them into pod-template
-	// annotations so a rotated credential rolls the pods.
+	// annotations so a rotated credential rolls the pods. trust is the bundle
+	// spec.trustBundleSecretRef names, nil without one.
 	var authtokenDigest, dsnDigest string
+	var trust *commontls.TrustBundle
 
 	return []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, authtokenDigest, err = r.reconcileSecrets(ctx, children, barbican)
+			res, authtokenDigest, trust, err = r.reconcileSecrets(ctx, children, barbican)
 			return res, err
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
@@ -528,7 +538,7 @@ func (r *BarbicanReconciler) pipelineSteps(children client.Client, barbican *bar
 		// the schema they query exists, and creates nothing while the secret-store
 		// projection is invalid.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, barbican, out.projection, out.configSecretName, dsnDigest, authtokenDigest)
+			return r.reconcileDeployment(ctx, children, barbican, out.projection, out.configSecretName, dsnDigest, authtokenDigest, trust)
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute, HealthCheck,
 		// HPA, and VPA have no inter-dependency and run concurrently.
@@ -596,8 +606,9 @@ func (r *BarbicanReconciler) reconcileParallelGroup(
 
 // reconcileDelete releases the Barbican finalizer through
 // database.FinalizeService, which tears down the MariaDB CRs this Barbican
-// controls in managed mode, then drops the per-CR metrics and the health-probe
-// cache so a CR recreated under the same name never serves a stale probe.
+// controls in managed mode, then drops the per-CR metrics, the health-probe
+// cache and the trust client, so a CR recreated under the same name never serves
+// a stale probe.
 func (r *BarbicanReconciler) reconcileDelete(ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican) (ctrl.Result, error) {
 	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, barbican, barbicanFinalizer,
 		barbican.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
@@ -605,6 +616,7 @@ func (r *BarbicanReconciler) reconcileDelete(ctx context.Context, children clien
 		func() {
 			barbicanmetrics.DeleteForBarbican(barbican.Name, barbican.Namespace)
 			r.healthProbeCache.Evict(client.ObjectKeyFromObject(barbican))
+			r.TrustClients.Forget(client.ObjectKeyFromObject(barbican))
 		})
 }
 
