@@ -54,6 +54,17 @@ spec:
                   type: string
                 renewBefore:
                   type: string
+                isCA:
+                  type: boolean
+                privateKey:
+                  type: object
+                  properties:
+                    algorithm:
+                      type: string
+                    size:
+                      type: integer
+                    rotationPolicy:
+                      type: string
             status:
               type: object
               properties:

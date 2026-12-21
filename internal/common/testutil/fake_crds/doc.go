@@ -9,7 +9,7 @@
 //
 // CRDs are grouped by controller in subdirectories:
 //
-//	cert-manager/        — cert-manager.io CRDs (Certificate, ClusterIssuer)
+//	cert-manager/        — cert-manager.io CRDs (Certificate, ClusterIssuer, Issuer)
 //	external-secrets/    — external-secrets.io CRDs (ExternalSecret, PushSecret, ClusterSecretStore, SecretStore)
 //	frr-k8s/             — frrk8s.metallb.io CRDs (FRRConfiguration)
 //	k-orc/               — openstack.k-orc.cloud CRDs (ApplicationCredential, Service, Endpoint, User, Domain, Project, Role, RoleAssignment, Region)
