@@ -28,6 +28,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
@@ -75,6 +77,14 @@ func trustAnchorsSecretName(cp *c5c3v1alpha1.ControlPlane) string {
 // key ca.crt in every namespace cp occupies.
 func trustBundleSecretName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + "-trust-bundle"
+}
+
+// trustBundleSecretRef is the spec.trustBundleSecretRef of every service resource
+// cp projects. The service operator reads the Secret in the namespace of the
+// resource, on the cluster its workloads run on, which is where
+// distributeTrustBundle writes it.
+func trustBundleSecretRef(cp *c5c3v1alpha1.ControlPlane) *commonv1.SecretRefSpec {
+	return &commonv1.SecretRefSpec{Name: trustBundleSecretName(cp), Key: commontls.TrustBundleDefaultKey}
 }
 
 // certificateFingerprint is the hex SHA-256 of the DER bytes of cert, by which

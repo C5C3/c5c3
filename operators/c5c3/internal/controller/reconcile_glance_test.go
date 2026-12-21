@@ -2144,6 +2144,18 @@ func placedGlanceControlPlane(targetCluster string) *c5c3v1alpha1.ControlPlane {
 	return cp
 }
 
+func TestReconcileGlance_ProjectsTheTrustBundleRef(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := glanceControlPlane()
+	r := newGlanceTestReconciler(t, cp)
+
+	_, err := r.reconcileGlance(context.Background(), cp)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedGlance(t, r.Client, cp).Spec.TrustBundleSecretRef).
+		To(Equal(&commonv1.SecretRefSpec{Name: "cp-trust-bundle", Key: "ca.crt"}))
+}
+
 // TestReconcileGlance_ProjectsTheTargetClusterRef verifies the placement reaches
 // the child verbatim — the glance-operator owns everything on the target, so the
 // ref is the whole hand-over — and that an unplaced service projects no ref.

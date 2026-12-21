@@ -412,6 +412,7 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 	// Thread the service's target cluster onto the child verbatim; a nil source
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	barbican.Spec.TargetClusterRef = cp.Spec.Services.Barbican.TargetClusterRef.DeepCopy()
+	barbican.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the per-service
 	// block, per-service winning key by key). Assigned unconditionally, following
