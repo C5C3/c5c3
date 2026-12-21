@@ -10,11 +10,15 @@
 # the suite tests/e2e-brownfield-kolla/ write their measurements into
 # KOLLA_OUT. This script reads them and writes KOLLA_OUT/record.md, with the
 # headings Environment, Timings, Disk, Images and volumes, Memory,
-# Reachability, Load and Residue in that order. Load renders load.tsv, the
-# summary of the suite's load, as a table Stream | ok | failed; Residue
-# renders audit-final.txt, the audit after the last sweep. A file that does
-# not exist renders as `not measured` under its heading. timings.tsv and
-# disk.tsv count the last row of each name, so a repeated phase shows once.
+# Reachability, Load, Migration, Database comparison and Residue in that
+# order. Load renders load.tsv, the summary of the suite's load, as a table
+# Stream | ok | failed. Migration renders migration.tsv, the seconds of each
+# migration step and of the write refusal window, and Database comparison
+# renders dbcompare.tsv, the checksum of each Keystone table in both
+# databases. Residue renders audit-final.txt, the audit after the last sweep.
+# A file that does not exist renders as `not measured` under its heading.
+# timings.tsv, disk.tsv and migration.tsv count the last row of each name, so
+# a repeated phase shows once.
 #
 # It exits 0 with whatever it finds, so a failed run still uploads a record; a
 # section that a command fails in keeps what it printed and warns.
@@ -162,6 +166,22 @@ section_load() {
   fi
 }
 
+section_migration() {
+  if have migration.tsv; then
+    last_rows migration.tsv | table 'Step|Seconds'
+  else
+    echo "${NOT_MEASURED}"
+  fi
+}
+
+section_dbcompare() {
+  if have dbcompare.tsv; then
+    table 'Table|Source|Target' <"${KOLLA_OUT}/dbcompare.tsv"
+  else
+    echo "${NOT_MEASURED}"
+  fi
+}
+
 section_residue() {
   if have audit-final.txt; then
     echo "Audit of the runner (\`audit-final.txt\`):"
@@ -204,6 +224,8 @@ main() {
     section Memory section_memory
     section Reachability section_reachability
     section Load section_load
+    section Migration section_migration
+    section "Database comparison" section_dbcompare
     section Residue section_residue
   } >"${KOLLA_OUT}/record.md"
   echo "Wrote ${KOLLA_OUT}/record.md"
