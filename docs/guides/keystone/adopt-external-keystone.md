@@ -32,7 +32,9 @@ the fourth moves the database and cache through
 [its `databaseMove` block](../../reference/c5c3/controlplane-crd.md#the-database-move).
 You can stop after any phase. See
 [Brownfield Keystone Adoption](../../future/brownfield-keystone-adoption.md)
-for details.
+for details, and
+[Migrate a Kolla-Ansible Keystone](./migrate-kolla-ansible-keystone.md) for all
+four phases on a Kolla-Ansible deployment.
 
 ## Prerequisites
 
@@ -543,6 +545,8 @@ kubectl -n brownfield delete secret brownfield-admin-password --ignore-not-found
   the later phases (infrastructure attach, service takeover, database and cache move).
 - [KeystoneAdoptionSpec](../../reference/c5c3/controlplane-crd.md#keystoneadoptionspec):
   the takeover of the existing Keystone on this ControlPlane.
+- [Migrate a Kolla-Ansible Keystone](./migrate-kolla-ansible-keystone.md):
+  the later phases step by step on a Kolla-Ansible deployment.
 
 ## Tested by
 

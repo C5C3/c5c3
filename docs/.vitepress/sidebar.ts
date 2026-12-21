@@ -58,6 +58,7 @@ const sidebar: DefaultTheme.Sidebar = [
           { text: 'Enable Keystone Operator NetworkPolicy', link: '/guides/keystone/enable-keystone-operator-networkpolicy' },
           { text: 'Migrate Keystone DB to Dynamic Credentials', link: '/guides/keystone/migrate-keystone-db-to-dynamic-credentials' },
           { text: 'Adopt an External Keystone', link: '/guides/keystone/adopt-external-keystone' },
+          { text: 'Migrate a Kolla-Ansible Keystone', link: '/guides/keystone/migrate-kolla-ansible-keystone' },
         ],
       },
       {

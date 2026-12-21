@@ -16,8 +16,12 @@ quadrant: operator
 > [`spec.adoption`](../reference/keystone/keystone-crd.md#adoptionspec) onto its
 > Keystone resource. Phase 4 runs through
 > [`services.keystone.adoption.databaseMove`](../reference/c5c3/controlplane-crd.md#the-database-move)
-> and a gated change of `spec.infrastructure.cache`. The order and the
-> decisions under [Decisions](#decisions) were settled on 2026-12-10, and
+> and a gated change of `spec.infrastructure.cache`. The guide
+> [Migrate a Kolla-Ansible Keystone](../guides/keystone/migrate-kolla-ansible-keystone.md)
+> walks through all four phases, and the suite of
+> [Brownfield Kolla E2E Tests](../reference/testing/brownfield-kolla-e2e-tests.md)
+> runs them every night. The order and the decisions under
+> [Decisions](#decisions) were settled on 2026-12-10, and
 > [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the work.
 
 ## Motivation
@@ -48,8 +52,8 @@ seeds via `keystone-manage bootstrap`. On a brownfield the admin password is
 supplied by the platform owner and rotated out-of-band.
 
 Later phases on the **same CR** take over the Keystone deployment first and
-move its database and cache after it. Those phases need their own migration and
-rollback designs and remain sketches.
+move its database and cache after it. The sections on phases 2 to 4 describe
+them.
 
 ## Baseline: what phase 1 built on
 
@@ -492,4 +496,8 @@ The order of phases 2 to 4 and the decisions under [Decisions](#decisions)
 are settled, and [#1943](https://github.com/C5C3/c5c3/issues/1943) tracks the
 implementation. Phases 2 and 3 exist as `services.keystone.adoption` on the
 ControlPlane and `spec.adoption` on the Keystone resource, and phase 4 as the
-`databaseMove` block of that adoption and a gated change of the cache.
+`databaseMove` block of that adoption and a gated change of the cache. For a
+Kolla-Ansible deployment the path is complete:
+[Migrate a Kolla-Ansible Keystone](../guides/keystone/migrate-kolla-ansible-keystone.md)
+describes every step with its way back, up to the move of the VIP or DNS name,
+which no suite covers.
