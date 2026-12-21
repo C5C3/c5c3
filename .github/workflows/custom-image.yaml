@@ -11,8 +11,10 @@ name: Custom image
 # with an apply.sh that makes the change and a Chainsaw suite that deploys
 # the image. The constraint-override row is the example of that guide, the
 # private-ca row the one of docs/guides/add-a-private-ca-to-a-service-image.md,
-# and the source-patch row the one of
-# docs/guides/carry-a-source-patch-on-a-service-image.md.
+# the source-patch row the one of
+# docs/guides/carry-a-source-patch-on-a-service-image.md, and the
+# extra-packages row, the only row on the neutron image, the one of
+# docs/guides/add-packages-to-a-service-image.md.
 #
 # The build job runs the guide's commands on a GitHub-hosted runner, with the
 # Nix setup of the nix-lock-check job of build-images.yaml. It does not reuse
@@ -22,7 +24,8 @@ name: Custom image
 # pins the example's version and after the build proves the version in the
 # image. With a patch it checks that sources.json of the lock lists the
 # example's patch last. The source-patch row proves its patch after the build
-# with the example's message.py. The private-ca row moves no Python
+# with the example's message.py, and the extra-packages row runs the
+# ovn-nbctl it adds to the image. The private-ca row moves no Python
 # distribution and proves the CA in both CA stores of the image with the
 # example's stores.py instead. Every row builds the image, runs the image
 # contract check, the option catalog check and the upstream unit tests, and
@@ -43,9 +46,20 @@ name: Custom image
 # GitRepository) and main's :latest images, what a downstream team runs, and
 # the bundled ControlPlane controlplane is applied.
 # The job loads the image into Docker and then into the kind node with the
-# guide's kind load docker-image. It runs the example's suite, which patches
-# services.keystone.image and patches it away again. It does not log in to
-# GHCR, because the published images pull anonymously.
+# guide's kind load docker-image. It runs the example's suite. The suites of
+# the keystone rows patch services.keystone.image and patch it away again,
+# and the extra-packages suite does the same with services.neutron.image and
+# extraConfig. The job does not log in to GHCR, because the published images
+# pull anonymously.
+#
+# The bundled ControlPlane declares Keystone and Horizon only. On the
+# neutron row, the step "Add the network service" applies the OVNCentral of
+# Step 3 of the Quick Start (ControlPlane), patches the message bus and a
+# Neutron on it into the ControlPlane, and runs the tenant onboarding of
+# Step 5 again, which writes the database-engine role of Neutron. The step
+# sits here and not in the suite, because the webhook refuses to remove
+# spec.infrastructure.messaging once it is declared, so a suite could not
+# undo it on the devstack of a reader.
 #
 # On the constraint-override row, the e2e job then runs the suite of
 # docs/guides/run-a-custom-service-image.md, tests/e2e-custom-image-registry/,
@@ -63,10 +77,11 @@ name: Custom image
 # reports.
 #
 # The pull_request trigger runs the flow for a change to the workflow, the
-# examples, the registry suite, the four guides, the scripts it runs, or a
-# build input of the keystone image of 2026.1, so a change that breaks a
-# fork turns its own pull request red and updates the guide and the example
-# in the same pull request. A fork's pull request does not run the jobs.
+# examples, the registry suite, the five guides, the scripts it runs, or a
+# build input of the keystone or neutron image of 2026.1, so a change that
+# breaks a fork turns its own pull request red and updates the guide and the
+# example in the same pull request. A fork's pull request does not run the
+# jobs.
 #
 # A workflow of its own rather than a job of ci.yaml, for the reason
 # flux-path.yaml gives: every ci.yaml job gates on pull_request or on the
@@ -86,6 +101,7 @@ name: Custom image
       - 'docs/guides/run-a-custom-service-image.md'
       - 'docs/guides/add-a-private-ca-to-a-service-image.md'
       - 'docs/guides/carry-a-source-patch-on-a-service-image.md'
+      - 'docs/guides/add-packages-to-a-service-image.md'
       - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
@@ -97,15 +113,20 @@ name: Custom image
       - 'nix/lib/**'
       - 'nix/base-requirements.txt'
       - 'images/keystone/**'
+      - 'images/neutron/**'
       - 'nix/locks/2026.1/keystone/**'
+      - 'nix/locks/2026.1/neutron/**'
       - 'patches/keystone/2026.1/**'
+      - 'patches/neutron/2026.1/**'
       - 'releases/2026.1/**'
       - 'overrides/2026.1/**'
       - 'tests/container-images/verify_keystone.sh'
+      - 'tests/container-images/verify_neutron.sh'
       - 'tests/lib/assertions.sh'
       - 'tests/lib/build_tools.sh'
       - 'tests/lib/pymemcache.sh'
       - 'tests/lib/uwsgi.sh'
+      - 'tests/lib/policy_enforcer.sh'
 
 permissions:
   contents: read
@@ -150,6 +171,12 @@ jobs:
             release: "2026.1"
             tag: 2026.1-patch1
             patch: 9001-say-which-option-domain-config-upload-lacks.patch
+          - example: extra-packages
+            service: neutron
+            release: "2026.1"
+            tag: 2026.1-fwaas1
+            distribution: neutron-fwaas
+            version: 24.0.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -272,6 +299,18 @@ jobs:
             exit 1
           fi
           echo "${MATRIX_SERVICE}:${MATRIX_RELEASE} prints the message of the patch"
+      # The extra-packages example adds the ovn package for its ovn-nbctl.
+      # The step runs it in the image the build loaded.
+      - name: Prove the command in the image
+        if: matrix.example == 'extra-packages'
+        env:
+          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}
+        run: |
+          if ! docker run --rm "${MATRIX_SERVICE}:${MATRIX_RELEASE}" ovn-nbctl --version; then
+            echo "::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} does not run ovn-nbctl"
+            exit 1
+          fi
       - name: Tag and save the image
         env:
           MATRIX_SERVICE: ${{ matrix.service }}
@@ -318,6 +357,12 @@ jobs:
             release: "2026.1"
             tag: 2026.1-patch1
             patch: 9001-say-which-option-domain-config-upload-lacks.patch
+          - example: extra-packages
+            service: neutron
+            release: "2026.1"
+            tag: 2026.1-fwaas1
+            distribution: neutron-fwaas
+            version: 24.0.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -335,6 +380,24 @@ jobs:
         env:
           WITH_CONTROLPLANE: "true"
           WITH_CONTROLPLANE_CR: "true"
+      # The network service of the Quick Start (ControlPlane), which the
+      # bundled ControlPlane lacks: the OVNCentral of its Step 3, then the
+      # message bus and a Neutron on that OVNCentral. deploy-infra onboarded
+      # the database-engine tenant before the ControlPlane declared Neutron,
+      # so the onboarding of Step 5 runs again for the role neutron-openstack.
+      # Not part of the suite, because spec.infrastructure.messaging cannot
+      # be removed once declared.
+      - name: Add the network service
+        if: matrix.service == 'neutron'
+        run: |
+          kubectl apply -f tests/e2e-custom-image/extra-packages/ovncentral.yaml
+          kubectl wait ovncentral/controlplane-ovn -n openstack --for=condition=Ready --timeout=10m
+          kubectl patch controlplane controlplane -n openstack --type merge \
+            --patch-file tests/e2e-custom-image/extra-packages/controlplane-neutron.yaml
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')"
+          export BAO_TOKEN
+          deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh openstack controlplane
       - name: Download the image
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
