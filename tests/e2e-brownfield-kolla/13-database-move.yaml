@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Merge patch of the ControlPlane that declares the database move from the
+# Kolla-Ansible MariaDB to the managed MariaDB kolla-mariadb. `cutover: Hold`
+# keeps Keystone on the source while the replication catches up. The Secret
+# kolla-move-admin holds the account c5c3_move of kolla/move-account.sh.
+#
+# The kind node has room for one replica with 512 MiB.
+---
+# region database-move
+spec:
+  infrastructure:
+    database:
+      host: null
+      port: null
+      clusterRef:
+        name: kolla-mariadb
+      replicas: 1
+      storageSize: 512Mi
+  services:
+    keystone:
+      adoption:
+        databaseMove:
+          method: Replication
+          cutover: Hold
+          source:
+            host: 198.18.0.10
+            port: 3306
+            secretRef:
+              name: kolla-keystone-db
+            adminSecretRef:
+              name: kolla-move-admin
+# endregion database-move

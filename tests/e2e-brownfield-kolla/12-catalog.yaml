@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Merge patch of the ControlPlane that turns the imported identity service, its
+# region and its endpoints into managed ones. Their ids stay.
+---
+# region catalog
+spec:
+  services:
+    keystone:
+      adoption:
+        catalogManagement: Managed
+# endregion catalog

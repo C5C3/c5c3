@@ -388,8 +388,8 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
   soft assert_eq "the load runs against the fixture's Service keystone" \
     "http://keystone.brownfield-keystone.svc:5000/v3" \
     "$(yq -N 'select(.kind == "Pod") | .spec.containers[0].command as $c | $c[($c | to_entries | map(select(.value == "--keystone")) | .[0].key) + 1]' "$TAKEOVER_LOAD")"
-  soft assert_eq "the load arguments equal the Kolla leg's apart from the address" \
-    "$(load_args "$KOLLA_LOAD_POD")" "$(load_args "$TAKEOVER_LOAD")"
+  soft assert_eq "the Kolla leg's load arguments are these and --write-stream, apart from the address" \
+    "$(load_args "$TAKEOVER_LOAD") --write-stream" "$(load_args "$KOLLA_LOAD_POD")"
 
   local copy="$BATS_TEST_TMPDIR/load.yaml"
   yq '(select(.kind == "Pod") | .spec.containers[0].env[0]) = {"name": "LOAD_PASSWORD", "value": "literal"}' \

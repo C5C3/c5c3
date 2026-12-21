@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 02-controlplane-kolla.yaml with the attach: the database, the cache and the
+# Fernet keys of the Kolla-Ansible deployment.
+#
+#   - The database is MariaDB on the controller itself, not ProxySQL at the VIP:
+#     the replication and the freeze of the database move need the node.
+#   - The Secret kolla-keystone-db holds Keystone's own database account, and
+#     kolla-fernet-keys the keys `ci-kolla-migrate.sh export-keys` copied.
+#   - adoption.identityServiceName repeats external.catalog.identityServiceName,
+#     as admission requires in External mode.
+#
+# The attach only checks the coordinates. The Kolla-Ansible Keystone keeps
+# serving.
+---
+# region controlplane
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-kolla
+  namespace: brownfield-kolla
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: 198.18.0.10
+      port: 3306
+      database: keystone
+      secretRef:
+        name: kolla-keystone-db
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+        - 198.18.0.10:11211
+  services:
+    keystone:
+      mode: External
+      external:
+        authURL: http://198.18.0.250:5000/v3
+        catalog:
+          identityServiceName: keystone
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        keyRotation: Paused
+        catalogManagement: Imported
+        identityServiceName: keystone
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: kolla-admin-password
+        key: password
+      userName: admin
+      projectName: admin
+      domainName: Default
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven
+# endregion controlplane

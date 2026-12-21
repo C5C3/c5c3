@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Merge patch of the ControlPlane for the release of the key rotation. The
+# operator connects to every entry of existingBackends and releases the
+# rotation once none of them accepts a connection. An entry is the address of a
+# controller, not the VIP, which still answers after the traffic move.
+---
+# region release
+spec:
+  services:
+    keystone:
+      adoption:
+        keyRotation: Released
+        existingBackends:
+          - 198.18.0.10:5000
+# endregion release

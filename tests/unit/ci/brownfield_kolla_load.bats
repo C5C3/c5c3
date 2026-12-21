@@ -22,6 +22,9 @@
 #      adds the write line and the refusal window, --write-window-max passes
 #      failed writes within its bound, and --acknowledged lists the ok
 #      creates.
+#   3. check_token of tests/e2e-brownfield-kolla/lib.sh, which uses the client
+#      of load.py in the load pod: a token of one Keystone counts as valid at
+#      another only when that one accepts it, and the password is no argument.
 #
 # The stub is written to the scratch directory and run with the runner's
 # python3, which is also the interpreter load.py runs with here.
@@ -29,6 +32,7 @@
 # Usage: bin/bats tests/unit/ci/brownfield_kolla_load.bats
 
 load '../../lib/bats/common'
+load '../../lib/bats/stubs'
 
 LOAD_PY="$PROJECT_ROOT/tests/e2e-brownfield-kolla/load.py"
 
@@ -669,4 +673,46 @@ load-write-9-4" "$(cat "$TMP_DIR/ack.txt")"
   run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --write-window-max=-1
   soft assert_eq "negative bound: exit 2" "2" "$status"
   soft assert_eq "negative bound: message" "evaluate: --write-window-max -1.0 is no number of seconds" "$output"
+}
+
+# ---------------------------------------------------------------------------
+# check_token of lib.sh
+# ---------------------------------------------------------------------------
+
+@test "check_token passes a token the validator accepts, and fails on a refused one or a refused login" {
+  # The body runs the pod's python3 -c on this host, with load.py from here.
+  stub_on kubectl 'exec -i brownfield-load -n brownfield-kolla -- *' --exec '
+while [ "$1" != -- ]; do shift; done
+code="$(sed "s#/load\"#$LOAD_DIR\"#" <<<"$4")"
+shift 4
+exec python3 -I -c "$code" "$@"'
+  export LOAD_DIR
+  LOAD_DIR="$(dirname "$LOAD_PY")"
+  start_stub
+  # A second Keystone, which knows none of the first one's tokens.
+  mkdir "$TMP_DIR/other"
+  env STUB_PASSWORD="$PASSWORD" STUB_SECRET="$SECRET" \
+    python3 -I "$TMP_DIR/stub_keystone.py" "$TMP_DIR/other/port" 3>&- &
+  RUN_PID=$!
+  wait_for "the second stub's port" 10 test -f "$TMP_DIR/other/port"
+  local other password
+  other="http://127.0.0.1:$(cat "$TMP_DIR/other/port")/v3"
+  check() { # <password> <issuer> <validator>
+    password="$1"
+    shift
+    run with_stubs bash -c 'NS=brownfield-kolla; . "$1/lib.sh"; printf "%s" "$2" | check_token "$3" "$4" u d p' \
+      _ "$LOAD_DIR" "$password" "$@"
+  }
+
+  check "$PASSWORD" "$KEYSTONE" "$KEYSTONE"
+  soft assert_eq "a token of its own: 0" "0" "$status"
+  soft assert_eq "a token of its own: the message" "OK: a token of u from $KEYSTONE is valid at $KEYSTONE" "$output"
+  soft assert_not_contains "the password is no argument" "$(stub_calls kubectl)" "$PASSWORD"
+  check "$PASSWORD" "$KEYSTONE" "$other"
+  soft assert_eq "a token the validator does not know: 1" "1" "$status"
+  soft assert_contains "a token the validator does not know: the message" "$output" \
+    "ERROR: a token of u from $KEYSTONE is not valid at $other"
+  check wrong "$KEYSTONE" "$KEYSTONE"
+  soft assert_eq "a wrong password: 1" "1" "$status"
+  soft assert_not_contains "no token is printed" "$output" "tok-"
 }
