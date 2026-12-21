@@ -15,20 +15,22 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
 
 // reconcileSecrets checks that the ESO-provided Django SECRET_KEY Secret
 // exists before proceeding and returns the SHA-256 digest of the key
-// material. The digest is stamped into a pod-template annotation by
-// reconcileDeployment so a rotated SECRET_KEY rolls the dashboard pods (the
-// key is env-var-consumed, not volume-mounted).
+// material and the resolved bundle spec.trustBundleSecretRef names. The digest
+// is stamped into a pod-template annotation by reconcileDeployment so a rotated
+// SECRET_KEY rolls the dashboard pods (the key is env-var-consumed, not
+// volume-mounted).
 //
-// Both the selected store and the SECRET_KEY Secret are read on the children
-// cluster: they are materialised beside the workload that consumes them.
+// The selected store, the SECRET_KEY Secret and the bundle are read on the
+// children cluster: they are materialised beside the workload that consumes them.
 func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	horizon *horizonv1alpha1.Horizon,
-) (ctrl.Result, string, error) {
+) (ctrl.Result, string, *commontls.TrustBundle, error) {
 	// Check the selected secret store first so upstream backend outages surface
 	// as SecretsReady=False even while the per-ExternalSecret cache still
 	// reports Ready=True from its last successful sync. The store is the one
@@ -41,10 +43,10 @@ func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children clien
 		secrets.EffectiveStoreRef(horizon.Spec.SecretStoreRef), horizon.Namespace, r.NamespaceScoped,
 		&horizon.Status.Conditions, horizon.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if !storeReady {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Gate on the materialized SECRET_KEY Secret via the shared ladder: the
@@ -54,7 +56,7 @@ func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children clien
 	dataKey := horizon.Spec.EffectiveSecretKeyKey()
 	state, err := secrets.GateSyncedSecret(ctx, children, key, dataKey)
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if state != secrets.GateReady {
 		msg := "Waiting for ESO to sync the Django SECRET_KEY from OpenBao"
@@ -73,14 +75,20 @@ func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children clien
 			Reason:             "WaitingForSecretKey",
 			Message:            msg,
 		})
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Digest the key material so reconcileDeployment can roll pods when it
 	// rotates at the OpenBao source.
 	value, err := secrets.GetSecretValue(ctx, children, key, dataKey)
 	if err != nil {
-		return ctrl.Result{}, "", fmt.Errorf("reading SECRET_KEY value: %w", err)
+		return ctrl.Result{}, "", nil, fmt.Errorf("reading SECRET_KEY value: %w", err)
+	}
+
+	trust, _, err := commontls.ResolveTrustBundle(ctx, children, horizon.Namespace, horizon.Spec.TrustBundleSecretRef)
+	if err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&horizon.Status.Conditions, horizon.Generation, "SecretsReady", err)
+		return res, "", nil, err
 	}
 
 	conditions.SetCondition(&horizon.Status.Conditions, metav1.Condition{
@@ -89,5 +97,5 @@ func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children clien
 		ObservedGeneration: horizon.Generation,
 		Reason:             "SecretsAvailable",
 	})
-	return ctrl.Result{}, secrets.AdminPasswordDigest(value), nil
+	return ctrl.Result{}, secrets.AdminPasswordDigest(value), trust, nil
 }

@@ -237,6 +237,24 @@ type HorizonSpec struct {
 	// +optional
 	TargetClusterRef *commonv1.TargetClusterRefSpec `json:"targetClusterRef,omitempty"`
 
+	// TrustBundleSecretRef names the Secret key that holds a PEM bundle of CA
+	// certificates. The Secret lives in the namespace of this Horizon, on the
+	// cluster its children run on. The key defaults to ca.crt. Every container the
+	// operator creates for this Horizon mounts the bundle at
+	// /etc/c5c3/trust/ca-bundle.crt, and SSL_CERT_FILE and REQUESTS_CA_BUNDLE
+	// point at that file. A client that reads one of the two variables uses the
+	// bundle in place of the CA store of the image, so the bundle has to hold the
+	// public root certificates as well. The operator's own health check of this
+	// Horizon trusts the same bundle.
+	//
+	// A changed bundle restarts the Horizon Deployment. While the Secret or its
+	// key is missing, or the key holds no certificate, SecretsReady is False with
+	// reason WaitingForTrustBundle and the running pods are left alone. When
+	// omitted, the containers use the CA store of their image. The ControlPlane
+	// operator sets this field on the Horizon it owns.
+	// +optional
+	TrustBundleSecretRef *commonv1.SecretRefSpec `json:"trustBundleSecretRef,omitempty"`
+
 	// Gateway configures external exposure of the dashboard via a Gateway API
 	// HTTPRoute. When set, the operator creates an HTTPRoute targeting the
 	// {name} Service on port 8080 and attaches it to the referenced

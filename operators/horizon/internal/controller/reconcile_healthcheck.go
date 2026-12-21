@@ -6,8 +6,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -15,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
-	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
 
@@ -30,15 +28,6 @@ const (
 // HTTPDoer re-exports the shared health-check client seam so that tests can
 // inject a stub transport for the dashboard health check.
 type HTTPDoer = healthcheck.HTTPDoer
-
-// httpClient returns the reconciler's HTTPClient if set, otherwise
-// http.DefaultClient.
-func (r *HorizonReconciler) httpClient() HTTPDoer {
-	if r.HTTPClient != nil {
-		return r.HTTPClient
-	}
-	return http.DefaultClient
-}
 
 // evictHealthProbe drops the cached probe for a CR so the next reconcile
 // re-probes. Called on any probe failure and on CR deletion.
@@ -60,19 +49,17 @@ func dashboardLoginURL(horizon *horizonv1alpha1.Horizon) string {
 // independent of spec.gateway: we are verifying dashboard readiness, not the
 // ingress/DNS/cert/Gateway path that status.endpoint may advertise externally.
 func (r *HorizonReconciler) reconcileHealthCheck(ctx context.Context, horizon *horizonv1alpha1.Horizon) (ctrl.Result, error) {
-	// An injected HTTPClient wins whenever it is set. It is the test seam that
-	// drives the probe with a stub transport, placed or not, and no binary sets
-	// it. Otherwise a placed Horizon is probed through the target API server's
-	// service proxy, because its Service URL resolves on that cluster and
-	// nowhere else; an unplaced one keeps http.DefaultClient.
-	doer := r.httpClient()
-	if r.HTTPClient == nil {
-		var err error
-		doer, err = commonmulticluster.ResolveHTTPDoer(ctx, r.Resolver, horizon.Spec.TargetClusterRef, doer)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("resolving the health-probe transport for target cluster %q: %w",
-				horizon.Spec.TargetClusterRef.Name, err)
-		}
+	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
+		Injected:             r.HTTPClient,
+		Resolver:             r.Resolver,
+		TargetClusterRef:     horizon.Spec.TargetClusterRef,
+		TrustClients:         &r.TrustClients,
+		Reader:               r.Client,
+		Key:                  client.ObjectKeyFromObject(horizon),
+		TrustBundleSecretRef: horizon.Spec.TrustBundleSecretRef,
+	})
+	if err != nil {
+		return commonreconcile.WaitForTrustBundle(&horizon.Status.Conditions, horizon.Generation, conditionTypeHorizonAPIReady, err)
 	}
 
 	return healthcheck.ReconcileProbe(ctx, healthcheck.ProbeFlowParams{

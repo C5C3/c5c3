@@ -18,9 +18,10 @@ import (
 )
 
 // secretToHorizonMapper returns a MapFunc that maps Secret events to
-// reconcile requests for Horizon CRs that either reference the Secret by name
-// (resolved via the HorizonSecretNameIndexKey field indexer) or own it via an
-// OwnerReference with Kind=Horizon and APIVersion in the Horizon API group.
+// reconcile requests for Horizon CRs that either reference the Secret by name,
+// the SECRET_KEY or the trust bundle (resolved via the HorizonSecretNameIndexKey
+// field indexer), or own it via an OwnerReference with Kind=Horizon and
+// APIVersion in the Horizon API group.
 // It binds the shared watch.SecretToOwnersMapper to the Horizon types; the
 // group-only owner-ref match and the cached staleness Get live there.
 func secretToHorizonMapper(c client.Reader) handler.MapFunc {

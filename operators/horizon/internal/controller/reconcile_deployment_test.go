@@ -59,7 +59,7 @@ func TestBuildHorizonDeployment_Shape(t *testing.T) {
 	g := NewGomegaWithT(t)
 	h := testHorizon()
 
-	deploy := buildHorizonDeployment(h, "test-horizon-config-abc12345", "digest123")
+	deploy := buildHorizonDeployment(h, "test-horizon-config-abc12345", "digest123", nil)
 
 	g.Expect(deploy.Name).To(Equal("test-horizon"))
 	g.Expect(deploy.Spec.Replicas).To(HaveValue(Equal(int32(3))))
@@ -213,7 +213,7 @@ func TestBuildHorizonDeployment_NoHashAnnotationWhenDigestEmpty(t *testing.T) {
 	g := NewGomegaWithT(t)
 	h := testHorizon()
 
-	deploy := buildHorizonDeployment(h, "cm", "")
+	deploy := buildHorizonDeployment(h, "cm", "", nil)
 
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(secretKeyHashAnnotation))
 }
@@ -232,7 +232,7 @@ func TestBuildHorizonDeployment_NoHashAnnotationWhenDigestEmpty(t *testing.T) {
 func TestBuildHorizonDeployment_StartupProbeOutlastsSlowColdStarts(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildHorizonDeployment(testHorizon(), "cm", "")
+	deploy := buildHorizonDeployment(testHorizon(), "cm", "", nil)
 	container := findContainer(t, deploy.Spec.Template.Spec.Containers, "horizon")
 
 	g.Expect(container.StartupProbe).NotTo(BeNil())
@@ -251,7 +251,7 @@ func TestBuildHorizonDeployment_AutoscalingLeavesReplicasUnmanaged(t *testing.T)
 	h := testHorizon()
 	h.Spec.Autoscaling = autoscalingSpecWithCPU(2, 5)
 
-	deploy := buildHorizonDeployment(h, "cm", "")
+	deploy := buildHorizonDeployment(h, "cm", "", nil)
 
 	g.Expect(deploy.Spec.Replicas).To(BeNil(),
 		"replicas must stay unmanaged when the HPA owns the count")
@@ -262,7 +262,7 @@ func TestReconcileDeployment_NotReadySetsConditionAndRequeues(t *testing.T) {
 	h := testHorizon()
 	r := newTestReconciler(testScheme(), h)
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, h, "cm-name", "")
+	res, err := r.reconcileDeployment(context.Background(), r.Client, h, "cm-name", "", nil)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -280,7 +280,7 @@ func TestReconcileDeployment_ReadySetsEndpoint(t *testing.T) {
 	ctx := context.Background()
 
 	// First pass creates the Deployment; then simulate availability.
-	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var deploy appsv1.Deployment
@@ -296,7 +296,7 @@ func TestReconcileDeployment_ReadySetsEndpoint(t *testing.T) {
 	}}
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -318,7 +318,7 @@ func TestReconcileDeployment_StalledRolloutIsNotReady(t *testing.T) {
 	ctx := context.Background()
 	key := types.NamespacedName{Namespace: "default", Name: "test-horizon"}
 
-	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	var deploy appsv1.Deployment
 	g.Expect(r.Get(ctx, key, &deploy)).To(Succeed())
@@ -334,7 +334,7 @@ func TestReconcileDeployment_StalledRolloutIsNotReady(t *testing.T) {
 	}}
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	res, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -376,7 +376,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			ctx := context.Background()
 
 			// First pass creates the Deployment; then stamp the rollout state.
-			_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+			_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 			g.Expect(err).NotTo(HaveOccurred())
 
 			key := types.NamespacedName{Namespace: "default", Name: "test-horizon"}
@@ -391,7 +391,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			}}
 			g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-			_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+			_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 			g.Expect(err).NotTo(HaveOccurred())
 
 			var svc corev1.Service
@@ -407,7 +407,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			}
 			// Either way the dashboard pods must satisfy the Service selector,
 			// or it has no backends at all.
-			podLabels := buildHorizonDeployment(h, "cm-name", "").Spec.Template.Labels
+			podLabels := buildHorizonDeployment(h, "cm-name", "", nil).Spec.Template.Labels
 			g.Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(podLabels))).To(BeTrue())
 			// The budget covers the dashboard pods in BOTH phases, the
 			// pre-upgrade ones included. Anything else leaves the pods that are
@@ -437,7 +437,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 
 	// Pass 1 creates the Deployment; stamping full convergence and reconciling
 	// again completes the migration and narrows the Service selector.
-	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	_, err := r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	var deploy appsv1.Deployment
 	g.Expect(r.Get(ctx, key, &deploy)).To(Succeed())
@@ -450,7 +450,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 	}}
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	var svc corev1.Service
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
@@ -464,7 +464,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 	deploy.Status.Replicas = 4
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "")
+	_, err = r.reconcileDeployment(ctx, r.Client, h, "cm-name", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
 	g.Expect(svc.Spec.Selector).To(HaveKeyWithValue(naming.LabelKeyComponent, naming.ComponentAPI),
@@ -493,7 +493,7 @@ func TestBuildHorizonService_Port8080(t *testing.T) {
 
 	// The dashboard pods must keep satisfying the selector, or the Service
 	// would have no backends at all.
-	podLabels := buildHorizonDeployment(h, "cm", "").Spec.Template.Labels
+	podLabels := buildHorizonDeployment(h, "cm", "", nil).Spec.Template.Labels
 	g.Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(podLabels))).To(BeTrue(),
 		"the dashboard pod template must satisfy the Service selector")
 }
@@ -505,7 +505,7 @@ func TestBuildHorizonService_Port8080(t *testing.T) {
 func TestBuildHorizonDeployment_RendersResourceDefaults(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildHorizonDeployment(testHorizon(), "cm", "")
+	deploy := buildHorizonDeployment(testHorizon(), "cm", "", nil)
 
 	g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults("912Mi")))
 }
@@ -533,7 +533,7 @@ func TestBuildHorizonDeployment_UWSGICounts(t *testing.T) {
 			h := testHorizon()
 			h.Spec.UWSGI = tc.uwsgi
 
-			container := buildHorizonDeployment(h, "cm", "").Spec.Template.Spec.Containers[0]
+			container := buildHorizonDeployment(h, "cm", "", nil).Spec.Template.Spec.Containers[0]
 
 			i := slices.Index(container.Command, "--processes")
 			g.Expect(i).To(BeNumerically(">=", 0), "the command must carry --processes")
@@ -601,7 +601,7 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 func TestHorizonWorkloads_ImagePullPolicy(t *testing.T) {
 	podSpecs := func(o *horizonv1alpha1.Horizon) map[string]corev1.PodSpec {
 		return map[string]corev1.PodSpec{
-			"api": buildHorizonDeployment(o, "cm", "").Spec.Template.Spec,
+			"api": buildHorizonDeployment(o, "cm", "", nil).Spec.Template.Spec,
 		}
 	}
 
