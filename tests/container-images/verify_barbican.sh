@@ -1426,6 +1426,99 @@ EOF
   assert_eq "a failed commit or lookup answers 503 and an unexpected error a JSON 500 within the client timeout" "0" "$exit_code"
 }
 
+# --- Test 20: a request to a Vault server that never answers ends at [vault_plugin] timeout ---
+test_vault_request_timeout_patch_applied() {
+  echo "Test: a request to a Vault server that never answers ends at [vault_plugin] timeout"
+  # Proves both build paths applied
+  # patches/barbican/2026.1/0013-add-a-timeout-option-for-requests-to-the-vault-secret-store.patch
+  # and patches/barbican/2026.2/0012-add-a-timeout-option-for-requests-to-the-vault-secret-store.patch
+  # (#2065). Upstream hands castellan's VaultKeyManager no timeout, so each
+  # request to the secret store waits castellan's 60 seconds. The test points
+  # [vault_plugin] vault_url at a local server that accepts and never
+  # answers, as tests/lib/castellan.sh does, sets timeout = 1, and expects
+  # get_secret to raise SecretGeneralException for a read timeout of 1.0
+  # after the server accepted the connection, 1 to 5 s after the call. An
+  # error raised at once, a bad timeout value included, fails the test. With
+  # the override cleared, the key manager keeps castellan's 60 seconds. A 10 s
+  # alarm ends a call that blocks. An unpatched image fails at the override of
+  # an option it does not register, and stderr is echoed on failure so the
+  # reason is named.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import signal
+import socket
+import sys
+import threading
+import time
+
+from barbican.plugin import castellan_secret_store as css
+from barbican.plugin.interface import secret_store as ss
+from barbican.plugin import vault_secret_store as vss
+
+
+def still_blocked(signum, frame):
+    sys.exit("a read from the secret store was still blocked after 10 s: "
+             "[vault_plugin] timeout does not reach castellan")
+
+
+signal.signal(signal.SIGALRM, still_blocked)
+signal.alarm(10)
+
+# A server that accepts connections and never answers. Every accepted
+# socket stays referenced: a closed one would answer with EOF at once.
+listener = socket.socket()
+listener.bind(("127.0.0.1", 0))
+listener.listen(8)
+accepted = []
+
+
+def accept():
+    while True:
+        accepted.append(listener.accept()[0])
+
+
+threading.Thread(target=accept, daemon=True).start()
+
+silent = "http://127.0.0.1:%d" % listener.getsockname()[1]
+vss.CONF.set_override("vault_url", silent, group="vault_plugin")
+vss.CONF.set_override("root_token_id", "root", group="vault_plugin")
+vss.CONF.set_override("timeout", 1, group="vault_plugin")
+
+start = time.monotonic()
+try:
+    vss.VaultSecretStore().get_secret(
+        ss.SecretType.OPAQUE, {css.CastellanSecretStore.KEY_ID: "key-1"})
+except ss.SecretGeneralException as e:
+    took = time.monotonic() - start
+    if not accepted:
+        sys.exit("get_secret raised %r without connecting to the server "
+                 "that never answers" % (e,))
+    if took < 0.9 or took >= 5:
+        sys.exit("with [vault_plugin] timeout = 1, the "
+                 "SecretGeneralException took %.2f s, expected 1 to 5 s"
+                 % took)
+    if "read timeout=1.0" not in str(e):
+        sys.exit("with [vault_plugin] timeout = 1, get_secret failed "
+                 "for another reason: %r" % (e,))
+except Exception as e:
+    sys.exit("with [vault_plugin] timeout = 1, get_secret raised %r, "
+             "expected SecretGeneralException" % (e,))
+else:
+    sys.exit("with [vault_plugin] timeout = 1, get_secret returned against "
+             "a server that never answers")
+
+vss.CONF.clear_override("timeout", group="vault_plugin")
+timeout = vss.VaultSecretStore().key_manager._timeout
+if timeout != 60.0:
+    sys.exit("without [vault_plugin] timeout, the key manager timeout is "
+             "%r, expected 60.0" % (timeout,))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "a request to a Vault server that never answers ends at [vault_plugin] timeout" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -1467,6 +1560,8 @@ echo ""
 test_policy_enforcer_published_patch_applied
 echo ""
 test_unexpected_error_answered_patch_applied
+echo ""
+test_vault_request_timeout_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

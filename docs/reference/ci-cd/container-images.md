@@ -1869,6 +1869,68 @@ must answer 503, a commit that raises `RuntimeError` a JSON 500, and uWSGI must
 log the 503 with a body. Against an unpatched image the client's 10-second
 timeout expires. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/barbican/2026.1/0013-add-a-timeout-option-for-requests-to-the-vault-secret-store.patch`
+and its 2026.2 twin
+`patches/barbican/2026.2/0012-add-a-timeout-option-for-requests-to-the-vault-secret-store.patch`
+add the option `[vault_plugin] timeout` (issue #2065). The twins make the same
+change. The context of their `vault_secret_store.py` hunks differs, because
+23.0.0 adds the `kv_path` and `kv_version` options, a `URIOpt` for `vault_url`
+and a deprecated `use_ssl`.
+
+`VaultSecretStore.get_conf` builds a fresh `cfg.ConfigOpts()` for castellan and
+fills it through `castellan.options.set_defaults`, which has no parameter for a
+timeout in castellan 5.6.0 (2026.1) or 5.8.0 (2026.2). castellan's
+`VaultKeyManager` reads `[vault] timeout` (default 60) from that object and
+passes it to requests as the connect and the read timeout of every call, the
+AppRole login included. No key of `barbican.conf` reaches the value. A request
+that needs an unreachable secret store holds its API worker thread for 60
+seconds, and uWSGI's HTTP router closes the client's connection after the same
+60 seconds, before Barbican's error arrives. In the hand run of
+C5C3/playground#262 a partition of 120 seconds held 12 of Barbican's 24 threads
+throughout. The Gateway answered 16 of the 24 store requests with its own 503,
+the client gave up the other 8, and Barbican served 110 requests in the two
+minutes against 10,418 before.
+
+The option is a `FloatOpt` with a default of 60 and `min=1`, and `get_conf`
+sets its value as the default of castellan's `[vault] timeout`. One value
+bounds the connection and each read of the answer. The default keeps
+castellan's 60 seconds, so an image used without the operator behaves as
+upstream does. The barbican-operator renders `timeout = 30`, and
+`spec.extraConfig.vault_plugin.timeout` of the Barbican changes it
+([Barbican CRD](../barbican/barbican-crd.md#defaulting-and-validation)). A
+value below 1 is refused, because requests raises `ValueError` for a timeout of
+0 on every call. `nan`, `inf` and values above 2147483.647 seconds pass
+`min=1`. `socket.settimeout` refuses `nan`, `inf` and `2**63` nanoseconds
+(about 9.2e9 seconds) or more on every call. Below that, CPython waits on the
+TLS socket to Vault with `poll()` and an `int` of milliseconds, which wraps
+beyond `2**31 - 1`: `4294967.297` gives up after 1 ms and `2147484` waits
+without a bound. `get_conf` raises `ValueError` for all of these values. An
+empty value
+(`timeout =`) reads as `None`; `get_conf` then
+hands nothing over, and the key manager keeps 60 seconds instead of losing its
+bound. The release note
+`releasenotes/notes/vault-plugin-timeout-7c1d9e4a6b3f2085.yaml` travels with
+the patch.
+
+No upstream test moves. `WhenTestingVaultSecretStore` and the storage index
+tests of patch 0003 (2026.2: 0002) pass a `MagicMock` as `conf.vault_plugin`.
+oslo.config converts its `timeout` attribute to `1.0`, and neither class reads
+the value. The patch adds `WhenBoundingVaultRequests` with seven tests to
+`barbican/tests/plugin/test_vault_secret_store.py`. They cover the 60 seconds
+without the key, `timeout=7.0` on the AppRole login and the write behind it, a
+`SecretGeneralException` from `store_secret`, `get_secret` and `delete_secret`
+when the transport times out, the 60 seconds for an empty value, the refusal of
+`0`, `-1`, `0.5` and `abc`, a `ConfigFileValueError` for `timeout = 0` in a
+file, and the `ValueError` for `nan`, `inf`, `2147483.648` and `1e10` beside
+the `2147483.647` it takes. `verify_barbican.sh`
+Test 20 points the plugin of the built image at a server that accepts and never
+answers, sets `timeout = 1`, and expects `get_secret` to fail on a read timeout
+of 1.0 after the server accepted the connection, 1 to 5 seconds after the
+call. Without the override the key manager keeps 60 seconds. Against an
+unpatched image the override fails with `NoSuchOptError`. Upstream status:
+not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -1909,7 +1971,9 @@ secret in an earlier batch, that a thread which asks for the policy enforcer
 while another thread registers the rules gets it with the rules, that under the
 operator's uWSGI command a request whose commit raises `OperationalError` or
 whose secret lookup loses the database answers 503 with a JSON body and a
-commit that raises another error answers a JSON 500,
+commit that raises another error answers a JSON 500, that a request to a Vault
+server that never answers fails after the `[vault_plugin] timeout` set for it
+and that the key manager keeps castellan's 60 seconds without the key,
 non-root execution, and the absence of build tools. Both plugin halves are
 loaded through their entry-point metadata, which is how Barbican and
 Castellan resolve them at runtime. Importing by module path would pass against
