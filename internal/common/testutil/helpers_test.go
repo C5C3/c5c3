@@ -5,6 +5,9 @@
 package testutil
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"net/http"
 	"path/filepath"
 	"testing"
 
@@ -99,11 +102,12 @@ func TestAssertAutoscalingAdmission(t *testing.T) {
 	})
 }
 
-func TestTrustBundleProblems(t *testing.T) {
-	g := gomega.NewWithT(t)
-	container := func() corev1.Container {
+// trustingPodSpec returns a pod spec that mounts key ca.crt of cp-trust-bundle
+// into one init container and one container.
+func trustingPodSpec() corev1.PodSpec {
+	container := func(name string) corev1.Container {
 		return corev1.Container{
-			Name:         "api",
+			Name:         name,
 			VolumeMounts: []corev1.VolumeMount{{Name: "trust-bundle", MountPath: "/etc/c5c3/trust", ReadOnly: true}},
 			Env: []corev1.EnvVar{
 				{Name: "SSL_CERT_FILE", Value: "/etc/c5c3/trust/ca-bundle.crt"},
@@ -111,27 +115,124 @@ func TestTrustBundleProblems(t *testing.T) {
 			},
 		}
 	}
-	complete := func() corev1.PodSpec {
-		return corev1.PodSpec{
-			Volumes: []corev1.Volume{{Name: "trust-bundle", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-				SecretName: "cp-trust-bundle",
-				Items:      []corev1.KeyToPath{{Key: "ca.crt", Path: "ca-bundle.crt"}},
-			}}}},
-			InitContainers: []corev1.Container{container()},
-			Containers:     []corev1.Container{container()},
-		}
+	return corev1.PodSpec{
+		Volumes: []corev1.Volume{{Name: "trust-bundle", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: "cp-trust-bundle",
+			Items:      []corev1.KeyToPath{{Key: "ca.crt", Path: "ca-bundle.crt"}},
+		}}}},
+		InitContainers: []corev1.Container{container("init")},
+		Containers:     []corev1.Container{container("api")},
 	}
-	g.Expect(TrustBundleProblems(complete(), "cp-trust-bundle", "ca.crt")).To(gomega.BeEmpty())
+}
+
+func TestTrustBundleProblems(t *testing.T) {
+	g := gomega.NewWithT(t)
+	g.Expect(TrustBundleProblems(trustingPodSpec(), "cp-trust-bundle", "ca.crt")).To(gomega.BeEmpty())
 
 	g.Expect(TrustBundleProblems(corev1.PodSpec{}, "cp-trust-bundle", "ca.crt")).To(gomega.HaveLen(2), "no volume, no container")
-	g.Expect(TrustBundleProblems(complete(), "other", "ca.crt")).To(gomega.HaveLen(1), "the wrong Secret")
-	g.Expect(TrustBundleProblems(complete(), "cp-trust-bundle", "tls.crt")).To(gomega.HaveLen(1), "the wrong key")
+	g.Expect(TrustBundleProblems(trustingPodSpec(), "other", "ca.crt")).To(gomega.HaveLen(1), "the wrong Secret")
+	g.Expect(TrustBundleProblems(trustingPodSpec(), "cp-trust-bundle", "tls.crt")).To(gomega.HaveLen(1), "the wrong key")
 
-	bare := complete()
+	bare := trustingPodSpec()
 	bare.InitContainers[0] = corev1.Container{Name: "init"}
 	g.Expect(TrustBundleProblems(bare, "cp-trust-bundle", "ca.crt")).To(gomega.HaveLen(3), "one mount and two variables")
 
-	writable := complete()
+	writable := trustingPodSpec()
 	writable.Containers[0].VolumeMounts[0].ReadOnly = false
 	g.Expect(TrustBundleProblems(writable, "cp-trust-bundle", "ca.crt")).To(gomega.HaveLen(1), "a writable mount")
+}
+
+func TestTrustBundleTemplateProblems(t *testing.T) {
+	const hash = "abc"
+	templates := func() (with, without map[string]PodTemplate) {
+		plain := corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: "init"}},
+			Containers:     []corev1.Container{{Name: "api"}},
+		}}
+		trusting := corev1.PodTemplateSpec{Spec: trustingPodSpec()}
+		rolling := *trusting.DeepCopy()
+		rolling.Annotations = map[string]string{"cobaltcore.c5c3.io/trust-bundle-hash": hash}
+		return map[string]PodTemplate{"api": {PodTemplateSpec: rolling, Rolls: true}, "job": {PodTemplateSpec: trusting}},
+			map[string]PodTemplate{"api": {PodTemplateSpec: plain, Rolls: true}, "job": {PodTemplateSpec: *plain.DeepCopy()}}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(with, without map[string]PodTemplate)
+		want   string
+	}{
+		{name: "complete", mutate: func(_, _ map[string]PodTemplate) {}},
+		{
+			name:   "a template that does not mount the bundle",
+			mutate: func(with, without map[string]PodTemplate) { with["job"] = without["job"] },
+			want:   "job: the pod has 0 trust-bundle volumes",
+		},
+		{
+			name: "a rolling template without the hash",
+			mutate: func(with, _ map[string]PodTemplate) {
+				delete(with["api"].Annotations, "cobaltcore.c5c3.io/trust-bundle-hash")
+			},
+			want: "api: the hash annotation is",
+		},
+		{
+			name: "a Job template with the hash",
+			mutate: func(with, _ map[string]PodTemplate) {
+				job := with["job"]
+				job.Annotations = map[string]string{"cobaltcore.c5c3.io/trust-bundle-hash": hash}
+				with["job"] = job
+			},
+			want: "job: a Job template carries the hash annotation",
+		},
+		{
+			name:   "a template only the resource with a bundle renders",
+			mutate: func(_, without map[string]PodTemplate) { delete(without, "job") },
+			want:   "job: the resource without a bundle renders no such template",
+		},
+		{
+			name:   "another difference",
+			mutate: func(_, without map[string]PodTemplate) { without["api"].Spec.Containers[0].Image = "other" },
+			want:   "api: the bundle changes more than",
+		},
+		{
+			name:   "a resource without a bundle that mounts one",
+			mutate: func(with, without map[string]PodTemplate) { without["job"] = with["job"] },
+			want:   "job: the bundle changes more than",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			with, without := templates()
+			tc.mutate(with, without)
+
+			problems := TrustBundleTemplateProblems(with, without, "cp-trust-bundle", "ca.crt", hash)
+
+			if tc.want == "" {
+				g.Expect(problems).To(gomega.BeEmpty())
+				return
+			}
+			g.Expect(problems).To(gomega.ContainElement(gomega.ContainSubstring(tc.want)))
+		})
+	}
+}
+
+func TestTLSServer(t *testing.T) {
+	g := gomega.NewWithT(t)
+	url, bundle := TLSServer(t)
+	get := func(roots *x509.CertPool) error {
+		transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+		defer transport.CloseIdleConnections()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		resp, err := (&http.Client{Transport: transport}).Do(req)
+		if err != nil {
+			return err
+		}
+		g.Expect(resp.StatusCode).To(gomega.Equal(http.StatusOK))
+		return resp.Body.Close()
+	}
+
+	roots := x509.NewCertPool()
+	g.Expect(get(roots)).To(gomega.HaveOccurred(), "a client without the certificate is refused")
+	g.Expect(roots.AppendCertsFromPEM(bundle)).To(gomega.BeTrue())
+	g.Expect(get(roots)).To(gomega.Succeed())
 }
