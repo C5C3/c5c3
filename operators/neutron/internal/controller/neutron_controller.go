@@ -43,6 +43,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
@@ -53,10 +54,10 @@ import (
 // NeutronSecretNameIndexKey is the field-indexer key under which Neutron CRs are
 // indexed by the union of their referenced Secret names
 // (spec.database.secretRef.name, spec.serviceUser.secretRef.name,
-// spec.messaging.secretRef.name and spec.nova.serviceUser.secretRef.name). Used
-// by setupWithOptions to register the indexer and by the Secret watch mapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Neutron
-// CRs in the namespace.
+// spec.messaging.secretRef.name, spec.nova.serviceUser.secretRef.name and
+// spec.trustBundleSecretRef.name). Used by setupWithOptions to register the
+// indexer and by the Secret watch mapper to perform an O(1) reverse lookup
+// instead of an unfiltered List of all Neutron CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const NeutronSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -94,6 +95,9 @@ func neutronSecretNameExtractor(obj client.Object) []string {
 	}
 	if neutron.Spec.Nova != nil {
 		referenced = append(referenced, neutron.Spec.Nova.ServiceUser.SecretRef.Name)
+	}
+	if neutron.Spec.TrustBundleSecretRef != nil {
+		referenced = append(referenced, neutron.Spec.TrustBundleSecretRef.Name)
 	}
 
 	names := make([]string, 0, len(referenced))
@@ -226,9 +230,14 @@ type NeutronReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe.
 	MaxConcurrentReconciles int
 
-	// HTTPClient is the health-check client seam. Production leaves it nil so the
-	// health check uses http.DefaultClient; tests inject a stub transport.
+	// HTTPClient is the health-check client seam. Production leaves it nil, and
+	// commonreconcile.HealthProbeDoer picks the client; tests inject a stub transport.
 	HTTPClient healthcheck.HTTPDoer
+
+	// TrustClients holds, per Neutron CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef names. The health check of an unplaced Neutron
+	// uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// Resolver resolves the target cluster a Neutron CR names in
 	// spec.targetClusterRef into the client its children are read and written
@@ -436,28 +445,29 @@ func (r *NeutronReconciler) reconcileService(ctx context.Context, children clien
 // enumerate the step names without running a reconcile.
 func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutronv1alpha1.Neutron, renderedConfig *string) []commonreconcile.Step {
 	// The values one sub-reconciler hands to a later one within a single
-	// reconcile pass, captured by the step closures. The five digests are the
-	// content digests of the service-user password, the assembled DSN, the
-	// transport URL, the OVN client identity and (while spec.nova is set) the Nova
-	// notifier password; the deployment and worker steps stamp them into
-	// pod-template annotations so a rotated credential rolls the pods. egressPort
+	// reconcile pass, captured by the step closures. values carries the digests of
+	// the service-user password and (while spec.nova is set) the Nova notifier
+	// password, and the trust bundle; the other three digests are those of the
+	// assembled DSN, the transport URL and the OVN client identity. The deployment
+	// and worker steps stamp all of them into pod-template annotations so a rotated
+	// credential or a changed bundle rolls the pods. egressPort
 	// is the broker's TCP port the networkpolicy step opens. ovn carries the two
 	// resolved OVN database addresses, and configMapName names the rendered config
 	// ConfigMap the db-sync Job, the API pods, the workers and the OVN sync
 	// CronJob mount. bgpCleanupPoll is the BGPCleanup step's requeue, which the
 	// parallel group returns in its place.
 	var (
-		authtokenDigest, dsnDigest, transportDigest string
-		egressPort                                  int32
-		ovn                                         resolvedOVNEndpoints
-		ovnClientDigest, configMapName              string
-		novaNotifierDigest                          string
-		bgpCleanupPoll                              ctrl.Result
+		values                         neutronSecretValues
+		dsnDigest, transportDigest     string
+		egressPort                     int32
+		ovn                            resolvedOVNEndpoints
+		ovnClientDigest, configMapName string
+		bgpCleanupPoll                 ctrl.Result
 	)
 
 	return []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, authtokenDigest, novaNotifierDigest, err = r.reconcileSecrets(ctx, children, neutron)
+			res, values, err = r.reconcileSecrets(ctx, children, neutron)
 			return res, err
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
@@ -525,14 +535,15 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 		// the schema they query exists.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDeployment(ctx, children, neutron, configMapName,
-				dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)
+				dsnDigest, values.authTokenDigest, transportDigest, ovnClientDigest, values.novaNotifierDigest, values.trustBundle)
 		}},
 		// reconcileWorkers projects the two Deployments running the neutron
 		// processes that serve no HTTP. They read the same database, broker and OVN
-		// client identity as the API pods, so they carry the same five digests.
+		// client identity as the API pods, so they carry the same five digests and
+		// the same trust bundle.
 		{Name: "Workers", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileWorkers(ctx, children, neutron, configMapName,
-				dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)
+				dsnDigest, values.authTokenDigest, transportDigest, ovnClientDigest, values.novaNotifierDigest, values.trustBundle)
 		}},
 		// reconcileBGPCleanup removes the Northbound rows of the ovn-bgp plugin
 		// once spec.bgp is gone. It runs behind Workers because the rows may only
@@ -616,8 +627,9 @@ func (r *NeutronReconciler) reconcileParallelGroup(
 
 // reconcileDelete releases the Neutron finalizer through
 // database.FinalizeService, which tears down the MariaDB CRs this Neutron
-// controls in managed mode, then drops the per-CR metrics and the health-probe
-// cache so a CR recreated under the same name never serves a stale probe.
+// controls in managed mode, then drops the per-CR metrics, the health-probe
+// cache and the trust client, so a CR recreated under the same name never serves
+// a stale probe.
 func (r *NeutronReconciler) reconcileDelete(ctx context.Context, children client.Client, neutron *neutronv1alpha1.Neutron) (ctrl.Result, error) {
 	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, neutron, neutronFinalizer,
 		neutron.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
@@ -625,6 +637,7 @@ func (r *NeutronReconciler) reconcileDelete(ctx context.Context, children client
 		func() {
 			neutronmetrics.DeleteForNeutron(neutron.Name, neutron.Namespace)
 			r.healthProbeCache.Evict(client.ObjectKeyFromObject(neutron))
+			r.TrustClients.Forget(client.ObjectKeyFromObject(neutron))
 		})
 }
 

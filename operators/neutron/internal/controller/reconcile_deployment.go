@@ -26,6 +26,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -147,13 +148,14 @@ func internalNeutronURL(neutron *neutronv1alpha1.Neutron) string {
 // credential or a re-issued OVN client certificate rolls the pods. Each
 // annotation is omitted when its digest is empty, which is what the requeue and
 // error paths upstream return, and what a Neutron without spec.nova carries for
-// the notifier.
+// the notifier. trust is the bundle the pods mount, nil without one.
 func (r *NeutronReconciler) reconcileDeployment(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
+	trust *commontls.TrustBundle,
 ) (ctrl.Result, error) {
 	deploy := buildNeutronDeployment(neutron, configMapName,
-		dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)
+		dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest, trust)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, neutron, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -263,9 +265,11 @@ func neutronAPIMemory(neutron *neutronv1alpha1.Neutron) resource.Quantity {
 // directory, shadowing the image's own /etc/neutron; the OVN client identity and
 // the writable state directory mount beside it; and the database URL, the
 // transport URL, and the service-user password are injected via env vars so no
-// credential material enters the config document.
+// credential material enters the config document. The container mounts trust, and
+// its hash on the pod template restarts the pods when the bundle changes.
 func buildNeutronDeployment(neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
+	trust *commontls.TrustBundle,
 ) *appsv1.Deployment {
 	volumes, mounts := neutronWorkloadVolumes(neutron, configMapName)
 	if neutronReleaseKeepsWSGIMarkersInFiles(neutron.Spec.OpenStackRelease) {
@@ -273,13 +277,13 @@ func buildNeutronDeployment(neutron *neutronv1alpha1.Neutron,
 		volumes = append(volumes, tmpVol)
 		mounts = append(mounts, tmpMount)
 	}
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      neutron.Namespace,
 		Name:           neutron.Name,
 		Labels:         componentLabels(neutron, naming.ComponentAPI),
 		SelectorLabels: apiSelectorLabels(neutron),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: neutronConnectionCapSizing(neutron)},
-		PodAnnotations: neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest),
+		PodAnnotations: trust.PodAnnotations(neutronPodAnnotations(dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest)),
 		Deployment:     &neutron.Spec.Deployment,
 		Autoscaling:    neutron.Spec.Autoscaling,
 		DefaultMemory:  neutronAPIMemory(neutron),
@@ -332,6 +336,8 @@ func buildNeutronDeployment(neutron *neutronv1alpha1.Neutron,
 		},
 		Volumes: volumes,
 	})
+	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // neutronAPIEnv returns the environment of the API container: where the

@@ -15,6 +15,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
 
@@ -34,23 +35,32 @@ func effectiveNovaNotifierKey(neutron *neutronv1alpha1.Neutron) string {
 	return neutron.Spec.Nova.EffectiveServiceUser().SecretRef.Key
 }
 
+// neutronSecretValues is what reconcileSecrets reads for the later steps: the
+// SHA-256 digests of the two passwords the pods read from their environment, and
+// the bundle every pod mounts. novaNotifierDigest is empty without spec.nova, and
+// trustBundle is nil without spec.trustBundleSecretRef.
+type neutronSecretValues struct {
+	authTokenDigest    string
+	novaNotifierDigest string
+	trustBundle        *commontls.TrustBundle
+}
+
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before
-// proceeding and returns the SHA-256 digests of the two passwords the pods read
-// from their environment: the service user's, and, while spec.nova is set, the
-// Nova notifier's (empty otherwise). It gates on the selected secret store
-// first, then the database credentials, the service-user credentials and, while
-// spec.nova is set, the Nova notifier credentials, maintaining SecretsReady. The
+// proceeding and returns what the later steps need from them. It gates on the
+// selected secret store first, then the database credentials, the service-user
+// credentials and, while spec.nova is set, the Nova notifier credentials, then
+// the bundle spec.trustBundleSecretRef names, maintaining SecretsReady. The
 // deployment step stamps each digest into a pod-template annotation of its own
 // so a rotated password rolls the Neutron pods — the passwords are
 // env-var-consumed (oslo.config OS_KEYSTONE_AUTHTOKEN__PASSWORD and
 // OS_NOVA__PASSWORD), not volume-mounted, so they only take effect on a Pod
 // restart — and the annotation that changed names the password that rotated.
 //
-// Both the selected store and the credential Secrets are read on the children
-// cluster: they are materialised beside the workload that consumes them.
+// The selected store, the credential Secrets and the bundle are read on the
+// children cluster: they are materialised beside the workload that consumes them.
 func (r *NeutronReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron,
-) (res ctrl.Result, authtokenDigest, novaNotifierDigest string, err error) {
+) (ctrl.Result, neutronSecretValues, error) {
 	// Check the selected secret store first so upstream backend outages surface
 	// as SecretsReady=False even while per-ExternalSecret caches still report
 	// Ready=True from their last successful sync. The store is the one this
@@ -63,10 +73,10 @@ func (r *NeutronReconciler) reconcileSecrets(ctx context.Context, children clien
 		secrets.EffectiveStoreRef(neutron.Spec.SecretStoreRef), neutron.Namespace, r.NamespaceScoped,
 		&neutron.Status.Conditions, neutron.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", "", err
+		return ctrl.Result{}, neutronSecretValues{}, err
 	}
 	if !storeReady {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, neutronSecretValues{}, nil
 	}
 
 	// Validate the credential Secrets from a declarative (secretRef, expectedKeys)
@@ -102,10 +112,10 @@ func (r *NeutronReconciler) reconcileSecrets(ctx context.Context, children clien
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&neutron.Status.Conditions, neutron.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", "", err
+		return ctrl.Result{}, neutronSecretValues{}, err
 	}
 	if !ready {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, neutronSecretValues{}, nil
 	}
 
 	// Digest the service-user password so the deployment step can roll pods when
@@ -113,8 +123,9 @@ func (r *NeutronReconciler) reconcileSecrets(ctx context.Context, children clien
 	key := client.ObjectKey{Namespace: neutron.Namespace, Name: neutron.Spec.ServiceUser.SecretRef.Name}
 	value, err := secrets.GetSecretValue(ctx, children, key, serviceUserKey)
 	if err != nil {
-		return ctrl.Result{}, "", "", fmt.Errorf("reading service-user password value: %w", err)
+		return ctrl.Result{}, neutronSecretValues{}, fmt.Errorf("reading service-user password value: %w", err)
 	}
+	values := neutronSecretValues{authTokenDigest: secrets.AdminPasswordDigest(value)}
 	// And the notifier password while spec.nova is set, so rotating it rolls the
 	// pods too. A CR without the block returns no notifier digest, which leaves
 	// its pod template without the annotation.
@@ -122,9 +133,15 @@ func (r *NeutronReconciler) reconcileSecrets(ctx context.Context, children clien
 		novaKey := client.ObjectKey{Namespace: neutron.Namespace, Name: nova.ServiceUser.SecretRef.Name}
 		notifierPassword, err := secrets.GetSecretValue(ctx, children, novaKey, effectiveNovaNotifierKey(neutron))
 		if err != nil {
-			return ctrl.Result{}, "", "", fmt.Errorf("reading the nova notifier password value: %w", err)
+			return ctrl.Result{}, neutronSecretValues{}, fmt.Errorf("reading the nova notifier password value: %w", err)
 		}
-		novaNotifierDigest = secrets.AdminPasswordDigest(notifierPassword)
+		values.novaNotifierDigest = secrets.AdminPasswordDigest(notifierPassword)
+	}
+
+	values.trustBundle, _, err = commontls.ResolveTrustBundle(ctx, children, neutron.Namespace, neutron.Spec.TrustBundleSecretRef)
+	if err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&neutron.Status.Conditions, neutron.Generation, "SecretsReady", err)
+		return res, neutronSecretValues{}, err
 	}
 
 	conditions.SetCondition(&neutron.Status.Conditions, metav1.Condition{
@@ -133,5 +150,5 @@ func (r *NeutronReconciler) reconcileSecrets(ctx context.Context, children clien
 		ObservedGeneration: neutron.Generation,
 		Reason:             "SecretsAvailable",
 	})
-	return ctrl.Result{}, secrets.AdminPasswordDigest(value), novaNotifierDigest, nil
+	return ctrl.Result{}, values, nil
 }

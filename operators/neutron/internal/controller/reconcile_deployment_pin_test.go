@@ -1046,7 +1046,7 @@ func TestPinNeutronDeployment(t *testing.T) {
 			g := NewWithT(t)
 
 			got, err := yaml.Marshal(buildNeutronDeployment(tc.neutron(), pinDeploymentConfigMapName,
-				tc.digests[0], tc.digests[1], tc.digests[2], tc.digests[3], tc.digests[4]))
+				tc.digests[0], tc.digests[1], tc.digests[2], tc.digests[3], tc.digests[4], nil))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),
 				"the rendered Neutron Deployment must stay byte-identical")
@@ -1065,14 +1065,14 @@ func TestPinNeutronDeployment(t *testing.T) {
 func TestPinNeutronDeployment_NovaNotifierPasswordEnv(t *testing.T) {
 	g := NewWithT(t)
 
-	without := buildNeutronDeployment(validNeutron(), pinDeploymentConfigMapName, "", "", "", "", "")
+	without := buildNeutronDeployment(validNeutron(), pinDeploymentConfigMapName, "", "", "", "", "", nil)
 	g.Expect(findEnvVar(without.Spec.Template.Spec.Containers[0].Env, "OS_NOVA__PASSWORD")).To(BeNil(),
 		"a Neutron without spec.nova must not carry the notifier password")
 
 	neutron := validNeutron()
 	neutron.Spec.Nova = novaNotifierSpec()
 	neutron.Spec.Nova.ServiceUser.SecretRef.Key = "notifier-password"
-	with := buildNeutronDeployment(neutron, pinDeploymentConfigMapName, "", "auth456", "", "", "nova345")
+	with := buildNeutronDeployment(neutron, pinDeploymentConfigMapName, "", "auth456", "", "", "nova345", nil)
 
 	env := findEnvVar(with.Spec.Template.Spec.Containers[0].Env, "OS_NOVA__PASSWORD")
 	g.Expect(env).NotTo(BeNil())

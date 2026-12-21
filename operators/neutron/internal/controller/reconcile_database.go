@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -398,12 +399,19 @@ func checkImageReleaseMismatch(neutron *neutronv1alpha1.Neutron) (ctrl.Result, b
 	return ctrl.Result{RequeueAfter: RequeueDatabaseWait}, true
 }
 
+// withTrustBundle adds the bundle spec.trustBundleSecretRef names to the pod
+// settings of a Neutron Job or CronJob.
+func withTrustBundle(neutron *neutronv1alpha1.Neutron, settings job.PodSettings) job.PodSettings {
+	settings.TrustBundle = commontls.TrustBundleFromRef(neutron.Spec.TrustBundleSecretRef)
+	return settings
+}
+
 // neutronJobSetParams derives the shared migration-Job inputs from the Neutron
 // CR: the config mount, the two credential env overrides, the projected TLS
 // material (the OVN client keypair, the database client keypair and the broker
 // CA bundle, the last two while their spec blocks ask for them), the Job pod
-// settings (spec.jobs, with spec.deployment as the fallback), and the db-sync
-// command. The steady-state sync flow
+// settings (spec.jobs, with spec.deployment as the fallback, and the trust
+// bundle), and the db-sync command. The steady-state sync flow
 // (database.ReconcileSyncJobs) and the upgrade-phase builders
 // (upgradeFlowParams.BuildPhaseJob) both consume it; centralising it here lets
 // tests build the identical Job.
@@ -456,7 +464,7 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 		},
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,
-		Pod:               job.ResolvePodSettings(neutron.Spec.Jobs, &neutron.Spec.Deployment),
+		Pod:               withTrustBundle(neutron, job.ResolvePodSettings(neutron.Spec.Jobs, &neutron.Spec.Deployment)),
 		SyncCommand:       neutronDBSyncCommand,
 		// No schema-check: neutron-db-manage upgrade head is an idempotent alembic
 		// upgrade to head, so a second read-only Job would assert nothing the sync
