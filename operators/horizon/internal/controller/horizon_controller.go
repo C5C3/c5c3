@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -43,23 +44,25 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
 
 // HorizonSecretNameIndexKey is the field-indexer key under which Horizon CRs
-// are indexed by their referenced Secret name (spec.secretKeyRef.name). Used
-// by SetupWithManager to register the indexer and by secretToHorizonMapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Horizon
-// CRs in the namespace.
+// are indexed by their referenced Secret names (spec.secretKeyRef.name and
+// spec.trustBundleSecretRef.name). Used by SetupWithManager to register the
+// indexer and by secretToHorizonMapper to perform an O(1) reverse lookup instead
+// of an unfiltered List of all Horizon CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const HorizonSecretNameIndexKey = "spec.secretRefs.name"
 
 // horizonSecretNameExtractor is the controller-runtime IndexerFunc registered
-// under HorizonSecretNameIndexKey. It returns the non-empty Secret name
-// referenced by a Horizon CR — currently only spec.secretKeyRef.name — so the
-// field indexer can resolve a Secret event to the referencing CR(s).
+// under HorizonSecretNameIndexKey. It returns the deduplicated, non-empty Secret
+// names referenced by a Horizon CR — spec.secretKeyRef.name and
+// spec.trustBundleSecretRef.name — so the field indexer can resolve a Secret
+// event to the referencing CR(s).
 func horizonSecretNameExtractor(obj client.Object) []string {
 	h, ok := obj.(*horizonv1alpha1.Horizon)
 	if !ok {
@@ -67,10 +70,18 @@ func horizonSecretNameExtractor(obj client.Object) []string {
 		// return is safer than a panic if it ever does.
 		return nil
 	}
-	if name := h.Spec.SecretKeyRef.Name; name != "" {
-		return []string{name}
+	referenced := []string{h.Spec.SecretKeyRef.Name}
+	if h.Spec.TrustBundleSecretRef != nil {
+		referenced = append(referenced, h.Spec.TrustBundleSecretRef.Name)
 	}
-	return nil
+
+	var names []string
+	for _, name := range referenced {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 // registerSecretNameIndex registers the Horizon field indexer under
@@ -97,6 +108,11 @@ type HorizonReconciler struct {
 	client.Client
 	Scheme     *runtime.Scheme
 	HTTPClient HTTPDoer
+
+	// TrustClients holds, per Horizon CR, the HTTP client that trusts the
+	// bundle spec.trustBundleSecretRef names. The health check of an unplaced
+	// Horizon uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// Recorder emits Kubernetes events for the Horizon CR (the extraConfig
 	// ownership guard's Warning event). Wired from
@@ -286,6 +302,7 @@ func (r *HorizonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		Sweep: r.reconcileDeleteRemoteChildren,
 		OnNotFound: func(req ctrl.Request) {
 			r.evictHealthProbe(req.NamespacedName)
+			r.TrustClients.Forget(req.NamespacedName)
 		},
 	}
 	return driver.Reconcile(ctx, req, &horizonv1alpha1.Horizon{})
@@ -303,6 +320,8 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 	// is env-var-consumed, not volume-mounted, so it only takes effect on a
 	// Pod restart).
 	var secretKeyHash string
+	// trust is the bundle spec.trustBundleSecretRef names, nil without one.
+	var trust *commontls.TrustBundle
 	pipeline := []commonreconcile.Step{
 		// reconcileNetworkPolicy builds the policy from the spec alone, so it runs
 		// first: the dashboard pods it selects always start under the policy the
@@ -315,7 +334,7 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 				res ctrl.Result
 				err error
 			)
-			res, secretKeyHash, err = r.reconcileSecrets(ctx, children, horizon)
+			res, secretKeyHash, trust, err = r.reconcileSecrets(ctx, children, horizon)
 			return res, err
 		}},
 		// reconcileConfig must run before Deployment, which mounts the
@@ -337,7 +356,7 @@ func (r *HorizonReconciler) reconcileService(ctx context.Context, children clien
 		// reconcileDeployment requeues until every replica runs the current pod
 		// template, so nothing below runs during a rollout.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, horizon, configMapName, secretKeyHash)
+			return r.reconcileDeployment(ctx, children, horizon, configMapName, secretKeyHash, trust)
 		}},
 		// Prune stale immutable ConfigMaps once the rollout has converged, so no
 		// pod still mounts one of them. Uninstrumented (no sub_reconciler name);

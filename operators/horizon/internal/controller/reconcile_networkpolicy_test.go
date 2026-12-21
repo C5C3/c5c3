@@ -97,7 +97,7 @@ func TestBuildHorizonNetworkPolicy_PodSelectorCoversAPIPods(t *testing.T) {
 
 	selector := labels.SelectorFromSet(buildHorizonNetworkPolicy(h, "horizon-system").Spec.PodSelector.MatchLabels)
 
-	apiPodLabels := buildHorizonDeployment(h, "cm", "").Spec.Template.Labels
+	apiPodLabels := buildHorizonDeployment(h, "cm", "", nil).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"the dashboard pod template must stay selected by the NetworkPolicy")
 }

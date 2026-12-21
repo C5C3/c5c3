@@ -23,6 +23,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 )
@@ -77,8 +78,8 @@ func selectorLabels(horizon *horizonv1alpha1.Horizon) map[string]string {
 // exist with the correct spec. It sets the DeploymentReady condition and the
 // status endpoint once the Deployment is available and its rollout has
 // converged on the current pod template.
-func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string) (ctrl.Result, error) {
-	deploy := buildHorizonDeployment(horizon, configMapName, secretKeyHash)
+func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string, trust *commontls.TrustBundle) (ctrl.Result, error) {
+	deploy := buildHorizonDeployment(horizon, configMapName, secretKeyHash, trust)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, horizon, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -181,8 +182,9 @@ func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children cl
 // rendered local_settings.py ConfigMap mounts at /etc/openstack-dashboard/
 // (the image symlinks the packaged local_settings.py there), and the Django
 // SECRET_KEY is injected via the HORIZON_SECRET_KEY env var so key material
-// never enters the ConfigMap.
-func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string) *appsv1.Deployment {
+// never enters the ConfigMap. The container mounts trust, and its hash on the
+// pod template restarts the pods when the bundle changes.
+func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string, trust *commontls.TrustBundle) *appsv1.Deployment {
 	selector := selectorLabels(horizon)
 	labels := naming.ComponentLabels(horizonv1alpha1.AppName, horizon.Name, naming.ComponentAPI)
 	// Roll the Deployment when the SECRET_KEY rotates: the key is consumed
@@ -193,12 +195,12 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 		podAnnotations = map[string]string{secretKeyHashAnnotation: secretKeyHash}
 	}
 	processes, threads := horizonUWSGIConcurrency(horizon)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      horizon.Namespace,
 		Name:           subResourceName(horizon),
 		Labels:         labels,
 		SelectorLabels: selector,
-		PodAnnotations: podAnnotations,
+		PodAnnotations: trust.PodAnnotations(podAnnotations),
 		Deployment:     &horizon.Spec.Deployment,
 		Autoscaling:    horizon.Spec.Autoscaling,
 		DefaultMemory:  commonv1.MemoryForProcesses(commonv1.DefaultMemoryPerProcess(), processes, threads),
@@ -287,6 +289,8 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 			},
 		}},
 	})
+	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // probeHostHeaders pins the Host header the kubelet HTTP probes send to

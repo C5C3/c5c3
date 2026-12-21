@@ -106,6 +106,11 @@ func (in *HorizonSpec) DeepCopyInto(out *HorizonSpec) {
 		*out = new(types.TargetClusterRefSpec)
 		**out = **in
 	}
+	if in.TrustBundleSecretRef != nil {
+		in, out := &in.TrustBundleSecretRef, &out.TrustBundleSecretRef
+		*out = new(types.SecretRefSpec)
+		**out = **in
+	}
 	if in.Gateway != nil {
 		in, out := &in.Gateway, &out.Gateway
 		*out = new(GatewaySpec)
