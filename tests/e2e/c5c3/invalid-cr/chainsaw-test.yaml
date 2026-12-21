@@ -1819,6 +1819,33 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.glance')): true
             (contains($error, 'services.glance shares spec.infrastructure.database')): true
+  # An empty issuer name must be rejected (schema).
+  - try:
+    - apply:
+        file: 212-certificate-authority-issuerref-name-empty.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.certificateAuthority.issuerRef.name')): true
+            (contains($error, 'should be at least 1 chars long')): true
+  # An issuer kind outside the two of cert-manager must be rejected (schema).
+  - try:
+    - apply:
+        file: 213-certificate-authority-issuerref-kind-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.certificateAuthority.issuerRef.kind')): true
+            (contains($error, 'Unsupported value')): true
+  # The same Secret key listed twice must be rejected (webhook).
+  - try:
+    - apply:
+        file: 214-certificate-authority-additional-trust-duplicate.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.certificateAuthority.additionalTrustBundleSecretRefs[1]')): true
+            (contains($error, 'Duplicate value')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

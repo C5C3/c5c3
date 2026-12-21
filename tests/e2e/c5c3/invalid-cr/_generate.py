@@ -64,6 +64,8 @@ LICENSE_HEADER = """\
 #   {cinder}              the spec.services.cinder entry (indent 4) or ""
 #   {nova}                the spec.services.nova entry (indent 4) or ""
 #   {sizing}              the whole spec.sizing block (indent 2) or ""
+#   {certificate_authority}
+#                         the whole spec.certificateAuthority block (indent 2) or ""
 #   {namespace_assignments}
 #                         the whole spec.namespaceAssignments block (indent 2) or ""
 #   {service_registrations}
@@ -102,7 +104,7 @@ spec:
   openStackRelease: "{release}"
 {image_pull_policy}{region}{region_description}{global_extra_config}{infrastructure}  services:
     keystone:
-{keystone}{horizon}{glance}{placement}{barbican}{neutron}{cinder}{nova}{sizing}{namespace_assignments}  korc:
+{keystone}{horizon}{glance}{placement}{barbican}{neutron}{cinder}{nova}{sizing}{certificate_authority}{namespace_assignments}  korc:
     adminCredential:
       cloudCredentialsRef:
         cloudName: admin
@@ -418,6 +420,8 @@ class Fixture:
     nova: str = ""
     # The spec.sizing block (indent 2, trailing newline) or "".
     sizing: str = ""
+    # The spec.certificateAuthority block (indent 2, trailing newline) or "".
+    certificate_authority: str = ""
     # The spec.imagePullPolicy line (indent 2, trailing newline) or "".
     image_pull_policy: str = ""
     # The spec.region line (indent 2, trailing newline) or "".
@@ -451,6 +455,7 @@ class Fixture:
             cinder=self.cinder,
             nova=self.nova,
             sizing=self.sizing,
+            certificate_authority=self.certificate_authority,
             namespace_assignments=self.namespace_assignments,
             service_registrations=self.service_registrations,
             korc_password_secret=self.korc_password_secret,
@@ -4141,6 +4146,51 @@ FIXTURES: tuple[Fixture, ...] = (
         keystone=ADOPTING_MANAGED_KEYSTONE + RELEASED_KEY_ROTATION + VALID_DATABASE_MOVE,
         infrastructure=DATABASE_MOVE_INFRA,
         glance=VALID_GLANCE,
+    ),
+    Fixture(
+        filename="212-certificate-authority-issuerref-name-empty.yaml",
+        comment=(
+            "certificateAuthority.issuerRef with an empty name must be rejected: the schema\n"
+            "holds the name at one character or more."
+        ),
+        name="cp-ca-issuer-name",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        certificate_authority='  certificateAuthority:\n    issuerRef:\n      name: ""\n',
+    ),
+    Fixture(
+        filename="213-certificate-authority-issuerref-kind-invalid.yaml",
+        comment=(
+            "certificateAuthority.issuerRef.kind outside Issuer and ClusterIssuer must be\n"
+            "rejected by the schema enum."
+        ),
+        name="cp-ca-issuer-kind",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        certificate_authority=(
+            "  certificateAuthority:\n"
+            "    issuerRef:\n"
+            "      name: corporate-ca\n"
+            "      kind: VaultIssuer\n"
+        ),
+    ),
+    Fixture(
+        filename="214-certificate-authority-additional-trust-duplicate.yaml",
+        comment=(
+            "A Secret key listed twice in certificateAuthority.additionalTrustBundleSecretRefs\n"
+            "must be rejected by the webhook. An omitted key is ca.crt, so the two entries are\n"
+            "the same one."
+        ),
+        name="cp-ca-additional-duplicate",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        certificate_authority=(
+            "  certificateAuthority:\n"
+            "    additionalTrustBundleSecretRefs:\n"
+            "    - name: corporate-root\n"
+            "    - name: corporate-root\n"
+            "      key: ca.crt\n"
+        ),
     ),
     # --- transition wave K: the declare of a database move
     #     (Test: c5c3-invalid-cr-database-move) ---
