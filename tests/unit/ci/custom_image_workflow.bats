@@ -7,34 +7,38 @@
 # builds the custom keystone images of
 # docs/guides/build-a-custom-service-image.md,
 # docs/guides/add-a-private-ca-to-a-service-image.md and
-# docs/guides/carry-a-source-patch-on-a-service-image.md and deploys them on
-# the Quick Start (ControlPlane):
+# docs/guides/carry-a-source-patch-on-a-service-image.md and the custom
+# neutron image of docs/guides/add-packages-to-a-service-image.md, and
+# deploys them on the Quick Start (ControlPlane):
 #   - the triggers (a 04:30 UTC schedule, workflow_dispatch, and pull_request
-#     on the workflow, the examples, the four guides, the registry suite, the
+#     on the workflow, the examples, the five guides, the registry suite, the
 #     scripts the flow runs, the helpers of tests/lib/ that verify_keystone.sh
-#     sources and none other, and the build inputs of the keystone image of
-#     2026.1), top-level permissions of contents: read alone, a concurrency
-#     group per event and ref that cancels only pull request runs, bash as
-#     the shell of every run step, KIND_CLUSTER and no kind pin of its own,
-#     no operator path or GHCR login of its own;
+#     and verify_neutron.sh source and none other, and the build inputs of
+#     the keystone and neutron images of 2026.1), top-level permissions of
+#     contents: read alone, a concurrency group per event and ref that
+#     cancels only pull request runs, bash as the shell of every run step,
+#     KIND_CLUSTER and no kind pin of its own, no operator path or GHCR login
+#     of its own;
 #   - job build: the fork guard, ubuntu-latest, a 120-minute wall, no
 #     permissions of its own, fail-fast: false with the constraint-override,
-#     the private-ca and the source-patch rows, and its fifteen steps in
-#     order with the guide's commands; the lock is regenerated on a row with
-#     a distribution or a patch, the lock check and the version proof run
-#     only on a row with a distribution, the CA proof only on the private-ca
-#     row, the check that the lock lists the patch last only on a row with a
-#     patch, and the patch proof only on the source-patch row; the image and
-#     the example's stand-in/ are uploaded for one day, and no step may fail
-#     without failing the job;
+#     the private-ca, the source-patch and the extra-packages rows, and its
+#     sixteen steps in order with the guide's commands; the lock is
+#     regenerated on a row with a distribution or a patch, the lock check and
+#     the version proof run only on a row with a distribution, the CA proof
+#     only on the private-ca row, the check that the lock lists the patch
+#     last only on a row with a patch, the patch proof only on the
+#     source-patch row, and the ovn-nbctl proof only on the extra-packages
+#     row; the image and the example's stand-in/ are uploaded for one day,
+#     and no step may fail without failing the job;
 #   - job e2e: after build, the fork guard, self-hosted, a 75-minute wall,
-#     the matrix of build, its ten steps in order, with WITH_CONTROLPLANE
+#     the matrix of build, its eleven steps in order, with WITH_CONTROLPLANE
 #     and WITH_CONTROLPLANE_CR as the only env of the infrastructure step,
-#     the registry suite of docs/guides/run-a-custom-service-image.md after
-#     the example's suite on the constraint-override row only, with a
-#     report of its own and no status function, the diagnostics under
-#     failure(), the JUnit report under always() and the cluster deletion
-#     last under always();
+#     the network service of the Quick Start (ControlPlane) added right after
+#     that step on the neutron row only, the registry suite of
+#     docs/guides/run-a-custom-service-image.md after the example's suite on
+#     the constraint-override row only, with a report of its own and no
+#     status function, the diagnostics under failure(), the JUnit report
+#     under always() and the cluster deletion last under always();
 #   - job report: after build and e2e, only for a scheduled run with a result
 #     other than success, on ubuntu-latest with a 5-minute wall, the only
 #     holder of issues: write, and the six inputs of hack/ci-report-red-run.sh
@@ -82,7 +86,13 @@ MATRIX="    strategy:
             service: keystone
             release: \"2026.1\"
             tag: 2026.1-patch1
-            patch: 9001-say-which-option-domain-config-upload-lacks.patch"
+            patch: 9001-say-which-option-domain-config-upload-lacks.patch
+          - example: extra-packages
+            service: neutron
+            release: \"2026.1\"
+            tag: 2026.1-fwaas1
+            distribution: neutron-fwaas
+            version: 24.0.0"
 # The if: of the steps that read the distribution of a row.
 WITH_DISTRIBUTION="        if: matrix.distribution != ''"
 # The if: of the step that regenerates the lock.
@@ -101,13 +111,17 @@ step_if() {
   grep -E '^        if: ' <<<"$1" || true
 }
 
-# verify_keystone_helpers — the files of tests/lib/ that verify_keystone.sh
-# sources, in its order, as entries of the paths filter. No other step of the
-# flow reads tests/lib/.
-verify_keystone_helpers() {
+# verify_script_helpers — the files of tests/lib/ that verify_keystone.sh and
+# then verify_neutron.sh source, in their order and each once, at its first
+# appearance, as entries of the paths filter. No other step of the flow reads
+# tests/lib/.
+verify_script_helpers() {
   awk -F'"' -v q="'" -v lib='$SCRIPT_DIR/../lib/' '
-    $1 == "source " && index($2, lib) == 1 { print "      - " q "tests/lib/" substr($2, length(lib) + 1) q }
-  ' "$PROJECT_ROOT/tests/container-images/verify_keystone.sh"
+    $1 == "source " && index($2, lib) == 1 && !seen[$2]++ {
+      print "      - " q "tests/lib/" substr($2, length(lib) + 1) q
+    }
+  ' "$PROJECT_ROOT/tests/container-images/verify_keystone.sh" \
+    "$PROJECT_ROOT/tests/container-images/verify_neutron.sh"
 }
 
 # ---------------------------------------------------------------------------
@@ -120,13 +134,14 @@ check_triggers() {
   assert_file_matches "the workflow is named Custom image" "$wf" '^name: Custom image$'
   assert_file_contains_fixed "it runs nightly at 04:30 UTC" "$wf" 'cron: "30 4 * * *"'
   assert_file_matches "it can be dispatched" "$wf" '^  workflow_dispatch:'
-  assert_eq "pull_request runs on the flow and on the inputs of the keystone image of 2026.1" \
+  assert_eq "pull_request runs on the flow and on the inputs of the keystone and neutron images of 2026.1" \
     "      - '.github/workflows/custom-image.yaml'
       - 'tests/e2e-custom-image/**'
       - 'docs/guides/build-a-custom-service-image.md'
       - 'docs/guides/run-a-custom-service-image.md'
       - 'docs/guides/add-a-private-ca-to-a-service-image.md'
       - 'docs/guides/carry-a-source-patch-on-a-service-image.md'
+      - 'docs/guides/add-packages-to-a-service-image.md'
       - 'tests/e2e-custom-image-registry/**'
       - 'hack/nix-lock.sh'
       - 'scripts/apply-constraint-overrides.sh'
@@ -138,12 +153,16 @@ check_triggers() {
       - 'nix/lib/**'
       - 'nix/base-requirements.txt'
       - 'images/keystone/**'
+      - 'images/neutron/**'
       - 'nix/locks/2026.1/keystone/**'
+      - 'nix/locks/2026.1/neutron/**'
       - 'patches/keystone/2026.1/**'
+      - 'patches/neutron/2026.1/**'
       - 'releases/2026.1/**'
       - 'overrides/2026.1/**'
       - 'tests/container-images/verify_keystone.sh'
-$(verify_keystone_helpers)" "$(pull_request_paths "$wf")"
+      - 'tests/container-images/verify_neutron.sh'
+$(verify_script_helpers)" "$(pull_request_paths "$wf")"
 }
 
 check_top_level_permissions() {
@@ -182,9 +201,9 @@ check_build_job() {
   assert_contains "it runs on ubuntu-latest" "$job" "    runs-on: ubuntu-latest"
   assert_contains "its wall is 120 minutes" "$job" "    timeout-minutes: 120"
   assert_not_contains "it widens no permission of the top level" "$job" "    permissions:"
-  assert_contains "its matrix holds the three examples and lets each row run to its end" "$job" "$MATRIX"
+  assert_contains "its matrix holds the four examples and lets each row run to its end" "$job" "$MATRIX"
   assert_not_contains "no step may fail without failing the job" "$job" "continue-on-error"
-  assert_eq "its fifteen steps, in order" \
+  assert_eq "its sixteen steps, in order" \
     "actions/checkout
 cachix/install-nix-action
 Apply the example
@@ -198,6 +217,7 @@ Run the unit tests
 Prove the change in the image
 Prove the CA in the image
 Prove the patch in the image
+Prove the command in the image
 Tag and save the image
 Upload the image" "$(step_heads "$wf" build)"
 
@@ -309,6 +329,46 @@ check_patch_steps() {
     "::error::\${MATRIX_SERVICE}:\${MATRIX_RELEASE} prints '\${got}', not the message of the patch"
 }
 
+# check_extra_packages_steps — on the extra-packages row, the build proves
+# that ovn-nbctl runs in the image, and on the neutron row the e2e job adds
+# the network service of the Quick Start (ControlPlane) before the suite: the
+# OVNCentral, a wait for it, the message bus and Neutron in one patch, and
+# the tenant onboarding again with the root token of the devstack's OpenBao,
+# so the database-engine role of Neutron exists.
+check_extra_packages_steps() {
+  local wf="$1" step
+  step="$(CI_YAML="$wf" job_step build "Prove the command in the image")"
+  assert_eq "the command is proved on the extra-packages row only" \
+    "        if: matrix.example == 'extra-packages'" "$(step_if "$step")"
+  assert_eq "with the service and the release of the row as env" \
+    '          MATRIX_SERVICE: ${{ matrix.service }}
+          MATRIX_RELEASE: ${{ matrix.release }}' "$(step_env "$wf" build "Prove the command in the image")"
+  assert_contains "the proof runs ovn-nbctl --version in the image" "$step" \
+    'if ! docker run --rm "${MATRIX_SERVICE}:${MATRIX_RELEASE}" ovn-nbctl --version; then'
+  assert_contains "and fails when it does not run" "$step" \
+    '::error::${MATRIX_SERVICE}:${MATRIX_RELEASE} does not run ovn-nbctl'
+
+  step="$(CI_YAML="$wf" job_step e2e "Add the network service")"
+  assert_eq "the network service is added on the neutron row only" \
+    "        if: matrix.service == 'neutron'" "$(step_if "$step")"
+  assert_contains "it applies the OVNCentral of the example" "$step" \
+    "kubectl apply -f tests/e2e-custom-image/extra-packages/ovncentral.yaml"
+  assert_contains "waits up to 10 minutes for it to be Ready" "$step" \
+    "kubectl wait ovncentral/controlplane-ovn -n openstack --for=condition=Ready --timeout=10m"
+  assert_contains "patches the message bus and Neutron into the ControlPlane" "$step" \
+    'kubectl patch controlplane controlplane -n openstack --type merge \
+            --patch-file tests/e2e-custom-image/extra-packages/controlplane-neutron.yaml'
+  assert_contains "reads the root token that deploy-infra stores" "$step" \
+    "BAO_TOKEN=\"\$(kubectl get secret openbao-init-keys -n shared-services \\
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')\""
+  assert_contains "and onboards the tenant again after the patch" "$step" \
+    "--patch-file tests/e2e-custom-image/extra-packages/controlplane-neutron.yaml
+          BAO_TOKEN="
+  assert_contains "with the script and arguments of Step 5 of the Quick Start" "$step" \
+    "          export BAO_TOKEN
+          deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh openstack controlplane"
+}
+
 check_e2e_job() {
   local wf="$1" job step
   job="$(CI_YAML="$wf" job_block e2e)"
@@ -319,10 +379,11 @@ check_e2e_job() {
   assert_not_contains "it widens no permission of the top level" "$job" "    permissions:"
   assert_contains "its matrix is the one of build" "$job" "$MATRIX"
   assert_not_contains "no step may fail without failing the job" "$job" "continue-on-error"
-  assert_eq "its ten steps, in order" \
+  assert_eq "its eleven steps, in order" \
     "actions/checkout
 Create kind cluster
 Setup E2E infrastructure
+Add the network service
 Download the image
 Load the image into kind
 Run the suite
@@ -441,6 +502,10 @@ $REPORT_STEP" "$(step_heads "$wf" report)"
 
 @test "job build checks the lock on a row with a patch and proves the patch on the source-patch row" {
   check_patch_steps "$WORKFLOW"
+}
+
+@test "job build proves ovn-nbctl and job e2e adds the network service on the extra-packages row" {
+  check_extra_packages_steps "$WORKFLOW"
 }
 
 @test "job e2e deploys the image on the Quick Start (ControlPlane)" {
