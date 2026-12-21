@@ -271,7 +271,11 @@ the Quick Start (ControlPlane), as the constraint-override suite does. Its
 `../constraint-override/lib.sh`. Every step that runs `clients.py` runs it with
 `kubectl exec` in the keystone container of `controlplane-keystone` against
 `https://private-ca-endpoint.openstack.svc/`, compares its stdout alone, and
-prints its stderr on a failure.
+prints its stderr on a failure. `refused`, `proof` and `stores` test the CA
+stores of the image, so they run it under
+`env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE`: the keystone-operator sets both
+variables to the trust bundle of the ControlPlane, and a client that finds its
+variable reads no store. `own-environment` keeps the environment of the pod.
 
 | Step | What it does | Timeout |
 | --- | --- | --- |
@@ -281,7 +285,8 @@ prints its stderr on a failure.
 | `patch-image` | Patches the ControlPlane with `00-patch-image.yaml` | The configuration's |
 | `rollout` | Runs `wait_keystone_rollout localhost/keystone:2026.1-ca1 600`, then waits for `KeystoneReady`. On a failure it prints what the `rollout` step of the constraint-override suite prints | 600 s inside 11 minutes, then 5 minutes |
 | `proof` | Passes only when `clients.py` exits 0 with `<name> 200` for the three clients, and fails with `ERROR: controlplane-keystone does not trust the CA with every client:` otherwise | 2 minutes |
-| `stores` | Runs `clients.py` with `SSL_CERT_FILE=/dev/null`, where `urllib` alone must be refused, and with `REQUESTS_CA_BUNDLE=/dev/null`, where `requests` and `keystoneauth1` alone must be refused, each with exit code 1. Fails with `ERROR: the CA stores are not read as documented:` and the variable, exit code and output of the run | 2 minutes |
+| `stores` | Runs `clients.py` with both variables unset and `SSL_CERT_FILE=/dev/null`, where `urllib` alone must be refused, and with both unset and `REQUESTS_CA_BUNDLE=/dev/null`, where `requests` and `keystoneauth1` alone must be refused, each with exit code 1. Fails with `ERROR: the CA stores are not read as documented:` and the variable, exit code and output of the run | 2 minutes |
+| `own-environment` | Reads `SSL_CERT_FILE` in the container and fails when it names another file than `/etc/c5c3/trust/ca-bundle.crt`. Passes only when `clients.py` exits 1 with `<name> refused: unable to get local issuer certificate` for the three clients, and fails with `ERROR: with its own environment, controlplane-keystone did not refuse the CA that is only in the image:` otherwise. Prints a `SKIP:` line and passes when the variable is unset | 2 minutes |
 
 `refused` passes on the refusal for the unknown CA alone: a resolution error,
 a refused connection, an expired certificate or a wrong host name proves
@@ -290,6 +295,13 @@ image. The wait of `endpoint` keeps a Service that the cluster DNS or
 kube-proxy does not route yet from reading as such a failure. The Deployment
 of the endpoint uses the `Recreate` strategy, so the restart never leaves two
 pods on two certificates.
+
+`own-environment` skips when the operators of the cluster predate the trust
+bundle. `.github/workflows/custom-image.yaml` runs the published operators and
+not those of the checkout, so a pull request that changes the operators is not
+tested by this step. The
+[certificate-authority suite](./controlplane-e2e-tests.md#certificate-authority)
+tests the variables and the refusal with the operators of the branch.
 
 Chainsaw runs the cleanups when the test ends, in reverse step order. The
 cleanup of `patch-image` sets `services.keystone.image` back to unset and runs
@@ -590,11 +602,12 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-rep
   checks that the reversal gives back the files. On such a branch only the
   check that the diff applies skips. Where the reversal fails, the tests that
   need the library files of upstream skip as well.
-- `tests/unit/ci/custom_image_private_ca_suite.bats` pins the seven steps of
+- `tests/unit/ci/custom_image_private_ca_suite.bats` pins the eight steps of
   the private-ca suite in order, `endpoint.yaml` and `00-patch-image.yaml`,
   and runs the scripts of `devstack`, `endpoint`, its cleanup, `refused`,
-  `proof` and `stores` against stubs of `kubectl`, with every refusal. It runs
-  shellcheck over every script of the suite.
+  `proof`, `stores` and `own-environment` against stubs of `kubectl`, with
+  every refusal and the skip. It runs shellcheck over every script of the
+  suite.
 - `tests/unit/ci/custom_image_private_ca_stores.bats` runs `stores.py` with the
   `python3` of the host, `SSL_CERT_FILE` as the system bundle and a fake
   `certifi` module. It checks `1 of 1` and `2 of 2` for each store with exit 0

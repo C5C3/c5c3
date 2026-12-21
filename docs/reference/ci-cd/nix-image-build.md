@@ -913,7 +913,9 @@ that `nix/lib/fhs-layout.nix` links into the FHS façade, from nixpkgs'
 `nss-cacert`. The `cacert.pem` of `certifi` sits in the venv, and `requests`
 and `keystoneauth1` read it and never the system bundle. No variable of the
 image points one store at the other, and the build takes no additional CA as
-an input.
+an input. In the pods of a ControlPlane, `SSL_CERT_FILE` and
+`REQUESTS_CA_BUNDLE` name the trust bundle of the ControlPlane and replace both
+stores ([Use Your Own Certificate Authority](../../guides/use-your-own-certificate-authority.md)).
 [Add a Private CA to an OpenStack Service Image](../../guides/add-a-private-ca-to-a-service-image.md)
 carries a diff on `nix/lib/fhs-layout.nix` and `nix/lib/python-env.nix` that
 adds the certificates of `nix/extra-ca-certificates.crt` to both stores. The
