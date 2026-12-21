@@ -1558,7 +1558,7 @@ func TestPruneConfigHistoryRetainsBackendSecretUntilPodExits(t *testing.T) {
 	base := glance.Name + "-backends"
 	art := testArtifacts()
 	art.backendsSecretName = base + "-current"
-	draining := buildGlanceDeployment(glance, configArtifacts{backendsSecretName: base + "-0"}, "", "").Spec.Template
+	draining := buildGlanceDeployment(glance, configArtifacts{backendsSecretName: base + "-0"}, "", "", nil).Spec.Template
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-api", Namespace: glance.Namespace, Labels: draining.Labels}, Spec: draining.Spec}
 	objects := []client.Object{pod}
 	for i := range defaultConfigMapRetainCount + 1 {

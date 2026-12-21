@@ -19,11 +19,11 @@ import (
 )
 
 // secretToGlanceMapper returns a MapFunc that maps Secret events to reconcile
-// requests for Glance CRs that either reference the Secret by name (resolved
-// via the GlanceSecretNameIndexKey field indexer) or own it via an
-// OwnerReference with Kind=Glance and APIVersion in the Glance API group. It
-// binds the shared watch.SecretToOwnersMapper to the Glance types; the
-// group-only owner-ref match and the cached staleness Get live there.
+// requests for Glance CRs that either reference the Secret by name, a credential
+// or the trust bundle (resolved via the GlanceSecretNameIndexKey field indexer),
+// or own it via an OwnerReference with Kind=Glance and APIVersion in the Glance
+// API group. It binds the shared watch.SecretToOwnersMapper to the Glance types;
+// the group-only owner-ref match and the cached staleness Get live there.
 func secretToGlanceMapper(c client.Reader) handler.MapFunc {
 	return watch.SecretToOwnersMapper(c, watch.SecretMapperConfig{
 		IndexKey:   GlanceSecretNameIndexKey,

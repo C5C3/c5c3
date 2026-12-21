@@ -8,6 +8,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -39,6 +40,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
@@ -55,20 +57,21 @@ import (
 
 // GlanceSecretNameIndexKey is the field-indexer key under which Glance CRs are
 // indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name and spec.database.secretRef.name). Used by
-// SetupWithManager to register the indexer and by secretToGlanceMapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Glance
-// CRs in the namespace.
+// (spec.serviceUser.secretRef.name, spec.database.secretRef.name and
+// spec.trustBundleSecretRef.name). Used by SetupWithManager to register the
+// indexer and by secretToGlanceMapper to perform an O(1) reverse lookup instead
+// of an unfiltered List of all Glance CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const GlanceSecretNameIndexKey = "spec.secretRefs.name"
 
 // glanceSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under GlanceSecretNameIndexKey. It returns the deduplicated, non-empty union
 // of Secret names referenced by a Glance CR — currently
-// spec.serviceUser.secretRef.name and spec.database.secretRef.name — so the
-// field indexer can resolve a Secret event to the referencing CR(s) without
-// listing every Glance in the namespace. It mirrors keystone's extractor for
-// the database block (spec.database.secretRef.name only).
+// spec.serviceUser.secretRef.name, spec.database.secretRef.name and
+// spec.trustBundleSecretRef.name — so the field indexer can resolve a Secret
+// event to the referencing CR(s) without listing every Glance in the namespace.
+// It mirrors keystone's extractor for the database block
+// (spec.database.secretRef.name only).
 func glanceSecretNameExtractor(obj client.Object) []string {
 	g, ok := obj.(*glancev1alpha1.Glance)
 	if !ok {
@@ -76,15 +79,16 @@ func glanceSecretNameExtractor(obj client.Object) []string {
 		// return is safer than a panic if it ever does.
 		return nil
 	}
-	serviceUser := g.Spec.ServiceUser.SecretRef.Name
-	dbName := g.Spec.Database.SecretRef.Name
-
-	names := make([]string, 0, 2)
-	if serviceUser != "" {
-		names = append(names, serviceUser)
+	referenced := []string{g.Spec.ServiceUser.SecretRef.Name, g.Spec.Database.SecretRef.Name}
+	if g.Spec.TrustBundleSecretRef != nil {
+		referenced = append(referenced, g.Spec.TrustBundleSecretRef.Name)
 	}
-	if dbName != "" && dbName != serviceUser {
-		names = append(names, dbName)
+
+	names := make([]string, 0, len(referenced))
+	for _, name := range referenced {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	return names
 }
@@ -208,9 +212,14 @@ type GlanceReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe.
 	MaxConcurrentReconciles int
 
-	// HTTPClient is the health-check client seam. Production leaves it nil so the
-	// health check uses http.DefaultClient; tests inject a stub transport.
+	// HTTPClient is the health-check client seam. Production leaves it nil, and
+	// commonreconcile.HealthProbeDoer picks the client; tests inject a stub transport.
 	HTTPClient HTTPDoer
+
+	// TrustClients holds, per Glance CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef names. The health check of an unplaced Glance
+	// uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// Resolver resolves the target cluster a Glance CR names in
 	// spec.targetClusterRef into the client its children are read and written
@@ -422,6 +431,9 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 		// reconcileDBConnectionSecret; stamped into a pod-template annotation so a
 		// rotated (e.g. Dynamic) database credential rolls the pods.
 		dsnDigest string
+		// trust is the bundle spec.trustBundleSecretRef names, nil without one;
+		// consumed by reconcileDeployment.
+		trust *commontls.TrustBundle
 		// projection is the backends projection produced by reconcileBackends;
 		// consumed by reconcileConfig (the rendered config) and
 		// reconcileNetworkPolicy (the S3 egress hosts).
@@ -432,7 +444,7 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 	)
 	pipeline := []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, authTokenDigest, err = r.reconcileSecrets(ctx, children, glance)
+			res, authTokenDigest, trust, err = r.reconcileSecrets(ctx, children, glance)
 			return res, err
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
@@ -474,7 +486,7 @@ func (r *GlanceReconciler) reconcileService(ctx context.Context, children client
 		// projection when a Deployment exists, else waits for a ready default
 		// backend.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, glance, art, dsnDigest, authTokenDigest)
+			return r.reconcileDeployment(ctx, children, glance, art, dsnDigest, authTokenDigest, trust)
 		}},
 		// Once the Deployment/Service/Config outputs are in place, HTTPRoute,
 		// HealthCheck, HPA, VPA, and DBPurge have no inter-dependency and
@@ -546,6 +558,7 @@ func (r *GlanceReconciler) reconcileDelete(ctx context.Context, children client.
 		func() {
 			glancemetrics.DeleteForGlance(glance.Name, glance.Namespace)
 			r.evictHealthProbe(client.ObjectKeyFromObject(glance))
+			r.TrustClients.Forget(client.ObjectKeyFromObject(glance))
 		})
 }
 
