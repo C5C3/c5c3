@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +17,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -32,12 +34,22 @@ const agentSharedSecretDefaultKey = "shared_secret"
 // in.
 const agentCABundleDefaultKey = "ca.crt"
 
+// agentSecretValues is what the secrets step hands to the DaemonSet step.
+type agentSecretValues struct {
+	// transportDigest and sharedSecretDigest are the SHA-256 digests of the
+	// transport URL and of the Nova metadata shared secret, each empty while the
+	// spec block that names it is.
+	transportDigest    string
+	sharedSecretDigest string
+	// trustBundle is the CA trust bundle the pods mount, or nil.
+	trustBundle *commontls.TrustBundle
+}
+
 // reconcileAgentSecrets gates on the credentials the agent pods consume and
-// returns the SHA-256 digests of the transport URL and of the Nova metadata
-// shared secret, in that order. The DaemonSet step stamps each into a
-// pod-template annotation so a rotated broker credential or shared secret rolls
-// the pods: both are env-var-consumed, so they only take effect on a pod
-// restart.
+// returns their digests and the trust bundle. The DaemonSet step stamps each into
+// a pod-template annotation so a rotated broker credential, shared secret or
+// bundle rolls the pods: the two credentials are env-var-consumed and a process
+// reads the bundle once, so all three only take effect on a pod restart.
 //
 // Both blocks it gates on are optional. An agent without spec.novaMetadata
 // proxies nowhere, and one without spec.messaging opens no broker connection, so
@@ -52,7 +64,8 @@ const agentCABundleDefaultKey = "ca.crt"
 // materialised beside the pods that consume them.
 func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Context, children client.Client,
 	cr *neutronv1alpha1.NeutronMetadataAgent,
-) (ctrl.Result, string, string, error) {
+) (ctrl.Result, agentSecretValues, error) {
+	var values agentSecretValues
 	var gates []secrets.CredentialGateSpec
 	if ref := agentSharedSecretRef(cr); ref != nil {
 		// The secret the agent signs forwarded requests with. Nova rejects an
@@ -99,27 +112,30 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 	if len(gates) > 0 {
 		ready, err := secrets.GateCredentials(ctx, children, gates, &cr.Status.Conditions, cr.Generation, "SecretsReady")
 		if err != nil {
-			return ctrl.Result{}, "", "", err
+			return ctrl.Result{}, values, err
 		}
 		if !ready {
-			return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", "", nil
+			return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, values, nil
 		}
+	}
+
+	var err error
+	if values.trustBundle, err = deliveredTrustBundle(ctx, children, cr); err != nil {
+		return ctrl.Result{}, values, err
 	}
 
 	// A rotated shared secret has to reach the running pods too: the agent
 	// would keep signing with the old value, and Nova would reject every
 	// request it proxies.
-	var sharedSecretDigest string
 	if ref := agentSharedSecretRef(cr); ref != nil {
 		value, err := secrets.GetSecretValue(ctx, children,
 			client.ObjectKey{Namespace: cr.Namespace, Name: ref.Name}, agentSharedSecretKey(cr))
 		if err != nil {
-			return ctrl.Result{}, "", "", fmt.Errorf("reading the Nova metadata shared secret value: %w", err)
+			return ctrl.Result{}, values, fmt.Errorf("reading the Nova metadata shared secret value: %w", err)
 		}
-		sharedSecretDigest = secrets.AdminPasswordDigest(value)
+		values.sharedSecretDigest = secrets.AdminPasswordDigest(value)
 	}
 
-	var digest string
 	if cr.Spec.Messaging != nil {
 		// The shared flow reads the RabbitmqCluster (managed mode) or the
 		// brownfield Secret and writes the derived <name>-transport-url Secret in
@@ -139,9 +155,9 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 			RequeueAfter:  commonreconcile.RequeueSecretPolling,
 		})
 		if err != nil || !result.IsZero() {
-			return result, "", "", err
+			return result, values, err
 		}
-		digest = transportDigest
+		values.transportDigest = transportDigest
 	}
 
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
@@ -150,7 +166,27 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 		ObservedGeneration: cr.Generation,
 		Reason:             "SecretsAvailable",
 	})
-	return ctrl.Result{}, digest, sharedSecretDigest, nil
+	return ctrl.Result{}, values, nil
+}
+
+// deliveredTrustBundle returns the trust bundle the Secret
+// spec.novaMetadata.sharedSecretRef names carries under
+// neutronv1alpha1.MetadataAgentTrustBundleKey, or nil when it carries none. A
+// Secret without a usable value there is no wait: the key is optional, and the
+// shared secret beside it is all the agent needs to start.
+func deliveredTrustBundle(ctx context.Context, children client.Reader,
+	cr *neutronv1alpha1.NeutronMetadataAgent,
+) (*commontls.TrustBundle, error) {
+	ref := agentSharedSecretRef(cr)
+	if ref == nil {
+		return nil, nil
+	}
+	trust, _, err := commontls.ResolveTrustBundle(ctx, children, cr.Namespace,
+		&commonv1.SecretRefSpec{Name: ref.Name, Key: neutronv1alpha1.MetadataAgentTrustBundleKey})
+	if errors.Is(err, commontls.ErrTrustBundleUnavailable) {
+		return nil, nil
+	}
+	return trust, err
 }
 
 // agentSharedSecretRef returns the Secret reference holding the Nova metadata

@@ -352,7 +352,7 @@ func (r *NeutronMetadataAgentReconciler) reconcileDeleteMirrors(ctx context.Cont
 // and the DaemonSet mounts the Secrets, and the config before the DaemonSet that
 // mounts it.
 //
-// chassis, the two digests and the ConfigMap name are threaded from the steps
+// chassis, the secret values and the ConfigMap name are threaded from the steps
 // that produce them to the steps that consume them. A closure keeps that
 // hand-off inside the pipeline instead of on the reconciler, where it would be
 // state shared by every CR the controller reconciles concurrently.
@@ -363,8 +363,9 @@ func (r *NeutronMetadataAgentReconciler) pipelineSteps(children client.Client,
 	cr *neutronv1alpha1.NeutronMetadataAgent, renderedConfig *string,
 ) []commonreconcile.Step {
 	var (
-		chassis                                            resolvedChassis
-		transportDigest, sharedSecretDigest, configMapName string
+		chassis       resolvedChassis
+		secretValues  agentSecretValues
+		configMapName string
 	)
 
 	return []commonreconcile.Step{
@@ -375,7 +376,7 @@ func (r *NeutronMetadataAgentReconciler) pipelineSteps(children client.Client,
 			return res, err
 		}},
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, transportDigest, sharedSecretDigest, err = r.reconcileAgentSecrets(ctx, children, cr)
+			res, secretValues, err = r.reconcileAgentSecrets(ctx, children, cr)
 			return res, err
 		}},
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
@@ -384,7 +385,7 @@ func (r *NeutronMetadataAgentReconciler) pipelineSteps(children client.Client,
 			return res, err
 		}},
 		{Name: "DaemonSet", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDaemonSet(ctx, children, cr, chassis, configMapName, transportDigest, sharedSecretDigest)
+			return r.reconcileDaemonSet(ctx, children, cr, chassis, configMapName, secretValues)
 		}},
 		{Name: "AgentVPA", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileVPA(ctx, children, cr)

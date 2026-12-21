@@ -22,6 +22,12 @@ const MaxNeutronMetadataAgentNameLength = 63
 // agent there that names it deletes it; a Secret without it is left alone.
 const MetadataSharedSecretMirrorLabel = "neutron.openstack.c5c3.io/metadata-shared-secret-mirror"
 
+// MetadataAgentTrustBundleKey is the data key a CA trust bundle has in the Secret
+// spec.novaMetadata.sharedSecretRef names. The ControlPlane writes it beside the
+// shared secret it delivers to the agents on a compute cluster. An agent whose
+// Secret lacks the key verifies TLS with the CA store of its image.
+const MetadataAgentTrustBundleKey = "trust-bundle.crt"
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Ready",type="string",JSONPath=".status.conditions[?(@.type=='Ready')].status"

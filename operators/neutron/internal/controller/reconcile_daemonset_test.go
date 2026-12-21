@@ -23,7 +23,9 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -59,7 +61,7 @@ func TestReconcileDaemonSet_EmptySelectionIsReady(t *testing.T) {
 	cr := validAgent()
 	r := newAgentTestReconciler(cr)
 
-	res, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", "", "")
+	res, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue(), "a rolled-out DaemonSet is not polled")
@@ -84,7 +86,7 @@ func TestReconcileDaemonSet_ProgressingMirrorsTheCounters(t *testing.T) {
 	cr := validAgent()
 	r := newAgentTestReconciler(cr, rollingOutAgentDaemonSet(t, cr))
 
-	res, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", "", "")
+	res, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -108,12 +110,12 @@ func TestReconcileDaemonSet_ReadyRecordsTheInstalledImage(t *testing.T) {
 	cr := validAgent()
 	r := newAgentTestReconciler(cr, rollingOutAgentDaemonSet(t, cr))
 
-	_, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", "", "")
+	_, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(cr.Status.InstalledImage).To(BeEmpty(), "the rollout has reached two of three nodes")
 	g.Expect(simulators.MarkDaemonSetReady(ctx, r.Client, agentDaemonSetKey)).To(Succeed())
 
-	res, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", "", "")
+	res, err := r.reconcileDaemonSet(ctx, r.Client, cr, resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -144,7 +146,7 @@ func TestReconcileDaemonSet_ApplyErrorIsWrapped(t *testing.T) {
 	r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
 	res, err := r.reconcileDaemonSet(context.Background(), r.Client, cr,
-		resolvedForAgentConfig(), "agent-config", "", "")
+		resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 
 	g.Expect(err).To(MatchError(boom), "the client error must stay unwrappable")
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring metadata-agent DaemonSet:")))
@@ -166,7 +168,7 @@ func TestBuildAgentDaemonSet_RunsOnTheChassisNodes(t *testing.T) {
 	chassis.nodeSelector = map[string]string{"openstack.c5c3.io/gateway": "true"}
 	chassis.tolerations = []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}}
 
-	ds := buildAgentDaemonSet(validAgent(), chassis, "agent-config", "", "")
+	ds := buildAgentDaemonSet(validAgent(), chassis, "agent-config", agentSecretValues{})
 
 	g.Expect(ds.Spec.Template.Spec.NodeSelector).To(Equal(chassis.nodeSelector))
 	g.Expect(ds.Spec.Template.Spec.Tolerations).To(Equal(chassis.tolerations))
@@ -181,7 +183,7 @@ func TestBuildAgentDaemonSet_RunsOnTheChassisNodes(t *testing.T) {
 func TestBuildAgentDaemonSet_ContainerPostures(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", "", "")
+	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 
 	init := ds.Spec.Template.Spec.InitContainers[0]
 	g.Expect(init.Name).To(Equal("wait-for-chassis"))
@@ -218,7 +220,7 @@ func TestBuildAgentDaemonSet_ContainerPostures(t *testing.T) {
 func TestBuildAgentDaemonSet_NetnsMountIsBidirectional(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", "", "")
+	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 
 	var netns *corev1.VolumeMount
 	for i, mount := range ds.Spec.Template.Spec.Containers[0].VolumeMounts {
@@ -239,7 +241,7 @@ func TestBuildAgentDaemonSet_MountsTheCentralsClientSecret(t *testing.T) {
 	chassis := resolvedForAgentConfig()
 	chassis.clientSecretName = "some-other-client"
 
-	ds := buildAgentDaemonSet(validAgent(), chassis, "rendered-config", "", "")
+	ds := buildAgentDaemonSet(validAgent(), chassis, "rendered-config", agentSecretValues{})
 
 	var secretName, configMapName string
 	for _, volume := range ds.Spec.Template.Spec.Volumes {
@@ -292,7 +294,7 @@ func TestBuildAgentDaemonSet_MountsTheNovaMetadataCA(t *testing.T) {
 			cr.Spec.NovaMetadata.Protocol = "https"
 			cr.Spec.NovaMetadata.CABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-metadata-ca", Key: tc.key}
 
-			ds := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "rendered-config", "", "")
+			ds := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "rendered-config", agentSecretValues{})
 
 			volume := caVolume(ds)
 			g.Expect(volume).NotTo(BeNil())
@@ -317,7 +319,7 @@ func TestBuildAgentDaemonSet_MountsTheNovaMetadataCA(t *testing.T) {
 		cr := withNovaMetadata("shared_secret")
 		cr.Spec.NovaMetadata.Protocol = "https"
 
-		ds := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "rendered-config", "", "")
+		ds := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "rendered-config", agentSecretValues{})
 
 		g.Expect(caVolume(ds)).To(BeNil())
 		g.Expect(caMounts(ds.Spec.Template.Spec.Containers[0])).To(BeEmpty())
@@ -361,7 +363,7 @@ func TestBuildAgentDaemonSet_MountsTheBrokerCA(t *testing.T) {
 			g := NewGomegaWithT(t)
 			cr, _ := withMessagingCA(tc.key)
 
-			ds := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "rendered-config", "", "")
+			ds := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "rendered-config", agentSecretValues{})
 
 			volume := caVolume(ds)
 			g.Expect(volume).NotTo(BeNil())
@@ -392,7 +394,7 @@ func TestBuildAgentDaemonSet_MountsTheBrokerCA(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 
-			ds := buildAgentDaemonSet(tc.cr, resolvedForAgentConfig(), "rendered-config", "", "")
+			ds := buildAgentDaemonSet(tc.cr, resolvedForAgentConfig(), "rendered-config", agentSecretValues{})
 
 			g.Expect(caVolume(ds)).To(BeNil())
 			g.Expect(caMounts(ds.Spec.Template.Spec.Containers[0])).To(BeEmpty())
@@ -442,10 +444,10 @@ func TestAgentEnv_FollowsTheOptionalBlocks(t *testing.T) {
 func TestBuildAgentDaemonSet_TransportDigestAnnotation(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	without := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", "", "")
+	without := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 	g.Expect(without.Spec.Template.Annotations).To(BeEmpty())
 
-	with := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", "deadbeef", "")
+	with := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", agentSecretValues{transportDigest: "deadbeef"})
 	g.Expect(with.Spec.Template.Annotations).To(HaveKeyWithValue(transportURLHashAnnotation, "deadbeef"))
 }
 
@@ -454,7 +456,8 @@ func TestBuildAgentDaemonSet_TransportDigestAnnotation(t *testing.T) {
 func TestBuildAgentDaemonSet_SharedSecretDigestAnnotation(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", "deadbeef", "cafe")
+	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config",
+		agentSecretValues{transportDigest: "deadbeef", sharedSecretDigest: "cafe"})
 
 	g.Expect(ds.Spec.Template.Annotations).To(Equal(map[string]string{
 		transportURLHashAnnotation:   "deadbeef",
@@ -540,7 +543,7 @@ func TestAgentSelectorLabels_NarrowByComponent(t *testing.T) {
 func TestBuildAgentDaemonSet_RendersResourceDefaults(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", "", "")
+	ds := buildAgentDaemonSet(validAgent(), resolvedForAgentConfig(), "agent-config", agentSecretValues{})
 
 	g.Expect(ds.Spec.Template.Spec.InitContainers).To(HaveLen(1))
 	g.Expect(ds.Spec.Template.Spec.InitContainers[0].Resources).To(Equal(agentResourceDefaults()))
@@ -555,7 +558,7 @@ func TestBuildAgentDaemonSet_RendersResourceDefaults(t *testing.T) {
 func TestNeutronMetadataAgentDaemonSet_ImagePullPolicy(t *testing.T) {
 	podSpecs := func(o *neutronv1alpha1.NeutronMetadataAgent) map[string]corev1.PodSpec {
 		return map[string]corev1.PodSpec{
-			"metadata-agent": buildAgentDaemonSet(o, pinAgentChassis(), "agent-config", "", "").Spec.Template.Spec,
+			"metadata-agent": buildAgentDaemonSet(o, pinAgentChassis(), "agent-config", agentSecretValues{}).Spec.Template.Spec,
 		}
 	}
 
@@ -589,4 +592,32 @@ func TestNeutronMetadataAgentDaemonSet_ImagePullPolicy(t *testing.T) {
 			g.Expect(specs["metadata-agent"].InitContainers).To(HaveLen(1), "wait-for-chassis")
 		})
 	}
+}
+
+// TestBuildAgentDaemonSet_MountsTheTrustBundle compares the pod template of an
+// agent with a trust bundle to the one of the same agent without: both containers
+// carry the mount and the two variables, the template carries the hash, and
+// nothing else differs. The bundle of spec.novaMetadata.caBundleSecretRef keeps
+// its own volume.
+func TestBuildAgentDaemonSet_MountsTheTrustBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := withNovaMetadata("shared_secret")
+	cr.Spec.NovaMetadata.Protocol = "https"
+	cr.Spec.NovaMetadata.CABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-metadata-ca", Key: "ca.crt"}
+	trust := &commontls.TrustBundle{SecretName: trustBundleName, Key: "ca.crt", Hash: "abc"}
+	build := func(values agentSecretValues) testutil.PodTemplate {
+		return testutil.PodTemplate{
+			PodTemplateSpec: buildAgentDaemonSet(cr, resolvedForAgentConfig(), "agent-config", values).Spec.Template,
+			Rolls:           true,
+		}
+	}
+
+	with := build(agentSecretValues{transportDigest: "deadbeef", trustBundle: trust})
+	without := build(agentSecretValues{transportDigest: "deadbeef"})
+
+	g.Expect(testutil.TrustBundleTemplateProblems(
+		map[string]testutil.PodTemplate{"agent": with}, map[string]testutil.PodTemplate{"agent": without},
+		trustBundleName, "ca.crt", "abc")).To(BeEmpty())
+	g.Expect(with.Annotations).To(HaveKeyWithValue(transportURLHashAnnotation, "deadbeef"))
+	g.Expect(with.Spec.Containers[0].VolumeMounts).To(ContainElement(HaveField("MountPath", novaMetadataCAMountPath)))
 }
