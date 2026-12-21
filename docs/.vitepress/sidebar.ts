@@ -42,6 +42,7 @@ const sidebar: DefaultTheme.Sidebar = [
       { text: 'Run a Custom OpenStack Service Image', link: '/guides/run-a-custom-service-image' },
       { text: 'Add a Private CA to an OpenStack Service Image', link: '/guides/add-a-private-ca-to-a-service-image' },
       { text: 'Carry a Source Patch on an OpenStack Service Image', link: '/guides/carry-a-source-patch-on-a-service-image' },
+      { text: 'Add Packages to an OpenStack Service Image', link: '/guides/add-packages-to-a-service-image' },
       {
         text: 'Keystone',
         collapsed: true,
