@@ -1103,7 +1103,7 @@ func TestPinKeystoneDeployment(t *testing.T) {
 			g := NewWithT(t)
 
 			got, err := yaml.Marshal(buildKeystoneDeployment(
-				tc.keystone(), tc.configMapName, tc.dbConnectionHash, tc.domainsSecretName, tc.fed,
+				tc.keystone(), tc.configMapName, tc.dbConnectionHash, tc.domainsSecretName, tc.fed, nil,
 			))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),

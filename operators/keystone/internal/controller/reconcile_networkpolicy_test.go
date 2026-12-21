@@ -156,7 +156,7 @@ func TestBuildKeystoneNetworkPolicy_PodSelectorCoversMaintenancePods(t *testing.
 		name      string
 		podLabels map[string]string
 	}{
-		{"api", buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil).Spec.Template.Labels},
+		{"api", buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil, nil).Spec.Template.Labels},
 		{"trust-flush", trustFlushCronJob(ks, "keystone-config-abc123", "").Spec.JobTemplate.Spec.Template.Labels},
 		{"fernet-rotation", fernetRotationCronJob(ks, "keystone-config-abc123", "fernet-scripts-cm", "").Spec.JobTemplate.Spec.Template.Labels},
 		{"credential-rotation", credentialRotationCronJob(ks, "keystone-config-abc123", "credential-scripts-cm", "").Spec.JobTemplate.Spec.Template.Labels},

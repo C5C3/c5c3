@@ -97,9 +97,9 @@ func TestEveryPodSpecCarriesTheTrustBundle(t *testing.T) {
 	g.Expect(testutil.TrustBundleTemplateProblems(with, without, trustBundleName, "ca.crt", "abc")).To(BeEmpty())
 }
 
-// TestPipeline_RollsTheDeploymentWithTheTrustBundle drives the whole pipeline: the
-// bundle reaches the pod template, and a changed bundle
-// changes the hash on it.
+// TestPipeline_RollsTheDeploymentWithTheTrustBundle drives the whole pipeline:
+// the bundle reaches the pod template, and a changed bundle changes the hash on
+// it.
 func TestPipeline_RollsTheDeploymentWithTheTrustBundle(t *testing.T) {
 	g := NewGomegaWithT(t)
 	_, bundle := testutil.TLSServer(t)

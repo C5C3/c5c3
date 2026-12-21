@@ -14,6 +14,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
@@ -68,9 +69,12 @@ func buildGrant(keystone *keystonev1alpha1.Keystone) *mariadbv1alpha1.Grant {
 }
 
 // keystoneJobPod resolves the pod settings every Keystone Job and CronJob
-// renders: spec.jobs, with spec.deployment as the fallback.
+// renders: spec.jobs, with spec.deployment as the fallback, and the bundle
+// spec.trustBundleSecretRef names.
 func keystoneJobPod(keystone *keystonev1alpha1.Keystone) job.PodSettings {
-	return job.ResolvePodSettings(keystone.Spec.Jobs, &keystone.Spec.Deployment)
+	settings := job.ResolvePodSettings(keystone.Spec.Jobs, &keystone.Spec.Deployment)
+	settings.TrustBundle = commontls.TrustBundleFromRef(keystone.Spec.TrustBundleSecretRef)
+	return settings
 }
 
 // dbClientVolumes returns the extra volumes and mounts of a Job or CronJob pod

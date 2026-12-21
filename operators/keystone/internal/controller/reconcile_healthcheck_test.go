@@ -150,25 +150,6 @@ func (t *trackingReadCloser) Close() error {
 	return t.ReadCloser.Close()
 }
 
-// --- httpClient() tests ---
-
-func TestHttpClientReturnsInjectedClient(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newHealthcheckTestReconciler()
-
-	custom := &http.Client{Timeout: 42}
-	r.HTTPClient = custom
-
-	g.Expect(r.httpClient()).To(BeIdenticalTo(custom))
-}
-
-func TestHttpClientReturnsDefaultClientWhenNil(t *testing.T) {
-	g := NewGomegaWithT(t)
-	r := newHealthcheckTestReconciler()
-
-	g.Expect(r.httpClient()).To(BeIdenticalTo(http.DefaultClient))
-}
-
 // --- Happy path: HTTP 2xx → True ---
 
 func TestReconcileHealthCheck_Healthy200_SetsConditionTrue(t *testing.T) {

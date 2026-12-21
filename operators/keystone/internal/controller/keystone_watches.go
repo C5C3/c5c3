@@ -28,10 +28,11 @@ import (
 )
 
 // secretToKeystoneMapper returns a MapFunc that maps Secret events to reconcile
-// requests for Keystone CRs that either reference the Secret by name
-// (resolved via the KeystoneSecretNameIndexKey field indexer) or own it via
-// an OwnerReference with Kind=Keystone and APIVersion in the Keystone API
-// group (e.g. rotation staging Secrets). It binds the shared
+// requests for Keystone CRs that either reference the Secret by name, a
+// credential or the trust bundle (resolved via the KeystoneSecretNameIndexKey
+// field indexer), or own it via an OwnerReference with Kind=Keystone and
+// APIVersion in the Keystone API group (e.g. rotation staging Secrets). It binds
+// the shared
 // watch.SecretToOwnersMapper to the Keystone types; the group-only owner-ref
 // match and the cached staleness Get live there.
 func secretToKeystoneMapper(c client.Reader) handler.MapFunc {
