@@ -226,8 +226,14 @@ type ControlPlaneReconciler struct {
 	MaxConcurrentReconciles int
 
 	// Now is the clock the Keystone database move reads for the times it
-	// records and the bucket of its channel check; nil means time.Now.
+	// records and the bucket of its channel check, and the clock a replaced
+	// trust anchor retires by; nil means time.Now.
 	Now func() time.Time
+
+	// SystemTrustBundlePath is the PEM file with the public roots the trust bundle
+	// of every ControlPlane starts with. main.go sets it from the SSL_CERT_FILE of
+	// the operator's own pod; empty means defaultSystemTrustBundlePath.
+	SystemTrustBundlePath string
 
 	// BarbicanOperatorNamespace and BarbicanOperatorServiceAccount identify the
 	// barbican-operator's own Pod identity. The dedicated OpenBao instance grants
