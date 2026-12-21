@@ -5,6 +5,7 @@
 package tls
 
 import (
+	"context"
 	cryptotls "crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -13,6 +14,9 @@ import (
 	"sync"
 
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
 // ClientCache holds one HTTP client per resource, whose transport trusts the
@@ -67,6 +71,19 @@ func (c *ClientCache) Client(key types.NamespacedName, b *TrustBundle, pem []byt
 	fresh := &http.Client{Transport: transport}
 	c.clients[key] = cachedClient{hash: b.Hash, client: fresh}
 	return fresh, nil
+}
+
+// ResolveClient reads the bundle ref names in namespace and returns the HTTP
+// client of the resource key that trusts it. A nil ref returns
+// http.DefaultClient. The errors are those of ResolveTrustBundle and Client.
+func (c *ClientCache) ResolveClient(
+	ctx context.Context, reader client.Reader, key types.NamespacedName, namespace string, ref *commonv1.SecretRefSpec,
+) (*http.Client, error) {
+	b, pem, err := ResolveTrustBundle(ctx, reader, namespace, ref)
+	if err != nil {
+		return nil, err
+	}
+	return c.Client(key, b, pem)
 }
 
 // Forget drops the client of the resource key and closes its idle connections.

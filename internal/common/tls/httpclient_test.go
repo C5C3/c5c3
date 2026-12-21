@@ -24,7 +24,12 @@ import (
 
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
 // testKey is the resource whose client the tests ask for.
@@ -110,6 +115,28 @@ func TestClientCache_VerifiesAgainstTheBundle(t *testing.T) {
 	_, err = get(t, c, newTLSServer(t, outside).URL)
 	var unknown x509.UnknownAuthorityError
 	g.Expect(errors.As(err, &unknown)).To(BeTrue(), "want an UnknownAuthorityError, got %v", err)
+}
+
+func TestClientCache_ResolveClient(t *testing.T) {
+	g := NewWithT(t)
+	ca := newTestCA(t, "ca")
+	server := newTLSServer(t, ca)
+	reader := fake.NewClientBuilder().WithObjects(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "bundle", Namespace: "ns"},
+		Data:       map[string][]byte{"ca.crt": ca.pem},
+	}).Build()
+	var cache ClientCache
+
+	none, err := cache.ResolveClient(t.Context(), reader, testKey, "ns", nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(none).To(BeIdenticalTo(http.DefaultClient))
+
+	trusting, err := cache.ResolveClient(t.Context(), reader, testKey, "ns", &commonv1.SecretRefSpec{Name: "bundle"})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(get(t, trusting, server.URL)).To(Equal(http.StatusNoContent))
+
+	_, err = cache.ResolveClient(t.Context(), reader, testKey, "ns", &commonv1.SecretRefSpec{Name: "absent"})
+	g.Expect(err).To(MatchError(ErrTrustBundleUnavailable))
 }
 
 func TestClientCache_Forget(t *testing.T) {
