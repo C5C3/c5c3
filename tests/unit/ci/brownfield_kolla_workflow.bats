@@ -9,7 +9,7 @@
 #   - the called workflow: workflow_call with the input image-map, top-level
 #     permissions of contents: read and packages: read, the env of the
 #     External-mode workflow, and one job e2e-brownfield-kolla on self-hosted
-#     with a 90-minute wall, continue-on-error: true and an absolute
+#     with a 120-minute wall, continue-on-error: true and an absolute
 #     KOLLA_OUT;
 #   - its 20 steps in order, steps 1 to 13 under no if: and steps 14 to 20
 #     under always(), the action pins of the External-mode workflow, and what
@@ -184,7 +184,7 @@ check_called_workflow() {
   assert_eq "its one job is $JOB" "$JOB" "$(CI_YAML="$wf" job_names | paste -sd' ' -)"
   job="$(CI_YAML="$wf" job_block "$JOB")"
   assert_contains "it runs on self-hosted" "$job" "    runs-on: self-hosted"
-  assert_contains "its wall is 90 minutes" "$job" "    timeout-minutes: 90"
+  assert_contains "its wall is 120 minutes" "$job" "    timeout-minutes: 120"
   assert_contains "it does not gate the run" "$job" "    continue-on-error: true"
   assert_not_contains "it widens no permission of the top level" "$job" "    permissions:"
   assert_contains "KOLLA_OUT is absolute, under the workspace" "$job" \

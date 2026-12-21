@@ -2,15 +2,19 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 ---
-# Brownfield Kolla E2E (#1951): phase 1 of the Keystone migration of #1943
+# Brownfield Kolla E2E (#1951, #1952): the whole Keystone migration of #1943
 # against a Keystone that Kolla-Ansible deployed, under a continuous load.
 #
 # hack/ci-kolla-deploy.sh deploys Kolla-Ansible 2026.1 into a privileged
 # systemd container, brownfield-kolla-host, with a Docker daemon of its own, on
 # the Docker network brownfield-kolla that the kind node joins. The suite
-# tests/e2e-brownfield-kolla/ seeds identity data, starts a load against the
-# VIP, adopts that Keystone with an External-mode ControlPlane, registers a
-# service and removes both again; the load must record no failed request.
+# tests/e2e-brownfield-kolla/ seeds identity data, prepares the deployment for
+# the migration and starts a load against the VIP. It adopts that Keystone with
+# an External-mode ControlPlane, goes back once and adopts again, then switches
+# to Managed, moves the traffic, the key rotation, the catalog, the database and
+# the cache, and removes the Kolla-Ansible Keystone (hack/ci-kolla-migrate.sh).
+# No login may fail, and writes may be refused for 300 s at most. Tempest runs
+# against the VIP at the end.
 #
 # The job is non-blocking (continue-on-error: true) under the rule of
 # "Kernel-module-dependent suites" in docs/reference/ci-cd/ci-workflow.md:
@@ -55,7 +59,7 @@ env:
 jobs:
   e2e-brownfield-kolla:
     runs-on: self-hosted
-    timeout-minutes: 90
+    timeout-minutes: 120
     continue-on-error: true
     env:
       # Absolute, since Chainsaw runs the suite's scripts in the suite
@@ -78,7 +82,7 @@ jobs:
       # The Horizon service image is not loaded: External mode never runs a
       # Horizon workload, and the horizon-operator is deployed only so its CRD
       # exists for the c5c3 manager's Owns(Horizon) watch. The Tempest image
-      # runs the seed Job, the load pod and the verify Jobs.
+      # runs the seed Job, the load pod, the verify Jobs and Tempest itself.
       - name: Load E2E images
         uses: ./.github/actions/load-e2e-images
         with:
