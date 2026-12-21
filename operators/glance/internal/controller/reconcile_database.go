@@ -20,6 +20,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
@@ -250,9 +251,12 @@ func checkImageReleaseMismatch(glance *glancev1alpha1.Glance) (ctrl.Result, bool
 const glanceMetadefsSourcePath = "/var/lib/openstack/etc/glance/metadefs"
 
 // glanceJobPod resolves the pod settings of every Glance Job and CronJob:
-// spec.jobs, with spec.deployment as the fallback.
+// spec.jobs, with spec.deployment as the fallback, and the bundle
+// spec.trustBundleSecretRef names.
 func glanceJobPod(glance *glancev1alpha1.Glance) job.PodSettings {
-	return job.ResolvePodSettings(glance.Spec.Jobs, &glance.Spec.Deployment)
+	settings := job.ResolvePodSettings(glance.Spec.Jobs, &glance.Spec.Deployment)
+	settings.TrustBundle = commontls.TrustBundleFromRef(glance.Spec.TrustBundleSecretRef)
+	return settings
 }
 
 // glanceJobSetParams derives the shared migration-Job inputs from the Glance CR:

@@ -239,7 +239,7 @@ func TestDBPurgePodsNotSelectedByAPIService(t *testing.T) {
 	selector := labels.SelectorFromSet(buildGlanceService(glance, true).Spec.Selector)
 
 	// The API pods must keep matching, or the Service would have no backends.
-	apiPodLabels := buildGlanceDeployment(glance, testArtifacts(), "", "").Spec.Template.Labels
+	apiPodLabels := buildGlanceDeployment(glance, testArtifacts(), "", "", nil).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"the API pod template must satisfy the API Service selector")
 

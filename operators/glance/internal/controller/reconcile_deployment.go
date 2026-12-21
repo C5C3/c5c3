@@ -27,6 +27,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
@@ -147,7 +148,7 @@ func componentLabels(glance *glancev1alpha1.Glance, component string) map[string
 // rotated database credential or service-user password rolls the pods; both are
 // env-var-consumed, so they only take effect on a Pod restart. Each annotation
 // is omitted when its digest is empty (the requeue/error paths upstream).
-func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string) (ctrl.Result, error) {
+func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) (ctrl.Result, error) {
 	// Invalid projection on first install: no rendered config exists and no live
 	// Deployment mounts a last-good one. Wait for a ready default backend rather
 	// than creating a Deployment that would crash-loop on an empty config.
@@ -162,7 +163,7 @@ func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children cli
 		return ctrl.Result{}, nil
 	}
 
-	deploy := buildGlanceDeployment(glance, art, dsnDigest, authtokenDigest)
+	deploy := buildGlanceDeployment(glance, art, dsnDigest, authtokenDigest, trust)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, glance, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -310,7 +311,10 @@ func effectiveStagingSizeLimit(glance *glancev1alpha1.Glance) *resource.Quantity
 // glanceImageCachePath, and the cacheMaintenanceContainer sidecar that prunes
 // and cleans it. With the cache off the pod template is byte-identical to the
 // one built before the cache existed.
-func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string) *appsv1.Deployment {
+//
+// Both containers mount trust, and its hash on the pod template restarts the
+// pods when the bundle changes.
+func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) *appsv1.Deployment {
 	selector := selectorLabels(glance)
 	labels := componentLabels(glance, naming.ComponentAPI)
 
@@ -329,7 +333,7 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 		Labels:         labels,
 		SelectorLabels: selector,
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: glanceConnectionCapSizing(glance)},
-		PodAnnotations: glancePodAnnotations(dsnDigest, authtokenDigest),
+		PodAnnotations: trust.PodAnnotations(glancePodAnnotations(dsnDigest, authtokenDigest)),
 		Deployment:     &glance.Spec.Deployment,
 		Autoscaling:    glance.Spec.Autoscaling,
 		DefaultMemory:  glanceAPIMemory(glance),
@@ -464,6 +468,7 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 			deploy.Spec.Template.Spec.Containers, cacheMaintenanceContainer(glance, imageCache),
 		)
 	}
+	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }
 

@@ -326,6 +326,11 @@ func (in *GlanceSpec) DeepCopyInto(out *GlanceSpec) {
 		*out = new(types.TargetClusterRefSpec)
 		**out = **in
 	}
+	if in.TrustBundleSecretRef != nil {
+		in, out := &in.TrustBundleSecretRef, &out.TrustBundleSecretRef
+		*out = new(types.SecretRefSpec)
+		**out = **in
+	}
 	if in.PolicyOverrides != nil {
 		in, out := &in.PolicyOverrides, &out.PolicyOverrides
 		*out = new(types.PolicySpec)

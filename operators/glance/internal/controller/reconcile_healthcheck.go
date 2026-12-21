@@ -6,8 +6,6 @@ package controller
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
@@ -15,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
-	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
 
@@ -30,15 +28,6 @@ const (
 // HTTPDoer re-exports the shared health-check client seam so tests can inject a
 // stub transport for the Glance API health check.
 type HTTPDoer = healthcheck.HTTPDoer
-
-// httpClient returns the reconciler's HTTPClient if set, otherwise
-// http.DefaultClient.
-func (r *GlanceReconciler) httpClient() HTTPDoer {
-	if r.HTTPClient != nil {
-		return r.HTTPClient
-	}
-	return http.DefaultClient
-}
 
 // evictHealthProbe drops the cached probe for a CR so the next reconcile
 // re-probes. Called on any probe failure and on CR deletion.
@@ -59,19 +48,17 @@ func glanceHealthCheckURL(glance *glancev1alpha1.Glance) string {
 // independent of spec.gateway: we are verifying API readiness, not the
 // ingress/DNS/cert/Gateway path status.endpoint may advertise externally.
 func (r *GlanceReconciler) reconcileHealthCheck(ctx context.Context, glance *glancev1alpha1.Glance) (ctrl.Result, error) {
-	// An injected HTTPClient wins whenever it is set. It is the test seam that
-	// drives the probe with a stub transport, placed or not, and no binary sets
-	// it. Otherwise a placed Glance is probed through the target API server's
-	// service proxy, because its Service URL resolves on that cluster and
-	// nowhere else; an unplaced one keeps http.DefaultClient.
-	doer := r.httpClient()
-	if r.HTTPClient == nil {
-		var err error
-		doer, err = commonmulticluster.ResolveHTTPDoer(ctx, r.Resolver, glance.Spec.TargetClusterRef, doer)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("resolving the health-probe transport for target cluster %q: %w",
-				glance.Spec.TargetClusterRef.Name, err)
-		}
+	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
+		Injected:             r.HTTPClient,
+		Resolver:             r.Resolver,
+		TargetClusterRef:     glance.Spec.TargetClusterRef,
+		TrustClients:         &r.TrustClients,
+		Reader:               r.Client,
+		Key:                  client.ObjectKeyFromObject(glance),
+		TrustBundleSecretRef: glance.Spec.TrustBundleSecretRef,
+	})
+	if err != nil {
+		return commonreconcile.WaitForTrustBundle(&glance.Status.Conditions, glance.Generation, conditionTypeGlanceAPIReady, err)
 	}
 
 	return healthcheck.ReconcileProbe(ctx, healthcheck.ProbeFlowParams{

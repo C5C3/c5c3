@@ -786,7 +786,7 @@ func TestGlanceJobSetParams_DBTLS(t *testing.T) {
 func TestGlanceWorkloads_MountTheDBTLSMaterial(t *testing.T) {
 	podSpecs := func(o *glancev1alpha1.Glance) map[string]corev1.PodSpec {
 		specs := map[string]corev1.PodSpec{
-			"api":      buildGlanceDeployment(o, testArtifacts(), "", "").Spec.Template.Spec,
+			"api":      buildGlanceDeployment(o, testArtifacts(), "", "", nil).Spec.Template.Spec,
 			"db-sync":  database.SyncJob(glanceJobSetParams(o, dbPurgeConfigMapName)).Spec.Template.Spec,
 			"db-purge": dbPurgeCronJob(o, dbPurgeConfigMapName).Spec.JobTemplate.Spec.Template.Spec,
 		}
@@ -1212,7 +1212,7 @@ func TestReconcileDatabase_UpgradeInProgress_ShortCircuitsBeforeDeployment(t *te
 	oldGlance := testGlance()
 	oldGlance.Spec.OpenStackRelease = "2026.1"
 	oldGlance.Spec.Image.Tag = "2026.1"
-	oldDeploy := buildGlanceDeployment(oldGlance, testArtifacts(), "", "")
+	oldDeploy := buildGlanceDeployment(oldGlance, testArtifacts(), "", "", nil)
 
 	r := newGlanceTestReconciler(glance, inProgress, oldDeploy)
 

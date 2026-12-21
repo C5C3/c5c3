@@ -15,6 +15,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
 
@@ -27,19 +28,20 @@ func effectiveServiceUserKey(glance *glancev1alpha1.Glance) string {
 }
 
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before
-// proceeding and returns the SHA-256 digest of the service-user password. It
-// gates on the selected secret store first, then the database credentials and
-// the service-user credentials Secrets, maintaining SecretsReady. The digest is
+// proceeding and returns the SHA-256 digest of the service-user password and the
+// resolved trust bundle. It gates on the selected secret store first, then the
+// database credentials and the service-user credentials Secrets, then the bundle
+// spec.trustBundleSecretRef names, maintaining SecretsReady. The digest is
 // stamped into a pod-template annotation by reconcileDeployment (next commit)
 // so a rotated service-user password rolls the Glance pods — the password is
 // env-var-consumed (oslo.config OS_KEYSTONE_AUTHTOKEN__PASSWORD), not
 // volume-mounted, so it only takes effect on a Pod restart.
 //
-// Both the selected store and the credential Secrets are read on the children
-// cluster: they are materialised beside the workload that consumes them.
+// The selected store, the credential Secrets and the bundle are read on the
+// children cluster: they are materialised beside the workload that consumes them.
 func (r *GlanceReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	glance *glancev1alpha1.Glance,
-) (ctrl.Result, string, error) {
+) (ctrl.Result, string, *commontls.TrustBundle, error) {
 	// Check the selected secret store first so upstream backend outages surface
 	// as SecretsReady=False even while per-ExternalSecret caches still report
 	// Ready=True from their last successful sync. The store is the one this
@@ -52,10 +54,10 @@ func (r *GlanceReconciler) reconcileSecrets(ctx context.Context, children client
 		secrets.EffectiveStoreRef(glance.Spec.SecretStoreRef), glance.Namespace, r.NamespaceScoped,
 		&glance.Status.Conditions, glance.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if !storeReady {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Validate the credential Secrets from a declarative (secretRef, expectedKeys)
@@ -82,10 +84,10 @@ func (r *GlanceReconciler) reconcileSecrets(ctx context.Context, children client
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&glance.Status.Conditions, glance.Generation, "SecretsReady")
 	if err != nil {
-		return ctrl.Result{}, "", err
+		return ctrl.Result{}, "", nil, err
 	}
 	if !ready {
-		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil
+		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
 	}
 
 	// Digest the service-user password so reconcileDeployment can roll pods when
@@ -93,7 +95,13 @@ func (r *GlanceReconciler) reconcileSecrets(ctx context.Context, children client
 	key := client.ObjectKey{Namespace: glance.Namespace, Name: glance.Spec.ServiceUser.SecretRef.Name}
 	value, err := secrets.GetSecretValue(ctx, children, key, serviceUserKey)
 	if err != nil {
-		return ctrl.Result{}, "", fmt.Errorf("reading service-user password value: %w", err)
+		return ctrl.Result{}, "", nil, fmt.Errorf("reading service-user password value: %w", err)
+	}
+
+	trust, _, err := commontls.ResolveTrustBundle(ctx, children, glance.Namespace, glance.Spec.TrustBundleSecretRef)
+	if err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&glance.Status.Conditions, glance.Generation, "SecretsReady", err)
+		return res, "", nil, err
 	}
 
 	conditions.SetCondition(&glance.Status.Conditions, metav1.Condition{
@@ -102,5 +110,5 @@ func (r *GlanceReconciler) reconcileSecrets(ctx context.Context, children client
 		ObservedGeneration: glance.Generation,
 		Reason:             "SecretsAvailable",
 	})
-	return ctrl.Result{}, secrets.AdminPasswordDigest(value), nil
+	return ctrl.Result{}, secrets.AdminPasswordDigest(value), trust, nil
 }

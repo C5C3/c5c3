@@ -109,7 +109,7 @@ func TestBuildGlanceNetworkPolicy_PodSelectorCoversPurgePods(t *testing.T) {
 		name      string
 		podLabels map[string]string
 	}{
-		{"api", buildGlanceDeployment(glance, testArtifacts(), "", "").Spec.Template.Labels},
+		{"api", buildGlanceDeployment(glance, testArtifacts(), "", "", nil).Spec.Template.Labels},
 		{"db-purge", dbPurgeCronJob(glance, dbPurgeConfigMapName).Spec.JobTemplate.Spec.Template.Labels},
 	}
 
@@ -227,7 +227,7 @@ func TestNetworkPolicyS3PortsAcrossBackendRollout(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "old-api", Namespace: glance.Namespace, Labels: deploy.Spec.Template.Labels},
 		Spec:       deploy.Spec.Template.Spec,
 	}
-	deploy.Spec.Template = buildGlanceDeployment(glance, configure(next), "", "").Spec.Template
+	deploy.Spec.Template = buildGlanceDeployment(glance, configure(next), "", "", nil).Spec.Template
 	deploy.Generation++
 	g.Expect(r.Update(ctx, deploy)).To(Succeed())
 	// A fresh reconciler has only Kubernetes objects to recover the old port.
