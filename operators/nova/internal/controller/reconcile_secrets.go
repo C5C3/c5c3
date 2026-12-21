@@ -17,6 +17,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
 
@@ -24,17 +25,19 @@ import (
 // while the metadata shared secret's key exists but carries no value.
 const conditionReasonMetadataSharedSecretEmpty = "MetadataSharedSecretEmpty"
 
-// secretValues carries the three Secret values reconcileSecrets read once the
-// gates passed. All three feed the compute contract, the Secret a nova-compute
+// secretValues carries what reconcileSecrets read once the gates passed. The
+// three strings feed the compute contract, the Secret a nova-compute
 // outside this cluster reads to join the control plane: the service-user
 // password authenticates its calls, the metadata shared secret is the value the
 // Neutron metadata agent signs proxied requests with, and messagingCA is the
 // broker's CA bundle. messagingCA is empty when spec.messaging.tls is unset,
-// which is the plaintext bus.
+// which is the plaintext bus. trustBundle is the bundle every Nova pod mounts,
+// nil when spec.trustBundleSecretRef is unset.
 type secretValues struct {
 	serviceUserPassword  string
 	metadataSharedSecret string
 	messagingCA          string
+	trustBundle          *commontls.TrustBundle
 }
 
 // effectiveServiceUserKey returns the Secret data key holding the service-user
@@ -78,13 +81,14 @@ func effectiveEndpointCAKey(nova *novav1alpha1.Nova) string {
 }
 
 // reconcileSecrets checks that the Kubernetes Secrets Nova reads exist before
-// proceeding and returns the three values they carry. It gates on the selected
-// secret store first, then on five credential Secrets in order: the nova_api
-// database credentials, the cell database credentials, the service-user
-// password, the metadata shared secret, and, only for a Nova whose bus is TLS,
-// the broker CA bundle. Every gate maintains SecretsReady, and a gate that is
-// not ready returns the polling requeue with empty values, so no later step
-// renders a config or rolls a pod on a half-synced Secret.
+// proceeding and returns the values they carry. It gates on the selected secret
+// store first, then on five credential Secrets in order: the nova_api database
+// credentials, the cell database credentials, the service-user password, the
+// metadata shared secret, and, only for a Nova whose bus is TLS, the broker CA
+// bundle. The bundle spec.trustBundleSecretRef names comes last. Every gate
+// maintains SecretsReady, and a gate that is not ready returns the polling
+// requeue with empty values, so no later step renders a config or rolls a pod on
+// a half-synced Secret.
 //
 // Nova always has a service user. An instance boot needs a Placement
 // allocation, a Neutron port and a Glance image, and all three are
@@ -98,8 +102,8 @@ func effectiveEndpointCAKey(nova *novav1alpha1.Nova) string {
 // restart. The values themselves go on to the compute-config Secret the compute
 // nodes read.
 //
-// Both the selected store and the credential Secrets are read on the children
-// cluster: they are materialised beside the workload that consumes them.
+// The selected store, the credential Secrets and the bundle are read on the
+// children cluster: they are materialised beside the workload that consumes them.
 func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova,
 ) (ctrl.Result, secretValues, error) {
@@ -222,6 +226,11 @@ func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.C
 		if err != nil {
 			return ctrl.Result{}, secretValues{}, fmt.Errorf("reading the messaging CA bundle: %w", err)
 		}
+	}
+	values.trustBundle, _, err = commontls.ResolveTrustBundle(ctx, children, nova.Namespace, nova.Spec.TrustBundleSecretRef)
+	if err != nil {
+		res, err := commonreconcile.WaitForTrustBundle(&nova.Status.Conditions, nova.Generation, "SecretsReady", err)
+		return res, secretValues{}, err
 	}
 
 	conditions.SetCondition(&nova.Status.Conditions, metav1.Condition{

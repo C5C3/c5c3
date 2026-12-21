@@ -148,7 +148,7 @@ func buildConsoleProxyDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 	digests workloadDigests,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleConsoleProxy)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      nova.Namespace,
 		Name:           consoleProxyName(nova),
 		Labels:         componentLabels(nova, componentConsoleProxy),
@@ -192,6 +192,8 @@ func buildConsoleProxyDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // consoleProxyDeploymentSpec resolves the pod-level knob block of the proxy. The

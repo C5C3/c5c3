@@ -24,6 +24,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -104,13 +105,15 @@ const conditionReasonProgressDeadlineExceeded = deployment.ReasonProgressDeadlin
 // into the pod templates so a rotated database credential, service-user
 // password, broker credential or metadata secret rolls the pods. Each is empty
 // on the requeue and error paths upstream, where no derived Secret was
-// materialised.
+// materialised. trust is the bundle every container mounts, nil for a Nova that
+// names none; its hash is stamped like the digests.
 type workloadDigests struct {
 	apiDSN         string
 	cellDSN        string
 	authToken      string
 	transport      string
 	metadataSecret string
+	trust          *commontls.TrustBundle
 }
 
 // commonLabels returns the standard Kubernetes labels applied to all resources
@@ -378,7 +381,7 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleAPI)
 	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(nova.Spec.API.UWSGI, novav1alpha1.DefaultAPIUWSGIThreads)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      nova.Namespace,
 		Name:           nova.Name,
 		Labels:         componentLabels(nova, naming.ComponentAPI),
@@ -417,6 +420,8 @@ func buildAPIDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // novaUWSGICommand constructs the uWSGI container command of one HTTP front
@@ -520,8 +525,8 @@ func buildPodDisruptionBudget(nova *novav1alpha1.Nova) *policyv1.PodDisruptionBu
 // novaPodAnnotations assembles the pod-template annotations every Nova workload
 // carries, stamping each content digest only when non-empty so the requeue and
 // error paths upstream leave the annotation off and cause no spurious rollout.
-// It returns nil when every digest is empty, so the pod template carries no
-// annotations at all.
+// It returns nil when every digest is empty and the Nova names no trust bundle,
+// so the pod template carries no annotations at all.
 func novaPodAnnotations(digests workloadDigests) map[string]string {
 	annotations := map[string]string{}
 	if digests.apiDSN != "" {
@@ -537,9 +542,9 @@ func novaPodAnnotations(digests workloadDigests) map[string]string {
 		annotations[transportURLHashAnnotation] = digests.transport
 	}
 	if len(annotations) == 0 {
-		return nil
+		annotations = nil
 	}
-	return annotations
+	return digests.trust.PodAnnotations(annotations)
 }
 
 // novaRPCPodAnnotations are the pod-template annotations of the four processes

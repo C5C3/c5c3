@@ -27,6 +27,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -713,9 +714,12 @@ func novaTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []corev1
 }
 
 // novaJobPod resolves the pod settings of every Nova Job and CronJob:
-// spec.jobs, with spec.api.deployment as the fallback.
+// spec.jobs, with spec.api.deployment as the fallback, and the bundle
+// spec.trustBundleSecretRef names.
 func novaJobPod(nova *novav1alpha1.Nova) job.PodSettings {
-	return job.ResolvePodSettings(nova.Spec.Jobs, &nova.Spec.API.Deployment)
+	settings := job.ResolvePodSettings(nova.Spec.Jobs, &nova.Spec.API.Deployment)
+	settings.TrustBundle = commontls.TrustBundleFromRef(nova.Spec.TrustBundleSecretRef)
+	return settings
 }
 
 // novaJobSetParams derives the shared migration-Job inputs from the Nova CR: the

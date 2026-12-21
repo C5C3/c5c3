@@ -107,7 +107,7 @@ func buildSchedulerDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 	digests workloadDigests, egressPort int32,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleScheduler)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      nova.Namespace,
 		Name:           schedulerName(nova),
 		Labels:         componentLabels(nova, componentScheduler),
@@ -140,6 +140,8 @@ func buildSchedulerDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // amqpReadinessProbe returns the readiness probe of the processes that serve no

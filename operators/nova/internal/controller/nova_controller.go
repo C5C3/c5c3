@@ -42,6 +42,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -136,9 +137,14 @@ type NovaReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe.
 	MaxConcurrentReconciles int
 
-	// HTTPClient is the health-check client seam. Production leaves it nil so the
-	// health check uses http.DefaultClient; tests inject a stub transport.
+	// HTTPClient is the health-check client seam. Production leaves it nil, and
+	// commonreconcile.HealthProbeDoer picks the client; tests inject a stub transport.
 	HTTPClient healthcheck.HTTPDoer
+
+	// TrustClients holds, per Nova CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef names. The health check of an unplaced Nova
+	// uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// apiReader is the management cluster's direct, uncached reader, set during
 	// SetupWithManager from mgr.GetAPIReader(). The database step reads the
@@ -421,8 +427,9 @@ type pipelineState struct {
 	// egressPort is the broker's TCP port the networkpolicy member opens and the
 	// RPC workloads probe their bus on.
 	egressPort int32
-	// values are the credential values the Secrets step read. The compute-config
-	// step writes the metadata shared secret and the broker CA into the contract.
+	// values are the credential values and the trust bundle the Secrets step read.
+	// The compute-config step writes the metadata shared secret and the broker CA
+	// into the contract, and the workload steps mount the bundle.
 	values secretValues
 	// art names the rendered config ConfigMap and its data keys.
 	art configArtifacts
@@ -442,8 +449,8 @@ func (s *pipelineState) configSettled(nova *novav1alpha1.Nova) bool {
 		conditions.AllTrue(nova.Status.Conditions, configConsumerConditionTypes...)
 }
 
-// digests bundles the five content digests the workload steps stamp into their
-// pod templates.
+// digests bundles the five content digests and the trust bundle the workload
+// steps stamp into their pod templates.
 func (s *pipelineState) digests() workloadDigests {
 	return workloadDigests{
 		apiDSN:         s.apiDSNDigest,
@@ -451,6 +458,7 @@ func (s *pipelineState) digests() workloadDigests {
 		authToken:      s.serviceUserDigest,
 		transport:      s.transportDigest,
 		metadataSecret: s.metadataSecretDigest,
+		trust:          s.values.trustBundle,
 	}
 }
 
@@ -710,6 +718,7 @@ func (r *NovaReconciler) reconcileDelete(ctx context.Context, children client.Cl
 	// Drop the per-CR health-probe cache so a CR recreated under the same
 	// name/namespace never serves a stale probe keyed on the deleted CR's UID.
 	r.healthProbeCache.Evict(client.ObjectKeyFromObject(nova))
+	r.TrustClients.Forget(client.ObjectKeyFromObject(nova))
 	return ctrl.Result{}, nil
 }
 

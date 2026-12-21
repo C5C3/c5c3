@@ -90,7 +90,7 @@ func buildConductorDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 	digests workloadDigests, egressPort int32,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleConductor)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      nova.Namespace,
 		Name:           conductorName(nova),
 		Labels:         componentLabels(nova, componentConductor),
@@ -116,4 +116,6 @@ func buildConductorDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
