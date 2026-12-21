@@ -2576,9 +2576,12 @@ the NetworkChaos as YAML. Steps 5, 6 and 8 also list the Garage storage pods in
 
 **Purpose:** A `NetworkChaos` partition severs barbican-api from OpenBao, the store
 behind the default secret store. The suite proves that the secret write path fails
-closed while the API stays up. A `POST /v1/secrets` during the partition must answer
-5xx or time out, and no secret of that name may return the payload once OpenBao is
-reachable again. In the same window `GET /healthcheck` answers 200 and
+closed while the API stays up. A `POST /v1/secrets` during the partition, bounded at
+90 seconds on the client, must answer HTTP 500 with Barbican's JSON body (`code` 500)
+within 45 seconds. The Barbican CR sets no `extraConfig`, so the vault plugin gives up
+on the store at the operator's `[vault_plugin] timeout = 30`, before uWSGI's HTTP
+router closes the connection at 60 seconds. No secret of that name may return the
+payload once OpenBao is reachable again. In the same window `GET /healthcheck` answers 200 and
 `BarbicanAPIReady` stays `True`: the healthcheck app is routed outside the authtoken
 pipeline and touches neither the database nor the store, so only secret traffic fails.
 Barbican has no anonymous mode and the secret path needs a project-scoped token, so
@@ -2594,7 +2597,7 @@ first.
 | 3 | Baseline round trip | `script` (5m) | Pod `barbican-bao-baseline-probe` on image `ghcr.io/c5c3/barbican:2026.1` runs a python client: it takes a project-scoped admin token from Keystone, `POST /v1/secrets` stores `bao-outage-baseline` with a payload, and `GET /v1/secrets/{uuid}/payload` must return the same payload. The step reads the sentinel `WRITE-OK` from the pod log |
 | 4 | Inject NetworkChaos | `apply` | Applies `03-networkchaos.yaml`: NetworkChaos `partition-openbao-barbican` (`action: partition`, `mode: all`, `direction: both`, `duration: "600s"`) |
 | 5 | Assert injection active | `script` (60s) | `kubectl wait networkchaos/partition-openbao-barbican -n openstack --for=condition=AllInjected --timeout=60s` |
-| 6 | Assert fail-closed | `script` (5m) + `assert` (5m) | Pod `barbican-bao-failclosed-probe`: `GET /healthcheck` answers 200, a Keystone token is still obtainable, and one `POST /v1/secrets` named `bao-outage-failclosed`, bounded at 90 seconds, must fail as a store outage fails. A 2xx or a 4xx fails the probe. A 5xx, a timeout and a connection error pass. A second `GET /healthcheck` answers 200. Sentinel `FAILCLOSED-OK`. Then asserts `BarbicanAPIReady=True/APIHealthy` on the CR |
+| 6 | Assert fail-closed | `script` (5m) + `assert` (5m) | Pod `barbican-bao-failclosed-probe`: `GET /healthcheck` answers 200, a Keystone token is still obtainable, and one `POST /v1/secrets` named `bao-outage-failclosed`, bounded at 90 seconds, must answer HTTP 500 with a JSON body whose `code` is 500 within 45 seconds. A 2xx, a 4xx, another 5xx, a 500 without that body, a 500 after more than 45 seconds, a client timeout and a connection error each fail the probe with what arrived and after how many seconds. A second `GET /healthcheck` answers 200. Sentinel `FAILCLOSED-OK`. Then asserts `BarbicanAPIReady=True/APIHealthy` on the CR |
 | 7 | Lift the partition | `delete` | Removes NetworkChaos `partition-openbao-barbican` |
 | 8 | Assert the failed write stayed failed | `script` (3m) | Pod `barbican-bao-failclosed-verify`: lists `GET /v1/secrets?name=bao-outage-failclosed` and requests the payload of every listed secret. An empty list passes, an HTTP error on the payload passes, and a payload equal to `bao-outage-failclosed-payload` fails the step. Sentinel `STAYED-FAILED-OK` |
 | 9 | Assert recovery | `script` (5m) | Pod `barbican-bao-recovery-probe`: stores `bao-outage-recovery` and must read its payload back unchanged. Sentinel `WRITE-OK` |
@@ -2660,8 +2663,9 @@ BarbicanSecretStore as YAML. Steps 5, 6 and 7 also dump the NetworkChaos as YAML
   the negative conditions would be worse: Chaos Mesh writes all four as `False` before
   the selector has run, so a `Selected=False` assertion passes on an experiment that
   injected nothing.
-- Step 8 exists because a timeout in step 6 only proves that the client gave up. The
-  vault plugin could still have completed the write through its own retries. An empty
+- Step 8 exists because the 500 in step 6 only proves that Barbican gave up after the
+  bound, not that the store never took the write. The write can still complete once
+  the partition lifts. An empty
   list means the `POST` created no row. A row without a readable payload is the other
   accepted outcome: Barbican creates the metadata before it hands the payload to the
   plugin, so a store failure can leave the record behind.

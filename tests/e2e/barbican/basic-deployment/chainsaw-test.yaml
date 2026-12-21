@@ -287,11 +287,12 @@ spec:
           awk '/^\[vault_plugin\]$/{f=1;next} /^\[/{f=0} f' /tmp/barbican-basic.conf \
             > /tmp/barbican-basic-vault-plugin.ini
           grep -q '^approle_role_id = ' /tmp/barbican-basic-vault-plugin.ini
+          grep -q '^timeout = 30$' /tmp/barbican-basic-vault-plugin.ini
           if grep -q 'approle_secret_id' /tmp/barbican-basic.conf; then
             echo "ERROR: barbican.conf carries an approle_secret_id option"
             exit 1
           fi
-          echo "OK: $SEC renders approle_role_id in [vault_plugin] and no approle_secret_id"
+          echo "OK: $SEC renders approle_role_id and timeout = 30 in [vault_plugin] and no approle_secret_id"
           awk '/^\[oslo_policy\]$/{f=1;next} /^\[/{f=0} f' /tmp/barbican-basic.conf \
             > /tmp/barbican-basic-oslo-policy.ini
           grep -q '^enforce_new_defaults = true$' /tmp/barbican-basic-oslo-policy.ini
