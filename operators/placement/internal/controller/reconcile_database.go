@@ -20,6 +20,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/release"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 )
 
@@ -310,9 +311,12 @@ func checkImageReleaseMismatch(placement *placementv1alpha1.Placement) (ctrl.Res
 }
 
 // placementJobPod resolves the pod settings of every Placement Job:
-// spec.jobs, with spec.deployment as the fallback.
+// spec.jobs, with spec.deployment as the fallback, and the bundle
+// spec.trustBundleSecretRef names.
 func placementJobPod(placement *placementv1alpha1.Placement) job.PodSettings {
-	return job.ResolvePodSettings(placement.Spec.Jobs, &placement.Spec.Deployment)
+	settings := job.ResolvePodSettings(placement.Spec.Jobs, &placement.Spec.Deployment)
+	settings.TrustBundle = commontls.TrustBundleFromRef(placement.Spec.TrustBundleSecretRef)
+	return settings
 }
 
 // placementJobSetParams derives the shared migration-Job inputs from the

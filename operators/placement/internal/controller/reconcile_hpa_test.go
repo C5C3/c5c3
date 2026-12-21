@@ -72,5 +72,5 @@ func TestReconcileHPA_EnabledCreatesHPA(t *testing.T) {
 
 	// The Deployment leaves replicas unset while the HPA owns the count, so the
 	// two controllers do not fight over it every reconcile.
-	g.Expect(buildPlacementDeployment(placement, "test-placement-config", "", "").Spec.Replicas).To(BeNil())
+	g.Expect(buildPlacementDeployment(placement, "test-placement-config", "", "", nil).Spec.Replicas).To(BeNil())
 }

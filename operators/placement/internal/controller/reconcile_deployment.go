@@ -27,6 +27,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 )
@@ -127,8 +128,8 @@ func componentLabels(placement *placementv1alpha1.Placement, component string) m
 // rotated database credential or service-user password rolls the pods; both are
 // env-var-consumed, so they only take effect on a Pod restart. Each annotation
 // is omitted when its digest is empty (the requeue/error paths upstream).
-func (r *PlacementReconciler) reconcileDeployment(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string) (ctrl.Result, error) {
-	deploy := buildPlacementDeployment(placement, configMapName, dsnDigest, authtokenDigest)
+func (r *PlacementReconciler) reconcileDeployment(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) (ctrl.Result, error) {
+	deploy := buildPlacementDeployment(placement, configMapName, dsnDigest, authtokenDigest, trust)
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, placement, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -230,15 +231,16 @@ func placementAPIMemory(placement *placementv1alpha1.Placement) resource.Quantit
 // placementConfigMountPath directory, shadowing the image's own /etc/placement,
 // and the db-tls client keypair is projected only when database TLS is enabled.
 // The database URL and the service-user password are injected via env vars so no
-// credential material enters the ConfigMap.
-func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string) *appsv1.Deployment {
+// credential material enters the ConfigMap. The API container mounts trust, and
+// its hash on the pod template restarts the pods when the bundle changes.
+func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) *appsv1.Deployment {
 	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      placement.Namespace,
 		Name:           subResourceName(placement),
 		Labels:         componentLabels(placement, naming.ComponentAPI),
 		SelectorLabels: selectorLabels(placement),
 		Annotations:    map[string]string{deployment.SQLConnectionCapAnnotation: placementConnectionCapSizing(placement)},
-		PodAnnotations: placementPodAnnotations(dsnDigest, authtokenDigest),
+		PodAnnotations: trust.PodAnnotations(placementPodAnnotations(dsnDigest, authtokenDigest)),
 		Deployment:     &placement.Spec.Deployment,
 		Autoscaling:    placement.Spec.Autoscaling,
 		DefaultMemory:  placementAPIMemory(placement),
@@ -325,6 +327,7 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 			deploy.Spec.Template.Spec.Containers[0].VolumeMounts, tlsMount,
 		)
 	}
+	trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }
 

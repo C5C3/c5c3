@@ -205,7 +205,7 @@ func TestBuildPlacementNetworkPolicy_PodSelectorIsWide(t *testing.T) {
 
 	g.Expect(podSelector.MatchLabels).NotTo(HaveKey("app.kubernetes.io/component"))
 	selector := labels.SelectorFromSet(podSelector.MatchLabels)
-	apiPodLabels := buildPlacementDeployment(placement, "test-placement-config", "", "").Spec.Template.Labels
+	apiPodLabels := buildPlacementDeployment(placement, "test-placement-config", "", "", nil).Spec.Template.Labels
 	g.Expect(selector.Matches(labels.Set(apiPodLabels))).To(BeTrue(),
 		"API pods must stay selected by the NetworkPolicy")
 }
