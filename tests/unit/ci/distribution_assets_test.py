@@ -53,6 +53,15 @@ elif cmd.endswith("cosign"):
     sha = args[args.index("--certificate-github-workflow-sha")+1]
     identity = args[args.index("--certificate-identity-regexp")+1]
     assert any(sha == revision and re.fullmatch(identity, signer) for signer, revision in signatures)
+    if Path("verified.log").exists():
+        import fcntl, time
+        with open("verified.log", "a") as log:
+            # Reject concurrent cache writers. Hold the first write open
+            # long enough for the other component workers to reach Cosign.
+            fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if log.tell() == 0:
+                time.sleep(0.25)
+            print(args[-1], file=log)
 elif cmd.endswith("openssl"):
     assert args == ["x509", "-inform", "DER", "-noout", "-text"]
     print(sys.stdin.read())
@@ -265,6 +274,14 @@ class Distribution(unittest.TestCase):
         record["signer"] = signer + "-unrelated"
         self.save_registry()
         self.cli("candidate", ok=False)
+
+    def test_verify_serializes_cosign_and_checks_every_digest(self):
+        log = self.cwd / "verified.log"
+        log.touch()
+        self.lock.write_text(json.dumps(self.pins))
+        self.cli("verify")
+        expected = [ref for ref, record in self.registry.items() if "@" in ref and "signer" in record]
+        self.assertCountEqual(log.read_text().splitlines(), expected)
 
     def test_registry_drift_and_untrusted_signer(self):
         self.cli("capture-upstream")
