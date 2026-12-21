@@ -329,7 +329,12 @@ func applyDBCredentialCertificateSpec(u *unstructured.Unstructured, name, namesp
 // becomes ready. A name that fits keeps its full form, so no existing
 // Certificate is re-issued.
 func clientCertCommonName(name, namespace string) string {
-	cn := name + "." + namespace + ".svc"
+	return cutCommonName(name + "." + namespace + ".svc")
+}
+
+// cutCommonName cuts cn to maxCommonNameBytes, the longest commonName cert-manager
+// accepts. A name that fits is returned unchanged.
+func cutCommonName(cn string) string {
 	if len(cn) <= maxCommonNameBytes {
 		return cn
 	}

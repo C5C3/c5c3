@@ -84,16 +84,20 @@ const (
 	// conditionTypeSizingReady reports whether spec.sizing resolves: False when
 	// the SizingProfile spec.sizing.profileRef names is gone or unreadable, which
 	// stops the pass and leaves the children as last projected.
-	conditionTypeSizingReady         = "SizingReady"
-	conditionTypeNamespacesReady     = "NamespacesReady"
-	conditionTypeInfrastructureReady = "InfrastructureReady"
-	conditionTypeESOTenantStoreReady = "ESOTenantStoreReady" //nolint:gosec // G101 false positive: condition type name, not a credential.
-	conditionTypeDBCredentialsReady  = "DBCredentialsReady"  //nolint:gosec // G101 false positive: condition type name, not a credential.
-	conditionTypeKeystoneReady       = "KeystoneReady"
-	conditionTypeHorizonReady        = "HorizonReady"
-	conditionTypeGlanceReady         = "GlanceReady"
-	conditionTypePlacementReady      = "PlacementReady"
-	conditionTypeBarbicanReady       = "BarbicanReady"
+	conditionTypeSizingReady     = "SizingReady"
+	conditionTypeNamespacesReady = "NamespacesReady"
+	// conditionTypeCertificateAuthorityReady reports the certificate authority of
+	// the ControlPlane and the distribution of its trust bundle. Every projected
+	// child names the bundle, so the condition gates the steps after it.
+	conditionTypeCertificateAuthorityReady = "CertificateAuthorityReady"
+	conditionTypeInfrastructureReady       = "InfrastructureReady"
+	conditionTypeESOTenantStoreReady       = "ESOTenantStoreReady" //nolint:gosec // G101 false positive: condition type name, not a credential.
+	conditionTypeDBCredentialsReady        = "DBCredentialsReady"  //nolint:gosec // G101 false positive: condition type name, not a credential.
+	conditionTypeKeystoneReady             = "KeystoneReady"
+	conditionTypeHorizonReady              = "HorizonReady"
+	conditionTypeGlanceReady               = "GlanceReady"
+	conditionTypePlacementReady            = "PlacementReady"
+	conditionTypeBarbicanReady             = "BarbicanReady"
 	// conditionTypeOVNReady mirrors the readiness of the OVNCentral named by
 	// services.neutron.ovn.centralRef. The ControlPlane owns nothing of the OVN
 	// layer: the central is deployed outside the plane and only referenced, so

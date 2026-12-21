@@ -71,6 +71,12 @@ func trustAnchorsSecretName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + "-trust-anchors"
 }
 
+// trustBundleSecretName names the Secret that holds the trust bundle under the
+// key ca.crt in every namespace cp occupies.
+func trustBundleSecretName(cp *c5c3v1alpha1.ControlPlane) string {
+	return cp.Name + "-trust-bundle"
+}
+
 // certificateFingerprint is the hex SHA-256 of the DER bytes of cert, by which
 // certificates are compared.
 func certificateFingerprint(cert *x509.Certificate) string {
