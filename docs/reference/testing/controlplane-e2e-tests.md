@@ -55,15 +55,17 @@ own-namespace registration suite: the round-trip, an injected K-ORC latch that
 holds for a misconfiguration and is cleared for a transport failure, a rotation
 through a `CredentialRotation`, a collision held until `adopt`, and deletion.
 A fifth runs `healthcheck`, which asserts that a plane reports `KeystoneReady`
-and `Ready` only once its Keystone API answers, and a sixth
+and `Ready` only once its Keystone API answers. A sixth runs
+`certificate-authority`, which calls HTTPS endpoints from the Keystone pod with
+the trust bundle of the plane, and a seventh
 `pod-security-restricted`, which brings a managed plane to `Ready` in a
-namespace that enforces `restricted:latest`. Each of the last five runs against
-a Keystone-only plane of its own. Steps seven to ten run
+namespace that enforces `restricted:latest`. Each of the last six runs against
+a Keystone-only plane of its own. Steps eight to eleven run
 `admin-password-scoping`, `db-credential-scoping`, `multi-controlplane` and
 `deletion-orchestration`. Each of them brings up its own planes outside
 `openstack`, where the full-chain plane stays, seeds their OpenBao paths and
 onboards their database-engine roles itself, and deletes its planes before the
-next step starts. The ten suites run in sequence because the shared chainsaw
+next step starts. The eleven suites run in sequence because the shared chainsaw
 config sets `failFast`, so one invocation over the directories would let a
 failure in any abort the others. See the
 [CI workflow reference](../ci-cd/ci-workflow.md) for the job definition.
@@ -104,6 +106,7 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [keystone-service-foreign-namespace](#keystone-service-foreign-namespace) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `outsider` | Cross-namespace registration: an allowlisted namespace registers and authenticates with its consumer Secret, an unlisted one holds at `NamespaceNotAllowed`, de-listing freezes instead of tearing down, and a namespace assignment's role allowlist refuses and freezes the account |
 | [keystone-service](#keystone-service) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `legacy` + `CredentialRotation` `rotate-workflow` | Own-namespace registration: the round-trip authenticates through the materialized clouds.yaml, an injected terminal K-ORC error holds the account at `ServiceAccountsFailed` for a 409 and is cleared for a transport failure, a CredentialRotation rotates the password, a registration colliding with pre-existing rows holds at `ServiceCollision` / `ServiceAccountCollision` until adopt takes them over, and deletion leaves no residue |
 | [healthcheck](#healthcheck) | `cp` (ephemeral namespace) | The plane holds `KeystoneReady` at `WaitingForKeystone` until the Keystone child's API probe passes, never reports `KeystoneReady` or `Ready` ahead of it, and Keystone `/v3` answers 200 on a single attempt when the plane first reports `Ready`, with the reasons and the `lastTransitionTime` order to match |
+| [certificate-authority](#certificate-authority) | `controlplane` (ephemeral namespace) | The certificate authority of a plane from inside its Keystone pod: `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in every container, endpoints of the internal CA, of an additional CA bundle and of a named issuer trusted by `urllib`, `requests` and `keystoneauth1`, a CA outside the bundle refused, both CAs trusted after a change of `issuerRef`, and `IssuerNotFound` leaving the last bundle in place |
 | [pod-security-restricted](#pod-security-restricted) | `cp` (ephemeral namespace) | A managed plane in a namespace labelled `enforce=restricted`, `enforce-version=latest` reaches `Ready=True/AllReady`: the owned MariaDB and Memcached carry the projected restricted security contexts, their pods run, and no event carries a PodSecurity violation |
 | [keystone-user](#keystone-user) | `cp` (ephemeral namespace) + `KeystoneUser` `workflow` / `outsider` + `KeystoneProject` `workflow-project` + `KeystoneRoleAssignment` `workflow-member` + `KeystoneCatalogEntry` `workflow-dns` + `KeystoneApplicationCredential` `workflow-appcred` + `MariaDBDatabase` `workflow-db` | Keystone and database orders: a user order from an assigned namespace gets its Secret beside it with nothing that reaches OpenBao there, and a Job authenticates with it; an edited or deleted Secret returns, raising `passwordGeneration` rotates and a one-minute schedule rotates once more before it is turned off; a project is provisioned, a role and a catalog entry are refused until the entry admits them, a Job scopes a token to the project and reads the entry out of the catalog, a duplicate assignment and a colliding entry are refused; an application credential is refused without the role, then created as the user and delivered, rotated on its schedule and by hand, and the superseded credential stops working after its grace period; a database order gets its Secret, a Job writes a row with it, and a forced ESO refresh delivers a new user; an unassigned namespace holds at `NamespaceNotAssigned`, withdrawing the assignment freezes every order, and deletion revokes the database order's leases and keeps or drops its schema by `deletionPolicy`, holds the assignment on the credential order and the user on the assignment, and removes everything down to the OpenBao paths |
 | [orders-target-cluster](#orders-target-cluster) | `cp` (ephemeral namespace) + the seven orders `workflow`, `workflow-project`, `workflow-member`, `workflow-dns`, `workflow-appcred`, `workflow-db`, `workflow-bus` in `orders-tenant` and `unassigned` in `orders-outsider` on the registered target `cobaltcore-target` | Orders from a namespace on a target cluster: the plane publishes Keystone, the database and the bus on NodePorts of the management node, each order on the target is delivered beside it with those addresses and nothing on the management cluster, and Jobs on the target issue a token, scope one to the project and read the catalog entry, authenticate with the application credential, write a row and open an AMQP connection; an order no entry assigns holds at `NamespaceNotAssigned`, a database order without a published address at `DatabaseNotPublished`, and the teardown follows the holds |
@@ -116,7 +119,7 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [dedicated-backing-services](#dedicated-backing-services) | `cp` (ephemeral namespace) | Opt-in per-service dedicated database/cache: provisioning, ownership, sizing, and collective readiness gating |
 | [sizing-profile](#sizing-profile) | `cp` (ephemeral namespace) + `SizingProfile` `sizing-<namespace>` | Sizing from a cluster-scoped `SizingProfile`: the managed backing services take the resolved sizing, a profile edit reaches them, a second cache replica brings soft anti-affinity and a budget that disabling removes again, and a deleted profile turns `SizingReady` False |
 | [messaging](#messaging) | `cp` (ephemeral namespace) + `RabbitMQVhost` `workflow` / `workflow-delete` | The shared RabbitMQ bus: provisioned from `spec.infrastructure.messaging` with no service declared, owned, sized from the `Minimal` profile, gating `InfrastructureReady` on `AllReplicasReady`, and frozen against removal; a vhost order from an assigned namespace is delivered and proven with `rabbitmqctl`, its Secret is repaired, its user rotates on the schedule with both users valid during the grace period and by hand, deletion keeps the vhost under `Retain` and removes it under `Delete`, and withdrawing the assignment freezes the order |
-| [dedicated-namespaces](#dedicated-namespaces) | `cp` (ephemeral namespace) | Per-service dedicated namespaces: Managed/External lifecycles, backing-service placement, ownership labels, per-namespace tenant stores, and the deletion sweep |
+| [dedicated-namespaces](#dedicated-namespaces) | `cp` (ephemeral namespace) | Per-service dedicated namespaces: Managed/External lifecycles, backing-service placement, ownership labels, per-namespace tenant stores, a trust bundle, a copy of the CA and a Ready Issuer per dedicated namespace, and the deletion sweep |
 | [multi-controlplane](#multi-controlplane) | `controlplane-a`, `controlplane-b` | Per-CR admin-credential isolation across two tenants; rotation non-interference |
 | [c5c3-operator-metrics](#c5c3-operator-metrics) | — (operator-level) | A second chart release with `monitoring.serviceMonitor.enabled` renders the ServiceMonitor, the Service it selects serves the Prometheus exposition on port `metrics` at `/metrics`, and both go away on uninstall. It runs in the `e2e-operator (c5c3)` job and needs no stack |
 | env-key-material | — (operator-level) | The c5c3-operator pod in `c5c3-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no key material. Unlike the ControlPlane suites it needs no stack: it runs on the `e2e-operator` c5c3 leg, which loads `keystone:2026.1` as the shell of the scan |
@@ -883,7 +886,7 @@ then waits for `Ready`.
 
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-controlplane`, which runs it
-tenth. It is the tenth chainsaw step of the `e2e-controlplane` CI job,
+eleventh. It is the eleventh chainsaw step of the `e2e-controlplane` CI job,
 reporting as `chainsaw-report-deletion-orchestration`.
 
 ### admin-password-scoping
@@ -907,7 +910,7 @@ after it.
 
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-controlplane`, which runs it
-seventh. It is the seventh chainsaw step of the `e2e-controlplane` CI job,
+eighth. It is the eighth chainsaw step of the `e2e-controlplane` CI job,
 reporting as `chainsaw-report-admin-password-scoping`.
 
 ### db-credential-scoping
@@ -929,7 +932,7 @@ with `write-bootstrap-secrets.sh` before the apply, and it waits for
 
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-controlplane`, which runs it
-eighth. It is the eighth chainsaw step of the `e2e-controlplane` CI job,
+ninth. It is the ninth chainsaw step of the `e2e-controlplane` CI job,
 reporting as `chainsaw-report-db-credential-scoping`.
 
 ### dedicated-backing-services
@@ -1137,6 +1140,11 @@ the placement and lifecycle contract on a live cluster:
   and nothing in the ControlPlane's own namespace;
 - a per-tenant `openbao-tenant-store` `SecretStore` is provisioned in every
   namespace the ControlPlane occupies;
+- `CertificateAuthorityReady` goes `True`, and each of the four dedicated
+  namespaces holds the Secret `cp-trust-bundle` with the content of the one in
+  the ControlPlane's namespace, the Secret `cp-internal-ca` and an Issuer
+  `cp-internal-ca` with `Ready=True`, all with the ownership labels and no owner
+  reference;
 - a `KeystoneService` placed in the `Managed` Keystone namespace is admitted
   without an allowlist entry and parks at
   `AccountReady=False/WaitingForAdminCredential`, since the suite never seeds
@@ -1145,7 +1153,9 @@ the placement and lifecycle contract on a live cluster:
   is released within 180 s of the ControlPlane's deletion;
 - on deletion the cross-namespace children are torn down explicitly (no GC
   cascade reaches them), the `Managed` namespace is deleted, and the `External`
-  namespace **survives** with its ControlPlane residue swept.
+  namespace **survives** with its ControlPlane residue swept. The trust bundle,
+  the CA Secret and the Issuer are gone from every namespace, the ControlPlane's
+  own included.
 
 Like the sibling dedicated-backing-services suite it runs in **chainsaw's
 ephemeral namespace** with a ControlPlane of its own, deriving the two service
@@ -1195,7 +1205,7 @@ and prints an `OK:` or `WARN:` line for each.
 
 Run it locally against a full ControlPlane stack with
 `E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-controlplane`, which runs it
-ninth. It is the ninth chainsaw step of the `e2e-controlplane` CI job,
+tenth. It is the tenth chainsaw step of the `e2e-controlplane` CI job,
 reporting as `chainsaw-report-multi-controlplane`.
 
 ### secret-store-scoping
@@ -1607,6 +1617,53 @@ Run it locally against a full ControlPlane stack with
 It is the fifth chainsaw step of the `e2e-controlplane` CI job, reporting as
 `chainsaw-report-controlplane-healthcheck`.
 
+### certificate-authority
+
+Asserts what the
+[certificate authority](../c5c3/controlplane-crd.md#certificateauthorityspec) of
+a `ControlPlane` gives its services. The suite brings up the Keystone-only plane
+`controlplane` without `spec.certificateAuthority` in chainsaw's ephemeral
+namespace, with the presence guard, the seeding and the waits of
+[healthcheck](#healthcheck). It then checks in order:
+
+1. `CertificateAuthorityReady` is `True`, the Issuer `controlplane-internal-ca`
+   is `Ready`, and `status.certificateAuthority` names that Issuer and the
+   Secret `controlplane-trust-bundle`.
+2. Every container of the Deployment `controlplane-keystone` and of the Job
+   `controlplane-keystone-db-sync` sets `SSL_CERT_FILE` and
+   `REQUESTS_CA_BUNDLE` to `/etc/c5c3/trust/ca-bundle.crt`.
+3. The bundle in the Keystone pod holds at least 50 certificates and the one
+   anchor that the status lists.
+4. An HTTPS endpoint whose certificate the internal CA signed answers `urllib`,
+   `requests` and `keystoneauth1` with 200.
+5. An endpoint of a CA that is not in the bundle is refused by the three
+   clients with `unable to get local issuer certificate`. After a patch adds
+   that CA to `additionalTrustBundleSecretRefs`, the same endpoint answers 200.
+6. A patch sets `issuerRef` to a ClusterIssuer. The status lists two anchors, of
+   which only the internal CA has `retiresAt`, and an endpoint of each of the
+   two CAs answers 200.
+7. A patch sets `issuerRef` to a ClusterIssuer that does not exist.
+   `CertificateAuthorityReady` turns `False` with reason `IssuerNotFound`. After
+   30 s the bundle and the pod template of the Deployment are unchanged, and the
+   endpoint of the named issuer still answers 200.
+
+`clients.py` makes the calls with the environment of the pod and prints one
+line per client, which the suite compares as a whole. `endpoint.yaml` is a
+cert-manager `Certificate`, an HTTPS server of the Python standard library on
+the published keystone image, and its Service; the suite applies it once per
+issuer. Before a call the suite waits until every Keystone pod carries the hash
+of the current bundle and until the Service accepts a connection from the pod.
+
+The ClusterIssuer and its CA live outside the ephemeral namespace, in the
+namespace `cert-manager`, under a name that carries the ephemeral namespace.
+`finally` deletes them. The suite pins `exec` at 40m, `catch` at 5m, `finally`
+at 10m and `cleanup` at 15m, for a ceiling of 70 minutes.
+
+Run it locally against a full ControlPlane stack with
+`E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-controlplane`, which runs it sixth.
+It is the sixth chainsaw step of the `e2e-controlplane` CI job, reporting as
+`chainsaw-report-certificate-authority`.
+
 ### pod-security-restricted
 
 Asserts that a managed `ControlPlane` reconciles under the restricted
@@ -1648,8 +1705,8 @@ namespace labels and every violation event in full. The ceiling is the same
 65 minutes as healthcheck's.
 
 Run it locally against a full ControlPlane stack with
-`E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-controlplane`, which runs it sixth.
-It is the sixth chainsaw step of the `e2e-controlplane` CI job, reporting as
+`E2E_REQUIRE_CONTROLPLANE_STACK=true make e2e-controlplane`, which runs it seventh.
+It is the seventh chainsaw step of the `e2e-controlplane` CI job, reporting as
 `chainsaw-report-controlplane-pod-security-restricted`.
 
 ### c5c3-operator-metrics
@@ -1884,6 +1941,11 @@ tests/e2e/c5c3/
 ├── admin-password-scoping/
 │   ├── chainsaw-test.yaml              Per-CR admin-password projection
 │   └── 00-controlplane-cr.yaml         ControlPlane CR (controlplane; ephemeral namespace)
+├── certificate-authority/
+│   ├── chainsaw-test.yaml              Internal CA, additional CA bundle and named issuer, seen from the Keystone pod
+│   ├── 00-controlplane-cr.yaml         Keystone-only ControlPlane without spec.certificateAuthority (controlplane; ephemeral namespace)
+│   ├── endpoint.yaml                   Certificate, HTTPS server and Service, applied once per issuer
+│   └── clients.py                      The calls of urllib, requests and keystoneauth1
 ├── db-credential-scoping/
 │   ├── chainsaw-test.yaml              Per-CR DB-credential projection
 │   └── 00-controlplane-cr.yaml         ControlPlane CR (controlplane; ephemeral namespace)

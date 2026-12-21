@@ -231,6 +231,7 @@ status:
 | `globalPolicyOverrides` | [`*commonv1.PolicySpec`](../keystone/keystone-crd.md#policyspec) | No | `nil` | oslo.policy overrides applied across every service in the control plane. Per-service overrides (e.g. `services.keystone.policyOverrides`) take precedence over these global rules when both are set. |
 | `globalExtraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections (`section` → `key` → `value`) applied to every declared INI-configured service: Keystone, Glance, Placement, Barbican, Neutron, Cinder, and Nova. Merged **key by key** with each service's own `extraConfig`: sections are unioned, the per-service value wins per key, and a global key with no per-service counterpart stays effective, before the merged result is projected onto that service's child. **Never** applies to Horizon, which renders flat Django settings rather than INI. Legal but **inert** in External mode, the same posture as `globalPolicyOverrides`. Admission validates the merged result per declared INI service against that service's option catalog and operator-owned-key registry; see [ExtraConfig admission checks](#extraconfig-admission-checks). |
 | `secretStoreRef` | [`*commonv1.SecretStoreRefSpec`](#secretstorerefspec) | No | `nil` (the operator-provisioned `SecretStore` `openbao-tenant-store`) | Selects the External Secrets store the control plane routes its ExternalSecrets and backup PushSecrets through, and is **projected onto the Keystone, Horizon, Glance, Placement, Neutron, Cinder, Nova and Barbican children** — so operators normally set the store here rather than on the individual service CRs. **Mutable:** switching stores is supported — the operator moves the fernet/credential key material in place, never re-creating it. When omitted, the c5c3-operator provisions the namespaced `SecretStore` `openbao-tenant-store` in the ControlPlane namespace and routes the control plane through it. Set the field only to use a store you manage yourself: `{kind: SecretStore, name: <store>}`, resolved in the ControlPlane's own namespace; the shared `openbao-cluster-store` lacks the per-ControlPlane grants and is not an option. See [SecretStoreRefSpec](#secretstorerefspec). |
+| `certificateAuthority` | [`*CertificateAuthoritySpec`](#certificateauthorityspec) | No | `nil` (an internal CA) | Selects the cert-manager issuer the ControlPlane requests certificates from, and lists further CA certificates its services trust. Without the block the operator creates a CA of the ControlPlane's own. Either way it writes a trust bundle into every namespace the ControlPlane occupies, and every container of the eight service children reads it. **Mutable.** Admitted in External mode, where it has no effect: no workload of the ControlPlane would read a bundle. See [CertificateAuthoritySpec](#certificateauthorityspec). |
 | `korc` | [`KORCSpec`](#korcspec) | No | defaulted | K-ORC integration used to bootstrap and rotate the admin application credential and any declared bootstrap resources. Optional — the defaulting webhook fills `adminCredential` (cloudCredentialsRef, passwordSecretRef, applicationCredential restriction/rotation) from well-known defaults when omitted. |
 | `namespaceAssignments` | [`[]NamespaceAssignmentSpec`](#namespaceassignmentspec) | No | `nil` | Namespaces on the management cluster or on a registered target cluster assigned to the owners of services the control plane does not manage, each with the Keystone roles an order from it may request and whether it may order catalog entries. `listType=atomic`, at most 32 entries, each (`namespace`, `targetClusterRef.name`) pair unique. It sits beside `korc` because the consent also covers database and message-bus orders. Reported in `status.namespaceAssignments` and by [`NamespaceAssignmentsReady`](#namespaceassignmentsready). Legal in both keystone modes. See [NamespaceAssignmentSpec](#namespaceassignmentspec). |
 | `suspend` | `bool` | No | `false` | Pauses the operator's reconciliation of this ControlPlane. While it is `true` the operator creates, updates and deletes nothing for it: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, CronJobs included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `services.nova.dbArchive.suspend` pauses one scheduled job only, while the rest of the ControlPlane keeps reconciling. Suspending the ControlPlane stops its projection into the child service resources; the children keep reconciling and are not suspended themselves. To pause one service, set `spec.suspend` on its child CR instead: the projection never writes the field, so the value holds while the service operator charts come from the same release as the c5c3-operator chart. An older c5c3-operator writes the Horizon child with a full `Update` and drops the field. See step 3 of [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow). |
@@ -469,6 +470,58 @@ bundle.
 
 There is no `enabled` flag: any present `tls` block asks for an encrypted
 connection, a nil block for a plaintext one.
+
+---
+
+## CertificateAuthoritySpec
+
+Selects the certificate authority of the ControlPlane and extends the trust
+bundle its services read.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `issuerRef.name` | `string` | Yes, with `issuerRef` | — | The cert-manager issuer the ControlPlane uses in place of the CA it would create. The API group is always `cert-manager.io`. |
+| `issuerRef.kind` | `string` (`Issuer` \| `ClusterIssuer`) | No | `ClusterIssuer` | A `ClusterIssuer` has to exist on every cluster the services run on, an `Issuer` in every namespace the ControlPlane occupies. The operator copies neither. |
+| `additionalTrustBundleSecretRefs` | [`[]commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `key: ca.crt` in each entry | Secrets with further CA certificates in PEM form, at most eight. The operator reads each in the ControlPlane's own namespace on the management cluster. Whoever can write one of these Secrets chooses which servers every service of the ControlPlane trusts. |
+
+Without `issuerRef` the operator creates an internal CA: a self-signed ECDSA
+P-256 certificate that is valid for three years, and the Issuer
+`{controlplane}-internal-ca` that signs with it. `spec.certificateAuthority: {}`
+and an omitted block mean the same.
+
+A named issuer has to be a CA issuer, one that writes its CA certificate into
+`ca.crt` of the Secrets it issues. An ACME issuer writes none. A `selfSigned`
+issuer writes the issued certificate itself there, so no other certificate it
+issues verifies against the bundle. Both report `IssuerHasNoCA`.
+
+**The trust bundle.** The Secret `{controlplane}-trust-bundle` holds one PEM
+document under the key `ca.crt`: the public root certificates of the
+c5c3-operator image, the CA certificates of the issuer, and the certificates of
+the additional bundles. The operator writes it into the ControlPlane's own
+namespace and into every namespace a service occupies, on the cluster where that
+service runs. Each service child names it in `spec.trustBundleSecretRef`. The
+service operators mount it at `/etc/c5c3/trust/ca-bundle.crt` and set
+`SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to that file in every container. A
+client with a CA file of its own, such as `endpointCABundleSecretRef` of Nova or
+`tls.caBundleSecretRef` of a database, keeps reading that file.
+
+A changed bundle restarts the pods of every service. Removing an entry from
+`additionalTrustBundleSecretRefs` removes its certificates at once. A CA
+certificate the issuer no longer uses stays for 24 hours, so a change of
+`issuerRef` or a renewed CA leaves time to replace the certificates the old one
+signed. `status.certificateAuthority.anchors` lists it with its `retiresAt`.
+
+**Who holds the CA key.** A cert-manager Issuer reads its key pair in its own
+namespace. The operator therefore copies the key pair of the internal CA into
+every dedicated namespace, on the target cluster too for a placed service. Every
+reader of Secrets in one of these namespaces can sign certificates that all
+services of the ControlPlane trust. A named issuer is used where it is, and its
+key is never copied.
+
+[Use Your Own Certificate Authority](../../guides/use-your-own-certificate-authority.md)
+walks through both fields.
+[reconcileCertificateAuthority](./controlplane-reconciler.md#reconcilecertificateauthority)
+describes the objects and their life cycle.
 
 ---
 
@@ -2149,8 +2202,11 @@ spec:
       name: openstack-nova-metadata-agent-secret   # {controlplane.Name}-nova-metadata-agent-secret
 ```
 
-The copy carries one key, `shared_secret`, which the agent's webhook defaults
-`sharedSecretRef.key` to. Its value is read out of the compute contract's
+The copy carries the key `shared_secret`, which the agent's webhook defaults
+`sharedSecretRef.key` to, and beside it `trust-bundle.crt` with the
+[trust bundle](#certificateauthorityspec) of the ControlPlane while the compute
+contract holds one. The agent mounts the second key without a field of its own.
+The value of `shared_secret` is read out of the compute contract's
 `metadata_proxy_shared_secret`, so every copy has one source whichever Secret
 `metadataSharedSecretRef` names; it is the one path on which the operator reads
 the value. The contract's bus URL and service password stay out of the agent's
@@ -2164,7 +2220,9 @@ The ControlPlane never deletes a copy. The teardown of the last agent on a
 cluster that names it does, before the agent's finalizer is released (see
 [On a compute cluster](../neutron/neutron-metadata-agent-crd.md#on-a-compute-cluster)).
 A local agent gets no copy: it carries no finalizer that would reap one, and in
-the Nova namespace it names the generated Secret directly.
+the Nova namespace it names the generated Secret directly. It gets the trust
+bundle through its own
+[`spec.trustBundleSecretRef`](../neutron/neutron-metadata-agent-crd.md#the-trust-bundle).
 
 ### Name bound and replica pinning
 
@@ -3393,6 +3451,7 @@ the kind/name and applies it.
 | `adminApplicationCredential` | [`*AdminApplicationCredentialStatus`](#adminapplicationcredentialstatus) | Observed state of the K-ORC admin application credential. |
 | `catalog` | [`*CatalogStatus`](#catalogstatus) | Observed state of the catalog imports of an External-mode or adopting ControlPlane, and the snapshot an adopting one promotes from. Nil in Managed mode without an adoption, where the control plane creates the catalog entries rather than importing them. See [CatalogStatus](#catalogstatus). |
 | `adoption` | [`*KeystoneAdoptionStatus`](#keystoneadoptionstatus) | Progress of `services.keystone.adoption`. Nil without an adoption block. |
+| `certificateAuthority` | [`*CertificateAuthorityStatus`](#certificateauthoritystatus) | The issuer in use, the Secret of the trust bundle, and the CA certificates of the issuer the bundle holds. Nil in External mode. A pass that waits or fails keeps the values of the last good one. |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
 
 > **`updatePhase` vs the Keystone CRD's `upgradePhase`.** These field names are
@@ -3512,6 +3571,23 @@ it after a return to the source and after the block is removed.
 | `sourceFrozenAt` | `*metav1.Time` | No | The time the cutover started the freeze of the source. Written before the `freeze` Job exists, and cleared once the source is unfrozen again. |
 | `switchedAt` | `*metav1.Time` | No | The time the copy was verified and the Keystone child was pointed at the managed MariaDB. From here on the move cannot go back. |
 | `completedAt` | `*metav1.Time` | No | The time the Keystone child turned Ready on the managed MariaDB. |
+
+### CertificateAuthorityStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `issuerRef` | `*commonv1.IssuerRefSpec` | The issuer to request certificates of this ControlPlane from: the one `spec.certificateAuthority.issuerRef` names, or `{controlplane}-internal-ca` of kind `Issuer`. It can be used in every namespace the ControlPlane occupies, on the cluster where the services of that namespace run. |
+| `trustBundleSecretName` | `string` | The Secret that holds the trust bundle under the key `ca.crt`, in each of these namespaces: `{controlplane}-trust-bundle`. |
+| `anchors` | [`[]TrustAnchorStatus`](#trustanchorstatus) | The CA certificates of the issuer the bundle holds, the current ones first and then the retired ones. A `listType=map` list keyed by `sha256` with at most 32 entries. The public roots and the additional bundles are not listed. |
+
+### TrustAnchorStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `sha256` | `string` | The hex SHA-256 of the DER certificate. |
+| `subject` | `string` | The distinguished name of the certificate. |
+| `notAfter` | `metav1.Time` | When the certificate expires. |
+| `retiresAt` | `*metav1.Time` | When the certificate leaves the bundle. Set only on an anchor the issuer no longer uses. |
 
 ### NamespaceAssignmentStatus
 
@@ -3639,6 +3715,7 @@ source of truth.
 | `MessagingSpec` | `infrastructure.messaging` | [MessagingSpec](#messagingspec) (on this page: the ControlPlane is the first CRD to embed it) |
 | `SecretRefSpec` | `korc.adminCredential.passwordSecretRef` | [Keystone CRD → SecretRefSpec](../keystone/keystone-crd.md#secretrefspec) |
 | `SecretStoreRefSpec` | `secretStoreRef` (projected onto the Keystone, Horizon, Glance, Placement, Barbican, Neutron, Cinder, and Nova children) | [Keystone CRD → SecretStoreRefSpec](../keystone/keystone-crd.md#secretstorerefspec) |
+| `IssuerRefSpec` | `certificateAuthority.issuerRef` | [CertificateAuthoritySpec](#certificateauthorityspec) (on this page: the ControlPlane is the first CRD to embed it) |
 | `PolicySpec` | `globalPolicyOverrides`, `services.keystone.policyOverrides` | [Keystone CRD → PolicySpec](../keystone/keystone-crd.md#policyspec) |
 
 > **Note on `DatabaseSpec.tls` / `CacheSpec`:** the `commonv1` shapes carry the
@@ -3743,6 +3820,10 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.imagePullPolicy` | Enum: `Always`, `IfNotPresent`, `Never` (no webhook twin: a child CRD or a ControlPlane CRD older than the operator prunes the field first) |
 | `spec.region` | Pattern `^[^,]+$`; MaxLength 255 (K-ORC's bounds on `OpenStackName`, the type the adopted `Region` CR's `spec.resource.name` carries); schema default `RegionOne` |
 | `spec.regionDescription` | MaxLength 255 (K-ORC's bound on `RegionResourceSpec.Description`) |
+| `spec.certificateAuthority.issuerRef.name` | Required; MinLength 1 (shared `IssuerRefSpec` marker) |
+| `spec.certificateAuthority.issuerRef.kind` | Enum: `Issuer`, `ClusterIssuer`; schema default `ClusterIssuer` (shared `IssuerRefSpec` markers) |
+| `spec.certificateAuthority.additionalTrustBundleSecretRefs` | `listType=atomic`; MaxItems 8. No schema rule refuses a repeated entry; the webhook does |
+| `spec.certificateAuthority.additionalTrustBundleSecretRefs[].name` | Required; MinLength 1 (shared `SecretRefSpec` marker) |
 | `spec.services.keystone.publicEndpoint` | Pattern `^https?://`; MaxLength 512 (the Horizon child's bound on `websso.keystoneURL`, which this value is projected onto) |
 | `spec.services.horizon.publicEndpoint` | Pattern `^https?://`; MaxLength 499 (the Keystone child's 512-character bound on `trustedDashboards[]` minus `/auth/websso/`) |
 | `spec.services.horizon.multiDomain.enabled`, `.domainDropdown` | Boolean, schema default `false` |
@@ -3877,6 +3958,9 @@ short-circuit on the first error.
 | Cache mutual exclusivity | `spec.infrastructure.cache` | `field.Invalid` | Both `clusterRef` and `servers` set, or neither (`(clusterRef != nil) == (len(servers) > 0)`). Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.CacheSpec`. |
 | Messaging mutual exclusivity | `spec.infrastructure.messaging` | `field.Invalid` | The block is present with both `clusterRef` and `secretRef` set, or with neither. Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.MessagingSpec`; a nil block has nothing to validate, since messaging is opt-in. |
 | Messaging brownfield Secret name required | `spec.infrastructure.messaging.secretRef.name` | `field.Required` | A brownfield `secretRef` with an empty `name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
+| Issuer name required | `spec.certificateAuthority.issuerRef.name` | `field.Required` | `issuerRef` is set with an empty `name`. Defense-in-depth alongside the `MinLength` marker. Whether the issuer exists is not checked: [`CertificateAuthorityReady`](#certificateauthorityready) reports it. |
+| Issuer kind | `spec.certificateAuthority.issuerRef.kind` | `field.NotSupported` | The kind is neither `Issuer` nor `ClusterIssuer`. Defense-in-depth alongside the `Enum` marker. |
+| Additional trust bundle duplicates | `spec.certificateAuthority.additionalTrustBundleSecretRefs[i]` | `field.Duplicate` | The entry repeats the Secret name and key of an earlier one; the value reads `<name>/<key>`. An entry without a key counts as `ca.crt`. **Webhook-only.** |
 | Messaging CA bundle name required | `spec.infrastructure.messaging.tls.caBundleSecretRef.name` | `field.Required` | A `tls` block with an empty `caBundleSecretRef.name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
 | Messaging TLS is brownfield-only | `spec.infrastructure.messaging.tls` | `field.Invalid` | A `tls` block beside a managed `clusterRef`. `ensureRabbitMQ` projects the replica count and the sizing but no listener, so the owned `RabbitmqCluster` comes up on the operator's default, plaintext listener and the requested client trust would never be honoured. **Webhook-only**: the shared `commonv1.MessagingSpec` must not carry a c5c3-specific CEL rule the keystone operator would inherit. |
 | Database TLS mode and certificate references | `spec.infrastructure.database.tls.{mode,caBundleSecretRef.name,clientCertSecretRef.name}`, and the same leaves under `spec.services.<service>.dedicatedBackingServices.database.tls` | `field.NotSupported` / `field.Required` | A `mode` outside `disabled`, `prefer`, `require`, `verify-ca` and `verify-full` (`NotSupported`), or, while TLS is enabled, an empty reference name (`Required`: `must be set when <path>.tls is enabled`). An empty `mode` passes, because the defaulting webhook fills it first. Checked by the shared `validation.DatabaseTLS`, the twin of the `Enum` marker on `mode` and of `MinLength=1` on the reference names. |
@@ -4440,6 +4524,7 @@ overlap:
 - **Dual-layer defaults** — also expressed as a `+kubebuilder:default` marker on
   the corresponding spec field, so the marker covers the normal admission path
   and the webhook covers callers that bypass the CRD default. These are `region`,
+  `certificateAuthority.issuerRef.kind` (→ `ClusterIssuer`, when the ref is set),
   `cloudCredentialsRef.secretName`, `applicationCredential.restricted`,
   `applicationCredential.rotation.mode`, `cloudCredentialsRef.cloudName`,
   `services.keystone.mode` (→ `Managed`), `services.keystone.external.endpointType`
@@ -4461,14 +4546,17 @@ with an empty mode), then branches on the mode:
   never a `clusterRef`, so the Managed defaulting adds nothing to it at the
   switch to Managed.
 - In **both** modes an `adoption` block takes `keyRotation` → `Paused`,
-  `catalogManagement` → `Imported` and `endpointType` → `public`.
+  `catalogManagement` → `Imported` and `endpointType` → `public`, and a
+  `certificateAuthority` block takes `issuerRef.kind` → `ClusterIssuer` and the
+  key `ca.crt` in every entry of `additionalTrustBundleSecretRefs` without one.
 - In **Managed** mode (or when the keystone service is unset) it materializes
   and defaults the shared backing services exactly as before, so a minimal
   managed CR still round-trips unchanged.
 - **Webhook-only defaults** — materialized by the webhook with **no**
   `+kubebuilder:default` marker. These are the shared-`commonv1`-leaf defaults
   (`database.database`, `database.secretRef.name`, `database.tls.mode`,
-  `cache.backend`, `passwordSecretRef.name`, `passwordSecretRef.key`) and the
+  `cache.backend`, `passwordSecretRef.name`, `passwordSecretRef.key`,
+  `certificateAuthority.additionalTrustBundleSecretRefs[].key`) and the
   two managed `clusterRef` names (`openstack-db`, `openstack-memcached`). They
   carry no marker because the `commonv1` `DatabaseSpec` / `CacheSpec` /
   `SecretRefSpec` types are reused by the Keystone CRD, and a c5c3-specific
@@ -4509,6 +4597,8 @@ markers' documented values where a marker also exists.
 | Field | Condition | Default Value | Mechanism |
 | --- | --- | --- | --- |
 | `spec.region` | `== ""` | `"RegionOne"` | Marker + webhook |
+| `spec.certificateAuthority.issuerRef.kind` | `== ""` (ref present) | `"ClusterIssuer"` | Marker + webhook |
+| `spec.certificateAuthority.additionalTrustBundleSecretRefs[].key` | `== ""` | `"ca.crt"` | Webhook-only |
 | `spec.korc.adminCredential.cloudCredentialsRef.secretName` | `== ""` | `"k-orc-clouds-yaml"` | Marker + webhook |
 | `spec.korc.adminCredential.applicationCredential.restricted` | `== nil` | `true` (pointer set to `true`; an explicit `false` is preserved) | Marker + webhook |
 | `spec.korc.adminCredential.applicationCredential.rotation.mode` | `== ""` | `PasswordDriven` | Marker + webhook |
@@ -4620,6 +4710,8 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
   error naming the incumbent when one already exists. The check runs only on
   CREATE so an existing CR stays mutable; `ValidateUpdate` validates the new
   object only.
+- No update rule covers `spec.certificateAuthority`: the issuer and the
+  additional bundles can be set, changed and removed on a running ControlPlane.
 - Both also run the sizing checks that read the cluster (see the `SizingProfile
   exists`, `Sizing priority classes exist`, and merged-sizing rows of
   [Validating-webhook rules](#validating-webhook-rules)), and both return one
@@ -4729,6 +4821,30 @@ were last projected with.
 | `True` | `SizingResolved` | The sizing resolved. Message: `sizing resolved from built-in profile "<base>"`, or `sizing resolved from SizingProfile "<name>" (base "<base>")` for a `profileRef`. |
 | `False` | `SizingProfileNotFound` | The `SizingProfile` `spec.sizing.profileRef` names does not exist, typically because it was deleted after admission. Message: `SizingProfile "<name>" not found; the children keep their last projected sizing`. |
 | `False` | `SizingProfileError` | Reading the `SizingProfile` failed with any other error; the message carries it. |
+
+### CertificateAuthorityReady
+
+Set by `reconcileCertificateAuthority`, which runs before every step that
+projects a child. While it is `False`, no later step runs, and the bundles of the
+last good pass stay in place. A reason marked with † is a wait: the operator
+looks again after 15 seconds and returns no error.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `CertificateAuthorityReady` | The issuer is ready and the bundle is in every namespace. The message names both: `certificates are requested from <kind> "<name>"; Secret "<name>" holds the trust bundle in every namespace of the ControlPlane`. |
+| `True` | `ExternallyManaged` | `services.keystone.mode` is `External`: the ControlPlane runs no workload, so it has no certificate authority. |
+| `False` | `TargetClusterUnavailable` † | The target cluster of a placed service does not resolve. |
+| `False` | `CapabilityProbeFailed` | Asking a target cluster whether it serves the cert-manager `Issuer` kind failed. |
+| `False` | `CertManagerUnavailable` † | A target cluster does not serve the cert-manager `Issuer` kind. The message names the cluster. |
+| `False` | `IssuerNotFound` † | The named issuer does not exist. The message names the namespace and the cluster. |
+| `False` | `IssuerNotReady` † | The named issuer exists without `Ready=True`. The message names the namespace and the cluster. |
+| `False` | `CertificatePending` † | cert-manager has not yet issued the internal CA, or the probe certificate of the named issuer. |
+| `False` | `IssuerHasNoCA` † | The named issuer is not a CA issuer: `ca.crt` of the probe certificate is empty, holds no certificate, or holds the probe certificate itself, as a `selfSigned` issuer writes it. |
+| `False` | `WaitingForAdditionalTrustBundle` † | A Secret of `additionalTrustBundleSecretRefs` does not exist, or its key is absent or empty. The message names the Secret. |
+| `False` | `AdditionalTrustBundleInvalid` † | The key holds no certificate, another PEM block such as a private key, or a certificate that does not parse. |
+| `False` | `SystemTrustStoreUnavailable` † | The operator cannot read the public root certificates of its own image. |
+| `False` | `TrustBundleTooLarge` † | The bundle would exceed 900 KiB, which leaves room below the 1 MiB limit of a Secret. |
+| `False` | `CertificateAuthorityError` | Any other error, such as a Secret of the same name in a dedicated namespace that the ControlPlane did not create. The message carries it. |
 
 ### InfrastructureReady
 
@@ -5359,6 +5475,11 @@ and store object), and `ESOTenantStoreReady` gates on **all** of them. This need
 no OpenBao-side change: the `eso-tenant` role binds the ServiceAccount name in any
 namespace and its templated policy scopes every path to the caller's own
 namespace.
+
+The operator writes the [trust bundle](#certificateauthorityspec) into every one
+of these namespaces, on the cluster where the services of the namespace run. With
+the internal CA it adds a copy of the CA key pair and an Issuer, both named
+`{controlplane}-internal-ca`, so certificates can be requested there.
 
 The credential material follows the Keystone service, and its OpenBao paths are
 re-keyed on the Keystone service namespace:

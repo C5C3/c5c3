@@ -2098,7 +2098,7 @@ The images are loaded into kind in one call so shared layers are saved and
 imported once.
 
 The job runs the full chain first and then the registration, order, health,
-security, isolation and deletion suites. Each runs separately on the shared
+certificate, security, isolation and deletion suites. Each runs separately on the shared
 kind node and writes its own JUnit report. The suites fail if stack
 prerequisites are missing. See the
 [suite inventory](../testing/controlplane-e2e-tests.md#test-suite-inventory)
@@ -2106,9 +2106,11 @@ for what each suite verifies.
 
 The 540-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 140 for the full-chain ceiling, 235 for other passing suites and up
-to 110 for one other stalled suite. Recheck these estimates against CI runs
-when changing the suite list or timeouts. The suite budget test checks that
+for setup, 140 for the full-chain ceiling, 243 for other passing suites and up
+to 110 for one other stalled suite, 538 in total. Of the 243, the
+certificate-authority suite takes 8: a run on a 16-core workstation passed in 4,
+and no CI run has measured it yet. Recheck these estimates against CI runs when
+changing the suite list or timeouts. The suite budget test checks that
 catch and finally scripts pin their timeouts and each suite's ceiling fits
 within the job timeout.
 
