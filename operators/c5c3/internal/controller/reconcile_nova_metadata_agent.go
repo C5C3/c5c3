@@ -108,9 +108,11 @@ func (r *ControlPlaneReconciler) novaMetadataAgentTargets(ctx context.Context,
 // runs it after the Nova child is Ready. A rotated value is rewritten on the
 // next Nova pass.
 //
-// Each copy carries the single key the agent's webhook defaults
-// sharedSecretRef.key to, so the bus URL and the service password of the
-// contract stay out of the agent's privileged namespace. It carries this
+// Each copy carries the key the agent's webhook defaults sharedSecretRef.key to,
+// and the trust bundle of the contract under
+// neutronv1alpha1.MetadataAgentTrustBundleKey when the contract has one. The bus
+// URL and the service password of the contract stay out of the agent's privileged
+// namespace. The copy carries this
 // ControlPlane's ownership labels and MetadataSharedSecretMirrorLabel, and
 // ensureUnownedOrOwned refuses a same-named Secret the plane did not write.
 func (r *ControlPlaneReconciler) reconcileNovaMetadataAgentSecrets(ctx context.Context,
@@ -154,6 +156,11 @@ func (r *ControlPlaneReconciler) reconcileNovaMetadataAgentSecrets(ctx context.C
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 	}
 
+	data := map[string][]byte{novaMetadataSecretKey: value}
+	if bundle := contract.Data[novav1alpha1.ComputeConfigTrustBundleKey]; len(bundle) > 0 {
+		data[neutronv1alpha1.MetadataAgentTrustBundleKey] = bundle
+	}
+
 	// A target that fails does not hold back the ones sorted after it: the
 	// agents on each cluster sign with their own copy. Every copy has the same
 	// namespace and name, so each failure names its cluster, and NovaReady lists
@@ -172,7 +179,7 @@ func (r *ControlPlaneReconciler) reconcileNovaMetadataAgentSecrets(ctx context.C
 		copied := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: novaMetadataAgentSecretName(cp), Namespace: target.Namespace},
 			Type:       corev1.SecretTypeOpaque,
-			Data:       map[string][]byte{novaMetadataSecretKey: value},
+			Data:       data,
 		}
 		stampControlPlaneChildLabels(copied, cp)
 		copied.Labels[neutronv1alpha1.MetadataSharedSecretMirrorLabel] = "true"
