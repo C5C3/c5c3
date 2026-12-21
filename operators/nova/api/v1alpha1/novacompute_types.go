@@ -43,6 +43,13 @@ const HypervisorOperatorAuthSecretSuffix = "-hypervisor-operator-auth"
 // #nosec G101 -- Secret data key, not a credential.
 const ComputeConfigMetadataSharedSecretKey = "metadata_proxy_shared_secret"
 
+// ComputeConfigTrustBundleKey is the data key of the compute contract that
+// carries the bundle spec.trustBundleSecretRef of the Nova names. Every container
+// of a NovaCompute pod trusts it, and the ControlPlane reads it to deliver the
+// bundle to the NeutronMetadataAgents on its target clusters. The key is absent
+// when the Nova names no bundle.
+const ComputeConfigTrustBundleKey = "trust-bundle.crt"
+
 // NovaComputeNodePhase is where one node stands in the pool's lifecycle.
 // +kubebuilder:validation:Enum=Pending;Active;Draining;Releasing;Conflict
 type NovaComputeNodePhase string

@@ -428,8 +428,8 @@ type pipelineState struct {
 	// RPC workloads probe their bus on.
 	egressPort int32
 	// values are the credential values and the trust bundle the Secrets step read.
-	// The compute-config step writes the metadata shared secret and the broker CA
-	// into the contract, and the workload steps mount the bundle.
+	// The compute-config step writes the metadata shared secret, the broker CA and
+	// the bundle into the contract, and the workload steps mount the bundle.
 	values secretValues
 	// art names the rendered config ConfigMap and its data keys.
 	art configArtifacts
@@ -516,8 +516,8 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 			return res, err
 		}},
 		// reconcileComputeConfig publishes the contract a compute cluster joins on:
-		// the shared config fragment, the transport URL, the metadata shared secret
-		// and the broker CA.
+		// the shared config fragment, the transport URL, the metadata shared secret,
+		// the broker CA and the trust bundle.
 		{Name: "ComputeConfig", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileComputeConfig(ctx, children, nova, state.transportURL, state.values)
 		}},

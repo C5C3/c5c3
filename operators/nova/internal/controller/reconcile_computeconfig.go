@@ -86,7 +86,7 @@ const computeConfigMountPath = "/etc/nova/compute-config"
 // computeConfigMountPath. endpoint-ca.crt is present only in the remote
 // contract of a Nova that names an endpoint CA bundle (see endpointCAOptions).
 // It is a key of its own, so the broker and the public endpoints may have
-// different CAs.
+// different CAs. trust-bundle.crt is present on a Nova that names a trust bundle.
 const (
 	computeConfigFragmentKey = "nova-compute.conf"
 	transportURLKey          = "transport_url"
@@ -95,6 +95,7 @@ const (
 	cellNameKey              = "cell_name"
 	caBundleKey              = "ca.crt"
 	endpointCABundleKey      = "endpoint-ca.crt"
+	trustBundleKey           = novav1alpha1.ComputeConfigTrustBundleKey
 )
 
 // endpointCAOptions returns the options that make every OpenStack call of a
@@ -442,8 +443,9 @@ func readRemoteEndpointCA(ctx context.Context, children client.Client, nova *nov
 // applyComputeContract writes one compute-contract Secret. Both contracts are
 // written through it, so the keys they share cannot drift apart: the rendered
 // fragment, the transport URL, the two credentials that never enter a config
-// file, the cell name, and the CA bundle on a verified bus. endpointCA is the
-// one key the remote contract alone may carry; it is left out while empty.
+// file, the cell name, the CA bundle on a verified bus, and the trust bundle of a
+// Nova that names one. endpointCA is the one key the remote contract alone may
+// carry; it is left out while empty.
 func (r *NovaReconciler) applyComputeContract(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova, name, component string, sections map[string]map[string]string,
 	transportURL string, endpointCA []byte, values secretValues,
@@ -463,6 +465,9 @@ func (r *NovaReconciler) applyComputeContract(ctx context.Context, children clie
 	}
 	if len(endpointCA) > 0 {
 		data[endpointCABundleKey] = endpointCA
+	}
+	if len(values.trustBundlePEM) > 0 {
+		data[trustBundleKey] = values.trustBundlePEM
 	}
 
 	secret := &corev1.Secret{
