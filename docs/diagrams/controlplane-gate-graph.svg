@@ -4,35 +4,39 @@
 <rect x="40" y="40" width="640" height="880" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="59" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Blocking prefix</text>
 <text x="59" y="117.2" font-size="20" font-weight="400" fill="#55606E">one step after another: a step that requeues or fails ends the pass</text>
-<rect x="64" y="160" width="290" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="209" y="196.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">SizingReady</text>
-<rect x="64" y="264" width="290" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="209" y="300.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NamespacesReady</text>
-<rect x="64" y="368" width="290" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="209" y="404.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">InfrastructureReady</text>
-<rect x="64" y="472" width="290" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="209" y="508.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ESOTenantStoreReady</text>
-<rect x="64" y="576" width="290" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="209" y="612.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBCredentialsReady</text>
-<rect x="64" y="736" width="290" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="209" y="772.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">AdminPasswordReady</text>
-<rect x="64" y="840" width="290" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="209" y="876.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">KeystoneReady</text>
-<rect x="250" y="540" width="104" height="30" rx="15" fill="#FDFCF9" stroke="#17202B" stroke-width="2"/>
-<text x="302" y="561.48" font-size="18" font-weight="700" fill="#17202B" text-anchor="middle">by hand</text>
-<text x="124" y="661.2" font-size="20" font-weight="400" fill="#55606E">setup-database-tenant.sh, once MariaDB is Ready</text>
-<text x="124" y="687.2" font-size="20" font-weight="400" fill="#55606E">until then: WaitingForDBCredentialSecret</text>
-<polyline points="104,216 104,253.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="104,264 96.8,249 111.2,249" fill="#3A4452"/>
-<polyline points="104,320 104,357.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="104,368 96.8,353 111.2,353" fill="#3A4452"/>
-<polyline points="104,424 104,461.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="104,472 96.8,457 111.2,457" fill="#3A4452"/>
-<polyline points="104,528 104,565.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="104,576 96.8,561 111.2,561" fill="#3A4452"/>
-<polyline points="104,632 104,725.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="104,736 96.8,721 111.2,721" fill="#3A4452"/>
-<polyline points="104,792 104,829.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<rect x="64" y="160" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="196.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">SizingReady</text>
+<rect x="64" y="246" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="282.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NamespacesReady</text>
+<rect x="64" y="332" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="368.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">CertificateAuthorityReady</text>
+<rect x="64" y="418" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="454.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">InfrastructureReady</text>
+<rect x="64" y="504" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="540.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ESOTenantStoreReady</text>
+<rect x="64" y="590" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="626.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBCredentialsReady</text>
+<rect x="64" y="754" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="790.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">AdminPasswordReady</text>
+<rect x="64" y="840" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="876.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">KeystoneReady</text>
+<rect x="406" y="603" width="104" height="30" rx="15" fill="#FDFCF9" stroke="#17202B" stroke-width="2"/>
+<text x="458" y="624.48" font-size="18" font-weight="700" fill="#17202B" text-anchor="middle">by hand</text>
+<text x="124" y="677.2" font-size="20" font-weight="400" fill="#55606E">setup-database-tenant.sh, once MariaDB is Ready</text>
+<text x="124" y="703.2" font-size="20" font-weight="400" fill="#55606E">until then: WaitingForDBCredentialSecret</text>
+<polyline points="104,216 104,235.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="104,246 96.8,231 111.2,231" fill="#3A4452"/>
+<polyline points="104,302 104,321.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="104,332 96.8,317 111.2,317" fill="#3A4452"/>
+<polyline points="104,388 104,407.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="104,418 96.8,403 111.2,403" fill="#3A4452"/>
+<polyline points="104,474 104,493.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="104,504 96.8,489 111.2,489" fill="#3A4452"/>
+<polyline points="104,560 104,579.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="104,590 96.8,575 111.2,575" fill="#3A4452"/>
+<polyline points="104,646 104,743.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="104,754 96.8,739 111.2,739" fill="#3A4452"/>
+<polyline points="104,810 104,829.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="104,840 96.8,825 111.2,825" fill="#3A4452"/>
 <rect x="730" y="40" width="1038" height="1000" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="749" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Tail group</text>
@@ -93,9 +97,9 @@
 <text x="1342" y="896.2" font-size="20" font-weight="400" fill="#55606E">referenced, not owned</text>
 <polyline points="1342,815 1268.5,815" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="1258,815 1273,807.8 1273,822.2" fill="#3A4452"/>
-<polyline points="354,868 743.5,868" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polyline points="394,868 743.5,868" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="754,868 739,875.2 739,860.8" fill="#3A4452"/>
-<polyline points="354,868 705,868 705,284 743.5,284" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polyline points="394,868 705,868 705,284 743.5,284" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="754,284 739,291.2 739,276.8" fill="#3A4452"/>
 <rect x="754" y="410" width="200" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="854" y="446.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">AdoptionReady</text>
@@ -105,9 +109,9 @@
 <text x="1484" y="446.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseMoveReady</text>
 <text x="1344" y="493.2" font-size="20" font-weight="400" fill="#55606E">no condition gate</text>
 <text x="1344" y="519.2" font-size="20" font-weight="400" fill="#55606E">reads the Keystone child</text>
-<polyline points="354,868 705,868 705,438 743.5,438" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polyline points="394,868 705,868 705,438 743.5,438" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="754,438 739,445.2 739,430.8" fill="#3A4452"/>
-<polyline points="209,920 209,1000 719.5,1000" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polyline points="229,920 229,1000 719.5,1000" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="730,1000 715,1007.2 715,992.8" fill="#3A4452"/>
 <text x="300" y="985.2" font-size="20" font-weight="400" fill="#2B3440">the prefix passed</text>
 <text x="40" y="1091.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane name. {svc}: glance, placement, barbican, neutron, cinder or nova. {central}: the OVNCentral that spec.services.neutron.ovn.centralRef names.</text>

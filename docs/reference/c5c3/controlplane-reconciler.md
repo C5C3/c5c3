@@ -393,15 +393,17 @@ cluster-scoped `namespaces` verbs as well, which is why the markers add
 
 ## Reconciliation Flow
 
-A pass runs a blocking prefix of seven steps and then one group of sixteen
-members that all run. The figure draws an arrow only where one condition gates
+A pass runs a blocking prefix of eight steps and then one group of sixteen
+members that all run. An unnamed entry closes the group; it sets no condition
+and only times the retirement of a trust anchor (see
+[Execution Model](#execution-model)). The figure draws an arrow only where one condition gates
 another. No step waits for `AdoptionReady`, the first member of the group: the
 validating webhook reads it as the gate of the switch to Managed (see
 [reconcileAdoption](#reconcileadoption)). No step waits for
 `DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
 [reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -456,16 +458,16 @@ One pass, in order:
 5. Installs the finalizer `c5c3.io/orc-teardown`, and
    `openstack.c5c3.io/remote-children` once a target cluster the spec names
    resolves. A pass that installs one ends with a requeue.
-6. Runs the blocking prefix through `RunPipeline`, rows 1 to 7 below. The first
+6. Runs the blocking prefix through `RunPipeline`, rows 1 to 8 below. The first
    step that returns a requeue or an error ends the pass.
-7. Runs the tail group through `RunSequentialGroup`, rows 8 to 23. Every member
+7. Runs the tail group through `RunSequentialGroup`, rows 9 to 24. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
 8. Calls `updateStatus()` on every exit path of steps 6 and 7: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 23 sub-reconcilers, in call order. The Gate column names the conditions a
+The 24 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
 runs only after the step before it has converged.
 
@@ -473,27 +475,28 @@ runs only after the step before it has converged.
 | --- | --- | --- | --- | --- | --- |
 | 1 | `reconcileSizing` | `SizingReady` | nothing | Resolves `spec.sizing` from the built-in profile or a `SizingProfile` | none: a missing or unreadable profile returns the error |
 | 2 | `reconcileNamespaces` | `NamespacesReady` | nothing | Ensures or verifies the namespaces services are placed in. `True/NoDedicatedNamespaces` when no service declares one, `True/EnsuredByAttachCheck` for a placed adoption in External mode | 15s while a namespace is unusable |
-| 3 | `reconcileInfrastructure` | `InfrastructureReady` | nothing | Ensures the managed MariaDB, Memcached and RabbitMQ children | 15s while a child is not Ready |
-| 4 | `reconcileESOTenantStore` | `ESOTenantStoreReady` | nothing | Provisions ServiceAccount, client Certificate and the `SecretStore` `openbao-tenant-store` in every namespace the ControlPlane occupies, in External mode in its own alone. `True/StoreRefOverridden` when `spec.secretStoreRef` is set | 10s while a store is not Ready |
-| 5 | `reconcileDBCredentials` | `DBCredentialsReady` | the secret store, and in Dynamic mode the tenant onboarding a person runs (`setup-database-tenant.sh`) | Projects the DB-credential `ExternalSecret` of Keystone | 10s while it has not synced (`WaitingForDBCredentialSecret`) |
-| 6 | `reconcileAdminPassword` | `AdminPasswordReady` | the secret store | Projects the admin-password `ExternalSecret` | 10s while it has not synced |
-| 7 | `reconcileKeystone` | `KeystoneReady` | `InfrastructureReady` | Projects the Keystone child, with `spec.adoption` for an adopting ControlPlane | 5s gated, 15s while the child is not Ready |
-| 8 | `reconcileAdoption` | `AdoptionReady` | nothing in External mode, `KeystoneReady` in Managed mode | Without `services.keystone.adoption` reports `True/NotAdopting`. In External mode runs the attach check; in Managed mode follows the adopted Keystone child, runs the stop check and moves the admin password into OpenBao | 10s while a check or the takeover runs; a failed attach check runs again after 5m, a failed stop check after 30s |
-| 9 | `reconcileDatabaseMove` | `DatabaseMoveReady` | no condition. It reads the Keystone child itself | Without `services.keystone.adoption.databaseMove` and without a move status reports `True/NotMoving`. Otherwise runs the prerequisites check, the seed and the channel check, and after `cutover: Proceed` the freeze, the catch-up or copy, and the switch of the Keystone child to `spec.database.clusterRef`; on a revert removes the channel | 10s while a Job runs; the channel check every 5m at `ReadyForCutover`; a failed check runs again after 1m; a failed cutover Job stays until `cutover` returns to `Hold` |
-| 10 | `reconcileHorizon` | `HorizonReady` | `KeystoneReady` | Projects the Horizon child | 5s gated, 15s child |
-| 11 | `reconcileKORC` | `KORCReady` | no condition. The admin-password Secret, and the Keystone CA bundle when one is referenced | Writes the password-based `clouds.yaml`, has K-ORC mint the admin `ApplicationCredential`, and drives a re-mint | 10s |
-| 12 | `reconcileAdminCredential` | `AdminCredentialReady` | `KORCReady` | Assembles the credential Secret, pushes it to OpenBao and waits until `k-orc-clouds-yaml` carries it | 10s |
-| 13 | `reconcileCatalog` | `CatalogReady` | `AdminCredentialReady` | Managed mode: registers the identity `Service`, its public `Endpoint` and the adopted `Region`. External mode: imports the catalog. An adopting ControlPlane in Managed mode keeps the imports until `adoption.catalogManagement` is `Managed`, then promotes them to managed CRs | 10s |
-| 14 | `reconcileGlance` | `GlanceReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the `KeystoneService` registration, the DB credential, the Glance child and its backends | 5s gated, 10s registration or DB credential, 15s child |
-| 15 | `reconcilePlacement` | `PlacementReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the registration, the DB credential and the Placement child | 5s gated, 10s registration or DB credential, 15s child |
-| 16 | `reconcileBarbican` | `BarbicanReady` | `KeystoneReady`. Then its registration's `AccountReady`, its DB credential, and on a dedicated secret store the OpenBao instance serving (`WaitingForOpenBaoInstance`) | Projects the registration, the DB credential, the dedicated OpenBao instance, the secret store and the Barbican child | 5s gated, 10s registration or DB credential, 15s instance or child |
-| 17 | `reconcileOVN` | `OVNReady` | nothing | Reads the `OVNCentral` that `services.neutron.ovn.centralRef` names and mirrors its readiness. Writes nothing | 15s while the central is not usable |
-| 18 | `reconcileNeutron` | `NeutronReady` | `KeystoneReady`, `OVNReady`. Then the message bus delivered into its namespace, its registration's `AccountReady` (and the notifier's while Nova is set) and its DB credential | Delivers the bus, projects the registrations, the DB credential and the Neutron child | 5s gated, 15s bus or child, 10s registration or DB credential |
-| 19 | `reconcileCinder` | `CinderReady` | `KeystoneReady`. Then the bus, its registration's `AccountReady` and its DB credential | Delivers the bus, projects the registration, the DB credential, the `CinderBackend` and `CinderBackupBackend` satellites and the Cinder child | 5s gated, 15s bus or child, 10s registration or DB credential |
-| 20 | `reconcileNova` | `NovaReady` | `KeystoneReady`, `PlacementReady`. Then the bus, its registration's `AccountReady` and its two DB credentials | Delivers the bus and the endpoint CA bundle, projects the registration, the two DB credentials, the metadata shared secret and the Nova child, then the hypervisor operator's account when it is set | 5s gated, 15s bus or child, 10s registration or DB credential |
-| 21 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
-| 22 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
-| 23 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
+| 3 | `reconcileCertificateAuthority` | `CertificateAuthorityReady` | nothing | Creates the internal CA, or reads the CA certificate of the issuer `spec.certificateAuthority.issuerRef` names, and writes the trust bundle into every namespace the ControlPlane occupies. `True/ExternallyManaged` in External mode | 15s while an issuer, a certificate or an additional bundle is not ready |
+| 4 | `reconcileInfrastructure` | `InfrastructureReady` | nothing | Ensures the managed MariaDB, Memcached and RabbitMQ children | 15s while a child is not Ready |
+| 5 | `reconcileESOTenantStore` | `ESOTenantStoreReady` | nothing | Provisions ServiceAccount, client Certificate and the `SecretStore` `openbao-tenant-store` in every namespace the ControlPlane occupies, in External mode in its own alone. `True/StoreRefOverridden` when `spec.secretStoreRef` is set | 10s while a store is not Ready |
+| 6 | `reconcileDBCredentials` | `DBCredentialsReady` | the secret store, and in Dynamic mode the tenant onboarding a person runs (`setup-database-tenant.sh`) | Projects the DB-credential `ExternalSecret` of Keystone | 10s while it has not synced (`WaitingForDBCredentialSecret`) |
+| 7 | `reconcileAdminPassword` | `AdminPasswordReady` | the secret store | Projects the admin-password `ExternalSecret` | 10s while it has not synced |
+| 8 | `reconcileKeystone` | `KeystoneReady` | `InfrastructureReady` | Projects the Keystone child, with `spec.adoption` for an adopting ControlPlane | 5s gated, 15s while the child is not Ready |
+| 9 | `reconcileAdoption` | `AdoptionReady` | nothing in External mode, `KeystoneReady` in Managed mode | Without `services.keystone.adoption` reports `True/NotAdopting`. In External mode runs the attach check; in Managed mode follows the adopted Keystone child, runs the stop check and moves the admin password into OpenBao | 10s while a check or the takeover runs; a failed attach check runs again after 5m, a failed stop check after 30s |
+| 10 | `reconcileDatabaseMove` | `DatabaseMoveReady` | no condition. It reads the Keystone child itself | Without `services.keystone.adoption.databaseMove` and without a move status reports `True/NotMoving`. Otherwise runs the prerequisites check, the seed and the channel check, and after `cutover: Proceed` the freeze, the catch-up or copy, and the switch of the Keystone child to `spec.database.clusterRef`; on a revert removes the channel | 10s while a Job runs; the channel check every 5m at `ReadyForCutover`; a failed check runs again after 1m; a failed cutover Job stays until `cutover` returns to `Hold` |
+| 11 | `reconcileHorizon` | `HorizonReady` | `KeystoneReady` | Projects the Horizon child | 5s gated, 15s child |
+| 12 | `reconcileKORC` | `KORCReady` | no condition. The admin-password Secret, and the Keystone CA bundle when one is referenced | Writes the password-based `clouds.yaml`, has K-ORC mint the admin `ApplicationCredential`, and drives a re-mint | 10s |
+| 13 | `reconcileAdminCredential` | `AdminCredentialReady` | `KORCReady` | Assembles the credential Secret, pushes it to OpenBao and waits until `k-orc-clouds-yaml` carries it | 10s |
+| 14 | `reconcileCatalog` | `CatalogReady` | `AdminCredentialReady` | Managed mode: registers the identity `Service`, its public `Endpoint` and the adopted `Region`. External mode: imports the catalog. An adopting ControlPlane in Managed mode keeps the imports until `adoption.catalogManagement` is `Managed`, then promotes them to managed CRs | 10s |
+| 15 | `reconcileGlance` | `GlanceReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the `KeystoneService` registration, the DB credential, the Glance child and its backends | 5s gated, 10s registration or DB credential, 15s child |
+| 16 | `reconcilePlacement` | `PlacementReady` | `KeystoneReady`. Then its registration's `AccountReady` and its DB credential | Projects the registration, the DB credential and the Placement child | 5s gated, 10s registration or DB credential, 15s child |
+| 17 | `reconcileBarbican` | `BarbicanReady` | `KeystoneReady`. Then its registration's `AccountReady`, its DB credential, and on a dedicated secret store the OpenBao instance serving (`WaitingForOpenBaoInstance`) | Projects the registration, the DB credential, the dedicated OpenBao instance, the secret store and the Barbican child | 5s gated, 10s registration or DB credential, 15s instance or child |
+| 18 | `reconcileOVN` | `OVNReady` | nothing | Reads the `OVNCentral` that `services.neutron.ovn.centralRef` names and mirrors its readiness. Writes nothing | 15s while the central is not usable |
+| 19 | `reconcileNeutron` | `NeutronReady` | `KeystoneReady`, `OVNReady`. Then the message bus delivered into its namespace, its registration's `AccountReady` (and the notifier's while Nova is set) and its DB credential | Delivers the bus, projects the registrations, the DB credential and the Neutron child | 5s gated, 15s bus or child, 10s registration or DB credential |
+| 20 | `reconcileCinder` | `CinderReady` | `KeystoneReady`. Then the bus, its registration's `AccountReady` and its DB credential | Delivers the bus, projects the registration, the DB credential, the `CinderBackend` and `CinderBackupBackend` satellites and the Cinder child | 5s gated, 15s bus or child, 10s registration or DB credential |
+| 21 | `reconcileNova` | `NovaReady` | `KeystoneReady`, `PlacementReady`. Then the bus, its registration's `AccountReady` and its two DB credentials | Delivers the bus and the endpoint CA bundle, projects the registration, the two DB credentials, the metadata shared secret and the Nova child, then the hypervisor operator's account when it is set | 5s gated, 15s bus or child, 10s registration or DB credential |
+| 22 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
+| 23 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
+| 24 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -508,9 +511,9 @@ The chain runs in **two phases** over the shared scaffolding in
 uses). Every step is a `commonreconcile.Step`, and the whole table is driven by
 one `commonreconcile.RunPipeline` call:
 
-**Phase 1 — the blocking prefix.** Sizing → Namespaces → Infrastructure →
-ESOTenantStore → DBCredentials → AdminPassword → Keystone run as seven named, short-circuiting
-`Step` entries. `RunPipeline` returns the pass at the **first non-zero result or
+**Phase 1 — the blocking prefix.** Sizing → Namespaces → CertificateAuthority →
+Infrastructure → ESOTenantStore → DBCredentials → AdminPassword → Keystone run as
+eight named, short-circuiting `Step` entries. `RunPipeline` returns the pass at the **first non-zero result or
 error**, because each step genuinely feeds the next — a later step applying
 before its predecessor converged would fail or wedge. Each named step is wrapped
 in `instrumenter.Instrument` (see
@@ -553,6 +556,12 @@ so a namespace the control plane does not own can never park DBCredentials,
 AdminPassword and Keystone behind it. NamespaceAssignments carries no gate and
 only reads (see [reconcileNamespaceAssignments](#reconcilenamespaceassignments)).
 
+One unnamed entry follows the sixteen members. It runs without instrumentation,
+sets no condition and calls no API. It requeues the pass for the moment the next
+replaced trust anchor leaves the bundle, up to 24 hours ahead.
+`reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
+that requeues ends the pass there.
+
 ```go
 pipeline := []commonreconcile.Step{
     {Name: "Sizing", Fn: func(ctx context.Context) (ctrl.Result, error) {
@@ -560,6 +569,9 @@ pipeline := []commonreconcile.Step{
     }},
     {Name: "Namespaces", Fn: func(ctx context.Context) (ctrl.Result, error) {
         return r.reconcileNamespaces(ctx, &cp)
+    }},
+    {Name: "CertificateAuthority", Fn: func(ctx context.Context) (ctrl.Result, error) {
+        return r.reconcileCertificateAuthority(ctx, &cp)
     }},
     // ... Infrastructure, ESOTenantStore, DBCredentials, AdminPassword, Keystone
     //     — the blocking prefix, each short-circuiting via RunPipeline.
@@ -573,6 +585,7 @@ pipeline := []commonreconcile.Step{
                 // KORC, AdminCredential, Catalog, Glance, Placement,
                 // Barbican, OVN, Neutron, Cinder, Nova, ServiceAccounts,
                 // RegistrationTenantStores, NamespaceAssignments
+                {Fn: /* the requeue for the next anchor retirement */},
             })
     }},
 }
@@ -660,7 +673,7 @@ The aggregated sub-condition types (the source-of-truth `subConditionTypes`
 slice in `controlplane_controller.go`) are:
 
 ```text
-SizingReady, NamespacesReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, KeystoneReady, HorizonReady, GlanceReady, PlacementReady, BarbicanReady, OVNReady, NeutronReady, CinderReady, NovaReady, KORCReady, AdminCredentialReady, AdminPasswordReady, CatalogReady, ServiceAccountsReady, RegistrationTenantStoresReady, NamespaceAssignmentsReady, AdoptionReady, DatabaseMoveReady
+SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, KeystoneReady, HorizonReady, GlanceReady, PlacementReady, BarbicanReady, OVNReady, NeutronReady, CinderReady, NovaReady, KORCReady, AdminCredentialReady, AdminPasswordReady, CatalogReady, ServiceAccountsReady, RegistrationTenantStoresReady, NamespaceAssignmentsReady, AdoptionReady, DatabaseMoveReady
 ```
 
 `AdoptionReady` is `True/NotAdopting` on a ControlPlane without
@@ -5291,6 +5304,7 @@ The `condition_type` label is resolved from the package-private
 | --- | --- |
 | `Sizing` | `SizingReady` |
 | `Namespaces` | `NamespacesReady` |
+| `CertificateAuthority` | `CertificateAuthorityReady` |
 | `Infrastructure` | `InfrastructureReady` |
 | `ESOTenantStore` | `ESOTenantStoreReady` |
 | `DBCredentials` | `DBCredentialsReady` |

@@ -246,6 +246,9 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 				// children are written with.
 				Resolver: mcMgr,
 			}
+			if err := wireTestCertificateAuthority(t, mgr, r); err != nil {
+				return err
+			}
 			// In production the KeystoneService controller registers the
 			// spec.controlPlaneRef index reconcileRegistrationTenantStores lists
 			// registrations through. That controller does not run here.
@@ -355,6 +358,8 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 	dbCredKey := client.ObjectKey{Namespace: mcKeystoneNamespace, Name: dbCredentialSecretName(cp)}
 	dbCredCertKey := client.ObjectKey{Namespace: mcKeystoneNamespace, Name: dbCredentialClientCertName(cp)}
 	adminPasswordKey := client.ObjectKey{Namespace: mcKeystoneNamespace, Name: adminPasswordSecretName(cp)}
+	trustBundleKey := client.ObjectKey{Namespace: mcKeystoneNamespace, Name: trustBundleSecretName(cp)}
+	internalCAKey := client.ObjectKey{Namespace: mcKeystoneNamespace, Name: internalCAName(cp)}
 	// The object the three placed BUS CONSUMERS take with them that no other
 	// service has: the shared bus, delivered as a Secret on the cluster each of them
 	// runs on, under a name of its own. Each is asserted in its own subtest and
@@ -427,6 +432,26 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			"the operator records that it owns the namespace it created")
 		mcEventuallyExists(t, ctx, mgmtClient, client.ObjectKey{Name: mcKeystoneNamespace},
 			&corev1.Namespace{}, "service namespace")
+
+		// --- The trust bundle and the copy of the internal CA with its Issuer are
+		// written where the workloads of the namespace run: on the target, and not
+		// into the namespace of the same name on the management cluster.
+		waitForControlPlaneCondition(t, ctx, mgmtClient, cpKey,
+			conditionTypeCertificateAuthorityReady, metav1.ConditionTrue, itEventuallyTimeout)
+		for _, placed := range []struct {
+			key  client.ObjectKey
+			obj  client.Object
+			what string
+		}{
+			{trustBundleKey, &corev1.Secret{}, "trust bundle Secret"},
+			{internalCAKey, &corev1.Secret{}, "internal CA Secret"},
+			{internalCAKey, certManagerObject(issuerGVK, "", ""), "internal CA Issuer"},
+		} {
+			mcExpectRemoteClaim(t, ctx, targetClient, placed.key, placed.obj, placed.what, cp)
+			mcExpectAbsent(t, ctx, mgmtClient, placed.key, placed.obj, placed.what)
+		}
+		mcEventuallyExists(t, ctx, mgmtClient, client.ObjectKey{Namespace: mcNamespace, Name: internalCAName(cp)},
+			&corev1.Secret{}, "internal CA Secret of the ControlPlane's own namespace")
 
 		// --- The backing services land on the target and nowhere else. They are
 		// simulated Ready there too: the pipeline short-circuits at Infrastructure

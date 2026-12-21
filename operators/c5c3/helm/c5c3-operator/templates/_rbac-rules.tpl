@@ -147,12 +147,21 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - cert-manager.io
   resources:
   - certificates
+  - issuers
   verbs:
   - create
   - delete
   - get
   - list
   - update
+  - watch
+- apiGroups:
+  - cert-manager.io
+  resources:
+  - clusterissuers
+  verbs:
+  - get
+  - list
   - watch
 - apiGroups:
   - cinder.openstack.c5c3.io

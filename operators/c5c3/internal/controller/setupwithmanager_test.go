@@ -245,6 +245,24 @@ func TestControlPlaneSecretNameExtractor_AdoptionInputs(t *testing.T) {
 		"kolla-admin", "kolla-fernet-keys", "cp-keystone-admin-credentials"))
 }
 
+// TestControlPlaneSecretNameExtractor_IndexesAdditionalTrustBundles indexes the
+// Secrets merged into the trust bundle, so a rotated one is distributed at watch
+// latency.
+func TestControlPlaneSecretNameExtractor_IndexesAdditionalTrustBundles(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	cp := mapperControlPlane("cp", "default", "keystone-admin")
+	cp.Spec.CertificateAuthority = &c5c3v1alpha1.CertificateAuthoritySpec{
+		AdditionalTrustBundleSecretRefs: []commonv1.SecretRefSpec{
+			{Name: "corporate-ca", Key: "ca.crt"},
+			{Name: "corporate-ca", Key: "previous.crt"},
+			{Name: "partner-ca"},
+		},
+	}
+
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", "corporate-ca", "partner-ca"))
+}
+
 func TestControlPlaneSecretNameExtractor_WrongTypeReturnsNil(t *testing.T) {
 	g := NewGomegaWithT(t)
 
