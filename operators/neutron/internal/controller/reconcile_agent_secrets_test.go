@@ -6,6 +6,8 @@ package controller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -20,7 +22,9 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -61,12 +65,12 @@ func TestReconcileAgentSecrets_NoOptionalBlocksIsAvailable(t *testing.T) {
 	cr := validAgent()
 	r := newAgentTestReconciler(cr)
 
-	res, digest, sharedSecretDigest, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(BeEmpty())
-	g.Expect(sharedSecretDigest).To(BeEmpty())
+	g.Expect(values.transportDigest).To(BeEmpty())
+	g.Expect(values.sharedSecretDigest).To(BeEmpty())
 
 	cond := agentCondition(cr, "SecretsReady")
 	g.Expect(cond).NotTo(BeNil())
@@ -116,11 +120,11 @@ func TestReconcileAgentSecrets_WaitsForTheNovaSharedSecret(t *testing.T) {
 			}
 			r := newAgentTestReconciler(objs...)
 
-			res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+			res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(values.transportDigest).To(BeEmpty())
 
 			cond := agentCondition(cr, "SecretsReady")
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -141,7 +145,7 @@ func TestReconcileAgentSecrets_EmptyKeyFallsBackToTheDefault(t *testing.T) {
 	}
 	r := newAgentTestReconciler(cr, secret)
 
-	res, _, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -164,11 +168,11 @@ func TestReconcileAgentSecrets_SharedSecretDigest(t *testing.T) {
 	}
 	r := newAgentTestReconciler(cr, secret)
 
-	res, _, sharedSecretDigest, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(sharedSecretDigest).To(Equal(secrets.AdminPasswordDigest("s3cr3t")))
+	g.Expect(values.sharedSecretDigest).To(Equal(secrets.AdminPasswordDigest("s3cr3t")))
 }
 
 // A broker that has not published its default user yet holds the pipeline under
@@ -180,11 +184,11 @@ func TestReconcileAgentSecrets_WaitsForTheTransportURL(t *testing.T) {
 	cr := withManagedMessaging()
 	r := newAgentTestReconciler(cr, rabbitmqCluster(testRabbitmqClusterName, testNamespace))
 
-	res, digest, _, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(values.transportDigest).To(BeEmpty())
 
 	cond := agentCondition(cr, "SecretsReady")
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -210,11 +214,11 @@ func TestReconcileAgentSecrets_DigestFromBothMessagingModes(t *testing.T) {
 		g.Expect(simulators.SimulateRabbitmqClusterReady(ctx, c,
 			client.ObjectKeyFromObject(cluster), testRabbitmqUserSecret)).To(Succeed())
 
-		res, digest, _, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
+		res, values, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
-		g.Expect(digest).NotTo(BeEmpty())
+		g.Expect(values.transportDigest).NotTo(BeEmpty())
 		g.Expect(agentCondition(cr, "SecretsReady").Reason).To(Equal("SecretsAvailable"))
 
 		var derived corev1.Secret
@@ -222,9 +226,9 @@ func TestReconcileAgentSecrets_DigestFromBothMessagingModes(t *testing.T) {
 		g.Expect(r.Get(ctx, key, &derived)).To(Succeed())
 		g.Expect(string(derived.Data[commonv1.DefaultTransportURLSecretKey])).To(HavePrefix("rabbit://"))
 
-		_, second, _, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
+		_, second, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(second).To(Equal(digest), "an unchanged credential must not roll the pods")
+		g.Expect(second.transportDigest).To(Equal(values.transportDigest), "an unchanged credential must not roll the pods")
 	})
 
 	t.Run("brownfield", func(t *testing.T) {
@@ -241,11 +245,11 @@ func TestReconcileAgentSecrets_DigestFromBothMessagingModes(t *testing.T) {
 		}
 		r := newAgentTestReconciler(cr, upstream)
 
-		res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+		res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
-		g.Expect(digest).NotTo(BeEmpty())
+		g.Expect(values.transportDigest).NotTo(BeEmpty())
 	})
 }
 
@@ -268,11 +272,11 @@ func TestReconcileAgentSecrets_FlowErrorPropagates(t *testing.T) {
 		}).Build()
 	r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-	res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(err).To(MatchError(ContainSubstring("reading RabbitmqCluster " + testNamespace + "/" + testRabbitmqClusterName)))
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(values.transportDigest).To(BeEmpty())
 	g.Expect(agentCondition(cr, "SecretsReady")).To(BeNil(),
 		"the shared flow reports its waits, not its backend failures")
 }
@@ -295,11 +299,11 @@ func TestReconcileAgentSecrets_SharedSecretGateErrorPropagates(t *testing.T) {
 		}).Build()
 	r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-	res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(apierrors.IsServiceUnavailable(err)).To(BeTrue())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(values.transportDigest).To(BeEmpty())
 }
 
 // testAgentCASecretName is the Secret holding the bundle the agent verifies the
@@ -348,11 +352,11 @@ func TestReconcileAgentSecrets_WaitsForTheNovaMetadataCA(t *testing.T) {
 			}
 			r := newAgentTestReconciler(objs...)
 
-			res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+			res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(values.transportDigest).To(BeEmpty())
 
 			cond := agentCondition(cr, "SecretsReady")
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -374,7 +378,7 @@ func TestReconcileAgentSecrets_CAEmptyKeyGatesOnCACrt(t *testing.T) {
 	}
 	r := newAgentTestReconciler(cr, shared, ca)
 
-	res, _, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -400,11 +404,11 @@ func TestReconcileAgentSecrets_CAGateErrorPropagates(t *testing.T) {
 		}).Build()
 	r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-	res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(apierrors.IsServiceUnavailable(err)).To(BeTrue())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(values.transportDigest).To(BeEmpty())
 }
 
 // testAgentMessagingCASecretName is the Secret holding the bundle the agent
@@ -461,11 +465,11 @@ func TestReconcileAgentSecrets_WaitsForTheMessagingCA(t *testing.T) {
 			}
 			r := newAgentTestReconciler(objs...)
 
-			res, digest, _, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
+			res, values, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(values.transportDigest).To(BeEmpty())
 
 			cond := agentCondition(cr, "SecretsReady")
 			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
@@ -491,11 +495,11 @@ func TestReconcileAgentSecrets_MessagingCAEmptyKeyGatesOnCACrt(t *testing.T) {
 	}
 	r := newAgentTestReconciler(cr, upstream, ca)
 
-	res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).NotTo(BeEmpty())
+	g.Expect(values.transportDigest).NotTo(BeEmpty())
 	g.Expect(agentCondition(cr, "SecretsReady").Reason).To(Equal("SecretsAvailable"))
 	g.Expect(rabbitmqCAKey(*agentMessagingCARef(cr))).To(Equal("ca.crt"))
 }
@@ -519,9 +523,60 @@ func TestReconcileAgentSecrets_MessagingCAGateErrorPropagates(t *testing.T) {
 		}).Build()
 	r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 
-	res, digest, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
 
 	g.Expect(apierrors.IsServiceUnavailable(err)).To(BeTrue())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(values.transportDigest).To(BeEmpty())
+}
+
+// deliveredSecret is the Secret spec.novaMetadata.sharedSecretRef of
+// withNovaMetadata names, as the ControlPlane delivers it. A nil bundle leaves
+// the trust bundle key out.
+func deliveredSecret(bundle []byte) *corev1.Secret {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testAgentSharedSecretName, Namespace: testNamespace},
+		Data:       map[string][]byte{"shared_secret": []byte("s3cr3t")},
+	}
+	if bundle != nil {
+		secret.Data[neutronv1alpha1.MetadataAgentTrustBundleKey] = bundle
+	}
+	return secret
+}
+
+func TestReconcileAgentSecrets_ReadsTheDeliveredKey(t *testing.T) {
+	_, bundle := testutil.TLSServer(t)
+	sum := sha256.Sum256(bundle)
+	for _, tc := range []struct {
+		name   string
+		cr     *neutronv1alpha1.NeutronMetadataAgent
+		bundle []byte
+		want   *commontls.TrustBundle
+	}{
+		{
+			name:   "a bundle beside the shared secret",
+			cr:     withNovaMetadata("shared_secret"),
+			bundle: bundle,
+			want: &commontls.TrustBundle{
+				SecretName: testAgentSharedSecretName,
+				Key:        neutronv1alpha1.MetadataAgentTrustBundleKey,
+				Hash:       hex.EncodeToString(sum[:]),
+			},
+		},
+		{name: "no key", cr: withNovaMetadata("shared_secret")},
+		{name: "an empty key", cr: withNovaMetadata("shared_secret"), bundle: []byte{}},
+		{name: "an agent without sharedSecretRef", cr: validAgent(), bundle: bundle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			r := newAgentTestReconciler(tc.cr, deliveredSecret(tc.bundle))
+
+			res, values, err := r.reconcileAgentSecrets(t.Context(), r.Client, tc.cr)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.IsZero()).To(BeTrue())
+			g.Expect(values.trustBundle).To(Equal(tc.want))
+			g.Expect(agentCondition(tc.cr, "SecretsReady").Status).To(Equal(metav1.ConditionTrue))
+		})
+	}
 }

@@ -152,10 +152,10 @@ done
 // nodes and mirrors its node counters into status.
 func (r *NeutronMetadataAgentReconciler) reconcileDaemonSet(ctx context.Context, children client.Client,
 	cr *neutronv1alpha1.NeutronMetadataAgent, chassis resolvedChassis,
-	configMapName, transportDigest, sharedSecretDigest string,
+	configMapName string, values agentSecretValues,
 ) (ctrl.Result, error) {
 	live, ready, err := deployment.EnsureDaemonSet(ctx, children, r.Scheme, cr,
-		buildAgentDaemonSet(cr, chassis, configMapName, transportDigest, sharedSecretDigest))
+		buildAgentDaemonSet(cr, chassis, configMapName, values))
 	if err != nil {
 		err = fmt.Errorf("ensuring metadata-agent DaemonSet: %w", err)
 		agentSkeleton.MarkFailed(cr, conditionTypeDaemonSetReady, conditionReasonDaemonSetError, err)
@@ -202,19 +202,20 @@ func (r *NeutronMetadataAgentReconciler) reconcileDaemonSet(ctx context.Context,
 // serving the proxies it already created, and restarting it would drop them for
 // the fault the readiness probe already reports.
 func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resolvedChassis,
-	configMapName, transportDigest, sharedSecretDigest string,
+	configMapName string, values agentSecretValues,
 ) *appsv1.DaemonSet {
 	image := cr.Spec.Image.Reference()
 	pullPolicy := cr.Spec.Image.EffectivePullPolicy()
 	resources := effectiveAgentResources(cr)
 
 	podAnnotations := map[string]string{}
-	if transportDigest != "" {
-		podAnnotations[transportURLHashAnnotation] = transportDigest
+	if values.transportDigest != "" {
+		podAnnotations[transportURLHashAnnotation] = values.transportDigest
 	}
-	if sharedSecretDigest != "" {
-		podAnnotations[metadataSecretHashAnnotation] = sharedSecretDigest
+	if values.sharedSecretDigest != "" {
+		podAnnotations[metadataSecretHashAnnotation] = values.sharedSecretDigest
 	}
+	podAnnotations = values.trustBundle.PodAnnotations(podAnnotations)
 	if len(podAnnotations) == 0 {
 		podAnnotations = nil
 	}
@@ -339,7 +340,7 @@ func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resol
 		volumes = append(volumes, caVol)
 	}
 
-	return deployment.BuildDaemonSet(deployment.DaemonSetParams{
+	ds := deployment.BuildDaemonSet(deployment.DaemonSetParams{
 		Namespace:      cr.Namespace,
 		Name:           agentDaemonSetName(cr),
 		Labels:         naming.ComponentLabels(metadataAgentAppName, cr.Name, metadataAgentComponent),
@@ -361,6 +362,10 @@ func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resol
 		Containers:     containers,
 		Volumes:        volumes,
 	})
+	// spec.novaMetadata.caBundleSecretRef keeps its own file: the agent passes
+	// auth_ca_cert to the metadata call, which wins over the variables.
+	values.trustBundle.ApplyToPodSpec(&ds.Spec.Template.Spec)
+	return ds
 }
 
 // agentSecurityContext is the posture of the agent container: the privileged
