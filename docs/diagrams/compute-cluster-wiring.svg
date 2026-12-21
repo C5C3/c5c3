@@ -53,7 +53,7 @@
 <path d="M88 996 H482 L498 1012 V1044 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="482,996 482,1012 498,1012" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="293" y="1028.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-remote-compute-config</text>
-<text x="88" y="1071.2" font-size="20" font-weight="400" fill="#55606E">written by the nova-operator; endpoint-ca.crt with a bundle</text>
+<text x="88" y="1071.2" font-size="20" font-weight="400" fill="#55606E">written by the nova-operator; trust-bundle.crt, and endpoint-ca.crt with a bundle</text>
 <text x="88" y="1097.2" font-size="20" font-weight="400" fill="#55606E">public Keystone URL, public catalog rows, the external bus URL</text>
 <polyline points="148,914 148,985.5" fill="none" stroke="#B0387F" stroke-width="3"/>
 <polygon points="148,996 140.8,981 155.2,981" fill="#B0387F"/>
@@ -67,7 +67,7 @@
 <polyline points="392,1236 392,1252 408,1252" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="248" y="1268.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-compute-config</text>
 <text x="88" y="1311.2" font-size="20" font-weight="400" fill="#55606E">written by the nova-operator</text>
-<text x="88" y="1337.2" font-size="20" font-weight="400" fill="#55606E">in-cluster addresses; key metadata_proxy_shared_secret</text>
+<text x="88" y="1337.2" font-size="20" font-weight="400" fill="#55606E">in-cluster addresses; keys metadata_proxy_shared_secret, trust-bundle.crt</text>
 <path d="M88 1516 H262 L278 1532 V1564 H88 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="262,1516 262,1532 278,1532" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="183" y="1548.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{central}-client</text>
@@ -75,7 +75,7 @@
 <path d="M1000 996 H1304 L1320 1012 V1044 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1304,996 1304,1012 1320,1012" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1160" y="1028.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-compute-config</text>
-<text x="1000" y="1071.2" font-size="20" font-weight="400" fill="#55606E">the mirror; endpoint-ca.crt with a bundle</text>
+<text x="1000" y="1071.2" font-size="20" font-weight="400" fill="#55606E">the mirror; trust-bundle.crt, and endpoint-ca.crt with a bundle</text>
 <text x="1000" y="1097.2" font-size="20" font-weight="400" fill="#55606E">label nova.openstack.c5c3.io/compute-config-mirror</text>
 <path d="M1000 1126 H1414 L1430 1142 V1174 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1414,1126 1414,1142 1430,1142" fill="none" stroke="#B0387F" stroke-width="2"/>
@@ -84,7 +84,7 @@
 <path d="M1000 1236 H1384 L1400 1252 V1284 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1384,1236 1384,1252 1400,1252" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1200" y="1268.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{cp}-nova-metadata-agent-secret</text>
-<text x="1000" y="1311.2" font-size="20" font-weight="400" fill="#55606E">key shared_secret</text>
+<text x="1000" y="1311.2" font-size="20" font-weight="400" fill="#55606E">keys shared_secret, trust-bundle.crt</text>
 <text x="1000" y="1337.2" font-size="20" font-weight="400" fill="#55606E">label neutron.openstack.c5c3.io/metadata-shared-secret-mirror</text>
 <path d="M1000 1386 H1134 L1150 1402 V1434 H1000 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1134,1386 1134,1402 1150,1402" fill="none" stroke="#B0387F" stroke-width="2"/>
@@ -104,7 +104,7 @@
 <text x="534" y="1139.2" font-size="20" font-weight="400" fill="#8A2B63">copied by the c5c3-operator</text>
 <polyline points="408,1260 989.5,1260" fill="none" stroke="#B0387F" stroke-width="3"/>
 <polygon points="1000,1260 985,1267.2 985,1252.8" fill="#B0387F"/>
-<text x="424" y="1249.2" font-size="20" font-weight="400" fill="#8A2B63">one key, copied by the c5c3-operator</text>
+<text x="424" y="1249.2" font-size="20" font-weight="400" fill="#8A2B63">two keys, copied by the c5c3-operator</text>
 <polyline points="278,1540 989.5,1540" fill="none" stroke="#B0387F" stroke-width="3"/>
 <polygon points="1000,1540 985,1547.2 985,1532.8" fill="#B0387F"/>
 <text x="294" y="1529.2" font-size="20" font-weight="400" fill="#8A2B63">copied by the ovn-operator</text>

@@ -10,7 +10,7 @@
 <rect x="240" y="150" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="186.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Secrets</text>
 <text x="530" y="172.2" font-size="20" font-weight="400" fill="#55606E">sets SecretsReady</text>
-<text x="530" y="198.2" font-size="20" font-weight="400" fill="#55606E">hands on authTokenDigest</text>
+<text x="530" y="198.2" font-size="20" font-weight="400" fill="#55606E">hands on authTokenDigest and the trust bundle</text>
 <polyline points="375,206 375,231.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,242 367.8,227 382.2,227" fill="#3A4452"/>
 <rect x="240" y="242" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -48,7 +48,7 @@
 <rect x="240" y="757" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="793.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
 <text x="530" y="766.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
-<text x="530" y="792.2" font-size="20" font-weight="400" fill="#55606E">reads the two digests</text>
+<text x="530" y="792.2" font-size="20" font-weight="400" fill="#55606E">reads the two digests and the trust bundle</text>
 <text x="530" y="818.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
 <polyline points="375,813 375,849.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,860 367.8,845 382.2,845" fill="#3A4452"/>
