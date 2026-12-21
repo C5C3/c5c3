@@ -240,7 +240,7 @@ func TestBuildNovaComputeDaemonSet_EndpointCA(t *testing.T) {
 	const volume = "endpoint-ca"
 	build := func(cr *novav1alpha1.NovaCompute) corev1.PodSpec {
 		return buildNovaComputeDaemonSet(cr, pinNovaComputeImage(), testContract, pinNovaComputeConfigMap,
-			pinNovaComputeHash, novaComputeAffinity(cr, nil, nil)).Spec.Template.Spec
+			pinNovaComputeHash, novaComputeAffinity(cr, nil, nil), nil).Spec.Template.Spec
 	}
 	mountsOf := func(c corev1.Container) []corev1.VolumeMount {
 		var found []corev1.VolumeMount
@@ -473,7 +473,7 @@ func TestBuildNovaComputeDaemonSet_Resources(t *testing.T) {
 			cr.Spec.Resources = tc.resources
 
 			pod := buildNovaComputeDaemonSet(cr, pinNovaComputeImage(), testContract, pinNovaComputeConfigMap,
-				pinNovaComputeHash, novaComputeAffinity(cr, nil, nil)).Spec.Template.Spec
+				pinNovaComputeHash, novaComputeAffinity(cr, nil, nil), nil).Spec.Template.Spec
 			want := effectiveNovaComputeResources(cr)
 			g.Expect(novaComputeContainerResources(pod)).To(Equal(map[string]corev1.ResourceRequirements{
 				"create-instances-dir": want,
@@ -492,7 +492,7 @@ func TestBuildNovaComputeDaemonSet_Resources(t *testing.T) {
 func TestBuildNovaComputeDaemonSet_CreateInstancesDir(t *testing.T) {
 	render := func(cr *novav1alpha1.NovaCompute) corev1.PodSpec {
 		return buildNovaComputeDaemonSet(cr, pinNovaComputeImage(), testContract, pinNovaComputeConfigMap,
-			pinNovaComputeHash, novaComputeAffinity(validNovaCompute(), nil, nil)).Spec.Template.Spec
+			pinNovaComputeHash, novaComputeAffinity(validNovaCompute(), nil, nil), nil).Spec.Template.Spec
 	}
 
 	t.Run("it runs first, as root with DAC_OVERRIDE alone, on the state directory", func(t *testing.T) {
@@ -543,7 +543,7 @@ func TestBuildNovaComputeDaemonSet_CreateInstancesDir(t *testing.T) {
 func TestBuildNovaComputeDaemonSet_SeedComputeID(t *testing.T) {
 	g := NewGomegaWithT(t)
 	pod := buildNovaComputeDaemonSet(validNovaCompute(), pinNovaComputeImage(), testContract, pinNovaComputeConfigMap,
-		pinNovaComputeHash, nil).Spec.Template.Spec
+		pinNovaComputeHash, nil, nil).Spec.Template.Spec
 
 	c := pod.InitContainers[1]
 	g.Expect(c.Name).To(Equal("seed-compute-id"))
@@ -658,7 +658,7 @@ func TestBuildNovaComputeDaemonSet_ImagePullPolicy(t *testing.T) {
 			tc.mutate(&image)
 
 			pod := buildNovaComputeDaemonSet(validNovaCompute(), image, testContract, pinNovaComputeConfigMap,
-				pinNovaComputeHash, nil).Spec.Template.Spec
+				pinNovaComputeHash, nil, nil).Spec.Template.Spec
 			g.Expect(novaComputePullPolicies(pod)).To(Equal(map[string]corev1.PullPolicy{
 				"create-instances-dir": tc.want,
 				"seed-compute-id":      tc.want,

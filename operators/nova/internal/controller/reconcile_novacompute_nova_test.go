@@ -101,7 +101,7 @@ func TestReconcileNovaComputeNova_Resolves(t *testing.T) {
 	g.Expect(pass.image.Reference()).To(Equal("ghcr.io/c5c3/nova-compute:2026.1"))
 	// spec.image is nil: the default image names no pullPolicy, so its tag
 	// resolves to Always on every container of the pool's pod.
-	pod := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pinNovaComputeConfigMap, pinNovaComputeHash, nil).Spec.Template.Spec
+	pod := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pinNovaComputeConfigMap, pinNovaComputeHash, nil, nil).Spec.Template.Spec
 	g.Expect(novaComputePullPolicies(pod)).To(Equal(map[string]corev1.PullPolicy{
 		"create-instances-dir": corev1.PullAlways,
 		"seed-compute-id":      corev1.PullAlways,
@@ -151,7 +151,7 @@ func TestReconcileNovaComputeNova_SpecImageDigestPullPolicy(t *testing.T) {
 	_, err := r.reconcileNovaComputeNova(context.Background(), cr, pass)
 
 	g.Expect(err).NotTo(HaveOccurred())
-	pod := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pinNovaComputeConfigMap, pinNovaComputeHash, nil).Spec.Template.Spec
+	pod := buildNovaComputeDaemonSet(cr, pass.image, pass.secretName, pinNovaComputeConfigMap, pinNovaComputeHash, nil, nil).Spec.Template.Spec
 	g.Expect(novaComputePullPolicies(pod)).To(Equal(map[string]corev1.PullPolicy{
 		"create-instances-dir": corev1.PullIfNotPresent,
 		"seed-compute-id":      corev1.PullIfNotPresent,

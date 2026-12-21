@@ -1166,7 +1166,7 @@ func TestPinNovaComputeDaemonSet(t *testing.T) {
 			g := NewWithT(t)
 
 			got, err := yaml.Marshal(buildNovaComputeDaemonSet(tc.cr(), pinNovaComputeImage(),
-				testContract, pinNovaComputeConfigMap, pinNovaComputeHash, tc.affinity))
+				testContract, pinNovaComputeConfigMap, pinNovaComputeHash, tc.affinity, nil))
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),

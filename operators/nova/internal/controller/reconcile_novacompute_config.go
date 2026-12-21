@@ -26,6 +26,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
 
@@ -71,7 +72,7 @@ const novaComputeConfigHashAnnotation = "nova.openstack.c5c3.io/compute-config-h
 // reconcileNovaComputeConfig renders the pool's compute-pool.conf into an
 // immutable ConfigMap on the children cluster, hashes the compute contract the
 // pods mount beside it, together with the pool's own endpoint CA bundle while it
-// names one, and sets ConfigReady.
+// names one, notes the trust bundle the contract carries, and sets ConfigReady.
 //
 // The contract Secret is read in the CR's namespace on the children cluster:
 // the Nova publishes it there when the pool runs beside it, and the ControlPlane
@@ -172,6 +173,10 @@ func (r *NovaComputeReconciler) reconcileNovaComputeConfig(ctx context.Context, 
 
 	pass.configMapName = configMapName
 	pass.configHash = configHash
+	// configHash covers the key, so the bundle needs no hash of its own.
+	if len(secret.Data[trustBundleKey]) > 0 {
+		pass.trustBundle = &commontls.TrustBundle{SecretName: key.Name, Key: trustBundleKey}
+	}
 
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
 		Type:               conditionTypeConfigReady,
