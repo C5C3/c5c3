@@ -22,7 +22,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -686,16 +685,11 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 // renders from a Cinder, keyed by workload name. The tests that pin a contract
 // every pod has to honour iterate over it.
 func cinderWorkloadPodSpecs(o *cinderv1alpha1.Cinder) map[string]corev1.PodSpec {
-	return map[string]corev1.PodSpec{
-		"api":            buildCinderDeployment(o, workloadArtifacts(), workloadDigests{}, 0).Spec.Template.Spec,
-		"scheduler":      buildSchedulerDeployment(o, workloadArtifacts(), workloadDigests{}, testEgressPort, 0).Spec.Template.Spec,
-		"volume":         buildVolumeDeployment(o, testBackendProjection("nfs"), workloadArtifacts(), workloadDigests{}, testEgressPort).Spec.Template.Spec,
-		"service-remove": buildServiceRemoveJob(o, "nfs", workloadArtifacts()).Spec.Template.Spec,
-		"backup":         buildBackupDeployment(o, testBackupProjection(), nil, workloadArtifacts(), workloadDigests{}, testEgressPort).Spec.Template.Spec,
-		"db-purge":       dbPurgeCronJob(o, workloadArtifacts()).Spec.JobTemplate.Spec.Template.Spec,
-		"db-sync":        database.SyncJob(cinderJobSetParams(o, testConfigMapName)).Spec.Template.Spec,
-		"db-expand":      database.BuildJob(cinderJobSetParams(o, testConfigMapName), o.Spec.Image.Repository+":2026.2", "db-expand", nil, 4).Spec.Template.Spec,
+	specs := map[string]corev1.PodSpec{}
+	for name, tmpl := range cinderPodTemplates(o, nil) {
+		specs[name] = tmpl.Spec
 	}
+	return specs
 }
 
 // TestCinderWorkloads_ImagePullPolicy pins the pull policy of every container and init

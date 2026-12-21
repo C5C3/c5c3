@@ -157,7 +157,7 @@ func buildSchedulerDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts
 		ReadOnly:  true,
 	})
 
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      cinder.Namespace,
 		Name:           schedulerName(cinder),
 		Labels:         componentLabels(cinder, componentScheduler),
@@ -190,6 +190,8 @@ func buildSchedulerDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // amqpReadinessProbe returns the readiness probe of the three processes that

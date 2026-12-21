@@ -42,6 +42,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
@@ -133,9 +134,14 @@ type CinderReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe.
 	MaxConcurrentReconciles int
 
-	// HTTPClient is the health-check client seam. Production leaves it nil so the
-	// health check uses http.DefaultClient; tests inject a stub transport.
+	// HTTPClient is the health-check client seam. Production leaves it nil, and
+	// commonreconcile.HealthProbeDoer picks the client; tests inject a stub transport.
 	HTTPClient healthcheck.HTTPDoer
+
+	// TrustClients holds, per Cinder CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef names. The health check of an unplaced Cinder
+	// uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// apiReader is the management cluster's direct, uncached reader, set during
 	// SetupWithManager from mgr.GetAPIReader(). The database step reads the
@@ -406,6 +412,8 @@ type pipelineState struct {
 	authTokenDigest string
 	dsnDigest       string
 	transportDigest string
+	// trust is the bundle spec.trustBundleSecretRef names, nil without one.
+	trust *commontls.TrustBundle
 	// egressPort is the broker's TCP port the NetworkPolicy step opens.
 	egressPort int32
 	// backends are the projected volume backends and shareHosts the NFS exports
@@ -418,13 +426,14 @@ type pipelineState struct {
 	art configArtifacts
 }
 
-// digests bundles the three content digests the workload steps stamp into their
-// pod templates.
+// digests bundles the three content digests and the trust bundle the workload
+// steps stamp into their pod templates.
 func (s *pipelineState) digests() workloadDigests {
 	return workloadDigests{
 		dsn:       s.dsnDigest,
 		authToken: s.authTokenDigest,
 		transport: s.transportDigest,
+		trust:     s.trust,
 	}
 }
 
@@ -478,7 +487,7 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 ) []commonreconcile.Step {
 	return []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, state.authTokenDigest, err = r.reconcileSecrets(ctx, children, cinder)
+			res, state.authTokenDigest, state.trust, err = r.reconcileSecrets(ctx, children, cinder)
 			return res, err
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
@@ -642,8 +651,9 @@ func (r *CinderReconciler) reconcileParallelGroup(
 
 // reconcileDelete releases the Cinder finalizer through
 // database.FinalizeService, which tears down the MariaDB CRs this Cinder
-// controls in managed mode, then drops the per-CR metrics and the health-probe
-// cache so a CR recreated under the same name never serves a stale probe.
+// controls in managed mode, then drops the per-CR metrics, the health-probe
+// cache and the trust client, so a CR recreated under the same name never serves
+// a stale probe.
 func (r *CinderReconciler) reconcileDelete(ctx context.Context, children client.Client,
 	cinder *cinderv1alpha1.Cinder,
 ) (ctrl.Result, error) {
@@ -653,6 +663,7 @@ func (r *CinderReconciler) reconcileDelete(ctx context.Context, children client.
 		func() {
 			metrics.DeleteForCinder(cinder.Name, cinder.Namespace)
 			r.healthProbeCache.Evict(client.ObjectKeyFromObject(cinder))
+			r.TrustClients.Forget(client.ObjectKeyFromObject(cinder))
 		})
 }
 

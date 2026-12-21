@@ -23,7 +23,7 @@ func TestReconcileSecrets_StoreNotReady(t *testing.T) {
 	cinder := validCinder()
 	r := newCinderTestReconciler(cinder, notReadyClusterSecretStore(openBaoClusterStoreName))
 
-	res, digest, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
+	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -49,7 +49,7 @@ func TestReconcileSecrets_DBSecretMissingKeyWaits(t *testing.T) {
 		readyClusterSecretStore(openBaoClusterStoreName),
 		halfSynced, cinderServiceUserSecret("svc-pw"))
 
-	res, digest, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
+	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -74,7 +74,7 @@ func TestReconcileSecrets_ServiceUserKeyMissingWaits(t *testing.T) {
 		readyClusterSecretStore(openBaoClusterStoreName),
 		cinderDBSecret(), wrongKey)
 
-	res, digest, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
+	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -95,7 +95,7 @@ func TestReconcileSecrets_KeystoneFreeSkipsServiceUserGate(t *testing.T) {
 	r := newCinderTestReconciler(cinder,
 		readyClusterSecretStore(openBaoClusterStoreName), cinderDBSecret())
 
-	res, digest, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
+	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -113,7 +113,7 @@ func TestReconcileSecrets_AllPresentReturnsStableDigest(t *testing.T) {
 		readyClusterSecretStore(openBaoClusterStoreName),
 		cinderDBSecret(), cinderServiceUserSecret("svc-pw"))
 
-	res, digest, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
+	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -126,7 +126,7 @@ func TestReconcileSecrets_AllPresentReturnsStableDigest(t *testing.T) {
 
 	// A second pass returns the identical digest (no dependency on iteration
 	// order or wall-clock).
-	_, digest2, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
+	_, digest2, _, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(digest2).To(Equal(digest))
 }
@@ -163,7 +163,7 @@ func TestReconcileSecrets_NamespaceScopedRefusesClusterStore(t *testing.T) {
 		Build()
 	r := &CinderReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10), NamespaceScoped: true}
 
-	res, digest, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
+	res, digest, _, err := r.reconcileSecrets(context.Background(), r.Client, cinder)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))

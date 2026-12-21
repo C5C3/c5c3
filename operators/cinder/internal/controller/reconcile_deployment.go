@@ -23,6 +23,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
@@ -85,11 +86,14 @@ const (
 // workloadDigests are the content digests the credential steps return, stamped
 // into the pod templates so a rotated database credential, service-user password
 // or broker credential rolls the pods. Each is empty on the requeue and error
-// paths upstream, where no derived Secret was materialised.
+// paths upstream, where no derived Secret was materialised. trust is the bundle
+// every container mounts, nil for a Cinder that names none; its hash is stamped
+// like the digests.
 type workloadDigests struct {
 	dsn       string
 	authToken string
 	transport string
+	trust     *commontls.TrustBundle
 }
 
 // commonLabels returns the standard Kubernetes labels applied to all resources
@@ -271,7 +275,7 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 ) *appsv1.Deployment {
 	volumes, mounts := cinderWorkloadVolumes(cinder, art)
 	apiProcesses, apiThreads := deployment.EffectiveUWSGIConcurrency(cinder.Spec.API.UWSGI, cinderv1alpha1.DefaultUWSGIThreads)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      cinder.Namespace,
 		Name:           cinder.Name,
 		Labels:         componentLabels(cinder, naming.ComponentAPI),
@@ -334,6 +338,8 @@ func buildCinderDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // cinderUWSGICommand constructs the uWSGI container command for the API
@@ -398,8 +404,8 @@ func buildPodDisruptionBudget(cinder *cinderv1alpha1.Cinder) *policyv1.PodDisrup
 // cinderPodAnnotations assembles the pod-template annotations every Cinder
 // workload carries, stamping each content digest only when non-empty so the
 // requeue and error paths upstream leave the annotation off and cause no
-// spurious rollout. It returns nil when every digest is empty, so the pod
-// template carries no annotations at all.
+// spurious rollout. It returns nil when every digest is empty and the Cinder
+// names no trust bundle, so the pod template carries no annotations at all.
 func cinderPodAnnotations(digests workloadDigests) map[string]string {
 	annotations := map[string]string{}
 	if digests.dsn != "" {
@@ -412,9 +418,9 @@ func cinderPodAnnotations(digests workloadDigests) map[string]string {
 		annotations[transportURLHashAnnotation] = digests.transport
 	}
 	if len(annotations) == 0 {
-		return nil
+		annotations = nil
 	}
-	return annotations
+	return digests.trust.PodAnnotations(annotations)
 }
 
 // cinderRPCPodAnnotations are the pod-template annotations of the three
