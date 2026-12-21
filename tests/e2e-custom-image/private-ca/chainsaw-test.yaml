@@ -16,9 +16,17 @@
 #     rolls it out, and KeystoneReady is True;
 #   - the three clients of the changed image answer 200, and with one of the
 #     two CA stores replaced by an empty file the clients that read that
-#     store, and only they, are refused.
+#     store, and only they, are refused;
+#   - with the environment of the pod the three clients refuse the endpoint:
+#     SSL_CERT_FILE and REQUESTS_CA_BUNDLE name the trust bundle of the
+#     ControlPlane, which does not hold the stand-in CA.
 # clients.py makes every call and prints one line per client. The steps
 # compare its stdout alone and print its stderr on a failure.
+#
+# The steps refused, proof and stores test the CA stores of the image, so they
+# run clients.py under `env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE`: with the
+# two variables set, no client reads those stores. own-environment runs it
+# with the environment of the pod.
 #
 # Chainsaw runs the cleanups when the test ends, in reverse step order:
 # Keystone returns to the published image first, then the endpoint and its
@@ -140,10 +148,11 @@ spec:
           kubectl delete -f endpoint.yaml --ignore-not-found --timeout=120s
           kubectl delete secret private-ca-endpoint-tls -n openstack --ignore-not-found
   # ── Step 3: The published image refuses the endpoint ─────────────────
-  # Guide step 6. Each client must be refused for the unknown CA. Any other
-  # output fails the step: a DNS failure, a refused connection, an expired
-  # certificate or a wrong host name proves nothing, and a Keystone that
-  # already trusts the CA was left on a changed image by an earlier run.
+  # Guide step 6, on the stores of the image. Each client must be refused for
+  # the unknown CA. Any other output fails the step: a DNS failure, a refused
+  # connection, an expired certificate or a wrong host name proves nothing,
+  # and a Keystone that already trusts the CA was left on a changed image by
+  # an earlier run.
   - name: refused
     try:
     - script:
@@ -157,6 +166,7 @@ spec:
           # this step expects.
           rc=0
           out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
             python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
           want="$(printf '%s refused: unable to get local issuer certificate\n' urllib requests keystoneauth1)"
           if [ "$rc" -ne 1 ] || [ "$out" != "$want" ]; then
@@ -222,7 +232,7 @@ spec:
           kubectl describe deploy/controlplane-keystone -n openstack 2>&1 || true
           kubectl get events -n openstack --sort-by=.lastTimestamp 2>&1 | tail -40 || true
   # ── Step 6: Every client of the changed image trusts the CA ──────────
-  # The Verification command of the guide.
+  # The Verification command of the guide, on the stores of the image.
   - name: proof
     try:
     - script:
@@ -234,6 +244,7 @@ spec:
           trap 'rm -f "$err"' EXIT
           rc=0
           out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE \
             python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
           if [ "$rc" -ne 0 ] || [ "$out" != "$(printf '%s 200\n' urllib requests keystoneauth1)" ]; then
             echo "ERROR: controlplane-keystone does not trust the CA with every client:"
@@ -258,13 +269,15 @@ spec:
           err="$(mktemp)"
           trap 'rm -f "$err"' EXIT
           # knock_out <variable> <want> — run clients.py with the variable
-          # on /dev/null and fail unless the reduced lines are <want>.
+          # on /dev/null and the other one unset, and fail unless the reduced
+          # lines are <want>.
           # clients.py exits 1 when a client is refused, which is the result
           # each run expects.
           knock_out() {
             local rc=0 out got
             out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
-              env "$1=/dev/null" python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
+              env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE "$1=/dev/null" \
+              python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
             got="$(awk '$2 == "refused:" { $0 = $1 " refused" } { print }' <<<"$out")"
             if [ "$rc" -ne 1 ] || [ "$got" != "$2" ]; then
               echo "ERROR: the CA stores are not read as documented:"
@@ -277,3 +290,44 @@ spec:
           }
           knock_out SSL_CERT_FILE "$(printf '%s\n' 'urllib refused' 'requests 200' 'keystoneauth1 200')"
           knock_out REQUESTS_CA_BUNDLE "$(printf '%s\n' 'urllib 200' 'requests refused' 'keystoneauth1 refused')"
+  # ── Step 8: The pod itself trusts the bundle, not the image ───────────
+  # The keystone-operator sets SSL_CERT_FILE and REQUESTS_CA_BUNDLE to the
+  # trust bundle of the ControlPlane, so a CA that is only in the image is
+  # refused. That is why the guide points a ControlPlane at
+  # spec.certificateAuthority.additionalTrustBundleSecretRefs. An operator
+  # from before the trust bundle sets no variable, and the step then prints a
+  # SKIP line: .github/workflows/custom-image.yaml runs the published
+  # operators, not those of the checkout.
+  - name: own-environment
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          pod_env="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- env)"
+          bundle="$(sed -n 's/^SSL_CERT_FILE=//p' <<<"$pod_env")"
+          case "$bundle" in
+            "")
+              echo "SKIP: controlplane-keystone sets no SSL_CERT_FILE; the operators of this cluster predate the trust bundle"
+              exit 0
+              ;;
+            /etc/c5c3/trust/ca-bundle.crt) ;;
+            *)
+              echo "ERROR: SSL_CERT_FILE of controlplane-keystone is $bundle, not the trust bundle /etc/c5c3/trust/ca-bundle.crt"
+              exit 1
+              ;;
+          esac
+          rc=0
+          out="$(kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \
+            python -c "$(cat clients.py)" https://private-ca-endpoint.openstack.svc/ 2>"$err")" || rc=$?
+          want="$(printf '%s refused: unable to get local issuer certificate\n' urllib requests keystoneauth1)"
+          if [ "$rc" -ne 1 ] || [ "$out" != "$want" ]; then
+            echo "ERROR: with its own environment, controlplane-keystone did not refuse the CA that is only in the image:"
+            printf '%s\n' "$out"
+            cat "$err"
+            exit 1
+          fi
+          echo "OK: with its own environment, controlplane-keystone refuses the CA that is only in the image"

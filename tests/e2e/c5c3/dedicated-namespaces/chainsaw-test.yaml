@@ -27,6 +27,11 @@
 #     cannot reach it, and the finalizer-driven teardown is what removes it.
 #   - PER-NAMESPACE TENANT STORE. An ESO SecretStore is namespace-local, so every
 #     namespace hosting a service gets its own openbao-tenant-store.
+#   - PER-NAMESPACE CERTIFICATE AUTHORITY. A pod mounts Secrets of its own
+#     namespace only, and a cert-manager Issuer is namespaced, so every dedicated
+#     namespace holds a copy of the trust bundle, a copy of the internal CA key
+#     pair and a Ready Issuer that signs from that copy. The deletion sweep
+#     removes all three.
 #
 # ── Ephemeral namespace, per-run service namespaces ──────────────────────────
 # Like the sibling dedicated-backing-services suite this does NOT reuse the
@@ -94,6 +99,8 @@ spec:
           SHARED_DB=openstack-db
           SHARED_CACHE=openstack-memcached
           TENANT_STORE=openbao-tenant-store
+          TRUST_BUNDLE="${CP_NAME}-trust-bundle"
+          INTERNAL_CA="${CP_NAME}-internal-ca"
           CP_NAME_LABEL=c5c3.io/controlplane-name
           CP_NS_LABEL=c5c3.io/controlplane-namespace
           MANAGED_BY_LABEL=app.kubernetes.io/managed-by
@@ -128,6 +135,8 @@ spec:
             glancebackends.glance.openstack.c5c3.io \
             placements.placement.openstack.c5c3.io \
             secretstores.external-secrets.io \
+            certificates.cert-manager.io \
+            issuers.cert-manager.io \
             applicationcredentials.openstack.k-orc.cloud \
             services.openstack.k-orc.cloud \
             endpoints.openstack.k-orc.cloud \
@@ -208,6 +217,24 @@ spec:
               fi
               if [ "$(date +%s)" -ge "${deadline}" ]; then
                 echo "ERROR: ControlPlane ${cond} not True within ${timeout}s (last: '${status:-<none>}')"
+                exit 1
+              fi
+              sleep 5
+            done
+          }
+
+          wait_issuer_ready() { # <name> <namespace> <timeoutSeconds>
+            local name="$1" ns="$2" timeout="$3" deadline status
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              status="$(kubectl get issuers.cert-manager.io "${name}" -n "${ns}" \
+                -o "jsonpath={.status.conditions[?(@.type=='Ready')].status}" 2>/dev/null || true)"
+              if [ "${status}" = "True" ]; then
+                echo "OK: issuer/${name} in ${ns} is Ready"
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "ERROR: issuer/${name} in ${ns} not Ready within ${timeout}s (last: '${status:-<none>}')"
                 exit 1
               fi
               sleep 5
@@ -373,6 +400,25 @@ spec:
           done
           echo "OK: a per-tenant SecretStore is provisioned in every namespace of the ControlPlane."
 
+          # ── The certificate authority reaches every dedicated namespace ────
+          # The bundle a pod mounts, the CA key pair, and the Issuer that signs
+          # from it. Each carries the ownership labels and NO owner reference, so
+          # only the deletion sweep below can remove them.
+          wait_cp_condition_true CertificateAuthorityReady 300
+          for ca_ns in "${KEYSTONE_NS}" "${HORIZON_NS}" "${GLANCE_NS}" "${PLACEMENT_NS}"; do
+            wait_exists secret "${TRUST_BUNDLE}" "${ca_ns}" 60
+            wait_exists secret "${INTERNAL_CA}" "${ca_ns}" 60
+            wait_issuer_ready "${INTERNAL_CA}" "${ca_ns}" 120
+            for res in secret/"${TRUST_BUNDLE}" secret/"${INTERNAL_CA}" issuers.cert-manager.io/"${INTERNAL_CA}"; do
+              assert_cp_labelled "${res%/*}" "${res#*/}" "${ca_ns}"
+              assert_no_cp_owner "${res%/*}" "${res#*/}" "${ca_ns}"
+            done
+            assert_eq "the bundle in ${ca_ns} equals the one in the ControlPlane's namespace" \
+              "$(kubectl get secret "${TRUST_BUNDLE}" -n "${CP_NS}" -o 'jsonpath={.data.ca\.crt}' | sha256sum | cut -d' ' -f1)" \
+              "$(kubectl get secret "${TRUST_BUNDLE}" -n "${ca_ns}" -o 'jsonpath={.data.ca\.crt}' | sha256sum | cut -d' ' -f1)"
+          done
+          echo "OK: every dedicated namespace holds the trust bundle, the CA key pair and a Ready Issuer."
+
           # ── Deletion: the cross-namespace children are torn down by hand and
           #    the namespaces follow their lifecycle ───────────────────────────
           kubectl delete controlplane "${CP_NAME}" -n "${CP_NS}" --wait=true --timeout=300s
@@ -433,10 +479,20 @@ spec:
           done
           echo "OK: the External namespace survives with its ControlPlane residue swept."
 
+          # The certificate authority leaves every namespace, the ControlPlane's
+          # own included. In the External namespace only the sweep can remove it:
+          # nothing there is garbage-collected, and the namespace stays.
+          for ca_ns in "${HORIZON_NS}" "${KEYSTONE_NS}" "${GLANCE_NS}" "${PLACEMENT_NS}" "${CP_NS}"; do
+            wait_gone issuers.cert-manager.io "${INTERNAL_CA}" "${ca_ns}" 120
+            wait_gone secret "${INTERNAL_CA}" "${ca_ns}" 120
+            wait_gone secret "${TRUST_BUNDLE}" "${ca_ns}" 120
+          done
+          echo "OK: the trust bundle, the CA key pair and the Issuer are gone from every namespace."
+
           # Clean up the pre-created External namespace.
           kubectl delete namespace "${HORIZON_NS}" --wait=false || true
 
-          echo "OK: dedicated namespaces created, placed, labelled, tenant-stored, a dedicated-namespace registration admitted and released, and torn down per lifecycle."
+          echo "OK: dedicated namespaces created, placed, labelled, tenant-stored, supplied with the certificate authority, a dedicated-namespace registration admitted and released, and torn down per lifecycle."
     catch:
     - script:
         shell: bash
@@ -460,6 +516,11 @@ spec:
           kubectl get secretstore -A -l "${CP_NAME_LABEL:-c5c3.io/controlplane-name}" 2>&1 || true
           kubectl get secretstore -n "${KEYSTONE_NS}" 2>&1 || true
           kubectl get secretstore -n "${HORIZON_NS}" 2>&1 || true
+          echo "=== Certificate authority ==="
+          for ca_ns in "${NAMESPACE}" "${KEYSTONE_NS}" "${HORIZON_NS}" "${GLANCE_NS}" "${PLACEMENT_NS}"; do
+            kubectl get certificates.cert-manager.io,issuers.cert-manager.io -n "${ca_ns}" -o wide 2>&1 || true
+            kubectl get secret cp-trust-bundle cp-internal-ca -n "${ca_ns}" 2>&1 || true
+          done
           echo "=== c5c3-operator pods ==="
           kubectl get pods -A -l app.kubernetes.io/name=c5c3-operator -o wide 2>&1 || true
           OPERATOR_NS="$(kubectl get pods -A -l app.kubernetes.io/name=c5c3-operator \
