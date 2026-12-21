@@ -104,12 +104,10 @@ CONSTRAINTS_FILE="${SCRIPT_DIR}/ci-kolla-constraints.txt"
 COLLECTIONS_FILE="${SCRIPT_DIR}/ci-kolla-collections.yml"
 KOLLA_IMAGE_PREFIX="quay.io/openstack.kolla/"
 
-# The target, and where the pin files go inside it.
+# The addresses of the target, and where the pin files go inside it.
 API_ADDRESS=198.18.0.10
 VIP=198.18.0.250
 INTERFACE=eth0
-VENV=/opt/kolla-venv
-CONFIG_DIR=/etc/kolla
 PIN_DIR=/opt/brownfield-kolla
 
 # The wait for the target's Docker daemon.
@@ -135,20 +133,6 @@ usage_error() {
 }
 
 # ---------------------------------------------------------------------------
-# target_exec <command…> — Run a command inside brownfield-kolla-host.
-# ---------------------------------------------------------------------------
-target_exec() {
-  docker exec "${KOLLA_TARGET}" "$@"
-}
-
-# ---------------------------------------------------------------------------
-# target_docker <args…> — The Docker that Kolla-Ansible deploys into.
-# ---------------------------------------------------------------------------
-target_docker() {
-  target_exec docker "$@"
-}
-
-# ---------------------------------------------------------------------------
 # or_unknown <command…> — Print the first line of the command's output, or
 # `unknown` when the command fails or prints nothing, so a fact stays one
 # key=value line even when its command prints before it fails.
@@ -158,26 +142,6 @@ or_unknown() {
   out="$("$@" 2>/dev/null)" || out=""
   out="${out%%$'\n'*}"
   printf '%s\n' "${out:-unknown}"
-}
-
-# ---------------------------------------------------------------------------
-# venv_run <command> [args…] — Run a command of the venv on the target with
-# the venv's bin first on PATH, as in an activated venv. Kolla-Ansible starts
-# ansible-galaxy and ansible-playbook by name, and only the venv holds them.
-# ---------------------------------------------------------------------------
-venv_run() {
-  # shellcheck disable=SC2016 # the target's sh expands them
-  local run='venv="$1"; cmd="$2"; shift 2; export PATH="${venv}/bin:${PATH}"; exec "${venv}/bin/${cmd}" "$@"'
-  target_exec sh -c "${run}" venv-run "${VENV}" "$@"
-}
-
-# ---------------------------------------------------------------------------
-# kolla_cmd <subcommand> [args…] — Run kolla-ansible on the target with the
-# all-in-one inventory and the venv's Python.
-# ---------------------------------------------------------------------------
-kolla_cmd() {
-  venv_run kolla-ansible "$@" -i "${VENV}/share/kolla-ansible/ansible/inventory/all-in-one" \
-    -e "ansible_python_interpreter=${VENV}/bin/python3"
 }
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,8 @@
 #     never bootstrap-servers or destroy;
 #   - kolla-ansible finds ansible-playbook in the venv, the only place pip
 #     puts it;
+#   - the helpers that reach the target come from hack/ci-kolla-common.sh
+#     alone;
 #   - a failed phase is the last line of timings.tsv and ends the run;
 #   - KOLLA_INTERRUPT_AT_CONTAINER is not read: every run deploys in full and
 #     measures;
@@ -37,6 +39,7 @@ load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
 DEPLOY_SH="$PROJECT_ROOT/hack/ci-kolla-deploy.sh"
+COMMON_SH="$PROJECT_ROOT/hack/ci-kolla-common.sh"
 CONSTRAINTS="$PROJECT_ROOT/hack/ci-kolla-constraints.txt"
 COLLECTIONS="$PROJECT_ROOT/hack/ci-kolla-collections.yml"
 PASSWORD="Zq8sPw0rdFromGenpwd"
@@ -249,6 +252,23 @@ prechecks $venv/bin/ansible-playbook
 pull $venv/bin/ansible-playbook
 deploy $venv/bin/ansible-playbook
 post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"
+}
+
+@test "the helpers that reach the target are defined in ci-kolla-common.sh alone" {
+  # Every hack/ci-kolla-*.sh sources that file, and a second definition would
+  # win there without a warning.
+  local name script
+  for name in target_exec target_docker venv_run kolla_cmd; do
+    assert_eq "ci-kolla-common.sh defines $name once" "1" "$(grep -c "^$name() {" "$COMMON_SH")"
+    for script in "$PROJECT_ROOT"/hack/ci-kolla-*.sh; do
+      [ "$script" != "$COMMON_SH" ] || continue
+      assert_eq "$(basename "$script") defines no $name" "0" "$(grep -c "^$name() {" "$script" || true)"
+    done
+  done
+  for name in VENV CONFIG_DIR; do
+    assert_eq "ci-kolla-common.sh sets $name once" "1" "$(grep -c "^$name=" "$COMMON_SH")"
+    assert_eq "ci-kolla-deploy.sh sets no $name" "0" "$(grep -c "^$name=" "$DEPLOY_SH" || true)"
+  done
 }
 
 @test "globals.yml turns the NTP precheck off and goes into the target" {
