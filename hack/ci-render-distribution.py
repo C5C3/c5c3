@@ -14,9 +14,9 @@ import subprocess
 import sys
 import tempfile
 
-# OpenBao requires Kubernetes 1.33. Render for this API level, independent of
-# the Helm binary's default. This render does not certify cluster compatibility.
-RENDER_KUBE_VERSION = "1.33.0"
+# Render at openbao-operator 0.7.0's minimum Kubernetes version, independent
+# of the Helm binary's default. This render does not certify cluster compatibility.
+RENDER_KUBE_VERSION = "1.34.0"
 CHART_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
 
 
