@@ -1,0 +1,283 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for docs/guides/add-packages-to-a-service-image.md.
+# It runs the guide's steps on the Quick Start (ControlPlane) devstack:
+#   - the ControlPlane controlplane in openstack has the network service of
+#     the Quick Start, without an image or extraConfig of its own, and
+#     reports NeutronReady;
+#   - the published Neutron carries neither neutron-fwaas nor ovn-nbctl;
+#   - 00-patch-image.yaml points services.neutron.image at
+#     localhost/neutron:2026.1-fwaas1 and loads the firewall plugin through
+#     services.neutron.extraConfig, the three Deployments of
+#     controlplane-neutron roll the image out, NeutronReady is True, and the
+#     Neutron controlplane-neutron reports ExtraConfigHealthy=False with the
+#     reason OwnedKeysOverridden for service_plugins, which stays out of
+#     Ready;
+#   - the changed image carries neutron-fwaas 24.0.0 with its OVN driver and
+#     runs ovn-nbctl;
+#   - firewall.py creates a firewall group on a router port through the
+#     Network API, and ovn-nbctl reads the allow rule for tcp/22 from the
+#     port group of that group in the OVN Northbound database.
+#
+# Chainsaw runs the cleanups when the test ends, in reverse step order: the
+# firewall objects go while the plugin still runs, then Neutron returns to
+# the published image and its own configuration, so a local run leaves the
+# devstack as it found it. The firewall group named default, which the
+# plugin creates in the project admin, and the tables of the plugin in the
+# database stay.
+#
+# The suite expects the changed image in the kind node and the network
+# service of the Quick Start (ControlPlane). The build job of
+# .github/workflows/custom-image.yaml runs apply.sh, regenerates the lock
+# and builds the image, and the e2e job gets it from its artifact and adds
+# the network service to the bundled ControlPlane in its step "Add the
+# network service"; locally, follow the guide up to its kind load.
+#
+# ── devstack-named, concurrent: false ─────────────────────────────────
+# The suite patches the devstack's own ControlPlane, so it uses the names
+# that devstack produces. It lives outside tests/e2e/, runs alone on a
+# cluster of its own and never joins the parallel suite pool.
+#
+# Every script sets its own timeout, because the configuration's exec
+# timeout of 30s would cut the waits short. Chainsaw runs a script in the
+# suite directory, and the rollout script, its catch and the cleanup of
+# patch-image source the helpers of lib.sh from there.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: custom-image-extra-packages
+spec:
+  namespace: openstack
+  concurrent: false
+  timeouts:
+    cleanup: 12m
+  steps:
+  # ── Step 1: The devstack and its network service are there ───────────
+  # A cluster without the ControlPlane, a ControlPlane without the network
+  # service, or a Neutron with an image or extraConfig of its own fails
+  # here, before anything is patched; the cleanup would remove both fields.
+  # The script says so at once instead of after the assert's wait.
+  - name: devstack
+    try:
+    - script:
+        timeout: 30s
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl get controlplane controlplane -n openstack >/dev/null || {
+            echo "ERROR: the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first"
+            exit 1
+          }
+          neutron="$(kubectl get controlplane controlplane -n openstack -o jsonpath='{.spec.services.neutron}')"
+          if [ -z "$neutron" ]; then
+            echo "ERROR: the ControlPlane controlplane has no network service; the extra-packages suite needs the one of the Quick Start (ControlPlane)"
+            exit 1
+          fi
+          own="$(kubectl get controlplane controlplane -n openstack \
+            -o jsonpath='{.spec.services.neutron.image}{.spec.services.neutron.extraConfig}')"
+          if [ -n "$own" ]; then
+            echo "ERROR: services.neutron of the ControlPlane controlplane already sets image or extraConfig; the suite would replace and then remove them"
+            exit 1
+          fi
+    # Without services.neutron the c5c3-operator sets NeutronReady=True
+    # with reason NeutronNotManaged, and it keeps that reading until it
+    # observes the patch that adds the network service, minutes later on a
+    # busy node. The assert skips that reading, so it waits for the Neutron
+    # the patch declared.
+    - assert:
+        timeout: 15m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'NeutronReady' && reason != 'NeutronNotManaged']):
+            - status: "True"
+  # ── Step 2: The published image carries neither package ──────────────
+  # Guide step 5. The import has to fail for the missing module, which also
+  # rules out a failed kubectl exec, and command -v has to exit 1 without
+  # output. Anything else means an earlier run left Neutron on the changed
+  # image.
+  - name: published
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          import_rc=0
+          kubectl exec -n openstack deploy/controlplane-neutron -c neutron-api -- \
+            python -c 'import neutron_fwaas' >/dev/null 2>"$err" || import_rc=$?
+          import_err="$(cat "$err")"
+          command_rc=0
+          command_out="$(kubectl exec -n openstack deploy/controlplane-neutron -c neutron-api -- \
+            sh -c 'command -v ovn-nbctl' 2>"$err")" || command_rc=$?
+          if [ "$import_rc" -eq 0 ] || [[ "$import_err" != *"No module named 'neutron_fwaas'"* ]] ||
+            [ "$command_rc" -ne 1 ] || [ -n "$command_out" ]; then
+            echo "ERROR: the running image already carries neutron-fwaas or ovn-nbctl; go back to the published image first"
+            echo "import neutron_fwaas exited $import_rc:"
+            printf '%s\n' "$import_err"
+            echo "command -v ovn-nbctl exited $command_rc:"
+            printf '%s\n' "$command_out"
+            cat "$err"
+            exit 1
+          fi
+          echo "OK: controlplane-neutron carries neither neutron-fwaas nor ovn-nbctl"
+  # ── Step 3: Point Neutron at the changed image and load the plugin ───
+  # Guide step 6. Chainsaw's patch registers nothing for deletion, because
+  # the ControlPlane belongs to the devstack. The cleanup runs when the test
+  # ends and is the guide's "Go back to the published image": both fields go
+  # in one patch, since the published image fails with the plugin, and the
+  # script waits for the three Deployments to leave the changed image before
+  # their rollouts, so a rollout status cannot read the old ReplicaSet as
+  # done (wait_neutron_left of lib.sh). The waits share one budget of 600 s,
+  # inside the script's timeout.
+  - name: patch-image
+    try:
+    - patch:
+        file: 00-patch-image.yaml
+    cleanup:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          kubectl patch controlplane controlplane -n openstack --type merge \
+            -p '{"spec":{"services":{"neutron":{"image":null,"extraConfig":null}}}}'
+          wait_neutron_left localhost/neutron:2026.1-fwaas1 600
+  # ── Step 4: The Deployments run the changed image ────────────────────
+  # The script waits for the image in the three pod templates, their
+  # rollouts, and the old API pods to go (wait_neutron_rollout of lib.sh),
+  # so the kubectl exec of the later steps cannot pick an old pod that is
+  # still terminating. The override of service_plugins is honored and
+  # reported: ExtraConfigHealthy=False stays out of Ready. A missing image
+  # shows in the catch as ErrImagePull or ImagePullBackOff, a plugin that
+  # does not load in the log of the db-sync Job.
+  - name: rollout
+    try:
+    - script:
+        timeout: 11m
+        shell: bash
+        content: |
+          set -euo pipefail
+          . ./lib.sh
+          wait_neutron_rollout localhost/neutron:2026.1-fwaas1 600
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: controlplane
+            namespace: openstack
+          status:
+            (conditions[?type == 'NeutronReady']):
+            - status: "True"
+    - assert:
+        timeout: 5m
+        resource:
+          apiVersion: neutron.openstack.c5c3.io/v1alpha1
+          kind: Neutron
+          metadata:
+            name: controlplane-neutron
+            namespace: openstack
+          status:
+            (conditions[?type == 'ExtraConfigHealthy']):
+            - status: "False"
+              reason: OwnedKeysOverridden
+    catch:
+    - script:
+        timeout: 1m
+        shell: bash
+        content: |
+          . ./lib.sh
+          kubectl get pods -n openstack -o wide 2>&1 || true
+          for name in "${NEUTRON_DEPLOYMENTS[@]}"; do
+            kubectl describe "deploy/$name" -n openstack 2>&1 || true
+          done
+          kubectl get events -n openstack --sort-by=.lastTimestamp 2>&1 | tail -40 || true
+          kubectl logs job/controlplane-neutron-db-sync -n openstack --tail=40 2>&1 || true
+  # ── Step 5: The changed image carries both packages ──────────────────
+  # The first half of the Verification of the guide. The import of the OVN
+  # driver is the class that service_providers names.
+  - name: packages
+    try:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          rc=0
+          got="$(kubectl exec -n openstack deploy/controlplane-neutron -c neutron-api -- \
+            python -c "import importlib.metadata as m, neutron_fwaas.services.firewall.service_drivers.ovn.firewall_l3_driver; print(m.version('neutron-fwaas'))" \
+            2>"$err")" || rc=$?
+          if [ "$rc" -ne 0 ] || [ "$got" != 24.0.0 ]; then
+            echo "ERROR: controlplane-neutron carries neutron-fwaas $got, not 24.0.0"
+            cat "$err"
+            exit 1
+          fi
+          echo "OK: controlplane-neutron carries neutron-fwaas 24.0.0 and its OVN driver"
+          rc=0
+          out="$(kubectl exec -n openstack deploy/controlplane-neutron -c neutron-api -- \
+            ovn-nbctl --version 2>&1)" || rc=$?
+          if [ "$rc" -ne 0 ] || [[ "$out" != "ovn-nbctl "* ]]; then
+            echo "ERROR: ovn-nbctl does not run in controlplane-neutron: $out"
+            exit 1
+          fi
+          echo "OK: controlplane-neutron runs $(head -n 1 <<<"$out")"
+  # ── Step 6: A firewall rule reaches the Northbound database ──────────
+  # The second half of the Verification of the guide. firewall.py gets the
+  # password of admin on stdin and prints the OVN port group of the group
+  # and its status; ovn-nbctl in the same pod reads the ACLs of that port
+  # group with the client certificate the pod mounts. One line has to hold
+  # the allow rule for tcp/22; the four drop rules of the driver alone
+  # prove nothing. The cleanup deletes the objects of firewall.py.
+  - name: firewall
+    try:
+    - script:
+        timeout: 3m
+        shell: bash
+        content: |
+          set -euo pipefail
+          err="$(mktemp)"
+          trap 'rm -f "$err"' EXIT
+          rc=0
+          out="$(kubectl get secret controlplane-keystone-admin-credentials -n openstack -o jsonpath='{.data.password}' | base64 -d |
+            kubectl exec -i -n openstack deploy/controlplane-neutron -c neutron-api -- \
+              python -c "$(cat firewall.py)" create 2>"$err")" || rc=$?
+          if [ "$rc" -ne 0 ] || [[ "$out" != *" ACTIVE" ]]; then
+            echo "ERROR: the firewall group is not ACTIVE: $out"
+            cat "$err"
+            exit 1
+          fi
+          pg="${out%% *}"
+          NB="$(kubectl get ovncentral controlplane-ovn -n openstack -o jsonpath='{.status.northbound.internalDbAddress}')"
+          rc=0
+          acls="$(kubectl exec -n openstack deploy/controlplane-neutron -c neutron-api -- \
+            ovn-nbctl --db="$NB" -p /etc/ovn/tls/tls.key -c /etc/ovn/tls/tls.crt -C /etc/ovn/tls/ca.crt \
+            acl-list "$pg" 2>&1)" || rc=$?
+          if [ "$rc" -ne 0 ] ||
+            ! awk 'index($0, "tcp.dst == 22") && index($0, "allow") { found = 1 } END { exit !found }' <<<"$acls"; then
+            echo "ERROR: the Northbound database holds no ACL for tcp/22 in $pg: $acls"
+            exit 1
+          fi
+          echo "OK: the Northbound database holds the allow rule for tcp/22 in $pg:"
+          printf '%s\n' "$acls"
+    cleanup:
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl get secret controlplane-keystone-admin-credentials -n openstack -o jsonpath='{.data.password}' | base64 -d |
+            kubectl exec -i -n openstack deploy/controlplane-neutron -c neutron-api -- \
+              python -c "$(cat firewall.py)" delete

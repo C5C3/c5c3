@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Adds the network service of the Quick Start (ControlPlane) to the bundled
+# ControlPlane of WITH_CONTROLPLANE_CR=true, which declares Keystone and
+# Horizon alone: the message bus, which Neutron needs, and a Neutron on the
+# OVNCentral of ovncentral.yaml. The step "Add the network service" of
+# .github/workflows/custom-image.yaml applies it with
+# `kubectl patch --type merge --patch-file` on the extra-packages row, and
+# then runs setup-database-tenant.sh again, as Step 5 of the Quick Start
+# does, so the database-engine role of Neutron exists. It lives in the
+# workflow and not in the suite, because the webhook refuses to remove
+# spec.infrastructure.messaging once it is declared, so a suite could not
+# undo it on the devstack of a reader.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane
+  namespace: openstack
+spec:
+  infrastructure:
+    messaging: {}
+  services:
+    neutron:
+      ovn:
+        centralRef:
+          name: controlplane-ovn

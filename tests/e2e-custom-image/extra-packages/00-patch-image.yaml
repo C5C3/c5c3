@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Points the Neutron of the Quick Start (ControlPlane) at the image of
+# docs/guides/add-packages-to-a-service-image.md, which carries neutron-fwaas
+# and ovn-nbctl, and loads the firewall plugin of neutron-fwaas with its OVN
+# driver. The image and the configuration change together: the published
+# image has no plugin firewall_v2, and neutron fails to start with it. The
+# guide applies the patch with `kubectl patch --type merge --patch-file`, the
+# suite with Chainsaw's patch. service_plugins replaces the operator's list,
+# so it keeps ovn-router. No registry serves the image, so the pull policy
+# keeps the node from asking one for it.
+# region patch
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane
+  namespace: openstack
+spec:
+  services:
+    neutron:
+      image:
+        repository: localhost/neutron
+        tag: "2026.1-fwaas1"
+        pullPolicy: IfNotPresent
+      extraConfig:
+        DEFAULT:
+          service_plugins: ovn-router,firewall_v2
+        service_providers:
+          service_provider: FIREWALL_V2:ovn:neutron_fwaas.services.firewall.service_drivers.ovn.firewall_l3_driver.OVNFwaasDriver:default
+# endregion patch
