@@ -12,6 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -251,4 +253,31 @@ func TestPodSettingsApply_ZeroSettingsRenderNoPlacement(t *testing.T) {
 	g.Expect(ps.Tolerations).To(gomega.BeNil())
 	g.Expect(ps.Affinity).To(gomega.BeNil())
 	g.Expect(ps.PriorityClassName).To(gomega.BeEmpty())
+}
+
+// A trust bundle reaches every container of the pod, and settings without one
+// render the pod spec as they did before the field existed.
+func TestPodSettingsApply_TrustBundle(t *testing.T) {
+	g := gomega.NewWithT(t)
+	podSpec := func() *corev1.PodSpec {
+		return &corev1.PodSpec{
+			InitContainers: []corev1.Container{{Name: "init"}},
+			Containers:     []corev1.Container{{Name: "main"}, {Name: "sidecar"}},
+		}
+	}
+
+	s := ResolvePodSettings(nil, nil)
+	without := podSpec()
+	s.Apply(without)
+	g.Expect(without.Volumes).To(gomega.BeNil())
+	for _, c := range append(without.InitContainers, without.Containers...) {
+		g.Expect(c.Env).To(gomega.BeNil(), "container %s", c.Name)
+		g.Expect(c.VolumeMounts).To(gomega.BeNil(), "container %s", c.Name)
+	}
+
+	s.TrustBundle = commontls.TrustBundleFromRef(&commonv1.SecretRefSpec{Name: "cp-trust-bundle"})
+	with := podSpec()
+	s.Apply(with)
+	g.Expect(testutil.TrustBundleProblems(*with, "cp-trust-bundle", "ca.crt")).To(gomega.BeEmpty())
+	g.Expect(with.Containers[0].Resources).To(gomega.Equal(without.Containers[0].Resources))
 }
