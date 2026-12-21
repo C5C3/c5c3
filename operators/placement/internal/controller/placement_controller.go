@@ -7,6 +7,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -38,6 +39,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
@@ -46,19 +48,20 @@ import (
 
 // PlacementSecretNameIndexKey is the field-indexer key under which Placement
 // CRs are indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name and spec.database.secretRef.name). Used by
-// SetupWithManager to register the indexer and by secretToPlacementMapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Placement
-// CRs in the namespace.
+// (spec.serviceUser.secretRef.name, spec.database.secretRef.name and
+// spec.trustBundleSecretRef.name). Used by SetupWithManager to register the
+// indexer and by secretToPlacementMapper to perform an O(1) reverse lookup
+// instead of an unfiltered List of all Placement CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const PlacementSecretNameIndexKey = "spec.secretRefs.name"
 
 // placementSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under PlacementSecretNameIndexKey. It returns the deduplicated, non-empty
 // union of Secret names referenced by a Placement CR —
-// spec.serviceUser.secretRef.name and spec.database.secretRef.name — so the
-// field indexer can resolve a Secret event to the referencing CR(s) without
-// listing every Placement in the namespace.
+// spec.serviceUser.secretRef.name, spec.database.secretRef.name and
+// spec.trustBundleSecretRef.name — so the field indexer can resolve a Secret
+// event to the referencing CR(s) without listing every Placement in the
+// namespace.
 func placementSecretNameExtractor(obj client.Object) []string {
 	p, ok := obj.(*placementv1alpha1.Placement)
 	if !ok {
@@ -66,15 +69,16 @@ func placementSecretNameExtractor(obj client.Object) []string {
 		// return is safer than a panic if it ever does.
 		return nil
 	}
-	serviceUser := p.Spec.ServiceUser.SecretRef.Name
-	dbName := p.Spec.Database.SecretRef.Name
-
-	names := make([]string, 0, 2)
-	if serviceUser != "" {
-		names = append(names, serviceUser)
+	referenced := []string{p.Spec.ServiceUser.SecretRef.Name, p.Spec.Database.SecretRef.Name}
+	if p.Spec.TrustBundleSecretRef != nil {
+		referenced = append(referenced, p.Spec.TrustBundleSecretRef.Name)
 	}
-	if dbName != "" && dbName != serviceUser {
-		names = append(names, dbName)
+
+	names := make([]string, 0, len(referenced))
+	for _, name := range referenced {
+		if name != "" && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	return names
 }
@@ -180,9 +184,14 @@ type PlacementReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe.
 	MaxConcurrentReconciles int
 
-	// HTTPClient is the health-check client seam. Production leaves it nil so the
-	// health check uses http.DefaultClient; tests inject a stub transport.
+	// HTTPClient is the health-check client seam. Production leaves it nil, and
+	// commonreconcile.HealthProbeDoer picks the client; tests inject a stub transport.
 	HTTPClient healthcheck.HTTPDoer
+
+	// TrustClients holds, per Placement CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef names. The health check of an unplaced Placement
+	// uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
 
 	// Resolver resolves the target cluster a Placement CR names in
 	// spec.targetClusterRef into the client its children are read and written
@@ -375,8 +384,10 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 	// reconcile pass, captured by the step closures. authtokenDigest and
 	// dsnDigest are the content digests of the service-user password and the
 	// assembled DSN; the deployment step stamps them into pod-template
-	// annotations so a rotated credential rolls the pods.
+	// annotations so a rotated credential rolls the pods. trust is the bundle
+	// spec.trustBundleSecretRef names, nil without one.
 	var authtokenDigest, dsnDigest string
+	var trust *commontls.TrustBundle
 
 	return []commonreconcile.Step{
 		// reconcileNetworkPolicy builds the policy from the spec alone, so it runs
@@ -386,7 +397,7 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 			return r.reconcileNetworkPolicy(ctx, children, placement)
 		}},
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, authtokenDigest, err = r.reconcileSecrets(ctx, children, placement)
+			res, authtokenDigest, trust, err = r.reconcileSecrets(ctx, children, placement)
 			return res, err
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
@@ -414,7 +425,7 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 		// PodDisruptionBudget. It runs after Database so the pods only start once
 		// the schema they query exists.
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, placement, *configMapName, dsnDigest, authtokenDigest)
+			return r.reconcileDeployment(ctx, children, placement, *configMapName, dsnDigest, authtokenDigest, trust)
 		}},
 		// Once the Deployment/Service outputs are in place, HTTPRoute,
 		// HealthCheck, HPA, and VPA have no inter-dependency and run
@@ -465,8 +476,9 @@ func (r *PlacementReconciler) parallelSteps(children client.Client) []commonreco
 
 // reconcileDelete releases the Placement finalizer through
 // database.FinalizeService, which tears down the MariaDB CRs this Placement
-// controls in managed mode, then drops the per-CR metrics and the health-probe
-// cache so a CR recreated under the same name never serves a stale probe.
+// controls in managed mode, then drops the per-CR metrics, the health-probe
+// cache and the trust client, so a CR recreated under the same name never serves
+// a stale probe.
 func (r *PlacementReconciler) reconcileDelete(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement) (ctrl.Result, error) {
 	return database.FinalizeService(ctx, r.Client, children, r.Recorder, r.Scheme, placement, placementFinalizer,
 		placement.Spec.Database.ClusterRef != nil, RequeueDatabaseWait,
@@ -474,6 +486,7 @@ func (r *PlacementReconciler) reconcileDelete(ctx context.Context, children clie
 		func() {
 			placementmetrics.DeleteForPlacement(placement.Name, placement.Namespace)
 			r.healthProbeCache.Evict(client.ObjectKeyFromObject(placement))
+			r.TrustClients.Forget(client.ObjectKeyFromObject(placement))
 		})
 }
 

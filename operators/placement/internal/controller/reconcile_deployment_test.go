@@ -38,7 +38,7 @@ const testConfigMapName = "test-placement-config-abc123"
 // produce and marks it available and fully rolled out so EnsureDeployment
 // reports ready and the Service selector latch fires.
 func readyPlacementDeployment(placement *placementv1alpha1.Placement) *appsv1.Deployment {
-	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "", nil)
 	replicas := *deploy.Spec.Replicas
 	deploy.Generation = 1
 	deploy.Status.ObservedGeneration = 1
@@ -195,7 +195,7 @@ func TestBuildPlacementDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 	placement := testPlacement()
 	placement.Spec.Deployment.Replicas = 5
 
-	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "", nil)
 
 	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "114"))
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
@@ -210,7 +210,7 @@ func TestBuildPlacementDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 func TestBuildPlacementDeployment_EnvVars(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "", nil)
 	env := deploy.Spec.Template.Spec.Containers[0].Env
 
 	names := []string{}
@@ -255,7 +255,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 	t.Run("the default bounds the API database sockets", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		env := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "").
+		env := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "", nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(BeEmpty())
@@ -272,7 +272,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 			"placement_database": {"connection_parameters": "read_timeout=60&write_timeout=60"},
 		}
 
-		env := buildPlacementDeployment(placement, testConfigMapName, "", "").Spec.Template.Spec.Containers[0].Env
+		env := buildPlacementDeployment(placement, testConfigMapName, "", "", nil).Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(ContainElement(HaveField("Name", "OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS")))
 	})
@@ -284,7 +284,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 			"database": {"connection_parameters": "read_timeout=60&write_timeout=60"},
 		}
 
-		env := buildPlacementDeployment(placement, testConfigMapName, "", "").Spec.Template.Spec.Containers[0].Env
+		env := buildPlacementDeployment(placement, testConfigMapName, "", "", nil).Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).To(ContainElement(HaveField("Name", "OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS")))
 	})
@@ -298,7 +298,7 @@ func TestBuildPlacementDeployment_CustomServiceUserKey(t *testing.T) {
 
 	placement := testPlacement()
 	placement.Spec.ServiceUser.SecretRef.Key = "service-password"
-	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "", nil)
 
 	var pw *corev1.EnvVar
 	for i, e := range deploy.Spec.Template.Spec.Containers[0].Env {
@@ -316,7 +316,7 @@ func TestBuildPlacementDeployment_CustomServiceUserKey(t *testing.T) {
 func TestBuildPlacementDeployment_ProbesAndSecurityContext(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "", nil)
 	c := deploy.Spec.Template.Spec.Containers[0]
 
 	g.Expect(c.Name).To(Equal("placement-api"))
@@ -351,7 +351,7 @@ func TestBuildPlacementDeployment_ProbesAndSecurityContext(t *testing.T) {
 func TestBuildPlacementDeployment_StartupProbeCoversColdStart(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "", nil)
 	probe := deploy.Spec.Template.Spec.Containers[0].StartupProbe
 
 	g.Expect(probe).NotTo(BeNil())
@@ -371,7 +371,7 @@ func TestBuildPlacementDeployment_StartupProbeCoversColdStart(t *testing.T) {
 func TestBuildPlacementDeployment_ConfigVolume(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "", nil)
 	podSpec := deploy.Spec.Template.Spec
 
 	g.Expect(podSpec.Volumes).To(HaveLen(1))
@@ -397,7 +397,7 @@ func TestBuildPlacementDeployment_DBTLSVolume(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	// Disabled: no volume, no mount.
-	plain := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "")
+	plain := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "", nil)
 	for _, v := range plain.Spec.Template.Spec.Volumes {
 		g.Expect(v.Name).NotTo(Equal(dbTLSVolumeName))
 	}
@@ -408,7 +408,7 @@ func TestBuildPlacementDeployment_DBTLSVolume(t *testing.T) {
 		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "placement-db-ca"},
 		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "placement-db-client"},
 	}
-	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "")
+	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "", nil)
 
 	var tlsVolume *corev1.Volume
 	for i, v := range deploy.Spec.Template.Spec.Volumes {
@@ -439,24 +439,24 @@ func TestBuildPlacementDeployment_DBTLSVolume(t *testing.T) {
 func TestBuildPlacementDeployment_HashAnnotations(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	both := buildPlacementDeployment(testPlacement(), testConfigMapName, "dsn-digest", "auth-digest")
+	both := buildPlacementDeployment(testPlacement(), testConfigMapName, "dsn-digest", "auth-digest", nil)
 	g.Expect(both.Spec.Template.Annotations).To(HaveKeyWithValue(dbConnectionHashAnnotation, "dsn-digest"))
 	g.Expect(both.Spec.Template.Annotations).To(HaveKeyWithValue(authTokenHashAnnotation, "auth-digest"))
 	// Stable across rebuilds: an annotation that moved would roll the pods on
 	// every reconcile.
-	again := buildPlacementDeployment(testPlacement(), testConfigMapName, "dsn-digest", "auth-digest")
+	again := buildPlacementDeployment(testPlacement(), testConfigMapName, "dsn-digest", "auth-digest", nil)
 	g.Expect(again.Spec.Template.Annotations).To(Equal(both.Spec.Template.Annotations))
 
 	// Both omitted when empty, so no annotation and no spurious rollout.
-	neither := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "")
+	neither := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "", nil)
 	g.Expect(neither.Spec.Template.Annotations).To(BeEmpty())
 
 	// Only the populated digest is stamped.
-	authOnly := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "auth-digest")
+	authOnly := buildPlacementDeployment(testPlacement(), testConfigMapName, "", "auth-digest", nil)
 	g.Expect(authOnly.Spec.Template.Annotations).To(HaveKeyWithValue(authTokenHashAnnotation, "auth-digest"))
 	g.Expect(authOnly.Spec.Template.Annotations).NotTo(HaveKey(dbConnectionHashAnnotation))
 
-	dsnOnly := buildPlacementDeployment(testPlacement(), testConfigMapName, "dsn-digest", "")
+	dsnOnly := buildPlacementDeployment(testPlacement(), testConfigMapName, "dsn-digest", "", nil)
 	g.Expect(dsnOnly.Spec.Template.Annotations).To(HaveKeyWithValue(dbConnectionHashAnnotation, "dsn-digest"))
 	g.Expect(dsnOnly.Spec.Template.Annotations).NotTo(HaveKey(authTokenHashAnnotation))
 }
@@ -469,10 +469,10 @@ func TestBuildPlacementDeployment_AutoscalingLeavesReplicasUnset(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	placement := testPlacement()
-	g.Expect(buildPlacementDeployment(placement, testConfigMapName, "", "").Spec.Replicas).NotTo(BeNil())
+	g.Expect(buildPlacementDeployment(placement, testConfigMapName, "", "", nil).Spec.Replicas).NotTo(BeNil())
 
 	placement.Spec.Autoscaling = &placementv1alpha1.AutoscalingSpec{MaxReplicas: 5}
-	g.Expect(buildPlacementDeployment(placement, testConfigMapName, "", "").Spec.Replicas).To(BeNil())
+	g.Expect(buildPlacementDeployment(placement, testConfigMapName, "", "", nil).Spec.Replicas).To(BeNil())
 }
 
 func TestReconcileDeployment_ServiceAndPDBEnsured(t *testing.T) {
@@ -481,7 +481,7 @@ func TestReconcileDeployment_ServiceAndPDBEnsured(t *testing.T) {
 	placement := testPlacement()
 	r := newPlacementTestReconciler(placement)
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "")
+	res, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	// A fresh Deployment is not ready yet, so the step requeues.
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -525,13 +525,13 @@ func TestReconcileDeployment_PDBSelectorCoversAPIPodsOnly(t *testing.T) {
 	placement := testPlacement()
 	r := newPlacementTestReconciler(placement)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "")
+	_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var pdb policyv1.PodDisruptionBudget
 	g.Expect(r.Get(context.Background(), placementRequest.NamespacedName, &pdb)).To(Succeed())
 
-	apiPodLabels := buildPlacementDeployment(placement, testConfigMapName, "", "").Spec.Template.Labels
+	apiPodLabels := buildPlacementDeployment(placement, testConfigMapName, "", "", nil).Spec.Template.Labels
 	g.Expect(pdbSelects(g, &pdb, apiPodLabels)).To(BeTrue(),
 		"the budget must cover the API pods")
 	g.Expect(pdbSelects(g, &pdb, commonLabels(placement))).To(BeTrue(),
@@ -594,7 +594,7 @@ func TestReconcileDeployment_SelectorNarrowsOnlyAfterRollout(t *testing.T) {
 			placement := testPlacement()
 			r := newPlacementTestReconciler(placement, tc.deploy(placement))
 
-			_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "")
+			_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "", nil)
 			g.Expect(err).NotTo(HaveOccurred())
 			// The old pods keep the surge ready, but must not vouch for the new template.
 			g.Expect(meta.IsStatusConditionTrue(placement.Status.Conditions, "DeploymentReady")).To(Equal(tc.narrowed))
@@ -612,7 +612,7 @@ func TestReconcileDeployment_SelectorNarrowsOnlyAfterRollout(t *testing.T) {
 			}
 			// Either way the API pods must satisfy the Service selector, or it has
 			// no backends at all.
-			apiPodLabels := buildPlacementDeployment(placement, testConfigMapName, "", "").Spec.Template.Labels
+			apiPodLabels := buildPlacementDeployment(placement, testConfigMapName, "", "", nil).Spec.Template.Labels
 			g.Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(apiPodLabels))).To(BeTrue())
 			// The budget covers the API pods in BOTH phases, the pre-upgrade ones
 			// included.
@@ -637,7 +637,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 
 	// Pass 1: the Deployment is fully converged, so the migration completes and
 	// the Service selector narrows.
-	_, err := r.reconcileDeployment(ctx, r.Client, placement, testConfigMapName, "", "")
+	_, err := r.reconcileDeployment(ctx, r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	var svc corev1.Service
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
@@ -652,7 +652,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 	deploy.Status.ReadyReplicas = 0
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	_, err = r.reconcileDeployment(ctx, r.Client, placement, testConfigMapName, "", "")
+	_, err = r.reconcileDeployment(ctx, r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
 	g.Expect(svc.Spec.Selector).To(HaveKeyWithValue(naming.LabelKeyComponent, naming.ComponentAPI),
@@ -665,7 +665,7 @@ func TestReconcileDeployment_ReadyStampsClusterLocalEndpoint(t *testing.T) {
 	placement := testPlacement()
 	r := newPlacementTestReconciler(placement, readyPlacementDeployment(placement))
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "")
+	res, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 	cond := meta.FindStatusCondition(placement.Status.Conditions, "DeploymentReady")
@@ -682,7 +682,7 @@ func TestReconcileDeployment_GatewayEndpointStamped(t *testing.T) {
 	placement.Spec.Gateway = placementGatewaySpec()
 	r := newPlacementTestReconciler(placement, readyPlacementDeployment(placement))
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "")
+	_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(placement.Status.Endpoint).To(Equal("https://placement.127-0-0-1.nip.io/"))
 }
@@ -700,7 +700,7 @@ func TestReconcileDeployment_ServiceKeepsServerAssignedClusterIP(t *testing.T) {
 	live.Spec.ClusterIP = "10.0.0.1"
 	r := newPlacementTestReconciler(placement, live)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "")
+	_, err := r.reconcileDeployment(context.Background(), r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var svc corev1.Service
@@ -721,7 +721,7 @@ func TestReconcileDeployment_SelectorChangeRecreatesDeployment(t *testing.T) {
 	stale.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "legacy"}}
 	r := newPlacementTestReconciler(placement, stale)
 
-	res, err := r.reconcileDeployment(ctx, r.Client, placement, testConfigMapName, "", "")
+	res, err := r.reconcileDeployment(ctx, r.Client, placement, testConfigMapName, "", "", nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
 
@@ -764,7 +764,7 @@ func TestBuildPlacementDeployment_RendersResourceDefaults(t *testing.T) {
 			placement := testPlacement()
 			placement.Spec.APIServer = tc.apiServer
 
-			deploy := buildPlacementDeployment(placement, testConfigMapName, "", "")
+			deploy := buildPlacementDeployment(placement, testConfigMapName, "", "", nil)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults(tc.want)))
 		})
@@ -829,7 +829,7 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 func TestPlacementWorkloads_ImagePullPolicy(t *testing.T) {
 	podSpecs := func(o *placementv1alpha1.Placement) map[string]corev1.PodSpec {
 		return map[string]corev1.PodSpec{
-			"api":     buildPlacementDeployment(o, dbConfigMapName, "", "").Spec.Template.Spec,
+			"api":     buildPlacementDeployment(o, dbConfigMapName, "", "", nil).Spec.Template.Spec,
 			"db-sync": database.SyncJob(placementJobSetParams(o, dbConfigMapName)).Spec.Template.Spec,
 		}
 	}

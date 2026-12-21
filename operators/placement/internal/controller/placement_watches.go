@@ -18,11 +18,12 @@ import (
 )
 
 // secretToPlacementMapper returns a MapFunc that maps Secret events to reconcile
-// requests for Placement CRs that either reference the Secret by name (resolved
-// via the PlacementSecretNameIndexKey field indexer) or own it via an
-// OwnerReference with Kind=Placement and APIVersion in the Placement API group.
-// It binds the shared watch.SecretToOwnersMapper to the Placement types; the
-// group-only owner-ref match and the cached staleness Get live there.
+// requests for Placement CRs that either reference the Secret by name, a
+// credential or the trust bundle (resolved via the PlacementSecretNameIndexKey
+// field indexer), or own it via an OwnerReference with Kind=Placement and
+// APIVersion in the Placement API group. It binds the shared
+// watch.SecretToOwnersMapper to the Placement types; the group-only owner-ref
+// match and the cached staleness Get live there.
 func secretToPlacementMapper(c client.Reader) handler.MapFunc {
 	return watch.SecretToOwnersMapper(c, watch.SecretMapperConfig{
 		IndexKey:   PlacementSecretNameIndexKey,
