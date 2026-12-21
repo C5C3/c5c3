@@ -125,8 +125,8 @@ var NeutronMetadataAgentRemoteChildKinds = []schema.GroupVersionKind{
 // non-empty union of Secret names a NeutronMetadataAgent references. Both blocks
 // are optional, spec.messaging.secretRef is nil in managed mode, where the
 // transport URL is derived from a RabbitmqCluster instead of read from a Secret,
-// and spec.messaging.tls is optional too, so an agent may index under no name at
-// all.
+// and spec.messaging.tls and spec.trustBundleSecretRef are optional too, so an
+// agent may index under no name at all.
 func agentSecretNameExtractor(obj client.Object) []string {
 	agent, ok := obj.(*neutronv1alpha1.NeutronMetadataAgent)
 	if !ok {
@@ -146,6 +146,9 @@ func agentSecretNameExtractor(obj client.Object) []string {
 		referenced = append(referenced, agent.Spec.Messaging.SecretRef.Name)
 	}
 	if ref := agentMessagingCARef(agent); ref != nil {
+		referenced = append(referenced, ref.Name)
+	}
+	if ref := agent.Spec.TrustBundleSecretRef; ref != nil {
 		referenced = append(referenced, ref.Name)
 	}
 
