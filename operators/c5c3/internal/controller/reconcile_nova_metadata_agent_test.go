@@ -666,6 +666,45 @@ func TestReconcileNovaMetadataAgentSecrets_RotationRewritesTheCopy(t *testing.T)
 	g.Expect(copied.Data).To(Equal(map[string][]byte{"shared_secret": []byte("second")}))
 }
 
+// TestReconcileNovaMetadataAgentSecrets_CopiesTheTrustBundle pins the second key
+// of the copy: it follows the trust bundle of the contract, and it leaves the copy
+// when the contract carries none.
+func TestReconcileNovaMetadataAgentSecrets_CopiesTheTrustBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := metadataAgentControlPlane()
+	published := metadataContract(cp, "s3cr3t")
+	published.Data[novav1alpha1.ComputeConfigTrustBundleKey] = []byte("bundle one")
+	f := newMetadataAgentFleet(t, interceptor.Funcs{}, nil, published)
+	copiedData := func() map[string][]byte {
+		_, halt, err := f.r.reconcileNovaMetadataAgentSecrets(ctx, f.cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(halt).To(BeFalse())
+		copied := &corev1.Secret{}
+		g.Expect(f.clusters["compute-a"].Get(ctx, metadataAgentCopyKey(f.cp), copied)).To(Succeed())
+		return copied.Data
+	}
+	publish := func(change func(data map[string][]byte)) {
+		contract := &corev1.Secret{}
+		g.Expect(f.r.Get(ctx, client.ObjectKeyFromObject(published), contract)).To(Succeed())
+		change(contract.Data)
+		g.Expect(f.r.Update(ctx, contract)).To(Succeed())
+	}
+
+	g.Expect(copiedData()).To(Equal(map[string][]byte{
+		"shared_secret": []byte("s3cr3t"), "trust-bundle.crt": []byte("bundle one"),
+	}))
+
+	publish(func(data map[string][]byte) { data[novav1alpha1.ComputeConfigTrustBundleKey] = []byte("bundle two") })
+	g.Expect(copiedData()).To(HaveKeyWithValue("trust-bundle.crt", []byte("bundle two")))
+
+	publish(func(data map[string][]byte) { data[novav1alpha1.ComputeConfigTrustBundleKey] = nil })
+	g.Expect(copiedData()).To(Equal(map[string][]byte{"shared_secret": []byte("s3cr3t")}))
+
+	publish(func(data map[string][]byte) { delete(data, novav1alpha1.ComputeConfigTrustBundleKey) })
+	g.Expect(copiedData()).To(Equal(map[string][]byte{"shared_secret": []byte("s3cr3t")}))
+}
+
 // TestReconcileNova_MetadataAgentCopyGatesNovaReady pins the leg's place in
 // reconcileNova: with the Nova child Ready and an agent asking for a copy,
 // NovaReady waits on the contract's shared secret and turns True only once the
