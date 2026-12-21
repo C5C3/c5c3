@@ -197,6 +197,14 @@ type ControlPlaneSpec struct {
 	// +kubebuilder:validation:MaxItems=32
 	NamespaceAssignments []NamespaceAssignmentSpec `json:"namespaceAssignments,omitempty"`
 
+	// CertificateAuthority selects the certificate authority of the ControlPlane
+	// and the CA certificates its services trust beside it. Without the block the
+	// operator creates a CA of the ControlPlane's own. See
+	// CertificateAuthoritySpec. The block has no effect in External keystone mode,
+	// where the ControlPlane runs no workload. Mutable.
+	// +optional
+	CertificateAuthority *CertificateAuthoritySpec `json:"certificateAuthority,omitempty"`
+
 	// Suspend pauses the operator's reconciliation of this resource. While it is
 	// true the operator creates, updates and deletes nothing for it: no
 	// provisioning, no rollout of spec changes, no release upgrade or schema
@@ -211,6 +219,33 @@ type ControlPlaneSpec struct {
 	// resources; the children keep reconciling and are not suspended themselves.
 	// +optional
 	Suspend bool `json:"suspend,omitempty"`
+}
+
+// CertificateAuthoritySpec selects the certificate authority of a ControlPlane
+// and extends the trust bundle every service and client of it reads. The bundle
+// holds the public roots of the c5c3-operator image, the CA certificate of the
+// issuer, and the certificates of the additional bundles.
+type CertificateAuthoritySpec struct {
+	// IssuerRef names a cert-manager issuer the ControlPlane uses in place of the
+	// CA it would create. The issuer must be a CA issuer, one that writes its CA
+	// certificate into ca.crt of the Secrets it issues. The operator does not copy
+	// it: an Issuer has to exist in every namespace the ControlPlane occupies, a
+	// ClusterIssuer on every cluster its services run on. The issuer can be changed
+	// on a running ControlPlane; the CA certificate of the old one stays in the
+	// bundle for 24 hours.
+	// +optional
+	IssuerRef *commonv1.IssuerRefSpec `json:"issuerRef,omitempty"`
+
+	// AdditionalTrustBundleSecretRefs lists Secrets with further CA certificates,
+	// PEM encoded, that every service of the ControlPlane trusts. Each is read in
+	// the ControlPlane's namespace on the management cluster; the key defaults to
+	// ca.crt. Whoever can write one of these Secrets chooses which servers every
+	// service of the ControlPlane trusts. Removing an entry removes its
+	// certificates from the bundle at once.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	AdditionalTrustBundleSecretRefs []commonv1.SecretRefSpec `json:"additionalTrustBundleSecretRefs,omitempty"`
 }
 
 // InfrastructureSpec declares the shared backing services for the control
@@ -3576,6 +3611,53 @@ type ControlPlaneStatus struct {
 	// +optional
 	// +listType=atomic
 	NamespaceAssignments []NamespaceAssignmentStatus `json:"namespaceAssignments,omitempty"`
+
+	// CertificateAuthority reports the issuer certificates of the ControlPlane
+	// are requested from and the trust bundle its services read. It is nil in
+	// External keystone mode.
+	// +optional
+	CertificateAuthority *CertificateAuthorityStatus `json:"certificateAuthority,omitempty"`
+}
+
+// CertificateAuthorityStatus reports the certificate authority of a ControlPlane.
+type CertificateAuthorityStatus struct {
+	// IssuerRef is the cert-manager issuer certificates of the ControlPlane are
+	// requested from: the issuer spec.certificateAuthority.issuerRef names, or the
+	// Issuer of the CA the operator created. An Issuer exists under this name in
+	// every namespace the ControlPlane occupies.
+	// +optional
+	IssuerRef *commonv1.IssuerRefSpec `json:"issuerRef,omitempty"`
+
+	// TrustBundleSecretName is the Secret that holds the trust bundle under the
+	// key ca.crt, in every namespace the ControlPlane occupies.
+	// +optional
+	TrustBundleSecretName string `json:"trustBundleSecretName,omitempty"`
+
+	// Anchors lists the CA certificates of the issuer the bundle carries, the
+	// current ones first and then the retired ones. The public roots and the
+	// certificates of the additional bundles are not listed.
+	// +optional
+	// +listType=map
+	// +listMapKey=sha256
+	// +kubebuilder:validation:MaxItems=32
+	Anchors []TrustAnchorStatus `json:"anchors,omitempty"`
+}
+
+// TrustAnchorStatus reports one CA certificate of the trust bundle.
+type TrustAnchorStatus struct {
+	// SHA256 is the hex SHA-256 of the DER certificate.
+	SHA256 string `json:"sha256"`
+
+	// Subject is the distinguished name of the certificate.
+	Subject string `json:"subject"`
+
+	// NotAfter is the time the certificate expires.
+	NotAfter metav1.Time `json:"notAfter"`
+
+	// RetiresAt is the time the certificate leaves the bundle. It is set only on
+	// an anchor the issuer no longer uses.
+	// +optional
+	RetiresAt *metav1.Time `json:"retiresAt,omitempty"`
 }
 
 // NamespaceAssignmentReason is the machine-readable outcome of one namespace
