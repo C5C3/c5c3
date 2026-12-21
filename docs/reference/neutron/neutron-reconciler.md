@@ -64,7 +64,7 @@ describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the External Secrets store the CR selects, then the database and service-user credential Secrets and, while `spec.nova` is set, the Nova notifier Secret, and digests the passwords the pods read from their environment | `SecretsReady` |
+| Secrets | Gates on the External Secrets store the CR selects, then the database and service-user credential Secrets and, while `spec.nova` is set, the Nova notifier Secret, and digests the passwords the pods read from their environment; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materialises the pymysql DSN into the derived `{name}-db-connection` Secret and digests it. Reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Materialises the `rabbit://` URL into `{name}-transport-url`, digests it, and returns the broker port the network policy opens. Reports through `SecretsReady` | `SecretsReady` |
 | OVNEndpoints | Resolves the Northbound and Southbound addresses off the `OVNCentral` named by `spec.ovn.centralRef` | `OVNEndpointsReady` |
@@ -77,7 +77,7 @@ describes that pattern in full.
 | Workers | Ensures the `{name}-periodic-workers` and `{name}-ovn-maintenance-worker` Deployments and waits until both have rolled out | `WorkersReady` |
 | BGPCleanup | [`reconcileBGPCleanup`](#reconcilebgpcleanup) removes the Northbound rows of the `ovn-bgp` plugin through the `{name}-bgp-cleanup` Job once `spec.bgp` is cleared and the three Deployments run the configuration without the plugin | `BGPReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's `Accepted` condition | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache | `NeutronAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `NeutronAPIReady` |
 | HPA | Creates or removes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](#reconcilevpa) applies or removes the VerticalPodAutoscalers of the API and the two worker Deployments through the shared VPA flow | `VPAReady` |
 
@@ -132,7 +132,7 @@ The figure draws the steps in call order.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Chassis | Resolves the `OVNChassis` into its node selector and tolerations, and that chassis's `OVNCentral` into the Southbound address, the Northbound one while `spec.bgp` is set, and the client Secret name | `ChassisReady` |
-| Secrets | Gates on the Nova metadata shared secret, the Nova metadata CA bundle and the broker CA bundle, digests the shared secret, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
+| Secrets | Gates on the Nova metadata shared secret, the Nova metadata CA bundle and the broker CA bundle, resolves the trust bundle, digests the shared secret, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
 | Config | Renders `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, into an immutable content-addressed ConfigMap. The history is pruned to three only once the DaemonSet runs a ready pod of the current template on every node. Reports failures through `SecretsReady` | `SecretsReady` |
 | DaemonSet | Projects the `{name}-metadata-agent` DaemonSet onto the chassis's nodes, mirrors its node counters into status, and stamps `status.installedImage` | `DaemonSetReady` |
 | AgentVPA | Applies or removes the VerticalPodAutoscaler of the DaemonSet through the shared VPA flow | `VPAReady` |
@@ -158,7 +158,7 @@ aggregates twelve, a `NeutronMetadataAgent` four.
 
 | Type | Kind | True reasons | False reasons |
 | --- | --- | --- | --- |
-| `SecretsReady` | `Neutron` | `SecretsAvailable` | `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForNovaNotifierCredentials`, `WaitingForMessagingCredentials`, `ConfigError`, `TargetClusterUnavailable` |
+| `SecretsReady` | `Neutron` | `SecretsAvailable` | `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForNovaNotifierCredentials`, `WaitingForMessagingCredentials`, `ConfigError`, `TargetClusterUnavailable`, `WaitingForTrustBundle` |
 | `OVNEndpointsReady` | `Neutron` | `OVNEndpointsResolved` | `OVNCentralNotFound`, `OVNCentralReadError`, `OVNEndpointsPending`, `OVNClientSecretPending`, `OVNClientSecretIncomplete`, `OVNClientSecretReadError`, `OVNClientSecretMirrorFailed`, `TargetClusterUnavailable` |
 | `DatabaseReady` | `Neutron` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, `UpgradeTargetChanged`, `ExpandInProgress`, `ExpandFailed`, `MigrateInProgress`, `MigrateFailed`, `ContractInProgress`, `ContractFailed`, `UpgradeRollingUpdate` |
 | `OVNDBSyncReady` | `Neutron` | `OVNDBSyncNotRequired`, `OVNDBSyncScheduled`, `OVNDBSyncSuspended` | `OVNDBSyncJobFailed` |
@@ -166,12 +166,12 @@ aggregates twelve, a `NeutronMetadataAgent` four.
 | `WorkersReady` | `Neutron` | `WorkersReady` | `WaitingForWorkers`, `ProgressDeadlineExceeded` |
 | `BGPReady` | `Neutron` | `BGPNotRequired`, `BGPPluginEnabled` | `BGPCleanupPending`, `BGPCleanupRunning`, `BGPCleanupFailed` |
 | `HTTPRouteReady` | `Neutron` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
-| `NeutronAPIReady` | `Neutron` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
+| `NeutronAPIReady` | `Neutron` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
 | `HPAReady` | `Neutron` | `HPAReady`, `HPANotRequired` | none (errors propagate) |
 | `VPAReady` | `Neutron` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `Neutron` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | none (errors propagate) |
 | `ChassisReady` | `NeutronMetadataAgent` | `ChassisResolved` | `ChassisNotFound`, `ChassisReadError`, `ChassisOnAnotherCluster`, `ChassisNotReady`, `ChassisNotAttachedToFabric`, `CentralNotFound`, `CentralReadError`, `CentralNotExternallyReachable`, `CentralNotReady`, `TargetClusterUnavailable` |
-| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForMessagingCredentials`, `ConfigError` |
+| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForTrustBundle`, `WaitingForMessagingCredentials`, `ConfigError` |
 | `DaemonSetReady` | `NeutronMetadataAgent` | `DaemonSetReady` | `DaemonSetProgressing`, `DaemonSetError` |
 | `VPAReady` | `NeutronMetadataAgent` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 
@@ -283,6 +283,7 @@ pod restart and on nothing else.
 | `False` | `ClusterSecretStoreUnsupported` | "ClusterSecretStore \"\<name\>\" cannot be read by a namespace-scoped operator; set spec.secretStoreRef to a SecretStore in namespace \"\<namespace\>\"". Set only when the operator runs with `--namespace` and the effective store is a `ClusterSecretStore`; the store is not read | `RequeueSecretPolling` |
 | `False` | `WaitingForDBCredentials` | The gate's attribution of the miss: "Database credentials ExternalSecret \<ns\>/\<name\> not found yet", "Waiting for ESO to sync database credentials from OpenBao", or "Database credentials Secret exists but is missing expected keys" | `RequeueSecretPolling` |
 | `False` | `WaitingForServiceUserCredentials` | The same three attributions against the service-user Secret and its configured key | `RequeueSecretPolling` |
+| `False` | `WaitingForTrustBundle` | The bundle `spec.trustBundleSecretRef` names is not there: the message names the Secret and the key and says whether the Secret does not exist, the key is absent or empty, or it holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key | `RequeueSecretPolling` |
 | `True` | `SecretsAvailable` | none | none |
 
 **Error handling:** A backend read error is returned without a condition, so the
@@ -805,6 +806,7 @@ on that cluster and nowhere else.
 | `False` | `ConnectionFailed` | "connection failed: \<error\>" | `RequeueHealthCheck` |
 | `False` | `HealthCheckFailed` | "health check failed: \<error\>" | `RequeueHealthCheck` |
 | `False` | `APIUnhealthy` | "Neutron API returned HTTP \<code\>", plus an excerpt of the body when there is one | `RequeueHealthCheck` |
+| `False` | `WaitingForTrustBundle` | As on `SecretsReady`. No request is sent | `RequeueSecretPolling` |
 | `True` | `APIHealthy` | "Neutron API is responding at \<url\>" | until the probe-cache entry expires (at most 30s) |
 
 **Error handling:** Every network error requeues without an error return, so a
@@ -993,7 +995,11 @@ neither reaches `SecretsAvailable` without reading anything. One
 `GateCredentials` call checks, each only while it is referenced, the shared
 secret first, the CA bundle `spec.novaMetadata.caBundleSecretRef` names
 second, and the broker CA bundle `spec.messaging.tls.caBundleSecretRef` names
-third. Only once all of them pass does the step derive the transport URL. The
+third. Behind the gates it resolves the trust bundle: the Secret
+`spec.trustBundleSecretRef` names, or without that field the key
+`trust-bundle.crt` of the shared-secret Secret, which the ControlPlane writes
+into its delivered copy. A key without a PEM certificate there means no bundle,
+and the step goes on. It then derives the transport URL. The
 shared secret
 reaches the process as `OS_DEFAULT__METADATA_PROXY_SHARED_SECRET` and the
 transport URL as `OS_DEFAULT__TRANSPORT_URL`, so neither enters the ConfigMap
@@ -1008,6 +1014,7 @@ and `neutron.c5c3.io/transport-url-hash`, and a rotated value rolls the pods.
 | `False` | `WaitingForNovaSharedSecret` | The gate's attribution: the ExternalSecret is absent, it has not synced, or the Secret is missing the configured key | `RequeueSecretPolling` |
 | `False` | `WaitingForNovaMetadataCA` | The same attribution for the CA bundle, under the noun `Nova metadata CA bundle (key "<key>")`, so the message names the key the gate checks | `RequeueSecretPolling` |
 | `False` | `WaitingForMessagingCA` | The same attribution for the broker CA bundle, under the noun `Messaging CA bundle (key "<key>")`. The reason is the one the Nova operator sets for the same Secret | `RequeueSecretPolling` |
+| `False` | `WaitingForTrustBundle` | The Secret and the key of `spec.trustBundleSecretRef`, and whether the Secret does not exist, the key is absent or empty, or it holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key | `RequeueSecretPolling` |
 | `False` | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL | `RequeueSecretPolling` |
 | `True` | `SecretsAvailable` | none | none |
 
@@ -1093,7 +1100,10 @@ projects the configured key as `ca.crt`, mode `0444`, read-only at
 `/etc/rabbitmq-ca` on the agent container alone, where the rendered
 `ssl_ca_file` points. The volume has no `subPath`, so a rotated bundle rolls no
 pod either.
-See [Node contract](./neutron-metadata-agent-crd.md#node-contract).
+A resolved trust bundle is mounted into both containers and hashed onto the pod
+template as `cobaltcore.c5c3.io/trust-bundle-hash`. A Python process keeps the
+CA certificates it loaded, so a changed trust bundle does roll the pods. See
+[Node contract](./neutron-metadata-agent-crd.md#node-contract).
 
 **Condition Contract:**
 
@@ -1110,6 +1120,28 @@ set on the ready arm alone, so a rollout that has reached no node leaves the
 previous value in place, and that is what tells the two apart. Readiness is
 judged against the live object after the apply, since the counters live on the
 status subresource the apply strips out.
+
+## Trust bundle
+
+`spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
+What a container gets from it is the same for every service; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle).
+
+The Secrets step reads the bundle on the cluster of the pods, behind the
+credential gates, and hands it to the API, periodic-worker and RPC-worker
+Deployments, whose pod templates carry its hash. A missing bundle sets
+`SecretsReady=False` with the reason `WaitingForTrustBundle`, requeues after
+15 s and ends the pass, so the running pods keep their template. Jobs and
+CronJobs mount the bundle without the hash.
+
+The health check of a Neutron without `spec.targetClusterRef` uses a client that
+trusts the bundle and no other root. `TrustClients` on the reconciler holds one
+client per CR and replaces it when the bundle changes. The pass that releases
+the finalizer drops it. A bundle that is gone when the health check runs sets
+`NeutronAPIReady=False` with the same reason.
+
+A `NeutronMetadataAgent` reads its bundle from its own field or from the Secret
+the ControlPlane delivers; see [reconcileAgentSecrets](#reconcileagentsecrets).
 
 ## Requeue semantics
 
@@ -1138,10 +1170,10 @@ requeued, where the wrapper would swallow it as a successful reconcile.
 The `Neutron` controller registers two field indexes on the local field indexer.
 `spec.secretRefs.name` holds the deduplicated union of
 `spec.database.secretRef.name`, `spec.serviceUser.secretRef.name`,
-`spec.messaging.secretRef.name` and, while the block is set,
-`spec.nova.serviceUser.secretRef.name`; the notifier Secret carries no Neutron
-owner reference, so without its entry a rotated notifier password would wake
-nothing. `spec.ovn.centralRef` holds
+`spec.messaging.secretRef.name`, `spec.trustBundleSecretRef.name` and, while the
+block is set, `spec.nova.serviceUser.secretRef.name`; the notifier Secret
+carries no Neutron owner reference, so without its entry a rotated notifier
+password would wake nothing. `spec.ovn.centralRef` holds
 `<namespace>/<name>`, because the ref carries a namespace and a bare name would
 collide across namespaces. Both indexes stay local: they are indexes on a CR
 kind, which no target cluster holds, and registering them on the fleet would fail
@@ -1203,9 +1235,10 @@ register it nor conflicts with it. The controller adds three watches:
 
 - **Secrets**, over the two shared legs alone: the agents that name a Secret in
   `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef`,
-  `spec.messaging.secretRef` or `spec.messaging.tls.caBundleSecretRef`, and the
-  agents that own the derived transport-URL Secret. Both are namespace-scoped, as
-  an agent only ever references Secrets beside itself.
+  `spec.messaging.secretRef`, `spec.messaging.tls.caBundleSecretRef` or
+  `spec.trustBundleSecretRef`, and the agents that own the derived transport-URL
+  Secret. Both are namespace-scoped, as an agent only ever references Secrets
+  beside itself.
 - **OVNChassis**, mapped through the `spec.chassisRef.name` index to the agents
   in that namespace. It carries no generation predicate, so the chassis
   publishing `status.clientSecretName` wakes them.
