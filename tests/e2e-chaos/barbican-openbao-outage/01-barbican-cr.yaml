@@ -17,6 +17,10 @@
 # that drops into the partition, and the suite asserts /healthcheck keeps
 # answering while that request hangs. With one replica (two uWSGI processes) the
 # hung worker would be half the capacity serving health traffic.
+#
+# The CR sets no extraConfig, so the vault plugin runs on the operator's
+# [vault_plugin] timeout = 30, and this suite is where that bound is proven under
+# a partition (step 6 of chainsaw-test.yaml).
 apiVersion: barbican.openstack.c5c3.io/v1alpha1
 kind: Barbican
 metadata:

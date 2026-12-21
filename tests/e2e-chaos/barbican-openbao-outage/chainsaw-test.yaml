@@ -10,10 +10,13 @@
 # outage while the API stays up:
 #   - baseline: an authenticated POST /v1/secrets stores a payload and a GET of
 #     the same secret reads it back byte for byte
-#   - under partition: a fresh POST FAILS the way a store outage fails (5xx or a
-#     bounded timeout, never a 4xx) — barbican never claims a stored secret it
-#     could not write to the store, and an auth-pipeline regression that turns
-#     every write into a 401 cannot pass for that proof
+#   - under partition: a fresh POST answers barbican's HTTP 500 with its JSON
+#     body within 45 seconds, never a 2xx or a 4xx — barbican never claims a
+#     stored secret it could not write to the store, and an auth-pipeline
+#     regression that turns every write into a 401 cannot pass for that proof.
+#     The operator renders [vault_plugin] timeout = 30, so the vault plugin
+#     gives up on the store call before uWSGI's HTTP router closes the client's
+#     connection at 60 seconds; that is why the probe can require the 500
 #   - under partition: GET /healthcheck stays 200 AND the Barbican condition
 #     BarbicanAPIReady stays True. The healthcheck app is routed outside the
 #     authtoken pipeline and touches neither the database nor the store, so a
@@ -235,8 +238,10 @@ spec:
   # The in-cluster probe proves three things at once while OpenBao is
   # partitioned: (1) GET /healthcheck stays 200 (the API keeps serving), (2) a
   # Keystone token is still obtainable (the partition is scoped to the store, not
-  # to identity traffic), and (3) POST /v1/secrets does NOT return a 2xx —
-  # barbican fails closed rather than claiming a secret it could not store. The
+  # to identity traffic), and (3) POST /v1/secrets answers barbican's HTTP 500
+  # with a JSON body whose code is 500 within 45 seconds — barbican fails closed
+  # rather than claiming a secret it could not store, and gives up on the store
+  # call at the rendered [vault_plugin] timeout of 30 seconds. The
   # resource assert then confirms BarbicanAPIReady stays True: the operator's
   # probe hits /healthcheck, which never touches the store.
   - try:
@@ -306,32 +311,54 @@ spec:
           print("keystone token still obtainable during partition")
 
           # Fail-closed contract: storing the payload goes through the vault
-          # plugin to the partitioned OpenBao, so the POST must NOT return a 2xx.
-          # A 5xx (the store failed) or a bounded timeout / connection error is
-          # the expected, correct outcome; a 2xx would mean barbican reported a
-          # secret it could not have stored. A 4xx is NOT accepted: the suite
-          # exists to prove the STORE fails closed, and a regression that breaks
-          # the auth pipeline (a bad serviceUser, a misrendered
-          # [keystone_authtoken]) turns every write into a 401 that would
-          # otherwise read as proof. One attempt only — a retry could land a
-          # second secret under the same name and blur what step 7b reads.
+          # plugin to the partitioned OpenBao. The operator renders
+          # [vault_plugin] timeout = 30, so the plugin gives up on the store
+          # call after 30 s and barbican answers its own HTTP 500 with a JSON
+          # body whose code is 500, before the uWSGI router closes the client
+          # connection at 60 s. The probe requires that answer within 45 s,
+          # which leaves 15 s over the bound; the client keeps 90 s so that a
+          # missing bound shows as what it is. Every other outcome fails. A 2xx
+          # means barbican reported a secret it could not have stored. A 4xx is
+          # what a regression in the auth pipeline (a bad serviceUser, a
+          # misrendered [keystone_authtoken]) gives every write. Another 5xx, or
+          # a 500 without the JSON body, did not come from the bounded store
+          # call. A late 500, a client timeout or a connection error means the
+          # bound did not reach the plugin. One attempt only: a retry could
+          # land a second secret under the same name and blur what step 7b reads.
           secret = json.dumps({"name": NAME, "secret_type": "opaque",
                                "payload": PAYLOAD, "payload_content_type": "text/plain"}).encode()
+          start = time.monotonic()
           try:
               resp = call("POST", BARBICAN + "/v1/secrets", data=secret,
                           headers={"X-Auth-Token": tok, "Content-Type": "application/json"},
                           timeout=90)
-              if 200 <= resp.status < 300:
-                  fail("POST /v1/secrets returned %d during partition -- the secret write did NOT fail closed" % resp.status)
-              print("POST non-2xx %d during partition (fail-closed OK)" % resp.status)
+              took = time.monotonic() - start
+              fail("POST /v1/secrets returned %d after %.1f s during partition -- the secret write did NOT fail closed"
+                   % (resp.status, took))
           except urllib.error.HTTPError as e:
-              if e.code < 500:
-                  body = e.read().decode("utf-8", "replace")
-                  fail("POST -> HTTP %d during partition: a client error does not prove the store failed closed: %s"
-                       % (e.code, body))
-              print("POST -> HTTP %d during partition (fail-closed OK)" % e.code)
+              took = time.monotonic() - start
+              raw = e.read().decode("utf-8", "replace")
+              if 400 <= e.code < 500:
+                  fail("POST -> HTTP %d after %.1f s during partition: a client error does not prove the store failed closed: %s"
+                       % (e.code, took, raw))
+              if e.code != 500:
+                  fail("POST -> HTTP %d after %.1f s during partition, want the HTTP 500 of the bounded store call: %s"
+                       % (e.code, took, raw))
+              try:
+                  answer = json.loads(raw)
+              except ValueError:
+                  answer = None
+              if not isinstance(answer, dict) or answer.get("code") != 500:
+                  fail("POST -> HTTP 500 after %.1f s during partition without the JSON body of barbican (code 500): %s"
+                       % (took, raw))
+              if took > 45:
+                  fail("POST -> HTTP 500 after %.1f s during partition, want it within 45 s: the store call was not bounded"
+                       % took)
+              print("POST -> HTTP 500 with code 500 after %.1f s during partition (fail-closed OK)" % took)
           except (urllib.error.URLError, ConnectionError, OSError) as e:
-              print("POST -> %r during partition (fail-closed OK)" % e)
+              took = time.monotonic() - start
+              fail("POST -> %r after %.1f s during partition, want the HTTP 500 of the bounded store call within 45 s"
+                   % (e, took))
 
           # The failed write must not have taken the API down with it.
           healthcheck("healthcheck after the failed write")
@@ -380,12 +407,13 @@ spec:
     - script:
         content: kubectl get networkchaos/partition-openbao-barbican -n openstack -o yaml 2>&1 || true
   # ── Step 7b: Assert the failed-closed write stayed failed ────────────────
-  # Step 6 accepts a bounded timeout as a fail-closed outcome, but a timeout only
-  # proves the CLIENT gave up — the vault plugin could still have completed the
-  # write via its own retry/backoff after the probe stopped waiting. Re-read the
-  # secret now that OpenBao is reachable again: no secret under that name may
-  # hand back the payload. One that does is a write barbican was never confirmed
-  # on — the fail-closed contract broken in exactly the way step 6 cannot see.
+  # Step 6 requires barbican's HTTP 500 after the [vault_plugin] timeout, but a
+  # 500 after the bound only proves BARBICAN gave up, not that the store never
+  # took the write: the write can sit in the partitioned path and complete once
+  # the partition lifts. Re-read the secret now that OpenBao is reachable again:
+  # no secret under that name may hand back the payload. One that does is a
+  # write barbican was never confirmed on — the fail-closed contract broken in
+  # the way step 6 cannot see.
   - try:
     - script:
         timeout: 3m
