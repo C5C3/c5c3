@@ -98,3 +98,40 @@ func TestAssertAutoscalingAdmission(t *testing.T) {
 		return apierrors.NewInvalid(schema.GroupKind{Kind: "Service"}, "test", errs)
 	})
 }
+
+func TestTrustBundleProblems(t *testing.T) {
+	g := gomega.NewWithT(t)
+	container := func() corev1.Container {
+		return corev1.Container{
+			Name:         "api",
+			VolumeMounts: []corev1.VolumeMount{{Name: "trust-bundle", MountPath: "/etc/c5c3/trust", ReadOnly: true}},
+			Env: []corev1.EnvVar{
+				{Name: "SSL_CERT_FILE", Value: "/etc/c5c3/trust/ca-bundle.crt"},
+				{Name: "REQUESTS_CA_BUNDLE", Value: "/etc/c5c3/trust/ca-bundle.crt"},
+			},
+		}
+	}
+	complete := func() corev1.PodSpec {
+		return corev1.PodSpec{
+			Volumes: []corev1.Volume{{Name: "trust-bundle", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: "cp-trust-bundle",
+				Items:      []corev1.KeyToPath{{Key: "ca.crt", Path: "ca-bundle.crt"}},
+			}}}},
+			InitContainers: []corev1.Container{container()},
+			Containers:     []corev1.Container{container()},
+		}
+	}
+	g.Expect(TrustBundleProblems(complete(), "cp-trust-bundle", "ca.crt")).To(gomega.BeEmpty())
+
+	g.Expect(TrustBundleProblems(corev1.PodSpec{}, "cp-trust-bundle", "ca.crt")).To(gomega.HaveLen(2), "no volume, no container")
+	g.Expect(TrustBundleProblems(complete(), "other", "ca.crt")).To(gomega.HaveLen(1), "the wrong Secret")
+	g.Expect(TrustBundleProblems(complete(), "cp-trust-bundle", "tls.crt")).To(gomega.HaveLen(1), "the wrong key")
+
+	bare := complete()
+	bare.InitContainers[0] = corev1.Container{Name: "init"}
+	g.Expect(TrustBundleProblems(bare, "cp-trust-bundle", "ca.crt")).To(gomega.HaveLen(3), "one mount and two variables")
+
+	writable := complete()
+	writable.Containers[0].VolumeMounts[0].ReadOnly = false
+	g.Expect(TrustBundleProblems(writable, "cp-trust-bundle", "ca.crt")).To(gomega.HaveLen(1), "a writable mount")
+}
