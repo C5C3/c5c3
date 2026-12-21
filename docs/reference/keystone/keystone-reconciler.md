@@ -75,7 +75,7 @@ The controller watches the primary Keystone CR and all owned resources:
 | `CronJob` | `Owns()` | Triggers reconciliation when owned CronJob changes |
 | `HTTPRoute` | `Owns()` (optional) | Registered only when the `gateway.networking.k8s.io/v1` CRD is installed; detected at startup via the manager's `RESTMapper`. A probe the API server does not answer (anything but a no-match) fails the operator's start after three attempts, so the operator never starts without the watch for a kind its cluster serves at that moment. That detection gates the local watch leg and answers for Keystone CRs whose children stay on the management cluster; a CR naming a target cluster is probed against that cluster's `RESTMapper` on every pass. Triggers reconciliation when owned HTTPRoute changes (only created when `spec.gateway` is set). |
 | `Certificate` | `Owns()` (optional) | Registered only when the `cert-manager.io/v1` CRD is installed; detected at startup via the manager's `RESTMapper`. A probe the API server does not answer (anything but a no-match) fails the operator's start after three attempts, so the operator never starts without the watch for a kind its cluster serves at that moment. As with the HTTPRoute leg, that detection gates the local watch and answers for CRs without a target cluster, while a CR that names one is probed against its target per pass. Triggers reconciliation when the managed `<name>-db-client` Certificate changes, so later issuance failures surface in `DatabaseTLSReady` (only created when managed DB TLS is enabled). |
-| `Secret` | `Watches()` | Maps Secret events to referencing Keystone CRs via the `KeystoneSecretNameIndexKey` field indexer, with an owner-ref fallback for rotation staging Secrets |
+| `Secret` | `Watches()` | Maps Secret events, the trust bundle included, to referencing Keystone CRs via the `KeystoneSecretNameIndexKey` field indexer, with an owner-ref fallback for rotation staging Secrets |
 | `MariaDB` | `Watches()` | Propagates upstream DB cluster health into `DatabaseReady` |
 | `ConfigMap` (policy) | `Watches()` | Maps an event on the ConfigMap `spec.policyOverrides.configMapRef` names to the Keystone CRs in that namespace that name it, through the `spec.policyOverrides.configMapRef.name` field index. The user owns that ConfigMap, so `Owns()` never sees it: an edit re-renders `policy.yaml`, and a missing ConfigMap that appears again ends the `ConfigError` wait at watch latency instead of after the error backoff. The ConfigMap is read on the cluster the workloads run on, so the watch is engaged on the management cluster and on every target cluster, and an event counts only when it comes from the cluster the Keystone projects onto |
 | `Memcached` | `Watches()` (optional) | Registered only when the cluster serves the `memcached.c5c3.io/v1beta1` Memcached kind, detected at startup via the manager's `RESTMapper`. `memcachedToKeystoneMapper` enqueues the Keystone CRs whose `spec.cache.clusterRef` names the Memcached; a changed `status.serverList` re-renders `keystone.conf`. No predicate, because the list lives in status |
@@ -128,7 +128,7 @@ number of Secret events, not with the number of Keystone CRs.
 | Aspect | Value |
 | --- | --- |
 | Index key | `KeystoneSecretNameIndexKey = "spec.secretRefs.name"` (exported package-level constant in `operators/keystone/internal/controller/keystone_controller.go`) |
-| Indexed fields | `spec.database.secretRef.name`, `spec.bootstrap.adminPasswordSecretRef.name`, with `spec.errorTracking` its `dsnSecretRef.name`, and on an adopted Keystone `spec.adoption.fernetKeysSecretRef.name` and `spec.adoption.credentialKeysSecretRef.name`. The extractor emits their deduplicated union and skips empty strings, so unset optional fields do not pollute the index. A change of an import Secret enqueues the adopted Keystone, which copies the new keys while its key rotation is `Paused`. A change of the DSN Secret enqueues the Keystone, which rolls its API pods. |
+| Indexed fields | `spec.database.secretRef.name`, `spec.bootstrap.adminPasswordSecretRef.name`, `spec.trustBundleSecretRef.name`, with `spec.errorTracking` its `dsnSecretRef.name`, and on an adopted Keystone `spec.adoption.fernetKeysSecretRef.name` and `spec.adoption.credentialKeysSecretRef.name`. The extractor emits their deduplicated union and skips empty strings, so unset optional fields do not pollute the index. A change of an import Secret enqueues the adopted Keystone, which copies the new keys while its key rotation is `Paused`. A change of the DSN Secret enqueues the Keystone, which rolls its API pods. |
 | Registration site | `SetupWithManager` → `registerSecretNameIndex(ctx, mgr.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToKeystoneMapper(mgr.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{KeystoneSecretNameIndexKey: secret.Name}`. On List error, the error is logged and swallowed (the `handler.MapFunc` contract forbids returning errors) so the owner-ref fallback still runs. |
 | Owner-ref fallback | For each `ownerReference` on the Secret where `Kind == "Keystone"` and the parsed group of `APIVersion` equals `keystonev1alpha1.GroupVersion.Group` (`keystone.openstack.c5c3.io`, any version), the mapper enqueues `{Namespace: secret.Namespace, Name: ownerRef.Name}`. A cached `Get` against the informer cache drops owner-refs whose target Keystone no longer exists (stale or spurious refs); any non-`NotFound` error falls through and enqueues anyway so a transient cache blip cannot swallow a legitimate event. Group-only matching means existing Secrets continue to resolve after a future API version bump. This preserves the enqueue path for rotation staging Secrets (`{name}-fernet-keys-rotation`, `{name}-credential-keys-rotation`; see [Key Rotation RBAC Split](#key-rotation-rbac-split)) which are owned by the Keystone CR but not referenced by name from the spec. |
@@ -203,6 +203,8 @@ type KeystoneReconciler struct {
     Scheme     *runtime.Scheme
     Recorder   record.EventRecorder
     HTTPClient HTTPDoer
+    // TrustClients holds one HTTP client per Keystone that names a trust bundle.
+    TrustClients commontls.ClientCache
 }
 ```
 
@@ -211,7 +213,8 @@ type KeystoneReconciler struct {
 | `Client` | `client.Client` | Kubernetes API client for CRUD operations |
 | `Scheme` | `*runtime.Scheme` | Runtime scheme for owner reference resolution |
 | `Recorder` | `record.EventRecorder` | Records Kubernetes events for state transitions |
-| `HTTPClient` | `HTTPDoer` | Injectable HTTP client for health checks; falls back to `http.DefaultClient` when nil |
+| `HTTPClient` | `HTTPDoer` | Injectable HTTP client for health checks. No binary sets it; see [reconcileHealthCheck](#reconcilehealthcheck) for the client used without it |
+| `TrustClients` | `commontls.ClientCache` | One HTTP client per Keystone that names a trust bundle, replaced when the bundle changes and dropped when the finalizer is released |
 
 ---
 
@@ -387,7 +390,7 @@ member, and the group returns the shortest requeue of its members.
 
 | Step | Function | Runs | Sets | Hands on | Requeue |
 | --- | --- | --- | --- | --- | --- |
-| `Secrets` | `reconcileSecrets` | in order | `SecretsReady` | nothing | 15s while the secret store or a credential Secret is not ready |
+| `Secrets` | `reconcileSecrets` | in order | `SecretsReady` | `trust`, the bundle of `spec.trustBundleSecretRef` with its hash, to `Deployment` | 15s while the secret store, a credential Secret or the trust bundle is not ready |
 | `DatabaseTLS` | `reconcileDatabaseTLS` | in order | `DatabaseTLSReady` | nothing | 15s while the client Certificate is pending |
 | `DBConnectionSecret` | `reconcileDBConnectionSecret` | in order | `SecretsReady` | `dbConnectionHash`, the SHA-256 of the DSN, to `Deployment` | 15s while the database credentials are not synced |
 | `IdentityBackends` | `reconcileIdentityBackends` | in order | `IdentityBackendsReady` | `domainsSecretName` and `federation` to `Config` and to every later entry that builds a pod | never |
@@ -1514,12 +1517,15 @@ after a full reconcile loop, every condition in the status carries the correct
 
 ```go
 func (r *KeystoneReconciler) reconcileSecrets(ctx context.Context, children client.Client,
-   keystone *keystonev1alpha1.Keystone) (ctrl.Result, error)
+   keystone *keystonev1alpha1.Keystone) (ctrl.Result, *commontls.TrustBundle, error)
 ```
 
-**Purpose:** Verify that ESO has synced credentials from OpenBao before proceeding.
+**Purpose:** Verify that ESO has synced credentials from OpenBao before
+proceeding, and read the trust bundle the CR names.
 This sub-reconciler does not create any resources — it only checks readiness of
-ExternalSecrets managed by the External Secrets Operator.
+ExternalSecrets managed by the External Secrets Operator and of the bundle
+Secret. It returns the bundle with its hash, which `reconcileDeployment` sets on
+the pod template.
 
 **Checks (in order):**
 
@@ -1529,6 +1535,7 @@ ExternalSecrets managed by the External Secrets Operator.
 | 1 | DB credentials `ExternalSecret` | `spec.database.secretRef.name` |
 | 2 | Admin credentials `ExternalSecret` | `spec.bootstrap.adminPasswordSecretRef.name` |
 | 3 | Error-tracking DSN Secret, only with `spec.errorTracking` | `spec.errorTracking.dsnSecretRef`, key `dsn` when the ref names none |
+| 4 | Trust bundle Secret, only while the field is set | `spec.trustBundleSecretRef`, see [Trust bundle](./keystone-crd.md#trust-bundle) |
 
 The store check runs first so upstream OpenBao outages surface
 as `SecretsReady=False` immediately. Per-ExternalSecret `Ready` conditions
@@ -1550,6 +1557,7 @@ shared cluster store `openbao-cluster-store`), and gated with the store-ref-awar
 | `False` | `WaitingForErrorTrackingDSN` | `"Error tracking DSN ExternalSecret <namespace>/<name> not found yet"`: neither a ready Secret nor an ExternalSecret of that name exists. A Secret created by hand without the key gets this message too | 15s |
 | `False` | `WaitingForErrorTrackingDSN` | "Waiting for the error tracking DSN Secret": the ExternalSecret exists and has not synced | 15s |
 | `False` | `WaitingForErrorTrackingDSN` | "Error tracking DSN Secret exists but is missing expected keys": the ExternalSecret has synced, and its Secret lacks the key | 15s |
+| `False` | `WaitingForTrustBundle` | Names the Secret and the key of `spec.trustBundleSecretRef`, and says whether the Secret does not exist, the key is absent or empty, or it holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key | 15s |
 | `True` | `SecretsAvailable` | — | — |
 
 **Error handling:** API errors from `secrets.GateStoreReady()` /
@@ -2430,7 +2438,8 @@ before returning the error so that the failure reason is visible in the CR statu
 ```go
 func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client,
    keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash,
-   domainsSecretName string, fed *federationProjection) (ctrl.Result, error)
+   domainsSecretName string, fed *federationProjection,
+   trust *commontls.TrustBundle) (ctrl.Result, error)
 ```
 
 **Purpose:** Ensure the Keystone API Deployment and Service exist with the correct
@@ -2471,6 +2480,11 @@ and the pod template carries a second annotation,
 Secret or its key disappears after `reconcileSecrets` checked it, the
 sub-reconciler returns the error and applies no Deployment. The next pass stops
 at `SecretsReady=False / WaitingForErrorTrackingDSN`, and the running pods stay.
+
+A Keystone that names a [trust bundle](./keystone-crd.md#trust-bundle) carries
+the hash of it as `cobaltcore.c5c3.io/trust-bundle-hash`, because a process
+keeps the CA certificates it loaded. A changed bundle rolls the Deployment. The
+Jobs and CronJobs mount the bundle without that annotation.
 
 **Deployment Spec:**
 
@@ -3010,9 +3024,15 @@ type HTTPDoer interface {
 }
 ```
 
-The `HTTPDoer` interface abstracts `*http.Client` so that tests can inject mock HTTP
-servers via `httptest.NewServer`. The `httpClient()` helper returns the injected
-`HTTPClient` field if non-nil, otherwise falls back to `http.DefaultClient`.
+The `HTTPDoer` interface abstracts `*http.Client` so that tests can inject mock
+HTTP servers via `httptest.NewServer`. `commonreconcile.HealthProbeDoer`, which
+all service operators share, returns the injected `HTTPClient` field if it is
+non-nil, and the client of the target API server for a placed Keystone. Any
+other Keystone is probed with a client whose only roots are the bundle
+`spec.trustBundleSecretRef` names, or with `http.DefaultClient` when it names
+none. A bundle that is gone when the check runs sets `KeystoneAPIReady=False`
+with the reason `WaitingForTrustBundle`, requeues after 15 s and sends no
+request.
 
 **Timeout:** The HTTP request uses a derived context with `HealthCheckTimeout`
 (10 seconds), preventing a hanging Keystone API from blocking the reconcile loop.
@@ -3797,9 +3817,10 @@ resulting projection flip reaches this controller through the Keystone watch.
 **Reconcile flow (normal path):** resolve the Keystone (`KeystoneNotFound`
 when absent — admission tolerates dangling references for GitOps ordering),
 gate on `KeystoneAPIReady=True` (`WaitingForKeystoneAPI`), read the bootstrap
-admin password, and drive the domain through the minimal identity client
-(`operators/keystone/internal/identity` — stdlib-only domain CRUD,
-authenticated per call with the bootstrap admin against `internalAPIURL`):
+admin password and the trust bundle `spec.trustBundleSecretRef` of the Keystone
+names (`WaitingForTrustBundle`), and drive the domain through the minimal
+identity client (`operators/keystone/internal/identity` — stdlib-only domain
+CRUD, authenticated per call with the bootstrap admin against `internalAPIURL`):
 `Manage` creates the domain and reconciles description/enabled drift on its
 own domain (recorded `status.domainID`), never seizing a same-named foreign
 domain (`DomainAlreadyExists`); `Adopt` resolves by name and never mutates.
@@ -3849,9 +3870,10 @@ identity provider, tolerating objects already gone, warning with
 `FederationTeardownFailed` on API errors); then `spec.domain.deletionPolicy`
 applies (Manage+Delete disables the domain before deleting it; Retain and
 Adopt leave it untouched — declarative groups follow the domain), then the
-finalizer releases. Keystone-gone and admin-credential-gone teardowns fail
-open with a `DomainDeleteFailed` / `FederationTeardownFailed` Warning instead
-of holding the CR hostage.
+finalizer releases. Teardowns whose Keystone or admin credential is gone fail
+open with a `DomainDeleteFailed` / `FederationTeardownFailed` Warning instead of
+holding the CR hostage. A missing trust bundle stops neither teardown: the
+Keystone API is plain HTTP inside the cluster, so the calls run without it.
 
 The controller is deliberately **not** wrapped by `instrumenter.Instrument` —
 those metrics and the `subReconcilerConditionTypes` map are
@@ -3864,7 +3886,7 @@ keystone-pipeline-scoped (the guard tests require map values to be members of
 
 | Sub-Reconciler | Transient State | RequeueAfter | Permanent Failure |
 | --- | --- | --- | --- |
-| `reconcileSecrets` | ESO not synced | 15s | API error → exponential backoff |
+| `reconcileSecrets` | ESO not synced, trust bundle missing | 15s | API error → exponential backoff |
 | `reconcileDatabaseTLS` | Client Certificate pending | 15s | Missing certificate refs set `DatabaseTLSReady=False/MissingCertificateRefs` and return an error |
 | `reconcileDBConnectionSecret` | Database credentials not synced | 15s | API error → exponential backoff |
 | `reconcileIdentityBackends` | None: waiting states never requeue | — | List, render or create failure → exponential backoff |
@@ -3878,7 +3900,7 @@ keystone-pipeline-scoped (the guard tests require map values to be members of
 | `reconcileDeployment` | Deployment not available, rollout not complete, or rollout past its progress deadline | 10s | API error → exponential backoff |
 | `pruneStaleConfigMaps` | — | — | List/delete failure → `SecretsReady=False`, exponential backoff |
 | `reconcileHTTPRoute` | Gateway has not yet set `Accepted=True` on parent status | 10s | API error on ensure/get/delete → exponential backoff |
-| `reconcileHealthCheck` | Non-2xx, timeout, DNS, connection refused | 10s | Malformed URL → exponential backoff |
+| `reconcileHealthCheck` | Non-2xx, timeout, DNS, connection refused | 10s (15s while the trust bundle is missing) | Malformed URL → exponential backoff |
 | `reconcileHPA` | — | — | API error → exponential backoff |
 | `reconcileVPA` | — | — | API error → exponential backoff |
 | `reconcileBootstrap` | Job running | 60s | `ErrJobFailed` from bootstrap |

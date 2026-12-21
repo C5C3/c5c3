@@ -367,6 +367,7 @@ stays out of the aggregate. For the pipeline see
 | `NovaReady` | False | `ComputeConfigNotPublished` | The Nova has not published `status.computeConfigSecretRef` yet |
 | `NovaReady` | False | `TargetClusterUnavailable` | The pool's target cluster, or the Nova's, does not resolve |
 | `NovaReady` | False | `WaitingForServiceUserSecret` | The Nova's service-user Secret, or its key, is absent or empty |
+| `NovaReady` | False | `WaitingForTrustBundle` | The Nova runs on the management cluster and the bundle its `spec.trustBundleSecretRef` names is not there. A pool that is being deleted does not wait for it |
 | `NovaReady` | False | `NovaError` | Reading the Nova or its Secret failed |
 | `NodesReady` | True | `NodesResolved` | The message counts the selected nodes and the ones leaving |
 | `NodesReady` | False | `NoMatchingNodes` | Nothing is selected and nothing is held. Not a wait: the later steps still run |
@@ -463,6 +464,7 @@ probe; the service state Nova reports is the health signal.
 | --- | --- | --- |
 | the contract Secret | `/etc/nova/compute-config` | read-only; the fragment's `ssl_ca_file` names `ca.crt` here |
 | the pool ConfigMap | `/etc/nova/compute-pool.conf.d` | read-only |
+| `trust-bundle.crt` of the contract Secret, only while the contract carries it | `/etc/c5c3/trust/ca-bundle.crt` | read-only, on every container. See [The trust bundle of a pool](#the-trust-bundle-of-a-pool) |
 | the Secret of `spec.endpointCABundleSecretRef`, only while it is set | `/etc/nova/endpoint-ca` | read-only, on `nova-compute` alone. One item projects the reference's key as `ca.crt`, so no other key of the Secret reaches the pod |
 | hostPath `/run/libvirt` | same | `DirectoryOrCreate`; the libvirt socket |
 | hostPath `/var/lib/nova` | same | `DirectoryOrCreate`, `mountPropagation: Bidirectional`, so the NFS exports nova mounts below it (in `/var/lib/nova/mnt`) reach the host's QEMU. The node's `compute_id` lives here, so a restarted pod keeps its identity. The `create-instances-dir` and `seed-compute-id` init containers mount it as well, without propagation |
@@ -575,6 +577,26 @@ A missing Secret, or one without a certificate, stops the pipeline at
 DaemonSet. Every later step waits too, so a pool that still holds nodes neither
 drains nor finishes its deletion. Restore the Secret, or clear the reference, to
 let it continue.
+
+### The trust bundle of a pool
+
+A pool has no `trustBundleSecretRef`. The bundle
+[`spec.trustBundleSecretRef`](../keystone/keystone-crd.md#trust-bundle) of its
+Nova names travels in the contract, under the key `trust-bundle.crt`. While the
+key is there, every container of the pod mounts it at
+`/etc/c5c3/trust/ca-bundle.crt`, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE`
+name that file. The hash of the contract covers the key, so a changed bundle
+rolls the pods in the order of `spec.updateStrategy`.
+
+The bundle is the default trust store of the process. The seven options of the
+previous section name a file per service and win over it, and so does `ca.crt`
+for the broker.
+
+The operator's own calls for a pool, to Keystone, Nova and Placement, trust the
+bundle of the Nova too. A Nova without `spec.targetClusterRef` whose bundle is
+missing holds the pool at `NovaReady=False` with the reason
+`WaitingForTrustBundle`. A pool that is being deleted does not wait for it: it
+drains with the trust store of the operator image.
 
 ### Resources
 

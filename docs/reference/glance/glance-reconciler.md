@@ -38,7 +38,7 @@ for the shared behavior.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Backends | Aggregates the attached, credential-ready `GlanceBackend`s into the content-hashed backends Secret. Waiting states never short-circuit the pipeline (first-install proceeds; a backend status flip re-enqueues via the watch) | `BackendsReady` |
 | Config | Renders `glance-api.conf` / `glance-api-paste.ini` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap. With `spec.imageCache` set it adds the three `[DEFAULT]` `image_cache_*` keys (the cache directory, the `sqlite` driver, and a pruner threshold at 80% of the volume bound) and injects the `cache` paste filter directly before the root app. An invalid projection keeps the live Deployment's last-good names instead of re-rendering. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
@@ -46,7 +46,7 @@ for the shared behavior.
 | NetworkPolicy | Applies DB, cache and S3 egress before the Deployment changes. S3 ports used by the mounted backend configuration stay open while the new revision rolls out. | `NetworkPolicyReady` |
 | Deployment | Ensures the API Deployment, Service (port 9292), and PDB; stamps `status.endpoint`. Both scratch `emptyDir`s (`staging`, `tasks-work`) carry the `sizeLimit` resolved from `spec.staging` — none at all when `spec.staging.unbounded` is set — so changing the bound rolls the Deployment. `spec.imageCache` adds a third `emptyDir`, `image-cache`, bounded by its own `sizeLimit` and mounted into `glance-api`, plus a `cache-maintenance` sidecar looping `glance-cache-pruner` and `glance-cache-cleaner`. That loop prunes on the cache's own size — polled every 30s against `image_cache_max_size` — and on `maintenanceInterval`, whichever comes first. It gets no condition type of its own, and no failure of it ever exits the sidecar: every failed run is absorbed and shows only as a `glance-cache-maintenance failed: <n> consecutive` line in `kubectl logs -c cache-maintenance`, because the loop shares the pod with `glance-api` and a `CrashLoopBackOff` would drop that API replica from the Service. A count that keeps climbing is a pruner that can never run, and since nothing else enforces `image_cache_max_size`, every replica's cache then grows to the `emptyDir` bound and the kubelet evicts it — outside the eviction API, so the PDB does not stagger it. This sub-reconciler reports that only as `WaitingForDeployment`; no condition, event, or metric names the cause. Mid-upgrade it flips the `RollingUpdate` phase to `Contracting` once the rolled-out Deployment reports ready | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. The route renders `timeouts.request: "4h"`, so the gateway does not truncate a long image transfer and a stalled one releases its worker eventually. The bound is on duration only — nothing the operator renders caps how many requests may occupy the API's workers at once | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache | `GlanceAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `GlanceAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 | DBPurge | Projects the `{name}-db-purge` CronJob and reports the newest terminal run it spawned | `DBPurgeReady` |
@@ -63,11 +63,11 @@ sub-conditions are `True`; otherwise it is `False` (`NotAllReady`).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError`, `WaitingForTrustBundle` |
 | `BackendsReady` | `AllBackendsProjected` | `WaitingForBackends`, `NoDefaultBackend` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `DBSyncFailed`, `DBSyncInProgress`, `WaitingForBackends`, `ImageReleaseMismatch`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment`, `ProgressDeadlineExceeded`, `WaitingForBackends` |
-| `GlanceAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
+| `GlanceAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
 | `HPAReady` | `HPAReady`, `HPANotRequired` | — (errors propagate) |
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
@@ -294,12 +294,32 @@ on its pre-upgrade image. A run during that window can fail with
 `DBPurgeJobFailed`. Suspend the CronJob via `spec.dbPurge.suspend` across a
 planned upgrade to avoid a run during the transition.
 
+## Trust bundle
+
+`spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
+What a container gets from it is the same for every service; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle).
+
+The Secrets step reads the bundle on the cluster of the pods, behind the
+credential gates, and hands it to the Deployment step, whose pod template
+carries its hash. The API container and the image-cache maintenance container
+mount it. A missing bundle sets `SecretsReady=False` with the reason
+`WaitingForTrustBundle`, requeues after 15 s and ends the pass, so the running
+pods keep their template. Jobs and CronJobs mount the bundle without the
+hash.
+
+The health check of a Glance without `spec.targetClusterRef` uses a client that
+trusts the bundle and no other root. `TrustClients` on the reconciler holds one
+client per CR and replaces it when the bundle changes. The pass that releases
+the finalizer drops it. A bundle that is gone when the health check runs sets
+`GlanceAPIReady=False` with the same reason.
+
 ## Requeue semantics
 
 | Interval | Used by |
 | --- | --- |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret; the GlanceBackend controller's credential/projection backstop) |
+| 15s | ESO secret-gate polling and the wait for the trust bundle (Secrets, DBConnectionSecret; the GlanceBackend controller's credential/projection backstop) |
 | 30s | MariaDB / db-sync / ready-default-backend database wait |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
@@ -363,9 +383,9 @@ against that cluster's RESTMapper on every pass. Beyond the owned set it
 watches:
 
 - **Secrets**, mapped to the Glance CRs that reference them directly (via the
-  `spec.serviceUser.secretRef.name` / `spec.database.secretRef.name` field
-  index) or through an attached backend's S3 credentials Secret (via the backend
-  secret-name index).
+  `spec.serviceUser.secretRef.name` / `spec.database.secretRef.name` /
+  `spec.trustBundleSecretRef.name` field index) or through an attached backend's
+  S3 credentials Secret (via the backend secret-name index).
 - **Policy ConfigMaps** referenced by `spec.policyOverrides.configMapRef`.
   An event wakes only Glances whose pods run on the cluster that sent it.
 - **GlanceBackends**, mapped to their parent Glance without a generation

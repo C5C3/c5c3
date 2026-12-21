@@ -33,12 +33,12 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
-| Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace by `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret; digests the key material for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace by `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret; digests the key material for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | Config | Renders `local_settings.py` (signed-cookie sessions, or with `spec.session.backend: Cache` the cache session engine, `SESSION_CACHE_ALIAS = "sessions"` and a second `CACHES` alias `sessions` with a name-scoped `KEY_PREFIX`; `CACHES` with an image-scoped `KEY_PREFIX` on `default` and, for `PyMemcacheCache`, 1 s pymemcache timeouts with `ignore_exc` in `OPTIONS`, and a per-process `template_fragments` alias (`LocMemCache`) for Django's template fragment cache, `OPENSTACK_KEYSTONE_URL`, `OPENSTACK_ENDPOINT_TYPE = "internalURL"`, `OPENSTACK_REQUEST_TIMEOUT = 30`, `LOGGING`, offline-compression settings, the `WEBSSO_*` / `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` blocks, merged `extraConfig`) into an immutable content-addressed ConfigMap. A `spec.session` that breaks a rule of the validating webhook fails the render, and no ConfigMap is written | `ConfigReady` |
 | Deployment | Ensures the uWSGI Deployment (`--processes` and `--threads` from `spec.uwsgi`, two and four when unset, with the memory default sized from the same pair; login-page readiness/startup probes, `HORIZON_SECRET_KEY` env var, secret-key-hash pod annotation), the Service (port 8080), and the PDB. While any replica still runs an earlier pod template it reports `WaitingForDeployment` and requeues after 10 s, so an available Deployment whose new pods fail never reads as ready. Once every replica runs the current template it sets `status.endpoint` | `DeploymentReady` |
 | (prune) | Uninstrumented retention sweep of historical config ConfigMaps (retain 3 + current). It runs only behind a converged rollout, so no pod still mounts a ConfigMap it deletes; failures flip `ConfigReady` |  |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local login page through the shared TTL probe cache. Rendering it exercises Django routing, templates, and the static-asset manifest without a live Keystone | `HorizonAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local login page through the shared TTL probe cache. Rendering it exercises Django routing, templates, and the static-asset manifest without a live Keystone. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `HorizonAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the dashboard Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 
@@ -55,11 +55,11 @@ all eight conditions current and true gives `ReconcileError`; see
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForSecretKey` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForSecretKey`, `WaitingForTrustBundle` |
 | `ConfigReady` | `ConfigRendered` | `ConfigError` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
-| `HorizonAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
+| `HorizonAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
 | `HPAReady` | `HPAReady`, `HPANotRequired` | — (errors propagate) |
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
@@ -99,12 +99,32 @@ spec.suspend`) when the CR becomes suspended, and `ReconciliationResumed`
 (`Reconciliation resumed: spec.suspend is cleared`) when `spec.suspend` is
 cleared on a suspended CR.
 
+## Trust bundle
+
+`spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
+What a container gets from it is the same for every service; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle).
+
+The Secrets step reads the bundle on the cluster of the pods, behind the
+credential gates, and hands it to the Deployment step, whose pod template
+carries its hash. A missing bundle sets `SecretsReady=False` with the reason
+`WaitingForTrustBundle`, requeues after 15 s and ends the pass, so the running
+pods keep their template.
+
+The health check of a Horizon without `spec.targetClusterRef` uses a client that
+trusts the bundle and no other root. `TrustClients` on the reconciler holds one
+client per CR and replaces it when the bundle changes. A Horizon on the
+management cluster has no finalizer, so `TrustClients` is keyed by the CR's
+namespace and name, and the pass that finds the CR gone drops the client. A
+bundle that is gone when the health check runs sets `HorizonAPIReady=False` with
+the same reason.
+
 ## Requeue semantics
 
 | Interval | Used by |
 | --- | --- |
 | 10s | Deployment readiness and rollout polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret gate polling |
+| 15s | ESO secret gate polling and the wait for the trust bundle |
 | 30s TTL | Health-probe cache (a passing login-page probe is reused within the TTL); a converged pass requeues when the entry expires, so the dashboard is probed again |
 
 ## Rotation and deletion
@@ -117,7 +137,7 @@ cleared on a suspended CR.
   resource is namespace-scoped and carries a controller owner reference, so
   Kubernetes garbage collection reclaims the whole set when the CR is deleted.
   Such a CR leaves etcd on the Delete, and the pass that finds it gone drops
-  its health-probe cache entry.
+  its health-probe cache entry and its trust client.
   A projection on a target cluster carries no owner reference that cluster can
   resolve, so a Horizon with a `targetClusterRef` carries the
   `openstack.c5c3.io/remote-children` finalizer instead, installed only once
@@ -141,7 +161,8 @@ cleared on a suspended CR.
 ## Watches
 
 Beyond the owned resources, the controller watches Secrets (indexed reverse
-lookup on `spec.secretKeyRef.name`, plus group-scoped owner references), the
+lookup on `spec.secretKeyRef.name` and `spec.trustBundleSecretRef.name`, plus
+group-scoped owner references), the
 referenced Memcached resources when that CRD is installed, and both
 OpenBao-backed store kinds: the
 cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`. A change

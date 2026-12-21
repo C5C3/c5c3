@@ -437,6 +437,7 @@ lists the five steps and what differs per kind.
 | `DomainReady` | False | `KeystoneNotFound` | `spec.keystoneRef` does not resolve (yet); the Keystone watch re-wakes the backend when it appears. |
 | `DomainReady` | False | `WaitingForKeystoneAPI` | The referenced Keystone's `KeystoneAPIReady` condition is not True yet. |
 | `DomainReady` | False | `AdminSecretUnavailable` | The bootstrap admin password Secret is missing or has no `password` key. |
+| `DomainReady` | False | `WaitingForTrustBundle` | The bundle [`spec.trustBundleSecretRef`](./keystone-crd.md#trust-bundle) of the Keystone names is not there. A backend whose domain is already provisioned keeps `True`. |
 | `DomainReady` | False | `DomainNotFound` | Adopt mode: no domain with the requested name exists (Adopt never creates). |
 | `DomainReady` | False | `DomainAlreadyExists` | Manage mode: a same-named domain exists that this CR did not create — never silently seized; switch to `mode: Adopt` to attach to it. |
 | `DomainReady` | False | `IdentityAPIError` | A domain lookup/create/update call failed. |

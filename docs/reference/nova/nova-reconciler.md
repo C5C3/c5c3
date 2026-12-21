@@ -47,7 +47,7 @@ describes that pattern in full. The table lists what each step does.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then on the two database credential Secrets, the service-user password, the metadata shared secret, and, on a TLS bus, the broker CA bundle; reads the three values the later steps need and digests two of them. A metadata shared secret whose key exists but is empty waits like a missing one: nova would verify instance signatures against an empty key | `SecretsReady` |
+| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then on the two database credential Secrets, the service-user password, the metadata shared secret, and, on a TLS bus, the broker CA bundle; reads the three values the later steps need and digests two of them. A metadata shared secret whose key exists but is empty waits like a missing one: nova would verify instance signatures against an empty key; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecrets | Materializes both pymysql DSNs into `{name}-api-db-connection` and `{name}-db-connection` and digests each. The `nova_api` half runs first and returns on its own requeue, so a cell Secret is never derived while the `nova_api` credentials are missing | `SecretsReady` |
 | TransportURLSecret | Materializes the `rabbit://` URL into `{name}-transport-url`, digests it, and resolves the broker port the NetworkPolicy member opens and the two bus workloads probe. A brownfield URL without an explicit port or with an IPv6 literal host sets `SecretsReady` False with the reason `TransportURLRejected` before the derived Secret is written, so a restarting pod keeps the last accepted URL: nova expands the cell mapping's `{hostname}:{port}` template from it | `SecretsReady` |
 | Config | Renders `nova.conf` and the four role overlays (plus `logging.ini` under json logging) into an immutable content-addressed ConfigMap, and maintains the informational `ExtraConfigHealthy` condition. A section carrying a control character is not re-rendered: the step returns the artefacts the live API Deployment currently mounts, so the running pods keep their last-good config. Failures report through `SecretsReady` with the reason `ConfigError`. The step deletes no earlier revision; see [Config history](#config-history) | `SecretsReady` |
@@ -62,7 +62,7 @@ describes that pattern in full. The table lists what each step does.
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
 | MetadataHTTPRoute | The same for `spec.metadata.gateway` | `MetadataHTTPRouteReady` |
 | ConsoleHTTPRoute | The same for `spec.consoleProxy.gateway`. A disabled proxy is handled as an absent block: the route is deleted in the same pass that deletes the proxy | `ConsoleHTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache. The compute API ships no `/healthcheck` route, so `/`, the version document it answers without a token, is what a 2xx is read off | `NovaAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache. The compute API ships no `/healthcheck` route, so `/`, the version document it answers without a token, is what a 2xx is read off. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `NovaAPIReady` |
 | HPA | Creates and deletes the HorizontalPodAutoscaler of the API Deployment | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscalers of the API, metadata, scheduler, conductor and console-proxy Deployments through the shared VPA flow | `VPAReady` |
 | NetworkPolicy | Creates and deletes the NetworkPolicy (auto-derived egress, including the broker port) and, while the console proxy is enabled, the `{name}-novncproxy` policy opening the proxy's VNC egress; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
@@ -108,7 +108,7 @@ not depool a Nova whose API serves fine.
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMetadataSharedSecret`, `MetadataSharedSecretEmpty`, `WaitingForMessagingCA`, `WaitingForMessagingCredentials`, `TransportURLRejected`, `ConfigError` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMetadataSharedSecret`, `MetadataSharedSecretEmpty`, `WaitingForMessagingCA`, `WaitingForMessagingCredentials`, `TransportURLRejected`, `ConfigError`, `WaitingForTrustBundle` |
 | `ComputeConfigReady` | `ComputeConfigPublished` | `ComputeConfigError`, `WaitingForRemoteTransportURL`, `WaitingForRemoteEndpointCA` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `ImageReleaseMismatch`, `DBSyncFailed`, `DBSyncInProgress`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
 | `ConductorReady` | `ConductorReady` | `WaitingForConductor`, `ProgressDeadlineExceeded` |
@@ -117,7 +117,7 @@ not depool a Nova whose API serves fine.
 | `ConsoleProxyReady` | `ConsoleProxyReady`, `ConsoleProxyDisabled` | `WaitingForConsoleProxy`, `ProgressDeadlineExceeded` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment`, `ProgressDeadlineExceeded` |
 | `DBArchiveReady` | `DBArchiveScheduled`, `DBArchiveSuspended` | `DBArchiveJobFailed` |
-| `NovaAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
+| `NovaAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
 | `HPAReady` | `HPAReady`, `HPANotRequired` | errors propagate |
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | errors propagate |
@@ -386,6 +386,30 @@ DBArchive step re-applied it with the current revision in the same pass and the
 runs it started earlier are Jobs. A failed Job list deletes nothing, and a
 prune failure reports through `SecretsReady` with the reason `ConfigError`.
 
+## Trust bundle
+
+`spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
+What a container gets from it is the same for every service; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle).
+
+The Secrets step reads the bundle on the cluster of the pods, behind the
+credential gates, and hands it to the steps of the five Deployments, whose pod
+templates carry its hash. A missing bundle sets `SecretsReady=False` with the
+reason `WaitingForTrustBundle`, requeues after 15 s and ends the pass, so the
+running pods keep their template. Jobs and CronJobs mount the bundle without
+the hash.
+
+The health check of a Nova without `spec.targetClusterRef` uses a client that
+trusts the bundle and no other root. `TrustClients` on the reconciler holds one
+client per CR and replaces it when the bundle changes. The pass that releases
+the finalizer drops it. A bundle that is gone when the health check runs sets
+`NovaAPIReady=False` with the same reason.
+
+The ComputeConfig step copies the bundle into both compute contracts under the
+key `trust-bundle.crt`, which is how it reaches the pods of a
+[NovaCompute](./novacompute-crd.md#the-trust-bundle-of-a-pool). The contract
+Secret is hashed as a whole, so a changed bundle rolls the pools too.
+
 ## Requeue semantics
 
 | Interval | Constant | Used by |
@@ -422,12 +446,13 @@ Beyond the owned set it watches:
   index holds the deduplicated union of every Secret name a CR references: both
   database credentials, the service-user password, the metadata shared secret,
   the CA bundle and client certificate of each database block whose `tls` is
-  enabled, the brownfield `spec.messaging.secretRef`, the broker CA bundle, and,
-  while `spec.remoteCompute` is set, its `transportURLSecretRef` and its
-  `endpointCABundleSecretRef` if it names one. A disabled
-  TLS block contributes nothing, so a name is indexed only while the connection
-  actually reads it. The owner-reference leg is what reaches the derived
-  Secrets, which ESO does not own.
+  enabled, the brownfield `spec.messaging.secretRef`, the broker CA bundle, the
+  trust bundle `spec.trustBundleSecretRef` names, and, while
+  `spec.remoteCompute` is set, its `transportURLSecretRef` and its
+  `endpointCABundleSecretRef` if it names one. A disabled TLS block contributes
+  nothing, so a name is indexed only while the connection actually reads it. The
+  owner-reference leg is what reaches the derived Secrets, which ESO does not
+  own.
 - MariaDB clusters, through one leg carrying both `clusterRef` fields: a Nova is
   enqueued when either block names the cluster the event came from, and once
   rather than twice when both name the same one.
@@ -549,13 +574,16 @@ before the pipeline runs.
 Reads the Nova `spec.novaRef` names in the CR's namespace, on the management
 cluster. In order it waits for the Nova (`NovaNotFound`), its installed release
 (`WaitingForInstalledRelease`), its published contract
-(`ComputeConfigNotPublished`), its cluster (`TargetClusterUnavailable`) and its
-service-user password (`WaitingForServiceUserSecret`), each requeued after 15
-seconds. The password is read on the cluster the Nova is placed on, and a placed
-Nova is called through that cluster's service proxy. The step hands the later
-ones the effective image, `spec.image` or
-`ghcr.io/c5c3/nova-compute:<status.installedRelease>`, the contract Secret name,
-and the Keystone and Nova URLs with the service user's credentials.
+(`ComputeConfigNotPublished`), its cluster (`TargetClusterUnavailable`), the
+trust bundle it names (`WaitingForTrustBundle`) and its service-user password
+(`WaitingForServiceUserSecret`), each requeued after 15 seconds. Only a Nova on
+the management cluster is dialled directly, so only there is the bundle read,
+and a pool that is being deleted does not wait for it. The password is read on
+the cluster the Nova is placed on, and a placed Nova is called through that
+cluster's service proxy. The step hands the later ones the effective image,
+`spec.image` or `ghcr.io/c5c3/nova-compute:<status.installedRelease>`, the
+contract Secret name, and the Keystone and Nova URLs with the service user's
+credentials.
 
 ### reconcileNovaComputeNodes
 
@@ -580,12 +608,15 @@ it reads that Secret beside the contract and waits for it
 (`WaitingForEndpointCABundle`) and for a PEM certificate under its key
 (`EndpointCABundleIncomplete`). It then renders `compute-pool.conf` with
 `spec.extraConfig` merged over it into an immutable `{name}-config-<hash>`
-ConfigMap and prunes the history to the three newest. A revision a live pool pod
-still mounts is kept whatever its age: under the `OnDelete` strategy a pod keeps
-the revision it started with until its node is next drained, and a pod restarted
-in place, as after a node reboot, mounts its volumes again. The hash for the pod
-template covers the contract's key/value pairs. With a bundle, it is the SHA-256
-over that hash, a newline and the bundle.
+ConfigMap and prunes the history to the three newest. A contract that carries
+`trust-bundle.crt` makes the DaemonSet step mount that key as the
+[trust bundle of the pool](./novacompute-crd.md#the-trust-bundle-of-a-pool). A
+revision a live pool pod still mounts is kept whatever its age: under the
+`OnDelete` strategy a pod keeps the revision it started with until its node is
+next drained, and a pod restarted in place, as after a node reboot, mounts its
+volumes again. The hash for the pod template covers the contract's key/value
+pairs. With a bundle, it is the SHA-256 over that hash, a newline and the
+bundle.
 
 ### reconcileNovaComputeDaemonSet
 

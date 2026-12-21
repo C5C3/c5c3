@@ -42,13 +42,13 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS/database/Keystone/cache egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
-| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, and promotes `installedRelease` | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, Service (port 8778), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` once every replica runs the current pod template (`deployment.RolledOut`); until then `DeploymentReady` stays `False` with `WaitingForDeployment` | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. It renders no request timeout, since placement answers short JSON requests and the gateway implementation's default is the right cap | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/` version document through the shared TTL probe cache | `PlacementAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/` version document through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `PlacementAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 
@@ -76,10 +76,10 @@ all eight conditions current and true gives `ReconcileError`; see
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError`, `WaitingForTrustBundle` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
-| `PlacementAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed` |
+| `PlacementAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
 | `HPAReady` | `HPAReady`, `HPANotRequired` | — (errors propagate) |
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
@@ -264,12 +264,31 @@ on, the default from Kubernetes 1.35. Without it, the hold ends once the
 rollout has finished and the replica count is down, while a pod on its way out
 can still hold its connections.
 
+## Trust bundle
+
+`spec.trustBundleSecretRef` names a Secret with a PEM bundle of CA certificates.
+What a container gets from it is the same for every service; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle).
+
+The Secrets step reads the bundle on the cluster of the pods, behind the
+credential gates, and hands it to the Deployment step, whose pod template
+carries its hash. A missing bundle sets `SecretsReady=False` with the reason
+`WaitingForTrustBundle`, requeues after 15 s and ends the pass, so the running
+pods keep their template. The Jobs of a Placement mount the bundle without the
+hash.
+
+The health check of a Placement without `spec.targetClusterRef` uses a client
+that trusts the bundle and no other root. `TrustClients` on the reconciler holds
+one client per CR and replaces it when the bundle changes. The pass that
+releases the finalizer drops it. A bundle that is gone when the health check
+runs sets `PlacementAPIReady=False` with the same reason.
+
 ## Requeue semantics
 
 | Interval | Used by |
 | --- | --- |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret) |
+| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret) and the wait for the trust bundle |
 | 30s | MariaDB and db-sync database wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s TTL | Health-probe cache (a passing `/` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
@@ -339,10 +358,11 @@ Beyond the owned set it watches:
 
 - **Secrets**, mapped to the Placement CRs that reference them. The
   `spec.secretRefs.name` field index holds the deduplicated union of
-  `spec.serviceUser.secretRef.name` and `spec.database.secretRef.name`, so a
-  Secret event resolves in one lookup instead of listing every Placement in the
-  namespace. ESO-managed Secrets are owned by the ExternalSecret controller, so
-  an owner-reference watch alone would never match them.
+  `spec.serviceUser.secretRef.name`, `spec.database.secretRef.name` and
+  `spec.trustBundleSecretRef.name`, so a Secret event resolves in one lookup
+  instead of listing every Placement in the namespace. ESO-managed Secrets are
+  owned by the ExternalSecret controller, so an owner-reference watch alone
+  would never match them.
 - **ConfigMaps** named by `spec.policyOverrides.configMapRef`, mapped to the
   Placement CRs that name them through the
   `spec.policyOverrides.configMapRef.name` field index. The user owns that
