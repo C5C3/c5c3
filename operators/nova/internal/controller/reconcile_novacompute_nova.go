@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -14,10 +15,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/computeapi"
@@ -71,21 +74,32 @@ func (r *NovaComputeReconciler) reconcileNovaComputeNova(ctx context.Context, cr
 			fmt.Sprintf("Nova %s has not published its compute contract yet", key))
 	}
 
+	novaChildren, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, nova.Spec.TargetClusterRef)
+	if err != nil {
+		return waitOnNova(cr, commonmulticluster.TargetClusterUnavailable, err.Error())
+	}
 	// An injected HTTPClient wins whenever it is set: it is the test seam, and
 	// no binary sets it. Otherwise a placed Nova is reached through its
 	// cluster's service proxy, because its Service URLs resolve on that cluster
-	// and nowhere else.
+	// and nowhere else, and a local one with the client that trusts its bundle.
 	var doer computeapi.Doer = r.HTTPClient
 	if r.HTTPClient == nil {
-		resolved, err := commonmulticluster.ResolveHTTPDoer(ctx, r.Resolver, nova.Spec.TargetClusterRef, http.DefaultClient)
+		resolved, err := commonmulticluster.ResolveHTTPDoer(ctx, r.Resolver, nova.Spec.TargetClusterRef, nil)
 		if err != nil {
 			return waitOnNova(cr, commonmulticluster.TargetClusterUnavailable, err.Error())
 		}
 		doer = resolved
-	}
-	novaChildren, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client, nova.Spec.TargetClusterRef)
-	if err != nil {
-		return waitOnNova(cr, commonmulticluster.TargetClusterUnavailable, err.Error())
+		if resolved == nil {
+			local, err := r.localNovaClient(ctx, cr, nova, novaChildren)
+			if errors.Is(err, commontls.ErrTrustBundleUnavailable) {
+				return waitOnNova(cr, commontls.ReasonWaitingForTrustBundle, err.Error())
+			}
+			if err != nil {
+				novaComputeSkeleton.MarkFailed(cr, conditionTypeNovaReady, conditionReasonNovaError, err)
+				return ctrl.Result{}, err
+			}
+			doer = local
+		}
 	}
 
 	secretKey := types.NamespacedName{Namespace: nova.Namespace, Name: nova.Spec.ServiceUser.SecretRef.Name}
@@ -135,6 +149,22 @@ func (r *NovaComputeReconciler) reconcileNovaComputeNova(ctx context.Context, cr
 		Message:            fmt.Sprintf("Nova %s runs release %s", key, nova.Status.InstalledRelease),
 	})
 	return ctrl.Result{}, nil
+}
+
+// localNovaClient returns the client that dials a Nova on the operator's own
+// cluster, and the Keystone behind it, for cr. It trusts the bundle
+// spec.trustBundleSecretRef of the Nova names, or is http.DefaultClient when the
+// Nova names none. A terminating pool whose bundle is not there gets
+// http.DefaultClient as well: a Secret that went with the Nova must not hold the
+// drain, which still reaches a plain HTTP API.
+func (r *NovaComputeReconciler) localNovaClient(ctx context.Context, cr *novav1alpha1.NovaCompute,
+	nova *novav1alpha1.Nova, novaChildren client.Reader,
+) (*http.Client, error) {
+	local, err := r.TrustClients.ResolveClient(ctx, novaChildren, client.ObjectKeyFromObject(cr), nova.Namespace, nova.Spec.TrustBundleSecretRef)
+	if errors.Is(err, commontls.ErrTrustBundleUnavailable) && !cr.DeletionTimestamp.IsZero() {
+		return http.DefaultClient, nil
+	}
+	return local, err
 }
 
 // waitOnNova sets NovaReady False for a wait on the Nova and requeues.

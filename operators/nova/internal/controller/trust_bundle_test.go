@@ -6,23 +6,32 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
+	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
+	"github.com/c5c3/cobaltcore/operators/nova/internal/computeapi/computeapitest"
 )
 
 // trustBundleName is the Secret trustingNova names.
@@ -242,6 +251,20 @@ func TestSecretToNovaMapper_EnqueuesOnTheTrustBundle(t *testing.T) {
 	g.Expect(secretToNovaMapper(c)(t.Context(), trustBundleSecret(nil))).To(ConsistOf(novaRequest))
 }
 
+// getOver sends one GET for url through doer and returns the transport's error.
+func getOver(t *testing.T, doer healthcheck.HTTPDoer, url string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := doer.Do(req)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
 func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	g := NewGomegaWithT(t)
 	nova := trustingNova()
@@ -331,4 +354,139 @@ func TestBuildNovaComputeDaemonSet_MountsTheContractTrustBundle(t *testing.T) {
 	g.Expect(with.Annotations).To(Equal(without.Annotations), "the contract hash alone rolls the pool")
 	g.Expect(with.Spec.Containers[0].VolumeMounts).To(ContainElements(without.Spec.Containers[0].VolumeMounts),
 		"the pool's endpoint CA bundle stays mounted")
+}
+
+// trustingNovaForCompute is readyNovaForCompute with spec.trustBundleSecretRef set
+// to trustBundleName and no key.
+func trustingNovaForCompute() *novav1alpha1.Nova {
+	nova := readyNovaForCompute()
+	nova.Spec.TrustBundleSecretRef = &commonv1.SecretRefSpec{Name: trustBundleName}
+	return nova
+}
+
+func TestNovaComputeAPIClient_UsesTheNovaTrustBundle(t *testing.T) {
+	url, bundle := testutil.TLSServer(t)
+	resolve := func(t *testing.T, r *NovaComputeReconciler) *novaComputePass {
+		t.Helper()
+		g := NewGomegaWithT(t)
+		cr, pass := validNovaCompute(), &novaComputePass{}
+		res, err := r.reconcileNovaComputeNova(t.Context(), cr, pass)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.IsZero()).To(BeTrue())
+		g.Expect(novaComputeCondition(cr, conditionTypeNovaReady).Status).To(Equal(metav1.ConditionTrue))
+		return pass
+	}
+
+	t.Run("a Nova that names a bundle", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		r := newNovaComputeTestReconciler(nil, trustingNovaForCompute(), novaServiceUserSecret("pw"),
+			trustBundleSecret(map[string][]byte{"ca.crt": bundle}))
+		r.HTTPClient = nil
+		pass := resolve(t, r)
+		g.Expect(getOver(t, pass.doer, url)).To(Succeed())
+		g.Expect(resolve(t, r).doer).To(BeIdenticalTo(pass.doer), "one client per bundle keeps its connections")
+	})
+	t.Run("a Nova that names none", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		r := newNovaComputeTestReconciler(nil, readyNovaForCompute(), novaServiceUserSecret("pw"))
+		r.HTTPClient = nil
+		g.Expect(resolve(t, r).doer).To(BeIdenticalTo(http.DefaultClient))
+	})
+	t.Run("an injected client", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		api := computeapitest.New()
+		r := newNovaComputeTestReconciler(api, trustingNovaForCompute(), novaServiceUserSecret("pw"))
+		g.Expect(resolve(t, r).doer).To(BeIdenticalTo(api))
+	})
+	t.Run("a placed Nova", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		var paths []string
+		srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			paths = append(paths, req.URL.Path)
+		}))
+		t.Cleanup(srv.Close)
+		nova := trustingNovaForCompute()
+		nova.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "control-a"}
+		r := newNovaComputeTestReconciler(nil, nova)
+		r.HTTPClient = nil
+		r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{
+			Client: novaFakeClientBuilder().WithObjects(novaServiceUserSecret("pw")).Build(),
+			Config: &rest.Config{Host: srv.URL},
+		})
+		pass := resolve(t, r)
+		g.Expect(getOver(t, pass.doer, pass.computeURL)).To(Succeed())
+		g.Expect(paths).To(ConsistOf(ContainSubstring("/proxy")), "the API server's proxy answers, and it needs no bundle")
+	})
+}
+
+func TestNovaComputeAPIClient_WaitsForTheTrustBundle(t *testing.T) {
+	for name, secret := range unusableTrustBundles() {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			objs := []client.Object{trustingNovaForCompute(), novaServiceUserSecret("pw")}
+			if secret != nil {
+				objs = append(objs, secret)
+			}
+			r := newNovaComputeTestReconciler(nil, objs...)
+			r.HTTPClient = nil
+			cr := validNovaCompute()
+
+			res, err := r.reconcileNovaComputeNova(t.Context(), cr, &novaComputePass{})
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			cond := novaComputeCondition(cr, conditionTypeNovaReady)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(commontls.ReasonWaitingForTrustBundle))
+			g.Expect(cond.Message).To(ContainSubstring(trustBundleName))
+		})
+	}
+}
+
+func TestNovaComputeAPIClient_ReturnsOtherReadErrors(t *testing.T) {
+	g := NewGomegaWithT(t)
+	r := newNovaComputeTestReconciler(nil, trustingNovaForCompute(), novaServiceUserSecret("pw"))
+	r.HTTPClient = nil
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == trustBundleName {
+				return errors.New("etcd is away")
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	cr := validNovaCompute()
+
+	_, err := r.reconcileNovaComputeNova(t.Context(), cr, &novaComputePass{})
+
+	g.Expect(err).To(MatchError(ContainSubstring("etcd is away")))
+	g.Expect(novaComputeCondition(cr, conditionTypeNovaReady).Reason).To(Equal(conditionReasonNovaError))
+}
+
+func TestNovaComputeAPIClient_DrainsWithoutTheTrustBundle(t *testing.T) {
+	g := NewGomegaWithT(t)
+	r := newNovaComputeTestReconciler(nil, trustingNovaForCompute(), novaServiceUserSecret("pw"))
+	r.HTTPClient = nil
+	pass := &novaComputePass{}
+
+	res, err := r.reconcileNovaComputeNova(t.Context(), deletingPool(novaComputeDrainFinalizer), pass)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(pass.doer).To(BeIdenticalTo(http.DefaultClient))
+}
+
+func TestNovaComputeDelete_ForgetsTheTrustClient(t *testing.T) {
+	g := NewGomegaWithT(t)
+	_, bundle := testutil.TLSServer(t)
+	trust := &commontls.TrustBundle{SecretName: trustBundleName, Key: "ca.crt", Hash: "abc"}
+	cr := deletingPool(novaComputeDrainFinalizer)
+	r := newNovaComputeTestReconciler(computeapitest.New(), cr)
+	before, err := r.TrustClients.Client(client.ObjectKeyFromObject(cr), trust, bundle)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	reconcilePool(t, r)
+
+	g.Expect(apierrors.IsNotFound(r.Get(t.Context(), testPoolKey, &novav1alpha1.NovaCompute{}))).To(BeTrue())
+	g.Expect(r.TrustClients.Client(client.ObjectKeyFromObject(cr), trust, bundle)).NotTo(BeIdenticalTo(before))
 }
