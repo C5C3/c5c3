@@ -255,6 +255,7 @@ tests_controlplane:
   - 'tests/e2e/c5c3/keystone-service-foreign-namespace/**'
   - 'tests/e2e/c5c3/keystone-user/**'
   - 'tests/e2e/c5c3/healthcheck/**'
+  - 'tests/e2e/c5c3/certificate-authority/**'
   - 'tests/e2e/c5c3/pod-security-restricted/**'
   - 'tests/e2e/c5c3/admin-password-scoping/**'
   - 'tests/e2e/c5c3/db-credential-scoping/**'

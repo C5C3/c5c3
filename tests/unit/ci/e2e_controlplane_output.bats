@@ -160,6 +160,8 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/keystone-user/**"
   assert_contains "the filter lists the ControlPlane healthcheck suite" \
     "$block" "tests/e2e/c5c3/healthcheck/**"
+  assert_contains "the filter lists the certificate-authority suite" \
+    "$block" "tests/e2e/c5c3/certificate-authority/**"
   assert_contains "the filter lists the ControlPlane pod-security-restricted suite" \
     "$block" "tests/e2e/c5c3/pod-security-restricted/**"
   assert_contains "the filter lists the admin-password scoping suite" \
@@ -227,7 +229,7 @@ run_resolve() {
     "$block" "images/keystone-federation-proxy/**"
 }
 
-@test "the job schedules all ten chainsaw suites" {
+@test "the job schedules all eleven chainsaw suites" {
   local block
   block=$(job_block e2e-controlplane)
 
@@ -251,6 +253,10 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/healthcheck/"
   assert_contains "the healthcheck suite reports under its own name" \
     "$block" "chainsaw-report-controlplane-healthcheck"
+  assert_contains "the job runs the certificate-authority suite" \
+    "$block" "tests/e2e/c5c3/certificate-authority/"
+  assert_contains "the certificate-authority suite reports under its own name" \
+    "$block" "chainsaw-report-certificate-authority"
   assert_contains "the job runs the ControlPlane pod-security-restricted suite" \
     "$block" "tests/e2e/c5c3/pod-security-restricted/"
   assert_contains "the pod-security-restricted suite reports under its own name" \
@@ -275,10 +281,10 @@ run_resolve() {
   # The `--` keeps grep from reading the pattern as flags. Matching the quoted
   # env form keeps the job's own prose comment about the unquoted
   # E2E_REQUIRE_CONTROLPLANE_STACK=true out of the count.
-  assert_eq "the job runs exactly nine named reports" \
-    "9" "$(grep -c -- '--report-name' <<<"$block")"
-  assert_eq "all ten suites harden the presence guard" \
-    "10" "$(grep -c 'E2E_REQUIRE_CONTROLPLANE_STACK: "true"' <<<"$block")"
+  assert_eq "the job runs exactly ten named reports" \
+    "10" "$(grep -c -- '--report-name' <<<"$block")"
+  assert_eq "all eleven suites harden the presence guard" \
+    "11" "$(grep -c 'E2E_REQUIRE_CONTROLPLANE_STACK: "true"' <<<"$block")"
 }
 
 @test "the job loads every service image at both ends of the full chain's release hop" {
