@@ -38,6 +38,7 @@ func allExpectedCRDs() []expectedCRD {
 	return []expectedCRD{
 		{name: "certificates.cert-manager.io", group: "cert-manager.io", version: "v1", kind: "Certificate", namespaced: true},
 		{name: "clusterissuers.cert-manager.io", group: "cert-manager.io", version: "v1", kind: "ClusterIssuer", namespaced: false},
+		{name: "issuers.cert-manager.io", group: "cert-manager.io", version: "v1", kind: "Issuer", namespaced: true},
 		{name: "clustersecretstores.external-secrets.io", group: "external-secrets.io", version: "v1", kind: "ClusterSecretStore", namespaced: false},
 		{name: "databases.k8s.mariadb.com", group: "k8s.mariadb.com", version: "v1alpha1", kind: "Database", namespaced: true},
 		{name: "externalsecrets.external-secrets.io", group: "external-secrets.io", version: "v1", kind: "ExternalSecret", namespaced: true},
