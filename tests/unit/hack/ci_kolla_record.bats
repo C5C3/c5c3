@@ -5,9 +5,10 @@
 
 # Verify hack/ci-kolla-record.sh, which renders the record of the
 # brownfield Kolla leg (#1951) from the measurement files in KOLLA_OUT:
-#   - the eight headings come in their order;
-#   - timings.tsv and disk.tsv count the last row of each name;
-#   - Load renders load.tsv as a Stream | ok | failed table, and Residue the
+#   - the ten headings come in their order;
+#   - timings.tsv, disk.tsv and migration.tsv count the last row of each name;
+#   - Load renders load.tsv as a Stream | ok | failed table, Migration
+#     migration.tsv and Database comparison dbcompare.tsv, and Residue the
 #     final audit alone;
 #   - the files of the spike's probes and its interruption are not read;
 #   - a missing file renders as `not measured` and the script still exits 0,
@@ -30,6 +31,8 @@ HEADINGS='## Environment
 ## Memory
 ## Reachability
 ## Load
+## Migration
+## Database comparison
 ## Residue'
 
 # ---------------------------------------------------------------------------
@@ -54,7 +57,9 @@ write_full_fixture() {
   printf 'keystone\nmariadb\n' >"$KOLLA_OUT/containers.txt"
   printf 'pod\tkeystone-version\thttp://198.18.0.250:5000/v3\tok\t200\npod\tmariadb\t198.18.0.10:3306\tok\tgreeting\ntarget\tnodeport\thttp://198.18.0.3:30080/\tok\t200\n' \
     >"$KOLLA_OUT/reach.tsv"
-  printf 'password\t1500\t0\nappcred\t1500\t0\nvalidate\t1499\t0\n' >"$KOLLA_OUT/load.tsv"
+  printf 'password\t1500\t0\nappcred\t1500\t0\nvalidate\t1499\t0\nwrite\t1480\t19\n' >"$KOLLA_OUT/load.tsv"
+  printf 'adopt\t310\nwrite-window\t19\n' >"$KOLLA_OUT/migration.tsv"
+  printf 'assignment\t1234\t1234\n' >"$KOLLA_OUT/dbcompare.tsv"
   printf 'note: module ip_vs is loaded\naudit: no residue\n' >"$KOLLA_OUT/audit-final.txt"
 }
 
@@ -75,7 +80,7 @@ setup() {
 # Tests
 # ---------------------------------------------------------------------------
 
-@test "a full run renders the eight headings in order" {
+@test "a full run renders the ten headings in order" {
   write_full_fixture
   run "$RECORD_SH"
   assert_eq "exit status" 0 "$status"
@@ -94,6 +99,37 @@ setup() {
 | password | 1500 | 0 |
 | appcred | 1490 | 10 |
 | validate | 1499 | 0 |' "$(record_section Load)"
+}
+
+@test "Migration renders the last row of each step of migration.tsv" {
+  printf 'adopt\t300\nexit\t45\nadopt\t310\nwrite-window\t19\n' >"$KOLLA_OUT/migration.tsv"
+  run "$RECORD_SH"
+  assert_eq "exit status" 0 "$status"
+  assert_eq "the Migration section" '| Step | Seconds |
+| --- | --- |
+| adopt | 310 |
+| exit | 45 |
+| write-window | 19 |' "$(record_section Migration)"
+}
+
+@test "Database comparison renders dbcompare.tsv, a differing row included" {
+  printf 'assignment\t1234\t1234\nuser\t77\t78\n' >"$KOLLA_OUT/dbcompare.tsv"
+  run "$RECORD_SH"
+  assert_eq "exit status" 0 "$status"
+  assert_eq "the Database comparison section" '| Table | Source | Target |
+| --- | --- | --- |
+| assignment | 1234 | 1234 |
+| user | 77 | 78 |' "$(record_section "Database comparison")"
+}
+
+@test "a run without migration.tsv and dbcompare.tsv reads not measured under both headings" {
+  write_full_fixture
+  rm "$KOLLA_OUT/migration.tsv" "$KOLLA_OUT/dbcompare.tsv"
+  run "$RECORD_SH"
+  assert_eq "exit status" 0 "$status"
+  soft assert_eq "the Migration section" "not measured" "$(record_section Migration)"
+  soft assert_eq "the Database comparison section" "not measured" "$(record_section "Database comparison")"
+  soft assert_eq "those sections only" 2 "$(grep -c 'not measured' "$KOLLA_OUT/record.md")"
 }
 
 @test "Residue renders the final audit" {
