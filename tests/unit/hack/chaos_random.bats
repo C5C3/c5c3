@@ -54,7 +54,8 @@
 #      database-engine tenant with the root token of openbao-init-keys once
 #      the MariaDB was Ready; a MariaDB that does not get Ready and an
 #      init-output without a root token stop up before the onboarding; every
-#      file of tests/chaos-random/kind/ the script names is tracked by git.
+#      file of tests/chaos-random/kind/ the script names is tracked by git, and
+#      its metadata agent names the trust bundle of the ControlPlane.
 #  10. The pod logs: one gzipped file per container of the ControlPlane's
 #      namespace with kubelet's timestamps, init containers included, and a
 #      .previous file for a restarted container; a pod listing kubectl refuses
@@ -935,6 +936,11 @@ skip_late_checks() {
       untracked="${untracked:+$untracked }${file}"
   done
   assert_eq "every fixture the script names is tracked by git" "" "$untracked"
+}
+
+@test "the metadata agent of the kind plane names the trust bundle of its ControlPlane" {
+  assert_eq "spec.trustBundleSecretRef.name" "controlplane-trust-bundle" \
+    "$(yq '.spec.trustBundleSecretRef.name' "$PROJECT_ROOT/tests/chaos-random/kind/metadata-agent.yaml")"
 }
 
 # ---------------------------------------------------------------------------

@@ -509,6 +509,8 @@ test_ca_and_compute() {
   assert_eq "the metadata agent signs with the ControlPlane's shared secret" \
     "controlplane-nova-metadata-secret" \
     "$(val NeutronMetadataAgent lab-metadata-agent "$agent.novaMetadata.sharedSecretRef.name")"
+  assert_eq "the metadata agent trusts the ControlPlane's CA bundle" "controlplane-trust-bundle" \
+    "$(val NeutronMetadataAgent lab-metadata-agent "$agent.trustBundleSecretRef.name")"
   assert_eq "the metadata agent runs the operator's memory default" "null" \
     "$(val NeutronMetadataAgent lab-metadata-agent "$agent.resources")"
 

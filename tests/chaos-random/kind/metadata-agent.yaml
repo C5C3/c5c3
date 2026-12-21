@@ -6,7 +6,8 @@
 # tests/e2e/c5c3/full-controlplane-keystone/05-neutronmetadataagent-cr.yaml
 # with every controlplane-keystone name turned into controlplane. It runs on
 # the chassis of ovnchassis.yaml and reads the shared secret the ControlPlane
-# generates for its Nova.
+# generates for its Nova. Unlike the original it also names the CA trust bundle
+# the ControlPlane keeps in its namespace.
 ---
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: NeutronMetadataAgent
@@ -26,3 +27,5 @@ spec:
     protocol: http
     sharedSecretRef:
       name: controlplane-nova-metadata-secret
+  trustBundleSecretRef:
+    name: controlplane-trust-bundle

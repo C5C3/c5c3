@@ -27,7 +27,7 @@ spec:
 ---
 # Serves 169.254.169.254 to the servers of every chassis node. It proxies to
 # the in-cluster Nova metadata API with the shared secret the ControlPlane
-# generates.
+# generates, and trusts the CA bundle the ControlPlane keeps in its namespace.
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: NeutronMetadataAgent
 metadata:
@@ -46,6 +46,8 @@ spec:
     protocol: http
     sharedSecretRef:
       name: controlplane-nova-metadata-secret
+  trustBundleSecretRef:
+    name: controlplane-trust-bundle
 ---
 # KVM with a named CPU model, and qcow2 instance disks on the node's
 # /var/lib/nova. No extraConfig: the libvirt driver is Nova's default. No
