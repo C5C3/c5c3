@@ -16,7 +16,7 @@
 <rect x="240" y="242" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="278.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Secrets</text>
 <text x="530" y="264.2" font-size="20" font-weight="400" fill="#55606E">sets SecretsReady</text>
-<text x="530" y="290.2" font-size="20" font-weight="400" fill="#55606E">hands on secretKeyHash</text>
+<text x="530" y="290.2" font-size="20" font-weight="400" fill="#55606E">hands on secretKeyHash and the trust bundle</text>
 <polyline points="375,298 375,334.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,345 367.8,330 382.2,330" fill="#3A4452"/>
 <rect x="240" y="345" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -29,7 +29,7 @@
 <rect x="240" y="459" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="495.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
 <text x="530" y="455.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
-<text x="530" y="481.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName and secretKeyHash</text>
+<text x="530" y="481.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, secretKeyHash and the trust bundle</text>
 <text x="530" y="507.2" font-size="20" font-weight="400" fill="#55606E">requeues until every pod runs the current template</text>
 <text x="530" y="533.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
 <polyline points="375,515 375,551.5" fill="none" stroke="#3A4452" stroke-width="3"/>

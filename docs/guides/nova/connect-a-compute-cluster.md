@@ -108,7 +108,7 @@ owners provide, and the address every component on the compute cluster dials.
 `controlplane-ovn`, `{chassis}` is `controlplane-compute-chassis`, `{agent}` is
 `controlplane-compute-metadata` and `{pool}` is `controlplane-compute-a` here.
 
-![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from one key of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
+![What crosses between a control-plane cluster and a compute cluster. Five Secrets exist on the compute cluster. The c5c3-operator mirrors the remote compute contract there as {cp}-nova-compute-config, copies {cp}-nova-hypervisor-operator-auth, and writes {cp}-nova-metadata-agent-secret from two keys of the compute contract. The ovn-operator copies the client certificate {central}-client as {chassis}-ovn-client. The CA bundle of the metadata Gateway is not delivered: the owner of the compute cluster places it. The CA bundle of the public endpoints, when the ControlPlane is handed one, travels in the mirrored contract and in the hypervisor operator's auth Secret. The trust bundle of the ControlPlane travels in the mirrored contract and in {cp}-nova-metadata-agent-secret. On the control-plane cluster the nova-operator writes both compute contracts, and the bus URL in the remote one comes from a Secret a person provides. Every component on the compute cluster dials a public address. nova-compute reaches the external TLS listener of the message broker and, through the Gateway, the public Keystone endpoint and the public catalog rows. The hypervisor operator reaches Keystone through the Gateway. The metadata agent reaches the Nova metadata API over https on the hostname of services.nova.metadataGateway and the Southbound members on their node ports. ovn-controller dials the Southbound node ports, or the node port of the relay when it is published. The nova-, neutron- and ovn-operator write the DaemonSets and ConfigMaps through the registered target cluster.](../../diagrams/compute-cluster-wiring.svg)
 
 On the management cluster the contract is `controlplane-nova-compute-config` in
 `openstack`, and the child names it in `status.computeConfigSecretRef`. It
@@ -125,6 +125,7 @@ you hand over a CA bundle:
 | `cell_name` | `cell1`, the cell the compute is mapped into |
 | `ca.crt` | The broker's CA bundle, only while the bus uses TLS |
 | `endpoint-ca.crt` | The CA bundle of the public endpoints, a public bundle. Only in the remote contract, and only while the ControlPlane is handed one |
+| `trust-bundle.crt` | The trust bundle of the ControlPlane: the public root certificates, its CA and the additional bundles. A NovaCompute pool mounts it and points `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` at it. No option of the fragment names it, so a compute of your own has to set the two variables |
 
 The fragment carries `[DEFAULT]`, `[keystone_authtoken]`, `[service_user]`,
 `[placement]`, `[neutron]`, `[glance]`, `[oslo_messaging_rabbit]`,
@@ -146,9 +147,9 @@ anywhere else finds no CA bundle where its own configuration says one is.
 `metadata_proxy_shared_secret` are the broker login, the `nova` service user's
 password, and the secret that authenticates every metadata request. Treat the
 Secret and every copy of it like the admin credential. Only `nova-compute.conf`,
-`cell_name` and the two public CA bundles, `ca.crt` and `endpoint-ca.crt`, carry
-nothing secret. Do not print the Secret's data to a terminal you share, and do
-not attach it to a ticket.
+`cell_name` and the three public CA bundles, `ca.crt`, `endpoint-ca.crt` and
+`trust-bundle.crt`, carry nothing secret. Do not print the Secret's data to a
+terminal you share, and do not attach it to a ticket.
 
 ## Steps
 

@@ -16,7 +16,7 @@
 <rect x="240" y="242" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="278.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Secrets</text>
 <text x="530" y="264.2" font-size="20" font-weight="400" fill="#55606E">sets SecretsReady</text>
-<text x="530" y="290.2" font-size="20" font-weight="400" fill="#55606E">hands on transportDigest and sharedSecretDigest</text>
+<text x="530" y="290.2" font-size="20" font-weight="400" fill="#55606E">hands on transportDigest, sharedSecretDigest and the trust bundle</text>
 <polyline points="375,298 375,334.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,345 367.8,330 382.2,330" fill="#3A4452"/>
 <rect x="240" y="345" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -29,7 +29,7 @@
 <rect x="240" y="459" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="495.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DaemonSet</text>
 <text x="530" y="468.2" font-size="20" font-weight="400" fill="#55606E">sets DaemonSetReady</text>
-<text x="530" y="494.2" font-size="20" font-weight="400" fill="#55606E">reads the chassis, configMapName and the digests</text>
+<text x="530" y="494.2" font-size="20" font-weight="400" fill="#55606E">reads the chassis, configMapName, the digests and the trust bundle</text>
 <text x="530" y="520.2" font-size="20" font-weight="400" fill="#55606E">sets status.installedImage</text>
 <polyline points="375,515 375,551.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,562 367.8,547 382.2,547" fill="#3A4452"/>

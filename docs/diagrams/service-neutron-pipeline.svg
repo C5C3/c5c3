@@ -10,7 +10,7 @@
 <rect x="240" y="150" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="186.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Secrets</text>
 <text x="530" y="172.2" font-size="20" font-weight="400" fill="#55606E">sets SecretsReady</text>
-<text x="530" y="198.2" font-size="20" font-weight="400" fill="#55606E">hands on authtokenDigest and novaNotifierDigest</text>
+<text x="530" y="198.2" font-size="20" font-weight="400" fill="#55606E">hands on authtokenDigest, novaNotifierDigest and the trust bundle</text>
 <polyline points="375,206 375,231.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,242 367.8,227 382.2,227" fill="#3A4452"/>
 <rect x="240" y="242" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -67,14 +67,14 @@
 <rect x="240" y="1033" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="1069.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
 <text x="530" y="1042.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
-<text x="530" y="1068.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName and the five digests</text>
+<text x="530" y="1068.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the five digests and the trust bundle</text>
 <text x="530" y="1094.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
 <polyline points="375,1089 375,1125.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,1136 367.8,1121 382.2,1121" fill="#3A4452"/>
 <rect x="240" y="1136" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="1172.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Workers</text>
 <text x="530" y="1158.2" font-size="20" font-weight="400" fill="#55606E">sets WorkersReady</text>
-<text x="530" y="1184.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName and the five digests</text>
+<text x="530" y="1184.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the five digests and the trust bundle</text>
 <polyline points="375,1192 375,1228.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="375,1239 367.8,1224 382.2,1224" fill="#3A4452"/>
 <rect x="240" y="1239" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
