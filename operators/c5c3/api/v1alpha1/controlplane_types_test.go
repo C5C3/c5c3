@@ -5,8 +5,10 @@
 package v1alpha1
 
 import (
+	"encoding/json"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -2077,5 +2079,26 @@ func TestNamespaceAssignmentLocation(t *testing.T) {
 				t.Errorf("Describe() = %q, want %q", got, tc.wantDescribe)
 			}
 		})
+	}
+}
+
+// TestCertificateAuthority_NilBlocksAreOmitted pins that a ControlPlane without
+// the block serializes neither the spec nor the status field, so an object
+// written by an older client is stored unchanged.
+func TestCertificateAuthority_NilBlocksAreOmitted(t *testing.T) {
+	raw, err := json.Marshal(&ControlPlane{})
+	if err != nil {
+		t.Fatalf("marshalling a ControlPlane: %v", err)
+	}
+	if strings.Contains(string(raw), "certificateAuthority") {
+		t.Errorf("a ControlPlane without the block serializes certificateAuthority: %s", raw)
+	}
+
+	raw, err = json.Marshal(&CertificateAuthorityStatus{Anchors: []TrustAnchorStatus{{SHA256: "ab", Subject: "CN=x"}}})
+	if err != nil {
+		t.Fatalf("marshalling the status: %v", err)
+	}
+	if strings.Contains(string(raw), "retiresAt") {
+		t.Errorf("a current anchor serializes retiresAt: %s", raw)
 	}
 }

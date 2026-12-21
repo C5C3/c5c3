@@ -1033,6 +1033,48 @@ func TestIntegration_CRD_CELOnly_ControlPlaneNovaConsoleProxy(t *testing.T) {
 	}
 }
 
+// TestIntegration_CRD_CELOnly_ControlPlaneCertificateAuthority pins the markers
+// of commonv1.IssuerRefSpec and of the additional bundles on the ControlPlane's
+// schema, which the webhook twins would otherwise mask.
+func TestIntegration_CRD_CELOnly_ControlPlaneCertificateAuthority(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	refs := func(n int) []commonv1.SecretRefSpec {
+		out := make([]commonv1.SecretRefSpec, 0, n)
+		for i := range n {
+			out = append(out, commonv1.SecretRefSpec{Name: fmt.Sprintf("ca-%d", i)})
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name    string
+		ca      CertificateAuthoritySpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{name: "empty-block"},
+		{name: "issuer", ca: CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca", Kind: "Issuer"}}},
+		{name: "issuer-name-empty", ca: CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Kind: "Issuer"}}, wantSub: "should be at least 1 chars long"},
+		{name: "issuer-kind-unknown", ca: CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca", Kind: "Foo"}}, wantSub: "Unsupported value"},
+		{name: "eight-bundles", ca: CertificateAuthoritySpec{AdditionalTrustBundleSecretRefs: refs(8)}},
+		{name: "nine-bundles", ca: CertificateAuthoritySpec{AdditionalTrustBundleSecretRefs: refs(9)}, wantSub: "must have at most 8 items"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := stamp(validControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-ca-"))
+			cp.Spec.CertificateAuthority = &tc.ca
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+		})
+	}
+
+	t.Run("a missing kind is stored as ClusterIssuer", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := stamp(validControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-ca-"))
+		cp.Spec.CertificateAuthority = &CertificateAuthoritySpec{IssuerRef: &commonv1.IssuerRefSpec{Name: "corp-ca"}}
+		g.Expect(c.Create(ctx, cp)).To(Succeed())
+		g.Expect(cp.Spec.CertificateAuthority.IssuerRef.Kind).To(Equal("ClusterIssuer"))
+	})
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU pins the markers the
 // ControlPlane's schema copies from the Neutron bgp and mtu types: the VRF-id
 // defaults 42 and 10, and the id and MTU bounds of the child's schema. Without
