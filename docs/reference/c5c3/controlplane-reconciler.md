@@ -161,6 +161,7 @@ kinds (`ClusterSecretStore` and `SecretStore`):
 | `NeutronMetadataAgent` | `Watches()` | Per-CR fan-out via `neutronMetadataAgentToControlPlaneMapper`, waking every ControlPlane with `services.nova` and `services.neutron` whose OVN central namespace is the agent's namespace. Agents are user-authored and only read, for the clusters the metadata shared secret is copied to, so they carry no owner reference. `neutronMetadataAgentDeliveryPredicate` admits an agent being created, deleted or starting to be deleted, and a change of `spec.novaMetadata.sharedSecretRef.name`; status writes and generic events are dropped. The leg sits behind the discovery probe with the other neutron-operator kinds |
 | `OVNCentral` | `Watches()` | Per-CR fan-out via `ovnCentralToControlPlaneMapper`. The central is deployed outside the plane and only named by `spec.services.neutron.ovn.centralRef`, so it carries no owner reference an `Owns()` could match; the leg re-runs `reconcileOVN` when the central's status moves instead of waiting for the periodic requeue. The ovn-operator is installed only for a plane that runs a network service, so the leg sits behind the discovery probe with the other sibling-operator kinds |
 | `PodDisruptionBudget` | `Owns()` | Restores the budget of a managed bus of several brokers (`ensureRabbitMQBudget`) when it is deleted or edited. The watch is unconditional: every cluster serves `policy/v1` |
+| `Issuer` (unstructured `issuerGVK`) | `Owns()` | Restores a deleted or edited Issuer of the internal CA. Owned as `*unstructured.Unstructured`, like the `Certificate` kind, so the operator takes no cert-manager Go dependency. A named issuer is no child and has no watch: while it is missing or not ready, `reconcileCertificateAuthority` reads it again every 15 seconds |
 | `SizingProfile` | `Watches()` | Per-CR fan-out via `sizingProfileToControlPlaneMapper`, which lists every ControlPlane and enqueues those whose `spec.sizing.profileRef.name` names the event's profile. The kind is cluster-scoped and only referenced, so it carries no owner reference an `Owns()` could match. The watch is unconditional, because the CRD ships in the c5c3 chart; a List error is logged and drops the event. |
 | K-ORC `ApplicationCredential` | `Owns()` | Re-reconciles when the minted admin credential's `Available` condition or `status.id` changes |
 | K-ORC `Service` | `Owns()` | Re-reconciles when the identity catalog Service changes |
@@ -211,15 +212,15 @@ The kinds the ControlPlane writes into the namespace of a service placed on a
 [target cluster](../target-clusters.md) take the opposite pinning: no local
 engagement, provider clusters only, and a per-cluster filter
 (`ClusterServesKind`) that skips the leg on a cluster not serving the kind.
-Eleven kinds are watched that way: `MariaDB`, `Memcached`, `Certificate`,
-`ExternalSecret`, `PushSecret`, `VaultDynamicSecret`, `SecretStore`, `Secret`,
-`OpenBaoCluster`, `OpenBaoTenant`, and `Namespace`. `Memcached` and
-`Certificate` are watched as `*unstructured.Unstructured` under the same
-`memcachedGVK` / `certificateGVK` values the local legs use, neither kind having
-a Go module the operator can type against. `Secret` and `SecretStore` carry two
-legs each: one maps a child back through its ownership labels, the other maps an
-input through the same mapper the management-side watch uses. The workqueue
-deduplicates what the two produce.
+Twelve kinds are watched that way: `MariaDB`, `Memcached`, `Certificate`,
+`Issuer`, `ExternalSecret`, `PushSecret`, `VaultDynamicSecret`, `SecretStore`,
+`Secret`, `OpenBaoCluster`, `OpenBaoTenant`, and `Namespace`. `Memcached`,
+`Certificate` and `Issuer` are watched as `*unstructured.Unstructured` under the
+same `memcachedGVK` / `certificateGVK` / `issuerGVK` values the local legs use,
+because none of them has a Go module the operator can type against. `Secret` and
+`SecretStore` carry two legs each: one maps a child back through its ownership
+labels, the other maps an input through the same mapper the management-side
+watch uses. The workqueue deduplicates what the two produce.
 
 What keeps a registered cluster from reaching a ControlPlane that never named it
 is `RemoteRequestsAmong`. For every request a mapper produces it reads that
@@ -244,7 +245,7 @@ namespace-scoped List, mirroring the keystone operator's
 | Aspect | Value |
 | --- | --- |
 | Index key | `ControlPlaneSecretNameIndexKey = "spec.korc.adminCredential.passwordSecretRef.name"` (exported package-level constant in `operators/c5c3/internal/controller/controlplane_controller.go`) |
-| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set its `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
+| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set its `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, and the Secrets `spec.certificateAuthority.additionalTrustBundleSecretRefs` names, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
 | Registration site | `SetupWithManager` → `registerControlPlaneSecretNameIndex(ctx, local.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. It goes on the **local** field indexer rather than the multicluster manager's: with a provider configured, that one registers its indexes against the target clusters, which hold no `ControlPlane` CR, and applying it while engaging a cluster would fail that engagement. Every request the legs emit is pinned to the management cluster, so a remote event still resolves its CR through this index. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToControlPlaneMapper(local.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{ControlPlaneSecretNameIndexKey: secret.Name}`. On List error the error is logged via `log.FromContext` and the mapper returns `nil` per the `handler.MapFunc` contract (it must not return errors). |
 | Result | Each matching ControlPlane in the Secret's namespace is enqueued as a `reconcile.Request`; an event matching no ControlPlane returns `nil`. |
@@ -267,6 +268,8 @@ type ControlPlaneReconciler struct {
     APIReader                      client.Reader
     Resolver                       commonmulticluster.ClusterResolver
     MaxConcurrentReconciles        int
+    Now                            func() time.Time
+    SystemTrustBundlePath          string
     BarbicanOperatorNamespace      string
     BarbicanOperatorServiceAccount string
     OpenBaoOperatorNamespace      string
@@ -281,6 +284,8 @@ type ControlPlaneReconciler struct {
 | `APIReader` | `client.Reader` | Uncached API reader for reads that must bypass the informer cache; falls back to `Client` when nil |
 | `Resolver` | `commonmulticluster.ClusterResolver` | Resolves a service namespace to its cluster client; nil keeps all children on the management cluster |
 | `MaxConcurrentReconciles` | `int` | Reconcile concurrency limit; non-positive values use the bootstrap default |
+| `Now` | `func() time.Time` | The clock of the Keystone database move and of the retirement of a trust anchor; nil means `time.Now` |
+| `SystemTrustBundlePath` | `string` | The PEM file with the public root certificates every trust bundle starts with. `main.go` sets it from the `SSL_CERT_FILE` of the operator pod; empty means `/etc/ssl/certs/ca-certificates.crt` |
 | `BarbicanOperatorNamespace`, `BarbicanOperatorServiceAccount` | `string` | Barbican pod identity used by the dedicated OpenBao instance |
 | `OpenBaoOperatorNamespace` | `string` | Namespace where the OpenBao operator runs; defaults to `openbao-operator-system` when unset |
 
@@ -308,6 +313,8 @@ RBAC markers on the two reconcilers generate the required ClusterRole. The
 | `k8s.mariadb.com` | `maxscales` | get, list, watch |
 | `memcached.c5c3.io` | `memcacheds` | get, list, watch, create, update, patch, delete |
 | `rabbitmq.com` | `rabbitmqclusters` | get, list, watch, create, update, patch, delete |
+| `cert-manager.io` | `certificates`, `issuers` | get, list, watch, create, update, delete |
+| `cert-manager.io` | `clusterissuers` | get, list, watch |
 | `policy` | `poddisruptionbudgets` | get, list, watch, create, update, delete |
 | `keystone.openstack.c5c3.io` | `keystones` | get, list, watch, create, update, patch, delete |
 | `placement.openstack.c5c3.io` | `placements` | get, list, watch, create, update, patch, delete |
@@ -343,6 +350,10 @@ The `batch/jobs` grant serves `reconcileAdoption`: it runs the check Jobs of
 `services.keystone.adoption` in the Keystone namespace and deletes a failed one
 before it runs the check again. On a target cluster the registered kubeconfig
 grants the same verbs. A ControlPlane without an adoption never creates a Job.
+
+The `issuers` and `clusterissuers` grants serve `reconcileCertificateAuthority`:
+it creates the Issuers of the internal CA, deletes them once
+`spec.certificateAuthority` names an issuer, and reads that issuer.
 
 The `CredentialRotationReconciler` markers (in
 `reconcile_credentialrotation.go`) are scoped tighter — it never mints, so it
@@ -739,11 +750,13 @@ the spec names.
 
 When `spec.services.keystone.mode` is `External`, the ControlPlane manages
 identity against a pre-existing, externally-operated Keystone. The chain keeps
-its order; External mode changes what each link does. Four sub-reconcilers
-short-circuit — `reconcileInfrastructure`, `reconcileDBCredentials`,
-`reconcileAdminPassword` and `reconcileKeystone` — each reporting its own
-condition with `Status=True` and reason `ExternallyManaged`, and a message naming
-`spec.services.keystone.external.authURL`.
+its order; External mode changes what each link does. Five sub-reconcilers
+short-circuit: `reconcileCertificateAuthority`, `reconcileInfrastructure`,
+`reconcileDBCredentials`, `reconcileAdminPassword` and `reconcileKeystone`. Each
+reports its own condition with `Status=True` and reason `ExternallyManaged`. The
+last four name `spec.services.keystone.external.authURL` in the message.
+`reconcileCertificateAuthority` creates nothing in this mode, because the
+ControlPlane runs no workload that would read a bundle.
 
 Skipped sub-reconcilers **keep their condition types**. The condition schema is
 therefore identical across modes, so `subConditionTypes`, `setReadyCondition` and
@@ -766,7 +779,7 @@ guard is mode-agnostic and applies unchanged — External-mode ControlPlanes cou
 towards the one-per-namespace contract.
 
 With `services.keystone.adoption` set, External mode also carries
-`spec.infrastructure`, which names the existing database and cache. The four
+`spec.infrastructure`, which names the existing database and cache. The five
 short-circuits stay: the block feeds only the attach check of
 [reconcileAdoption](#reconcileadoption), which runs as a tail member and gates
 nothing in the chain. A placement declared with the adoption stays out of the
@@ -1062,6 +1075,141 @@ creates nothing on either side.
 | `False` | `TargetClusterUnavailable` | A service placed the namespace on a target cluster that does not resolve; the resolver's own message, `cluster not found` for a name that was never registered. On deletion the same reason marks a placed namespace whose cluster has not answered yet: the teardown waits for it, and gives up on its children only past the abandon window (see [Owner-ref / GC model](#owner-ref-gc-model)). |
 | `False` | `FinalizingNamespaces` | On deletion, waiting for cross-namespace children to be torn down (see [Owner-ref / GC model](#owner-ref-gc-model)). |
 | `False` | `NamespaceError` | A create/get against the namespace failed. |
+
+### reconcileCertificateAuthority
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_certificate_authority.go`, `trust_bundle.go` |
+| Condition | `CertificateAuthorityReady` ([every reason](./controlplane-crd.md#certificateauthorityready)) |
+| Gate | none (third in the prefix, after `reconcileNamespaces`) |
+| Projects / Owns | The objects of the table below |
+| Requeue | `infraRequeueAfter` = **15s** while it waits. A converged step asks for no pass of its own: the unnamed entry behind the group times the next retirement (see [Execution Model](#execution-model)) |
+
+The step provides the issuer that certificates of the ControlPlane are requested
+from, and the trust bundle its services read. It runs before every step that
+projects a child, because each child names the bundle in
+`spec.trustBundleSecretRef` and a pod does not start without the Secret.
+
+| Object | Where | When |
+| --- | --- | --- |
+| Issuer `{controlplane}-internal-ca-bootstrap` (`selfSigned`) | the ControlPlane's namespace | internal CA |
+| Certificate and Secret `{controlplane}-internal-ca` | the ControlPlane's namespace | internal CA |
+| Issuer `{controlplane}-internal-ca` (`ca`) | every place | internal CA |
+| Secret `{controlplane}-internal-ca`, a copy of the key pair | every place but the ControlPlane's namespace | internal CA |
+| Certificate and Secret `{controlplane}-ca-probe` | the ControlPlane's namespace | named issuer |
+| Secret `{controlplane}-trust-anchors` | the ControlPlane's namespace | always |
+| Secret `{controlplane}-trust-bundle` | every place | always |
+
+A place is a namespace on the cluster where its workloads run: the
+ControlPlane's own namespace on the management cluster, and each
+[dedicated service namespace](./controlplane-crd.md#service-namespaces) on the
+cluster its services are placed on. A dedicated namespace whose service runs on
+a target cluster holds the objects on that cluster and not on the management
+cluster.
+
+One pass runs these stages and writes a bundle only when all of them succeed:
+
+1. **Resolve the places.** A target cluster that does not resolve, or that does
+   not serve the cert-manager `Issuer` kind, ends the step before it creates
+   anything.
+2. **Provide the CA certificates of the issuer.** For the internal CA the step
+   ensures the bootstrap Issuer, the CA Certificate and the Issuer, and reads
+   `tls.crt` of the issued Secret. For a named issuer it checks that the issuer
+   exists and is `Ready` in every place, requests the probe certificate from it,
+   and reads `ca.crt` of the issued Secret. cert-manager reports the CA of an
+   issuer nowhere else. The step then adds the certificates to `current.crt` of
+   the Secret `{controlplane}-trust-anchors`, because cert-manager signs with a
+   new CA before any place has the bundle. A CA that is replaced again while a
+   later stage waits or fails stays in the bundle like any other replaced one. A
+   pass that ends before it has read the CA certificates records nothing.
+3. **Compose the bundle.** The public roots of the operator image come first in
+   their order, then the anchors and the certificates of
+   `additionalTrustBundleSecretRefs` sorted by fingerprint, each certificate
+   once. The anchors are the current CA certificates and the replaced ones that
+   earlier passes recorded. The bytes depend on the set of certificates alone,
+   so a pass without a change restarts no pod. A bundle above 900 KiB is refused.
+4. **Distribute.** The step writes the bundle Secret to every place. With the
+   internal CA it also copies the key pair and creates the Issuer beside it. A
+   same-named object outside the ControlPlane's own namespace that the
+   ControlPlane did not create is never overwritten.
+5. **Retire the replaced anchors.** The Secret `{controlplane}-trust-anchors`
+   keeps the current CA certificates under `current.crt`, and each replaced one
+   moves to `retired-<unix seconds>.crt`. A replaced certificate leaves the
+   bundle 24 hours (`trustAnchorOverlap`) after that time, or earlier once it has
+   expired. A certificate that becomes current again is no longer retired. The 24
+   hours start once every place has the bundle with the new certificate: a pass
+   that waits or fails before that retires nothing.
+6. **Delete the other source.** After a switch between the internal CA and a
+   named issuer, the step deletes the objects of the one that is no longer used.
+   It looks for them until `CertificateAuthorityReady` is `True` for the current
+   generation of the ControlPlane.
+
+The CA Certificate is ECDSA P-256 with `isCA: true`, a duration of three years,
+`renewBefore` 30 days and `rotationPolicy: Never`. A renewed CA certificate
+therefore verifies everything the old one signed. To replace the key, delete the
+Secret `{controlplane}-internal-ca`: cert-manager issues a new CA, and the old
+certificate stays in the bundle for the 24 hours. When the key has leaked, delete
+`{controlplane}-trust-anchors` in the same command. Nothing records the old
+certificate then, and the next bundle is without it
+([Replace a CA whose key has leaked](../../guides/use-your-own-certificate-authority.md#_6-replace-a-ca-whose-key-has-leaked)).
+The operator does not watch the Secret `{controlplane}-trust-anchors`, so its
+deletion alone starts no pass.
+
+A change of `issuerRef` is a switch between two sources. The step deletes the
+objects of the old source only after every place has the bundle with the CA of the
+new one, because a deleted CA key cannot be restored. A Certificate goes before
+its Secret: cert-manager issues a deleted Secret again while the Certificate
+exists. An `issuerRef` that names the ControlPlane's own Issuer
+`{controlplane}-internal-ca` means the internal CA.
+
+**What stops the ControlPlane.** The step belongs to the blocking prefix. A
+named issuer that does not exist, an additional bundle that is missing, or a
+target cluster that does not answer therefore stops every later step of the
+ControlPlane, also for a change that has nothing to do with certificates.
+Running pods and their bundles stay as they are.
+
+**When a rotated CA arrives.** A named issuer that gets a new CA certificate
+reaches the bundle only once cert-manager issues the probe certificate again,
+which happens at its renewal. To get it at once, delete the Secret
+`{controlplane}-ca-probe`. The old certificate then stays for the 24 hours.
+
+**Which pods restart.** Every service operator writes the hash of the bundle on
+its pod templates. A new anchor, a retired one that leaves, a changed additional
+bundle, and an operator image with other public roots each restart the pods of
+every service. The last case comes with a c5c3-operator upgrade whose nixpkgs
+pin moved `nss-cacert`.
+
+**Upgrade order.** Upgrade the service operators and their CRDs before the
+c5c3-operator or together with it. The API server refuses a server-side apply of
+a child whose CRD does not declare `trustBundleSecretRef` with
+`field not declared in schema`, and the condition of that service reports the
+error. The Horizon child is written with `CreateOrUpdate` instead: an older CRD
+prunes the field without an error, and the operator writes the child again on
+every pass. The first pass of the new operator creates the internal CA of every
+existing ControlPlane without a spec change. Every service pod then restarts
+once for the mount, and every finished database Job runs once more, because its
+pod template changed.
+
+**A CA in a service image stops being trusted.** The first pass also sets
+`SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` on every service pod, and the bundle
+replaces the CA stores of the image. A ControlPlane whose images carry a private
+CA (see
+[Add a Private CA to an OpenStack Service Image](../../guides/add-a-private-ca-to-a-service-image.md))
+loses that CA on the restart. Store the CA certificate in a Secret in the
+namespace of the ControlPlane, and name the Secret in
+`spec.certificateAuthority.additionalTrustBundleSecretRefs` together with the
+upgrade. Until the bundle holds the CA, every HTTPS call to such an endpoint
+fails with `unable to get local issuer certificate`, while
+`CertificateAuthorityReady` is `True`.
+[Move the CA of an existing ControlPlane into the trust bundle](../../guides/add-a-private-ca-to-a-service-image.md#move-the-ca-of-an-existing-controlplane-into-the-trust-bundle)
+has the commands.
+
+**What stays behind.** The ControlPlane deletes its objects from every namespace
+it occupies when it is deleted. It does not look into a namespace it stopped
+occupying before that. Delete the three objects there by hand: the Issuer
+`{controlplane}-internal-ca`, and the Secrets `{controlplane}-internal-ca` and
+`{controlplane}-trust-bundle`.
 
 ### reconcileInfrastructure
 
@@ -3571,6 +3719,10 @@ starts no Secret informer on a compute cluster. See
 [ServiceNovaHypervisorOperatorSpec](controlplane-crd.md#servicenovahypervisoroperatorspec)
 for what the account and the Secret are for.
 
+The contract also carries the [trust bundle](#reconcilecertificateauthority) of
+the Nova child under `trust-bundle.crt`, and the mirror copies its data whole,
+so the pools on a compute cluster read the same bundle.
+
 **The metadata-agent leg.** `reconcileNovaMetadataAgentSecrets` runs after the
 hypervisor-operator leg and before the registration fold, so it runs only once
 the Nova child is Ready. `novaMetadataAgentTargets` lists the
@@ -3587,9 +3739,11 @@ serve the kind yields no target. With no target the leg reads and writes
 nothing. Otherwise it reads `{controlplane.Name}-nova-compute-config` in the
 Nova namespace through the client `childrenClientFor` returns, takes its
 `metadata_proxy_shared_secret`, and writes the copy onto each target through
-`ensureUnownedOrOwned`: type `Opaque`, the single key `shared_secret`, the
+`ensureUnownedOrOwned`: type `Opaque`, the key `shared_secret`, the
 ControlPlane's ownership labels and
-`neutron.openstack.c5c3.io/metadata-shared-secret-mirror: "true"`. The contract's
+`neutron.openstack.c5c3.io/metadata-shared-secret-mirror: "true"`. While the
+contract holds the [trust bundle](#reconcilecertificateauthority) under
+`trust-bundle.crt`, the copy carries it under the same key. The contract's
 bus URL and service password never reach the agent's privileged namespace, and
 a rotated value is rewritten on the next pass. A target that fails holds back
 none sorted after it: each of those still receives its copy, and `NovaReady`
@@ -4782,14 +4936,21 @@ projected. On deletion it:
    tenant-store trio last) is swept by name, each
    object ownership-checked so a same-named object belonging to somebody else in
    that shared namespace is left alone. On a placed namespace both run against
-   that cluster's client. The
+   that cluster's client. Whatever the lifecycle, the Issuer
+   `{controlplane}-internal-ca` and the copy of the CA key pair of the same name
+   go first (`deleteCACopyOnTeardown`). A failure to delete them leaves the rest
+   of that namespace in place, and the pass returns the error after it has torn
+   down the other namespaces. The next pass tries again. Past the
+   `orcTeardownDeadline` the ControlPlane is released anyway, and a **Warning**
+   `CAKeyCopyRetained` names the namespace, the cluster and the Secret. The
    [label-selected sweep](#placed-namespaces-remote-children) runs after the
    `External` residue sweep and before a `Managed` namespace is deleted. While
    children remain the condition
    reports `NamespacesReady=False/FinalizingNamespaces`; past the
    `orcTeardownDeadline` the sweep stops waiting, emits a **Warning**
    `NamespaceTeardownStalled` naming what is stuck, and releases anyway — a wedged
-   child must not make a namespace undeletable forever.
+   child must not make a namespace undeletable forever. The copy of the CA key
+   pair beside a stuck child is deleted in that pass too.
 5. **Removes the auth-delegator `ClusterRoleBinding` and the `OpenBaoTenant`
    in the openbao-operator namespace by hand.** A dedicated
    Barbican secret store places one cluster-scoped object,
@@ -4818,6 +4979,16 @@ projected. On deletion it:
    the GC cascade after the release, and the openbao-operator keeps a deleted
    tenant, and the RBAC it granted in the namespace, until no `OpenBaoCluster`
    is left there.
+
+   `deleteCertificateAuthorityResidue` then deletes the Certificates
+   `{controlplane}-internal-ca` and `{controlplane}-ca-probe` and their Secrets
+   in the ControlPlane's own namespace. cert-manager writes no owner reference
+   on a Secret it issues, so the cascade would leave the CA key pair behind. A
+   Secret without the `cert-manager.io/certificate-name` annotation of its
+   Certificate stays. A failed read or delete holds the finalizer for the next
+   pass. This runs on every path that releases the ControlPlane, the escape in
+   step 8 included. The copies in an `External` or a placed namespace go with
+   step 4, the Issuer before the key pair.
 6. **Deletes the co-located Keystone and the managed message bus by hand, then
    releases the finalizers once the ORC CRs, PushSecrets, cross-namespace
    children, the Keystone and the bus are gone**, letting GC cascade-delete the
@@ -4962,11 +5133,11 @@ stays for the CR's life: a cluster that stops resolving later still holds
 children.
 
 What it holds the ControlPlane open for is the label-selected sweep in step 4.
-Per placed namespace, `controlPlaneRemoteChildKinds` names the fifteen kinds the
+Per placed namespace, `controlPlaneRemoteChildKinds` names the sixteen kinds the
 ControlPlane writes there: `MariaDB`, `Memcached`, `SecretStore`, `Certificate`,
-`ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`, `ExternalSecret`,
-`PushSecret`, `VaultDynamicSecret`, `Password`, `OpenBaoTenant`,
-`OpenBaoCluster`. Every
+`Issuer`, `ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`,
+`ExternalSecret`, `PushSecret`, `VaultDynamicSecret`, `Password`,
+`OpenBaoTenant`, `OpenBaoCluster`. Every
 object of them the ControlPlane owns is deleted through that cluster's client,
 listed through its uncached reader and paged so a shared namespace cannot arrive
 in one response. The list holds namespaced kinds only. The auth-delegator
@@ -5410,6 +5581,10 @@ cross-namespace teardown assertions.
 | `sizing_projection_test.go` | The shared projection helpers: spread completion against the child's selector, the placement fallback, the replica default, uWSGI, Jobs, and the Glance `apiServer` block |
 | `reconcile_infrastructure_test.go` | Managed/brownfield MariaDB + Memcached, unstructured readiness, condition contract, `ObservedGeneration`, the backing-service sizing of `ensureMariaDB` / `ensureMemcached` / `ensureRabbitMQ` |
 | `infra_availability_test.go` | `resolveBackingAvailability`, and the anti-affinity and budget of `ensureMariaDB`, `ensureMemcached` and `ensureRabbitMQ`: create, owned convergence, adoption, the malformed live field, and the wrapped budget errors |
+| `trust_bundle_test.go` | The composed bundle: order, deduplication, stable bytes, the size cap, the system roots with an unreadable block; the anchors: retired, current again, dropped after 24 hours or once expired; their Secret, their status and the requeue for the next retirement |
+| `trust_bundle_fuzz_test.go` | `FuzzDecodeCertificates`: arbitrary input of an additional bundle never panics, and what it accepts is certificates alone |
+| `reconcile_certificate_authority_test.go` | `reconcileCertificateAuthority`: the internal CA, the probe of a named issuer, both switches, a renewed CA, the additional bundles, every reason of the condition, the last bundle kept on every wait, External mode; `distributeTrustBundle` for a dedicated and a placed namespace, the named issuer without a copy, foreign objects refused, and a second pass without a write |
+| `certificate_authority_integration_test.go` | envtest: the internal CA, the bundle and the projected `trustBundleSecretRef` against the real CRD schemas; the watch that restores a deleted Issuer and the timer that retires an anchor |
 | `reconcile_dbcredentials_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_adminpassword_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_keystone_test.go` | Keystone projection, infra gate, image/rotation/policy projection, condition contract, `ObservedGeneration` |
@@ -5477,6 +5652,10 @@ operators/c5c3/
     │   ├── korc_imports.go                     admin Domain/User import projection
     │   ├── korc_secrets.go                     app-credential Secret seeding, computeAdminPasswordHash
     │   ├── korc_unlatch.go                     clears latched K-ORC transport errors from child status
+    │   ├── reconcile_certificate_authority.go  reconcileCertificateAuthority (internal CA, named
+    │   │                                        issuer, distribution of the trust bundle)
+    │   ├── trust_bundle.go                     The composed bundle and its anchors, the names of
+    │   │                                        the trust Secrets, trustBundleSecretRef
     │   ├── reconcile_infrastructure.go         reconcileInfrastructure (MariaDB + Memcached),
     │   │                                        childNamespace, memcachedGVK
     │   ├── infra_availability.go               backing-service anti-affinity and budget,
@@ -5555,6 +5734,9 @@ operators/c5c3/
     │   ├── instrumentation_test.go             Metrics instrumentation + drift guards
     │   ├── korc_cloudsyaml_test.go             clouds.yaml builder tests
     │   ├── korc_unlatch_test.go                transport-error unlatch tests
+    │   ├── reconcile_certificate_authority_test.go Certificate authority tests
+    │   ├── trust_bundle_test.go                Trust bundle and anchor tests
+    │   ├── certificate_authority_integration_test.go Certificate authority envtest (tag: integration)
     │   ├── reconcile_infrastructure_test.go    Infrastructure tests
     │   ├── infra_availability_test.go          Backing-service availability tests
     │   ├── reconcile_namespaces_test.go        Namespaces tests
