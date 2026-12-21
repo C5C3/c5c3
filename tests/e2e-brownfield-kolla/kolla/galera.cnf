@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The options a database move by replication needs on every node of the source
+# and Kolla-Ansible's galera.cnf does not set. Kolla-Ansible merges this file,
+# as /etc/kolla/config/galera.cnf, into the configuration of each MariaDB
+# container.
+
+# region galera
+[mysqld]
+wsrep_gtid_mode = ON
+log_slave_updates = ON
+# endregion galera

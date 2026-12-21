@@ -56,8 +56,8 @@
 # timings.tsv and disk.tsv start empty on each run. A measurement that fails
 # is a warning and leaves its file out. $KOLLA_WORK/target.env (mode 600, not
 # in KOLLA_OUT) holds KOLLA_API_ADDRESS, KOLLA_VIP and KOLLA_ADMIN_PASSWORD for
-# hack/ci-kolla-probe.sh; the password is masked in the log. KOLLA_WORK is
-# mode 700.
+# hack/ci-kolla-probe.sh, hack/ci-kolla-migrate.sh and the suite; the password is
+# masked in the log. KOLLA_WORK is mode 700.
 #
 # Optional env vars:
 #   KOLLA_OUT                     — measurement directory (default:
