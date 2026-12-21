@@ -217,16 +217,9 @@ usage_error() {
 # read_target_env — Read target.env as data and check what it holds.
 # ---------------------------------------------------------------------------
 read_target_env() {
-  local file="${KOLLA_WORK}/target.env" key value ipv4='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
+  local file="${KOLLA_WORK}/target.env" ipv4='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
   [[ -f "${file}" ]] || fail "${file} is missing; hack/ci-kolla-deploy.sh writes it"
-  KOLLA_ADMIN_PASSWORD=""
-  while IFS='=' read -r key value || [[ -n "${key}" ]]; do
-    case "${key}" in
-      KOLLA_API_ADDRESS) API_ADDRESS="${value}" ;;
-      KOLLA_VIP) VIP="${value}" ;;
-      KOLLA_ADMIN_PASSWORD) KOLLA_ADMIN_PASSWORD="${value}" ;;
-    esac
-  done <"${file}"
+  parse_target_env "${file}"
   [[ "${API_ADDRESS}" =~ ${ipv4} && "${VIP}" =~ ${ipv4} && -n "${KOLLA_ADMIN_PASSWORD}" ]] ||
     fail "${file} lacks KOLLA_API_ADDRESS, KOLLA_VIP or KOLLA_ADMIN_PASSWORD"
   echo "::add-mask::${KOLLA_ADMIN_PASSWORD}"
@@ -235,10 +228,10 @@ read_target_env() {
 }
 
 # ---------------------------------------------------------------------------
-# target_docker [-i] <args…> — The Docker of the target. The outer docker exec
-# passes stdin and the password on.
+# target_docker_with_password <args…> — target_docker of ci-kolla-common.sh
+# with stdin and the admin password passed on.
 # ---------------------------------------------------------------------------
-target_docker() {
+target_docker_with_password() {
   docker exec -i -e KOLLA_ADMIN_PASSWORD "${KOLLA_TARGET}" docker "$@"
 }
 
@@ -251,7 +244,7 @@ pod_check() {
 }
 
 target_check() {
-  target_docker exec -i -e KOLLA_ADMIN_PASSWORD kolla_toolbox python3 - "$@" <<<"${PROBE_PY}"
+  target_docker_with_password exec -i -e KOLLA_ADMIN_PASSWORD kolla_toolbox python3 - "$@" <<<"${PROBE_PY}"
 }
 
 # ---------------------------------------------------------------------------
