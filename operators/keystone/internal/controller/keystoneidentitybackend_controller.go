@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -30,6 +31,7 @@ import (
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/keystone/internal/identity"
@@ -106,9 +108,10 @@ type KeystoneIdentityBackendReconciler struct {
 
 	// IdentityClientFactory is the injectable seam for the identity client —
 	// tests bind it to the httptest-backed fake identity server; nil falls
-	// back to the production identity.NewHTTPClient. Mirrors the HTTPClient
-	// HTTPDoer seam on KeystoneReconciler.
-	IdentityClientFactory func(endpoint string, creds identity.Credentials) identity.Client
+	// back to the production identity.NewHTTPClient. It gets the doer the
+	// production client would run on, so that a test can check it. Mirrors the
+	// HTTPClient HTTPDoer seam on KeystoneReconciler.
+	IdentityClientFactory func(endpoint string, creds identity.Credentials, doer identity.HTTPDoer) identity.Client
 
 	// Resolver resolves the target cluster the referenced Keystone names in
 	// spec.targetClusterRef. Only the federation-objects teardown consults it:
@@ -118,6 +121,11 @@ type KeystoneIdentityBackendReconciler struct {
 	// deployments want.
 	Resolver commonmulticluster.ClusterResolver
 
+	// TrustClients holds, per backend CR, the HTTP client that trusts the bundle
+	// spec.trustBundleSecretRef of the named Keystone names. Every identity call to
+	// an unplaced Keystone uses it. The zero value is ready to use.
+	TrustClients commontls.ClientCache
+
 	// MaxConcurrentReconciles bounds how many backend CRs reconcile
 	// concurrently; see KeystoneReconciler.MaxConcurrentReconciles.
 	MaxConcurrentReconciles int
@@ -126,13 +134,27 @@ type KeystoneIdentityBackendReconciler struct {
 // identityClient builds the identity client for the given endpoint and
 // credentials, honoring the injectable factory. doer is the transport the
 // production client runs on — the target cluster's service proxy for a placed
-// Keystone; nil dials the endpoint directly, which is what an unplaced one
-// wants.
+// Keystone, keystoneTrustDoer's client for an unplaced one, which dials the
+// endpoint directly.
 func (r *KeystoneIdentityBackendReconciler) identityClient(endpoint string, creds identity.Credentials, doer identity.HTTPDoer) identity.Client {
 	if r.IdentityClientFactory != nil {
-		return r.IdentityClientFactory(endpoint, creds)
+		return r.IdentityClientFactory(endpoint, creds, doer)
 	}
 	return identity.NewHTTPClient(endpoint, creds, doer)
+}
+
+// keystoneTrustDoer returns the client that dials the API of keystone for
+// backend. It trusts the bundle spec.trustBundleSecretRef of keystone names, or
+// is http.DefaultClient when keystone names none. A bundle that is not there yet
+// returns commontls.ErrTrustBundleUnavailable. A terminating backend gets
+// http.DefaultClient instead: internalAPIURL is plain HTTP, so a missing bundle
+// must not leave the domain and the federation objects behind.
+func (r *KeystoneIdentityBackendReconciler) keystoneTrustDoer(ctx context.Context, keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend) (identity.HTTPDoer, error) {
+	doer, err := r.TrustClients.ResolveClient(ctx, r.Client, client.ObjectKeyFromObject(backend), keystone.Namespace, keystone.Spec.TrustBundleSecretRef)
+	if errors.Is(err, commontls.ErrTrustBundleUnavailable) && !backend.DeletionTimestamp.IsZero() {
+		return http.DefaultClient, nil
+	}
+	return doer, err
 }
 
 // Reconcile drives one KeystoneIdentityBackend CR: finalizer installation,
@@ -184,7 +206,16 @@ func (r *KeystoneIdentityBackendReconciler) reconcileNormal(ctx context.Context,
 		return ctrl.Result{}, err
 	}
 
-	idc := r.identityClient(internalAPIURL(keystone), creds, nil)
+	doer, err := r.keystoneTrustDoer(ctx, keystone, backend)
+	if err != nil {
+		if errors.Is(err, commontls.ErrTrustBundleUnavailable) {
+			r.setDomainReady(backend, metav1.ConditionFalse, commontls.ReasonWaitingForTrustBundle, err.Error())
+			return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, nil
+		}
+		return ctrl.Result{}, err
+	}
+
+	idc := r.identityClient(internalAPIURL(keystone), creds, doer)
 	if result, err := r.ensureDomain(ctx, backend, idc); !result.IsZero() || err != nil {
 		return result, err
 	}
@@ -525,7 +556,11 @@ func (r *KeystoneIdentityBackendReconciler) applyDomainDeletionPolicy(ctx contex
 		}
 		return ctrl.Result{}, err
 	}
-	idc := r.identityClient(internalAPIURL(keystone), creds, nil)
+	doer, err := r.keystoneTrustDoer(ctx, keystone, backend)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	idc := r.identityClient(internalAPIURL(keystone), creds, doer)
 
 	// Disable first — keystone forbids deleting an enabled domain — then
 	// delete (the disable-before-delete contract). A domain already gone
@@ -552,8 +587,8 @@ func (r *KeystoneIdentityBackendReconciler) applyDomainDeletionPolicy(ctx contex
 	return ctrl.Result{}, nil
 }
 
-// removeFinalizer releases the identity-backend finalizer and persists the
-// update.
+// removeFinalizer releases the identity-backend finalizer, persists the update,
+// and drops the trust client of the backend.
 func (r *KeystoneIdentityBackendReconciler) removeFinalizer(ctx context.Context, backend *keystonev1alpha1.KeystoneIdentityBackend) (ctrl.Result, error) {
 	outcome, err := commonreconcile.RemoveFinalizer(ctx, r.Client, backend, identityBackendFinalizerName)
 	if err != nil {
@@ -562,17 +597,19 @@ func (r *KeystoneIdentityBackendReconciler) removeFinalizer(ctx context.Context,
 	if outcome == commonreconcile.FinalizerConflict {
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
 	}
+	r.TrustClients.Forget(client.ObjectKeyFromObject(backend))
 	return ctrl.Result{}, nil
 }
 
 // transientObservationReasons classifies the demotion reasons that describe a
-// failed OBSERVATION — the Keystone API, the identity API, or the admin
-// credential was temporarily unavailable — as opposed to an authoritative
+// failed OBSERVATION — the Keystone API, the identity API, the admin credential,
+// or the trust bundle was temporarily unavailable — as opposed to an authoritative
 // de-provisioning finding (domain gone, foreign same-named domain, missing
 // mapping rules, unresolvable role/project).
 var transientObservationReasons = map[string]struct{}{
 	conditionReasonWaitingForKeystoneAPI:  {},
 	conditionReasonAdminSecretUnavailable: {},
+	commontls.ReasonWaitingForTrustBundle: {},
 	conditionReasonIdentityAPIError:       {},
 }
 

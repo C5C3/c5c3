@@ -168,7 +168,7 @@ func setupEnvTestWithControllerAndIdentity(t testing.TB, opts ...func(*KeystoneR
 				Client:   mgr.GetClient(),
 				Scheme:   mgr.GetScheme(),
 				Recorder: mgr.GetEventRecorderFor("keystoneidentitybackend-controller"),
-				IdentityClientFactory: func(_ string, creds identity.Credentials) identity.Client {
+				IdentityClientFactory: func(_ string, creds identity.Credentials, _ identity.HTTPDoer) identity.Client {
 					return identity.NewHTTPClient(identityServer.Endpoint(), creds, nil)
 				},
 			}
