@@ -108,7 +108,7 @@ func buildMetadataDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 ) *appsv1.Deployment {
 	volumes, mounts := novaWorkloadVolumes(nova, art, roleMetadata)
 	processes, threads := deployment.EffectiveUWSGIConcurrency(nova.Spec.Metadata.UWSGI, novav1alpha1.DefaultMetadataUWSGIThreads)
-	return deployment.BuildWorkload(deployment.WorkloadParams{
+	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      nova.Namespace,
 		Name:           metadataName(nova),
 		Labels:         componentLabels(nova, componentMetadata),
@@ -141,6 +141,8 @@ func buildMetadataDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
+	return deploy
 }
 
 // buildMetadataService builds the Service the Neutron metadata agents dial,

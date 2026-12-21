@@ -23,7 +23,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -1047,21 +1046,15 @@ func TestBuildPodDisruptionBudget_HonorsSpecBudget(t *testing.T) {
 	g.Expect(blocking.Spec.Selector).To(Equal(unset.Spec.Selector))
 }
 
-// novaWorkloadPodSpecs builds the pod spec of every workload the operator renders
-// from a Nova, keyed by workload name. The tests that pin a contract every pod
-// has to honour iterate over it.
+// novaWorkloadPodSpecs returns the pod spec of every workload of
+// novaPodTemplates, by workload name, with no trust bundle. The tests that pin a
+// contract every pod has to honour iterate over it.
 func novaWorkloadPodSpecs(o *novav1alpha1.Nova) map[string]corev1.PodSpec {
-	return map[string]corev1.PodSpec{
-		"api":            buildAPIDeployment(o, workloadArtifacts(), workloadDigests{}).Spec.Template.Spec,
-		"scheduler":      buildSchedulerDeployment(o, workloadArtifacts(), workloadDigests{}, testEgressPort).Spec.Template.Spec,
-		"conductor":      buildConductorDeployment(o, workloadArtifacts(), workloadDigests{}, testEgressPort).Spec.Template.Spec,
-		"metadata":       buildMetadataDeployment(o, workloadArtifacts(), workloadDigests{}).Spec.Template.Spec,
-		"console-proxy":  buildConsoleProxyDeployment(o, workloadArtifacts(), workloadDigests{}).Spec.Template.Spec,
-		"db-archive":     dbArchiveCronJob(o, workloadArtifacts()).Spec.JobTemplate.Spec.Template.Spec,
-		"db-sync":        database.SyncJob(novaJobSetParams(o, testConfigMapName)).Spec.Template.Spec,
-		"db-expand":      database.BuildJob(novaJobSetParams(o, testConfigMapName), o.Spec.Image.Repository+":2026.2", "db-expand", nil, 4).Spec.Template.Spec,
-		"discover-hosts": hostDiscoveryJob(o, testNovaConfigMap, "ghcr.io/c5c3/nova:running").Spec.Template.Spec,
+	specs := map[string]corev1.PodSpec{}
+	for name, tmpl := range novaPodTemplates(o, nil) {
+		specs[name] = tmpl.Spec
 	}
+	return specs
 }
 
 // TestNovaWorkloads_ImagePullPolicy pins the pull policy of every container and init
