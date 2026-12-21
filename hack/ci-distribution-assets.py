@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -25,7 +26,10 @@ SUMS = "SHA256SUMS"
 FILES = {LOCK.name, MANIFEST, "install.yaml", "COMPONENTS.md", "RELEASE_NOTES.md"}
 TARGET = "target-cluster-access"
 RELEASES = Path("deploy/bases/operators/releases")
+NAMESPACES = RELEASES.parent / "namespaces.yaml"
 OPENBAO = Path("deploy/bases/operators/sources/openbao-operator.yaml")
+HELPERS = ("init", "backup", "upgrade")
+OPENBAO_IMAGES = {"image": "openbao-operator", **{key: "openbao-" + key for key in HELPERS}}
 SHA = r"[0-9a-f]{40}"
 DIGEST = r"sha256:[0-9a-f]{64}"
 VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
@@ -84,7 +88,7 @@ def signing_revision(ref, identity):
     return revisions.pop()
 
 
-def resolve(repository, version, kind, identity, pin=None, *, expected_revision=None):
+def resolve(repository, version, kind, identity, pin=None, *, expected_revision=None, images=None):
     """Capture a signed tag by digest, or recheck the digest and revision in an existing pin."""
     tag = f"{repository}:{version}"
     actual = run("crane", "digest", tag).decode().strip()
@@ -112,6 +116,13 @@ def resolve(repository, version, kind, identity, pin=None, *, expected_revision=
         metadata = json.loads(run("crane", "blob", repository + "@" + manifest["config"]["digest"]))
         require(metadata["name"] == repository.split("/")[-1] and metadata["version"] == version,
                 f"Chart metadata differs for {tag}")
+        if images is not None:
+            declared = metadata.get("annotations", {}).get("artifacthub.io/images")
+            require(declared, f"Missing artifacthub.io/images for {tag}")
+            entries = json.loads(run("yq", "-o=json", ".", "-", data=declared.encode()))
+            expected = {name: f"{repo}:{version}" for name, repo in images.items()}
+            require(len(entries) == len(expected) and {i["name"]: i["image"] for i in entries} == expected,
+                    f"Review the image list in {tag}: {declared}")
     return {"repository": repository, "revision": revision, "digest": actual}
 
 
@@ -138,19 +149,20 @@ def owned(name, selected):
 def openbao(selected=None):
     source = yaml_file(OPENBAO)["spec"]
     version = source["ref"]["tag"]
+    require(re.fullmatch(DIGEST, source["ref"].get("digest", "")), "Expected an OpenBao chart digest")
     repository = source["url"].removeprefix("oci://")
+    require(repository == "ghcr.io/kubebao/charts/openbao-operator", "Unexpected OpenBao chart repository")
+    images = {name: f"ghcr.io/kubebao/{name}" for name in OPENBAO_IMAGES.values()}
     identity = re.escape("https://github.com/kubebao/openbao-operator/.github/workflows/"
                          f"release.yml@refs/tags/{version}")
     result = {"version": version, "chart": resolve(repository, version, "chart", identity,
-                                                   None if selected is None else selected["chart"])}
+                                                   None if selected is None else selected["chart"], images=images)}
     require(result["chart"]["digest"] == source["ref"]["digest"], "OpenBao digest differs from deployment")
     image_signer = re.escape("https://github.com/kubebao/openbao-operator/.github/workflows/"
                              f"reusable-build.yml@refs/tags/{version}")
     # Verify every image against the release that signed the pinned chart.
-    for name in ("operator", "init", "backup", "upgrade"):
-        key = "image" if name == "operator" else name
-        repo = "ghcr.io/kubebao/openbao-" + name
-        result[key] = resolve(repo, version, "image", image_signer,
+    for key, name in OPENBAO_IMAGES.items():
+        result[key] = resolve(images[name], version, "image", image_signer,
                               None if selected is None else selected[key],
                               expected_revision=result["chart"]["revision"])
     return result
@@ -170,11 +182,72 @@ def verify_lock(lock):
             "Upstream pin differs from deployment")
 
 
-def capture_upstream():
-    """Freeze upstream pins before building the candidate components."""
-    plan = json.loads(Path("release-plan.json").read_bytes())
-    plan["upstream"] = {"openbao-operator": openbao()}
-    Path("release-plan.json").write_bytes(encoded(plan))
+def capture_upstream(check_only):
+    """Test the same signed pins on PRs and before publishing any components."""
+    upstream = {"openbao-operator": openbao()}
+    subprocess.run([sys.executable, "hack/ci-render-distribution.py", "/dev/stdin"],
+                   input=installation({"components": {}, "upstream": upstream}), check=True)
+    if not check_only:
+        plan = json.loads(Path("release-plan.json").read_bytes())
+        plan["upstream"] = upstream
+        Path("release-plan.json").write_bytes(encoded(plan))
+
+
+def release_path(name):
+    if name == "c5c3-operator":
+        return Path("deploy/bases/controlplane-operator/helmrelease.yaml")
+    return RELEASES / f"{name}.yaml"
+
+
+def release_input(name, release):
+    """Keep only the HelmRelease settings that survive pinning."""
+    spec = release["spec"]
+    spec.pop("chart", None)
+    spec["chartRef"] = {"kind": "OCIRepository", "name": name, "namespace": "flux-system"}
+    spec["valuesFrom"] = [v for v in spec.get("valuesFrom", [])
+                          if v["name"] not in ("operator-image-digests", f"{name}-image-digest")]
+    if not spec["valuesFrom"]:
+        del spec["valuesFrom"]
+    values = spec.setdefault("values", {})
+    image = values.setdefault("image", {})
+    for key in ("repository", "tag", "digest"):
+        image.pop(key, None)
+    if name == "openbao-operator":
+        values.pop("helperImages", None)
+    return release
+
+
+def release_namespaces(raw, required):
+    definitions = json.loads(run("yq", "eval-all", "-o=json", "[.]", "-", data=raw))
+    return [ns for ns in definitions if ns["kind"] == "Namespace" and ns["metadata"]["name"] in required]
+
+
+def installation_changes():
+    """Print the commits that change deployment inputs used by installation()."""
+    paths = {release_path(n): n for n in (inventory() - {TARGET}) | {"openbao-operator"}}
+
+    def read(path, blob):
+        raw = run("git", "cat-file", "blob", blob)
+        if path == NAMESPACES:
+            required = {yaml_file(p)["metadata"]["namespace"] for p in paths if p.exists()}
+            return release_namespaces(raw, required)
+        doc = json.loads(run("yq", "-o=json", ".", "-", data=raw))
+        if path == OPENBAO:
+            spec = doc["spec"]
+            return spec["url"], spec["ref"]["tag"], spec["ref"]["digest"]
+        return release_input(paths[path], doc)
+
+    # Raw diff records give both blob IDs without checking out historical code.
+    diff = run("git", "diff-tree", "--stdin", "--root", "-r", "-m", "--first-parent",
+               "--raw", "--no-abbrev", "--no-renames", "--format=%x00%H", "--", OPENBAO, NAMESPACES,
+               *paths, data=sys.stdin.buffer.read())
+    for entry in diff.decode().split("\0")[1:]:
+        commit, *changes = entry.splitlines()
+        for line in filter(None, changes):
+            _, _, old, new, status, file = line.split()
+            if status != "M" or read(Path(file), old) != read(Path(file), new):
+                print(commit)
+                break
 
 
 def installation(lock):
@@ -191,31 +264,15 @@ def installation(lock):
             # Each target cluster supplies its own placement namespaces.
             # The management inventory exposes the chart for that separate install.
             continue
-        path = (Path("deploy/bases/controlplane-operator/helmrelease.yaml") if name == "c5c3-operator"
-                else RELEASES / f"{name}.yaml")
-        release = yaml_file(path)
-        spec = release["spec"]
-        spec.pop("chart", None)
-        spec["chartRef"] = {"kind": "OCIRepository", "name": name, "namespace": "flux-system"}
-        if "image" in pin:
-            # Deployments tracking :latest can supply its digest from a
-            # ConfigMap. The bundle takes that digest from the signed pin and
-            # keeps the other Helm values supplied by the deployment.
-            spec["valuesFrom"] = [v for v in spec.get("valuesFrom", [])
-                                  if v["name"] != "operator-image-digests" and
-                                  v["name"] != f"{name}-image-digest"]
-            if not spec["valuesFrom"]:
-                del spec["valuesFrom"]
-            spec.setdefault("values", {}).setdefault("image", {}).update(
-                repository=pin["image"]["repository"], tag=pin["version"], digest=pin["image"]["digest"])
+        release = release_input(name, yaml_file(release_path(name)))
+        values = release["spec"]["values"]
+        values["image"].update(repository=pin["image"]["repository"], tag=pin["version"],
+                               digest=pin["image"]["digest"])
         if name == "openbao-operator":
-            spec["values"]["helperImages"] = {
-                key: pin[key]["repository"] + "@" + pin[key]["digest"] for key in ("init", "backup", "upgrade")
-            }
+            values["helperImages"] = {key: pin[key]["repository"] + "@" + pin[key]["digest"] for key in HELPERS}
         items.append(release)
     required = {item["metadata"]["namespace"] for item in items if item["kind"] == "HelmRelease"}
-    definitions = json.loads(run("yq", "eval-all", "-o=json", "[.]", RELEASES.parent / "namespaces.yaml"))
-    namespaces = [ns for ns in definitions if ns["kind"] == "Namespace" and ns["metadata"]["name"] in required]
+    namespaces = release_namespaces(NAMESPACES.read_bytes(), required)
     require({ns["metadata"]["name"] for ns in namespaces} == required, "Missing release namespace")
     return encoded({"apiVersion": "v1", "kind": "List", "items": namespaces + items})
 
@@ -236,7 +293,7 @@ def component_list(lock, install):
              "| Component | Version | Artifact | Immutable reference | Source revision |",
              "| --- | --- | --- | --- | --- |"]
     for name, pin in sorted((lock["components"] | lock["upstream"]).items()):
-        for kind in ("chart", "image", "init", "backup", "upgrade"):
+        for kind in ("chart", *OPENBAO_IMAGES):
             if kind in pin:
                 art = pin[kind]
                 lines.append(f"| {name} | {pin['version']} | {kind} | "
@@ -331,13 +388,17 @@ def stable(tag, commit):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
-    commands.add_parser("capture-upstream", help="save verified upstream pins in the candidate plan")
+    commands.add_parser("installation-changes", help="filter commit hashes from stdin")
+    capture = commands.add_parser("capture-upstream", help="verify and render the upstream chart")
+    capture.add_argument("--check-only", action="store_true", help="leave the candidate plan untouched")
     for action in ("verify", "candidate", "stable"):
         commands.add_parser(action)
     args = parser.parse_args()
     try:
-        if args.mode == "capture-upstream":
-            capture_upstream()
+        if args.mode == "installation-changes":
+            installation_changes()
+        elif args.mode == "capture-upstream":
+            capture_upstream(args.check_only)
         elif args.mode == "verify":
             verify_lock(json.loads(LOCK.read_bytes()))
         else:

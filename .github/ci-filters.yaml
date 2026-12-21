@@ -442,6 +442,13 @@ e2e_korc:
   - 'deploy/bases/operators/sources/k-orc.yaml'
   - 'deploy/bases/operators/releases/k-orc.yaml'
   - 'hack/ci-deploy-korc.sh'
+openbao_render:
+  - 'deploy/bases/operators/sources/openbao-operator.yaml'
+  - 'deploy/bases/operators/releases/openbao-operator.yaml'
+  - 'deploy/bases/operators/namespaces.yaml'
+  - 'hack/ci-distribution-assets.py'
+  - 'hack/ci-render-distribution.py'
+  - '.github/workflows/ci.yaml'
 ci_plumbing:
   - '.github/workflows/ci.yaml'
   - '.github/actions/**'

@@ -53,7 +53,8 @@ def canonical_archive(path):
     # Helm stamps the chart files and gzip header with wall clock time. Normalize
     # both so a fresh runner can recover the same digest after a partial upload.
     compressed = io.BytesIO()
-    with tarfile.open(path, "r:gz") as source, gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0) as gz:
+    # Python 3.15 changed gzip's default to 6. Retries must reproduce existing layers.
+    with tarfile.open(path, "r:gz") as source, gzip.GzipFile(fileobj=compressed, mode="wb", mtime=0, compresslevel=9) as gz:
         with tarfile.open(fileobj=gz, mode="w", format=tarfile.GNU_FORMAT) as dest:
             for member in sorted(source, key=lambda item: item.name):
                 if not member.isfile():

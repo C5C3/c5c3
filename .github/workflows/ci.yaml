@@ -47,6 +47,7 @@ env:
   GOLANGCI_LINT_VERSION: v2.16.0
   # Renovate updates the Helm CLI used for validation and release packaging.
   HELM_VERSION: v4.3.3
+  CRANE: github.com/google/go-containerregistry/cmd/crane@v0.22.1
 
 # A `labeled` event for a label that does not steer CI gets a group of its own,
 # so a triage label no longer cancels the pipeline in flight; the changes job
@@ -80,6 +81,7 @@ jobs:
       go: ${{ steps.result.outputs.go }}
       docs: ${{ steps.result.outputs.docs }}
       helm: ${{ steps.result.outputs.helm }}
+      openbao-render: ${{ steps.result.outputs.openbao-render }}
       target-cluster-chart: ${{ steps.result.outputs.target-cluster-chart }}
       e2e-infra: ${{ steps.result.outputs.e2e-infra }}
       e2e-chaos: ${{ steps.result.outputs.e2e-chaos }}
@@ -735,6 +737,26 @@ jobs:
         if: steps.consumer.outputs.ready == 'true'
         working-directory: site
         run: npm run docs:build
+
+  openbao-render:
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.openbao-render == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.work
+          cache: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - run: go install "$CRANE"
+      - run: python3 hack/ci-distribution-assets.py capture-upstream --check-only
 
   # helm lint, helm template over the scenarios below and helm-unittest for every
   # chart under operators/*/helm/, after checking the generated schema and RBAC
@@ -1476,10 +1498,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
           setup-buildx: 'false'
-      - name: Freeze upstream digests for this candidate
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        if: inputs.distribution == 'candidate' && steps.plan.outputs.version
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Verify, render and freeze upstream digests for this candidate
         if: inputs.distribution == 'candidate' && steps.plan.outputs.version
         run: |
-          go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+          go install "$CRANE"
           python3 hack/ci-distribution-assets.py capture-upstream
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.version
@@ -1709,7 +1735,7 @@ jobs:
           go-version-file: go.work
           cache: false
       - name: Install OCI inspection tools
-        run: go install github.com/google/go-containerregistry/cmd/crane@v0.22.1
+        run: go install "$CRANE"
       - uses: ./.github/actions/setup-docker-registry
         with:
           username: ${{ github.actor }}

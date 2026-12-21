@@ -8,8 +8,8 @@
 # the Barbican secret store builds on and the in-repo proving instance
 # (deploy/bases/devstack/infrastructure/openbao-instance.yaml).
 #
-# The operator ships ValidatingAdmissionPolicies and requires Kubernetes >=
-# 1.33. It needs cert-manager for nothing itself, but the instance TLS
+# The pinned chart declares its Kubernetes requirement in kubeVersion.
+# The operator itself needs no cert-manager, but the instance TLS
 # Certificates do, and the stack's dependency order keeps cert-manager first,
 # so this release dependsOn cert-manager (mirroring garage-operator).
 #

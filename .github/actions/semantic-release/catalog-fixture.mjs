@@ -23,5 +23,7 @@ export function installReleaseTools(cwd) {
     copyFileSync(new URL(name, import.meta.url), join(dir, name))
   }
   copyFileSync(new URL('../../../release.config.mjs', import.meta.url), join(cwd, 'release.config.mjs'))
+  mkdirSync(join(cwd, 'hack'), { recursive: true })
+  copyFileSync(new URL('../../../hack/ci-distribution-assets.py', import.meta.url), join(cwd, 'hack/ci-distribution-assets.py'))
   symlinkSync(fileURLToPath(new URL('./node_modules', import.meta.url)), join(dir, 'node_modules'), 'dir')
 }

@@ -14,13 +14,11 @@ import subprocess
 import sys
 import tempfile
 
-# Render at openbao-operator 0.7.0's minimum Kubernetes version, independent
-# of the Helm binary's default. This render does not certify cluster compatibility.
-RENDER_KUBE_VERSION = "1.34.0"
 CHART_LAYER = "application/vnd.cncf.helm.chart.content.v1.tar+gzip"
 
 
 def check_install(inventory):
+    subprocess.run(["helm", "version", "--short"], check=True)
     objects = json.loads(inventory.read_bytes())["items"]
     sources = {(obj["metadata"]["namespace"], obj["metadata"]["name"]): obj["spec"]
                for obj in objects if obj["kind"] == "OCIRepository"}
@@ -63,9 +61,10 @@ def check_install(inventory):
                 helm_name, namespace = name, "default"
             else:
                 raise ValueError(f"no HelmRelease for {ref}")
+            print(f"Rendering {helm_name} from {ref}", flush=True)
             rendered = subprocess.check_output(
                 ["helm", "template", helm_name, str(chart), "--include-crds",
-                 "--namespace", namespace, "--kube-version", RENDER_KUBE_VERSION, "--values", "-"],
+                 "--namespace", namespace, "--values", "-"],
                 input=json.dumps(values).encode(),
             )
             if not rendered.strip():
@@ -91,7 +90,6 @@ def check_install(inventory):
                                 for item in manager.get("env", []) if item["name"] == env}
                         if refs != {helper_ref}:
                             raise ValueError(f"{name} rendered {env}={refs}, expected {helper_ref}")
-            print(f"Rendered {helm_name} from {ref}")
 
 
 if __name__ == "__main__":
