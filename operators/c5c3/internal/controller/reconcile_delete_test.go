@@ -6127,3 +6127,302 @@ func TestOrcChildObjects_AdoptedKeystoneKeepsTheImports(t *testing.T) {
 		g.Expect(names).To(ContainElement(keystoneEndpointImportName(cp, iface)))
 	}
 }
+
+// certificateAuthorityResidue returns what the CertificateAuthority step leaves in
+// cp's own namespace: the Certificates of the internal CA and of the probe, owned
+// by cp, and the Secrets cert-manager issued for them, which carry its annotation
+// and no owner reference.
+func certificateAuthorityResidue(t *testing.T, cp *c5c3v1alpha1.ControlPlane) []client.Object {
+	t.Helper()
+	var residue []client.Object
+	for _, name := range []string{internalCAName(cp), caProbeCertificateName(cp)} {
+		certificate := certManagerObject(certificateGVK, cp.Namespace, name)
+		certificate.SetOwnerReferences(ownedByCP(cp))
+		residue = append(residue, certificate, newTestCA(t, name).secret(name, cp.Namespace))
+	}
+	return residue
+}
+
+// TestReconcileDelete_DeletesTheCAKeyPairOnEveryReleasePath covers the three ways a
+// ControlPlane leaves etcd. No garbage collector reaches a Secret cert-manager
+// issued, so a path that skipped it would leave a CA key behind.
+func TestReconcileDelete_DeletesTheCAKeyPairOnEveryReleasePath(t *testing.T) {
+	ctx := context.Background()
+
+	release := func(t *testing.T, cp *c5c3v1alpha1.ControlPlane, objs ...client.Object) {
+		t.Helper()
+		g := NewGomegaWithT(t)
+		s := namespaceTeardownScheme(t)
+		residue := certificateAuthorityResidue(t, cp)
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(residue...).WithObjects(objs...).Build()
+		r := &ControlPlaneReconciler{
+			Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10),
+			Resolver: &childrenResolver{children: fake.NewClientBuilder().WithScheme(s).Build()},
+		}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+
+		res, err := r.reconcileDelete(ctx, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res).To(Equal(ctrl.Result{}))
+		expectSwept(t, c, residue...)
+		expectSwept(t, c, cp)
+	}
+
+	t.Run("the normal release", func(t *testing.T) {
+		release(t, deletingControlPlane(time.Minute))
+	})
+	t.Run("the K-ORC stall escape", func(t *testing.T) {
+		cp := deletingControlPlane(orcTeardownDeadline + time.Minute)
+		release(t, cp, &orcv1alpha1.ApplicationCredential{ObjectMeta: terminatingImportMeta(
+			adminAppCredentialName(cp), childNamespace(cp), "openstack.k-orc.cloud/applicationcredential")})
+	})
+	t.Run("the remote-children pass after the escape", func(t *testing.T) {
+		cp := deletingPlacedControlPlane(orcTeardownDeadline+time.Minute,
+			c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+		cp.Finalizers = []string{commonmulticluster.RemoteChildrenFinalizer}
+		release(t, cp)
+	})
+}
+
+// TestSweepNamespacesBeforeRelease_KeepsSecretsItDidNotIssue leaves a Secret at one
+// of the two names alone when cert-manager did not write it.
+func TestSweepNamespacesBeforeRelease_KeepsSecretsItDidNotIssue(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := namespaceTeardownScheme(t)
+	cp := deletingControlPlane(time.Minute)
+	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: internalCAName(cp), Namespace: cp.Namespace}}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+	done, err := r.sweepNamespacesBeforeRelease(context.Background(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(done).To(BeTrue())
+	expectPresent(t, c, foreign)
+}
+
+// TestReconcileDelete_AFailedCAKeyDeletionHoldsTheFinalizer keeps the ControlPlane
+// until the key pair is gone: once it is released, nothing names that Secret.
+func TestReconcileDelete_AFailedCAKeyDeletionHoldsTheFinalizer(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	s := namespaceTeardownScheme(t)
+	cp := deletingControlPlane(time.Minute)
+	residue := certificateAuthorityResidue(t, cp)
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(residue...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, isSecret := obj.(*corev1.Secret); isSecret {
+					return apierrors.NewInternalError(errors.New("etcd is unavailable"))
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+	g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+
+	_, err := r.reconcileDelete(ctx, cp)
+	g.Expect(err).To(MatchError(ContainSubstring("deleting the certificate authority of the ControlPlane")))
+	expectPresent(t, c, cp)
+}
+
+// deletingKeptNamespaceControlPlane returns a deleting ControlPlane whose Keystone runs
+// on the management cluster, in a namespace that outlives the ControlPlane.
+func deletingKeptNamespaceControlPlane(deletionAge time.Duration) *c5c3v1alpha1.ControlPlane {
+	cp := deletingPlacedControlPlane(deletionAge, c5c3v1alpha1.ServiceNamespaceLifecycleExternal)
+	cp.Spec.Services.Keystone.TargetClusterRef = nil
+	return cp
+}
+
+// caCopyIn returns what the CertificateAuthority step adds to a service namespace
+// beside the bundle: the Issuer of the internal CA and the copy of its key pair.
+func caCopyIn(cp *c5c3v1alpha1.ControlPlane, namespace string, labels map[string]string) []client.Object {
+	issuer := certManagerObject(issuerGVK, namespace, internalCAName(cp))
+	issuer.SetLabels(labels)
+	return []client.Object{issuer, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name: internalCAName(cp), Namespace: namespace, Labels: labels,
+	}}}
+}
+
+// TestTeardownDedicatedNamespaces_DeletesTheTrustBundleAndTheCACopy covers a service
+// namespace that outlives the ControlPlane: the bundle, the Issuer and the copied
+// CA key pair go, and objects of the same names without an ownership label stay.
+func TestTeardownDedicatedNamespaces_DeletesTheTrustBundleAndTheCACopy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		labels func(*c5c3v1alpha1.ControlPlane) map[string]string
+		expect func(*testing.T, client.Client, ...client.Object)
+	}{
+		"owned":   {labels: controlPlaneChildLabels, expect: expectSwept},
+		"foreign": {labels: func(*c5c3v1alpha1.ControlPlane) map[string]string { return nil }, expect: expectPresent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := namespaceTeardownScheme(t)
+			cp := deletingKeptNamespaceControlPlane(time.Minute)
+			objs := append(caCopyIn(cp, placedTeardownNamespace, tc.labels(cp)), &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: trustBundleSecretName(cp), Namespace: placedTeardownNamespace, Labels: tc.labels(cp),
+			}})
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(objs...).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+			done, err := r.teardownDedicatedNamespaces(t.Context(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(done).To(BeTrue())
+			tc.expect(t, c, objs...)
+		})
+	}
+}
+
+// TestTeardownDedicatedNamespaces_AFailedCACopyDeletionIsSeen: a copy of the CA key
+// that cannot be deleted holds the ControlPlane until the deadline, and is named in
+// a Warning after it.
+func TestTeardownDedicatedNamespaces_AFailedCACopyDeletionIsSeen(t *testing.T) {
+	for name, stalled := range map[string]bool{"before the deadline": false, "after the deadline": true} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := namespaceTeardownScheme(t)
+			age := time.Minute
+			if stalled {
+				age += orcTeardownDeadline
+			}
+			cp := deletingKeptNamespaceControlPlane(age)
+			copied := caCopyIn(cp, placedTeardownNamespace, controlPlaneChildLabels(cp))
+			boom := errors.New("etcd is unavailable")
+			where := `namespace "` + placedTeardownNamespace + `" on the management cluster`
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(copied...).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if _, isSecret := obj.(*corev1.Secret); isSecret {
+							return boom
+						}
+						return cl.Delete(ctx, obj, opts...)
+					},
+				}).Build()
+			rec := record.NewFakeRecorder(10)
+			r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: rec}
+
+			done, err := r.teardownDedicatedNamespaces(t.Context(), cp)
+			g.Expect(done).To(Equal(stalled))
+			events := strings.Join(drainEvents(rec), "\n")
+			if !stalled {
+				g.Expect(err).To(MatchError(boom))
+				g.Expect(err).To(MatchError(ContainSubstring("deleting the copy of the CA key in " + where)))
+				g.Expect(events).To(BeEmpty())
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(events).To(ContainSubstring("Warning CAKeyCopyRetained"))
+			g.Expect(events).To(ContainSubstring(internalCAName(cp)))
+			g.Expect(events).To(ContainSubstring(where))
+		})
+	}
+}
+
+// rejectIssuerDeletion stands in for an admission webhook that rejects the deletion
+// of every Issuer in namespace.
+func rejectIssuerDeletion(namespace string, rejection error) interceptor.Funcs {
+	return interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if obj.GetNamespace() == namespace && obj.GetObjectKind().GroupVersionKind() == issuerGVK {
+				return rejection
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	}
+}
+
+// TestTeardownDedicatedNamespaces_AFailedCACopyDeletionStopsNoOtherNamespace: the
+// namespaces behind the one whose key copy stays are torn down in the same pass, so
+// that a deletion past the deadline is not the first one they get.
+func TestTeardownDedicatedNamespaces_AFailedCACopyDeletionStopsNoOtherNamespace(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := namespaceTeardownScheme(t)
+	cp := deletingNamespacedControlPlane(time.Minute)
+	cp.Spec.Services.Horizon.Namespace.Lifecycle = c5c3v1alpha1.ServiceNamespaceLifecycleManaged
+	identity := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "identity", Labels: controlPlaneChildLabels(cp)}}
+	dashboard := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dashboard", Labels: controlPlaneChildLabels(cp)}}
+	rejection := errors.New("the webhook rejects the deletion")
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, identity, dashboard).
+		WithObjects(caCopyIn(cp, "identity", controlPlaneChildLabels(cp))...).
+		WithInterceptorFuncs(rejectIssuerDeletion("identity", rejection)).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+	done, err := r.teardownDedicatedNamespaces(t.Context(), cp)
+	g.Expect(err).To(MatchError(rejection))
+	g.Expect(done).To(BeFalse())
+	expectPresent(t, c, identity)
+	expectSwept(t, c, dashboard)
+}
+
+// TestTeardownDedicatedNamespaces_AStuckIssuerDoesNotKeepTheCAKey: the Secret with
+// the signing key goes, before the deadline and after it, although the deletion of
+// the Issuer beside it fails.
+func TestTeardownDedicatedNamespaces_AStuckIssuerDoesNotKeepTheCAKey(t *testing.T) {
+	for name, age := range map[string]time.Duration{
+		"before the deadline": time.Minute, "after the deadline": orcTeardownDeadline + time.Minute,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := namespaceTeardownScheme(t)
+			cp := deletingKeptNamespaceControlPlane(age)
+			copied := caCopyIn(cp, placedTeardownNamespace, controlPlaneChildLabels(cp))
+			rejection := errors.New("the webhook rejects the deletion")
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(copied...).
+				WithInterceptorFuncs(rejectIssuerDeletion(placedTeardownNamespace, rejection)).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+			_, _ = r.teardownDedicatedNamespaces(t.Context(), cp)
+			expectPresent(t, c, copied[0])
+			expectSwept(t, c, copied[1])
+		})
+	}
+}
+
+// TestTeardownDedicatedNamespaces_StallEscapeTakesTheCACopy covers a service child
+// that stays past the deadline: the ControlPlane is released with the child in
+// place, and without the copy of the CA key.
+func TestTeardownDedicatedNamespaces_StallEscapeTakesTheCACopy(t *testing.T) {
+	stuckKeystone := func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
+		wedged := &keystonev1alpha1.Keystone{ObjectMeta: metav1.ObjectMeta{
+			Name: keystoneName(cp), Namespace: placedTeardownNamespace,
+			Finalizers: []string{"keystone.openstack.c5c3.io/cleanup"},
+		}}
+		stampControlPlaneChildLabels(wedged, cp)
+		return wedged
+	}
+
+	t.Run("on the target cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := namespaceTeardownScheme(t)
+		cp := deletingPlacedControlPlane(orcTeardownDeadline+time.Minute, c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+		copied := caCopyIn(cp, placedTeardownNamespace, remoteChildLabels(cp))
+		target := fake.NewClientBuilder().WithScheme(s).WithObjects(copied...).Build()
+		rec := record.NewFakeRecorder(10)
+		r := &ControlPlaneReconciler{
+			Client: fake.NewClientBuilder().WithScheme(s).WithObjects(cp, stuckKeystone(cp)).Build(),
+			Scheme: s, Recorder: rec, Resolver: &childrenResolver{children: target},
+		}
+
+		done, err := r.teardownDedicatedNamespaces(t.Context(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(done).To(BeTrue())
+		expectSwept(t, target, copied...)
+		events := strings.Join(drainEvents(rec), "\n")
+		g.Expect(events).To(ContainSubstring("NamespaceTeardownStalled"))
+		g.Expect(events).NotTo(ContainSubstring("CAKeyCopyRetained"))
+	})
+	t.Run("on a target cluster that does not resolve", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := namespaceTeardownScheme(t)
+		cp := deletingPlacedControlPlane(orcTeardownDeadline+time.Minute, c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+		rec := record.NewFakeRecorder(10)
+		r := &ControlPlaneReconciler{
+			Client: fake.NewClientBuilder().WithScheme(s).WithObjects(cp, stuckKeystone(cp)).Build(),
+			Scheme: s, Recorder: rec, Resolver: &childrenResolver{err: errors.New("cluster not found")},
+		}
+
+		done, err := r.teardownDedicatedNamespaces(t.Context(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(done).To(BeTrue())
+		g.Expect(strings.Join(drainEvents(rec), "\n")).To(And(
+			ContainSubstring("Warning CAKeyCopyRetained"), ContainSubstring(placedTeardownCluster)))
+	})
+}

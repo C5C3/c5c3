@@ -2190,6 +2190,9 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			{dbCredKey, &esgenv1alpha1.VaultDynamicSecret{}, "DB-credential generator"},
 			{dbCredKey, &esov1.ExternalSecret{}, "DB-credential ExternalSecret"},
 			{adminPasswordKey, &esov1.ExternalSecret{}, "admin-password ExternalSecret"},
+			{trustBundleKey, &corev1.Secret{}, "trust bundle Secret"},
+			{internalCAKey, &corev1.Secret{}, "internal CA Secret"},
+			{internalCAKey, certManagerObject(issuerGVK, "", ""), "internal CA Issuer"},
 			{neutronBusKey, &corev1.Secret{}, "neutron messaging Secret"},
 			{cinderBusKey, &corev1.Secret{}, "cinder messaging Secret"},
 			{novaBusKey, &corev1.Secret{}, "nova messaging Secret"},
@@ -2227,6 +2230,8 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			return apierrors.IsNotFound(mgmtClient.Get(ctx, cpKey, &c5c3v1alpha1.ControlPlane{}))
 		}, itEventuallyTimeout, itPollInterval).Should(BeTrue(),
 			"the ControlPlane should leave etcd once the ORC and remote-children finalizers are released")
+		mcExpectAbsent(t, ctx, mgmtClient, client.ObjectKey{Namespace: mcNamespace, Name: internalCAName(cp)},
+			&corev1.Secret{}, "internal CA Secret of the ControlPlane's own namespace")
 
 		// What the ControlPlane only ever READ stays. The sweep selects on the
 		// ownership labels, and nothing stamped them on the admin-password Secret

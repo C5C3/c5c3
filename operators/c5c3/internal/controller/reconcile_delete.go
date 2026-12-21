@@ -7,6 +7,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -654,6 +655,9 @@ func (r *ControlPlaneReconciler) reconcileDeleteRemoteChildren(
 // The sweep reaches those two only when Barbican runs in a namespace of its own.
 // Co-located — the default — there is no dedicated namespace at all,
 // teardownDedicatedNamespaces returns at once, and nothing else can collect them.
+//
+// The key pair of the internal CA goes last (deleteCertificateAuthorityResidue). A
+// failure to delete it holds the ControlPlane like the two before it.
 func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) (bool, error) {
@@ -670,6 +674,9 @@ func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 		return false, err
 	}
 	if err := r.deleteBarbicanOpenBaoTenant(ctx, cp); err != nil {
+		return false, err
+	}
+	if err := r.deleteCertificateAuthorityResidue(ctx, cp); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -730,6 +737,23 @@ func (r *ControlPlaneReconciler) releaseRecordedPlacementForDeletion(
 	return true, nil
 }
 
+// deleteCertificateAuthorityResidue deletes the Secrets cert-manager issued for the
+// certificates of the CertificateAuthority step in cp's own namespace: the key pair
+// of the internal CA and that of the probe. cert-manager writes no owner reference
+// on a Secret, so the garbage collector leaves both behind, and the first one can
+// sign certificates every former client of cp trusts. Each goes after its
+// Certificate, because cert-manager issues a deleted Secret again while the
+// Certificate exists. The Issuers, the bundle and the recorded anchors carry an
+// owner reference and are collected.
+func (r *ControlPlaneReconciler) deleteCertificateAuthorityResidue(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
+	for _, name := range []string{internalCAName(cp), caProbeCertificateName(cp)} {
+		if err := r.deleteCertificateWithSecret(ctx, cp, name); err != nil {
+			return fmt.Errorf("deleting the certificate authority of the ControlPlane: %w", err)
+		}
+	}
+	return nil
+}
+
 // sweepRegistrationTenantStores deletes, best-effort, the tenant-store trios this
 // ControlPlane provisioned in the allowlisted namespaces standalone registrations
 // come from (see reconcileRegistrationTenantStores).
@@ -788,7 +812,10 @@ func (r *ControlPlaneReconciler) sweepRegistrationTenantStores(ctx context.Conte
 //     with no Kubernetes object naming it. The service CRs live on the MANAGEMENT
 //     cluster whatever cluster their service was placed on, so waiting for them
 //     here is also what waits out their own operators' remote sweeps.
-//  2. Then what the ControlPlane put in that namespace, in the order its
+//  2. Then the copy of the internal CA's key pair, whatever the lifecycle
+//     (deleteCACopyOnTeardown). It is the one object here whose failed deletion is
+//     returned and retried, because whoever reads it can sign certificates.
+//  3. Then what the ControlPlane put in that namespace, in the order its
 //     lifecycle decides. One half of it is the LABEL-SELECTED sweep of the cluster
 //     the namespace was placed on (commonmulticluster.DeleteRemoteChildren over
 //     controlPlaneRemoteChildKinds), which is what reaches the children no cascade
@@ -815,7 +842,8 @@ func (r *ControlPlaneReconciler) sweepRegistrationTenantStores(ctx context.Conte
 // Past orcTeardownDeadline the sweep stops waiting: it emits a Warning naming
 // what is stuck and reports done, so a wedged child can never make a namespace
 // undeletable. That mirrors the ORC stall escape, and it is the same trade — a
-// repairable leak beats a permanently wedged namespace.
+// repairable leak beats a permanently wedged namespace. The copy of the CA key is
+// deleted beside a stuck child as well, and one that stays has a Warning of its own.
 func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) (bool, error) {
@@ -828,6 +856,7 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 	stalled := time.Since(cp.DeletionTimestamp.Time) > orcTeardownDeadline
 
 	var stuck, unresolved []string
+	var failed []error
 	for _, assignment := range assignments {
 		remaining, err := r.deleteServiceChildrenIn(ctx, cp, assignment.Name)
 		if err != nil {
@@ -835,7 +864,9 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 		}
 		if len(remaining) > 0 {
 			stuck = append(stuck, remaining...)
-			continue
+			if !stalled {
+				continue
+			}
 		}
 
 		// The cluster this namespace lives on, resolved through the DELETION
@@ -844,6 +875,14 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 		ref := targetClusterRefForNamespace(cp, assignment.Name)
 		children, wait := commonmulticluster.ResolveChildrenClientForDeletion(
 			ctx, r.Resolver, r.Client, ref, *cp.DeletionTimestamp)
+		place := certificateAuthorityPlace{client: children, namespace: assignment.Name, cluster: clusterNameOf(ref)}
+		if len(remaining) > 0 {
+			// The release below leaves everything else in this namespace behind.
+			if err := r.deleteCACopyOnTeardown(ctx, cp, place, stalled); err != nil {
+				return false, err
+			}
+			continue
+		}
 		switch {
 		case wait:
 			unresolved = append(unresolved, ref.Name)
@@ -863,6 +902,13 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 					return false, err
 				}
 			}
+			continue
+		}
+
+		if err := r.deleteCACopyOnTeardown(ctx, cp, place, stalled); err != nil {
+			// The namespaces after this one are torn down in the same pass. Past the
+			// deadline their children would be asked to go and given up on at once.
+			failed = append(failed, err)
 			continue
 		}
 
@@ -903,6 +949,10 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 				return false, err
 			}
 		}
+	}
+
+	if len(failed) > 0 {
+		return false, errors.Join(failed...)
 	}
 
 	// A cluster that may still be engaging holds the release whatever else the
@@ -947,6 +997,31 @@ func (r *ControlPlaneReconciler) teardownDedicatedNamespaces(
 	logger.Info("cross-namespace teardown stalled; releasing the ControlPlane anyway",
 		"stuck", stuck, "deadline", orcTeardownDeadline)
 	return true, nil
+}
+
+// deleteCACopyOnTeardown deletes the copy of the internal CA in place while the
+// ControlPlane is deleted. A failure is returned, so that the pass is repeated.
+// Once stalled is set the ControlPlane is released anyway, and a Warning names the
+// Secret that stays behind, also when the cluster of place does not resolve.
+func (r *ControlPlaneReconciler) deleteCACopyOnTeardown(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, place certificateAuthorityPlace, stalled bool,
+) error {
+	err := errors.New("the cluster does not resolve")
+	if place.client != nil {
+		err = r.deleteCACopy(ctx, cp, place)
+	}
+	if err == nil {
+		return nil
+	}
+	if !stalled {
+		return fmt.Errorf("deleting the copy of the CA key in %s: %w", place, err)
+	}
+	r.Recorder.Event(cp, "Warning", "CAKeyCopyRetained", fmt.Sprintf(
+		"could not delete both the Issuer and the Secret %q in %s: %v. The Secret can hold the key of the internal CA "+
+			"of this ControlPlane, and whoever reads it can sign certificates its former clients trust. "+
+			"Delete what is left of the two by hand",
+		internalCAName(cp), place, err))
+	return nil
 }
 
 // deleteRemoteNamespaceChildren deletes everything of controlPlaneRemoteChildKinds
@@ -1510,8 +1585,9 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // Placement, Barbican, Neutron, Cinder, and Nova DB-credential material, the
 // Barbican secret store with the dedicated OpenBao ensemble behind it, the Nova
 // metadata shared secret, the bus delivery the network, block-storage and compute
-// services read, the endpoint CA bundle the Nova child reads, and the tenant-store
-// trio.
+// services read, the endpoint CA bundle the Nova child reads, the trust bundle, and
+// the tenant-store trio. The copy of the internal CA is not in the set, because a
+// failure to delete it has to be seen (deleteCACopyOnTeardown).
 //
 // The tenant-store trio goes LAST: the service children deleted before this ran
 // their own ESO cleanup through that store, and an ESO PushSecret cannot purge its
@@ -1734,6 +1810,9 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 			Name: novaRemoteEndpointCASecretName(cp), Namespace: namespace,
 		}})
 	}
+	// The trust bundle, which every namespace of the ControlPlane holds.
+	objs = append(objs,
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: trustBundleSecretName(cp), Namespace: namespace}})
 	// The tenant store LAST: everything above authenticated through it.
 	objs = append(
 		objs,
