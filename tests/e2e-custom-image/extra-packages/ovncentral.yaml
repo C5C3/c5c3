@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The OVNCentral of Step 3 of the Quick Start (ControlPlane),
+# docs/quick-start-controlplane.md. The step "Add the network service" of
+# .github/workflows/custom-image.yaml applies it on the extra-packages row
+# before it patches controlplane-neutron.yaml onto the bundled ControlPlane;
+# tests/unit/ci/custom_image_extra_packages_suite.bats keeps its spec equal to
+# the one of the Quick Start.
+apiVersion: ovn.openstack.c5c3.io/v1alpha1
+kind: OVNCentral
+metadata:
+  name: controlplane-ovn
+  namespace: openstack
+spec:
+  tls:
+    issuerRef:
+      # The cluster-scoped CA issuer the kind overlay ships. OVN authenticates
+      # every connection, so both databases and the client identity the Neutron
+      # pods mount are issued from this one CA.
+      name: openstack-ovn-ca-issuer
+  # Single-member Raft clusters and a single northd. Omit these and each
+  # database comes up as a 3-member cluster, which a single-node kind cannot
+  # carry beside the rest of the control plane.
+  northbound:
+    replicas: 1
+  southbound:
+    replicas: 1
+  northd:
+    deployment:
+      replicas: 1

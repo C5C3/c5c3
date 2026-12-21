@@ -11,8 +11,10 @@
 # directory. The rollout step and the cleanup of patch-image of the registry
 # suite source it as ../e2e-custom-image/constraint-override/lib.sh, and
 # those of the private-ca and source-patch suites as
-# ../constraint-override/lib.sh. tests/unit/ci/custom_image_suite.bats tests
-# the helpers, and tests/unit/ci/custom_image_registry_suite.bats,
+# ../constraint-override/lib.sh. The lib.sh of the extra-packages suite,
+# tests/e2e-custom-image/extra-packages/lib.sh, sources it for
+# seconds_until. tests/unit/ci/custom_image_suite.bats tests the helpers, and
+# tests/unit/ci/custom_image_registry_suite.bats,
 # tests/unit/ci/custom_image_private_ca_suite.bats and
 # tests/unit/ci/custom_image_source_patch_suite.bats run the scripts of the
 # other three suites with them.
