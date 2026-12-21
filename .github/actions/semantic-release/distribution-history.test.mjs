@@ -59,7 +59,20 @@ test('distribution version and notes follow shipped component, workload and inst
   const unrelated = commit('.github/workflows/ci.yaml', 'fix(ci): retry the build')
   const second = commit('releases/2026.1/source-refs.yaml', 'fix: select workload refs')
   const shared = commit('shared/auth/policy.yaml', 'fix: correct shared policy')
-  const breaking = commit('deploy/bases/operators/releases/barbican-operator.yaml', 'fix(barbican)!: require a new installation value')
+  const release = (message, spec) => commit('deploy/bases/operators/releases/keystone-operator.yaml',
+    message, 'metadata: {namespace: system}\nspec: ' + spec)
+  const namespaces = 'deploy/bases/operators/namespaces.yaml'
+  const system = 'kind: Namespace\nmetadata: {name: system}'
+  const breaking = release('fix(keystone)!: require a new installation value', '{values: {replicas: 2}}')
+  commit(namespaces, 'fix: add operator namespace', system)
+  const devOnly = [
+    commit('deploy/bases/operators/sources/c5c3-operator-charts.yaml', 'feat: refresh dev charts'),
+    commit('deploy/bases/operators/releases/k-orc.yaml', 'fix: upgrade K-ORC'),
+    release('feat: change dev chart and image', '{chart: {}, values: {replicas: 2, image: {tag: latest}}}'),
+    commit(namespaces, 'feat: add dev namespace', system + '\n---\nkind: Namespace\nmetadata: {name: dev}'),
+  ]
+  const scaling = release('fix: change replicas', '{values: {replicas: 3}}')
+  const labeled = commit(namespaces, 'fix: label operator namespace', system.replace('system', 'system, labels: {a: b}'))
   catalog.defaultInitialVersion = '0.2.0'
   const defaults = commit(catalogPath, 'fix(ci): change the default starting version', catalogModule(catalog))
   const context = {
@@ -72,7 +85,9 @@ test('distribution version and notes follow shipped component, workload and inst
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [first] }), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [shared] }), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({ bootstrap: true }, context), 'minor')
-  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [unrelated, defaults] }), null)
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [unrelated, defaults, ...devOnly] }), null)
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [scaling, ...devOnly] }), 'patch')
+  assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [labeled] }), 'patch')
   assert.equal(await distributionHistory.analyzeCommits({}, { ...context, commits: [breaking] }), 'major')
   const notes = await distributionHistory.generateNotes({}, context)
   assert.match(notes, /correct federation login/)

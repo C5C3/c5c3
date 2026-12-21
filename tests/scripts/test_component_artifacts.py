@@ -4,6 +4,7 @@
 
 """Test immutable component publication and retries with local fixtures."""
 
+import gzip
 import importlib.util
 import io
 import subprocess
@@ -39,7 +40,9 @@ class PublicationTests(unittest.TestCase):
                         member = tarfile.TarInfo("component/" + name)
                         member.mtime, member.size = 12345 + i, len(contents)
                         archive.addfile(member, io.BytesIO(contents))
-                archives.append(artifacts.canonical_archive(path))
+                with patch.object(artifacts, "gzip", wraps=gzip) as compressor:
+                    archives.append(artifacts.canonical_archive(path))
+                    self.assertEqual(compressor.GzipFile.call_args.kwargs["compresslevel"], 9)
             self.assertEqual(*archives)
 
     def test_timeout_after_accepted_put_inspects_existing_bytes(self):

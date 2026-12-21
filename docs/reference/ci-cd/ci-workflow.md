@@ -176,6 +176,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `e2e_shared`, `e2e_openbao`, `ci_plumbing`, `makefile` | the deploy stack, the infra scripts, the shared composite actions, the workflow file, the remaining CI helpers | the canary: `e2e-infra` plus the keystone `e2e-operator` leg. `deploy/bases/shared-openbao/**` adds the barbican leg |
 | `actionlint` | `.github/**` | `actionlint` and `zizmor` |
 | `docs`, `helm` | as before | `docs` and `docs-overlay`, `helm-validate` |
+| `openbao_render` | OpenBao source, HelmRelease, namespaces, distribution assembly, renderer or CI workflow | `openbao-render` |
 | `target_cluster_chart` | `deploy/bases/target-cluster-access/**`, `hack/ci-helm-push.sh`, `hack/ci-cosign-sign.sh` | Target-cluster chart change detection |
 | `publish_legacy` | the wide paths a push publishes from | push events only, ignored on pull requests |
 
@@ -332,6 +333,7 @@ section that describes the job.
 | [`verify-codegen`](#verify-codegen) | Gates | `changes` |
 | [`docs`](#docs) | Checks | `changes` |
 | [`docs-overlay`](#docs-overlay) | Checks | `changes` |
+| [`openbao-render`](#openbao-render) | Checks | `changes` |
 | [`helm-validate`](#helm-validate) | Checks | `changes` |
 | [`e2e-infra`](#e2e-infra) | Infrastructure suite | `changes` |
 | [`build-e2e-images`](#build-e2e-images) | Image build | `changes`, `lint`, `shellcheck`, `test`, `test-integration`, `verify-codegen`, `verify-invalid-cr-fixtures`, `chainsaw-lint` |
@@ -423,6 +425,7 @@ The flags come first. Each one is `true` or `false`:
 | `go` | Gates `lint`, `format-check`, `test`, `test-integration`, `test-race`, `govulncheck` and `verify-codegen` |
 | `docs` | Gates `docs` and `docs-overlay` |
 | `helm` | Gates `helm-validate` |
+| `openbao-render` | Gates the OpenBao release check on pull requests |
 | `target-cluster-chart` | Indicates a change to the target-cluster chart |
 | `e2e-infra` | Gates `e2e-infra` |
 | `e2e-chaos` | Gates `e2e-chaos` |
@@ -1058,6 +1061,13 @@ default branch of cobaltcore-dev/docs.
 | 4 | `actions/setup-node@v7` | Node.js 26, npm cache keyed on `site/package-lock.json` |
 | 5 | `npm ci` | Installs the dependencies of cobaltcore-dev/docs |
 | 6 | `npm run docs:build` | Builds cobaltcore.dev; a dead link fails the step |
+
+### openbao-render
+
+On matching pull requests and `ci:full`, verify the signed OpenBao chart and
+its declared images, then render the chart with the candidate's manager and
+helper image digests. The pinned Helm CLI uses its default Kubernetes version
+to evaluate the chart's `kubeVersion`. This checks rendering only.
 
 ### helm-validate
 
@@ -2753,8 +2763,11 @@ For example, `fix(keycloak): correct federation login` in the Keystone operator
 counts as a distribution patch once the branch includes the fix. A workflow-only
 fix or a change confined to an end-to-end Keycloak fixture contributes no bump.
 The highest qualifying change determines the version and the same commits supply
-the release notes.
+the release notes. Only deployment settings that survive assembly count.
+For example, changing a development chart source or an image tag that the
+bundle replaces with a signed pin has no effect.
 
+Before publishing components, CI repeats the [OpenBao check](#openbao-render).
 The candidate plan records each component's version and source commit, the
 release notes for new versions, and the upstream pins. CI saves this plan for
 the publish jobs and their retries. A dispatch with no qualifying commits skips

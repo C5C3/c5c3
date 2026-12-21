@@ -19,9 +19,6 @@ CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
   mkdir -p deploy/bases operators/shared/helm blobs bin
   cp -R "$PROJECT_ROOT/operators/shared/helm/operator-library" operators/shared/helm/
   cp -R "$PROJECT_ROOT/deploy/bases/target-cluster-access" deploy/bases/
-  # Exercise openbao-operator 0.7.0's Kubernetes minimum on a local chart
-  # so this offline test also catches an outdated --kube-version.
-  yq -i '.kubeVersion = ">=1.34.0-0"' deploy/bases/target-cluster-access/Chart.yaml
   while IFS= read -r name; do
     op=${name%-operator}
     mkdir -p "operators/$op/helm"
@@ -37,7 +34,16 @@ from pathlib import Path
 digest = sys.argv[2].split("@")[1]
 sys.stdout.buffer.write((Path(os.environ["BLOBS"]) / (sys.argv[1] + digest)).read_bytes())
 PY
-  chmod +x bin/crane
+  export REAL_HELM
+  REAL_HELM="$(command -v helm)"
+  cat >bin/helm <<'SH'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  [[ "$arg" != --kube-version* ]] || exit 1
+done
+exec "$REAL_HELM" "$@"
+SH
+  chmod +x bin/crane bin/helm
   export BLOBS="$tmp/blobs" PATH="$tmp/bin:$PATH"
 
   cd "$PROJECT_ROOT"

@@ -143,6 +143,14 @@ class Distribution(unittest.TestCase):
                     workflow = "release" if kind == "chart" else "reusable-build"
                     signer = f"https://github.com/kubebao/openbao-operator/.github/workflows/{workflow}.yml@refs/tags/{version}"
                 self.register(repo, version, art["digest"], art["revision"], signer)
+        config = self.openbao_record("chart")["config"]
+        bao = upstream["openbao-operator"]
+        self.images = [{"name": p["repository"].split("/")[-1], "image": p["repository"] + ":" + bao["version"]}
+                       for k, p in bao.items() if k not in ("chart", "version")]
+        self.metadata = self.registry[upstream_chart["repository"] + "@" + config]
+        self.metadata["annotations"] = {"artifacthub.io/images": json.dumps(self.images)}
+        write("hack/ci-render-distribution.py",
+              "import sys, pathlib\npathlib.Path('rendered').write_bytes(sys.stdin.buffer.read())")
         self.save_registry()
         (self.cwd / "bin").mkdir()
         for tool in ("crane", "cosign", "openssl", "gh", "git"):
@@ -172,6 +180,32 @@ class Distribution(unittest.TestCase):
     def openbao_record(self, kind):
         pin = self.pins["upstream"]["openbao-operator"]
         return self.registry[pin[kind]["repository"] + ":" + pin["version"]]
+
+    def test_upstream_check_uses_candidate_values_without_a_plan(self):
+        self.plan.unlink()
+        self.cli("capture-upstream", "--check-only")
+        items = json.loads((self.cwd / "rendered").read_bytes())["items"]
+        release, = [i for i in items if i["kind"] == "HelmRelease"]
+        values = release["spec"]["values"]
+        pin = self.pins["upstream"]["openbao-operator"]
+        self.assertEqual(values["image"]["digest"], pin["image"]["digest"])
+        self.assertEqual(values["helperImages"], {k: pin[k]["repository"] + "@" + pin[k]["digest"]
+                                                  for k in ("init", "backup", "upgrade")})
+        self.assertFalse(self.plan.exists())
+
+    def test_failed_render_leaves_candidate_plan_untouched(self):
+        before = self.plan.read_bytes()
+        (self.cwd / "hack/ci-render-distribution.py").write_text("raise SystemExit(1)")
+        self.cli("capture-upstream", ok=False)
+        self.assertEqual(self.plan.read_bytes(), before)
+
+    def test_unreviewed_chart_images_stop_capture(self):
+        for entries in (self.images[1:], self.images + self.images[:1],
+                        [dict(self.images[0], image="other/operator:1"), *self.images[1:]]):
+            self.metadata["annotations"]["artifacthub.io/images"] = json.dumps(entries)
+            self.save_registry()
+            self.cli("capture-upstream", ok=False)
+            self.assertNotIn("upstream", json.loads(self.plan.read_bytes()))
 
     def test_openbao_signature_order(self):
         # OpenBao 0.7.0 has no revision annotations. Its images share

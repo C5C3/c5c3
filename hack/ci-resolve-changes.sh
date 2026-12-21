@@ -209,7 +209,7 @@ fi
 
 if [[ "${noop}" == "true" ]]; then
   emit noop true
-  for out in go docs helm target-cluster-chart has-e2e-operators e2e-infra \
+  for out in go docs helm openbao-render target-cluster-chart has-e2e-operators e2e-infra \
     e2e-chaos e2e-chaos-random e2e-brownfield-kolla e2e-prometheus e2e-controlplane e2e-controlplane-sso \
     e2e-external-keystone e2e-external-keystone-dumprestore e2e-autoscaling e2e-multicluster \
     e2e-orders-multicluster e2e-ovn-overlay e2e-nova-libvirt e2e-bgp-fabric e2e-operator-upgrade tempest measure-sizing changed-tempest \
@@ -500,6 +500,10 @@ if filter_on helm; then cond=true; fi
 helm=$(or_force "$cond")
 
 cond=false
+if filter_on openbao_render; then cond=true; fi
+openbao_render=$(or_force "$cond")
+
+cond=false
 if filter_on target_cluster_chart; then cond=true; fi
 target_cluster_chart=$(or_force "$cond")
 # ---------------------------------------------------------------------------
@@ -623,7 +627,7 @@ fi
 # included.
 # ---------------------------------------------------------------------------
 if [[ "${EVENT_NAME}" == "schedule" || "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-  for flag in go docs helm target_cluster_chart e2e_infra e2e_prometheus \
+  for flag in go docs helm openbao_render target_cluster_chart e2e_infra e2e_prometheus \
     e2e_controlplane e2e_controlplane_sso e2e_external_keystone \
     e2e_autoscaling e2e_multicluster e2e_orders_multicluster e2e_ovn_overlay \
     e2e_nova_libvirt e2e_bgp_fabric e2e_operator_upgrade tempest \
@@ -651,6 +655,7 @@ fi
 emit go "$go"
 emit docs "$docs"
 emit helm "$helm"
+emit openbao-render "$openbao_render"
 emit target-cluster-chart "$target_cluster_chart"
 
 emit e2e-infra "$e2e_infra"

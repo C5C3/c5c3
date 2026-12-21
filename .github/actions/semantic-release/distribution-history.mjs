@@ -35,8 +35,7 @@ function rosterAt(git, revision) {
 }
 
 function distributionPaths(cwd) {
-  const paths = ['deploy/bases/operators/', 'deploy/bases/controlplane-operator/',
-    'hack/ci-distribution-assets.py', ':(glob)releases/*/source-refs.yaml']
+  const paths = ['hack/ci-distribution-assets.py', ':(glob)releases/*/source-refs.yaml']
   for (const name of componentCatalog(cwd).keys()) paths.push(...componentPaths(name, cwd))
   return [...new Set(paths)]
 }
@@ -51,6 +50,9 @@ export function distributionCommits({ cwd, commits }) {
     '--no-renames', '--no-patch', '--format=%H', '--', ...paths,
   ], { cwd, input, encoding: 'utf8' }).trim().split('\n').filter(Boolean))
   const selected = changed(distributionPaths(cwd))
+  const deployment = execFileSync('python3', ['hack/ci-distribution-assets.py', 'installation-changes'],
+    { cwd, input, encoding: 'utf8' })
+  for (const hash of deployment.trim().split('\n')) selected.add(hash)
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
   // Registering or retiring a component changes the bundle. Editing its
   // initial version only configures future component publications.
@@ -82,7 +84,7 @@ export const distributionHistory = {
       .split('\n').find(tag => /^v\d+\.\d+\.\d+$/.test(tag))
     if (!stable) throw Error('Missing stable distribution baseline')
     const fields = git('log', '--full-history', '-z', '--format=%H%x00%B',
-      stable + '..' + context.nextRelease.gitHead, '--', ...distributionPaths(context.cwd), catalogFile, oldCatalogFile)
+      stable + '..' + context.nextRelease.gitHead, '--', ...distributionPaths(context.cwd), 'deploy/bases/', catalogFile, oldCatalogFile)
       .split('\0')
     const commits = []
     for (let index = 0; index + 1 < fields.length; index += 2) {

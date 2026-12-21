@@ -316,6 +316,14 @@ ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+cinder","barbican","ovn
   expect actionlint true
 }
 
+@test "OpenBao release inputs run the signed chart check" {
+  scenario "a renderer change" refs/heads/main FILTER_openbao_render=true
+  expect openbao-render true
+  expect_all false helm e2e-infra
+  scenario "an unrelated docs change" refs/heads/main FILTER_docs=true
+  expect openbao-render false
+}
+
 @test "makefile change" {
   scenario "a Makefile change" refs/heads/main FILTER_makefile=true FILTER_helm=true
   expect go true
@@ -401,7 +409,7 @@ ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+cinder","barbican","ovn
   scenario "ci:full on a glance pull request" refs/heads/main \
     FILTER_glance=true PR_LABELS='["ci:full"]'
   # shellcheck disable=SC2086 # deliberate: expand the job list
-  expect_all true $EXPENSIVE go docs helm target-cluster-chart e2e-infra \
+  expect_all true $EXPENSIVE go docs helm openbao-render target-cluster-chart e2e-infra \
     e2e-operator-upgrade actionlint changed-tempest changed-proxy changed-ovn changed-libvirt \
     build-e2e-images has-e2e-operators
   expect noop false
@@ -598,7 +606,7 @@ ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+cinder","barbican","ovn
 @test "tag push forces everything" {
   scenario "a v* tag push" refs/tags/v1.2.3
   # shellcheck disable=SC2086 # deliberate: expand the job list
-  expect_all true $EXPENSIVE go docs helm target-cluster-chart e2e-infra \
+  expect_all true $EXPENSIVE go docs helm openbao-render target-cluster-chart e2e-infra \
     e2e-operator-upgrade has-e2e-operators
   expect noop false
   expect e2e-operators '{"operator":["keystone","c5c3","horizon","glance","placement","barbican","ovn","neutron","cinder","nova"]}'
@@ -645,7 +653,7 @@ expect_night() {
   expect_all true e2e-chaos e2e-chaos-random e2e-brownfield-kolla \
     e2e-external-keystone-dumprestore build-e2e-images
   expect noop false
-  expect_all false go docs helm target-cluster-chart e2e-infra e2e-prometheus \
+  expect_all false go docs helm openbao-render target-cluster-chart e2e-infra e2e-prometheus \
     e2e-controlplane e2e-controlplane-sso e2e-external-keystone \
     e2e-autoscaling e2e-multicluster e2e-orders-multicluster e2e-ovn-overlay \
     e2e-nova-libvirt e2e-bgp-fabric e2e-operator-upgrade tempest \
@@ -689,7 +697,7 @@ expect_night() {
 @test "no filters at all" {
   scenario "no filter matched" refs/heads/main
   # shellcheck disable=SC2086 # deliberate: expand the job list
-  expect_all false $EXPENSIVE go docs helm target-cluster-chart e2e-infra \
+  expect_all false $EXPENSIVE go docs helm openbao-render target-cluster-chart e2e-infra \
     e2e-operator-upgrade actionlint changed-tempest changed-proxy changed-ovn changed-libvirt \
     build-e2e-images has-e2e-operators noop
   expect test-targets "$SENTINEL_TARGETS"
@@ -731,7 +739,7 @@ expect_night() {
   # job silently resolves it to the empty string and skips forever.
   scenario "the emitted output set" refs/heads/main FILTER_glance=true
   local expected key
-  expected="noop go docs helm target-cluster-chart e2e-infra e2e-chaos e2e-chaos-random
+  expected="noop go docs helm openbao-render target-cluster-chart e2e-infra e2e-chaos e2e-chaos-random
     e2e-brownfield-kolla
     e2e-prometheus e2e-controlplane e2e-controlplane-sso e2e-external-keystone
     e2e-external-keystone-dumprestore
