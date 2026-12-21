@@ -433,6 +433,8 @@ and pick the pod by its image.
   registry, the pull credentials and the digest pin for an image of your own.
 - [Add a Private CA to an OpenStack Service Image](./add-a-private-ca-to-a-service-image.md):
   a change of a branch to the build library instead of the service source.
+- [Add Packages to an OpenStack Service Image](./add-packages-to-a-service-image.md):
+  a dependency of a branch, which a patch cannot add.
 - [Downstream builds](../reference/ci-cd/nix-image-build.md#downstream-builds):
   the supported build path and the numbers of downstream patches.
 - [Custom Image E2E Tests](../reference/testing/custom-image-e2e-tests.md#the-source-patch-suite):

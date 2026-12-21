@@ -3893,11 +3893,16 @@ with a `pip_extras` list, then run `make nix-lock`.
 the nova lock. `verify_release_config.sh` checks the block, `image.nix` and
 the group through its `DERIVED_IMAGES` list.
 
+[Add Packages to an OpenStack Service Image](../../guides/add-packages-to-a-service-image.md)
+adds a package to `pip_packages` of neutron on a downstream branch.
+
 ## Constraint Overrides
 
 The constraint override system allows selective modification of individual package
 pins in `upper-constraints.txt` without replacing the entire file. This is useful for
-applying security fixes or version bumps for individual packages.
+applying security fixes or version bumps for individual packages. A package that
+`upper-constraints.txt` does not pin gets its pin here as well, as `neutron-fwaas` does in
+[Add Packages to an OpenStack Service Image](../../guides/add-packages-to-a-service-image.md).
 
 ### Override Format
 
