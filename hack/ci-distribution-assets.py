@@ -67,9 +67,10 @@ def verify_signature(ref, revision, identity):
     run(*args, ref)
 
 
-def signing_revision(ref):
-    # Discover the candidate revision from Fulcio's GitHub workflow SHA extension.
-    # verify_signature subsequently authenticates the digest, issuer, SHA and identity.
+def signing_revision(ref, identity):
+    # A digest can also carry PR signatures. Only the release workflow
+    # supplies a candidate SHA. Cosign authenticates it in verify_signature.
+    revisions = set()
     signatures = run("cosign", "download", "signature", ref).splitlines()
     for raw in signatures:
         cert = json.loads(raw).get("verificationMaterial", {}).get("certificate", {}).get("rawBytes")
@@ -77,12 +78,13 @@ def signing_revision(ref):
             metadata = run("openssl", "x509", "-inform", "DER", "-noout", "-text",
                            data=base64.b64decode(cert)).decode()
             match = re.search(r"1\.3\.6\.1\.4\.1\.57264\.1\.3:\s*(" + SHA + r")\b", metadata)
-            if match:
-                return match[1]
-    raise ValueError(f"No GitHub signing revision found for {ref}")
+            if match and any(re.fullmatch(identity, uri) for uri in re.findall(r"\bURI:([^,\s]+)", metadata)):
+                revisions.add(match[1])
+    require(len(revisions) == 1, f"Expected one GitHub release signing revision for {ref}")
+    return revisions.pop()
 
 
-def resolve(repository, version, kind, identity, pin=None):
+def resolve(repository, version, kind, identity, pin=None, *, expected_revision=None):
     """Capture a signed tag by digest, or recheck the digest and revision in an existing pin."""
     tag = f"{repository}:{version}"
     actual = run("crane", "digest", tag).decode().strip()
@@ -93,11 +95,13 @@ def resolve(repository, version, kind, identity, pin=None):
     ref = f"{repository}@{actual}"
     manifest = json.loads(run("crane", "manifest", ref))
     annotation = manifest.get("annotations", {}).get("org.opencontainers.image.revision")
-    # Older charts can lack a source annotation. During capture their
-    # signing certificate supplies the SHA. During verification the reviewed
-    # pin supplies it, so a tag moving to a different build fails the check.
-    revision = (annotation or signing_revision(ref)) if pin is None else pin.get("revision")
+    if pin is None:
+        revision = expected_revision or annotation or signing_revision(ref, identity)
+    else:
+        revision = pin.get("revision")
     require(isinstance(revision, str) and re.fullmatch(SHA, revision), f"Invalid revision for {tag}")
+    if expected_revision is not None:
+        require(revision == expected_revision, f"Image revision differs from the chart for {tag}")
     if annotation or identity == COMPONENT_SIGNER:
         require(annotation == revision, f"Source revision differs for {ref}")
     verify_signature(ref, revision, identity)
@@ -142,12 +146,13 @@ def openbao(selected=None):
     require(result["chart"]["digest"] == source["ref"]["digest"], "OpenBao digest differs from deployment")
     image_signer = re.escape("https://github.com/kubebao/openbao-operator/.github/workflows/"
                              f"reusable-build.yml@refs/tags/{version}")
-    def image(name):
-        repo = "ghcr.io/kubebao/openbao-" + name
-        return resolve(repo, version, "image", image_signer,
-                       None if selected is None else selected["image" if name == "operator" else name])
+    # Verify every image against the release that signed the pinned chart.
     for name in ("operator", "init", "backup", "upgrade"):
-        result["image" if name == "operator" else name] = image(name)
+        key = "image" if name == "operator" else name
+        repo = "ghcr.io/kubebao/openbao-" + name
+        result[key] = resolve(repo, version, "image", image_signer,
+                              None if selected is None else selected[key],
+                              expected_revision=result["chart"]["revision"])
     return result
 
 

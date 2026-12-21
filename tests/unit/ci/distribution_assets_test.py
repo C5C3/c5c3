@@ -23,7 +23,7 @@ INVENTORY = Path(".github/actions/semantic-release/components.mjs")
 
 # Each mock below implements only the exact read commands assembly is allowed.
 REGISTRY = '''#!/usr/bin/env python3
-import json, os, re, sys
+import base64, json, os, re, sys
 from pathlib import Path
 cmd, *args = sys.argv
 pins = json.loads(Path("registry.json").read_text())
@@ -33,7 +33,8 @@ if cmd.endswith("crane"):
         print(pins[ref]["digest"])
     elif verb == "manifest":
         p = pins[ref]
-        print(json.dumps({"annotations":{"org.opencontainers.image.revision":p["revision"]},
+        annotations = {"org.opencontainers.image.revision":p["revision"]} if "revision" in p else {}
+        print(json.dumps({"annotations":annotations,
             "config":{"mediaType":"application/vnd.cncf.helm.config.v1+json","digest":p["config"]},
             "layers":[{"mediaType":"application/vnd.cncf.helm.chart.content.v1.tar+gzip"}]}))
     elif verb == "blob":
@@ -41,9 +42,20 @@ if cmd.endswith("crane"):
     else: sys.exit(9)
 elif cmd.endswith("cosign"):
     p = pins[args[-1]]
+    signatures = p["signatures"] if "signatures" in p else [(p["signer"], p["revision"])]
+    if args[:2] == ["download", "signature"]:
+        for signer, revision in signatures:
+            text = f"URI:{signer}\\n1.3.6.1.4.1.57264.1.3: {revision}"
+            cert = {"rawBytes": base64.b64encode(text.encode()).decode()}
+            print(json.dumps({"verificationMaterial": {"certificate": cert}}))
+        sys.exit(0)
     assert args[0] == "verify" and args[args.index("--certificate-oidc-issuer")+1] == "https://token.actions.githubusercontent.com"
-    assert args[args.index("--certificate-github-workflow-sha")+1] == p["revision"]
-    assert re.fullmatch(args[args.index("--certificate-identity-regexp")+1], p["signer"])
+    sha = args[args.index("--certificate-github-workflow-sha")+1]
+    identity = args[args.index("--certificate-identity-regexp")+1]
+    assert any(sha == revision and re.fullmatch(identity, signer) for signer, revision in signatures)
+elif cmd.endswith("openssl"):
+    assert args == ["x509", "-inform", "DER", "-noout", "-text"]
+    print(sys.stdin.read())
 elif cmd.endswith("git"):
     if args[:2] == ["tag","--list"]: print("v0.9.0-rc.1\\nv0.9.0-rc.2")
     elif args == ["rev-parse", "--verify", "refs/tags/keystone-operator-v8.1.2^{commit}"]: print(os.environ.get("COMPONENT_SOURCE",os.environ["GITHUB_SHA"]))
@@ -124,7 +136,7 @@ class Distribution(unittest.TestCase):
                 self.register(repo, version, art["digest"], art["revision"], signer)
         self.save_registry()
         (self.cwd / "bin").mkdir()
-        for tool in ("crane", "cosign", "gh", "git"):
+        for tool in ("crane", "cosign", "openssl", "gh", "git"):
             script = self.cwd / "bin" / tool
             script.write_text(REGISTRY)
             script.chmod(0o755)
@@ -147,6 +159,52 @@ class Distribution(unittest.TestCase):
         result = subprocess.run([sys.executable, SCRIPT, *args], cwd=self.cwd, capture_output=True,
                                 env=dict(self.env, EXPECTED_VERSION="0.9.0" if args[0] == "stable" else RC))
         self.assertEqual(result.returncode == 0, ok, result.stderr.decode())
+
+    def openbao_record(self, kind):
+        pin = self.pins["upstream"]["openbao-operator"]
+        return self.registry[pin[kind]["repository"] + ":" + pin["version"]]
+
+    def test_openbao_signature_order(self):
+        # OpenBao 0.7.0 has no revision annotations. Its images share
+        # digests with PR builds, each with their own signing certificate.
+        records = [self.openbao_record(kind) for kind in ("chart", "image", "init", "backup", "upgrade")]
+        for record in records:
+            release = (record["signer"], record.pop("revision"))
+            pr = (record["signer"].split("@")[0] + "@refs/pull/981/merge", "c" * 40)
+            record["signatures"] = [pr, release]
+        for pr_first in (True, False):
+            with self.subTest(pr_first=pr_first):
+                self.save_registry()
+                self.cli("capture-upstream")
+                self.assertEqual(json.loads(self.plan.read_bytes())["upstream"], self.pins["upstream"])
+            for record in records:
+                record["signatures"].reverse()
+
+    def test_openbao_rejects_conflicting_chart_revisions(self):
+        chart = self.openbao_record("chart")
+        chart["signatures"] = [(chart["signer"], chart.pop("revision")), (chart["signer"], "c" * 40)]
+        self.save_registry()
+        self.cli("capture-upstream", ok=False)
+
+    def test_openbao_requires_image_signature_from_chart_release(self):
+        image = self.openbao_record("image")
+        signer = image["signer"]
+        revision = image.pop("revision")
+        for signature in ((signer.split("@")[0] + "@refs/pull/981/merge", revision), (signer, "c" * 40)):
+            with self.subTest(signature=signature):
+                image["signatures"] = [signature]
+                self.save_registry()
+                self.cli("capture-upstream", ok=False)
+                self.assertNotIn("upstream", json.loads(self.plan.read_bytes()))
+
+    def test_openbao_rejects_signed_image_pin_from_another_commit(self):
+        self.cli("capture-upstream")
+        plan = json.loads(self.plan.read_bytes())
+        plan["upstream"]["openbao-operator"]["init"]["revision"] = "c" * 40
+        self.plan.write_text(json.dumps(plan))
+        self.openbao_record("init")["revision"] = "c" * 40
+        self.save_registry()
+        self.cli("candidate", ok=False)
 
     def test_candidate_retry_frozen_pins_and_promotion(self):
         self.cli("capture-upstream")
