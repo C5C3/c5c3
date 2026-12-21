@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Reads the EC2 credentials of brownfield-user, which Keystone stores encrypted
+# with its credential keys. The suite runs the Job before and after the
+# migration: the same access key and the same hash of the secret show that the
+# managed Keystone still decrypts what the Kolla-Ansible Keystone wrote.
+#
+# Each credential is one line "@ ec2: <access> <sha256 of the secret>";
+# capture_ec2 of lib.sh keeps these lines and sorts them. A user without a
+# credential leaves the log empty and the Job completes, so the caller decides
+# what that means. The Job logs in with the password of the Secret kolla-seed
+# and runs once, with no retry.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: kolla-ec2-read
+  namespace: brownfield-kolla
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      containers:
+        - name: ec2-read
+          image: ghcr.io/c5c3/tempest:2026.1
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 42424
+            runAsGroup: 42424
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: OS_AUTH_URL
+              value: http://198.18.0.250:5000/v3
+            - name: OS_IDENTITY_API_VERSION
+              value: "3"
+            - name: OS_USERNAME
+              value: brownfield-user
+            - name: OS_USER_DOMAIN_NAME
+              value: brownfield
+            - name: OS_PROJECT_NAME
+              value: brownfield-app
+            - name: OS_PROJECT_DOMAIN_NAME
+              value: brownfield
+            - name: OS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kolla-seed
+                  key: user-password
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              rows="$(openstack ec2 credentials list -f value -c Access -c Secret)"
+              while read -r access secret; do
+                [ -n "${access}" ] || continue
+                hash="$(printf '%s' "${secret}" | sha256sum)"
+                echo "@ ec2: ${access} ${hash%% *}"
+              done <<<"${rows}"
+      volumes:
+        - name: tmp
+          emptyDir: {}

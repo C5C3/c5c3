@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Merge patch of the ControlPlane that lets the database move cut over. The
+# source refuses writes from the freeze on, and Keystone accepts them again on
+# the managed MariaDB.
+---
+# region cutover
+spec:
+  services:
+    keystone:
+      adoption:
+        databaseMove:
+          cutover: Proceed
+# endregion cutover

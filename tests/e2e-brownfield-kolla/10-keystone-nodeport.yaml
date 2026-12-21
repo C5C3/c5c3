@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The managed Keystone on a port of the kind node, for clients outside the
+# cluster: HAProxy of the Kolla-Ansible deployment reaches it there. The
+# keystone-operator creates a ClusterIP Service only, so this one selects the
+# API pods of the ControlPlane's Keystone child by their labels.
+#
+# hack/ci-kolla-migrate.sh enters the node's address with this nodePort into
+# HAProxy as the server cobaltcore.
+---
+# region nodeport
+apiVersion: v1
+kind: Service
+metadata:
+  name: keystone-nodeport
+  namespace: brownfield-kolla
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: keystone
+    app.kubernetes.io/instance: controlplane-kolla-keystone
+    app.kubernetes.io/component: api
+  ports:
+    - name: keystone
+      port: 5000
+      targetPort: 5000
+      nodePort: 30500
+      protocol: TCP
+# endregion nodeport

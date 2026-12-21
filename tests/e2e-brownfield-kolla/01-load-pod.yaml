@@ -4,10 +4,12 @@
 
 # The pod that runs load.py against the address clients use, the VIP of the
 # Kolla-Ansible deployment, from before the adoption until the suite's last
-# step. The suite creates the ConfigMap brownfield-load from load.py, waits
-# for the three READY lines after this pod starts, and creates /tmp/load.stop
-# in it at the end. The password of brownfield-user and the secret of its
-# application credential come from the Secret kolla-seed.
+# step under load. The suite creates the ConfigMap brownfield-load from
+# load.py, waits for the four READY lines after this pod starts, and creates
+# /tmp/load.stop in it at the end. The write stream creates one application
+# credential a second, which shows how long the database move refuses writes.
+# The password of brownfield-user and the secret of its application credential
+# come from the Secret kolla-seed.
 #
 # The security context is the one of the probe pods of
 # hack/ci-kolla-probe.sh. The root filesystem is read-only, so /tmp, where the
@@ -49,6 +51,7 @@ spec:
         - brownfield-load
         - --stop-file
         - /tmp/load.stop
+        - --write-stream
       env:
         - name: LOAD_PASSWORD
           valueFrom:

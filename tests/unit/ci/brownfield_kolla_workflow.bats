@@ -315,7 +315,10 @@ check_step_bodies() {
 
   step="$(CI_YAML="$wf" job_step "$JOB" "Upload the record")"
   assert_contains "the record is uploaded as e2e-brownfield-kolla-record" "$step" "name: e2e-brownfield-kolla-record"
-  assert_contains "with the whole measurement directory" "$step" "path: _output/brownfield-kolla/"
+  assert_contains "with the measurement directory, without the tempest.conf that holds the admin password" "$step" \
+    "          path: |
+            _output/brownfield-kolla/
+            !_output/brownfield-kolla/tempest/config/tempest.conf"
   assert_contains "kept 14 days" "$step" "retention-days: 14"
   step="$(CI_YAML="$wf" job_step "$JOB" "Upload JUnit report")"
   assert_contains "the JUnit report is uploaded as e2e-brownfield-kolla-junit-report" "$step" \

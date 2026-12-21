@@ -2,9 +2,11 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Chainsaw E2E test of the brownfield Kolla leg (#1951): phase 1 of the
+# Chainsaw E2E test of the brownfield Kolla leg (#1951, #1952): the whole
 # migration of #1943 against a Keystone that Kolla-Ansible deployed, with a
-# continuous load on the address clients use.
+# continuous load on the address clients use. The guide
+# docs/guides/keystone/migrate-kolla-ansible-keystone.md shows the manifests
+# and the controller commands this suite runs.
 #
 # The job of .github/workflows/ci-e2e-brownfield-kolla.yaml deploys
 # Kolla-Ansible 2026.1 into the target container next to the kind cluster
@@ -13,28 +15,57 @@
 #
 #   chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-brownfield-kolla/
 #
-# Six steps, in this order, so #1952 can add the later phases of the migration
-# between register and teardown:
+# Every action on the Kolla-Ansible side is a subcommand of
+# hack/ci-kolla-migrate.sh, named "migrate <subcommand>" below. Eighteen steps,
+# in this order:
 #
-#   1. seed        Secrets from target.env and fresh values, identity data of
-#                  every kind in the Kolla-Ansible Keystone (00), then that
-#                  Keystone's rows into KOLLA_OUT/inventory-before.txt (06).
-#   2. load-start  The load pod (01) and its three READY lines.
-#   3. adopt       The External-mode ControlPlane (02): Ready, nothing of its
-#                  own deployed, the admin application credential minted, the
-#                  catalog imported; a client authenticates with it (03).
-#   4. register    A KeystoneService (04) registers a compute row and a service
-#                  account; its Secret authenticates a client (05).
-#   5. teardown    The KeystoneService, then the ControlPlane, each gone; then
-#                  the Kolla-Ansible Keystone's rows into
-#                  KOLLA_OUT/inventory-after.txt (06).
-#   6. load-verify The load stops, its log goes to KOLLA_OUT/load.log, and
-#                  load.py evaluate judges it into KOLLA_OUT/load.tsv. Then
-#                  the Kolla-Ansible Keystone holds what it held before the
-#                  adoption: inventory-after.txt equals inventory-before.txt.
+#    1. seed          Secrets from target.env and fresh values, identity data of
+#                     every kind in the Kolla-Ansible Keystone (00), then that
+#                     Keystone's rows into inventory-before.txt (06).
+#    2. prepare       The preflight and everything that restarts a container on
+#                     the Kolla-Ansible side (migrate preflight, prepare), the
+#                     EC2 credential into ec2-before.txt (09), the Secrets
+#                     kolla-keystone-db and kolla-move-admin.
+#    3. load-start    The load pod (01) and its four READY lines.
+#    4. adopt         The External-mode ControlPlane (02): Ready, nothing of its
+#                     own deployed, the admin application credential minted, the
+#                     catalog imported; a client authenticates with it (03).
+#    5. register      A KeystoneService (04) registers a compute row and a
+#                     service account; its Secret authenticates a client (05).
+#    6. exit          The way back from the adoption: the KeystoneService, then
+#                     the ControlPlane, each gone, and inventory-exit.txt equals
+#                     inventory-before.txt.
+#    7. readopt       The External-mode ControlPlane again, with the assertions
+#                     of adopt.
+#    8. attach        The Fernet keys (migrate export-keys), the database and the
+#                     cache on the ControlPlane (07); its checks pass.
+#    9. takeover      The switch to Managed (08 with the fragment of the
+#                     preflight). The managed Keystone serves beside the
+#                     Kolla-Ansible one, and each validates the other's tokens.
+#   10. traffic       The NodePort (10), then HAProxy sends the requests to the
+#                     managed Keystone (migrate traffic), back to the
+#                     Kolla-Ansible one (migrate traffic-back) and to the
+#                     managed one again.
+#   11. release       The release of the key rotation (11) waits until the
+#                     Kolla-Ansible Keystone stops (migrate stop-keystone).
+#   12. catalog       The imported identity catalog becomes managed (12) and
+#                     keeps its ids.
+#   13. database-move The replication into the managed MariaDB (13), the cutover
+#                     (14), and the checksums of both sides in dbcompare.tsv.
+#   14. cache-move    The cache moves to the managed Memcached (15).
+#   15. remove        The Kolla-Ansible Keystone goes, MariaDB and Memcached
+#                     stop (migrate remove); the load runs on for 60 s.
+#   16. load-verify   The load stops, load.py evaluate judges its log into
+#                     load.tsv, and every acknowledged write is a row in the
+#                     managed MariaDB.
+#   17. verify        The rows of inventory-before.txt and the EC2 credential are
+#                     still there, HAProxy's configuration is permanent (migrate
+#                     persist), and Tempest passes against the VIP.
+#   18. teardown      The ControlPlane, then the NodePort.
 #
-# Steps 3 to 6 write the load pod's log to KOLLA_OUT/load.log when they fail,
-# so a red run keeps the record.
+# The catch of the Test writes the load pod's log to KOLLA_OUT/load.log when a
+# step fails, so a red run keeps the record. The steps of the migration append
+# their seconds to KOLLA_OUT/migration.tsv.
 #
 # The scripts read KOLLA_WORK (default ${RUNNER_TEMP:-/tmp}/brownfield-kolla),
 # the working directory of hack/ci-kolla-deploy.sh that holds target.env, and
@@ -50,11 +81,21 @@ spec:
   # Chainsaw creates the namespace and deletes it after the test, with
   # whatever the steps left in it.
   namespace: brownfield-kolla
-  # The adopt step waits up to 900 s for Ready and the register step up to
-  # 600 s, so every script gets the 30-minute exec timeout.
+  # The exec timeout holds for each script on its own. The waits of one script
+  # add up to 1620 s at most (release and the first script of database-move),
+  # so every script fits into 30 minutes and reports the wait that failed.
   timeouts:
     assert: 5m
     exec: 30m
+  # Runs when any step fails and keeps the load's log for the record. Before
+  # load-start there is no log, and keep_load_log only warns.
+  catch:
+  - script:
+      shell: bash
+      content: |
+        NS=brownfield-kolla
+        . ./lib.sh
+        keep_load_log
   steps:
   - name: seed
     try:
@@ -65,11 +106,7 @@ spec:
           NS=brownfield-kolla
           . ./lib.sh
           SUITE_VIP=198.18.0.250
-          KOLLA_WORK="${KOLLA_WORK:-${RUNNER_TEMP:-/tmp}/brownfield-kolla}"
-          case "${KOLLA_OUT:-}" in
-            /*) ;;
-            *) echo "ERROR: KOLLA_OUT must be an absolute path, got '${KOLLA_OUT:-}'"; exit 1 ;;
-          esac
+          need_kolla_out
 
           # target.env is data: read the two keys, never source the file.
           file="${KOLLA_WORK}/target.env"
@@ -117,10 +154,39 @@ spec:
           kubectl apply -f 00-seed-job.yaml
           wait_job kolla-seed 300
 
-          # The rows of the Kolla-Ansible Keystone before the adoption, which
-          # the load-verify step compares the rows after the teardown with.
-          mkdir -p "${KOLLA_OUT}"
+          # The rows of the Kolla-Ansible Keystone before the adoption. The
+          # steps exit, catalog and verify compare against them.
           capture_inventory "${KOLLA_OUT}/inventory-before.txt"
+  - name: prepare
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          . ./lib.sh
+          need_kolla_out
+          start="$(date +%s)"
+
+          # The preflight prints its report and returns the report's status: 1
+          # when a finding stops the migration.
+          ../../hack/ci-kolla-migrate.sh preflight
+          # The reconfigure restarts MariaDB and HAProxy, which on one
+          # controller interrupts Keystone, so it runs before the load.
+          ../../hack/ci-kolla-migrate.sh prepare
+
+          capture_ec2 "${KOLLA_OUT}/ec2-before.txt"
+          if [ ! -s "${KOLLA_OUT}/ec2-before.txt" ]; then
+            echo "ERROR: brownfield-user has no EC2 credential before the migration"; exit 1
+          fi
+
+          # Each directory holds the files username and password.
+          kubectl create secret generic kolla-keystone-db -n "$NS" --from-file="${KOLLA_WORK}/keystone-db" \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          kubectl create secret generic kolla-move-admin -n "$NS" --from-file="${KOLLA_WORK}/move-admin" \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          echo "OK: the Secrets kolla-keystone-db and kolla-move-admin exist."
+          mark prepare "$start"
   - name: load-start
     try:
     - script:
@@ -132,17 +198,17 @@ spec:
             --dry-run=client -o yaml | kubectl apply -f - >/dev/null
           kubectl apply -f 01-load-pod.yaml
 
-          # Wait for READY on all three streams; a pod that ends first fails
+          # Wait for READY on all four streams; a pod that ends first fails
           # the step with its log.
           deadline=$(( $(date +%s) + 120 ))
           while true; do
             log="$(kubectl logs brownfield-load -n "$NS" 2>/dev/null || true)"
             missing=""
-            for stream in password appcred validate; do
+            for stream in password appcred validate write; do
               grep -qx "READY ${stream}" <<<"$log" || missing="${missing} ${stream}"
             done
             if [ -z "$missing" ]; then
-              echo "OK: the load is READY on password, appcred and validate."; exit 0
+              echo "OK: the load is READY on password, appcred, validate and write."; exit 0
             fi
             phase="$(kubectl get pod brownfield-load -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
             case "$phase" in
@@ -165,86 +231,10 @@ spec:
           NS=brownfield-kolla
           CP=controlplane-kolla
           . ./lib.sh
-
-          cp_status() { kubectl get controlplane "$CP" -n "$NS" \
-            -o "jsonpath={.status.conditions[?(@.type=='$1')].status}" 2>/dev/null || true; }
-          cp_reason() { kubectl get controlplane "$CP" -n "$NS" \
-            -o "jsonpath={.status.conditions[?(@.type=='$1')].reason}" 2>/dev/null || true; }
-          assert_eq() { # <desc> <expected> <actual>
-            if [ "$2" != "$3" ]; then echo "ERROR: $1: expected '$2', got '$3'"; exit 1; fi
-            echo "OK: $1 ('$3')"
-          }
-
-          kubectl apply -f 02-controlplane-kolla.yaml
-          deadline=$(( $(date +%s) + 900 ))
-          until [ "$(cp_status Ready)" = "True" ]; do
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              kubectl get controlplane "$CP" -n "$NS" \
-                -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
-              echo "ERROR: ${CP} is not Ready within 900s"; exit 1
-            fi
-            sleep 5
-          done
-          echo "OK: ${CP} is Ready."
-
-          # The sub-reconcilers of what Kolla-Ansible runs report
-          # ExternallyManaged, and nothing of their own is in the namespace.
-          for ct in InfrastructureReady DBCredentialsReady AdminPasswordReady KeystoneReady; do
-            assert_eq "${ct} status" "True" "$(cp_status "$ct")"
-            assert_eq "${ct} reason" "ExternallyManaged" "$(cp_reason "$ct")"
-          done
-          for kind in mariadbs.k8s.mariadb.com memcacheds.memcached.c5c3.io \
-            keystones.keystone.openstack.c5c3.io horizons.horizon.openstack.c5c3.io deployments; do
-            n="$(kubectl get "$kind" -n "$NS" --no-headers 2>/dev/null | wc -l | tr -d ' ')"
-            assert_eq "no ${kind} in ${NS}" "0" "$n"
-          done
-          assert_eq "KORCReady status" "True" "$(cp_status KORCReady)"
-          assert_eq "KORCReady reason" "ApplicationCredentialMinted" "$(cp_reason KORCReady)"
-          assert_eq "CatalogReady status" "True" "$(cp_status CatalogReady)"
-          assert_eq "CatalogReady reason" "CatalogImported" "$(cp_reason CatalogReady)"
-
-          # Five imports, four resolved with an id: the Service, the Region
-          # RegionOne and the public and internal Endpoints. Kolla-Ansible
-          # registers no admin Endpoint, so that import stays unresolved. The
-          # Endpoint imports are best-effort and resolve a few seconds after
-          # CatalogReady.
-          want='["controlplane-kolla-identity-endpoint-internal","controlplane-kolla-identity-endpoint-public","controlplane-kolla-identity-service","controlplane-kolla-region"]'
-          deadline=$(( $(date +%s) + 120 ))
-          while true; do
-            cp_json="$(kubectl get controlplane "$CP" -n "$NS" -o json 2>/dev/null || echo '{}')"
-            total="$(jq '.status.catalog.imports // [] | length' <<<"$cp_json")"
-            nres="$(jq '[.status.catalog.imports[]? | select(.resolved == true)] | length' <<<"$cp_json")"
-            resolved="$(jq -c '[.status.catalog.imports[]? | select(.resolved == true and (.id // "") != "") | .name] | sort' <<<"$cp_json")"
-            if [ "$total" = "5" ] && [ "$nres" = "4" ] && [ "$resolved" = "$want" ]; then break; fi
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              jq '.status.catalog.imports' <<<"$cp_json" || true
-              echo "ERROR: expected 5 imports with ${want} resolved within 120s, got ${total} with ${resolved}"; exit 1
-            fi
-            sleep 5
-          done
-          echo "OK: the identity Service, the Region and the public and internal Endpoints are imported with ids."
-          assert_eq "Region import kind" "Region" \
-            "$(jq -r '[.status.catalog.imports[] | select(.name == "controlplane-kolla-region")][0].kind // ""' <<<"$cp_json")"
-          assert_eq "Region import id" "RegionOne" \
-            "$(jq -r '[.status.catalog.imports[] | select(.name == "controlplane-kolla-region")][0].id // ""' <<<"$cp_json")"
-          assert_eq "admin Endpoint import resolved" "false" \
-            "$(jq -r '[.status.catalog.imports[] | select(.name == "controlplane-kolla-identity-endpoint-admin")][0].resolved // false' <<<"$cp_json")"
-
-          # The minted application credential authenticates a client.
-          kubectl delete job kolla-openstack-verify -n "$NS" --ignore-not-found >/dev/null 2>&1 || true
-          kubectl apply -f 03-openstack-verify-job.yaml
-          wait_job kolla-openstack-verify 300
-          ../e2e/c5c3/completed-job-log.sh kolla-openstack-verify "$NS" | grep -qi identity \
-            || { echo "ERROR: the verify Job lists no identity service"; exit 1; }
-          echo "OK: the minted application credential lists the identity service."
-    catch:
-    - script:
-        shell: bash
-        content: |
-          # Keep the load's log of a red run for the record.
-          NS=brownfield-kolla
-          . ./lib.sh
-          keep_load_log
+          need_kolla_out
+          start="$(date +%s)"
+          adopt_external
+          mark adopt "$start"
   - name: register
     try:
     - script:
@@ -271,15 +261,122 @@ spec:
           kubectl delete job nova-verify -n "$NS" --ignore-not-found >/dev/null 2>&1 || true
           kubectl apply -f 05-nova-verify-job.yaml
           wait_job nova-verify 300
-    catch:
+  - name: exit
+    try:
     - script:
         shell: bash
         content: |
-          # Keep the load's log of a red run for the record.
+          set -euo pipefail
           NS=brownfield-kolla
+          CP=controlplane-kolla
           . ./lib.sh
-          keep_load_log
-  - name: teardown
+          need_kolla_out
+          start="$(date +%s)"
+
+          # The registration's rows leave Keystone through the admin
+          # credential, so the KeystoneService goes while the ControlPlane
+          # still holds it. The load keeps running through both.
+          kubectl delete keystoneservice nova -n "$NS" --wait=false
+          wait_gone keystoneservice nova 300
+          kubectl delete controlplane "$CP" -n "$NS" --wait=false
+          wait_gone controlplane "$CP" 300
+
+          # The Kolla-Ansible Keystone holds what it held before the adoption:
+          # the registration's rows are gone, the identity rows the ControlPlane
+          # imported are still there, and admin holds no application credential.
+          capture_inventory "${KOLLA_OUT}/inventory-exit.txt"
+          if ! diff "${KOLLA_OUT}/inventory-before.txt" "${KOLLA_OUT}/inventory-exit.txt"; then
+            echo "ERROR: the Kolla-Ansible Keystone holds other rows than before the adoption (<: before, >: after)"; exit 1
+          fi
+          echo "OK: the Kolla-Ansible Keystone holds the rows it held before the adoption."
+          mark exit "$start"
+  - name: readopt
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          start="$(date +%s)"
+          adopt_external
+          mark readopt "$start"
+  - name: attach
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          start="$(date +%s)"
+
+          # keystone_fernet stops before its keys are read, so no rotation
+          # leaves the import behind.
+          ../../hack/ci-kolla-migrate.sh export-keys
+          kubectl create secret generic kolla-fernet-keys -n "$NS" --from-file="${KOLLA_WORK}/fernet-keys" \
+            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+          assert_eq "the keys in kolla-fernet-keys" "3" \
+            "$(kubectl get secret kolla-fernet-keys -n "$NS" -o json | jq '.data // {} | length')"
+
+          kubectl apply -f 07-controlplane-kolla-attach.yaml
+          wait_cp_cond_reason AdoptionReady True 600 AttachValidated
+          mark attach "$start"
+  - name: takeover
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          start="$(date +%s)"
+
+          # One line "<kind> <name> <id>" per catalog import. The admin
+          # Endpoint, which Kolla-Ansible does not register, has no id.
+          catalog_imports() {
+            kubectl get controlplane "$CP" -n "$NS" -o json \
+              | jq -r '.status.catalog.imports[]? | "\(.kind) \(.name) \(.id // "-")"' | LC_ALL=C sort
+          }
+          imports="$(catalog_imports)"
+          assert_eq "the catalog imports before the switch" "5" "$(grep -c . <<<"$imports" || true)"
+
+          # The preflight's fragment carries the settings of the Kolla-Ansible
+          # Keystone, such as the token lifetime.
+          kubectl patch --local --type merge \
+            --patch-file "${KOLLA_OUT}/preflight/report/controlplane-fragment.yaml" \
+            -f 08-controlplane-kolla-managed.yaml -o yaml | kubectl apply -f -
+          wait_cp_cond_at_generation Ready True 900
+          wait_cp_cond_reason AdoptionReady True 300 KeyRotationPaused
+          wait_cp_cond_reason CatalogReady True 300 CatalogImported
+
+          child="$(keystone_child)"
+          assert_eq "the BootstrapReady reason of ${child}" "BootstrapSkipped" \
+            "$(kubectl get keystone "$child" -n "$NS" \
+              -o "jsonpath={.status.conditions[?(@.type=='BootstrapReady')].reason}")"
+          assert_eq "the key rotation of ${child}" "Paused" \
+            "$(kubectl get keystone "$child" -n "$NS" -o jsonpath='{.spec.adoption.keyRotation}')"
+          same_imports() { [ "$(catalog_imports)" = "$imports" ]; }
+          if ! wait_for 60 "the five catalog imports keep their ids" same_imports; then
+            diff <(printf '%s\n' "$imports") <(catalog_imports) || true
+            exit 1
+          fi
+
+          # Both Keystones serve with the same Fernet keys and data. The
+          # controller's address leaves HAProxy out.
+          kolla_url=http://198.18.0.10:5000/v3
+          child_url="http://${child}.${NS}.svc.cluster.local:5000/v3"
+          user=(brownfield-user brownfield brownfield-app)
+          secret_value kolla-seed user-password | check_token "$kolla_url" "$child_url" "${user[@]}"
+          secret_value kolla-seed user-password | check_token "$child_url" "$kolla_url" "${user[@]}"
+          mark takeover "$start"
+  - name: traffic
     try:
     - script:
         shell: bash
@@ -287,29 +384,210 @@ spec:
           set -euo pipefail
           NS=brownfield-kolla
           . ./lib.sh
-          case "${KOLLA_OUT:-}" in
-            /*) ;;
-            *) echo "ERROR: KOLLA_OUT must be an absolute path, got '${KOLLA_OUT:-}'"; exit 1 ;;
-          esac
-          # The registration's rows leave Keystone through the admin
-          # credential, so the KeystoneService goes while the ControlPlane
-          # still holds it. The load keeps running through both.
-          kubectl delete keystoneservice nova -n "$NS" --wait=false
-          wait_gone keystoneservice nova 300
-          kubectl delete controlplane controlplane-kolla -n "$NS" --wait=false
-          wait_gone controlplane controlplane-kolla 300
+          need_kolla_out
+          start="$(date +%s)"
 
-          # The rows of the Kolla-Ansible Keystone after the teardown. The
-          # load-verify step compares them, after it has judged the load.
-          capture_inventory "${KOLLA_OUT}/inventory-after.txt"
-    catch:
+          kubectl apply -f 10-keystone-nodeport.yaml
+          ready_endpoint() {
+            kubectl get endpointslices -n "$NS" -l kubernetes.io/service-name=keystone-nodeport -o json \
+              | jq -e 'any(.items[].endpoints[]?; .conditions.ready)' >/dev/null
+          }
+          wait_for 120 "the Service keystone-nodeport has a ready endpoint" ready_endpoint
+
+          # Each move fails unless the side it names takes every new session for
+          # 30 s. The way back runs once under the load, since an operator needs
+          # it when the managed Keystone fails.
+          ../../hack/ci-kolla-migrate.sh traffic
+          ../../hack/ci-kolla-migrate.sh traffic-back
+          ../../hack/ci-kolla-migrate.sh traffic
+          mark traffic "$start"
+  - name: release
+    try:
     - script:
         shell: bash
         content: |
-          # Keep the load's log of a red run for the record.
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          start="$(date +%s)"
+          child="$(keystone_child)"
+
+          # The Kolla-Ansible Keystone still runs, so the operator's check has
+          # to fail first: that shows the check reaches it.
+          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file 11-release.yaml
+          wait_cp_cond_reason AdoptionReady False 300 WaitingForExistingKeystoneToStop \
+            'still accepts connections on services.keystone.adoption.existingBackends (198.18.0.10:5000)'
+          ../../hack/ci-kolla-migrate.sh stop-keystone
+
+          adoption_status() { kubectl get controlplane "$CP" -n "$NS" -o "jsonpath={.status.adoption.$1}"; }
+          stopped() { [ -n "$(adoption_status existingKeystoneStoppedAt)" ]; }
+          rotations() {
+            kubectl get cronjob "${child}-fernet-rotate" "${child}-credential-rotate" -n "$NS" >/dev/null 2>&1
+          }
+          in_openbao() { [ "$(adoption_status adminPasswordInOpenBao)" = true ]; }
+          wait_for 300 "status.adoption.existingKeystoneStoppedAt is set" stopped
+          wait_for 120 "the CronJobs ${child}-fernet-rotate and ${child}-credential-rotate exist" rotations
+          wait_cp_cond_reason AdoptionReady True 600 KeyRotationReleased
+          wait_for 300 "status.adoption.adminPasswordInOpenBao is true" in_openbao
+
+          # The password in OpenBao is the one Kolla-Ansible set.
+          vip_url=http://198.18.0.250:5000/v3
+          secret_value kolla-admin-password password | check_token "$vip_url" "$vip_url" admin Default admin
+          mark release "$start"
+  - name: catalog
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          start="$(date +%s)"
+
+          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file 12-catalog.yaml
+          wait_cp_cond_reason CatalogReady True 600 CatalogRegistered
+
+          # The managed K-ORC resources hold the ids Kolla-Ansible registered.
+          id="$(kubectl get services.openstack.k-orc.cloud "${CP}-identity-service" -n "$NS" -o jsonpath='{.status.id}')"
+          if ! grep -qx "service: ${id} keystone identity" "${KOLLA_OUT}/inventory-before.txt"; then
+            echo "ERROR: the identity service has the id '${id}', which inventory-before.txt does not list"; exit 1
+          fi
+          echo "OK: the identity service keeps its id ${id}"
+          for interface in public internal; do
+            id="$(kubectl get endpoints.openstack.k-orc.cloud "${CP}-identity-endpoint-${interface}" -n "$NS" \
+              -o jsonpath='{.status.id}')"
+            if ! grep -q "^endpoint: ${id} RegionOne keystone identity True ${interface} " "${KOLLA_OUT}/inventory-before.txt"; then
+              echo "ERROR: the ${interface} endpoint has the id '${id}', which inventory-before.txt does not list"; exit 1
+            fi
+            echo "OK: the ${interface} endpoint keeps its id ${id}"
+          done
+          assert_eq "the entries of status.catalog.imports" "0" \
+            "$(kubectl get controlplane "$CP" -n "$NS" -o json | jq '.status.catalog.imports // [] | length')"
+          # Admission takes the database move only with this condition at the
+          # generation of the patch above.
+          wait_cp_cond_at_generation AdoptionReady True 300 KeyRotationReleased
+          mark catalog "$start"
+  - name: database-move
+    try:
+    # Two scripts, since the waits of both exceed the exec timeout of one.
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          date +%s >"${KOLLA_WORK}/database-move.start"
+
+          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file 13-database-move.yaml
+          wait_cp_cond_at_generation InfrastructureReady True 600
+          kubectl wait mariadb/kolla-mariadb -n "$NS" --for=condition=Ready --timeout=120s
+
+          # The managed MariaDB issues its accounts through OpenBao, which needs
+          # one connection and one role per ControlPlane.
+          token="$(kubectl get secret openbao-init-keys -n shared-services -o json \
+            | jq -r '.data["init-output"] | @base64d | fromjson | .root_token // empty')"
+          [ -n "$token" ] || { echo "ERROR: the Secret shared-services/openbao-init-keys holds no root token"; exit 1; }
+          BAO_TOKEN="$token" ../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "$NS" "$CP"
+
+          wait_cp_cond_at_generation DatabaseMoveReady True 900 ReadyForCutover
+          echo "status.adoption.databaseMove: $(move_status tostring)"
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file 14-database-cutover.yaml
+          wait_cp_cond_at_generation DatabaseMoveReady True 1200 Completed
+          echo "status.adoption.databaseMove: $(move_status tostring)"
+
+          # The source is frozen, so both sides hold the same rows, apart from
+          # the two tables that the load's writes grow on the managed MariaDB
+          # alone. load-verify checks those.
+          tables_sql="SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'keystone' AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME"
+          source_sql "$tables_sql" >"$work/source.tables"
+          target_sql "$tables_sql" >"$work/target.tables"
+          if ! diff "$work/source.tables" "$work/target.tables"; then
+            echo "ERROR: the tables of keystone differ (<: Kolla-Ansible MariaDB, >: kolla-mariadb)"; exit 1
+          fi
+          grep -vx -e application_credential -e application_credential_role "$work/source.tables" >"$work/compared" ||
+            { echo "ERROR: the Kolla-Ansible MariaDB lists no table to compare"; exit 1; }
+          list="$(sed 's/^/keystone./' "$work/compared" | paste -sd, -)"
+          for side in source target; do
+            "${side}_sql" "CHECKSUM TABLE ${list}" | sed 's/^keystone\.//' | LC_ALL=C sort >"$work/${side}.checksums"
+          done
+          LC_ALL=C join -t "$(printf '\t')" "$work/source.checksums" "$work/target.checksums" >"${KOLLA_OUT}/dbcompare.tsv"
+          assert_eq "the number of compared tables" "$(wc -l <"$work/compared" | tr -d ' ')" \
+            "$(wc -l <"${KOLLA_OUT}/dbcompare.tsv" | tr -d ' ')"
+          # A table that cannot be read has the checksum NULL.
+          differing="$(awk -F '\t' '$2 != $3 || $2 == "NULL"' "${KOLLA_OUT}/dbcompare.tsv")"
+          if [ -n "$differing" ]; then
+            printf '%s\n' "$differing"
+            echo "ERROR: the checksums of these tables differ (table, Kolla-Ansible MariaDB, kolla-mariadb)"; exit 1
+          fi
+          echo "OK: both databases hold the same rows in every compared table."
+          mark database-move "$(cat "${KOLLA_WORK}/database-move.start")"
+  - name: cache-move
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          start="$(date +%s)"
+          child="$(keystone_child)"
+
+          # Admission takes the cache move only with this condition at the
+          # generation of the cutover.
+          wait_cp_cond_at_generation AdoptionReady True 300 KeyRotationReleased
+          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file 15-cache-move.yaml
+          wait_cp_cond_at_generation Ready True 900
+          on_memcached() {
+            [ "$(kubectl get keystone "$child" -n "$NS" -o jsonpath='{.spec.cache.clusterRef.name}')" = kolla-memcached ]
+          }
+          wait_for 300 "spec.cache.clusterRef.name of ${child} is kolla-memcached" on_memcached
+          mark cache-move "$start"
+  - name: remove
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
           NS=brownfield-kolla
           . ./lib.sh
-          keep_load_log
+          need_kolla_out
+          start="$(date +%s)"
+
+          ../../hack/ci-kolla-migrate.sh remove
+          # The load goes on without the Kolla-Ansible Keystone, MariaDB and
+          # Memcached. The VIP stays, since keepalived checks HAProxy and
+          # ProxySQL alone.
+          removed="$(date +%s)"
+          sleep 60
+          log="$(kubectl logs brownfield-load -n "$NS")"
+          streams="$(jq -rR --argjson removed "$removed" \
+            'fromjson? | objects | select(.ok == true and .t > $removed) | .s' <<<"$log" | sort -u)"
+          for stream in password appcred validate write; do
+            if ! grep -qx "$stream" <<<"$streams"; then
+              echo "ERROR: the stream ${stream} has no ok record within 60s after the removal"; exit 1
+            fi
+          done
+          echo "OK: all four streams have an ok record after the removal."
+          mark remove "$start"
   - name: load-verify
     try:
     - script:
@@ -317,11 +595,8 @@ spec:
         content: |
           set -euo pipefail
           NS=brownfield-kolla
-          case "${KOLLA_OUT:-}" in
-            /*) ;;
-            *) echo "ERROR: KOLLA_OUT must be an absolute path, got '${KOLLA_OUT:-}'"; exit 1 ;;
-          esac
-          mkdir -p "${KOLLA_OUT}"
+          . ./lib.sh
+          need_kolla_out
           if ! kubectl exec brownfield-load -n "$NS" -- \
             python3 -c 'open("/tmp/load.stop", "w").close()'; then
             echo "WARN: the stop file could not be created; the load may have ended"
@@ -335,33 +610,129 @@ spec:
             fi
             sleep 2
           done
-          # The load is judged first and the inventory second, and the step
-          # fails after both: a row the teardown left behind does not hide
-          # the load's verdict, and a log that cannot be read does not hide
-          # the inventory's.
-          rc=0
           if ! kubectl logs brownfield-load -n "$NS" >"${KOLLA_OUT}/load.log"; then
             echo "ERROR: the log of the load pod could not be read"
-            rc=1
           fi
-          python3 load.py evaluate --log "${KOLLA_OUT}/load.log" --summary "${KOLLA_OUT}/load.tsv" || rc=$?
 
-          # The Kolla-Ansible Keystone holds what it held before the adoption:
-          # the registration's rows are gone, the identity rows the
-          # ControlPlane imported are still there, and admin holds no
-          # application credential.
-          if diff "${KOLLA_OUT}/inventory-before.txt" "${KOLLA_OUT}/inventory-after.txt"; then
-            echo "OK: the Kolla-Ansible Keystone holds the rows it held before the adoption."
-          else
-            echo "ERROR: the Kolla-Ansible Keystone holds other rows than before the adoption (<: before, >: after)"
-            rc=1
+          # The step ends with the status of evaluate, 1 for a violation and 2
+          # for a log it cannot judge. The database move refuses writes for a
+          # while, so failed writes count only as the window they span.
+          rc=0
+          verdict="$(python3 load.py evaluate --log "${KOLLA_OUT}/load.log" --summary "${KOLLA_OUT}/load.tsv" \
+            --write-window-max 300 --acknowledged "${KOLLA_OUT}/acknowledged.txt" 2>&1)" || rc=$?
+          printf '%s\n' "$verdict"
+          window="$(sed -n 's/^write refusal window: \([0-9.]*\) s .*/\1/p' <<<"$verdict")"
+          [ -z "$window" ] || printf 'write-window\t%s\n' "$window" >>"${KOLLA_OUT}/migration.tsv"
+          [ "$rc" -le 1 ] || exit "$rc"
+
+          # Every write the load saw acknowledged is a row in the managed
+          # MariaDB. A violation above does not hide a lost write.
+          if [ ! -s "${KOLLA_OUT}/acknowledged.txt" ]; then
+            echo "ERROR: the load saw no write acknowledged"; exit 1
           fi
+          rows="$(target_sql "SELECT name FROM keystone.application_credential WHERE name LIKE 'load-write-%'")"
+          lost="$(LC_ALL=C comm -23 <(LC_ALL=C sort "${KOLLA_OUT}/acknowledged.txt") <(LC_ALL=C sort <<<"$rows"))"
+          if [ -n "$lost" ]; then
+            printf '%s\n' "$lost"
+            echo "ERROR: these acknowledged writes are no row in application_credential of kolla-mariadb"; exit 1
+          fi
+          echo "OK: every acknowledged write is a row in application_credential of kolla-mariadb."
           exit "$rc"
-    catch:
+  - name: verify
+    try:
     - script:
         shell: bash
         content: |
-          # Keep the load's log of a red run for the record.
+          set -euo pipefail
           NS=brownfield-kolla
           . ./lib.sh
-          keep_load_log
+          need_kolla_out
+
+          # The migration may add rows, such as admin's application credential,
+          # and takes none away.
+          capture_inventory "${KOLLA_OUT}/inventory-migrated.txt"
+          LC_ALL=C comm -13 "${KOLLA_OUT}/inventory-before.txt" "${KOLLA_OUT}/inventory-migrated.txt" \
+            >"${KOLLA_OUT}/inventory-added.txt"
+          missing="$(LC_ALL=C comm -23 "${KOLLA_OUT}/inventory-before.txt" "${KOLLA_OUT}/inventory-migrated.txt")"
+          if [ -n "$missing" ]; then
+            printf '%s\n' "$missing"
+            echo "ERROR: the migrated Keystone lacks these rows of inventory-before.txt"; exit 1
+          fi
+          echo "OK: the migrated Keystone holds every row of inventory-before.txt."
+
+          # The same access key with the same hash of the secret: the managed
+          # Keystone decrypts what the Kolla-Ansible Keystone wrote.
+          capture_ec2 "${KOLLA_OUT}/ec2-after.txt"
+          missing="$(LC_ALL=C comm -23 "${KOLLA_OUT}/ec2-before.txt" "${KOLLA_OUT}/ec2-after.txt")"
+          if [ -n "$missing" ]; then
+            printf 'before: %s\n' "$missing"
+            echo "ERROR: the EC2 credential of brownfield-user is gone"; exit 1
+          fi
+          echo "OK: brownfield-user keeps its EC2 credential."
+
+          # The reconfigure restarts HAProxy, so it runs after the load.
+          ../../hack/ci-kolla-migrate.sh persist
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          . ./lib.sh
+          need_kolla_out
+
+          # hack/ci-run-tempest.sh takes a directory relative to the repository
+          # and mounts it into the container of Tempest.
+          repo="$(cd ../.. && pwd -P)"
+          out="$(cd "${KOLLA_OUT}" && pwd -P)"
+          case "$out" in
+            "$repo"/*) ;;
+            *) echo "ERROR: KOLLA_OUT is ${out}, outside the repository ${repo}"; exit 1 ;;
+          esac
+          url=http://198.18.0.250:5000/v3
+          if ! curl -sf --max-time 10 -o /dev/null "$url"; then
+            echo "ERROR: ${url} is not reachable from the runner"; exit 1
+          fi
+          child="$(keystone_child)"
+
+          # The rendered tempest.conf holds the admin password, and KOLLA_OUT is
+          # uploaded, so the directory goes on every exit.
+          drop_config() { rm -rf "${out:?}/tempest/config"; }
+          trap drop_config EXIT
+          rc=0
+          SERVICE=keystone CONFIG_DIR=tests/e2e-brownfield-kolla/tempest NAMESPACE="$NS" \
+            ADMIN_SECRET=kolla-admin-password SERVICE_K8S_NAME="$child" \
+            TEMPEST_IMAGE=ghcr.io/c5c3/tempest:2026.1 TEMPEST_KEYSTONE_LEAK_CHECK=off \
+            OUTPUT_DIR="${out#"$repo"/}/tempest" ../../hack/ci-run-tempest.sh || rc=$?
+          drop_config
+
+          # No file of the record holds a password, a secret or a Fernet key of
+          # the run.
+          secrets="$(for name in kolla-admin-password kolla-fernet-keys kolla-keystone-db kolla-move-admin kolla-seed; do
+            kubectl get secret "$name" -n "$NS" -o json \
+              | jq -er '.data | del(.username) | .[] | @base64d' || exit 1
+          done)" || { echo "ERROR: the passwords to search for could not be read"; exit 1; }
+          found=0
+          files="$(grep -rlF -f <(printf '%s\n' "$secrets") "$out")" || found=$?
+          if [ -n "$files" ]; then
+            printf '%s\n' "$files"
+            echo "ERROR: these files of KOLLA_OUT hold a password or a secret"; exit 1
+          fi
+          [ "$found" -eq 1 ] || { echo "ERROR: the files of KOLLA_OUT could not be searched"; exit 1; }
+          [ "$rc" -eq 0 ] || echo "ERROR: Tempest failed against ${url}; see tempest/ of the record"
+          exit "$rc"
+  - name: teardown
+    try:
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          # K-ORC revokes its credential at the identity endpoint of the
+          # catalog. That is the VIP, whose HAProxy reaches the managed Keystone
+          # through the NodePort, so the NodePort goes last.
+          kubectl delete controlplane "$CP" -n "$NS" --wait=false
+          wait_gone controlplane "$CP" 600
+          kubectl delete service keystone-nodeport -n "$NS" --wait=false
+          wait_gone service keystone-nodeport 120

@@ -157,7 +157,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-brownfield-kolla-record
-          path: _output/brownfield-kolla/
+          # The rendered tempest.conf holds the admin password. The suite
+          # removes it, but not when the runner kills the step.
+          path: |
+            _output/brownfield-kolla/
+            !_output/brownfield-kolla/tempest/config/tempest.conf
           retention-days: 14
       - name: Upload JUnit report
         if: always()
