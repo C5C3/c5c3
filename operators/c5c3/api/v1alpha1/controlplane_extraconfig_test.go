@@ -1090,6 +1090,40 @@ func TestValidateCreate_ReportsValidationBoundOverride(t *testing.T) {
 	}
 }
 
+// TestValidateCreate_ReportsBarbicanStoreTimeoutOverride pins that the bound of
+// Barbican's requests to its secret store is an operator-computed key of the
+// Barbican child: raising it through the ControlPlane is admitted and reported
+// on both releases, while a misspelled key stays an unknown option.
+func TestValidateCreate_ReportsBarbicanStoreTimeoutOverride(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+
+	for _, release := range []string{"2026.1", "2026.2"} {
+		t.Run(release, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := novaAndBarbicanControlPlane()
+			cp.Spec.OpenStackRelease = release
+			cp.Spec.Services.Barbican.ExtraConfig = map[string]map[string]string{
+				"vault_plugin": {"timeout": "45"},
+			}
+
+			warnings, err := w.ValidateCreate(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(warnings).To(ContainElement(And(
+				ContainSubstring("[vault_plugin] timeout overrides an operator-owned key (managed by operator-computed)"),
+				ContainSubstring("spec.services.barbican.extraConfig[vault_plugin][timeout]"),
+			)))
+
+			cp.Spec.Services.Barbican.ExtraConfig = map[string]map[string]string{
+				"vault_plugin": {"timeouts": "45"},
+			}
+			_, err = w.ValidateCreate(context.Background(), cp)
+			g.Expect(err).To(HaveOccurred())
+			g.Expect(err.Error()).To(ContainSubstring("spec.services.barbican.extraConfig[vault_plugin][timeouts]"))
+			g.Expect(err.Error()).To(ContainSubstring("no such option in the barbican " + release + " option catalog"))
+		})
+	}
+}
+
 // TestValidateCreate_ReportsNovaOwnedKeyOutsideSiblingSections pins the default
 // branch of the sibling-section rule: an ordinary operator-owned key such as
 // [DEFAULT] debug belongs to no sibling block, so it is honored-but-reported, the
