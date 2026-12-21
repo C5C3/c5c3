@@ -5,14 +5,21 @@ quadrant: operator
 
 # Brownfield Kolla E2E Tests
 
-The suite `tests/e2e-brownfield-kolla/` runs phase 1 of the Keystone migration
-of [#1943](https://github.com/C5C3/c5c3/issues/1943) against a Keystone that
-Kolla-Ansible deployed. It seeds identity data, starts a continuous load against
-the address clients use, and adopts that Keystone with an External-mode
-`ControlPlane`. Through the adopted plane it registers a service, then removes
-the registration and the plane again. The load must record no failed request
-from start to end, and the Keystone must then hold the rows it held before the
-adoption.
+The suite `tests/e2e-brownfield-kolla/` runs the whole Keystone migration of
+[#1943](https://github.com/C5C3/c5c3/issues/1943) against a Keystone that
+Kolla-Ansible deployed. It seeds identity data, runs the preflight, prepares the
+deployment and starts a continuous load against the address clients use. It
+adopts that Keystone with an External-mode `ControlPlane`, registers a service,
+takes both away again and compares the rows. Then it adopts a second time and
+goes through all phases: the attach, the switch to Managed, the traffic, the key
+rotation, the catalog, the database and the cache. At the end the Kolla-Ansible
+Keystone, MariaDB and Memcached are gone or stopped while the load still runs.
+
+No login and no token check may fail from start to end. Writes may fail for at
+most 300 seconds, during the database move. Tempest then runs against the same
+address. [Migrate a Kolla-Ansible Keystone](../../guides/keystone/migrate-kolla-ansible-keystone.md)
+is the guide for the same steps and imports the suite's manifests and controller
+scripts.
 
 The External-mode suite of
 [ControlPlane E2E Test Suites](./controlplane-e2e-tests.md) adopts a Keystone
@@ -97,41 +104,83 @@ Chainsaw creates and deletes. Its scripts read `KOLLA_WORK` (default
 runs a script in the suite directory. No script prints a password, a secret or
 a token.
 
-| Step | What it does | Waits |
-| --- | --- | --- |
-| `seed` | Reads `KOLLA_VIP` and `KOLLA_ADMIN_PASSWORD` from `target.env` as data and fails when the file is missing, holds no password, or names a VIP other than 198.18.0.250. Generates three values with `openssl rand -hex 16` and creates the Secrets `kolla-seed` and `kolla-admin-password` from mode-600 files. Runs the Job `kolla-seed` (`00-seed-job.yaml`), then the Job `kolla-inventory` (`06-inventory-job.yaml`) into `KOLLA_OUT/inventory-before.txt` | each Job, 300 s |
-| `load-start` | Creates the ConfigMap `brownfield-load` from `load.py` and starts the pod `brownfield-load` (`01-load-pod.yaml`). Fails with the pod log when the pod ends first | `READY password`, `READY appcred` and `READY validate`, 120 s |
-| `adopt` | Applies the `ControlPlane` `controlplane-kolla` (`02-controlplane-kolla.yaml`). Asserts `InfrastructureReady`, `DBCredentialsReady`, `AdminPasswordReady` and `KeystoneReady` with reason `ExternallyManaged`; no MariaDB, Memcached, Keystone, Horizon or Deployment in the namespace; `KORCReady` with reason `ApplicationCredentialMinted` and `CatalogReady` with reason `CatalogImported`. Then five catalog imports, four of them resolved with an id: the identity Service, the Region `RegionOne` and the `public` and `internal` Endpoints. The `admin` Endpoint import stays unresolved, since Kolla-Ansible registers no `admin` endpoint. The Job `kolla-openstack-verify` (`03-openstack-verify-job.yaml`) lists the catalog with `k-orc-clouds-yaml` and must print the identity service | `Ready=True`, 900 s; the imports, 120 s; the Job, 300 s |
-| `register` | Applies the `KeystoneService` `nova` (`04-keystoneservice-nova.yaml`): a `compute` row with two endpoints and the account `nova` with the role `service`. The Job `nova-verify` (`05-nova-verify-job.yaml`) authenticates with the Secret `nova-credentials` and must show the `compute` service | `Ready=True`, 600 s; the Secret's password, 120 s; the Job, 300 s |
-| `teardown` | Deletes the `KeystoneService`, then the `ControlPlane`. The registration's rows leave Keystone through the admin credential, so the `KeystoneService` goes while the `ControlPlane` still holds it. The load keeps running. Then runs the Job `kolla-inventory` into `KOLLA_OUT/inventory-after.txt` | each object gone, 300 s; the Job, 300 s |
-| `load-verify` | Creates `/tmp/load.stop` in the load pod, writes the pod log to `KOLLA_OUT/load.log` and runs `python3 load.py evaluate --log "${KOLLA_OUT}/load.log" --summary "${KOLLA_OUT}/load.tsv"`. Then compares `inventory-after.txt` with `inventory-before.txt`. Fails when the pod log cannot be read, the evaluation fails or the files differ; the comparison runs in each case, so a difference in the rows leaves the load's verdict in `load.tsv` and an unreadable log leaves the rows that differ in the job log | `DONE`, 60 s |
+The steps `seed` to `readopt` are phase 1 with its way back, and `attach` to
+`remove` the later phases. The number is the order in which they run:
 
-The steps from `adopt` on carry a `catch` that writes the pod log to
-`KOLLA_OUT/load.log`, so a red run keeps the load's records. The scripts source
-their helpers from `lib.sh` in the suite directory. The order leaves room for
-#1952, which adds the later phases of the migration between `register` and
-`teardown`.
+| # | Step | What it does | Waits |
+| --- | --- | --- | --- |
+| 1 | `seed` | Reads `KOLLA_VIP` and `KOLLA_ADMIN_PASSWORD` from `target.env` as data and fails when the file is missing, holds no password, or names a VIP other than 198.18.0.250. Generates three values with `openssl rand -hex 16` and creates the Secrets `kolla-seed` and `kolla-admin-password` from mode-600 files. Runs the Job `kolla-seed` (`00-seed-job.yaml`), then the Job `kolla-inventory` (`06-inventory-job.yaml`) into `inventory-before.txt` | each Job, 300 s |
+| 2 | `prepare` | Runs `hack/ci-kolla-migrate.sh preflight` and `prepare`, everything that restarts a container of Kolla-Ansible. Lists the EC2 credential into `ec2-before.txt` and creates the Secrets `kolla-keystone-db` and `kolla-move-admin` | the Job, 300 s |
+| 3 | `load-start` | Creates the ConfigMap `brownfield-load` from `load.py` and starts the pod `brownfield-load` (`01-load-pod.yaml`) with `--write-stream`. Fails with the pod log when the pod ends first | `READY` of the four streams, 120 s |
+| 4 | `adopt` | Applies the `ControlPlane` `controlplane-kolla` (`02-controlplane-kolla.yaml`). Asserts `InfrastructureReady`, `DBCredentialsReady`, `AdminPasswordReady` and `KeystoneReady` with reason `ExternallyManaged`; no MariaDB, Memcached, Keystone, Horizon or Deployment in the namespace; `KORCReady` with reason `ApplicationCredentialMinted` and `CatalogReady` with reason `CatalogImported`. Then five catalog imports, four of them resolved with an id: the identity Service, the Region `RegionOne` and the `public` and `internal` Endpoints. The `admin` Endpoint import stays unresolved, since Kolla-Ansible registers no `admin` endpoint. The Job `kolla-openstack-verify` (`03-openstack-verify-job.yaml`) lists the catalog with `k-orc-clouds-yaml` and must print the identity service | `Ready=True`, 900 s; the imports, 120 s; the Job, 300 s |
+| 5 | `register` | Applies the `KeystoneService` `nova` (`04-keystoneservice-nova.yaml`): a `compute` row with two endpoints and the account `nova` with the role `service`. The Job `nova-verify` (`05-nova-verify-job.yaml`) authenticates with the Secret `nova-credentials` and must show the `compute` service | `Ready=True`, 600 s; the Secret's password, 120 s; the Job, 300 s |
+| 6 | `exit` | Deletes the `KeystoneService`, then the `ControlPlane`. The registration's rows leave Keystone through the admin credential, so the `KeystoneService` goes while the `ControlPlane` still holds it. Writes `inventory-exit.txt` and fails when it differs from `inventory-before.txt` | each object gone, 300 s; the Job, 300 s |
+| 7 | `readopt` | Repeats `adopt` with the same assertions | as `adopt` |
+| 8 | `attach` | Runs `hack/ci-kolla-migrate.sh export-keys` and creates the Secret `kolla-fernet-keys`, which must hold three keys. Applies `07-controlplane-kolla-attach.yaml` with the database at 198.18.0.10:3306 and the cache at 198.18.0.10:11211 | `AdoptionReady=True/AttachValidated`, 600 s |
+| 9 | `takeover` | Merges the preflight's `controlplane-fragment.yaml` into `08-controlplane-kolla-managed.yaml` with `kubectl patch --local` and applies the result. Asserts `BootstrapReady` with reason `BootstrapSkipped` and the key rotation `Paused` on the Keystone child. Issues a token at the Kolla-Ansible Keystone and validates it at the child's Service, and the reverse | `Ready=True` at the new generation, 900 s; `AdoptionReady` with reason `KeyRotationPaused` and `CatalogReady` with reason `CatalogImported`, 300 s each; the five imports with their former ids, 60 s |
+| 10 | `traffic` | Creates the Service `keystone-nodeport` (`10-keystone-nodeport.yaml`) and runs `hack/ci-kolla-migrate.sh traffic`. Then it runs `traffic-back`, the way back of the guide, and `traffic` again, all under the load | a ready endpoint, 120 s; the script's own waits |
+| 11 | `release` | Patches the ControlPlane with `11-release.yaml` while the Kolla-Ansible Keystone still runs, so the operator's stop check has to name 198.18.0.10:5000 first. Then runs `hack/ci-kolla-migrate.sh stop-keystone`. At the end `admin` gets a token at the VIP with the password Kolla-Ansible set | the message `still accepts connections`, 300 s; `status.adoption.existingKeystoneStoppedAt`, 300 s; the two rotation CronJobs, 120 s; `AdoptionReady=True/KeyRotationReleased`, 600 s; `status.adoption.adminPasswordInOpenBao`, 300 s |
+| 12 | `catalog` | Patches with `12-catalog.yaml`. The managed identity service and its two endpoints must carry the ids of `inventory-before.txt`, and `status.catalog.imports` must be empty | `CatalogReady=True/CatalogRegistered`, 600 s; `AdoptionReady` at the new generation, 300 s |
+| 13 | `database-move` | Patches with `13-database-move.yaml` (`Replication`, `cutover: Hold`, one replica, 512 MiB), onboards the database tenant in OpenBao, then patches with `14-database-cutover.yaml`. Compares both databases with `CHECKSUM TABLE` into `dbcompare.tsv` and fails on a table whose checksums differ | `InfrastructureReady`, 600 s; the MariaDB, 120 s; `ReadyForCutover`, 900 s; `Completed`, 1200 s |
+| 14 | `cache-move` | Patches with `15-cache-move.yaml` | `AdoptionReady` at the last generation, 300 s; `Ready=True` at the new one, 900 s; the child on `kolla-memcached`, 300 s |
+| 15 | `remove` | Runs `hack/ci-kolla-migrate.sh remove`, then requires an `ok` record of each stream that is newer than the removal | 60 s of load |
+| 16 | `load-verify` | Creates `/tmp/load.stop` in the load pod, writes the pod log to `load.log` and runs `load.py evaluate` with `--write-window-max 300`. Fails when the evaluation fails, or when an acknowledged write is no row of `application_credential` in the managed MariaDB. The second check runs also after a failed evaluation | `DONE`, 60 s |
+| 17 | `verify` | Fails when a row of `inventory-before.txt` is missing in `inventory-migrated.txt`, or when `ec2-after.txt` lacks the EC2 credential. Runs `hack/ci-kolla-migrate.sh persist`, then Tempest's `tempest.api.identity` against `http://198.18.0.250:5000/v3` through `hack/ci-run-tempest.sh`. Ends with a search of `KOLLA_OUT` for the passwords, the secrets and the Fernet keys of the run | each Job, 300 s |
+| 18 | `teardown` | Deletes the `ControlPlane`, then the Service `keystone-nodeport`, through which K-ORC still reaches Keystone when it revokes its credential | 600 s; 120 s |
+
+Chainsaw stops a script after 30 minutes. The waits of one script add up to
+1620 s at most, so a wait that expires reports its own `ERROR:` line. The step
+`database-move` is split into two scripts for that reason.
+
+The `catch` of the Test writes the pod log to `load.log` when a step fails, so a
+red run keeps the load's records. Before `load-start` there is no log, and the
+`catch` only prints a warning. The steps of the migration append their seconds to
+`migration.tsv`. The scripts source their
+helpers from `lib.sh` in the suite directory.
 
 ### Inventory
 
 The Job `kolla-inventory` logs in as Kolla-Ansible's `admin` with its password
 and lists every service, endpoint, region, user, project, domain and role of
 the Keystone, and the application credentials of `admin`, one row per line with
-the ids the client prints. The `seed` step writes these rows, sorted, to
-`inventory-before.txt`, and the `teardown` step to `inventory-after.txt`. Equal
-files show that the registration took its rows back out, that the deletion of
-the `ControlPlane` left the identity rows it imported in place, that the
-application credential it minted for `admin` is gone, and that `admin` still
-gets a token with its password. On a difference the `load-verify` step prints
-the rows that differ, `<` for before and `>` for after, and fails after it has
-judged the load.
+the ids the client prints. The suite runs it three times and writes the rows,
+sorted, into `KOLLA_OUT`:
+
+| File | Written by | Must |
+| --- | --- | --- |
+| `inventory-before.txt` | `seed` | hold at least one row |
+| `inventory-exit.txt` | `exit` | equal `inventory-before.txt` |
+| `inventory-migrated.txt` | `verify` | hold every row of `inventory-before.txt` |
+
+Equal files after `exit` show that the registration took its rows back out, that
+the deletion of the `ControlPlane` left the identity rows it imported in place,
+that the application credential it minted for `admin` is gone, and that `admin`
+still gets a token with its password. On a difference the step prints the rows
+that differ, `<` for before and `>` for after.
+
+The migration adds rows, such as the application credential of `admin`, and
+`verify` lists them in `inventory-added.txt`. A row that is missing fails the step.
+
+The Job `kolla-ec2-read` (`09-ec2-read-job.yaml`) lists the EC2 credentials of
+`brownfield-user` with a hash of each secret, into `ec2-before.txt` before the
+migration and `ec2-after.txt` after it. Equal rows show that the managed Keystone
+decrypts what the Kolla-Ansible Keystone encrypted.
+
+### Database comparison
+
+After the cutover, `database-move` reads `CHECKSUM TABLE` of every table of
+`keystone` in the Kolla-Ansible MariaDB, whose account can no longer write, and in
+the managed MariaDB. It writes one row `<table><TAB><source><TAB><target>` per
+table to `dbcompare.tsv`. The tables `application_credential` and
+`application_credential_role` are left out, because the load's writes go on in
+the managed MariaDB alone; `load-verify` checks those by the acknowledged names.
 
 ### Seeded data
 
 The Job `kolla-seed` runs on `ghcr.io/c5c3/tempest:2026.1` against
 `http://198.18.0.250:5000/v3`. Every password and the application credential's
 secret reach it through `secretKeyRef`. It creates the kinds #1946 lists for its
-fixture, so #1952 can read them back after the migration:
+fixture, and `verify` reads them back after the migration:
 
 | Kind | Created as | Object |
 | --- | --- | --- |
@@ -153,7 +202,7 @@ each kind back and exits 1, naming the kind, when one is missing.
 `load.py run` runs in the pod `brownfield-load` on the Tempest image, with the
 standard library only. It runs three streams, one thread each, one request per
 second with a 15 s timeout, until `/tmp/load.stop` exists, and a fourth with
-`--write-stream`:
+`--write-stream`, which the suite sets:
 
 | Stream | Request | Ok when |
 | --- | --- | --- |
@@ -168,10 +217,10 @@ token issued before the adoption. Kolla-Ansible's token lifetime of 86400 s
 outlasts the job. The password and the secret come from `LOAD_PASSWORD` and
 `LOAD_APP_CREDENTIAL_SECRET`; without either, `run` exits 2 before any request.
 
-The `write` stream runs only in the database move of the External Keystone
-suite (Block 12 in [ControlPlane E2E Tests](./controlplane-e2e-tests.md)), which
-measures with it how long Keystone refuses writes. This suite does not start it.
-Before its first create, and again after a create answered 401, the stream
+The `write` stream measures how long Keystone refuses writes during the database
+move. The database move of the External Keystone suite (Block 12 in
+[ControlPlane E2E Tests](./controlplane-e2e-tests.md)) runs it as well. Before its
+first create, and again after a create answered 401, the stream
 issues a token with the password (op `issue`) and takes the user id from the
 token's body. `n` counts every attempt, so each create asks for a new name. The
 ok record of a create carries that name in `msg`; the secret of the new
@@ -213,8 +262,9 @@ it, the log must hold a `write` record and the window must not exceed the bound;
 failed `write` records inside it pass and are no `offending:` lines. A bound
 below 0 exits 2, and so does a `write` record without a number in `t` and `ms`
 or a string in `msg`. `--acknowledged <file>` writes the name of every ok
-create, one per line, even when the evaluation fails. Logs of the three streams
-read as before.
+create, one per line, even when the evaluation fails. This suite passes
+`--write-window-max 300`, writes the names to `acknowledged.txt` and appends the
+measured window to `migration.tsv` as the row `write-window`.
 
 `tests/unit/ci/brownfield_kolla_load.bats` runs both commands against a stub
 Keystone on 127.0.0.1, and `tests/unit/ci/brownfield_kolla_suite.bats` checks
@@ -228,20 +278,22 @@ under `ci:full`; [e2e-brownfield-kolla](../ci-cd/ci-workflow.md#e2e-brownfield-k
 lists its steps. It creates the kind cluster, audits the runner, deploys K-ORC,
 the ControlPlane operators and Kolla-Ansible, probes reachability and runs the
 suite. Whatever the suite returns, the job then sweeps the test bed, audits the
-runner again and writes the record. It sets `continue-on-error: true`, so a red
-run does not fail the pull request, and a reviewer reads its result before the
-merge.
+runner again and writes the record. The job may take 120 minutes. It sets
+`continue-on-error: true`, so a red run does not fail the pull request, and a
+reviewer reads its result before the merge.
 
 The job uploads two artifacts, each kept for 14 days:
 
 | Artifact | Content |
 | --- | --- |
-| `e2e-brownfield-kolla-record` | The directory `KOLLA_OUT`: `record.md`, the files the record reads, `load.log` with every record of the load, `load.tsv`, and `inventory-before.txt` and `inventory-after.txt` |
+| `e2e-brownfield-kolla-record` | The directory `KOLLA_OUT`: `record.md` and the files it reads, `migration.tsv` and `dbcompare.tsv` among them; `load.log` with every record of the load; `acknowledged.txt`; the four `inventory-*.txt` files; `ec2-before.txt` and `ec2-after.txt`; `preflight/` with the bundle and the report of the preflight; `tempest/` with Tempest's results |
 | `e2e-brownfield-kolla-junit-report` | Chainsaw's JUnit report from `_output/reports/` |
 
-`record.md` also goes into the step summary of the job. `target.env`, which
-holds the admin password, stays in `KOLLA_WORK` under `RUNNER_TEMP` and never
-reaches an artifact.
+`record.md` also goes into the step summary of the job. `target.env`, the
+database credentials and the Fernet keys stay in `KOLLA_WORK` under
+`RUNNER_TEMP` and never reach an artifact. The preflight redacts what it
+collects. `verify` deletes the rendered `tempest.conf`, which holds the admin
+password, and the upload leaves the file out in case the runner killed the step.
 
 ### A red night
 
@@ -256,15 +308,30 @@ and the chaos report files that night. Read a red night in this order:
    that failed in the Timings section of the record, and a failed
    `Probe reachability` the direction that failed in its Reachability section.
    A failed `Secure disk space` prints the free disk it found in the job log.
-2. A failed `Run the suite`: the JUnit report names the step of the suite. When
-   `load-verify` failed, the Load section counts the failed records per stream,
-   and `load.log` in `e2e-brownfield-kolla-record` holds every record.
-   `python3 tests/e2e-brownfield-kolla/load.py evaluate --log load.log` prints
-   the `FAIL:` lines and the first ten failed records again. The `t` field of a
-   record is a Unix time, which places the failure against the steps of the
-   job log. When `load-verify` failed on the inventory, the rows its log prints,
-   and `inventory-before.txt` and `inventory-after.txt` in the record, show
-   what the teardown left in Kolla-Ansible's Keystone or took out of it.
+2. A failed `Run the suite`: the JUnit report names the step of the suite, and
+   the last row of the Migration section is the last step of the migration that
+   completed, or `write-window` once `load-verify` judged the load. The step's
+   log ends with an `ERROR:` line that names the wait or the comparison
+   that failed. A wait on a condition of the `ControlPlane` prints all conditions
+   before it.
+   - `prepare`: `preflight/report/report.json` holds each finding of the
+     preflight. A `stop` ends the step with exit 1.
+   - `database-move`: the line `status.adoption.databaseMove:` in the job log
+     shows how far the move came, with the time of the freeze and of the switch.
+     A comparison that failed prints the tables whose checksums differ.
+   - `load-verify`: the Load section counts the failed records per stream, and
+     `load.log` holds every record. The `t` field of a record is a Unix time,
+     which places the failure against the steps of the job log. This prints the
+     `FAIL:` lines and the first ten failed records again:
+
+     ```bash
+     python3 tests/e2e-brownfield-kolla/load.py evaluate --log load.log \
+       --write-window-max 300
+     ```
+
+   - `exit` and `verify`: the step prints the rows that differ, and the
+     `inventory-*.txt` files hold all of them. `tempest/` has the results of
+     Tempest.
 3. A failed `Audit the runner`: the Residue section lists what the sweep left.
    The next kind cluster on that runner sweeps it again.
 4. A change in Kolla's images: `images.tsv` lists the digest of each image the
@@ -273,12 +340,15 @@ and the chaos report files that night. Read a red night in this order:
 
 ## Scripts
 
-The four scripts `hack/ci-kolla-*.sh` source `hack/ci-kolla-common.sh`, which
+The five scripts `hack/ci-kolla-*.sh` source `hack/ci-kolla-common.sh`, which
 holds the names of the test bed's Docker objects, the label
 `cobaltcore.brownfield-kolla=true` every one of them carries, the defaults of
-`KOLLA_WORK` and `KIND_CLUSTER`, and the prefix `KOLLA_HOST_ROOT` the tests put
-in front of every host path. The scripts write into `KOLLA_OUT`. They exit 0 when done, 1 on a failure and 2 on a usage error, and
-each failure prints an `::error::` annotation; the record script never exits 1.
+`KOLLA_WORK` and `KIND_CLUSTER`, the functions that run a command, Docker or
+`kolla-ansible` in the target, and the prefix `KOLLA_HOST_ROOT` the tests put in
+front of every host path. The scripts write into `KOLLA_OUT`. They exit 0 when
+done, 1 on a failure and 2 on a usage error. Each failure prints an `::error::`
+annotation, or `ERROR:` in the script the suite calls; the record script never
+exits 1.
 Their tests live under `tests/unit/hack/ci_kolla_*.bats` and fake Docker and
 kubectl; in the tests of the deploy and the sweep, a call to sudo, `ip`, `sysctl`
 or `apt-get` fails the test.
@@ -358,12 +428,51 @@ probe fails on any row that is not `ok`.
 | `KIND_CLUSTER` | `cobaltcore` | kind cluster |
 | `WAIT_TIMEOUT` | `180s` | Wait for the probe pods |
 
+### hack/ci-kolla-migrate.sh
+
+`hack/ci-kolla-migrate.sh <subcommand>` runs the Kolla-Ansible side of the
+migration in the target. The suite calls it and makes no Docker call of its own.
+The commands an operator runs on a controller are the files of
+`tests/e2e-brownfield-kolla/kolla/`, which the
+[guide](../../guides/keystone/migrate-kolla-ansible-keystone.md) shows. The script
+copies them to `/opt/brownfield-kolla/kolla` in the target and runs them there.
+
+| Subcommand | Called by | What it does |
+| --- | --- | --- |
+| `preflight` | `prepare` | Runs `kolla/preflight.sh` in the target, copies the bundle to `KOLLA_OUT/preflight/bundle` and runs `keystone-preflight.py report --release 2026.1` into `KOLLA_OUT/preflight/report`. Returns the exit code of `report` |
+| `prepare` | `prepare` | Installs `kolla/galera.cnf`, sets `haproxy_socket_level_admin`, runs `kolla/haproxy-override.sh` and `kolla-ansible reconfigure --tags mariadb,loadbalancer`. Fails when the rendered `keystone.cfg` differs from the override, when HAProxy's socket does not answer or when an option of MariaDB is not `ON`. Creates the account `c5c3_move` with `kolla/move-account.sh` and writes the credentials of both database accounts to `KOLLA_WORK`. Rotates the Fernet keys once when there are fewer than three |
+| `export-keys` | `attach` | Runs `kolla/export-keys.sh`, which stops the rotation first, and brings the keys to `KOLLA_WORK/fernet-keys` |
+| `traffic` | `traffic` | Waits 60 s at most until the target reaches the NodePort, runs `kolla/traffic-move.sh`, then watches HAProxy for 30 s: `cobaltcore` must take new sessions and no other server may |
+| `traffic-back` | `traffic` | Runs `kolla/traffic-move.sh back`, then watches HAProxy for 30 s: the Kolla-Ansible servers must take new sessions and `cobaltcore` may not |
+| `stop-keystone` | `release` | Runs `kolla/stop-keystone.sh` |
+| `remove` | `remove` | Runs `kolla/remove-keystone.sh` and `kolla/stop-backing-services.sh`, then checks the containers and volumes that are left |
+| `persist` | `verify` | Runs `kolla/haproxy-persist.sh`, takes `haproxy_socket_level_admin` out of `globals.yml` and runs `kolla-ansible reconfigure --tags loadbalancer`. Requests a token at the VIP for up to 120 s, since the run restarts HAProxy, and fails when the target still has a container whose name starts with `keystone` |
+
+A deployment that never rotated its Fernet keys has two of them, and one that
+rotated has three, the most the import takes. `prepare` rotates the fresh
+deployment once, so every night imports the full set.
+
+It exits 0 when done, 1 when an action failed, and 2 on a usage or input error.
+Each failure is one line `ERROR: <message>` on stderr. It prints no password and
+no key: passwords reach the target through the environment, and every file with a
+secret has mode 600 in a directory of mode 700. It reads `KOLLA_VIP`,
+`KOLLA_API_ADDRESS` and `KOLLA_ADMIN_PASSWORD` from `KOLLA_WORK/target.env` as
+data.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `KOLLA_OUT` | `_output/brownfield-kolla` | Measurement directory |
+| `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/brownfield-kolla` | Working directory that holds `target.env`; takes the credentials and the keys |
+| `KIND_CLUSTER` | `cobaltcore` | kind cluster whose node serves the NodePort |
+
 ### hack/ci-kolla-record.sh
 
 `hack/ci-kolla-record.sh` takes no argument and writes `KOLLA_OUT/record.md` from
 the files below, with the headings Environment, Timings, Disk, Images and
-volumes, Memory, Reachability, Load and Residue. Load renders `load.tsv` as a
-table `Stream | ok | failed`, and Residue renders `audit-final.txt`. A missing
+volumes, Memory, Reachability, Load, Migration, Database comparison and Residue.
+Load renders `load.tsv` as a table `Stream | ok | failed`, Migration
+`migration.tsv` as `Step | Seconds`, Database comparison `dbcompare.tsv` as
+`Table | Source | Target`, and Residue renders `audit-final.txt`. A missing
 file renders as `not measured`, and the script exits 0 with whatever it finds, so
 a red run still uploads a record. Its one variable is `KOLLA_OUT`, with the same
 default as above.
@@ -378,9 +487,11 @@ default as above.
 | `audit-final.txt` | sweep `--audit` | the audit after the last sweep |
 | `reach.tsv` | probe `reach` | `<direction><TAB><target><TAB><address><TAB><ok or fail><TAB><detail>` |
 | `load.tsv` | `load.py evaluate` of the suite | `<stream><TAB><ok><TAB><failed>` per stream of the load |
+| `migration.tsv` | the suite | `<step><TAB><seconds>` per step of the migration, and the row `write-window` with the seconds in which Keystone refused writes |
+| `dbcompare.tsv` | the step `database-move` | `<table><TAB><source><TAB><target>`, the checksums of each compared table |
 
-The record counts the last row of each name in `timings.tsv` and `disk.tsv`, so
-a repeated phase shows once.
+The record counts the last row of each name in `timings.tsv`, `disk.tsv` and
+`migration.tsv`, so a repeated phase shows once.
 
 ## What stays on a runner
 

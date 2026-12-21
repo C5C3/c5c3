@@ -73,7 +73,8 @@ The commands `collect` runs in the container, all of them reads:
    missing directory.
 
 `--fernet-crontab` and `--httpd-conf` name files on the host. Kolla-Ansible
-renders them as `/etc/kolla/keystone-fernet/crontab` and
+renders the crontab as `/etc/kolla/keystone-fernet/crontab` and, only when a
+federated identity provider is configured, the Apache file as
 `/etc/kolla/keystone-httpd/httpd-keystone.conf`. Without the crontab the
 report cannot derive the rotation interval; without the Apache file it cannot
 map the OpenID Connect directives.
@@ -88,9 +89,15 @@ Run `collect` on each controller, with the variables of Kolla-Ansible's
 python3 keystone-preflight.py collect \
   --exec 'docker exec -i keystone' \
   --out "$HOME/keystone-preflight/$(hostname)" \
-  --fernet-crontab /etc/kolla/keystone-fernet/crontab \
-  --httpd-conf /etc/kolla/keystone-httpd/httpd-keystone.conf
+  --fernet-crontab /etc/kolla/keystone-fernet/crontab
 ```
+
+Where `/etc/kolla/keystone-httpd/httpd-keystone.conf` exists, pass it with
+`--httpd-conf` as well. A missing file ends `collect` with exit 2. The script
+`tests/e2e-brownfield-kolla/kolla/preflight.sh` makes that choice itself; the
+guide
+[Migrate a Kolla-Ansible Keystone](../../guides/keystone/migrate-kolla-ansible-keystone.md)
+uses it.
 
 With Podman as the container engine, the prefix is
 `--exec 'podman exec -i keystone'`. A user who may run the engine only
@@ -488,3 +495,7 @@ content is printed or written.
   run of `tests/e2e/c5c3/external-keystone/09-controlplane-preflight-base.yaml`
   merged with the fragment. See
   [ControlPlane E2E Tests](../testing/controlplane-e2e-tests.md#external-keystone).
+- The step `prepare` of the suite `tests/e2e-brownfield-kolla/` runs `collect`
+  and `report` against a Keystone that Kolla-Ansible deployed, and the step
+  `takeover` applies the switch to Managed with the fragment merged in. See
+  [Brownfield Kolla E2E Tests](../testing/brownfield-kolla-e2e-tests.md#hack-ci-kolla-migrate-sh).
