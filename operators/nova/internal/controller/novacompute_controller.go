@@ -192,8 +192,13 @@ type NovaComputeReconciler struct {
 
 	// HTTPClient is the Keystone and Nova client seam. Production leaves it nil:
 	// a placed Nova is then reached through its cluster's service proxy and a
-	// local one with http.DefaultClient. Tests inject computeapitest.Fake.
+	// local one with localNovaClient. Tests inject computeapitest.Fake.
 	HTTPClient healthcheck.HTTPDoer
+
+	// TrustClients holds, per NovaCompute CR, the HTTP client that trusts the
+	// bundle spec.trustBundleSecretRef of its Nova names. The zero value is ready
+	// to use.
+	TrustClients commontls.ClientCache
 
 	// vpaAvailable is set during SetupWithManager from the management
 	// cluster's RESTMapper and reports whether it serves the
@@ -473,6 +478,7 @@ func (r *NovaComputeReconciler) reconcileDelete(ctx context.Context, cr *novav1a
 	if outcome == commonreconcile.FinalizerConflict {
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
 	}
+	r.TrustClients.Forget(client.ObjectKeyFromObject(cr))
 	return ctrl.Result{}, nil
 }
 
