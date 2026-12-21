@@ -214,6 +214,22 @@ rules:
       - update
       - patch
       - delete
+  # cert-manager.io - issuers
+  # The Issuer that signs with the copy of the ControlPlane's internal CA in this
+  # namespace. The c5c3-operator also reads an Issuer that
+  # spec.certificateAuthority.issuerRef names.
+  - apiGroups:
+      - cert-manager.io
+    resources:
+      - issuers
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - update
+      - patch
+      - delete
   # external-secrets.io - externalsecrets, pushsecrets, secretstores
   # The ExternalSecrets that sync credentials in, the PushSecrets that back
   # rotated key material up, and the per-tenant SecretStore the ControlPlane
