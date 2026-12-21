@@ -46,6 +46,7 @@ see [Target Clusters](../target-clusters.md).
 | `verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the agent DaemonSet (`{name}-metadata-agent`) into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `logging` | [`*LoggingSpec`](../keystone/keystone-crd.md#loggingspec) | no | `text` / `INFO` / `debug: false` | oslo.log derivation: `format` (`text` or `json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
 | `bgp` | `*NeutronMetadataAgentBGPSpec` (an empty object) | no | `nil` | Switches the DaemonSet to `neutron-ovn-agent` with the `metadata` and `ovn-bgp` extensions. The presence of the block is the switch. Admitted from OpenStack 2026.2 on, and resolved only next to an `OVNChassis` whose `spec.fabric.providerPhysicalNetwork` is set. See [BGP](#bgp) |
+| `trustBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil` (the bundle a ControlPlane delivers, or the trust stores of the image) | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the agent's namespace on the cluster its pods run on. Both containers mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file. A changed bundle rolls the pods. See [The trust bundle](#the-trust-bundle) |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | The registered target cluster the DaemonSet, the config ConfigMaps and the transport-URL Secret are created on. The CR itself, its status and its finalizer stay on the management cluster. Immutable, enforced by two CEL transition rules and by the webhook. It has to name the same cluster the referenced `OVNChassis` names. The chassis's `OVNCentral` may project onto another cluster, which then has to publish its Southbound database with `externallyReachable` |
 | `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for `neutron_ovn_metadata_agent.ini` options with no dedicated field, or for `ovn_agent.ini` while `spec.bgp` is set. The render-time merge is `operator defaults < extraConfig`, so a user value wins. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the ten keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator |
 
@@ -70,7 +71,7 @@ shared secret both sides carry.
 | `port` | `int32` (Minimum=1, Maximum=65535) | no | `8775`, filled by the defaulting webhook | The port the Nova metadata API listens on, rendered as `[DEFAULT] nova_metadata_port`. 8775 is `nova-api-metadata`'s own default |
 | `protocol` | `string` (Enum=`http`;`https`) | no | `http`, filled by the defaulting webhook | The scheme the agent forwards the instance's request with. `https` is rendered as `[DEFAULT] nova_metadata_protocol`; `http` is `nova_metadata_protocol`'s own default and omits the key, so the webhook filling it into an agent stored before the field existed does not change that agent's config and roll its DaemonSet. `http` is what an agent reaching a co-located metadata API uses. A compute cluster reached through the gateway is addressed over TLS, so an agent proxying to one sets `https` |
 | `sharedSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil`; `key` webhook-defaulted to `shared_secret` | The Secret holding the value the agent signs forwarded requests with. Nova rejects an unsigned request when it carries a secret of its own, so the two values have to match. The value reaches the process as `OS_DEFAULT__METADATA_PROXY_SHARED_SECRET` and never enters the rendered ConfigMap; its digest rides the pod template as `neutron.c5c3.io/metadata-secret-hash`, so a changed value rolls the pods. The Secret a ControlPlane generates for its compute service (`{controlplane.Name}-nova-metadata-secret`) carries the value under `shared_secret`, so naming that Secret alone is enough. An agent on a compute cluster names the copy the ControlPlane delivers there instead, `{controlplane.Name}-nova-metadata-agent-secret` (see [On a compute cluster](#on-a-compute-cluster)) |
-| `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil`; `key` webhook-defaulted to `ca.crt` | A Secret in the agent's namespace, on the cluster its pods run on, holding the PEM bundle that signs the Nova metadata API's certificate: for an agent on a compute cluster, the issuer of the metadata Gateway listener's certificate. The operator mounts it into the agent container and renders its path as `[DEFAULT] auth_ca_cert = /etc/nova-metadata-ca/ca.crt`. Requires `protocol: https`. Without it, an `https` agent verifies the certificate against the image's default CA bundle |
+| `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil`; `key` webhook-defaulted to `ca.crt` | A Secret in the agent's namespace, on the cluster its pods run on, holding the PEM bundle that signs the Nova metadata API's certificate: for an agent on a compute cluster, the issuer of the metadata Gateway listener's certificate. The operator mounts it into the agent container and renders its path as `[DEFAULT] auth_ca_cert = /etc/nova-metadata-ca/ca.crt`. Requires `protocol: https`. Without it, an `https` agent verifies the certificate against the [trust bundle](#the-trust-bundle), or against the image's default CA bundle when it has none |
 
 #### The path of a request {#metadata-path}
 
@@ -169,10 +170,11 @@ is namespace-local, and so is that chassis's `centralRef`. For every cluster an
 agent there names `{controlplane.Name}-nova-metadata-agent-secret` on, the
 ControlPlane writes that Secret into the same namespace on that cluster (see
 [The generated metadata shared secret](../c5c3/controlplane-crd.md#the-generated-metadata-shared-secret)).
-It carries a single key, `shared_secret`, the value the compute contract carries
-as `metadata_proxy_shared_secret`, so neither the bus URL nor the service
-password of the contract reaches the privileged namespace. Beside the
-ControlPlane's ownership labels it carries
+It carries `shared_secret`, the value the compute contract carries as
+`metadata_proxy_shared_secret`, and `trust-bundle.crt`, the
+[trust bundle](#the-trust-bundle) of the contract while it has one. Neither the
+bus URL nor the service password of the contract reaches the privileged
+namespace. Beside the ControlPlane's ownership labels it carries
 `neutron.openstack.c5c3.io/metadata-shared-secret-mirror: "true"`
 (`MetadataSharedSecretMirrorLabel`). A local agent gets no copy; in the Nova
 namespace it names the generated Secret directly.
@@ -185,9 +187,53 @@ namespace on the same cluster names in `sharedSecretRef`, with a Normal
 label is left alone. An agent re-pointed at another Secret leaves its copy
 behind until the next agent teardown in that namespace on that cluster.
 
-The CA bundle is not delivered. The ControlPlane names only the Gateway's
-`parentRef` and hostname and does not manage its certificate, so the deployment
-places the bundle in the agent's namespace, for example with trust-manager.
+The CA bundle of the Gateway is not delivered. The ControlPlane names only the
+Gateway's `parentRef` and hostname and does not manage its certificate, so the
+deployment places the bundle in the agent's namespace, for example with
+trust-manager. A Gateway certificate that a CA of the delivered trust bundle
+signed needs no `caBundleSecretRef`.
+
+### The trust bundle
+
+The pods of an agent take their CA certificates from one of three places, in
+this order:
+
+1. The Secret `spec.trustBundleSecretRef` names. The field also wins on a
+   compute cluster.
+2. The key `trust-bundle.crt` of the Secret `spec.novaMetadata.sharedSecretRef`
+   names. A ControlPlane with a
+   [certificate authority](../c5c3/controlplane-crd.md#certificateauthorityspec)
+   writes its bundle under that key into the copy it delivers to a compute
+   cluster.
+3. The trust stores of the image.
+
+Which one applies depends on where the agent runs:
+
+| Agent | What to set |
+| --- | --- |
+| Without `spec.targetClusterRef`, in a namespace of the ControlPlane | `trustBundleSecretRef.name: {controlplane}-trust-bundle`. The ControlPlane sets the field on no agent, and it delivers no copy to a local one |
+| On a compute cluster | Nothing. The delivered copy carries the bundle |
+| Without `spec.targetClusterRef`, in a namespace whose service the ControlPlane places on a target cluster | Nothing here, because the ControlPlane writes the bundle of that namespace on the target only. Name the CA of the metadata API in `spec.novaMetadata.caBundleSecretRef` |
+
+```yaml
+spec:
+  trustBundleSecretRef:
+    name: controlplane-trust-bundle   # {controlplane.Name}-trust-bundle
+```
+
+What the containers get is what every service gets: the mount
+`/etc/c5c3/trust/ca-bundle.crt`, the two variables and the hash annotation; see
+[Trust bundle](../keystone/keystone-crd.md#trust-bundle). A changed bundle
+restarts the agent node by node.
+
+`spec.novaMetadata.caBundleSecretRef` renders `[DEFAULT] auth_ca_cert`, and the
+agent then verifies the Nova metadata API with that file alone. Without the
+field it verifies the API with the bundle.
+
+A bundle the field names and that is not there sets `SecretsReady=False` with
+the reason `WaitingForTrustBundle`. The delivered key is optional: a Secret
+without it, or with a value that `spec.trustBundleSecretRef` would wait on,
+means no bundle and no wait.
 
 ### Memory sizing
 
@@ -499,6 +545,7 @@ no workload opts in and reports `VPANotRequired`. The aggregate `Ready` is
 | `SecretsReady` | False | `WaitingForNovaSharedSecret` | The Secret named by `spec.novaMetadata.sharedSecretRef` is missing, or carries no value under the configured key. The message distinguishes a missing ExternalSecret from one that has not synced and from a Secret missing keys |
 | `SecretsReady` | False | `WaitingForNovaMetadataCA` | The Secret named by `spec.novaMetadata.caBundleSecretRef` is missing, or carries no value under the configured key, which the message names. It is gated after the shared secret. The Config and DaemonSet steps wait, so no pod is started with a volume that never mounts |
 | `SecretsReady` | False | `WaitingForMessagingCA` | The Secret named by `spec.messaging.tls.caBundleSecretRef` is missing on the cluster the pods run on, or carries no value under the configured key, which the message names. It is gated after the Nova metadata CA and before the transport URL is derived. The Config and DaemonSet steps wait, so the running pods keep their template and keep serving |
+| `SecretsReady` | False | `WaitingForTrustBundle` | The bundle `spec.trustBundleSecretRef` names is not there: the Secret does not exist, its key is absent or empty, or the key holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key. It is read after the credential gates and before the transport URL is derived. The running pods keep their template |
 | `SecretsReady` | False | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL |
 | `SecretsReady` | False | `ConfigError` | Rendering or pruning the config ConfigMap failed. Config artefacts gate the same downstream step as the credentials, so they share this condition and there is no separate one for them |
 | `DaemonSetReady` | True | `DaemonSetReady` | The DaemonSet runs a ready pod on every node it schedules. The message counts the nodes |
@@ -578,6 +625,9 @@ names. The Secret is read from the agent's namespace on the cluster its pods
 run on. The init container reads no config file and does not get this mount.
 The volume has no `subPath`, so a rotated bundle reaches the running pods
 without a rollout, and the pod template carries no digest of it.
+
+With a [trust bundle](#the-trust-bundle), both containers mount it read-only at
+`/etc/c5c3/trust`, mode `0444`, and the pod template carries its hash.
 
 Upgrading the operator changes the pod template of every agent whose CR sets
 `spec.messaging.tls`, so those DaemonSets replace their pods once, one node at
