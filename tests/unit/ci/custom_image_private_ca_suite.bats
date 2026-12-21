@@ -8,11 +8,11 @@
 # .github/workflows/custom-image.yaml runs:
 #   - the Test custom-image-private-ca runs alone in openstack, with a
 #     cleanup timeout of 12 minutes, and has the steps devstack, endpoint,
-#     refused, patch-image, rollout, proof and stores in that order; every
-#     script sets its own timeout; patch-image applies 00-patch-image.yaml,
-#     and its cleanup sets services.keystone.image back to unset and waits
-#     with wait_keystone_left; the rollout script waits with
-#     wait_keystone_rollout; both source the lib.sh of the
+#     refused, patch-image, rollout, proof, stores and own-environment in
+#     that order; every script sets its own timeout; patch-image applies
+#     00-patch-image.yaml, and its cleanup sets services.keystone.image back
+#     to unset and waits with wait_keystone_left; the rollout script waits
+#     with wait_keystone_rollout; both source the lib.sh of the
 #     constraint-override example;
 #   - the region "patch" of 00-patch-image.yaml is the one of the
 #     constraint-override example with the tag 2026.1-ca1;
@@ -22,7 +22,9 @@
 #     a memory limit, a readiness probe and the Recreate strategy, and its
 #     server exits on SIGTERM;
 #   - refused, proof and stores run clients.py against
-#     https://private-ca-endpoint.openstack.svc/ in controlplane-keystone;
+#     https://private-ca-endpoint.openstack.svc/ in controlplane-keystone
+#     with SSL_CERT_FILE and REQUESTS_CA_BUNDLE unset, and own-environment
+#     runs it with the environment of the pod;
 #   - against a stub kubectl, devstack refuses a cluster without the
 #     ControlPlane and a missing stand-in file; endpoint makes the Secret
 #     from the stand-in, applies it and the endpoint, restarts it, waits
@@ -33,7 +35,9 @@
 #     "unable to get local issuer certificate" lines; proof fails when one
 #     client is refused, on empty output and on a failed kubectl exec;
 #     stores fails when a knocked-out store refuses no client or the wrong
-#     one;
+#     one; own-environment skips on a pod without SSL_CERT_FILE, fails on
+#     another value of it and when a client is not refused, and passes on
+#     three refusals;
 #   - every script of the suite passes shellcheck.
 #
 # The checks read the Test with mikefarah yq; nothing here runs a cluster.
@@ -50,10 +54,14 @@ ENDPOINT_YAML="$SUITE/endpoint.yaml"
 CHANGED_IMAGE=localhost/keystone:2026.1-ca1
 URL=https://private-ca-endpoint.openstack.svc/
 EXEC="exec -n openstack deploy/controlplane-keystone -c keystone --"
+# The steps that test the stores of the image run without the two variables.
+UNSET="env -u SSL_CERT_FILE -u REQUESTS_CA_BUNDLE"
+TRUST_BUNDLE=/etc/c5c3/trust/ca-bundle.crt
 ISSUER="unable to get local issuer certificate"
 NOT_REFUSED="ERROR: the running image did not refuse the endpoint for its unknown CA; go back to the published image first:"
 NOT_TRUSTED="ERROR: controlplane-keystone does not trust the CA with every client:"
 NOT_DOCUMENTED="ERROR: the CA stores are not read as documented:"
+NOT_FROM_BUNDLE="ERROR: with its own environment, controlplane-keystone did not refuse the CA that is only in the image:"
 NO_CONNECTION="ERROR: private-ca-endpoint.openstack.svc:443 accepted no connection from controlplane-keystone within 60 s:"
 
 setup() {
@@ -115,7 +123,7 @@ count_calls() {
 # Tests: structure
 # ---------------------------------------------------------------------------
 
-@test "the Test runs alone and has the seven steps in order" {
+@test "the Test runs alone and has the eight steps in order" {
   local cleanup
   assert_eq "the Test" "custom-image-private-ca" "$(yq '.metadata.name' "$TEST_YAML")"
   assert_eq "in openstack" "openstack" "$(yq '.spec.namespace' "$TEST_YAML")"
@@ -127,7 +135,8 @@ refused
 patch-image
 rollout
 proof
-stores" "$(yq '.spec.steps[].name' "$TEST_YAML")"
+stores
+own-environment" "$(yq '.spec.steps[].name' "$TEST_YAML")"
   assert_eq "every script sets its own timeout" "" \
     "$(yq '.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | select(.script.timeout == null) | .script.content' "$TEST_YAML")"
   assert_eq "patch-image applies the patch the guide imports" "00-patch-image.yaml" \
@@ -192,13 +201,19 @@ tls private-ca-endpoint-tls" \
     'signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))'
 }
 
-@test "refused, proof and stores run clients.py against the endpoint in controlplane-keystone" {
-  local step
-  for step in refused proof stores; do
-    assert_contains "$step runs clients.py in the keystone container" "$(suite_script "$TEST_YAML" "$step" try)" \
+@test "every step runs clients.py against the endpoint, with the variables unset except in own-environment" {
+  local step script
+  for step in refused proof stores own-environment; do
+    script="$(suite_script "$TEST_YAML" "$step" try)"
+    assert_contains "$step runs clients.py in the keystone container" "$script" \
       "kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \\"
-    assert_contains "$step calls the endpoint" "$(suite_script "$TEST_YAML" "$step" try)" \
+    assert_contains "$step calls the endpoint" "$script" \
       "python -c \"\$(cat clients.py)\" $URL"
+    if [ "$step" = own-environment ]; then
+      assert_not_contains "$step keeps the environment of the pod" "$script" "env -u"
+    else
+      assert_contains "$step unsets the two variables" "$script" "$UNSET"
+    fi
   done
 }
 
@@ -284,11 +299,11 @@ delete secret private-ca-endpoint-tls -n openstack --ignore-not-found" "$(stub_c
 }
 
 # ---------------------------------------------------------------------------
-# Tests: refused, proof and stores
+# Tests: refused, proof, stores and own-environment
 # ---------------------------------------------------------------------------
 
 @test "refused fails on three 200 lines, a NameResolutionError and empty output" {
-  stub_on kubectl "$EXEC python -c *" --out "urllib 200
+  stub_on kubectl "$EXEC $UNSET python -c *" --out "urllib 200
 requests 200
 keystoneauth1 200"
   run_script refused try
@@ -296,14 +311,14 @@ keystoneauth1 200"
   assert_contains "three 200 lines: the message" "$output" "$NOT_REFUSED"
   assert_contains "three 200 lines: and the output" "$output" "keystoneauth1 200"
 
-  stub_on kubectl "$EXEC python -c *" --rc 1 --out "urllib refused: <urlopen error [Errno -2] Name or service not known>
+  stub_on kubectl "$EXEC $UNSET python -c *" --rc 1 --out "urllib refused: <urlopen error [Errno -2] Name or service not known>
 requests refused: HTTPSConnectionPool(host='private-ca-endpoint.openstack.svc', port=443): Max retries exceeded with url: / (Caused by NameResolutionError(\"Failed to resolve\"))
 keystoneauth1 refused: Unable to establish connection to $URL: NameResolutionError"
   run_script refused try
   assert_eq "a NameResolutionError: exit 1" 1 "$status"
   assert_contains "a NameResolutionError: the message" "$output" "$NOT_REFUSED"
 
-  stub_on kubectl "$EXEC python -c *" --rc 1 --err 'error: unable to upgrade connection: container not found ("keystone")'
+  stub_on kubectl "$EXEC $UNSET python -c *" --rc 1 --err 'error: unable to upgrade connection: container not found ("keystone")'
   run_script refused try
   assert_eq "empty output: exit 1" 1 "$status"
   assert_contains "empty output: the message" "$output" "$NOT_REFUSED"
@@ -311,7 +326,7 @@ keystoneauth1 refused: Unable to establish connection to $URL: NameResolutionErr
 }
 
 @test "refused passes on three refusals for the unknown CA" {
-  stub_on kubectl "$EXEC python -c *" --rc 1 --out "urllib refused: $ISSUER
+  stub_on kubectl "$EXEC $UNSET python -c *" --rc 1 --out "urllib refused: $ISSUER
 requests refused: $ISSUER
 keystoneauth1 refused: $ISSUER"
   run_script refused try
@@ -322,7 +337,7 @@ keystoneauth1 refused: $ISSUER"
 }
 
 @test "proof fails when one client is refused, on empty output and on a failed exec" {
-  stub_on kubectl "$EXEC python -c *" --rc 1 --out "urllib 200
+  stub_on kubectl "$EXEC $UNSET python -c *" --rc 1 --out "urllib 200
 requests refused: $ISSUER
 keystoneauth1 200"
   run_script proof try
@@ -330,12 +345,12 @@ keystoneauth1 200"
   assert_contains "one refused: the message" "$output" "$NOT_TRUSTED"
   assert_contains "one refused: and the output" "$output" "requests refused: $ISSUER"
 
-  stub_on kubectl "$EXEC python -c *" --out ''
+  stub_on kubectl "$EXEC $UNSET python -c *" --out ''
   run_script proof try
   assert_eq "empty output: exit 1" 1 "$status"
   assert_contains "empty output: the message" "$output" "$NOT_TRUSTED"
 
-  stub_on kubectl "$EXEC python -c *" --rc 1 --err 'error: unable to upgrade connection: container not found ("keystone")'
+  stub_on kubectl "$EXEC $UNSET python -c *" --rc 1 --err 'error: unable to upgrade connection: container not found ("keystone")'
   run_script proof try
   assert_eq "a failed exec: exit 1" 1 "$status"
   assert_contains "a failed exec: the message" "$output" "$NOT_TRUSTED"
@@ -343,7 +358,7 @@ keystoneauth1 200"
 }
 
 @test "proof passes on three 200 lines" {
-  stub_on kubectl "$EXEC python -c *" --out "urllib 200
+  stub_on kubectl "$EXEC $UNSET python -c *" --out "urllib 200
 requests 200
 keystoneauth1 200"
   run_script proof try
@@ -352,10 +367,10 @@ keystoneauth1 200"
 }
 
 @test "stores fails when a knocked-out store refuses no client or the wrong one" {
-  stub_on kubectl "$EXEC env REQUESTS_CA_BUNDLE=/dev/null python -c *" --rc 1 --out "urllib 200
+  stub_on kubectl "$EXEC $UNSET REQUESTS_CA_BUNDLE=/dev/null python -c *" --rc 1 --out "urllib 200
 requests refused: NO_CERTIFICATE_OR_CRL_FOUND
 keystoneauth1 refused: NO_CERTIFICATE_OR_CRL_FOUND"
-  stub_on kubectl "$EXEC env SSL_CERT_FILE=/dev/null python -c *" --out "urllib 200
+  stub_on kubectl "$EXEC $UNSET SSL_CERT_FILE=/dev/null python -c *" --out "urllib 200
 requests 200
 keystoneauth1 200"
   run_script stores try
@@ -364,10 +379,10 @@ keystoneauth1 200"
 with SSL_CERT_FILE=/dev/null, clients.py exited 0 and printed:
 urllib 200"
 
-  stub_on kubectl "$EXEC env SSL_CERT_FILE=/dev/null python -c *" --rc 1 --out "urllib refused: $ISSUER
+  stub_on kubectl "$EXEC $UNSET SSL_CERT_FILE=/dev/null python -c *" --rc 1 --out "urllib refused: $ISSUER
 requests 200
 keystoneauth1 200"
-  stub_on kubectl "$EXEC env REQUESTS_CA_BUNDLE=/dev/null python -c *" --rc 1 --out "urllib refused: $ISSUER
+  stub_on kubectl "$EXEC $UNSET REQUESTS_CA_BUNDLE=/dev/null python -c *" --rc 1 --out "urllib refused: $ISSUER
 requests 200
 keystoneauth1 200"
   run_script stores try
@@ -379,10 +394,10 @@ with REQUESTS_CA_BUNDLE=/dev/null, clients.py exited 1 and printed:"
 }
 
 @test "stores passes when each knocked-out store refuses its clients alone" {
-  stub_on kubectl "$EXEC env SSL_CERT_FILE=/dev/null python -c *" --rc 1 --out "urllib refused: $ISSUER
+  stub_on kubectl "$EXEC $UNSET SSL_CERT_FILE=/dev/null python -c *" --rc 1 --out "urllib refused: $ISSUER
 requests 200
 keystoneauth1 200"
-  stub_on kubectl "$EXEC env REQUESTS_CA_BUNDLE=/dev/null python -c *" --rc 1 --out "urllib 200
+  stub_on kubectl "$EXEC $UNSET REQUESTS_CA_BUNDLE=/dev/null python -c *" --rc 1 --out "urllib 200
 requests refused: HTTPSConnectionPool(host='private-ca-endpoint.openstack.svc', port=443): (NO_CERTIFICATE_OR_CRL_FOUND)
 keystoneauth1 refused: SSL exception connecting to $URL: (NO_CERTIFICATE_OR_CRL_FOUND)"
   run_script stores try
@@ -392,6 +407,48 @@ keystoneauth1 refused: SSL exception connecting to $URL: (NO_CERTIFICATE_OR_CRL_
 OK: with REQUESTS_CA_BUNDLE=/dev/null, urllib 200,requests refused,keystoneauth1 refused" "$output"
 }
 
+@test "own-environment skips on a pod without SSL_CERT_FILE" {
+  stub_on kubectl "$EXEC env" --out PATH=/usr/bin
+  run_script own-environment try
+  assert_eq "exit 0" 0 "$status"
+  assert_eq "the message" \
+    "SKIP: controlplane-keystone sets no SSL_CERT_FILE; the operators of this cluster predate the trust bundle" "$output"
+  assert_eq "no clients.py" 0 "$(count_calls kubectl ' python -c ')"
+
+  stub_on kubectl "$EXEC env" --rc 1 --err 'error: unable to upgrade connection: container not found ("keystone")'
+  run_script own-environment try
+  assert_eq "a failed exec is no skip: exit 1" 1 "$status"
+  assert_not_contains "a failed exec is no skip" "$output" "SKIP"
+}
+
+@test "own-environment fails on another SSL_CERT_FILE and when a client answers 200" {
+  stub_on kubectl "$EXEC env" --out SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
+  run_script own-environment try
+  assert_eq "another file: exit 1" 1 "$status"
+  assert_eq "another file: the message" \
+    "ERROR: SSL_CERT_FILE of controlplane-keystone is /etc/ssl/certs/ca-certificates.crt, not the trust bundle $TRUST_BUNDLE" "$output"
+
+  stub_on kubectl "$EXEC env" --out "SSL_CERT_FILE=$TRUST_BUNDLE"
+  stub_on kubectl "$EXEC python -c *" --rc 1 --out "urllib refused: $ISSUER
+requests 200
+keystoneauth1 200"
+  run_script own-environment try
+  assert_eq "a client that answers: exit 1" 1 "$status"
+  assert_contains "a client that answers: the message" "$output" "$NOT_FROM_BUNDLE"
+  assert_contains "a client that answers: and the output" "$output" "requests 200"
+}
+
+@test "own-environment passes on three refusals" {
+  stub_on kubectl "$EXEC env" --out "SSL_CERT_FILE=$TRUST_BUNDLE"
+  stub_on kubectl "$EXEC python -c *" --rc 1 --out "urllib refused: $ISSUER
+requests refused: $ISSUER
+keystoneauth1 refused: $ISSUER"
+  run_script own-environment try
+  assert_eq "exit 0" 0 "$status"
+  assert_eq "the message" \
+    "OK: with its own environment, controlplane-keystone refuses the CA that is only in the image" "$output"
+}
+
 # ---------------------------------------------------------------------------
 # Tests: lint
 # ---------------------------------------------------------------------------
@@ -399,7 +456,7 @@ OK: with REQUESTS_CA_BUNDLE=/dev/null, urllib 200,requests refused,keystoneauth1
 @test "the suite's scripts pass shellcheck" {
   require_tool shellcheck
   local dir="$BATS_TEST_TMPDIR/scripts" file
-  assert_eq "ten scripts" 10 "$(suite_scripts "$TEST_YAML" "$dir")"
+  assert_eq "eleven scripts" 11 "$(suite_scripts "$TEST_YAML" "$dir")"
   # From the suite directory, -x follows ../constraint-override/lib.sh the
   # way a step sources it.
   for file in "$dir"/*.sh; do
