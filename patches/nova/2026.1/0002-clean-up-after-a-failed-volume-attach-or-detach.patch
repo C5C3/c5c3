@@ -17,12 +17,17 @@ refuses to delete. The conductor's own rollback destroys the mapping
 without deleting the attachment when recording the instance action or the
 cast to the compute service fails after Cinder created it.
 
-A detach has the opposite gap. The API sets the volume to detaching and
-casts the detach. When the compute service's first call to Cinder fails,
-`ComputeManager.detach_volume` gives up and nothing rolls the status back:
-`roll_detaching` runs only when the hypervisor refuses the detach. Cinder
-refuses a detach of a detaching volume, so the volume stays attached and
-detaching until its server is deleted.
+A detach has the opposite gap. The API (`API._detach_volume`,
+nova/compute/api.py) sets the volume to detaching, records the instance
+action and casts the detach. When any step after the first fails, nothing
+rolls the status back: `roll_detaching` runs only when the hypervisor
+refuses the detach. The action needs Nova's database and the cast the
+broker. On the compute service `wrap_instance_event` records the start of
+the event through nova-conductor before `ComputeManager.detach_volume`
+runs, the method looks up the block device mapping through nova-conductor,
+and only then does it call Cinder. Cinder refuses a detach of a detaching
+volume, so the volume stays attached and detaching until its server is
+deleted.
 
 Nightly chaos found the attach gap on the random leg (issues #1599, #1600
 and #1602, seed 41758059024): `cinder-mariadb-partition` cut the Cinder API
@@ -37,43 +42,150 @@ first Cinder call left their volumes detaching: 7 of 8 volumes after
 eleven 120-second partitions. With the patch the same load left all 8
 available or in-use.
 
+The random leg of pull request #2084 (run and seed 50992230631) found the
+detach that fails before its first Cinder call. `mariadb-pod-failure` took
+the database away half a second after the API had set a volume to detaching,
+the lookup of the block device mapping failed with a `DBConnectionError`,
+and the next 16 detaches of the volume answered 400, 13 of them in the
+quiet tail after the last fault.
+
 Both attach rollbacks now delete the attachment, and a failed detach rolls
 the detaching status back, through `compute_utils.call_cinder_with_retries`.
+The detach does so in the decorator `roll_back_detaching_on_error`, which
+sits outside `wrap_instance_event` and so covers the event, the lookup and
+the detach itself.
 It retries a 5xx or a connection failure with waits that add up to 254
 seconds, the bound of cinder patch 0007, which outlasts a database
 failover. The conductor deletes the attachment before it destroys the
 mapping. A 404 of the delete is ignored as before; `roll_detaching` leaves
 a volume that is no longer detaching alone, so a detach that got further
-before it failed is not undone. The compute service holds the instance lock
-during the retries, so another operation on the same server waits for
+before it failed is not undone. The rollback of an attach holds the instance
+lock during the retries, so another operation on the same server waits for
 them: a slow rollback during an outage is the price of a volume that stays
-usable. The attach to a shelved offloaded server in the API has the same
-shape as the conductor's and is left alone, because an API worker should
-not wait minutes.
+usable. The rollback of a detach runs after the lock is released and holds
+only its RPC worker.
+
+An API worker should not wait minutes, so the API does not retry. It
+records the action before it sets the volume to detaching: a lost database
+then fails the detach before it touched the volume, where a rollback would
+need the database of Cinder, often the same server. A detach that Cinder
+refuses therefore leaves an action without an event in the server's action
+list. A failed cast rolls the volume back once, as `API.swap_volume` does.
+
+Left alone: the attach to a shelved offloaded server in the API, which has
+the same shape as the conductor's; the detach from one, which sets only a
+volume without a Cinder attachment to detaching; `swap_volume`, whose lookup
+of the block device mapping has the same gap; and an attach whose event
+cannot be recorded, which keeps its attachment and its mapping until the
+server is deleted.
 
 Tests: test_attach_volume_raises_new_flow,
 test_attach_volume_ignore_VolumeAttachmentNotFound,
-test_attach_volume_attachment_create_fails and
-test_detach_volume_api_raises pass unchanged. The patch adds
-CallCinderWithRetriesTestCase (nova/tests/unit/compute/test_utils.py),
-test_attach_volume_raises_new_flow_retries_attachment_delete,
-test_detach_volume_rolls_back_detaching and
-test_attach_volume_cast_fails_deletes_attachment; the last three fail
-without the patch.
+test_attach_volume_attachment_create_fails, test_detach_volume,
+test_detach_invalid_volume and test_detach_volume_api_raises pass
+unchanged. The patch adds CallCinderWithRetriesTestCase
+(nova/tests/unit/compute/test_utils.py) and these tests, which fail without
+it:
+
+- test_attach_volume_raises_new_flow_retries_attachment_delete
+- test_attach_volume_cast_fails_deletes_attachment
+- test_detach_volume_rolls_back_detaching
+- test_detach_volume_rolls_back_detaching_without_bdm
+- test_detach_volume_rolls_back_detaching_without_event
+- test_detach_volume_raises_its_error_when_the_rollback_fails
+- test_detach_volume_action_fails_leaves_volume
+- test_detach_volume_cast_fails_rolls_back_detaching
 
 Proof: tests/container-images/verify_nova.sh asserts in the built image that
 both attach rollbacks delete the attachment, the compute's after a failed
-first delete, and that a failed detach rolls the volume back.
+first delete, and that a detach rolls the volume back when it fails, when
+its lookup or its event loses the database, and when its cast fails.
 
 Applies to nova 33.1.0 (2026.1).
 
 Upstream status: not yet proposed.
 
+diff --git a/nova/compute/api.py b/nova/compute/api.py
+index 619f66d..44e4989 100644
+--- a/nova/compute/api.py
++++ b/nova/compute/api.py
+@@ -5280,6 +5280,11 @@ class API:
+ 
+     @check_instance_host(check_is_up=True)
+     def _detach_volume(self, context, instance, volume):
++        # NOTE: The action is recorded before the volume goes to detaching.
++        # When the database is lost in between, a rollback would need the
++        # database of Cinder, which often is the same server.
++        self._record_action_start(
++            context, instance, instance_actions.DETACH_VOLUME)
+         try:
+             self.volume_api.begin_detaching(context, volume['id'])
+         except exception.InvalidInput as exc:
+@@ -5288,10 +5293,12 @@ class API:
+         attachment_id = None
+         if attachments and instance.uuid in attachments:
+             attachment_id = attachments[instance.uuid]['attachment_id']
+-        self._record_action_start(
+-            context, instance, instance_actions.DETACH_VOLUME)
+-        self.compute_rpcapi.detach_volume(context, instance=instance,
+-                volume_id=volume['id'], attachment_id=attachment_id)
++        try:
++            self.compute_rpcapi.detach_volume(context, instance=instance,
++                    volume_id=volume['id'], attachment_id=attachment_id)
++        except Exception:
++            with excutils.save_and_reraise_exception():
++                self.volume_api.roll_detaching(context, volume['id'])
+ 
+     @check_instance_lock
+     @check_instance_state(vm_state=[vm_states.ACTIVE, vm_states.PAUSED,
 diff --git a/nova/compute/manager.py b/nova/compute/manager.py
-index ce6b98d..d01ff41 100644
+index 577afd5..e9c010a 100644
 --- a/nova/compute/manager.py
 +++ b/nova/compute/manager.py
-@@ -8287,10 +8287,13 @@ class ComputeManager(manager.Manager):
+@@ -215,6 +215,42 @@ def wrap_instance_fault(function):
+     return decorated_function
+ 
+ 
++@utils.expects_func_args('volume_id')
++def roll_back_detaching_on_error(function):
++    """Wraps a method that detaches a volume to reset its status on a failure.
++
++    The API sets the volume to detaching before it casts the detach. Cinder
++    refuses a detach of a detaching volume, so one that fails before Cinder
++    completes it would leave a volume that only a delete of the server cleans
++    up. This decorator rolls the volume back to in-use, which leaves a volume
++    that is no longer detaching alone.
++
++    It belongs outside wrap_instance_event: that decorator writes to the
++    database before the method runs, and a lost database fails the detach
++    there too.
++    """
++
++    @functools.wraps(function)
++    def decorated_function(self, context, *args, **kwargs):
++        try:
++            return function(self, context, *args, **kwargs)
++        except Exception:
++            with excutils.save_and_reraise_exception():
++                wrapped_func = safe_utils.get_wrapped_function(function)
++                keyed_args = inspect.getcallargs(wrapped_func, self, context,
++                                                 *args, **kwargs)
++                volume_id = keyed_args['volume_id']
++                try:
++                    compute_utils.call_cinder_with_retries(
++                        self.volume_api.roll_detaching, context, volume_id)
++                except Exception:
++                    LOG.exception('Failed to roll back the detaching status '
++                                  'of volume %s', volume_id,
++                                  instance=keyed_args['instance'])
++
++    return decorated_function
++
++
+ @utils.expects_func_args('image_id', 'instance')
+ def delete_image_on_error(function):
+     """Used for snapshot related method to ensure the image created in
+@@ -8333,10 +8369,13 @@ class ComputeManager(manager.Manager):
                      # Try to delete the attachment to make the volume
                      # available again. Note that DriverVolumeBlockDevice
                      # may have already deleted the attachment so ignore
@@ -90,35 +202,14 @@ index ce6b98d..d01ff41 100644
                      except exception.VolumeAttachmentNotFound as exc:
                          LOG.debug('Ignoring VolumeAttachmentNotFound: %s',
                                    exc, instance=instance)
-@@ -8418,8 +8421,26 @@ class ComputeManager(manager.Manager):
-         def do_detach_volume(context, volume_id, instance, attachment_id):
-             bdm = objects.BlockDeviceMapping.get_by_volume_and_instance(
-                     context, volume_id, instance.uuid)
--            self._detach_volume(context, bdm, instance,
--                                attachment_id=attachment_id)
-+            try:
-+                self._detach_volume(context, bdm, instance,
-+                                    attachment_id=attachment_id)
-+            except Exception:
-+                with excutils.save_and_reraise_exception():
-+                    # NOTE: The API set the volume to detaching before it
-+                    # cast this request. A detach that fails before it
-+                    # reached Cinder, as one does while Cinder is without
-+                    # its database, would leave it there: Cinder refuses a
-+                    # detach of a detaching volume, so only a delete of the
-+                    # server would clean it up. Roll it back to in-use,
-+                    # which leaves a volume no longer detaching alone.
-+                    try:
-+                        compute_utils.call_cinder_with_retries(
-+                            self.volume_api.roll_detaching, context,
-+                            volume_id)
-+                    except Exception:
-+                        LOG.exception('Failed to roll back the detaching '
-+                                      'status of volume %s', volume_id,
-+                                      instance=instance)
+@@ -8448,6 +8487,7 @@ class ComputeManager(manager.Manager):
+                                 instance=instance)
  
-         do_detach_volume(context, volume_id, instance, attachment_id)
- 
+     @wrap_exception()
++    @roll_back_detaching_on_error
+     @wrap_instance_event(prefix='compute')
+     @wrap_instance_fault
+     def detach_volume(self, context, volume_id, instance, attachment_id):
 diff --git a/nova/compute/utils.py b/nova/compute/utils.py
 index a1f20be..2e97742 100644
 --- a/nova/compute/utils.py
@@ -199,7 +290,7 @@ index b7e834e..5b1992f 100644
  
          return volume_bdm.device_name
 diff --git a/nova/tests/unit/compute/test_compute.py b/nova/tests/unit/compute/test_compute.py
-index 18c4f33..2b5c6f4 100644
+index e10cc29..327d8b4 100644
 --- a/nova/tests/unit/compute/test_compute.py
 +++ b/nova/tests/unit/compute/test_compute.py
 @@ -507,6 +507,44 @@ class ComputeVolumeTestCase(BaseTestCase):
@@ -247,7 +338,7 @@ index 18c4f33..2b5c6f4 100644
      @mock.patch.object(compute_manager.LOG, 'debug')
      @mock.patch.object(compute_utils, 'EventReporter')
      @mock.patch('nova.context.RequestContext.elevated')
-@@ -582,6 +620,40 @@ class ComputeVolumeTestCase(BaseTestCase):
+@@ -582,6 +620,95 @@ class ComputeVolumeTestCase(BaseTestCase):
                  self.context, 'compute_detach_volume', CONF.host,
                  instance.uuid, graceful_exit=False)
  
@@ -285,9 +376,103 @@ index 18c4f33..2b5c6f4 100644
 +                [c for c in mock_sleep.call_args_list if c.args[0]])
 +            mock_destroy.assert_not_called()
 +
++    @mock.patch.object(compute_utils, 'EventReporter')
++    @mock.patch.object(cinder.API, 'roll_detaching')
++    @mock.patch.object(objects.BlockDeviceMapping,
++                       'get_by_volume_and_instance')
++    def test_detach_volume_rolls_back_detaching_without_bdm(
++            self, mock_get, mock_roll_detaching, mock_event):
++        """Tests that a detach that loses the database while it looks up the
++        BDM rolls the volume back from detaching.
++        """
++        mock_get.side_effect = messaging.RemoteError('DBConnectionError')
++        self.assertRaises(
++                messaging.RemoteError, self.compute.detach_volume,
++                self.context, uuids.volume_id,
++                self._create_fake_instance_obj(), uuids.attachment_id)
++        mock_roll_detaching.assert_called_once_with(
++            self.context, uuids.volume_id)
++
++    @mock.patch.object(objects.InstanceActionEvent, 'event_start')
++    @mock.patch.object(cinder.API, 'roll_detaching')
++    @mock.patch.object(objects.BlockDeviceMapping,
++                       'get_by_volume_and_instance')
++    def test_detach_volume_rolls_back_detaching_without_event(
++            self, mock_get, mock_roll_detaching, mock_event_start):
++        """Tests that a detach that loses the database before its method runs
++        rolls the volume back from detaching.
++        """
++        mock_event_start.side_effect = messaging.RemoteError(
++            'DBConnectionError')
++        self.assertRaises(
++                messaging.RemoteError, self.compute.detach_volume,
++                self.context, uuids.volume_id,
++                self._create_fake_instance_obj(), uuids.attachment_id)
++        mock_get.assert_not_called()
++        mock_roll_detaching.assert_called_once_with(
++            self.context, uuids.volume_id)
++
++    @mock.patch.object(compute_utils, 'EventReporter')
++    @mock.patch.object(cinder.API, 'roll_detaching')
++    @mock.patch.object(objects.BlockDeviceMapping,
++                       'get_by_volume_and_instance')
++    def test_detach_volume_raises_its_error_when_the_rollback_fails(
++            self, mock_get, mock_roll_detaching, mock_event):
++        """Tests that a failed rollback does not hide why the detach
++        failed.
++        """
++        mock_get.side_effect = messaging.RemoteError('DBConnectionError')
++        mock_roll_detaching.side_effect = exception.VolumeNotFound(
++            volume_id=uuids.volume_id)
++        self.assertRaises(
++                messaging.RemoteError, self.compute.detach_volume,
++                self.context, uuids.volume_id,
++                self._create_fake_instance_obj(), uuids.attachment_id)
++        mock_roll_detaching.assert_called_once_with(
++            self.context, uuids.volume_id)
++
      @mock.patch.object(compute_utils, 'EventReporter')
      def test_detach_volume_bdm_destroyed(self, mock_event):
          # Assert that the BDM is destroyed given a successful call to detach
+@@ -11976,6 +12103,38 @@ class ComputeAPITestCase(BaseTestCase):
+         mock_record.assert_called_once_with(
+             self.context, instance, instance_actions.DETACH_VOLUME)
+ 
++    @mock.patch('nova.servicegroup.api.API.service_is_up',
++                new=mock.Mock(return_value=True))
++    @mock.patch.object(cinder.API, 'begin_detaching')
++    @mock.patch('nova.compute.api.API._record_action_start',
++                side_effect=test.TestingException())
++    def test_detach_volume_action_fails_leaves_volume(
++            self, mock_record, mock_begin_detaching):
++        # Without its action the detach never starts, so the volume must not
++        # be detaching.
++        self.assertRaises(test.TestingException,
++                          self.compute_api.detach_volume, self.context,
++                          self._create_fake_instance_obj(),
++                          {'id': uuids.volume})
++        mock_begin_detaching.assert_not_called()
++
++    @mock.patch('nova.servicegroup.api.API.service_is_up',
++                new=mock.Mock(return_value=True))
++    @mock.patch('nova.compute.api.API._record_action_start',
++                new=mock.Mock())
++    @mock.patch.object(cinder.API, 'begin_detaching', new=mock.Mock())
++    @mock.patch.object(compute_rpcapi.ComputeAPI, 'detach_volume',
++                       side_effect=messaging.MessageDeliveryFailure())
++    @mock.patch.object(cinder.API, 'roll_detaching')
++    def test_detach_volume_cast_fails_rolls_back_detaching(
++            self, mock_roll_detaching, mock_detach):
++        self.assertRaises(messaging.MessageDeliveryFailure,
++                          self.compute_api.detach_volume, self.context,
++                          self._create_fake_instance_obj(),
++                          {'id': uuids.volume})
++        mock_roll_detaching.assert_called_once_with(
++            self.context, uuids.volume)
++
+     @mock.patch('nova.compute.api.API._record_action_start')
+     @mock.patch.object(compute_utils, 'EventReporter')
+     @mock.patch.object(nova.volume.cinder.API, 'begin_detaching')
 diff --git a/nova/tests/unit/compute/test_utils.py b/nova/tests/unit/compute/test_utils.py
 index 6e10399..59553f9 100644
 --- a/nova/tests/unit/compute/test_utils.py
