@@ -124,6 +124,7 @@ name: Custom image
       - 'tests/container-images/verify_neutron.sh'
       - 'tests/lib/assertions.sh'
       - 'tests/lib/build_tools.sh'
+      - 'tests/lib/glitchtip.sh'
       - 'tests/lib/pymemcache.sh'
       - 'tests/lib/uwsgi.sh'
       - 'tests/lib/policy_enforcer.sh'

@@ -6,7 +6,7 @@
 # Verify placement container image meets requirements
 # Usage: bash tests/container-images/verify_placement.sh [image_name]
 # Default image: c5c3/placement:15.0.0
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -138,6 +140,13 @@ test_uwsgi_runnable() {
   assert_uwsgi_max_fd
 }
 
+# --- Test 8: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  assert_error_tracking placement --uwsgi \
+    --job "OS_PLACEMENT_DATABASE__CONNECTION=sqlite:////nonexistent/x.db placement-manage db sync"
+}
+
 # --- Run all tests ---
 echo "=== placement container verification tests ==="
 echo "Image: $IMAGE"
@@ -155,6 +164,8 @@ echo ""
 test_no_build_tools_in_final_image
 echo ""
 test_uwsgi_runnable
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

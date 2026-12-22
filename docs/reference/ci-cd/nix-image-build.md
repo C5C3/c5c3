@@ -240,7 +240,9 @@ dependency. The tempest lock names it only as a constraint, so its venv does not
 install the SDK, its image has neither file, and
 `tests/container-images/verify_tempest.sh` checks that. The unit-test venv does
 not pass through `service-image.nix`: it holds the SDK, and nothing starts it.
-`tests/unit/images/sentry_start_hook.bats` runs the module against a stub SDK.
+`tests/unit/images/sentry_start_hook.bats` runs the module against a stub SDK, and
+[Error tracking](./container-images.md#error-tracking) describes what the hook
+sends and which variables it reads.
 
 Each `images/<name>/image.nix` adds what its image needs: a WSGI script, the
 packages its processes run, the state directories, the `rados` and `rbd`

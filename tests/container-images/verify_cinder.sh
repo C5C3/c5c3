@@ -6,7 +6,7 @@
 # Verify cinder container image meets requirements
 # Usage: bash tests/container-images/verify_cinder.sh [image_name]
 # Default image: c5c3/cinder:28.0.0
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/castellan.sh
 source "$SCRIPT_DIR/../lib/castellan.sh"
 # shellcheck source=tests/lib/ceph_bindings.sh
@@ -926,6 +928,17 @@ test_policy_enforcer_published_patch_applied() {
   assert_policy_enforcer_published cinder volume:create
 }
 
+# --- Test 19: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  # The hook sends nothing from a native thread of a process that eventlet
+  # patched, and uWSGI runs the requests in native threads. An upstream update
+  # that patches threads on import would silence the API.
+  assert_wsgi_module_unpatched cinder.wsgi.api
+  assert_error_tracking cinder --uwsgi --eventlet \
+    --job "OS_DATABASE__CONNECTION=sqlite:////nonexistent/x.db cinder-manage db sync"
+}
+
 # --- Run all tests ---
 echo "=== cinder container verification tests ==="
 echo "Image: $IMAGE"
@@ -975,6 +988,8 @@ echo ""
 test_castellan_barbican_session_bounded
 echo ""
 test_policy_enforcer_published_patch_applied
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

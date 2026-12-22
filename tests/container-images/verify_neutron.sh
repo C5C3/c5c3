@@ -6,7 +6,7 @@
 # Verify neutron container image meets requirements
 # Usage: bash tests/container-images/verify_neutron.sh [image_name]
 # Default image: c5c3/neutron:28.0.1
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/policy_enforcer.sh
 source "$SCRIPT_DIR/../lib/policy_enforcer.sh"
 # shellcheck source=tests/lib/uwsgi.sh
@@ -454,6 +456,13 @@ test_policy_enforcer_published_patch_applied() {
   assert_policy_enforcer_published neutron create_network
 }
 
+# --- Test 18: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  assert_error_tracking neutron --uwsgi \
+    --job "OS_DATABASE__CONNECTION=sqlite:////nonexistent/x.db neutron-db-manage upgrade head"
+}
+
 # --- Run all tests ---
 echo "=== neutron container verification tests ==="
 echo "Image: $IMAGE"
@@ -491,6 +500,8 @@ echo ""
 test_bgp_patch_complete_mapping_keys
 echo ""
 test_policy_enforcer_published_patch_applied
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

@@ -162,6 +162,94 @@ permitted` once and keep 1024. In every case the container has to run without
 an OOM kill
 ([open-files limit](../keystone/keystone-crd.md#open-files-limit)).
 
+### Error tracking
+
+The nine service images (keystone, horizon, glance, placement, barbican,
+neutron, cinder, nova and nova-compute) carry `sentry-sdk` and a hook that
+starts it. With `SENTRY_DSN` set in a container, each Python process sends its
+errors as events to the backend the DSN names, Sentry or GlitchTip. Without the
+variable, or with an empty value, a process neither imports the SDK nor sends
+anything. [Nix Image Build](./nix-image-build.md#service-images) describes how
+the hook gets into the venv.
+
+Three things create an event: a log record of level ERROR or CRITICAL, an
+unhandled exception, and an exception that ends a `threading.Thread`. The first
+of them starts the SDK, which takes about 0.6 seconds once. An error of another
+thread meanwhile waits for the start, for up to 10 seconds, and is sent too. A
+process without an error, such as an exec probe, never imports the SDK. A forked
+child, such as a worker of a service, starts a client of its own with its first
+error, and so does each uWSGI worker.
+
+The SDK reads these variables. The hook adds none of its own.
+
+| Variable | Effect |
+| --- | --- |
+| `SENTRY_DSN` | The backend, the project and its public key. A value that is no DSN turns error tracking off: the process writes one line, `cobaltcore_sentry: error tracking is off: BadDsn: ...`, to stderr and runs on |
+| `SENTRY_ENVIRONMENT` | The environment of every event. Without it the SDK sends `production` |
+| `SENTRY_RELEASE` | Replaces the release of every event, `<image>@<version>` (for example `keystone@29.1.0`) |
+| `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | A CA bundle for a backend with a certificate from a private CA. `SSL_CERT_FILE` wins |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | The proxy on the way to the backend |
+
+An event holds the exception type and message, the formatted log message, the
+logger name, and the file, function and line number of each stack frame. The
+timestamp, the host name of the pod, the release, the environment and the SDK
+version complete it. The hook leaves out what the pod log of the same error does
+not show: local variables, source lines, process arguments, request headers and
+bodies, user data, the raw arguments and the extra attributes of a log call, and
+earlier log records.
+
+::: warning Messages are sent as logged
+The hook does not mask anything in a message. A secret that a service writes
+into a log message or an exception message reaches the backend as it reaches the
+pod log.
+:::
+
+A background thread sends the events from a queue of 100 entries. When the queue
+is full, the SDK drops further events, so a backend that does not answer blocks
+no request. At exit a process waits up to 2 seconds for events it has not sent.
+A failed command therefore ends up to 2 seconds later while the backend is
+unreachable. Its output and its exit code do not change.
+
+These errors leave no event:
+
+- An error logged in a native `tpool` thread of a process that eventlet patched
+  (cinder and nova). An SDK that starts there loses every later event of the
+  process. An exception that `tpool` raises again in the calling greenthread is
+  reported when it is logged there.
+- An error logged or raised while a uWSGI master loads the application. Only
+  horizon's master does, because the other APIs run with `--lazy-apps` and load
+  it in each worker. uWSGI forks the workers without repairing the interpreter
+  in the child, so a thread of the SDK in the master can leave every worker
+  hanging.
+- An error in a child that was forked while another thread started the SDK. The
+  first one turns error tracking off in that child, with the line
+  `cobaltcore_sentry: error tracking is off: RuntimeError: forked while the SDK started`
+  on stderr.
+- An error a command answers with a message of its own, such as the
+  `sys.exit("ERROR: ...")` of `glance-manage`.
+- A failed version update in `cinder-manage db sync --bump-versions`, which
+  cinder catches. No operator passes the option.
+- An error in a root privsep daemon of nova-compute, because `sudo` removes
+  `SENTRY_DSN` from its environment. The failed call raises in the process that
+  made it, and that process reports it.
+
+`assert_error_tracking` in `tests/lib/glitchtip.sh` checks this in every image,
+as the last test of each verify script. It starts GlitchTip and PostgreSQL in a
+Docker network of the run, both pinned by digest in that file, lets probes fail
+in containers of the image, and reads the stored events from GlitchTip's API.
+The probes cover the three sources of an event, a fork, the content of an event
+with a secret in a local variable, in an argument of the log call, in `extra=`
+and in `sys.argv`, and the runs with no DSN, an invalid DSN and an unreachable
+backend. The eight API images also serve a failing WSGI app under uWSGI. In the
+horizon image the master loads it, as in the pods of the horizon-operator. The
+seven images with a database command let it fail, and cinder, nova and
+nova-compute run a `tpool` thread under eventlet's monkey patching.
+`assert_wsgi_module_unpatched` checks that
+`cinder.wsgi.api`, `nova.wsgi.osapi_compute` and `nova.wsgi.metadata` leave
+threads unpatched: uWSGI runs requests in native threads, and the hook would
+otherwise take them for `tpool` threads. No container and no network remains
+after the script.
+
 ### keystone
 
 **Location:** `images/keystone/image.nix`, built from the lock
@@ -2183,7 +2271,7 @@ It is its own copy, so a change to the unit test has to be made there as well.
 The patches need no operator configuration. Upstream status: not yet proposed.
 
 **Image contract check:** `tests/container-images/verify_neutron.sh` is the
-hard gate. Its 17 tests cover `neutron-db-manage --help` and
+hard gate. Its 18 tests cover `neutron-db-manage --help` and
 `neutron-status --help`, the importability of `neutron` and of the `ovs` and
 `ovsdbapp` client libraries, the presence of `api-paste.ini`, and `--help` on
 the four companion console scripts. `ovsdb-client --version` naming Open
@@ -2201,7 +2289,8 @@ row whose keys lack the peer bridges gets both. On an image older than
 neutron 29 tests 14 to 16 print a SKIP. Test 17 lets a second thread call
 `policy.init()` while the first registers the rules, and fails unless the
 second gets the first thread's enforcer with `create_network` registered and
-loaded; it runs on both releases. The WSGI check inspects the module instead of importing it:
+loaded; it runs on both releases. Test 18 is the
+[error tracking](#error-tracking) check. The WSGI check inspects the module instead of importing it:
 importing `neutron.wsgi.api` executes `server.boot_server(api.api_server)`,
 which reads the configuration the operator mounts and the bare image does not
 carry. So it pairs `importlib.util.find_spec` for the module path with an
@@ -2562,7 +2651,7 @@ the first run of the 29.0.0 suite counted 19,003 tests with no failure (18,984
 passed, 19 skipped).
 
 **Image contract check:** `tests/container-images/verify_cinder.sh` is the
-hard gate. Its 23 test functions cover `cinder-manage --version` and
+hard gate. Its 24 test functions cover `cinder-manage --version` and
 `cinder-status --help`, the importability of `cinder` and of `cinder.wsgi.wsgi`
 together with the driver and backend libraries (`os_brick`, castellan's
 Barbican key manager, `boto3`, `tooz`, `taskflow`, `oslo_privsep`), the four
@@ -2597,17 +2686,18 @@ manager (`CreateVolumeFromSpecTask._create_from_image_cache_or_download`) and
 `False`. The remaining tests check non-root execution, the absence of build
 tools, that uwsgi runs and imports `cinder`, and the five state directories,
 empty and owned by
-42424 along with their parent. The last test lets a second thread call
+42424 along with their parent. Test 18 lets a second thread call
 `policy.init()` while the first registers the rules, and fails unless the
 second gets the first thread's enforcer with `volume:create` registered and
-loaded. The WSGI check
+loaded. Test 19 is the [error tracking](#error-tracking) check, which also
+imports `cinder.wsgi.api` and expects threads unpatched. The WSGI check
 inspects `cinder.wsgi.api` instead of
 importing it: an import runs `initialize_application()` at module level and
 dies with `oslo_service.wsgi.ConfigNotFound` in a bare image. So it pairs
 `importlib.util.find_spec` with an `ast.parse` of the module source, and
 rejects a module whose only module-level binding of `application` is the
-`None` sentinel. Pointed at a neutron image, the script fails tests 1 to 11,
-15 and 16, and passes only the three shared checks (non-root, no build tools,
+`None` sentinel. Pointed at a neutron image, the script fails tests 1 to 11
+and 15 to 19, and passes only the three shared checks (non-root, no build tools,
 uwsgi).
 
 **Build and verify:**
@@ -3025,7 +3115,7 @@ runs counted 16,803 tests at 33.0.0, with 63 skips and 2 expected failures, and
 environment-dependent failure.
 
 **Image contract check:** `tests/container-images/verify_nova.sh` is the hard
-gate. Its 25 tests cover `nova-manage --version` and `nova-status --help`, the
+gate. Its 26 tests cover `nova-manage --version` and `nova-status --help`, the
 importability of `nova` and of `nova.virt.fake`, `os_vif`, `os_brick`,
 `websockify`, `oslo_privsep` and `oslo_limit`, together with the
 `ModuleNotFoundError` an `import libvirt` has to raise. Then come the three
@@ -3071,21 +3161,22 @@ answer and got a 404 for the second delete, the mapping has to name the new
 attachment.
 Test 25 lets `nova-manage api_db sync` and `nova-manage db sync` fail and
 expects the exit codes 255 and 1, the printed text of upstream and one ERROR
-record for each.
+record for each. Test 26 is the [error tracking](#error-tracking) check.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 106 assertions.
-Pointed at a cinder image the script exits 1 with 61 of them failing. The 45
+Both release images pass all 166 assertions.
+Pointed at a cinder image the script exits 1 with 65 of them failing. The 101
 that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
 checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error
 message there), six assertions of the probe test that hold without the
-probe, and the pymemcache and castellan bounds, which the cinder image
-carries too.
+probe, the pymemcache and castellan bounds, which the cinder image
+carries too, and 56 assertions of the error tracking check, which fails on the
+two WSGI modules, on the event of `nova-manage` and on the release.
 
 **Build and verify:**
 
@@ -3271,7 +3362,7 @@ spec that meets it):
 
 **Image contract check:** `tests/container-images/verify_nova_compute.sh` runs
 inline on pull requests and in `verify-nova-compute-image` on push. Its
-eleven tests, of which test 10 runs right after test 4:
+thirteen tests, of which test 10 runs right after test 4:
 
 1. `nova-compute`, `nova-manage`, `nova-rootwrap` and `privsep-helper` are
    executable, and `nova-compute --help` exits 0.
@@ -3314,11 +3405,16 @@ eleven tests, of which test 10 runs right after test 4:
     per tool of the noble closure, `/sbin/mount.nfs`, `/sbin/iscsiadm` and
     `/lib/udev/scsi_id` are executable, and `modprobe --version` lists
     `+ZSTD` and `+XZ`, so the host's compressed modules load.
+12. `[barbican] timeout` bounds the session castellan reads keys through, the
+    check of the [library patch](#service-images).
+13. Errors reach the backend that `SENTRY_DSN` names
+    ([Error tracking](#error-tracking)).
 
-The 2026.1 and 2026.2 images pass all 90 assertions. Pointed at the nova
+The 2026.1 and 2026.2 images pass all 149 assertions. Pointed at the nova
 control-plane image, the script exits 1: test 2 reports
-`ModuleNotFoundError: No module named 'libvirt'`, and tests 4, 6, 10 and 11 fail
-on the missing tools, posture and bindings.
+`ModuleNotFoundError: No module named 'libvirt'`, tests 4, 6, 10 and 11 fail
+on the missing tools, posture and bindings, and test 13 fails on the release of
+an event, `nova@33.1.0`.
 
 ## Release-independent images
 
