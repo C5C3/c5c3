@@ -289,6 +289,54 @@ run with_stubs bash -c 'end=$(( $(date +%s) + 40 )); while [ "$(date +%s)" -lt "
 The number of `+%s` calls is kept in `$STUB_DIR/state/clock`, and `stub_calls date`
 lists every call.
 
+### Faking HTTP answers
+
+`stub_http <pattern>` declares what `curl` answers to a request. The pattern is a shell
+pattern matched against the method and the URL, such as `'GET */v2/images/img-1'`, so
+the order of the options of the call does not matter:
+
+| Option | Answer |
+| --- | --- |
+| `--status <n>` | the status code, from 100 to 599 |
+| `--body <text>` | the body, printed as it is, empty by default; needs `--status` |
+| `--rc <n>` | the exit status of `curl`, 0 by default; without `--status` no response arrived, and `%{http_code}` is `000` |
+| `--times <n>` | answers n requests, then the older answers apply again |
+
+The newest matching answer wins, as with `stub_on`. Here the response to the first read
+of the image is dropped, and the next read finds it active:
+
+```bash
+stub_http 'POST */v2/images' --status 201 --body '{"id":"img-1"}'
+stub_http 'GET */v2/images/img-1' --status 200 --body '{"status":"active"}'
+stub_http 'GET */v2/images/img-1' --rc 52 --times 1
+run with_stubs bash "$SCRIPT"
+assert_eq "the script read the image twice" 2 "$(stub_calls http | grep -c '^GET ')"
+```
+
+`stub_calls http` prints one line `<METHOD> <URL>` per request, and `stub_calls curl`
+prints the arguments of each call. `calls.log` holds both lines, the one of `curl` first.
+The method is the one of `-X`, else `GET` with `-G`, `PUT` with `-T`, `POST` with `-d` or
+`--data-urlencode`, and `GET` for any other call. The URL is the one on the command line,
+without the data that `-G` appends to it.
+
+The fake writes and exits as curl 8.5.0 does. With `-f`, a status of 400 or more makes it
+exit 22. The file named by `-o` keeps its old content in that case, when no response
+arrived, and when an `--rc` other than 0 ends the transfer before any body. Every other
+answer overwrites it, also with an empty body. A file that cannot be written makes the
+fake exit 23.
+
+The fake accepts these options, each value as an argument of its own: `-s`, `-S`, `-k` and
+`-f`, alone or together as in `-fsS`, `--silent`, `--fail`, `-o` or `--output`, `-w` or
+`--write-out`, `-X` or `--request`, `-T` or `--upload-file`, `-d` or `--data`,
+`--data-urlencode`, `-G` or `--get`, `-H` or `--header`, `-m` or `--max-time`,
+`--connect-timeout`, `--limit-rate`, `--noproxy`, and `-u` or `--user`. It refuses any
+other option, a body from stdin, a `-w` format that needs more than `%{http_code}`, and a
+call with no URL or with two. A refused call exits 99 with `stub curl: <reason>` on
+stderr, and `stub_unmatched` prints it.
+
+The first `stub_http` of a test declares the fake `curl`. A `stub_on curl` rule declared
+after it wins for the calls it matches, and one declared before it answers no call.
+
 ## Helpers of one family
 
 Tests of related scripts share helpers that no other test needs. Each such family has a

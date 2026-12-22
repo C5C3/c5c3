@@ -27,6 +27,10 @@
 # stub_unmatched prints unmatched.log. It names a call without a rule also
 # when the script under test discards the stderr and the status of the call.
 # stub_clock declares a date whose clock moves on with each call.
+# stub_http declares what curl answers to a request, by a pattern over the
+# method and the URL. Its rules are those of a command http, which only the
+# fake curl calls, as http <METHOD> <URL>, so stub_calls http lists the
+# requests.
 # docs/contributing/shell-unit-tests.md describes every option.
 #
 # STUB_DIR is $BATS_TEST_TMPDIR/stubs, created on first use and exported. It
@@ -339,6 +343,190 @@ calls=0
 echo "\$((calls + 1))" >"\$STUB_DIR/state/clock"
 echo "\$(($start + $step * calls))"
 BODY
+}
+
+# stub_http <pattern> [<option>...]
+# Adds an answer to an HTTP request that curl makes. <pattern> is a shell
+# pattern matched against "<METHOD> <URL>", such as 'GET */v2/images/img-1'.
+#
+# Options:
+#   --status <n>   the status code of the answer, from 100 to 599
+#   --body <text>  the body, as it is, default empty; needs --status
+#   --rc <n>       the exit status of curl, default 0; without --status
+#                  curl got no response, and its code is 000
+#   --times <n>    answer n requests, then let older answers apply
+#
+# The first stub_http of a test also declares the fake curl. A stub_on curl
+# rule declared after it wins for the calls it matches.
+stub_http() {
+  _stubs_init
+  (
+    trap - DEBUG
+    _stubs_add_http_rule "$@"
+  )
+}
+
+# _stubs_add_http_rule <pattern> [<option>...]
+# Checks the arguments of stub_http and writes its rule: a rule of the
+# command http that prints the code on the first line and the body after it.
+# The first one also writes the rule of curl; the file rules/curl/http marks
+# that it exists.
+_stubs_add_http_rule() {
+  local pattern="${1:-}" code='' body='' body_set='' rc=0
+  local -a passed
+  passed=(--rc 0)
+  case "$pattern" in
+    '' | --*)
+      echo 'stub_http: usage: stub_http <pattern> [options]' >&2
+      return 1
+      ;;
+  esac
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --status | --body | --rc | --times)
+        if [ "$#" -lt 2 ]; then
+          echo 'stub_http: usage: stub_http <pattern> [options]' >&2
+          return 1
+        fi
+        ;;
+    esac
+    case "$1" in
+      --status)
+        if ! [[ "$2" =~ ^[1-5][0-9][0-9]$ ]]; then
+          echo 'stub_http: --status needs an integer from 100 to 599' >&2
+          return 1
+        fi
+        code="$2"
+        ;;
+      --body)
+        body_set=1
+        body="$2"
+        ;;
+      --rc)
+        rc="$2"
+        passed+=(--rc "$2")
+        ;;
+      --times)
+        passed+=(--times "$2")
+        ;;
+      *)
+        echo "stub_http: unknown option $1" >&2
+        return 1
+        ;;
+    esac
+    shift 2
+  done
+  if [ -n "$body_set" ] && [ -z "$code" ]; then
+    echo 'stub_http: --body needs --status' >&2
+    return 1
+  fi
+  if [ -z "$code" ] && [[ "$rc" =~ ^0+$ ]]; then
+    echo 'stub_http: an answer needs --status or a --rc other than 0' >&2
+    return 1
+  fi
+
+  _stubs_add_rule http "$pattern" --out-raw "${code:-000}"$'\n'"$body" "${passed[@]}" || return 1
+  if [ ! -f "$STUB_DIR/rules/curl/http" ]; then
+    _stubs_add_rule curl '*' --exec "$(_stubs_http_parser)"
+    : >"$STUB_DIR/rules/curl/http"
+  fi
+}
+
+# _stubs_http_parser
+# Prints the --exec body of the fake curl. It reads the arguments of the
+# call, takes the answer from the fake http, and prints, writes and exits as
+# curl 8.5.0 does for that answer, but for the "curl: (<n>)" message. It
+# refuses a call that it cannot answer as curl does. The text comes from a
+# function of its own, because Bash 3.2 misreads the case patterns of a
+# here-document inside $( ).
+_stubs_http_parser() {
+  cat <<'PARSER'
+refuse() {
+  printf 'stub curl: %s\n' "$1" >&2
+  printf '%s %s\n' "$_stub_name" "$_stub_args" >>"$STUB_DIR/unmatched.log"
+  exit 99
+}
+method= upload= data= get= fail= out= write= url=
+code_format='%{http_code}'
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o | --output | -w | --write-out | -X | --request | -T | --upload-file | \
+      -d | --data | --data-urlencode | -H | --header | -m | --max-time | \
+      --connect-timeout | --limit-rate | --noproxy | -u | --user)
+      [ "$#" -gt 1 ] || refuse "option $1 needs a value"
+      ;;
+  esac
+  case "$1" in
+    -o | --output) out="$2"; shift ;;
+    -w | --write-out)
+      write="$2"
+      case "${write//"$code_format"/}" in
+        *[%\\]*) refuse "--write-out knows $code_format only" ;;
+      esac
+      shift
+      ;;
+    -X | --request) method="$2"; shift ;;
+    -T | --upload-file)
+      [ "$2" != - ] || refuse 'a body from stdin is not supported'
+      upload=1
+      shift
+      ;;
+    -d | --data | --data-urlencode)
+      [ "$2" != @- ] || refuse 'a body from stdin is not supported'
+      data=1
+      shift
+      ;;
+    -H | --header | -m | --max-time | --connect-timeout | --limit-rate | \
+      --noproxy | -u | --user) shift ;;
+    -G | --get) get=1 ;;
+    --fail) fail=1 ;;
+    --silent) ;;
+    -[sSkf]*)
+      case "$1" in
+        -*[!sSkf]*) refuse "option $1 is not supported" ;;
+        *f*) fail=1 ;;
+      esac
+      ;;
+    -*) refuse "option $1 is not supported" ;;
+    *)
+      [ -z "$url" ] || refuse 'a second URL is not supported'
+      url="$1"
+      ;;
+  esac
+  shift
+done
+[ -n "$url" ] || refuse 'the call names no URL'
+if [ -z "$method" ]; then
+  method=GET
+  [ -z "$data" ] || method=POST
+  [ -z "$upload" ] || method=PUT
+  [ -z "$get" ] || method=GET
+fi
+
+# The status behind the answer keeps the trailing newlines of the body.
+answer="$("$STUB_DIR/bin/http" "$method" "$url"; printf 'x%s' "$?")"
+rc="${answer##*x}"
+answer="${answer%x*}"
+# The fake http found no rule; it has said so and logged the request.
+if [ "$rc" = 99 ] && [ -z "$answer" ]; then
+  exit 99
+fi
+code="${answer%%$'\n'*}"
+body="${answer#*$'\n'}"
+if [ -n "$fail" ] && [ "$code" -ge 400 ]; then
+  rc=22
+elif [ "$code" != 000 ]; then
+  if [ -z "$out" ]; then
+    printf '%s' "$body"
+  elif [ -n "$body" ] || [ "$rc" = 0 ]; then
+    # Without a body, curl creates the file only after a complete transfer.
+    printf '%s' "$body" >"$out" || rc=23
+  fi
+fi
+printf '%s' "${write//"$code_format"/$code}"
+exit "$rc"
+PARSER
 }
 
 # stub_calls [<command>]
