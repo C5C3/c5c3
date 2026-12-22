@@ -2761,12 +2761,39 @@ call.
 The patch deletes the attachment in both attach rollbacks. On the compute
 service the decorator `roll_back_detaching_on_error` rolls a failed detach
 back to `in-use`, whichever step failed. Both use
-`compute_utils.call_cinder_with_retries`, which retries a 5xx or a connection
-failure with waits that add up to 254 seconds, the bound of cinder patch 0007.
-The API does not retry, because a request must not wait that long. It records
-the action before it sets the volume to `detaching`, and it rolls the volume
-back once when the cast fails. A detach that Cinder refuses therefore leaves
-an action without an event in `openstack server event list`.
+`compute_utils.call_cinder_with_retries`. The API does not retry, because a
+request must not wait for minutes. It records the action before it sets the
+volume to `detaching`, and it rolls the volume back once when the cast fails.
+A detach that Cinder refuses therefore leaves an action without an event in
+`openstack server event list`.
+
+A detach can also fail in Nova and complete in Cinder. When the answer to the
+delete of the attachment is lost, upstream's nova-compute gives up and keeps a
+block device mapping of an attachment that Cinder deletes later. Every later
+detach then answers 400, because Cinder refuses to detach a volume that is not
+`in-use`. The patch makes `DriverVolumeBlockDevice._do_detach` repeat the
+delete through `call_cinder_with_retries`. An attempt after a late completion
+gets a 404, which ends the detach as a success.
+
+The helper retries a 5xx or a connection failure and logs a warning for each
+failed attempt. A 5xx from Keystone counts too, because a request to Cinder
+fetches a new service token when the old one has expired. The first token of a
+process also needs the version discovery of Keystone. keystoneauth reports a
+5xx or a refused connection of that step as a `DiscoveryFailure`, unless the
+path of `auth_url` starts with `/v3`. The helper therefore retries a
+`DiscoveryFailure` too, also the one that a wrong `auth_url` raises.
+
+The helper makes at most 19 attempts, with waits that add up to 254 seconds.
+Upstream's `attachment_delete` repeats a 500 or 504 on its own, so such an
+attempt costs five requests, up to 95 for one attachment. No wait is longer
+than 16 seconds, so the next attempt follows within 16 seconds once Cinder is
+back. An attempt that Cinder accepts and never answers takes about 4 minutes,
+so no retry follows an attempt that fails 254 seconds or more after the first
+one started. The first attempt is the exception. It always gets a retry, even
+when a raised `[cinder] timeout` makes it longer than that. nova-compute gives
+up after 16 attempts and about 4.4 minutes when Cinder refuses connections, and
+after 2 attempts and about 8 minutes when Cinder does not answer. Until then
+the detach holds the instance lock, and other operations on the server wait.
 
 Nightly random chaos found the attach gap (issues #1599, #1600 and #1602):
 `cinder-mariadb-partition` cut the Cinder API from its database while an
@@ -2774,10 +2801,16 @@ attach was in flight. A local replay of that fault under attach and detach
 load reproduced both gaps on the published image. The `e2e-chaos-random` job
 of pull request #2084 found the detach that fails in the lookup of the block
 device mapping: `mariadb-pod-failure` started half a second after the API had
-set a volume to `detaching`. The upstream attach and detach tests pass
-unchanged. The patch adds `CallCinderWithRetriesTestCase`, two tests for the
-attach and six for the detach, and `verify_nova.sh` drives the cleanups in the
-built image (tests 17 and 23). Upstream status: not yet proposed.
+set a volume to `detaching`. The same job of pull request #2081 found the late
+completion: during `cinder-rabbitmq-partition` Cinder needed 117 seconds for
+the delete, and the next 34 detaches of the volume answered 400.
+
+The upstream attach and detach tests pass unchanged. The patch adds
+`CallCinderWithRetriesTestCase`, two tests for the attach and nine for the
+detach, among them `test_detach_volume_completes_after_a_lost_answer` and
+`test_detach_volume_keeps_the_mapping_when_cinder_stays_away`. `verify_nova.sh`
+drives the cleanups in the built image (tests 17, 23 and 24). Upstream status:
+not yet proposed.
 
 **Source patch:**
 `patches/nova/2026.1/0003-retry-the-error-state-of-a-failed-delete-when-the-database-is-lost.patch`
@@ -2920,7 +2953,7 @@ runs counted 16,803 tests at 33.0.0, with 63 skips and 2 expected failures, and
 environment-dependent failure.
 
 **Image contract check:** `tests/container-images/verify_nova.sh` is the hard
-gate. Its 23 tests cover `nova-manage --version` and `nova-status --help`, the
+gate. Its 24 tests cover `nova-manage --version` and `nova-status --help`, the
 importability of `nova` and of `nova.virt.fake`, `os_vif`, `os_brick`,
 `websockify`, `oslo_privsep` and `oslo_limit`, together with the
 `ModuleNotFoundError` an `import libvirt` has to raise. Then come the three
@@ -2957,14 +2990,17 @@ the rules, and fails unless the second gets the first thread's enforcer with
 image without patch 0006 and passes on 2026.2 without a patch.
 Test 23 fails a volume detach at five steps, from the action record in the API
 to the detach itself, and expects no volume left in `detaching`.
+Test 24 loses the answer to the first attachment delete of a detach and expects
+a second delete and no mapping. A detach whose deletes never get an answer has
+to keep its mapping after 19 attempts and roll the volume back.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 98 assertions.
-Pointed at a cinder image the script exits 1 with 53 of them failing. The 45
+Both release images pass all 100 assertions.
+Pointed at a cinder image the script exits 1 with 55 of them failing. The 45
 that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
 checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error

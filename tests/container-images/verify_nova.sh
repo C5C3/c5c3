@@ -887,6 +887,80 @@ with mock.patch("time.sleep"):
   assert_eq "a detach that fails rolls the volume back at every step" "2 1 1 1 0" "${output##*$'\n'}"
 }
 
+# --- Test 24: a detach outlasts a lost answer to its attachment delete ---
+test_late_attachment_delete_ends_the_detach() {
+  echo "Test: a volume detach ends although Cinder completes the attachment delete late"
+  # patches/nova/<release>/0002-clean-up-after-a-failed-volume-attach-or-detach.patch.
+  # Drives the decorated ComputeManager.detach_volume down to the delete of
+  # the Cinder attachment and prints
+  # <result>:<mapping destroyed>:<attachment_delete>:<roll_detaching> for a
+  # detach
+  # - whose first delete loses its answer, although Cinder completes it,
+  # - whose delete never gets an answer.
+  # With a single delete the first lost answer fails the detach, and the
+  # mapping keeps an attachment that no longer exists: the output is
+  # "failed:0:1:1 failed:0:1:1".
+  local output="" exit_code=0
+  output=$(run_python_in_image \
+    'from unittest import mock
+
+from nova.compute import manager
+import nova.conf
+from nova import exception
+from nova import objects
+
+objects.register_all()
+lost = exception.CinderConnectionFailed(reason="no answer")
+lookup = "nova.objects.BlockDeviceMapping.get_by_volume_and_instance"
+
+
+def mapping():
+    return objects.BlockDeviceMapping(
+        id=1, volume_id="v", instance_uuid="u", attachment_id="old",
+        source_type="volume", destination_type="volume", no_device=False,
+        device_name="/dev/vdb", connection_info="{}")
+
+
+def detach(deletes):
+    compute = manager.ComputeManager.__new__(manager.ComputeManager)
+    compute.host = "h"
+    compute.driver = mock.Mock()
+    compute.volume_api = mock.Mock()
+    compute.volume_api.attachment_delete.side_effect = deletes
+    compute._notify_about_instance_usage = mock.Mock()
+    compute._notify_volume_usage_detach = mock.Mock()
+    bdm = mapping()
+    event = "nova.objects.InstanceActionEvent.event_"
+    with mock.patch(lookup, return_value=bdm), \
+            mock.patch.object(bdm, "destroy") as destroy, \
+            mock.patch("nova.virt.block_device.DriverVolumeBlockDevice.driver_detach"), \
+            mock.patch("nova.virt.block_device.brick_utils.guard_connection"), \
+            mock.patch("nova.compute.utils.notify_about_volume_attach_detach"), \
+            mock.patch(event + "start"), \
+            mock.patch(event + "finish_with_failure"), \
+            mock.patch("nova.compute.utils.add_instance_fault_from_exc"), \
+            mock.patch("nova.rpc.get_notifier"), \
+            mock.patch("nova.exception_wrapper._emit_versioned_exception_notification"):
+        try:
+            compute.detach_volume(
+                mock.MagicMock(), volume_id="v",
+                instance=objects.Instance(uuid="u", host=nova.conf.CONF.host),
+                attachment_id="old")
+            result = "ok"
+        except exception.CinderConnectionFailed:
+            result = "failed"
+    return "%s:%d:%d:%d" % (
+        result, destroy.call_count,
+        compute.volume_api.attachment_delete.call_count,
+        compute.volume_api.roll_detaching.call_count)
+
+
+with mock.patch("time.sleep"):
+    print(detach([lost, None]), detach(lost))' 2>&1) || exit_code=$?
+  assert_eq "the driven calls exit 0" "0" "$exit_code"
+  assert_eq "no mapping keeps an attachment that Cinder deleted" "ok:1:2:0 failed:0:19:1" "${output##*$'\n'}"
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -936,6 +1010,8 @@ echo ""
 test_policy_enforcer_published_patch_applied
 echo ""
 test_failed_detach_rolls_back
+echo ""
+test_late_attachment_delete_ends_the_detach
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

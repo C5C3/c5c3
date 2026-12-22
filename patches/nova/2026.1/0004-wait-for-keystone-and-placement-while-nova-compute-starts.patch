@@ -71,10 +71,10 @@ Applies to nova 33.1.0 (2026.1).
 Upstream status: not yet proposed.
 
 diff --git a/nova/compute/manager.py b/nova/compute/manager.py
-index 1c0e76c..e6de3ea 100644
+index f1a55c5..aeeca78 100644
 --- a/nova/compute/manager.py
 +++ b/nova/compute/manager.py
-@@ -654,7 +654,8 @@ class ComputeManager(manager.Manager):
+@@ -690,7 +690,8 @@ class ComputeManager(manager.Manager):
          # maintain local state in the client. Thus, keeping our own
          # private object for that stack avoids any potential conflict
          # with other users in our process outside of the above.
@@ -85,19 +85,18 @@ index 1c0e76c..e6de3ea 100644
          self.network_api = neutron.API()
          self.volume_api = cinder.API()
 diff --git a/nova/compute/utils.py b/nova/compute/utils.py
-index 2b3817b..16db8a9 100644
+index c1e63a6..b262d4c 100644
 --- a/nova/compute/utils.py
 +++ b/nova/compute/utils.py
-@@ -23,6 +23,8 @@ import socket
- import traceback
+@@ -24,6 +24,7 @@ import traceback
  
  from cinderclient import exceptions as cinder_exception
-+from keystoneauth1 import exceptions as keystone_exception
+ from keystoneauth1 import exceptions as keystone_exception
 +from openstack import exceptions as sdk_exc
  from oslo_log import log
  import oslo_messaging as messaging
  from oslo_serialization import jsonutils
-@@ -1709,6 +1711,52 @@ def call_with_db_retries(call, *args, **kwargs):
+@@ -1758,6 +1759,52 @@ def call_with_db_retries(call, *args, **kwargs):
      return call(*args, **kwargs)
  
  
@@ -151,10 +150,10 @@ index 2b3817b..16db8a9 100644
                                      bdm, supports_multiattach=False,
                                      validate_az=True):
 diff --git a/nova/tests/unit/compute/test_compute_mgr.py b/nova/tests/unit/compute/test_compute_mgr.py
-index 11dff26..9c8b54e 100644
+index 205236a..f3aadbf 100644
 --- a/nova/tests/unit/compute/test_compute_mgr.py
 +++ b/nova/tests/unit/compute/test_compute_mgr.py
-@@ -971,6 +971,28 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
+@@ -1030,6 +1030,28 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
          self.flags(max_concurrent_builds=0)
          self._test_max_concurrent_builds()
  
@@ -184,19 +183,18 @@ index 11dff26..9c8b54e 100644
          utils.destroy_long_task_executor()
          self.flags(max_concurrent_builds=123)
 diff --git a/nova/tests/unit/compute/test_utils.py b/nova/tests/unit/compute/test_utils.py
-index c8de21b..25b8ede 100644
+index a25a1d9..0271d92 100644
 --- a/nova/tests/unit/compute/test_utils.py
 +++ b/nova/tests/unit/compute/test_utils.py
-@@ -24,6 +24,8 @@ import string
- from unittest import mock
+@@ -25,6 +25,7 @@ from unittest import mock
  
  from cinderclient import exceptions as cinder_exception
-+from keystoneauth1 import exceptions as keystone_exception
+ from keystoneauth1 import exceptions as keystone_exception
 +from openstack import exceptions as sdk_exc
  import oslo_messaging as messaging
  from oslo_serialization import jsonutils
  from oslo_utils.fixture import uuidsentinel as uuids
-@@ -1933,3 +1935,70 @@ class CallWithDBRetriesTestCase(test.NoDBTestCase):
+@@ -1990,3 +1991,70 @@ class CallWithDBRetriesTestCase(test.NoDBTestCase):
          self.call.assert_called_once_with(
              mock.sentinel.instance, clean_task_state=True)
          self.assertEqual([], self._waits(mock_sleep))
