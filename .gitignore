@@ -82,6 +82,10 @@ tests/e2e-custom-image/*/stand-in/
 # plaintext. The migration procedure writes it outside the tree; this catches
 # the copy that lands here anyway.
 openbao-init-keys*
+# The Fernet and credential keys of a Kolla-Ansible Keystone, which the migration
+# guide has the operator copy before it creates the import Secrets.
+/kolla-fernet-keys*
+/kolla-credential-keys*
 
 # Build artifact: copied at deploy time from operators/keystone/dashboards/
 # (WITH_PROMETHEUS=true) so kustomize's configMapGenerator can reference it from
