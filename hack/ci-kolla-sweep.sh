@@ -9,10 +9,10 @@
 # The `self-hosted` runners are reused between jobs and keep whatever a job
 # leaves behind. A Kolla job that GitHub cancels, or that hits its wall, never
 # reaches its own cleanup and leaves the target container brownfield-kolla-host
-# running, with a MariaDB volume and several GiB of images inside. This script
-# therefore takes no state from the job that made the mess. It removes what
-# hack/ci-kolla-deploy.sh creates, in this order, and skips a step with
-# nothing to do:
+# running, or three with -2 and -3 after it, each with a MariaDB volume and
+# several GiB of images inside. This script therefore takes no state from the
+# job that made the mess. It removes what hack/ci-kolla-deploy.sh creates, in
+# this order, and skips a step with nothing to do:
 #
 #   1. Every container attached to a network labelled
 #      cobaltcore.brownfield-kolla=true without carrying the label itself (the

@@ -299,7 +299,7 @@ setup() {
   export KIND_CLUSTER=cobaltcore
   mkdir -p "$STATE/fernet" "$KOLLA/haproxy/services.d" "$KOLLA/keystone-fernet" "$TARGET/etc/systemd/system" \
     "$KOLLA_WORK" "$KOLLA_OUT"
-  printf 'KOLLA_API_ADDRESS=198.18.0.10\nKOLLA_VIP=198.18.0.250\nKOLLA_ADMIN_PASSWORD=%s\n' \
+  printf 'KOLLA_VIP=198.18.0.250\nKOLLA_ADMIN_PASSWORD=%s\n' \
     "$ADMIN_PASSWORD" >"$KOLLA_WORK/target.env"
   printf -- '---\nkolla_internal_vip_address: "198.18.0.250"\n' >"$KOLLA/globals.yml"
   printf 'database_password: %s\nkeystone_admin_password: %s\nkeystone_database_password: %s\n' \
@@ -417,26 +417,24 @@ prepared() {
   assert_eq "nothing is called" "" "$(stub_calls)"
 }
 
-@test "every subcommand needs target.env with both addresses before any docker call" {
-  local sub name
+@test "every subcommand needs target.env with the VIP before any docker call" {
+  local sub
   for sub in $SUBCOMMANDS; do
     rm -f "${KOLLA_WORK:?}/target.env"
     run_migrate "$sub"
     assert_eq "$sub without target.env exits 2" "2" "$status"
     assert_eq "$sub names the file" \
       "ERROR: $KOLLA_WORK/target.env is missing; run hack/ci-kolla-deploy.sh first" "$output"
-    for name in KOLLA_VIP KOLLA_API_ADDRESS; do
-      printf 'KOLLA_API_ADDRESS=198.18.0.10\nKOLLA_VIP=198.18.0.250\n' | grep -v "^$name=" >"$KOLLA_WORK/target.env"
-      run_migrate "$sub"
-      assert_eq "$sub without $name exits 2" "2" "$status"
-      assert_eq "$sub names $name" "ERROR: $KOLLA_WORK/target.env holds no address in $name" "$output"
-    done
+    printf 'KOLLA_CONTROLLERS=1\n' >"$KOLLA_WORK/target.env"
+    run_migrate "$sub"
+    assert_eq "$sub without KOLLA_VIP exits 2" "2" "$status"
+    assert_eq "$sub names KOLLA_VIP" "ERROR: $KOLLA_WORK/target.env holds no address in KOLLA_VIP" "$output"
   done
   assert_eq "nothing is called" "" "$(stub_calls)"
 }
 
 @test "target.env is data: a command in it does not run" {
-  printf 'KOLLA_API_ADDRESS=198.18.0.10\nKOLLA_VIP=$(touch %s)\n' "$BATS_TEST_TMPDIR/ran" >"$KOLLA_WORK/target.env"
+  printf 'KOLLA_VIP=$(touch %s)\n' "$BATS_TEST_TMPDIR/ran" >"$KOLLA_WORK/target.env"
   run_migrate prepare
   assert_eq "exits 2" "2" "$status"
   assert_file_not_exists "$BATS_TEST_TMPDIR/ran"
@@ -1076,7 +1074,7 @@ server cobaltcore 198.18.0.2:30500 check fastinter 500 inter 3000 rise 3 fall 4"
 
 @test "persist needs the admin password of target.env before it changes anything" {
   prepared
-  printf 'KOLLA_API_ADDRESS=198.18.0.10\nKOLLA_VIP=198.18.0.250\n' >"$KOLLA_WORK/target.env"
+  printf 'KOLLA_VIP=198.18.0.250\n' >"$KOLLA_WORK/target.env"
   run_migrate persist
   assert_eq "exits 2" "2" "$status"
   assert_eq "with its message" "ERROR: $KOLLA_WORK/target.env holds no KOLLA_ADMIN_PASSWORD" "$output"

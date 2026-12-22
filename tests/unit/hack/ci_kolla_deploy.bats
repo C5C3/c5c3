@@ -26,11 +26,14 @@
 #   - the admin password reaches target.env (mode 600, in a mode 700
 #     KOLLA_WORK) and nothing else;
 #   - env.txt is one key=value line per fact, unknown for a fact whose
-#     command fails, and records no KVM fact.
+#     command fails, and records no KVM fact;
+#   - KOLLA_CONTROLLERS is 1 or 3. Three controllers are three containers that
+#     the first one reaches over SSH, with a key that never leaves it, an
+#     inventory that names them, and measurements that name the target.
 #
 # No test reaches a Docker daemon, a network or the host's /etc: docker is a
 # fake that answers for the runner's daemon and, behind
-# `exec brownfield-kolla-host`, for the target, every host path sits under
+# `exec brownfield-kolla-host[-2|-3]`, for the targets, every host path sits under
 # KOLLA_HOST_ROOT, and sudo, ip, sysctl, apt-get and python3 are tripwires.
 #
 # Usage: bin/bats tests/unit/hack/ci_kolla_deploy.bats
@@ -55,7 +58,7 @@ VENV_RUN='sh -c venv="$1"; cmd="$2"; shift 2; export PATH="${venv}/bin:${PATH}";
 
 # docker_rules
 # The answers of docker, for the runner's daemon and, behind
-# `exec brownfield-kolla-host docker`, for the target's.
+# `exec brownfield-kolla-host* docker`, for a target's.
 docker_rules() {
   stub_on docker '*'
   stub_on docker 'info --format *' --out /var/lib/docker
@@ -94,6 +97,7 @@ setup() {
   export KOLLA_WORK="$BATS_TEST_TMPDIR/work"
   export KOLLA_OUT="$BATS_TEST_TMPDIR/out"
   export KIND_CLUSTER=cobaltcore
+  unset KOLLA_CONTROLLERS
   local cmd
   for cmd in kubectl curl sudo ip sysctl apt-get python3 systemctl modprobe kolla-ansible pip; do
     stub_on "$cmd" '*' --rc 97 --err "tripwire: $cmd"
@@ -159,7 +163,7 @@ post-deploy" "$(kolla_subcommands)"
   assert_contains "the network leaves the upper half to the VIP" "$calls" \
     "network create --label cobaltcore.brownfield-kolla=true --subnet 198.18.0.0/24 --ip-range 198.18.0.0/25 brownfield-kolla"
   assert_contains "the image is built with the label from the pinned base image and snapshot" "$calls" \
-    "build --label cobaltcore.brownfield-kolla=true --build-arg BASE_IMAGE=$BASE_IMAGE --build-arg APT_SNAPSHOT=$APT_SNAPSHOT -t cobaltcore/brownfield-kolla-host:local -"
+    "build --label cobaltcore.brownfield-kolla=true --build-arg BASE_IMAGE=$BASE_IMAGE --build-arg APT_SNAPSHOT=$APT_SNAPSHOT --build-arg EXTRA_PACKAGES= -t cobaltcore/brownfield-kolla-host:local -"
   assert_contains "the container runs systemd, privileged, at 198.18.0.10" "$calls" \
     "run -d --name brownfield-kolla-host --hostname brownfield-kolla-host --label cobaltcore.brownfield-kolla=true --privileged --network brownfield-kolla --ip 198.18.0.10 -v brownfield-kolla-docker:/var/lib/docker -v /lib/modules:/lib/modules:ro --tmpfs /run --tmpfs /run/lock cobaltcore/brownfield-kolla-host:local /sbin/init"
   assert_before "the kind node joins after the container's Docker answers" \
@@ -370,9 +374,9 @@ post-deploy $venv/bin/ansible-playbook" "$(cat "$BATS_TEST_TMPDIR/tools")"
 @test "the admin password reaches target.env alone, masked in the log" {
   run_deploy
   assert_eq "exits 0" "0" "$status"
-  assert_eq "target.env holds the three keys" "KOLLA_API_ADDRESS=198.18.0.10
-KOLLA_VIP=198.18.0.250
-KOLLA_ADMIN_PASSWORD=$PASSWORD" "$(cat "$KOLLA_WORK/target.env")"
+  assert_eq "target.env holds the three keys" "KOLLA_VIP=198.18.0.250
+KOLLA_ADMIN_PASSWORD=$PASSWORD
+KOLLA_CONTROLLERS=1" "$(cat "$KOLLA_WORK/target.env")"
   assert_eq "target.env is mode 600" "600" "$(stat -c %a "$KOLLA_WORK/target.env" 2>/dev/null || stat -f %Lp "$KOLLA_WORK/target.env")"
   assert_eq "KOLLA_WORK is mode 700" "700" \
     "$(stat -c %a "$KOLLA_WORK" 2>/dev/null || stat -f %Lp "$KOLLA_WORK")"
@@ -426,7 +430,7 @@ after-deploy${TAB}150000000${TAB}50000000" "$(cat "$KOLLA_OUT/disk.tsv")"
   run_deploy
   assert_eq "exits 0" "0" "$status"
   assert_eq "no KVM fact" "" "$(grep -E '^(kvm_device|cpu_virt_flags)=' "$KOLLA_OUT/env.txt")"
-  assert_eq "env.txt still holds its facts" "runner os_release kernel kolla_ansible_ref base_image apt_snapshot github_sha github_run_id docker_version python_version" \
+  assert_eq "env.txt still holds its facts" "runner os_release kernel kolla_ansible_ref base_image apt_snapshot kolla_controllers github_sha github_run_id docker_version python_version" \
     "$(cut -d= -f1 "$KOLLA_OUT/env.txt" | paste -sd' ' -)"
 }
 
@@ -460,4 +464,224 @@ Python 2.7.18'
   assert_contains "a warning names the file" "$output" "::warning::hack/ci-kolla-deploy.sh: volumes.tsv could not be measured"
   assert_file_not_exists "$KOLLA_OUT/volumes.tsv"
   assert_file_exists "$KOLLA_OUT/images.tsv"
+}
+
+# ---------------------------------------------------------------------------
+# KOLLA_CONTROLLERS
+# ---------------------------------------------------------------------------
+
+# three_controllers — The answers of the targets that a run with three needs.
+three_controllers() {
+  export KOLLA_CONTROLLERS=3
+  stub_on docker 'exec brownfield-kolla-host cat /root/.ssh/id_ed25519.pub' --out "ssh-ed25519 PUBLICHALF brownfield-kolla-host"
+  stub_on docker 'exec brownfield-kolla-host sed -n * /opt/kolla-venv/share/kolla-ansible/ansible/inventory/multinode' \
+    --out '[baremetal:children]
+control
+network
+
+[mariadb:children]
+control'
+}
+
+@test "one controller is the default, and every call names the one target" {
+  local value calls
+  run_deploy
+  assert_eq "unset: exits 0" "0" "$status"
+  calls="$(stub_calls)"
+  assert_contains "unset: the image has no extra package" "$calls" "--build-arg EXTRA_PACKAGES= -t "
+  assert_not_contains "unset: no second target" "$calls" "brownfield-kolla-host-2"
+  assert_not_contains "unset: no SSH" "$calls" "ssh"
+  assert_not_contains "unset: no inventory but all-in-one" "$calls" "multinode"
+  for value in "" 1; do
+    stub_calls_clear
+    rm -rf "${KOLLA_OUT:?}" "${KOLLA_WORK:?}"
+    KOLLA_CONTROLLERS="$value" run_deploy
+    assert_eq "'$value': exits 0" "0" "$status"
+    assert_eq "'$value': the same calls" "$calls" "$(stub_calls)"
+    assert_contains "'$value': target.env names the count" "$(cat "$KOLLA_WORK/target.env")" "KOLLA_CONTROLLERS=1"
+    assert_contains "'$value': env.txt names it too" "$(cat "$KOLLA_OUT/env.txt")" "kolla_controllers=1"
+  done
+}
+
+@test "any count but 1 and 3 exits 2 before any docker call" {
+  local value
+  for value in 0 2 4 three "1 3"; do
+    KOLLA_CONTROLLERS="$value" run_deploy
+    assert_eq "'$value' exits 2" "2" "$status"
+    assert_eq "'$value': the message names the variable and the two values" \
+      "::error::hack/ci-kolla-deploy.sh: KOLLA_CONTROLLERS is '$value', want 1 or 3" "$output"
+  done
+  assert_eq "nothing is called" "" "$(stub_calls)"
+}
+
+@test "three controllers are three labelled containers with their own volume and address" {
+  local calls n suffix
+  three_controllers
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  calls="$(stub_calls docker)"
+  assert_contains "the image has the SSH server" "$calls" "--build-arg EXTRA_PACKAGES=openssh-server -t "
+  for n in 1 2 3; do
+    suffix=""
+    [ "$n" = 1 ] || suffix="-$n"
+    assert_contains "volume $n carries the label" "$calls" \
+      "volume create --label cobaltcore.brownfield-kolla=true brownfield-kolla-docker$suffix"
+    assert_contains "container $n runs as the first one does" "$calls" \
+      "run -d --name brownfield-kolla-host$suffix --hostname brownfield-kolla-host$suffix --label cobaltcore.brownfield-kolla=true --privileged --network brownfield-kolla --ip 198.18.0.$((9 + n)) -v brownfield-kolla-docker$suffix:/var/lib/docker -v /lib/modules:/lib/modules:ro --tmpfs /run --tmpfs /run/lock cobaltcore/brownfield-kolla-host:local /sbin/init"
+    assert_before "target $n: its mounts turn shared after its Docker answers" \
+      "$(call_line "^docker exec brownfield-kolla-host$suffix docker info\$")" \
+      "$(call_line "^docker exec brownfield-kolla-host$suffix mount --make-rshared /\$")"
+  done
+  assert_eq "one image" "1" "$(grep -c '^build ' <<<"$calls")"
+  assert_eq "the kind node joins once" "1" "$(grep -c '^network connect ' <<<"$calls")"
+  assert_contains "target.env names the count" "$(cat "$KOLLA_WORK/target.env")" "KOLLA_CONTROLLERS=3"
+  assert_contains "env.txt names the count" "$(cat "$KOLLA_OUT/env.txt")" "kolla_controllers=3"
+}
+
+@test "the first target reaches the others over SSH with a key that never leaves it" {
+  local calls n
+  three_controllers
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  calls="$(stub_calls docker)"
+  assert_contains "the key is created in the first target" "$calls" \
+    "exec brownfield-kolla-host ssh-keygen -q -t ed25519 -N  -C brownfield-kolla-host -f /root/.ssh/id_ed25519"
+  for n in 2 3; do
+    assert_contains "target $n gets the public half" "$calls" \
+      "exec brownfield-kolla-host-$n sh -c umask 077; mkdir -p /root/.ssh; echo \"\$1\" >>/root/.ssh/authorized_keys append ssh-ed25519 PUBLICHALF brownfield-kolla-host"
+    assert_contains "and the first one logs in to it" "$calls" \
+      "exec brownfield-kolla-host ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new 198.18.0.$((9 + n)) true"
+  done
+  assert_eq "nothing reads or copies the private half" "" \
+    "$(grep -F id_ed25519 <<<"$calls" | grep -v -e ' ssh-keygen ' -e 'cat /root/.ssh/id_ed25519.pub$' || true)"
+  assert_eq "no file and no command line holds a private key" "" \
+    "$(grep -rl 'PRIVATE KEY' "$KOLLA_WORK" "$KOLLA_OUT" "$STUB_DIR/calls" || true)"
+}
+
+@test "every kolla-ansible call takes the inventory of the three controllers" {
+  local calls inventory
+  three_controllers
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  calls="$(stub_calls docker | grep ' kolla-ansible [a-z]')"
+  assert_eq "four calls, each with it, all in the first target" "4" \
+    "$(grep -c '^exec brownfield-kolla-host sh .* kolla-ansible .* -i /etc/kolla/multinode -e ansible_python_interpreter=/opt/kolla-venv/bin/python3$' <<<"$calls")"
+  assert_not_contains "none with all-in-one" "$calls" "all-in-one"
+  assert_contains "the inventory goes into the first target" "$(stub_calls docker)" \
+    "cp $KOLLA_WORK/multinode brownfield-kolla-host:/etc/kolla/multinode"
+  inventory="$(cat "$KOLLA_WORK/multinode")"
+  assert_eq "the inventory" "[control]
+brownfield-kolla-host ansible_connection=local
+brownfield-kolla-host-2 ansible_host=198.18.0.11 ansible_user=root ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new'
+brownfield-kolla-host-3 ansible_host=198.18.0.12 ansible_user=root ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new'
+
+[network]
+brownfield-kolla-host
+brownfield-kolla-host-2
+brownfield-kolla-host-3
+
+[compute]
+brownfield-kolla-host
+brownfield-kolla-host-2
+brownfield-kolla-host-3
+
+[monitoring]
+brownfield-kolla-host
+brownfield-kolla-host-2
+brownfield-kolla-host-3
+
+[storage]
+brownfield-kolla-host
+brownfield-kolla-host-2
+brownfield-kolla-host-3
+
+[deployment]
+localhost ansible_connection=local
+
+[baremetal:children]
+control
+network
+
+[mariadb:children]
+control" "$inventory"
+}
+
+@test "an installed multinode without baremetal:children fails install-kolla-ansible" {
+  three_controllers
+  stub_on docker 'exec brownfield-kolla-host sed -n * /opt/kolla-venv/share/kolla-ansible/ansible/inventory/multinode'
+  run_deploy
+  assert_eq "exits 1" "1" "$status"
+  assert_contains "an annotation names the group" "$output" "Kolla-Ansible's inventory multinode has no group baremetal:children"
+  assert_eq "the phase failed" "install-kolla-ansible${TAB}failed" "$(tail -n 1 "$KOLLA_OUT/timings.tsv")"
+}
+
+@test "the second and the third target get a venv with the constrained docker" {
+  local calls n
+  three_controllers
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  calls="$(stub_calls docker)"
+  for n in 2 3; do
+    assert_contains "target $n: the venv" "$calls" \
+      "exec brownfield-kolla-host-$n python3 -m venv --system-site-packages /opt/kolla-venv"
+    assert_contains "target $n: docker under the constraints" "$calls" \
+      "exec brownfield-kolla-host-$n /opt/kolla-venv/bin/pip install --quiet --constraint /opt/brownfield-kolla/constraints.txt docker"
+    assert_before "target $n: the constraints come first" \
+      "$(call_line "^docker cp .*/ci-kolla-constraints.txt brownfield-kolla-host-$n:")" \
+      "$(call_line "^docker exec brownfield-kolla-host-$n /opt/kolla-venv/bin/pip install ")"
+  done
+  assert_eq "Kolla-Ansible itself is installed once" "1" "$(grep -c 'kolla-ansible @ git+' <<<"$calls")"
+}
+
+@test "a second or third target that never answers fails prepare-target and is named" {
+  local n
+  three_controllers
+  for n in 2 3; do
+    stub_on docker "exec brownfield-kolla-host-$n docker info" --rc 1
+    run_deploy
+    assert_eq "no Docker in target $n: exits 1" "1" "$status"
+    assert_contains "no Docker in target $n: it is named" "$output" \
+      "::error::hack/ci-kolla-deploy.sh: the Docker daemon in brownfield-kolla-host-$n did not answer within 120 seconds"
+    assert_eq "no Docker in target $n: the phase failed" "prepare-target${TAB}failed" \
+      "$(tail -n 1 "$KOLLA_OUT/timings.tsv")"
+    stub_on docker "exec brownfield-kolla-host-$n docker info"
+
+    stub_on docker "exec brownfield-kolla-host ssh * 198.18.0.$((9 + n)) true" --rc 255
+    run_deploy
+    assert_eq "no SSH to target $n: exits 1" "1" "$status"
+    assert_contains "no SSH to target $n: it is named" "$output" \
+      "the SSH server in brownfield-kolla-host-$n did not accept brownfield-kolla-host within 120 seconds"
+    assert_eq "no SSH to target $n: the phase failed" "prepare-target${TAB}failed" \
+      "$(tail -n 1 "$KOLLA_OUT/timings.tsv")"
+    stub_on docker "exec brownfield-kolla-host ssh * 198.18.0.$((9 + n)) true"
+  done
+}
+
+@test "the measurements of three controllers name the target" {
+  three_controllers
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "volumes.tsv" "brownfield-kolla-host/mariadb${TAB}210MB
+brownfield-kolla-host/kolla_logs${TAB}1.2MB
+brownfield-kolla-host-2/mariadb${TAB}210MB
+brownfield-kolla-host-2/kolla_logs${TAB}1.2MB
+brownfield-kolla-host-3/mariadb${TAB}210MB
+brownfield-kolla-host-3/kolla_logs${TAB}1.2MB" "$(cat "$KOLLA_OUT/volumes.tsv")"
+  assert_eq "containers.txt" "brownfield-kolla-host/keystone
+brownfield-kolla-host/mariadb
+brownfield-kolla-host-2/keystone
+brownfield-kolla-host-2/mariadb
+brownfield-kolla-host-3/keystone
+brownfield-kolla-host-3/mariadb" "$(cat "$KOLLA_OUT/containers.txt")"
+  assert_contains "memory.tsv" "$(cat "$KOLLA_OUT/memory.tsv")" \
+    "brownfield-kolla-host-3/mariadb${TAB}300MiB / 31GiB${TAB}1.0%"
+  assert_eq "images.tsv is that of the first target" "2" "$(grep -c '^quay.io/openstack.kolla/' "$KOLLA_OUT/images.tsv")"
+
+  # A daemon that answers on two of three controllers gives no half a list.
+  stub_on docker 'exec brownfield-kolla-host-2 docker system df -v' --rc 1 --err 'Error response from daemon: busy'
+  run_deploy
+  assert_eq "a controller that cannot be measured: exits 0" "0" "$status"
+  assert_contains "a controller that cannot be measured: a warning" "$output" \
+    "::warning::hack/ci-kolla-deploy.sh: volumes.tsv could not be measured"
+  assert_file_not_exists "$KOLLA_OUT/volumes.tsv"
 }

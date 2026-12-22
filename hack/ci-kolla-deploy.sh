@@ -20,13 +20,23 @@
 # the container shared: kolla_toolbox binds /run with shared
 # propagation, and systemd does not make / shared inside a container.
 #
+# With KOLLA_CONTROLLERS=3 there are two more such containers,
+# brownfield-kolla-host-2 (198.18.0.11) and brownfield-kolla-host-3
+# (198.18.0.12), and Kolla-Ansible deploys all of its services on each. The
+# first one is also the deployment host. Kolla-Ansible reaches the other two
+# over SSH: the image then has openssh-server too, and the first container holds
+# an ed25519 key that the script creates there. Its private half never leaves
+# the container. The inventory /etc/kolla/multinode names the three controllers
+# and takes its other groups from Kolla-Ansible's own multinode.
+#
 # Inside the container the script installs Kolla-Ansible at KOLLA_ANSIBLE_REF
 # into a venv with the system site packages (Kolla-Ansible's systemd module
 # imports dbus) and the Python packages of hack/ci-kolla-constraints.txt, and
 # the Ansible collections of hack/ci-kolla-collections.yml in place of
 # `kolla-ansible install-deps`, whose version ranges float. It renders
-# globals.yml, takes the all-in-one inventory and passwords.yml from the
-# installed package, fills the passwords with kolla-genpwd, and runs
+# globals.yml, takes the inventory (all-in-one, or the groups of multinode) and
+# passwords.yml from the installed package, fills the passwords with
+# kolla-genpwd, and runs
 #
 #   kolla-ansible prechecks --use-test-images, pull, deploy, post-deploy
 #
@@ -53,13 +63,17 @@
 #   containers.txt  the Kolla containers that run after deploy
 #   env.txt         key=value facts about the runner and the target; a fact
 #                   whose command fails reads `unknown`
+# With three controllers the first column of volumes.tsv, memory.tsv and
+# containers.txt reads <target>/<name>, and images.tsv is that of the first
+# target.
 # timings.tsv and disk.tsv start empty on each run. A measurement that fails
 # is a warning and leaves its file out. $KOLLA_WORK/target.env (mode 600, not
-# in KOLLA_OUT) holds KOLLA_API_ADDRESS, KOLLA_VIP and KOLLA_ADMIN_PASSWORD for
+# in KOLLA_OUT) holds KOLLA_VIP, KOLLA_ADMIN_PASSWORD and KOLLA_CONTROLLERS for
 # hack/ci-kolla-probe.sh, hack/ci-kolla-migrate.sh and the suite; the password is
 # masked in the log. KOLLA_WORK is mode 700.
 #
 # Optional env vars:
+#   KOLLA_CONTROLLERS             — controllers to deploy, 1 or 3 (default: 1)
 #   KOLLA_OUT                     — measurement directory (default:
 #                                   _output/brownfield-kolla)
 #   KOLLA_WORK                    — working directory, not uploaded (default:
@@ -104,15 +118,14 @@ CONSTRAINTS_FILE="${SCRIPT_DIR}/ci-kolla-constraints.txt"
 COLLECTIONS_FILE="${SCRIPT_DIR}/ci-kolla-collections.yml"
 KOLLA_IMAGE_PREFIX="quay.io/openstack.kolla/"
 
-# The addresses of the target, and where the pin files go inside it.
-API_ADDRESS=198.18.0.10
+# The address of the VIP, and where the pin files go inside a target.
 VIP=198.18.0.250
 INTERFACE=eth0
 PIN_DIR=/opt/brownfield-kolla
 
-# The wait for the target's Docker daemon.
+# The wait for the Docker daemon and the SSH server of a target.
 POLL_SECONDS=2
-TARGET_DOCKER_TRIES=60
+TARGET_TRIES=60
 
 KOLLA_OUT="${KOLLA_OUT:-${KOLLA_OUT_DEFAULT}}"
 
@@ -224,12 +237,81 @@ record_phase() {
 }
 
 # ---------------------------------------------------------------------------
-# prepare_target — Create the network, the image, the volume and the
-# container brownfield-kolla-host, wait for its Docker, and connect the kind
-# node.
+# wait_target <message> <command…> — Run the command every POLL_SECONDS until
+# it succeeds, or fail with the message after TARGET_TRIES attempts.
+# ---------------------------------------------------------------------------
+wait_target() {
+  local message="$1" tries=0
+  shift
+  until "$@" >/dev/null 2>&1; do
+    tries=$((tries + 1))
+    if ((tries >= TARGET_TRIES)); then
+      fail "${message} within $((TARGET_TRIES * POLL_SECONDS)) seconds"
+    fi
+    sleep "${POLL_SECONDS}"
+  done
+}
+
+# ---------------------------------------------------------------------------
+# start_target <index> — Create the volume and the container of one controller.
+# ---------------------------------------------------------------------------
+start_target() {
+  local target="${KOLLA_TARGETS[$1]}" volume="${KOLLA_VOLUMES[$1]}" address="${KOLLA_ADDRESSES[$1]}"
+  docker volume create --label "${KOLLA_LABEL}" "${volume}" >/dev/null
+  log "docker run ${target} (privileged, ${address})"
+  docker run -d --name "${target}" --hostname "${target}" \
+    --label "${KOLLA_LABEL}" --privileged \
+    --network "${KOLLA_NETWORK}" --ip "${address}" \
+    -v "${volume}:/var/lib/docker" -v /lib/modules:/lib/modules:ro \
+    --tmpfs /run --tmpfs /run/lock \
+    "${KOLLA_TARGET_IMAGE}" /sbin/init >/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# settle_target — Wait for the Docker of KOLLA_TARGET and share its mounts.
+# ---------------------------------------------------------------------------
+settle_target() {
+  wait_target "the Docker daemon in ${KOLLA_TARGET} did not answer" target_docker info
+
+  # kolla_toolbox binds /run/:/run/:shared, which Docker refuses unless /run
+  # is on a shared mount. systemd makes / shared only outside a container,
+  # and bootstrap-servers, whose MountFlags=shared drop-in for docker.service
+  # would cover it, never runs.
+  log "mount --make-rshared / in ${KOLLA_TARGET}"
+  target_exec mount --make-rshared /
+}
+
+# ---------------------------------------------------------------------------
+# connect_targets — Let root of the first target log in to the others over
+# SSH, which Kolla-Ansible needs. The private key stays in the first target;
+# the public half alone passes through the runner.
+# ---------------------------------------------------------------------------
+connect_targets() {
+  local key i
+  target_exec mkdir -p -m 700 /root/.ssh
+  target_exec ssh-keygen -q -t ed25519 -N '' -C "${KOLLA_TARGET}" -f /root/.ssh/id_ed25519
+  key="$(target_exec cat /root/.ssh/id_ed25519.pub)"
+  for ((i = 1; i < ${#KOLLA_TARGETS[@]}; i++)); do
+    # shellcheck disable=SC2016 # the target's sh expands it
+    docker exec "${KOLLA_TARGETS[i]}" sh -c \
+      'umask 077; mkdir -p /root/.ssh; echo "$1" >>/root/.ssh/authorized_keys' append "${key}"
+    log "ssh from ${KOLLA_TARGET} to ${KOLLA_TARGETS[i]}"
+    wait_target "the SSH server in ${KOLLA_TARGETS[i]} did not accept ${KOLLA_TARGET}" \
+      target_exec ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
+      "${KOLLA_ADDRESSES[i]}" true
+  done
+}
+
+# ---------------------------------------------------------------------------
+# prepare_target — Create the network, the image, and the volume and the
+# container of each controller, wait for its Docker, connect the kind node, and
+# with several controllers the controllers over SSH.
 # ---------------------------------------------------------------------------
 prepare_target() {
-  local tries=0
+  local i extra_packages=""
+  if several_controllers; then
+    extra_packages=openssh-server
+  fi
   log "docker network create ${KOLLA_NETWORK} (198.18.0.0/24)"
   docker network create --label "${KOLLA_LABEL}" --subnet 198.18.0.0/24 \
     --ip-range 198.18.0.0/25 "${KOLLA_NETWORK}" >/dev/null
@@ -243,10 +325,12 @@ prepare_target() {
   # The base image has no CA bundle, and snapshot.ubuntu.com serves HTTPS
   # alone: the stage certs takes one from the current archive, and the image
   # replaces it with the ca-certificates of the snapshot. apt checks every
-  # package against the archive's signature either way.
+  # package against the archive's signature either way. EXTRA_PACKAGES is empty
+  # for one controller.
   log "docker build ${KOLLA_TARGET_IMAGE} from ${BASE_IMAGE}, packages of snapshot ${APT_SNAPSHOT}"
   docker build --label "${KOLLA_LABEL}" --build-arg "BASE_IMAGE=${BASE_IMAGE}" \
-    --build-arg "APT_SNAPSHOT=${APT_SNAPSHOT}" -t "${KOLLA_TARGET_IMAGE}" - <<'DOCKERFILE'
+    --build-arg "APT_SNAPSHOT=${APT_SNAPSHOT}" --build-arg "EXTRA_PACKAGES=${extra_packages}" \
+    -t "${KOLLA_TARGET_IMAGE}" - <<'DOCKERFILE'
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE} AS certs
 RUN apt-get update \
@@ -254,6 +338,7 @@ RUN apt-get update \
 
 FROM ${BASE_IMAGE}
 ARG APT_SNAPSHOT
+ARG EXTRA_PACKAGES
 ENV container=docker
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
@@ -261,6 +346,7 @@ RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
       --snapshot "${APT_SNAPSHOT}" \
       systemd systemd-sysv dbus docker.io python3-venv python3-docker \
       python3-dbus sudo iproute2 iputils-ping kmod git tzdata ca-certificates \
+      ${EXTRA_PACKAGES} \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /etc/docker \
  && echo '{"features": {"containerd-snapshotter": false}}' >/etc/docker/daemon.json
@@ -268,33 +354,17 @@ STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
 DOCKERFILE
 
-  docker volume create --label "${KOLLA_LABEL}" "${KOLLA_VOLUME}" >/dev/null
-  log "docker run ${KOLLA_TARGET} (privileged, ${API_ADDRESS})"
-  docker run -d --name "${KOLLA_TARGET}" --hostname "${KOLLA_TARGET}" \
-    --label "${KOLLA_LABEL}" --privileged \
-    --network "${KOLLA_NETWORK}" --ip "${API_ADDRESS}" \
-    -v "${KOLLA_VOLUME}:/var/lib/docker" -v /lib/modules:/lib/modules:ro \
-    --tmpfs /run --tmpfs /run/lock \
-    "${KOLLA_TARGET_IMAGE}" /sbin/init >/dev/null
-
-  until docker exec "${KOLLA_TARGET}" docker info >/dev/null 2>&1; do
-    tries=$((tries + 1))
-    if ((tries >= TARGET_DOCKER_TRIES)); then
-      fail "the Docker daemon in ${KOLLA_TARGET} did not answer within $((TARGET_DOCKER_TRIES * POLL_SECONDS)) seconds"
-    fi
-    sleep "${POLL_SECONDS}"
+  for i in "${!KOLLA_TARGETS[@]}"; do
+    start_target "${i}"
   done
-
-  # kolla_toolbox binds /run/:/run/:shared, which Docker refuses unless /run
-  # is on a shared mount. systemd makes / shared only outside a container,
-  # and bootstrap-servers, whose MountFlags=shared drop-in for docker.service
-  # would cover it, never runs.
-  log "mount --make-rshared / in ${KOLLA_TARGET}"
-  docker exec "${KOLLA_TARGET}" mount --make-rshared /
+  each_controller settle_target
 
   log "docker network connect ${KOLLA_NETWORK} ${KIND_CLUSTER}-control-plane"
   docker network connect "${KOLLA_NETWORK}" "${KIND_CLUSTER}-control-plane" ||
     fail "the kind node ${KIND_CLUSTER}-control-plane cannot join ${KOLLA_NETWORK}"
+  if several_controllers; then
+    connect_targets
+  fi
 }
 
 # ---------------------------------------------------------------------------
@@ -307,20 +377,64 @@ write_target_env() {
   echo "::add-mask::${password}"
   (
     umask 077
-    printf 'KOLLA_API_ADDRESS=%s\nKOLLA_VIP=%s\nKOLLA_ADMIN_PASSWORD=%s\n' \
-      "${API_ADDRESS}" "${VIP}" "${password}" >"${KOLLA_WORK}/target.env"
+    printf 'KOLLA_VIP=%s\nKOLLA_ADMIN_PASSWORD=%s\nKOLLA_CONTROLLERS=%s\n' \
+      "${VIP}" "${password}" "${#KOLLA_TARGETS[@]}" >"${KOLLA_WORK}/target.env"
   )
 }
 
 # ---------------------------------------------------------------------------
-# install_kolla_ansible — Install Kolla-Ansible and its collections on the
-# target from the pin files, write globals.yml and passwords.yml, and
-# target.env.
+# create_venv — Create the venv on KOLLA_TARGET, without packages, and copy the
+# constraints of its pip there.
 # ---------------------------------------------------------------------------
-install_kolla_ansible() {
+create_venv() {
   target_exec python3 -m venv --system-site-packages "${VENV}"
   target_exec mkdir -p "${PIN_DIR}" "${CONFIG_DIR}"
   docker cp "${CONSTRAINTS_FILE}" "${KOLLA_TARGET}:${PIN_DIR}/constraints.txt"
+}
+
+# ---------------------------------------------------------------------------
+# inventory_hosts — Print the groups of hosts of the inventory for several
+# controllers: every controller has every role, and the first one is the
+# deployment host.
+# write_inventory — Write CONFIG_DIR/multinode on the first target: those
+# groups, then every group Kolla-Ansible's own multinode builds from them.
+# ---------------------------------------------------------------------------
+inventory_hosts() {
+  local group i
+  echo "[control]"
+  echo "${KOLLA_TARGETS[0]} ansible_connection=local"
+  for ((i = 1; i < ${#KOLLA_TARGETS[@]}; i++)); do
+    echo "${KOLLA_TARGETS[i]} ansible_host=${KOLLA_ADDRESSES[i]} ansible_user=root" \
+      "ansible_ssh_common_args='-o StrictHostKeyChecking=accept-new'"
+  done
+  for group in network compute monitoring storage; do
+    printf '\n[%s]\n' "${group}"
+    printf '%s\n' "${KOLLA_TARGETS[@]}"
+  done
+  printf '\n[deployment]\nlocalhost ansible_connection=local\n\n'
+}
+
+write_inventory() {
+  local groups
+  groups="$(target_exec sed -n '/^\[baremetal:children\]$/,$p' \
+    "${VENV}/share/kolla-ansible/ansible/inventory/multinode")"
+  [[ -n "${groups}" ]] || fail "Kolla-Ansible's inventory multinode has no group baremetal:children"
+  {
+    inventory_hosts
+    printf '%s\n' "${groups}"
+  } >"${KOLLA_WORK}/multinode"
+  docker cp "${KOLLA_WORK}/multinode" "${KOLLA_TARGET}:${CONFIG_DIR}/multinode"
+}
+
+# ---------------------------------------------------------------------------
+# install_kolla_ansible — Install Kolla-Ansible and its collections on the
+# first target from the pin files, write globals.yml and passwords.yml, and
+# target.env. With several controllers, prepare the others for its modules and
+# write the inventory.
+# ---------------------------------------------------------------------------
+install_kolla_ansible() {
+  local target
+  each_controller create_venv
   docker cp "${COLLECTIONS_FILE}" "${KOLLA_TARGET}:${PIN_DIR}/collections.yml"
   target_exec "${VENV}/bin/pip" install --quiet --constraint "${PIN_DIR}/constraints.txt" \
     "kolla-ansible @ git+${KOLLA_ANSIBLE_URL}@${KOLLA_ANSIBLE_REF}" docker
@@ -329,6 +443,14 @@ install_kolla_ansible() {
   docker cp "${KOLLA_WORK}/globals.yml" "${KOLLA_TARGET}:${CONFIG_DIR}/globals.yml"
   target_exec cp "${VENV}/share/kolla-ansible/etc_examples/kolla/passwords.yml" "${CONFIG_DIR}/passwords.yml"
   target_exec "${VENV}/bin/kolla-genpwd" -p "${CONFIG_DIR}/passwords.yml"
+  if several_controllers; then
+    # kolla_cmd names the venv's Python for every host, and Kolla-Ansible's
+    # modules import docker there.
+    for target in "${KOLLA_TARGETS[@]:1}"; do
+      docker exec "${target}" "${VENV}/bin/pip" install --quiet --constraint "${PIN_DIR}/constraints.txt" docker
+    done
+    write_inventory
+  fi
   write_target_env
 }
 
@@ -347,6 +469,7 @@ write_env_txt() {
     echo "kolla_ansible_ref=${KOLLA_ANSIBLE_REF}"
     echo "base_image=${BASE_IMAGE}"
     echo "apt_snapshot=${APT_SNAPSHOT}"
+    echo "kolla_controllers=${#KOLLA_TARGETS[@]}"
     echo "github_sha=${GITHUB_SHA:-unknown}"
     echo "github_run_id=${GITHUB_RUN_ID:-unknown}"
   } >"${KOLLA_OUT}/env.txt"
@@ -364,8 +487,8 @@ append_target_facts() {
   } >>"${KOLLA_OUT}/env.txt"
 }
 
-# The measurements after deploy, through the target's Docker and limited to
-# Kolla's objects.
+# The measurements after deploy, through the Docker of KOLLA_TARGET and limited
+# to Kolla's objects.
 kolla_container_names() {
   target_docker ps --filter label=kolla_version --format '{{.Names}}' | sort
 }
@@ -398,12 +521,24 @@ memory_tsv() {
 }
 
 # ---------------------------------------------------------------------------
-# measure <file> <function> — Write what the function prints into the file of
+# on_target <function> — Print what the function prints, with several
+# controllers each line behind the name of the target.
+# ---------------------------------------------------------------------------
+on_target() {
+  local prefix=""
+  if several_controllers; then
+    prefix="${KOLLA_TARGET}/"
+  fi
+  "$1" | sed "s|^|${prefix}|"
+}
+
+# ---------------------------------------------------------------------------
+# measure <file> <command…> — Write what the command prints into the file of
 # KOLLA_OUT, or warn and leave the file out when it fails. Called plainly,
 # for the reason guarded gives.
 # ---------------------------------------------------------------------------
 measure() {
-  guarded "$2" >"${KOLLA_OUT}/$1"
+  guarded "${@:2}" >"${KOLLA_OUT}/$1"
   if ((GUARDED_RC != 0)); then
     rm -f "${KOLLA_OUT}/$1"
     echo "::warning::hack/ci-kolla-deploy.sh: $1 could not be measured" >&2
@@ -412,13 +547,15 @@ measure() {
 
 write_measurements() {
   measure images.tsv images_tsv
-  measure volumes.tsv volumes_tsv
-  measure memory.tsv memory_tsv
-  measure containers.txt kolla_container_names
+  measure volumes.tsv each_controller on_target volumes_tsv
+  measure memory.tsv each_controller on_target memory_tsv
+  measure containers.txt each_controller on_target kolla_container_names
 }
 
 main() {
   [[ "$#" -eq 0 ]] || usage_error "no argument expected, got '$1'; usage: hack/ci-kolla-deploy.sh"
+  set_controllers "${KOLLA_CONTROLLERS:-1}" ||
+    usage_error "KOLLA_CONTROLLERS is '${KOLLA_CONTROLLERS}', want 1 or 3"
 
   mkdir -p "${KOLLA_OUT}" "${KOLLA_WORK}"
   chmod 700 "${KOLLA_WORK}"

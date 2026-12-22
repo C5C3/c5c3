@@ -10,6 +10,8 @@
 #     file;
 #   - reach writes six rows and no ClusterIP row, keeps writing after a
 #     refused connection, and fails on any row that is not ok;
+#   - with three controllers it writes twelve, one per address and per target,
+#     and fails when one controller refuses;
 #   - the admin password is on no command line, and its Secret file is mode
 #     600.
 #
@@ -50,7 +52,7 @@ kubectl_rules() {
 }
 
 # docker_rules <node address>
-# docker of the runner and, behind exec, of the target: the kind node and the
+# docker of the runner and, behind exec, of a target: the kind node and the
 # toolbox check.
 docker_rules() {
   stub_on docker '*'
@@ -64,7 +66,7 @@ setup() {
   export KIND_CLUSTER=cobaltcore
   unset WAIT_TIMEOUT
   mkdir -p "$KOLLA_WORK"
-  target_env 198.18.0.10 198.18.0.250
+  target_env 198.18.0.250
   local cmd
   for cmd in python3 curl sudo ip; do
     stub_on "$cmd" '*' --rc 97 --err "tripwire: $cmd"
@@ -73,10 +75,11 @@ setup() {
   docker_rules 198.18.0.3
 }
 
-# target_env <API address> <VIP> — The target.env hack/ci-kolla-deploy.sh writes.
+# target_env <VIP> [controllers] — The target.env hack/ci-kolla-deploy.sh writes,
+# without KOLLA_CONTROLLERS when no number is given.
 target_env() {
-  printf 'KOLLA_API_ADDRESS=%s\nKOLLA_VIP=%s\nKOLLA_ADMIN_PASSWORD=%s\n' "$1" "$2" "$PASSWORD" \
-    >"$KOLLA_WORK/target.env"
+  printf 'KOLLA_VIP=%s\nKOLLA_ADMIN_PASSWORD=%s\n' "$1" "$PASSWORD" >"$KOLLA_WORK/target.env"
+  [ -z "${2-}" ] || printf 'KOLLA_CONTROLLERS=%s\n' "$2" >>"$KOLLA_WORK/target.env"
 }
 
 # run_probe <probe> — Run the script under test with the fakes first on PATH.
@@ -115,10 +118,10 @@ run_probe() {
 }
 
 @test "a target.env without a password exits 1" {
-  printf 'KOLLA_API_ADDRESS=198.18.0.10\nKOLLA_VIP=198.18.0.250\n' >"$KOLLA_WORK/target.env"
+  printf 'KOLLA_VIP=198.18.0.250\n' >"$KOLLA_WORK/target.env"
   run_probe reach
   assert_eq "exits 1" "1" "$status"
-  assert_contains "the annotation names what is missing" "$output" "lacks KOLLA_API_ADDRESS, KOLLA_VIP or KOLLA_ADMIN_PASSWORD"
+  assert_contains "the annotation names what is missing" "$output" "lacks KOLLA_VIP or KOLLA_ADMIN_PASSWORD"
 }
 
 @test "reach with every connection answering writes six ok rows and no ClusterIP row" {
@@ -169,6 +172,79 @@ target${TAB}nodeport${TAB}http://198.18.0.3:31234/${TAB}ok${TAB}HTTP 200" \
   assert_eq "the row carries the message" \
     "pod${TAB}memcached${TAB}198.18.0.10:11211${TAB}fail${TAB}error: unable to upgrade connection: container not found (\"probe\")" \
     "$(grep "${TAB}memcached${TAB}" "$KOLLA_OUT/reach.tsv")"
+}
+
+# three_controllers — target.env and the answers of three controllers.
+three_controllers() {
+  target_env 198.18.0.250 3
+  stub_on kubectl "$POD_EXEC greeting 198.18.0.11 3306" --out "ok${TAB}server 5.5.5-10.11.10-MariaDB"
+  stub_on kubectl "$POD_EXEC greeting 198.18.0.12 3306" --out "ok${TAB}server 5.5.5-10.11.10-MariaDB"
+}
+
+@test "reach with three controllers writes a row per address and per target" {
+  three_controllers
+  run_probe reach
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "the twelve rows" "pod${TAB}keystone-version${TAB}http://198.18.0.250:5000/v3${TAB}ok${TAB}HTTP 200
+pod${TAB}keystone-token${TAB}http://198.18.0.250:5000/v3/auth/tokens${TAB}ok${TAB}HTTP 201
+pod${TAB}proxysql${TAB}198.18.0.250:3306${TAB}ok${TAB}server 8.0.11
+pod${TAB}mariadb${TAB}198.18.0.10:3306${TAB}ok${TAB}server 5.5.5-10.11.10-MariaDB
+pod${TAB}memcached${TAB}198.18.0.10:11211${TAB}ok${TAB}VERSION 1.6.24
+pod${TAB}mariadb${TAB}198.18.0.11:3306${TAB}ok${TAB}server 5.5.5-10.11.10-MariaDB
+pod${TAB}memcached${TAB}198.18.0.11:11211${TAB}ok${TAB}VERSION 1.6.24
+pod${TAB}mariadb${TAB}198.18.0.12:3306${TAB}ok${TAB}server 5.5.5-10.11.10-MariaDB
+pod${TAB}memcached${TAB}198.18.0.12:11211${TAB}ok${TAB}VERSION 1.6.24
+brownfield-kolla-host${TAB}nodeport${TAB}http://198.18.0.3:31234/${TAB}ok${TAB}HTTP 200
+brownfield-kolla-host-2${TAB}nodeport${TAB}http://198.18.0.3:31234/${TAB}ok${TAB}HTTP 200
+brownfield-kolla-host-3${TAB}nodeport${TAB}http://198.18.0.3:31234/${TAB}ok${TAB}HTTP 200" \
+    "$(cat "$KOLLA_OUT/reach.tsv")"
+  assert_eq "each target asks from its own toolbox" "brownfield-kolla-host
+brownfield-kolla-host-2
+brownfield-kolla-host-3" \
+    "$(stub_calls docker | sed -n 's/^exec -i -e KOLLA_ADMIN_PASSWORD \([^ ]*\) docker exec .* http-get .*/\1/p')"
+}
+
+@test "reach with three controllers fails when one of them refuses" {
+  three_controllers
+  stub_on kubectl "$POD_EXEC greeting 198.18.0.11 3306" \
+    --out "fail${TAB}ConnectionRefusedError: [Errno 111] Connection refused" --rc 1
+  run_probe reach
+  assert_eq "a refusing MariaDB exits 1" "1" "$status"
+  assert_eq "its row alone fails" \
+    "pod${TAB}mariadb${TAB}198.18.0.11:3306${TAB}fail${TAB}ConnectionRefusedError: [Errno 111] Connection refused" \
+    "$(awk -F '\t' '$4 != "ok"' "$KOLLA_OUT/reach.tsv")"
+  assert_eq "all twelve rows are written" "12" "$(grep -c . "$KOLLA_OUT/reach.tsv")"
+
+  three_controllers
+  stub_on docker 'exec -i -e KOLLA_ADMIN_PASSWORD brownfield-kolla-host-3 docker exec *' \
+    --out "fail${TAB}TimeoutError: timed out" --rc 1
+  run_probe reach
+  assert_eq "a target without the NodePort exits 1" "1" "$status"
+  assert_eq "its row names it" "brownfield-kolla-host-3" \
+    "$(awk -F '\t' '$4 != "ok" { print $1 }' "$KOLLA_OUT/reach.tsv")"
+}
+
+@test "a target.env with any number of controllers but 1 and 3 exits 1" {
+  local n
+  target_env 198.18.0.250 1
+  run_probe reach
+  assert_eq "1 exits 0" "0" "$status"
+  assert_eq "1 gives six rows" "6" "$(grep -c . "$KOLLA_OUT/reach.tsv")"
+  stub_calls_clear
+  for n in 0 2 4 three; do
+    target_env 198.18.0.250 "$n"
+    run_probe reach
+    assert_eq "$n exits 1" "1" "$status"
+    assert_contains "$n: the annotation names the file and the two numbers" "$output" \
+      "::error::hack/ci-kolla-probe.sh: $KOLLA_WORK/target.env has KOLLA_CONTROLLERS '$n', want 1 or 3"
+  done
+  assert_eq "nothing is called" "" "$(stub_calls)"
+}
+
+@test "the job's KOLLA_CONTROLLERS does not replace that of target.env" {
+  KOLLA_CONTROLLERS=3 run_probe reach
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "six rows for the one controller that runs" "6" "$(grep -c . "$KOLLA_OUT/reach.tsv")"
 }
 
 @test "reach creates locked-down probe pods and a NodePort Service" {

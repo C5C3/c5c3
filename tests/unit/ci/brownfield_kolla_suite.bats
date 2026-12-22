@@ -1098,7 +1098,8 @@ ERROR: job/kolla-ec2-read failed"
   soft assert_eq "the adoption" "2026.1 kolla-fernet-keys Paused Imported keystone" \
     "$(yq '.spec.services.keystone.adoption | [.installedRelease, .fernetKeysSecretRef.name, .keyRotation, .catalogManagement, .identityServiceName] | join(" ")' "$ATTACH")"
   soft assert_eq "the address is the deploy script's" \
-    "$(sed -n 's/^API_ADDRESS=//p' "$DEPLOY_SH")" "$(yq '.spec.infrastructure.database.host' "$ATTACH")"
+    "$(bash -c '. "$1"; set_controllers 1; echo "${KOLLA_ADDRESSES[0]}"' _ "$PROJECT_ROOT/hack/ci-kolla-common.sh")" \
+    "$(yq '.spec.infrastructure.database.host' "$ATTACH")"
 }
 
 @test "the merge patches hold a spec alone, with the values of the migration" {

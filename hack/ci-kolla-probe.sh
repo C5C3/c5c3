@@ -20,8 +20,13 @@
 # (S2 of #1943), so no row reads a ClusterIP. The probe fails on any row that
 # is not ok.
 #
-# The probe reads $KOLLA_WORK/target.env as data and reaches the target's
-# Docker as `docker exec brownfield-kolla-host docker`. Every check runs one
+# With three controllers it writes twelve rows: mariadb and memcached for the
+# address of each controller, and nodeport from each target, whose name then
+# stands in the direction column.
+#
+# The probe reads $KOLLA_WORK/target.env as data, the number of controllers
+# among it, and reaches a target's Docker as
+# `docker exec brownfield-kolla-host docker`. Every check runs one
 # Python program, PROBE_PY below, on its stdin, in the pod or in
 # kolla_toolbox; it takes the admin password from its environment, so the
 # password never appears on a command line. The Secret that carries it is
@@ -40,7 +45,7 @@
 #
 # Exit codes:
 #   0 — every check of the probe answered as expected
-#   1 — a check failed, or target.env is missing
+#   1 — a check failed, or target.env is missing or not usable
 #   2 — usage error, any probe but reach among them
 
 set -euo pipefail
@@ -59,7 +64,6 @@ TAB=$'\t'
 DETAIL_MAX=200
 
 # Set by read_target_env.
-API_ADDRESS=""
 VIP=""
 AUTH_URL=""
 
@@ -220,8 +224,9 @@ read_target_env() {
   local file="${KOLLA_WORK}/target.env" ipv4='^[0-9]{1,3}(\.[0-9]{1,3}){3}$'
   [[ -f "${file}" ]] || fail "${file} is missing; hack/ci-kolla-deploy.sh writes it"
   parse_target_env "${file}"
-  [[ "${API_ADDRESS}" =~ ${ipv4} && "${VIP}" =~ ${ipv4} && -n "${KOLLA_ADMIN_PASSWORD}" ]] ||
-    fail "${file} lacks KOLLA_API_ADDRESS, KOLLA_VIP or KOLLA_ADMIN_PASSWORD"
+  [[ "${VIP}" =~ ${ipv4} && -n "${KOLLA_ADMIN_PASSWORD}" ]] ||
+    fail "${file} lacks KOLLA_VIP or KOLLA_ADMIN_PASSWORD"
+  set_controllers "${CONTROLLERS}" || fail "${file} has KOLLA_CONTROLLERS '${CONTROLLERS}', want 1 or 3"
   echo "::add-mask::${KOLLA_ADMIN_PASSWORD}"
   export KOLLA_ADMIN_PASSWORD
   AUTH_URL="http://${VIP}:5000/v3"
@@ -394,8 +399,24 @@ reach_row() {
   printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "${result}" | tee -a "${KOLLA_OUT}/reach.tsv"
 }
 
+# ---------------------------------------------------------------------------
+# nodeport_row <node address> <url> — The row of the NodePort from KOLLA_TARGET.
+# ---------------------------------------------------------------------------
+nodeport_row() {
+  local direction=target
+  if several_controllers; then
+    direction="${KOLLA_TARGET}"
+  fi
+  if [[ -n "$1" ]]; then
+    reach_row "${direction}" nodeport "$2" target_check http-get "$2"
+  else
+    printf '%s\tnodeport\t%s\tfail\tthe kind node has no address on the network %s\n' \
+      "${direction}" "$2" "${KOLLA_NETWORK}" | tee -a "${KOLLA_OUT}/reach.tsv"
+  fi
+}
+
 probe_reach() {
-  local network="${KOLLA_NETWORK}" node_ip node_port url
+  local network="${KOLLA_NETWORK}" node_ip node_port address
   ensure_probe_pods
   node_ip="$(docker inspect --format "{{with index .NetworkSettings.Networks \"${network}\"}}{{.IPAddress}}{{end}}" \
     "${KIND_CLUSTER}-control-plane")" || fail "the kind node ${KIND_CLUSTER}-control-plane cannot be inspected"
@@ -406,15 +427,11 @@ probe_reach() {
   reach_row pod keystone-version "${AUTH_URL}" pod_check http-get "${AUTH_URL}"
   reach_row pod keystone-token "${AUTH_URL}/auth/tokens" pod_check token "${AUTH_URL}"
   reach_row pod proxysql "${VIP}:3306" pod_check greeting "${VIP}" 3306
-  reach_row pod mariadb "${API_ADDRESS}:3306" pod_check greeting "${API_ADDRESS}" 3306
-  reach_row pod memcached "${API_ADDRESS}:11211" pod_check memcached "${API_ADDRESS}" 11211
-  url="http://${node_ip}:${node_port}/"
-  if [[ -n "${node_ip}" ]]; then
-    reach_row target nodeport "${url}" target_check http-get "${url}"
-  else
-    printf 'target\tnodeport\t%s\tfail\tthe kind node has no address on the network %s\n' "${url}" "${network}" |
-      tee -a "${KOLLA_OUT}/reach.tsv"
-  fi
+  for address in "${KOLLA_ADDRESSES[@]}"; do
+    reach_row pod mariadb "${address}:3306" pod_check greeting "${address}" 3306
+    reach_row pod memcached "${address}:11211" pod_check memcached "${address}" 11211
+  done
+  each_controller nodeport_row "${node_ip}" "http://${node_ip}:${node_port}/"
 
   if awk -F '\t' '$4 != "ok" { bad = 1 } END { exit !bad }' "${KOLLA_OUT}/reach.tsv"; then
     fail "a reachability check failed; see reach.tsv"
