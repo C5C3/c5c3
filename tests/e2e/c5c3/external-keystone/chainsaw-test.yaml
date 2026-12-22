@@ -1648,12 +1648,15 @@ spec:
           # and keystone-internal-takeover in ${FIX_NS} at the Ready pods of
           # the managed Keystone. The EndpointSlice controller leaves a slice
           # with another managed-by label alone, and kube-proxy serves it
-          # beside the controller's slice of the same Service.
+          # beside the controller's slice of the same Service. The Deployment's
+          # selector also matches the pod of the hourly trust-flush CronJob,
+          # which is Ready while it runs and serves nothing on port 5000, so
+          # Job pods are left out.
           sync_takeover_slices() {
             local selector ips svc
             selector="$(kubectl get deployment "${TK_CHILD}" -n "${TK_KS_NS}" -o json \
               | jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')" || return 1
-            ips="$(kubectl get pods -n "${TK_KS_NS}" -l "${selector}" -o json | jq -c '[.items[]
+            ips="$(kubectl get pods -n "${TK_KS_NS}" -l "${selector},!job-name" -o json | jq -c '[.items[]
               | select(.metadata.deletionTimestamp == null and (.status.podIP // "") != "")
               | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
               | .status.podIP]')" || return 1
