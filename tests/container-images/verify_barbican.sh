@@ -1519,6 +1519,24 @@ if timeout != 60.0:
   assert_eq "a request to a Vault server that never answers ends at [vault_plugin] timeout" "0" "$exit_code"
 }
 
+# --- Test 21: barbican-manage logs the exceptions it catches ---
+test_manage_exceptions_logged() {
+  echo "Test: barbican-manage logs the exceptions it catches"
+  # patches/barbican/2026.1/0014-log-the-exceptions-barbican-manage-catches.patch
+  # and patches/barbican/2026.2/0013-log-the-exceptions-barbican-manage-catches.patch.
+  # Upstream writes the message to stderr and logs nothing, so a failed
+  # database job leaves no event in the backend SENTRY_DSN names. The database
+  # file cannot be created. oslo.log starts every line of a traceback with the
+  # name of the logger, so the record is counted by its message.
+  local output exit_code=0
+  output=$(docker run --rm "$IMAGE" \
+    barbican-manage db upgrade --db-url sqlite:////nonexistent/x.db 2>&1) || exit_code=$?
+  assert_eq "barbican-manage db upgrade exits 1 as before" "1" "$exit_code"
+  assert_eq "it writes its error line as before" "1" "$(grep -c '^ERROR: ' <<<"$output" || true)"
+  assert_eq "it logs one ERROR record" "1" \
+    "$(grep -c ' ERROR barbican\.cmd\.barbican_manage .*barbican-manage failed' <<<"$output" || true)"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -1562,6 +1580,8 @@ echo ""
 test_unexpected_error_answered_patch_applied
 echo ""
 test_vault_request_timeout_patch_applied
+echo ""
+test_manage_exceptions_logged
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

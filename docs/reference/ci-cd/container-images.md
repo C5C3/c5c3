@@ -1933,6 +1933,22 @@ call. Without the override the key manager keeps 60 seconds. Against an
 unpatched image the override fails with `NoSuchOptError`. Upstream status:
 not yet proposed.
 
+**Source patch:**
+`patches/barbican/2026.1/0014-log-the-exceptions-barbican-manage-catches.patch`
+and its 2026.2 twin
+`patches/barbican/2026.2/0013-log-the-exceptions-barbican-manage-catches.patch`
+write a log record for an exception that `barbican-manage` catches. `main()` of
+`barbican/cmd/barbican_manage.py` writes `ERROR: <message>` to stderr and
+exits 1. It logs nothing, so the [start hook](nix-image-build.md#service-images)
+of the Sentry SDK finds no record of level ERROR and no unhandled exception to
+report, and a failed `barbican-manage db upgrade` leaves no event. The patch
+calls `LOG.exception` before the line is written. The line and the exit code
+stay the same. The pod log of a failed command holds a traceback, with and
+without `SENTRY_DSN`; upstream prints none. No upstream test covers a command
+that raises, so the patch adds `test_failed_command_logs_the_exception`. Test 21
+of `verify_barbican.sh` runs `barbican-manage db upgrade` against a database
+file that cannot be created. Upstream status: not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -1975,7 +1991,8 @@ operator's uWSGI command a request whose commit raises `OperationalError` or
 whose secret lookup loses the database answers 503 with a JSON body and a
 commit that raises another error answers a JSON 500, that a request to a Vault
 server that never answers fails after the `[vault_plugin] timeout` set for it
-and that the key manager keeps castellan's 60 seconds without the key,
+and that the key manager keeps castellan's 60 seconds without the key, that a
+failed `barbican-manage db upgrade` exits 1 and logs one ERROR record,
 non-root execution, and the absence of build tools. Both plugin halves are
 loaded through their entry-point metadata, which is how Barbican and
 Castellan resolve them at runtime. Importing by module path would pass against
