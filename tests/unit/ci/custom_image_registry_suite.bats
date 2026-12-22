@@ -49,6 +49,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
 
 SUITE="$PROJECT_ROOT/tests/e2e-custom-image-registry"
 TEST_YAML="$SUITE/chainsaw-test.yaml"
@@ -62,26 +63,18 @@ NO_DIGEST="ERROR: localhost:5001/keystone:2026.1-custom1 has no digest for local
 API_PODS="get pods -n openstack -l app.kubernetes.io/instance=controlplane-keystone,app.kubernetes.io/component=api *"
 
 setup() {
-  require_tool yq
+  require_mikefarah_yq
 }
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# step_script <step> <try|cleanup|catch> — the content of the step's first
-# script operation of that kind.
-step_script() {
-  yq ".spec.steps[] | select(.name == \"$1\") | [.$2[] | select(has(\"script\"))][0].script.content" "$TEST_YAML"
-}
-
 # run_script <step> <try|cleanup> — run that script in the suite directory,
 # as Chainsaw does, with the fakes first on PATH and without a DOCKER_HOST
 # of the caller.
 run_script() {
-  local script="$BATS_TEST_TMPDIR/$1-$2.sh"
-  step_script "$1" "$2" >"$script"
-  run with_stubs env -u DOCKER_HOST bash -c 'cd "$1" && bash "$2"' _ "$SUITE" "$script"
+  run run_suite_script "$TEST_YAML" "$1" "$2" -u DOCKER_HOST
 }
 
 # check_registry_image <file> — the registry container of the file runs the
@@ -739,17 +732,8 @@ create job custom-image-registry-pull --from=cronjob/controlplane-keystone-ferne
     "shellcheck --severity=warning tests/e2e-custom-image-registry/*.sh"
 
   require_tool shellcheck
-  local dir="$BATS_TEST_TMPDIR/scripts" ops='[.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | .script]'
-  local count i file
-  mkdir -p "$dir"
-  count="$(yq "$ops | length" "$TEST_YAML")"
-  assert_eq "13 scripts" 13 "$count"
-  for ((i = 0; i < count; i++)); do
-    {
-      echo "#!/bin/$(yq "$ops | .[$i].shell // \"sh\"" "$TEST_YAML")"
-      yq "$ops | .[$i].content" "$TEST_YAML"
-    } >"$dir/$i.sh"
-  done
+  local dir="$BATS_TEST_TMPDIR/scripts" file
+  assert_eq "13 scripts" 13 "$(suite_scripts "$TEST_YAML" "$dir")"
   # From the suite directory, -x follows ./lib.sh and the lib.sh of the
   # constraint-override example the way a step sources them.
   for file in "$dir"/*.sh "$SUITE/lib.sh"; do

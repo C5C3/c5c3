@@ -12,6 +12,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
 
 setup() {
   require_mikefarah_yq
@@ -46,8 +47,7 @@ STUB
 check_operator() {
   local operator="$1" suite mode root rc
   suite="$PROJECT_ROOT/tests/e2e/$operator-operator/network-policy-egress"
-  yq -r '.spec.steps[0].try[0].script.content' "$suite/chainsaw-test.yaml" \
-    >"$STUBS/install.sh"
+  suite_script "$suite/chainsaw-test.yaml" 1 try >"$STUBS/install.sh"
   assert_not_empty "$operator install script is extracted" "$(cat "$STUBS/install.sh")"
   for mode in local-root local-suite ci spaces; do
     root="$PROJECT_ROOT"

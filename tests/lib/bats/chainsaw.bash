@@ -9,6 +9,9 @@
 #
 #   load '../../lib/bats/chainsaw'
 #
+# Loaded by the five custom_image_*suite files and by
+# operator_networkpolicy_paths under tests/unit/ci/.
+#
 # Each takes the path of a chainsaw-test.yaml and reads its documents of kind
 # Test with mikefarah yq, so a caller runs require_mikefarah_yq first. Their
 # steps count as one list in document order. A YAML alias reads as the
