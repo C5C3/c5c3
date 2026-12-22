@@ -1,0 +1,79 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Log the exceptions barbican-manage catches
+
+`main()` of barbican/cmd/barbican_manage.py catches every exception of a
+command, writes "ERROR: <message>" to stderr and exits 1. It logs nothing,
+although the module defines `LOG`, so a failed `barbican-manage` job has no
+record of level ERROR, no unhandled exception and no traceback. The service
+images of CobaltCore OpenStack report the first two to the backend that
+SENTRY_DSN names (nix/lib/sentry/cobaltcore_sentry.py), and a failed
+`barbican-manage db upgrade` leaves no event there, while the failed
+database commands of keystone, glance, placement, neutron and cinder do.
+
+The handler now calls `LOG.exception` before it writes the line. The line
+and the exit code stay the same. The record goes to the log with and without
+SENTRY_DSN, so the output of a failed command shows a traceback, which it
+did not have before.
+
+Tests: no upstream test covers a command that raises. The patch adds
+`test_failed_command_logs_the_exception` to
+barbican/tests/cmd/test_barbican_manage.py, which asserts the exit code 1,
+the line on stderr and the call of `LOG.exception`.
+
+test_manage_exceptions_logged in tests/container-images/verify_barbican.sh
+runs `barbican-manage db upgrade` of the built image against a database file
+that cannot be created, and asserts the exit code 1 and one ERROR record of
+`barbican.cmd.barbican_manage`.
+
+Applies to barbican 22.0.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/barbican/cmd/barbican_manage.py b/barbican/cmd/barbican_manage.py
+index c788900..2c8a177 100644
+--- a/barbican/cmd/barbican_manage.py
++++ b/barbican/cmd/barbican_manage.py
+@@ -497,6 +497,7 @@ def main():
+     try:
+         return fn(CONF, *fn_args, **fn_kwargs)
+     except Exception as e:
++        LOG.exception("barbican-manage failed")
+         sys.stderr.write("ERROR: {0}\n".format(e))
+         sys.exit(1)
+ 
+diff --git a/barbican/tests/cmd/test_barbican_manage.py b/barbican/tests/cmd/test_barbican_manage.py
+index 5164a56..fdd418f 100644
+--- a/barbican/tests/cmd/test_barbican_manage.py
++++ b/barbican/tests/cmd/test_barbican_manage.py
+@@ -12,6 +12,7 @@
+ # implied.
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
++import io
+ from unittest import mock
+ 
+ import fixtures
+@@ -76,6 +77,21 @@ class TestBarbicanManage(TestBarbicanManageBase):
+             ['barbican.cmd.barbican_manage', 'db', 'upgrade'], mock_upgrade,
+             to_version='head', sql_url='mockdburl')
+ 
++    @mock.patch.object(manager.LOG, 'exception')
++    @mock.patch('barbican.model.migration.commands.upgrade',
++                side_effect=ValueError('mock failure'))
++    def test_failed_command_logs_the_exception(self, mock_upgrade, mock_log):
++        self.useFixture(fixtures.MonkeyPatch(
++            'sys.argv', ['barbican.cmd.barbican_manage', 'db', 'upgrade']))
++        stderr = io.StringIO()
++        self.useFixture(fixtures.MonkeyPatch('sys.stderr', stderr))
++
++        exc = self.assertRaises(SystemExit, manager.main)
++
++        self.assertEqual(1, exc.code)
++        self.assertEqual('ERROR: mock failure\n', stderr.getvalue())
++        mock_log.assert_called_once_with('barbican-manage failed')
++
+     @mock.patch('barbican.model.migration.commands.history')
+     def test_db_history(self, mock_history):
+         self._main_test_helper(
