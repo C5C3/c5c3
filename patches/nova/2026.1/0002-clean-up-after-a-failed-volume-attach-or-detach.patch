@@ -110,6 +110,25 @@ covers the whole host. A slow cleanup during an outage is the price of a
 volume that stays usable. The rollback of a detach runs after the locks are
 released and holds only its RPC worker.
 
+An outage can outlast the retries, and a mapping can name a deleted attachment
+since before this patch. `API._detach_volume` therefore checks a volume that
+shows no attachment for the server (`API._is_attachment_gone`). When the
+volume is available or in-use and Cinder answers a 404 for the attachment of
+the mapping, the API skips `begin_detaching` and casts the detach, and the
+request answers 202 where it answered 400. The compute service disconnects
+the volume from the host, gets a 404 for the delete and destroys the mapping,
+with or without this patch. The check runs first because Cinder accepts
+`begin_detaching` for a multiattach volume that another server still has
+attached, and nothing would reset the detaching status afterwards. Any other
+error of the check reaches the user, because it does not tell whether the
+attachment exists.
+
+Two limits remain. A detach whose volume was read before Cinder finished the
+delete answers 400 once, and the next one is accepted. A detach accepted while
+an earlier one still waits for its next attempt finds no mapping when it gets
+the instance lock: it records a VolumeBDMNotFound fault, and the volume is
+detached all the same.
+
 An API worker should not wait minutes, so the API does not retry. It
 records the action before it sets the volume to detaching: a lost database
 then fails the detach before it touched the volume, where a rollback would
@@ -143,35 +162,88 @@ and these tests, which fail without it:
 - test_volume_delete_attachment_retries
 - test_detach_volume_completes_after_a_lost_answer
 - test_detach_volume_keeps_the_mapping_when_cinder_stays_away
+- test_detach_volume_attachment_gone
+- test_detach_volume_attachment_gone_multiattach
+- test_detach_volume_attachment_check_fails
+
+Four more tests pass without the patch and pin what the check of the API must
+leave alone: test_detach_volume_attachment_still_there,
+test_detach_volume_skips_the_check_when_not_needed,
+test_detach_volume_without_attachment_id and
+test_detach_volume_attachment_gone_cast_fails. A fifth,
+test_detach_volume_destroys_the_mapping_of_a_gone_attachment, pins how the
+compute service ends the detach that the API casts in that case.
 
 Proof: tests/container-images/verify_nova.sh asserts in the built image that
 both attach rollbacks delete the attachment, the compute's after a failed
 first delete, and that a detach rolls the volume back when it fails, when
 its lookup or its event loses the database, and when its cast fails.
-Test 24 drives a detach whose first delete loses its answer and one whose
-delete never gets an answer.
+Test 24 drives a detach whose first delete loses its answer, one whose delete
+never gets an answer, and the detach of the API for a volume whose attachment
+is gone and for one whose attachment still exists.
 
 Applies to nova 33.1.0 (2026.1).
 
 Upstream status: not yet proposed.
 
 diff --git a/nova/compute/api.py b/nova/compute/api.py
-index 619f66d..44e4989 100644
+index 619f66d..b066a8d 100644
 --- a/nova/compute/api.py
 +++ b/nova/compute/api.py
-@@ -5280,6 +5280,11 @@ class API:
+@@ -5278,20 +5278,74 @@ class API:
+             instance_actions.DETACH_VOLUME)
+         detach_volume(self, context, instance, bdms)
  
++    def _is_attachment_gone(self, context, instance, volume):
++        """Check if the block device mapping names a deleted attachment.
++
++        Cinder can complete the delete of an attachment after Nova gave up on
++        its answer. The mapping then stays, although the volume is free.
++
++        :param context: nova auth RequestContext
++        :param instance: Instance object the volume is detached from
++        :param volume: volume dict from cinder, which shows no attachment for
++            the instance
++        :returns: True if Cinder does not know the attachment of the mapping,
++            False if it does or if there is nothing to check
++        :raises: CinderConnectionFailed and every other error of Cinder but a
++            404, because they do not tell whether the attachment exists
++        """
++        # Any other status, such as detaching or reserved, belongs to an
++        # operation that is still running or to another attachment.
++        if volume.get('status') not in ('available', 'in-use'):
++            return False
++        try:
++            bdm = objects.BlockDeviceMapping.get_by_volume_and_instance(
++                context, volume['id'], instance.uuid)
++        except exception.VolumeBDMNotFound:
++            return False
++        if not bdm.attachment_id:
++            return False
++        try:
++            self.volume_api.attachment_get(context, bdm.attachment_id)
++        except exception.VolumeAttachmentNotFound:
++            LOG.info('Cinder no longer has attachment %(attachment_id)s of '
++                     'volume %(volume_id)s. Detaching the volume without '
++                     'setting it to detaching.',
++                     {'attachment_id': bdm.attachment_id,
++                      'volume_id': volume['id']},
++                     instance=instance)
++            return True
++        return False
++
      @check_instance_host(check_is_up=True)
      def _detach_volume(self, context, instance, volume):
+-        try:
+-            self.volume_api.begin_detaching(context, volume['id'])
+-        except exception.InvalidInput as exc:
+-            raise exception.InvalidVolume(reason=exc.format_message())
 +        # NOTE: The action is recorded before the volume goes to detaching.
 +        # When the database is lost in between, a rollback would need the
 +        # database of Cinder, which often is the same server.
 +        self._record_action_start(
 +            context, instance, instance_actions.DETACH_VOLUME)
-         try:
-             self.volume_api.begin_detaching(context, volume['id'])
-         except exception.InvalidInput as exc:
-@@ -5288,10 +5293,12 @@ class API:
+         attachments = volume.get('attachments', {})
          attachment_id = None
          if attachments and instance.uuid in attachments:
              attachment_id = attachments[instance.uuid]['attachment_id']
@@ -179,12 +251,25 @@ index 619f66d..44e4989 100644
 -            context, instance, instance_actions.DETACH_VOLUME)
 -        self.compute_rpcapi.detach_volume(context, instance=instance,
 -                volume_id=volume['id'], attachment_id=attachment_id)
++        # NOTE: When Cinder no longer has the attachment, only the mapping is
++        # left to clean up. Cinder refuses begin_detaching for an available
++        # volume. It accepts it for a multiattach volume that another server
++        # still has attached, but nothing would reset the detaching status
++        # afterwards, so the check comes first.
++        gone = (attachment_id is None and
++                self._is_attachment_gone(context, instance, volume))
++        if not gone:
++            try:
++                self.volume_api.begin_detaching(context, volume['id'])
++            except exception.InvalidInput as exc:
++                raise exception.InvalidVolume(reason=exc.format_message())
 +        try:
 +            self.compute_rpcapi.detach_volume(context, instance=instance,
 +                    volume_id=volume['id'], attachment_id=attachment_id)
 +        except Exception:
 +            with excutils.save_and_reraise_exception():
-+                self.volume_api.roll_detaching(context, volume['id'])
++                if not gone:
++                    self.volume_api.roll_detaching(context, volume['id'])
  
      @check_instance_lock
      @check_instance_state(vm_state=[vm_states.ACTIVE, vm_states.PAUSED,
@@ -387,7 +472,7 @@ index b7e834e..5b1992f 100644
  
          return volume_bdm.device_name
 diff --git a/nova/tests/unit/compute/test_compute.py b/nova/tests/unit/compute/test_compute.py
-index e10cc29..e6a64c2 100644
+index e10cc29..1df8743 100644
 --- a/nova/tests/unit/compute/test_compute.py
 +++ b/nova/tests/unit/compute/test_compute.py
 @@ -507,6 +507,44 @@ class ComputeVolumeTestCase(BaseTestCase):
@@ -435,7 +520,7 @@ index e10cc29..e6a64c2 100644
      @mock.patch.object(compute_manager.LOG, 'debug')
      @mock.patch.object(compute_utils, 'EventReporter')
      @mock.patch('nova.context.RequestContext.elevated')
-@@ -582,6 +620,155 @@ class ComputeVolumeTestCase(BaseTestCase):
+@@ -582,6 +620,182 @@ class ComputeVolumeTestCase(BaseTestCase):
                  self.context, 'compute_detach_volume', CONF.host,
                  instance.uuid, graceful_exit=False)
  
@@ -588,10 +673,37 @@ index e10cc29..e6a64c2 100644
 +        mock_roll_detaching.assert_called_once_with(
 +            self.context, uuids.volume_id)
 +
++    @mock.patch.object(compute_utils, 'EventReporter')
++    @mock.patch.object(driver_bdm_volume, 'driver_detach')
++    @mock.patch.object(cinder.API, 'roll_detaching')
++    @mock.patch('nova.volume.cinder.cinderclient')
++    @mock.patch.object(objects.BlockDeviceMapping, 'destroy')
++    @mock.patch.object(objects.BlockDeviceMapping,
++                       'get_by_volume_and_instance')
++    def test_detach_volume_destroys_the_mapping_of_a_gone_attachment(
++            self, mock_get, mock_destroy, mock_cinderclient,
++            mock_roll_detaching, mock_driver_detach, mock_event):
++        """Tests the detach that the API casts without an attachment ID when
++        Cinder no longer has the attachment that the BDM names.
++        """
++        fake_bdm = objects.BlockDeviceMapping(**self.fake_volume)
++        fake_bdm.attachment_id = uuids.attachment_id
++        mock_get.return_value = fake_bdm
++        delete = mock_cinderclient.return_value.attachments.delete
++        delete.side_effect = cinder_exception.NotFound(404)
++
++        self.compute.detach_volume(
++            self.context, uuids.volume_id, self._create_fake_instance_obj(),
++            attachment_id=None)
++
++        delete.assert_called_once_with(uuids.attachment_id)
++        mock_destroy.assert_called_once_with()
++        mock_roll_detaching.assert_not_called()
++
      @mock.patch.object(compute_utils, 'EventReporter')
      def test_detach_volume_bdm_destroyed(self, mock_event):
          # Assert that the BDM is destroyed given a successful call to detach
-@@ -11976,6 +12163,38 @@ class ComputeAPITestCase(BaseTestCase):
+@@ -11976,6 +12190,150 @@ class ComputeAPITestCase(BaseTestCase):
          mock_record.assert_called_once_with(
              self.context, instance, instance_actions.DETACH_VOLUME)
  
@@ -626,6 +738,118 @@ index e10cc29..e6a64c2 100644
 +                          {'id': uuids.volume})
 +        mock_roll_detaching.assert_called_once_with(
 +            self.context, uuids.volume)
++
++    def _mock_detach_with_mapping(self, attachment_id=uuids.attachment_id):
++        """Gives a server a BDM that names the attachment, and mocks Cinder
++        and the cast to the compute service in the API.
++        """
++        instance = self._create_fake_instance_obj()
++        self.compute_api.servicegroup_api = mock.Mock()
++        self.compute_api.volume_api = mock.Mock(spec=cinder.API)
++        self.compute_api.compute_rpcapi = mock.Mock(
++            spec=compute_rpcapi.ComputeAPI)
++        for patcher in (
++            mock.patch.object(self.compute_api, '_record_action_start'),
++            mock.patch.object(
++                objects.BlockDeviceMapping, 'get_by_volume_and_instance',
++                return_value=objects.BlockDeviceMapping(
++                    volume_id=uuids.volume, attachment_id=attachment_id)),
++        ):
++            patcher.start()
++            self.addCleanup(patcher.stop)
++        return (instance, self.compute_api.volume_api,
++                self.compute_api.compute_rpcapi.detach_volume)
++
++    def _test_detach_volume_attachment_gone(self, volume):
++        instance, volume_api, mock_cast = self._mock_detach_with_mapping()
++        volume_api.attachment_get.side_effect = (
++            exception.VolumeAttachmentNotFound(
++                attachment_id=uuids.attachment_id))
++        self.compute_api.detach_volume(self.context, instance, volume)
++        volume_api.attachment_get.assert_called_once_with(
++            self.context, uuids.attachment_id)
++        volume_api.begin_detaching.assert_not_called()
++        mock_cast.assert_called_once_with(
++            self.context, instance=instance, volume_id=uuids.volume,
++            attachment_id=None)
++
++    def test_detach_volume_attachment_gone(self):
++        # Cinder deleted the attachment after Nova gave up on the answer. It
++        # refuses begin_detaching for such a volume, so the API skips it.
++        self._test_detach_volume_attachment_gone(
++            {'id': uuids.volume, 'status': 'available'})
++
++    def test_detach_volume_attachment_gone_multiattach(self):
++        # Cinder accepts begin_detaching while another server has the volume
++        # attached, and nothing would reset the detaching status afterwards.
++        self._test_detach_volume_attachment_gone(
++            {'id': uuids.volume, 'status': 'in-use',
++             'attachments': {uuids.other_server: {
++                 'attachment_id': uuids.other_attachment}}})
++
++    def test_detach_volume_attachment_still_there(self):
++        instance, volume_api, mock_cast = self._mock_detach_with_mapping()
++        volume_api.attachment_get.return_value = {'id': uuids.attachment_id}
++        volume_api.begin_detaching.side_effect = exception.InvalidInput(
++            reason='not in-use')
++        self.assertRaises(
++            exception.InvalidVolume, self.compute_api.detach_volume,
++            self.context, instance,
++            {'id': uuids.volume, 'status': 'available'})
++        mock_cast.assert_not_called()
++
++    def test_detach_volume_skips_the_check_when_not_needed(self):
++        instance, volume_api, mock_cast = self._mock_detach_with_mapping()
++        for volume in (
++            {'id': uuids.volume, 'status': 'in-use',
++             'attachments': {instance.uuid: {
++                 'attachment_id': uuids.attachment_id}}},
++            {'id': uuids.volume, 'status': 'detaching'},
++            {'id': uuids.volume, 'status': 'reserved'},
++            {'id': uuids.volume},
++        ):
++            volume_api.reset_mock()
++            self.compute_api.detach_volume(self.context, instance, volume)
++            volume_api.attachment_get.assert_not_called()
++            volume_api.begin_detaching.assert_called_once_with(
++                self.context, uuids.volume)
++
++    def test_detach_volume_without_attachment_id(self):
++        # A legacy attachment has no ID that the API could look up.
++        instance, volume_api, mock_cast = self._mock_detach_with_mapping(
++            attachment_id=None)
++        self.compute_api.detach_volume(
++            self.context, instance,
++            {'id': uuids.volume, 'status': 'available'})
++        volume_api.attachment_get.assert_not_called()
++        volume_api.begin_detaching.assert_called_once_with(
++            self.context, uuids.volume)
++
++    def test_detach_volume_attachment_check_fails(self):
++        # Without an answer from Cinder the attachment may still exist.
++        instance, volume_api, mock_cast = self._mock_detach_with_mapping()
++        volume_api.attachment_get.side_effect = (
++            exception.CinderConnectionFailed(reason='gone'))
++        self.assertRaises(
++            exception.CinderConnectionFailed, self.compute_api.detach_volume,
++            self.context, instance,
++            {'id': uuids.volume, 'status': 'available'})
++        volume_api.begin_detaching.assert_not_called()
++        mock_cast.assert_not_called()
++
++    def test_detach_volume_attachment_gone_cast_fails(self):
++        # The API did not set the volume to detaching, so it has nothing to
++        # roll back.
++        instance, volume_api, mock_cast = self._mock_detach_with_mapping()
++        volume_api.attachment_get.side_effect = (
++            exception.VolumeAttachmentNotFound(
++                attachment_id=uuids.attachment_id))
++        mock_cast.side_effect = messaging.MessageDeliveryFailure()
++        self.assertRaises(
++            messaging.MessageDeliveryFailure, self.compute_api.detach_volume,
++            self.context, instance,
++            {'id': uuids.volume, 'status': 'available'})
++        volume_api.roll_detaching.assert_not_called()
 +
      @mock.patch('nova.compute.api.API._record_action_start')
      @mock.patch.object(compute_utils, 'EventReporter')

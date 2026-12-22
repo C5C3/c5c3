@@ -873,7 +873,8 @@ def api_detach(action=None, cast=None):
     compute_api.compute_rpcapi.detach_volume.side_effect = cast
     try:
         api.API._detach_volume.__wrapped__(
-            compute_api, mock.MagicMock(), mock.MagicMock(uuid="u"), {"id": "v"})
+            compute_api, mock.MagicMock(), mock.MagicMock(uuid="u"),
+            {"id": "v", "attachments": {"u": {"attachment_id": "a"}}})
     except (messaging.RemoteError, messaging.MessageDeliveryFailure):
         return compute_api.volume_api
 
@@ -896,14 +897,19 @@ test_late_attachment_delete_ends_the_detach() {
   # <result>:<mapping destroyed>:<attachment_delete>:<roll_detaching> for a
   # detach
   # - whose first delete loses its answer, although Cinder completes it,
-  # - whose delete never gets an answer.
-  # With a single delete the first lost answer fails the detach, and the
-  # mapping keeps an attachment that no longer exists: the output is
-  # "failed:0:1:1 failed:0:1:1".
+  # - whose delete never gets an answer,
+  # then the casts of API._detach_volume for an available volume
+  # - whose attachment in the mapping is gone,
+  # - whose attachment still exists.
+  # With a single delete and no check in the API, the first lost answer
+  # fails the detach, the mapping keeps an attachment that no longer exists,
+  # and the API refuses every later detach: the output is
+  # "failed:0:1:1 failed:0:1:1 0 0".
   local output="" exit_code=0
   output=$(run_python_in_image \
     'from unittest import mock
 
+from nova.compute import api
 from nova.compute import manager
 import nova.conf
 from nova import exception
@@ -955,10 +961,30 @@ def detach(deletes):
         compute.volume_api.roll_detaching.call_count)
 
 
+def api_detach(attachment):
+    compute_api = api.API.__new__(api.API)
+    compute_api._record_action_start = mock.Mock()
+    compute_api.compute_rpcapi = mock.Mock()
+    compute_api.volume_api = mock.Mock()
+    compute_api.volume_api.attachment_get.side_effect = [attachment]
+    compute_api.volume_api.begin_detaching.side_effect = exception.InvalidInput(
+        reason="not in-use")
+    with mock.patch(lookup, return_value=mapping()):
+        try:
+            api.API._detach_volume.__wrapped__(
+                compute_api, mock.MagicMock(), mock.MagicMock(uuid="u"),
+                {"id": "v", "status": "available"})
+        except exception.InvalidVolume:
+            pass
+    return compute_api.compute_rpcapi.detach_volume.call_count
+
+
 with mock.patch("time.sleep"):
-    print(detach([lost, None]), detach(lost))' 2>&1) || exit_code=$?
+    print(detach([lost, None]), detach(lost),
+          api_detach(exception.VolumeAttachmentNotFound(attachment_id="old")),
+          api_detach({"id": "old"}))' 2>&1) || exit_code=$?
   assert_eq "the driven calls exit 0" "0" "$exit_code"
-  assert_eq "no mapping keeps an attachment that Cinder deleted" "ok:1:2:0 failed:0:19:1" "${output##*$'\n'}"
+  assert_eq "no mapping keeps an attachment that Cinder deleted" "ok:1:2:0 failed:0:19:1 1 0" "${output##*$'\n'}"
 }
 
 # --- Run all tests ---
