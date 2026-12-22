@@ -47,10 +47,9 @@ caller does not wait. But once failed deletes on one host fill the pool
 (executor_thread_pool_size, 64 by default), every other RPC to that
 nova-compute queues behind them, and the caller of an RPC call among them
 can time out after rpc_response_timeout. The waits therefore stop growing
-at 16 seconds, 19 attempts in all: once the database is back, the next
-attempt follows within 16 seconds and frees the worker. With the waits of
-`call_cinder_with_retries`, which grow to 128 seconds, a write that failed
-just before the database came back would wait up to 128 more seconds.
+at 16 seconds, 19 attempts in all, as those of `call_cinder_with_retries`
+do: once the database is back, the next attempt follows within 16 seconds
+and frees the worker.
 
 `reverts_task_state` stays as it is. It wraps 33 other methods, whose task
 states the API answers with a 409 and which still let a server be deleted,
@@ -82,10 +81,10 @@ Applies to nova 33.1.0 (2026.1).
 Upstream status: not yet proposed.
 
 diff --git a/nova/compute/manager.py b/nova/compute/manager.py
-index c010451..1c0e76c 100644
+index fd15f94..f1a55c5 100644
 --- a/nova/compute/manager.py
 +++ b/nova/compute/manager.py
-@@ -3573,7 +3573,13 @@ class ComputeManager(manager.Manager):
+@@ -3618,7 +3618,13 @@ class ComputeManager(manager.Manager):
                  with excutils.save_and_reraise_exception():
                      LOG.exception('Setting instance vm_state to ERROR',
                                    instance=instance)
@@ -101,18 +100,18 @@ index c010451..1c0e76c 100644
          do_terminate_instance(instance, bdms)
  
 diff --git a/nova/compute/utils.py b/nova/compute/utils.py
-index 2e97742..2b3817b 100644
+index 25588d3..c1e63a6 100644
 --- a/nova/compute/utils.py
 +++ b/nova/compute/utils.py
-@@ -24,6 +24,7 @@ import traceback
- 
+@@ -25,6 +25,7 @@ import traceback
  from cinderclient import exceptions as cinder_exception
+ from keystoneauth1 import exceptions as keystone_exception
  from oslo_log import log
 +import oslo_messaging as messaging
  from oslo_serialization import jsonutils
  from oslo_utils import excutils
  import psutil
-@@ -1668,6 +1669,46 @@ def call_cinder_with_retries(call, *args, **kwargs):
+@@ -1717,6 +1718,46 @@ def call_cinder_with_retries(call, *args, **kwargs):
      return call(*args, **kwargs)
  
  
@@ -160,10 +159,10 @@ index 2e97742..2b3817b 100644
                                      bdm, supports_multiattach=False,
                                      validate_az=True):
 diff --git a/nova/tests/unit/compute/test_compute_mgr.py b/nova/tests/unit/compute/test_compute_mgr.py
-index 709c49d..11dff26 100644
+index ad66142..205236a 100644
 --- a/nova/tests/unit/compute/test_compute_mgr.py
 +++ b/nova/tests/unit/compute/test_compute_mgr.py
-@@ -8119,6 +8119,86 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
+@@ -8302,6 +8302,86 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
          mock_destroy.assert_called_once_with(
              elevated, instance, nw_info, mock_get_bdi.return_value)
  
@@ -251,18 +250,18 @@ index 709c49d..11dff26 100644
      @mock.patch.object(nova.compute.manager.ComputeManager,
                         '_notify_about_instance_usage')
 diff --git a/nova/tests/unit/compute/test_utils.py b/nova/tests/unit/compute/test_utils.py
-index 59553f9..c8de21b 100644
+index aa08bd5..a25a1d9 100644
 --- a/nova/tests/unit/compute/test_utils.py
 +++ b/nova/tests/unit/compute/test_utils.py
-@@ -24,6 +24,7 @@ import string
- from unittest import mock
+@@ -25,6 +25,7 @@ from unittest import mock
  
  from cinderclient import exceptions as cinder_exception
+ from keystoneauth1 import exceptions as keystone_exception
 +import oslo_messaging as messaging
  from oslo_serialization import jsonutils
  from oslo_utils.fixture import uuidsentinel as uuids
  from oslo_utils import uuidutils
-@@ -1860,3 +1861,75 @@ class CallCinderWithRetriesTestCase(test.NoDBTestCase):
+@@ -1917,3 +1918,75 @@ class CallCinderWithRetriesTestCase(test.NoDBTestCase):
          self.volume_api.attachment_delete.assert_called_once_with(
              self.context, uuids.attachment_id)
          self.assertEqual([], self._waits(mock_sleep))

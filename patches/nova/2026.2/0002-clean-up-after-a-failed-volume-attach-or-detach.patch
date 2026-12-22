@@ -49,21 +49,66 @@ the lookup of the block device mapping failed with a `DBConnectionError`,
 and the next 16 detaches of the volume answered 400, 13 of them in the
 quiet tail after the last fault.
 
+The random leg of pull request #2081 (run and seed 51076683543) found a detach
+that failed although Cinder completed it. `cinder-rabbitmq-partition` cut
+the Cinder API from its broker, so the delete of the attachment got no answer
+for 60 seconds and its three retries were refused. The detach failed, and
+Cinder completed the delete 117 seconds after it began. Nova kept the block
+device mapping of an attachment that no longer existed, and the next 34
+detaches of the volume answered 400, 18 of them in the quiet tail: Cinder
+refuses a detach of a volume that is not in-use, and `roll_detaching` changes
+only a volume that is detaching. Nova also refused to attach the volume to
+another server, because the mapping still existed.
+
 Both attach rollbacks now delete the attachment, and a failed detach rolls
 the detaching status back, through `compute_utils.call_cinder_with_retries`.
 The detach does so in the decorator `roll_back_detaching_on_error`, which
 sits outside `wrap_instance_event` and so covers the event, the lookup and
-the detach itself.
-It retries a 5xx or a connection failure with waits that add up to 254
-seconds, the bound of cinder patch 0007, which outlasts a database
-failover. The conductor deletes the attachment before it destroys the
-mapping. A 404 of the delete is ignored as before; `roll_detaching` leaves
+the detach itself. The conductor deletes the attachment before it destroys
+the mapping. A 404 of the delete is ignored as before; `roll_detaching` leaves
 a volume that is no longer detaching alone, so a detach that got further
-before it failed is not undone. The rollback of an attach holds the instance
-lock during the retries, so another operation on the same server waits for
-them: a slow rollback during an outage is the price of a volume that stays
-usable. The rollback of a detach runs after the lock is released and holds
-only its RPC worker.
+before it failed is not undone.
+
+The detach deletes its attachment through the same helper
+(`DriverVolumeBlockDevice._do_detach`, nova/virt/block_device.py). An attempt
+after a late completion gets a 404, which `attachment_delete` treats as done,
+so the detach succeeds and the mapping goes. The rebuild of a server and the
+cleanup of a failed build detach through the same method and get the retry
+too.
+
+The helper retries a 5xx or a connection failure and logs a warning for each.
+A 5xx from Keystone counts too: a request to Cinder fetches a new service
+token when the old one has expired, and nova/volume/cinder.py does not
+translate the error of that step. The first token of a process also needs the
+version discovery of Keystone. keystoneauth hides a 5xx or a refused
+connection of that step behind a DiscoveryFailure, unless the path of
+`auth_url` starts with `/v3`. The helper therefore retries a DiscoveryFailure
+too, also the one that a wrong `auth_url` raises.
+
+The waits add up to 254 seconds, which outlasts a database failover, and none
+is longer than 16 seconds. These are the numbers of `call_with_db_retries` in
+patch 0003, and the next attempt starts within 16 seconds once Cinder is back.
+
+The waits do not count the time an attempt takes. An attempt that Cinder
+accepts and never answers takes about 243.5 seconds, four connections of 60
+seconds and the waits between them, so 19 attempts would take 81 minutes. No
+retry therefore follows an attempt that fails 254 seconds or more after the
+first one started. The first attempt is the exception. It always gets a retry,
+because only a retry finds a late completion, and with `[cinder] timeout` at
+120 seconds it takes 483.5 seconds on its own. The helper gives up on a Cinder
+that never answers after 2 attempts and 489 seconds, and on one that refuses
+connections after 16 attempts and 262 seconds.
+
+The five attempts of `attachment_delete` itself stay in place. An attempt of
+the helper that gets a 500 or 504 therefore costs five requests, and a Cinder
+that answers nothing else gets up to 95 of them for one attachment.
+
+The rollback of an attach and the delete of a detach hold the instance lock
+during the retries, so another operation on the same server waits for them. The
+detach of a volume with shared targets also holds the lock of os-brick, which
+covers the whole host. A slow cleanup during an outage is the price of a
+volume that stays usable. The rollback of a detach runs after the locks are
+released and holds only its RPC worker.
 
 An API worker should not wait minutes, so the API does not retry. It
 records the action before it sets the volume to detaching: a lost database
@@ -82,10 +127,10 @@ server is deleted.
 Tests: test_attach_volume_raises_new_flow,
 test_attach_volume_ignore_VolumeAttachmentNotFound,
 test_attach_volume_attachment_create_fails, test_detach_volume,
-test_detach_invalid_volume and test_detach_volume_api_raises pass
-unchanged. The patch adds CallCinderWithRetriesTestCase
-(nova/tests/unit/compute/test_utils.py) and these tests, which fail without
-it:
+test_detach_invalid_volume, test_detach_volume_api_raises and
+test_volume_delete_attachment_raises_attachment_not_found pass unchanged. The
+patch adds CallCinderWithRetriesTestCase (nova/tests/unit/compute/test_utils.py)
+and these tests, which fail without it:
 
 - test_attach_volume_raises_new_flow_retries_attachment_delete
 - test_attach_volume_cast_fails_deletes_attachment
@@ -95,11 +140,16 @@ it:
 - test_detach_volume_raises_its_error_when_the_rollback_fails
 - test_detach_volume_action_fails_leaves_volume
 - test_detach_volume_cast_fails_rolls_back_detaching
+- test_volume_delete_attachment_retries
+- test_detach_volume_completes_after_a_lost_answer
+- test_detach_volume_keeps_the_mapping_when_cinder_stays_away
 
 Proof: tests/container-images/verify_nova.sh asserts in the built image that
 both attach rollbacks delete the attachment, the compute's after a failed
 first delete, and that a detach rolls the volume back when it fails, when
 its lookup or its event loses the database, and when its cast fails.
+Test 24 drives a detach whose first delete loses its answer and one whose
+delete never gets an answer.
 
 Applies to nova 34.1.0 (2026.2).
 
@@ -211,14 +261,15 @@ index f375a23..995ecff 100644
      @wrap_instance_fault
      def detach_volume(self, context, volume_id, instance, attachment_id):
 diff --git a/nova/compute/utils.py b/nova/compute/utils.py
-index 5d8b550..835f07b 100644
+index 5d8b550..d736395 100644
 --- a/nova/compute/utils.py
 +++ b/nova/compute/utils.py
-@@ -22,10 +22,12 @@ import math
+@@ -22,10 +22,13 @@ import math
  import socket
  import traceback
  
 +from cinderclient import exceptions as cinder_exception
++from keystoneauth1 import exceptions as keystone_exception
  from oslo_log import log
  from oslo_serialization import jsonutils
  from oslo_utils import excutils
@@ -227,32 +278,78 @@ index 5d8b550..835f07b 100644
  
  from nova.accelerator import cyborg
  from nova import block_device
-@@ -1638,6 +1640,37 @@ def delete_arqs_if_needed(context, instance, arq_uuids=None):
+@@ -1638,6 +1641,83 @@ def delete_arqs_if_needed(context, instance, arq_uuids=None):
          cyclient.delete_arqs_by_uuid(arq_uuids)
  
  
 +def _is_transient_cinder_failure(exc):
-+    """True for a failure of Cinder that a later attempt can outlast."""
-+    if isinstance(exc, exception.CinderConnectionFailed):
++    """True for a failure of Cinder that a later attempt can outlast.
++
++    A 5xx from Keystone is one too. A request to Cinder fetches a new service
++    token when the old one has expired, and nova.volume.cinder does not
++    translate the error of that step.
++
++    A DiscoveryFailure is one too. The first token of a process needs the
++    version discovery of Keystone, and keystoneauth hides a 5xx or a refused
++    connection of that step behind this error unless the path of auth_url
++    starts with /v3. A wrong auth_url raises it too and is retried as well.
++
++    Logs a warning for every such failure, so each failed attempt of
++    call_cinder_with_retries shows in the log.
++    """
++    if (isinstance(exc, (exception.CinderConnectionFailed,
++                         keystone_exception.DiscoveryFailure,
++                         keystone_exception.InternalServerError,
++                         keystone_exception.BadGateway,
++                         keystone_exception.ServiceUnavailable,
++                         keystone_exception.GatewayTimeout)) or
++            (isinstance(exc, cinder_exception.ClientException) and
++             getattr(exc, 'code', None) in (500, 502, 503, 504))):
++        LOG.warning('Cinder or Keystone failed to answer a request: %s', exc)
 +        return True
-+    return (isinstance(exc, cinder_exception.ClientException) and
-+            getattr(exc, 'code', None) in (500, 502, 503, 504))
++    return False
++
++
++def _stop_cinder_retries(attempts, delay_ms):
++    """True when call_cinder_with_retries gives up after a failed attempt.
++
++    An attempt that Cinder accepts and never answers takes about 4 minutes, and
++    19 of them would take more than an hour. No retry therefore follows an
++    attempt that fails 254 seconds or more after the first one started. The
++    first attempt is the exception: it can take longer than that on its own,
++    with a raised [cinder]timeout for example, and only a retry finds a delete
++    that Cinder completed late.
++
++    :param attempts: the number of attempts made
++    :param delay_ms: the milliseconds since the first attempt started
++    """
++    return attempts >= 19 or (attempts > 1 and delay_ms >= 254000)
 +
 +
 +# NOTE: The waits add up to 254 seconds, which outlasts a database failover of
-+# Cinder. The callers clean up after a failed attach or detach: the attachment
-+# of a failed attach, which no block device mapping refers to any more, and the
-+# detaching status of a failed detach. A call that gives up leaves the volume
-+# reserved, attaching or detaching, where Cinder refuses to delete it and Nova
-+# to detach it.
++# Cinder. The two rollbacks of a failed attach use the helper to delete the
++# attachment before they destroy the block device mapping, after which nothing
++# would find it, and roll_back_detaching_on_error uses it to reset the
++# detaching status. A detach (DriverVolumeBlockDevice._do_detach) keeps its
++# mapping when the helper gives up, and Cinder can still complete the delete
++# after that.
++#
++# The detach holds the instance lock and a worker of nova-compute during the
++# retries, and its volume stays detaching, so two bounds apply.
++# _stop_cinder_retries ends the retries, and no wait is longer than 16 seconds:
++# once Cinder is back, the next attempt follows within 16 seconds.
++#
++# nova.volume.cinder.API.attachment_delete repeats a 500 or 504 on its own,
++# five requests without a wait. An attempt can therefore cost five requests.
 +@retrying.retry(retry_on_exception=_is_transient_cinder_failure,
 +                wait_exponential_multiplier=1000,
-+                wait_exponential_max=128000,
-+                stop_max_attempt_number=8)
++                wait_exponential_max=16000,
++                stop_func=_stop_cinder_retries)
 +def call_cinder_with_retries(call, *args, **kwargs):
 +    """Call a cinder API method, waiting out a transient failure of Cinder.
 +
-+    A 5xx or a connection failure is retried; every other error, such as
++    A 5xx from Cinder or Keystone, a connection failure and a failed version
++    discovery of Keystone are retried; every other error, such as
 +    VolumeAttachmentNotFound, goes to the caller.
 +
 +    :param call: the method of nova.volume.cinder.API to call
@@ -290,7 +387,7 @@ index 5306149..ffb1a2d 100644
  
          return volume_bdm.device_name
 diff --git a/nova/tests/unit/compute/test_compute.py b/nova/tests/unit/compute/test_compute.py
-index e8a38f7..346fb0a 100644
+index e8a38f7..5fdf9b3 100644
 --- a/nova/tests/unit/compute/test_compute.py
 +++ b/nova/tests/unit/compute/test_compute.py
 @@ -507,6 +507,44 @@ class ComputeVolumeTestCase(BaseTestCase):
@@ -338,7 +435,7 @@ index e8a38f7..346fb0a 100644
      @mock.patch.object(compute_manager.LOG, 'debug')
      @mock.patch.object(compute_utils, 'EventReporter')
      @mock.patch('nova.context.RequestContext.elevated')
-@@ -582,6 +620,95 @@ class ComputeVolumeTestCase(BaseTestCase):
+@@ -582,6 +620,155 @@ class ComputeVolumeTestCase(BaseTestCase):
                  self.context, 'compute_detach_volume', CONF.host,
                  instance.uuid, graceful_exit=False)
  
@@ -431,10 +528,70 @@ index e8a38f7..346fb0a 100644
 +        mock_roll_detaching.assert_called_once_with(
 +            self.context, uuids.volume_id)
 +
++    @mock.patch('retrying.time.sleep')
++    @mock.patch.object(compute_utils, 'EventReporter')
++    @mock.patch.object(driver_bdm_volume, 'driver_detach')
++    @mock.patch.object(cinder.API, 'roll_detaching')
++    @mock.patch.object(cinder.API, 'attachment_delete')
++    @mock.patch.object(objects.BlockDeviceMapping, 'destroy')
++    @mock.patch.object(objects.BlockDeviceMapping,
++                       'get_by_volume_and_instance')
++    def test_detach_volume_completes_after_a_lost_answer(
++            self, mock_get, mock_destroy, mock_attachment_delete,
++            mock_roll_detaching, mock_driver_detach, mock_event, mock_sleep):
++        """Tests that a detach whose attachment delete lost its answer
++        repeats the delete and destroys the BDM.
++        """
++        fake_bdm = objects.BlockDeviceMapping(**self.fake_volume)
++        fake_bdm.attachment_id = uuids.attachment_id
++        mock_get.return_value = fake_bdm
++        mock_attachment_delete.side_effect = [
++            exception.CinderConnectionFailed(reason='no answer'), None]
++
++        self.compute.detach_volume(
++            self.context, uuids.volume_id, self._create_fake_instance_obj(),
++            uuids.attachment_id)
++
++        self.assertEqual(
++            [mock.call(self.context, uuids.attachment_id)] * 2,
++            mock_attachment_delete.call_args_list)
++        mock_destroy.assert_called_once_with()
++        mock_roll_detaching.assert_not_called()
++
++    @mock.patch('retrying.time.sleep')
++    @mock.patch.object(compute_utils, 'EventReporter')
++    @mock.patch.object(driver_bdm_volume, 'driver_detach')
++    @mock.patch.object(cinder.API, 'roll_detaching')
++    @mock.patch.object(cinder.API, 'attachment_delete')
++    @mock.patch.object(objects.BlockDeviceMapping, 'destroy')
++    @mock.patch.object(objects.BlockDeviceMapping,
++                       'get_by_volume_and_instance')
++    def test_detach_volume_keeps_the_mapping_when_cinder_stays_away(
++            self, mock_get, mock_destroy, mock_attachment_delete,
++            mock_roll_detaching, mock_driver_detach, mock_event, mock_sleep):
++        """Tests that a detach that never gets an answer from Cinder keeps
++        the BDM and rolls the volume back, so a later detach can finish it.
++        """
++        fake_bdm = objects.BlockDeviceMapping(**self.fake_volume)
++        fake_bdm.attachment_id = uuids.attachment_id
++        mock_get.return_value = fake_bdm
++        mock_attachment_delete.side_effect = (
++            exception.CinderConnectionFailed(reason='no answer'))
++
++        self.assertRaises(
++            exception.CinderConnectionFailed, self.compute.detach_volume,
++            self.context, uuids.volume_id, self._create_fake_instance_obj(),
++            uuids.attachment_id)
++
++        self.assertEqual(19, mock_attachment_delete.call_count)
++        mock_destroy.assert_not_called()
++        mock_roll_detaching.assert_called_once_with(
++            self.context, uuids.volume_id)
++
      @mock.patch.object(compute_utils, 'EventReporter')
      def test_detach_volume_bdm_destroyed(self, mock_event):
          # Assert that the BDM is destroyed given a successful call to detach
-@@ -11977,6 +12104,38 @@ class ComputeAPITestCase(BaseTestCase):
+@@ -11977,6 +12164,38 @@ class ComputeAPITestCase(BaseTestCase):
          mock_record.assert_called_once_with(
              self.context, instance, instance_actions.DETACH_VOLUME)
  
@@ -474,18 +631,19 @@ index e8a38f7..346fb0a 100644
      @mock.patch.object(compute_utils, 'EventReporter')
      @mock.patch.object(nova.volume.cinder.API, 'begin_detaching')
 diff --git a/nova/tests/unit/compute/test_utils.py b/nova/tests/unit/compute/test_utils.py
-index 6bdf39e..cd40ae8 100644
+index 6bdf39e..7bd2d15 100644
 --- a/nova/tests/unit/compute/test_utils.py
 +++ b/nova/tests/unit/compute/test_utils.py
-@@ -23,6 +23,7 @@ import socket
+@@ -23,6 +23,8 @@ import socket
  import string
  from unittest import mock
  
 +from cinderclient import exceptions as cinder_exception
++from keystoneauth1 import exceptions as keystone_exception
  from oslo_serialization import jsonutils
  from oslo_utils.fixture import uuidsentinel as uuids
  from oslo_utils import uuidutils
-@@ -1810,3 +1811,62 @@ class CheckAttachAndReserverVolumeTestCase(test.NoDBTestCase):
+@@ -1810,3 +1812,118 @@ class CheckAttachAndReserverVolumeTestCase(test.NoDBTestCase):
                            compute_utils.check_attach_and_reserve_volume,
                            self.context, mock_volume_api, volume, instance, bdm,
                            supports_multiattach=False)
@@ -514,7 +672,9 @@ index 6bdf39e..cd40ae8 100644
 +            self.context, uuids.attachment_id)
 +        self.assertEqual([], self._waits(mock_sleep))
 +
-+    def test_call_cinder_with_retries_waits_for_cinder(self, mock_sleep):
++    @mock.patch.object(compute_utils.LOG, 'warning')
++    def test_call_cinder_with_retries_waits_for_cinder(
++            self, mock_warning, mock_sleep):
 +        self.volume_api.attachment_delete.side_effect = [
 +            cinder_exception.ClientException(500),
 +            exception.CinderConnectionFailed(reason='gone'),
@@ -523,13 +683,67 @@ index 6bdf39e..cd40ae8 100644
 +        self._delete()
 +        self.assertEqual(4, self.volume_api.attachment_delete.call_count)
 +        self.assertEqual([2.0, 4.0, 8.0], self._waits(mock_sleep))
++        # One line for each failed attempt.
++        self.assertEqual(3, mock_warning.call_count)
++
++    @mock.patch('nova.volume.cinder.cinderclient')
++    def test_call_cinder_with_retries_waits_for_keystone(
++            self, mock_cinderclient, mock_sleep):
++        # The request needs a new service token, and Keystone fails to issue
++        # it. The real API object shows that its errors arrive untranslated.
++        delete = mock_cinderclient.return_value.attachments.delete
++        delete.side_effect = [
++            keystone_exception.InternalServerError(),
++            keystone_exception.BadGateway(),
++            keystone_exception.ServiceUnavailable(),
++            keystone_exception.GatewayTimeout(),
++            # The version discovery before the first token failed.
++            keystone_exception.DiscoveryFailure(),
++            None]
++        compute_utils.call_cinder_with_retries(
++            cinder.API().attachment_delete, self.context, uuids.attachment_id)
++        self.assertEqual(6, delete.call_count)
 +
 +    def test_call_cinder_with_retries_gives_up(self, mock_sleep):
 +        self.volume_api.attachment_delete.side_effect = (
 +            cinder_exception.ClientException(500))
 +        self.assertRaises(cinder_exception.ClientException, self._delete)
-+        self.assertEqual(8, self.volume_api.attachment_delete.call_count)
++        self.assertEqual(19, self.volume_api.attachment_delete.call_count)
 +        self.assertEqual(254, sum(self._waits(mock_sleep)))
++        self.assertEqual(16, max(self._waits(mock_sleep)))
++
++    @mock.patch('retrying.time.time')
++    def test_call_cinder_with_retries_stops_after_its_delay(
++            self, mock_time, mock_sleep):
++        clock = [0.0]
++
++        def advance(seconds):
++            clock[0] += seconds
++
++        def delete(context, attachment_id):
++            advance(duration)
++            raise exception.CinderConnectionFailed(reason='no answer')
++
++        mock_time.side_effect = lambda: clock[0]
++        mock_sleep.side_effect = advance
++        self.volume_api.attachment_delete.side_effect = delete
++        # cinderclient gives up on an attempt after four connections and 3.5
++        # seconds of waits between them.
++        for duration, attempts, total in (
++            # Cinder refuses the connections.
++            (3.5, 16, 262),
++            # Cinder accepts them and answers none within 60 seconds.
++            (243.5, 2, 489),
++            # The same with [cinder]timeout = 120: the first attempt alone
++            # outlasts the bound and still gets its retry.
++            (483.5, 2, 969),
++        ):
++            clock[0] = 0.0
++            self.volume_api.attachment_delete.reset_mock()
++            self.assertRaises(exception.CinderConnectionFailed, self._delete)
++            self.assertEqual(
++                attempts, self.volume_api.attachment_delete.call_count)
++            self.assertEqual(total, clock[0])
 +
 +    def test_call_cinder_with_retries_not_found(self, mock_sleep):
 +        self.volume_api.attachment_delete.side_effect = (
@@ -594,3 +808,68 @@ index b6f1014..2e52b04 100644
      @mock.patch.object(compute_rpcapi.ComputeAPI, 'reserve_block_device_name')
      @mock.patch.object(
          objects.BlockDeviceMapping, 'get_by_volume_and_instance')
+diff --git a/nova/tests/unit/virt/test_block_device.py b/nova/tests/unit/virt/test_block_device.py
+index 42c2378..c6bbce5 100644
+--- a/nova/tests/unit/virt/test_block_device.py
++++ b/nova/tests/unit/virt/test_block_device.py
+@@ -15,6 +15,7 @@
+ from os_brick import encryptors
+ from unittest import mock
+ 
++from cinderclient import exceptions as cinder_exception
+ import ddt
+ from oslo_serialization import jsonutils
+ from oslo_utils.fixture import uuidsentinel as uuids
+@@ -611,6 +612,25 @@ class TestDriverBlockDevice(test.NoDBTestCase):
+             delete_attachment_raises=exception.VolumeAttachmentNotFound(
+                 attachment_id=uuids.attachment_id))
+ 
++    @mock.patch('retrying.time.sleep')
++    @mock.patch('os_brick.initiator.utils.guard_connection')
++    def test_volume_delete_attachment_retries(self, mock_guard, mock_sleep):
++        """Tests that a detach repeats the delete of its attachment when
++        Cinder fails the first one.
++        """
++        driver_bdm = self.driver_classes['volume'](self.volume_bdm)
++        driver_bdm['attachment_id'] = uuids.attachment
++        instance = fake_instance.fake_instance_obj(self.context)
++        self.volume_api.attachment_delete.side_effect = [
++            cinder_exception.ClientException(503), None]
++
++        driver_bdm.detach(self.context, instance, self.volume_api,
++                          self.virt_driver, attachment_id=uuids.attachment)
++
++        self.assertEqual(
++            [mock.call(self.context, uuids.attachment)] * 2,
++            self.volume_api.attachment_delete.call_args_list)
++
+     @mock.patch.object(encryptors, 'get_encryption_metadata')
+     @mock.patch.object(objects.BlockDeviceMapping, 'save')
+     def _test_volume_attach(self, driver_bdm, bdm_dict,
+diff --git a/nova/virt/block_device.py b/nova/virt/block_device.py
+index 21879f9..632e4d5 100644
+--- a/nova/virt/block_device.py
++++ b/nova/virt/block_device.py
+@@ -23,6 +23,7 @@ from oslo_utils import excutils
+ 
+ 
+ from nova import block_device
++from nova.compute import utils as compute_utils
+ import nova.conf
+ from nova import exception
+ 
+@@ -556,8 +557,13 @@ class DriverVolumeBlockDevice(DriverBlockDevice):
+             volume_api.detach(context.elevated(), volume_id, instance.uuid,
+                               attachment_id)
+         else:
++            # NOTE: Cinder can complete a delete after Nova gave up on the
++            # answer. The mapping would then name a deleted attachment, so
++            # the delete is repeated until Cinder confirms it.
+             try:
+-                volume_api.attachment_delete(context, self['attachment_id'])
++                compute_utils.call_cinder_with_retries(
++                    volume_api.attachment_delete, context,
++                    self['attachment_id'])
+             except exception.VolumeAttachmentNotFound:
+                 LOG.info(
+                     "Ignoring a volume attachment deletion failure as the "
