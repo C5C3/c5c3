@@ -21,7 +21,9 @@
 #      error exits 2. A log of three streams reads as before; a write record
 #      adds the write line and the refusal window, --write-window-max passes
 #      failed writes within its bound, and --acknowledged lists the ok
-#      creates.
+#      creates. With --interruptions a failed record inside an interruption
+#      passes, --outage-max bounds the longest outage of each stream there, and
+#      --outage-summary writes the outages.
 #   3. check_token of tests/e2e-brownfield-kolla/lib.sh, which uses the client
 #      of load.py in the load pod: a token of one Keystone counts as valid at
 #      another only when that one accepts it, and the password is no argument.
@@ -268,6 +270,22 @@ ok_record() { # <stream> <op> <code>
 write_record() { # <t> <ms> <ok> <code> <msg>
   printf '{"t": %s, "s": "write", "op": "create", "ok": %s, "code": %s, "ms": %s, "msg": "%s"}' \
     "$1" "$3" "$4" "$2" "$5"
+}
+
+login_record() { # <t> <ms> <ok>
+  printf '{"t": %s, "s": "password", "op": "login", "ok": %s, "code": null, "ms": %s, "msg": ""}' "$1" "$3" "$2"
+}
+
+# write_interruptions <"name start end"...> — interruptions.tsv as
+# hack/ci-kolla-migrate.sh writes it.
+write_interruptions() {
+  printf '%s\n' "$@" | tr ' ' '\t' >"$TMP_DIR/interruptions.tsv"
+}
+
+# evaluate_interrupted [options...] — judge load.log with interruptions.tsv.
+evaluate_interrupted() {
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" \
+    --interruptions "$TMP_DIR/interruptions.tsv" --outage-max 30 "$@"
 }
 
 # the three streams of a clean log, without DONE
@@ -673,6 +691,173 @@ load-write-9-4" "$(cat "$TMP_DIR/ack.txt")"
   run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --write-window-max=-1
   soft assert_eq "negative bound: exit 2" "2" "$status"
   soft assert_eq "negative bound: message" "evaluate: --write-window-max -1.0 is no number of seconds" "$output"
+}
+
+@test "evaluate passes failed logins inside an interruption up to the outage bound" {
+  write_interruptions "rolling-restart 100 200" "writer-failover 300 340"
+  # Three outages of the stream password: 30 s that an ok login ends, 3 s that
+  # begin before the interval, and 1 s in the second interruption.
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    "$(login_record 98.5 3000 false)" "$(login_record 102 40 true)" \
+    "$(login_record 110.1 15000 false)" "$(login_record 125.1 15000 false)" "$(login_record 141 40 true)" \
+    "$(login_record 340 1000 false)" "$(login_record 342 40 true)" "DONE"
+
+  evaluate_interrupted --summary "$TMP_DIR/load.tsv" --outage-summary "$TMP_DIR/outages.tsv"
+  assert_eq "exit status" "0" "$status"
+  soft assert_eq "the lines" "stream password: 4 ok, 4 failed
+stream appcred: 1 ok, 0 failed
+stream validate: 2 ok, 0 failed
+interruption rolling-restart: stream password: 3 failed, longest outage 30.0 s
+interruption rolling-restart: stream appcred: 0 failed, longest outage 0.0 s
+interruption rolling-restart: stream validate: 0 failed, longest outage 0.0 s
+interruption rolling-restart: stream write: 0 failed, longest outage 0.0 s
+interruption writer-failover: stream password: 1 failed, longest outage 1.0 s
+interruption writer-failover: stream appcred: 0 failed, longest outage 0.0 s
+interruption writer-failover: stream validate: 0 failed, longest outage 0.0 s
+interruption writer-failover: stream write: 0 failed, longest outage 0.0 s" "$output"
+  soft assert_eq "the outages" "rolling-restart	password	3	30.0
+rolling-restart	appcred	0	0.0
+rolling-restart	validate	0	0.0
+rolling-restart	write	0	0.0
+writer-failover	password	1	1.0
+writer-failover	appcred	0	0.0
+writer-failover	validate	0	0.0
+writer-failover	write	0	0.0" "$(cat "$TMP_DIR/outages.tsv")"
+  soft assert_eq "the summary counts every failed record" "password	4	4" "$(head -n 1 "$TMP_DIR/load.tsv")"
+}
+
+@test "evaluate fails an outage over the bound, also when a shorter one follows" {
+  write_interruptions "writer-failover 100 200"
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    "$(login_record 110 15000 false)" "$(login_record 125 15100 false)" "$(login_record 141 40 true)" \
+    "$(login_record 150 2000 false)" "$(login_record 152 40 true)" "DONE"
+
+  evaluate_interrupted --outage-summary "$TMP_DIR/outages.tsv"
+  assert_eq "exit status" "1" "$status"
+  soft assert_contains "the FAIL line" "$output" \
+    "FAIL: interruption writer-failover: stream password: outage of 30.1 s exceeds 30 s"
+  soft assert_eq "one FAIL line" "1" "$(grep -c '^FAIL:' <<<"$output")"
+  soft assert_eq "the outages are written too" "writer-failover	password	3	30.1" \
+    "$(head -n 1 "$TMP_DIR/outages.tsv")"
+}
+
+@test "evaluate counts an outage beyond the end of its interruption" {
+  write_interruptions "writer-failover 100 120"
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    "$(login_record 110 15000 false)" "$(login_record 125 15100 false)" "$(login_record 141 40 true)" "DONE"
+
+  evaluate_interrupted
+  assert_eq "exit status" "1" "$status"
+  soft assert_contains "one record belongs to the interruption" "$output" \
+    "interruption writer-failover: stream password: 1 failed, longest outage 30.1 s"
+  soft assert_contains "the outage" "$output" "stream password: outage of 30.1 s exceeds 30 s"
+  soft assert_contains "the record after the end" "$output" "FAIL: stream password: 1 failed record(s)"
+}
+
+@test "evaluate counts an outage that lasts until the end of the log" {
+  write_interruptions "writer-failover 100 120"
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    "$(login_record 90 40 true)" "$(login_record 110 15000 false)" "$(login_record 125 15100 false)" "DONE"
+
+  evaluate_interrupted
+  assert_eq "exit status" "1" "$status"
+  soft assert_contains "the open outage" "$output" \
+    "FAIL: interruption writer-failover: stream password: outage of 30.1 s exceeds 30 s"
+}
+
+@test "evaluate fails a failed login that starts after the end of an interruption" {
+  local bad
+  bad="$(login_record 200.5 10 false)"
+  write_interruptions "rolling-restart 100 200"
+  write_log "$TMP_DIR/load.log" "$(read_records)" "$(login_record 199 40 false)" \
+    "$(login_record 200.1 40 true)" "$bad" "DONE"
+
+  evaluate_interrupted
+  assert_eq "exit status" "1" "$status"
+  soft assert_contains "the stream line" "$output" "stream password: 2 ok, 2 failed"
+  soft assert_eq "the FAIL line" "FAIL: stream password: 1 failed record(s)" "$(grep '^FAIL:' <<<"$output")"
+  soft assert_eq "the offending line" "offending: $bad" "$(grep '^offending:' <<<"$output")"
+}
+
+@test "evaluate leaves failed writes inside an interruption out of the refusal window" {
+  write_interruptions "writer-failover 100 120"
+  write_log "$TMP_DIR/load.log" "$(read_records)" \
+    "$(write_record 95 40 true 201 load-write-9-1)" "$(write_record 101 500 false 500 'HTTP 500')" \
+    "$(write_record 105 40 true 201 load-write-9-2)" "$(write_record 500 500 false 403 'HTTP 403')" \
+    "$(write_record 503 1000 false 403 'HTTP 403')" "$(write_record 505 40 true 201 load-write-9-3)" "DONE"
+
+  evaluate_interrupted --write-window-max 4
+  assert_eq "exit status" "0" "$status"
+  soft assert_contains "the stream line" "$output" "stream write: 3 ok, 3 failed"
+  soft assert_contains "the window" "$output" "write refusal window: 4.0 s (2 failed)"
+  soft assert_contains "the interruption" "$output" \
+    "interruption writer-failover: stream write: 1 failed, longest outage 0.5 s"
+
+  evaluate_interrupted --write-window-max 3
+  soft assert_eq "the other writes are judged: exit status" "1" "$status"
+  soft assert_contains "the other writes are judged" "$output" "FAIL: write refusal window: 4.0 s exceeds 3 s"
+
+  evaluate_interrupted
+  soft assert_eq "without a window: exit status" "1" "$status"
+  soft assert_contains "without a window" "$output" "FAIL: stream write: 2 failed record(s)"
+}
+
+@test "evaluate treats an empty interruptions file as no interruption" {
+  : >"$TMP_DIR/interruptions.tsv"
+  write_log "$TMP_DIR/load.log" "$(read_records)" "DONE"
+  evaluate_interrupted --outage-summary "$TMP_DIR/outages.tsv"
+  assert_eq "exit status" "0" "$status"
+  soft assert_not_contains "no interruption line" "$output" "interruption"
+  soft assert_eq "no row" "" "$(cat "$TMP_DIR/outages.tsv")"
+
+  write_log "$TMP_DIR/load.log" "$(read_records)" "$(login_record 10 40 false)" "DONE"
+  evaluate_interrupted
+  soft assert_eq "a failed login fails: exit status" "1" "$status"
+  soft assert_contains "a failed login fails" "$output" "FAIL: stream password: 1 failed record(s)"
+}
+
+@test "evaluate exits 2 on interruptions it cannot read and on an option without its partner" {
+  local file="$TMP_DIR/interruptions.tsv"
+  write_log "$TMP_DIR/load.log" "$(read_records)" "DONE"
+
+  evaluate_interrupted
+  soft assert_eq "missing: exit 2" "2" "$status"
+  soft assert_contains "missing: message" "$output" "evaluate: cannot read interruptions $file: "
+
+  bad_line() { # <description> <message> <line>
+    write_interruptions "rolling-restart 1 2" "$3"
+    evaluate_interrupted --outage-summary "$TMP_DIR/bad.tsv"
+    soft assert_eq "$1: exit 2" "2" "$status"
+    soft assert_eq "$1: message" "evaluate: line 2 of $file $2" "$output"
+  }
+  bad_line "two fields" "does not have three fields" "writer-failover 100"
+  bad_line "four fields" "does not have three fields" "writer-failover 100 120 1"
+  bad_line "an empty line" "does not have three fields" ""
+  bad_line "a word as the end" "has a time that is no number" "writer-failover 100 later"
+  bad_line "nan as the start" "has a time that is no number" "writer-failover nan 120"
+  bad_line "the end before the start" "ends before it starts" "writer-failover 120 100"
+  soft assert_file_not_exists "$TMP_DIR/bad.tsv"
+
+  write_interruptions "rolling-restart 1 2"
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --interruptions "$file"
+  soft assert_eq "no bound: exit 2" "2" "$status"
+  soft assert_eq "no bound: message" "evaluate: --interruptions and --outage-max need each other" "$output"
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --outage-max 30
+  soft assert_eq "no file: exit 2" "2" "$status"
+  soft assert_eq "no file: message" "evaluate: --interruptions and --outage-max need each other" "$output"
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --outage-summary "$TMP_DIR/bad.tsv"
+  soft assert_eq "a summary alone: exit 2" "2" "$status"
+  soft assert_eq "a summary alone: message" "evaluate: --outage-summary needs --interruptions" "$output"
+  run python3 -I "$LOAD_PY" evaluate --log "$TMP_DIR/load.log" --interruptions "$file" --outage-max=-1
+  soft assert_eq "a negative bound: exit 2" "2" "$status"
+  soft assert_eq "a negative bound: message" "evaluate: --outage-max -1.0 is no number of seconds" "$output"
+
+  # Nobody can say whether a record without its time lies in an interruption.
+  write_log "$TMP_DIR/load.log" '{"s": "password", "op": "login", "ok": false, "ms": 5}' "DONE"
+  evaluate_interrupted
+  soft assert_eq "a record without t: exit 2" "2" "$status"
+  soft assert_eq "a record without t: message" \
+    "evaluate: line 1 of $TMP_DIR/load.log has no time to compare with the interruptions" "$output"
 }
 
 # ---------------------------------------------------------------------------

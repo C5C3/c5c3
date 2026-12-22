@@ -10,12 +10,16 @@
 # the suite tests/e2e-brownfield-kolla/ write their measurements into
 # KOLLA_OUT. This script reads them and writes KOLLA_OUT/record.md, with the
 # headings Environment, Timings, Disk, Images and volumes, Memory,
-# Reachability, Load, Migration, Database comparison and Residue in that
-# order. Load renders load.tsv, the summary of the suite's load, as a table
-# Stream | ok | failed. Migration renders migration.tsv, the seconds of each
-# migration step and of the write refusal window, and Database comparison
-# renders dbcompare.tsv, the checksum of each Keystone table in both
-# databases. Residue renders audit-final.txt, the audit after the last sweep.
+# Reachability, Load, Interruptions, Migration, Database comparison and Residue
+# in that order. Load renders load.tsv, the summary of the suite's load, as a
+# table Stream | ok | failed. Interruptions renders outages.tsv, the failed
+# requests and the longest outage of each stream in each recorded interruption,
+# which only a run with three controllers has. Migration renders migration.tsv,
+# the seconds of each migration step and of the write refusal window, with three
+# controllers also of the listener's failover and of the replication gap.
+# Database comparison renders dbcompare.tsv, the checksum of each Keystone table
+# in both databases. Residue renders audit-final.txt, the audit after the last
+# sweep.
 # A file that does not exist renders as `not measured` under its heading.
 # timings.tsv, disk.tsv and migration.tsv count the last row of each name, so
 # a repeated phase shows once.
@@ -166,6 +170,14 @@ section_load() {
   fi
 }
 
+section_interruptions() {
+  if have outages.tsv; then
+    table 'Interruption|Stream|failed|Longest outage (s)' <"${KOLLA_OUT}/outages.tsv"
+  else
+    echo "${NOT_MEASURED}"
+  fi
+}
+
 section_migration() {
   if have migration.tsv; then
     last_rows migration.tsv | table 'Step|Seconds'
@@ -224,6 +236,7 @@ main() {
     section Memory section_memory
     section Reachability section_reachability
     section Load section_load
+    section Interruptions section_interruptions
     section Migration section_migration
     section "Database comparison" section_dbcompare
     section Residue section_residue

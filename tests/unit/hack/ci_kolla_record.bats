@@ -5,11 +5,11 @@
 
 # Verify hack/ci-kolla-record.sh, which renders the record of the
 # brownfield Kolla leg (#1951) from the measurement files in KOLLA_OUT:
-#   - the ten headings come in their order;
+#   - the eleven headings come in their order;
 #   - timings.tsv, disk.tsv and migration.tsv count the last row of each name;
-#   - Load renders load.tsv as a Stream | ok | failed table, Migration
-#     migration.tsv and Database comparison dbcompare.tsv, and Residue the
-#     final audit alone;
+#   - Load renders load.tsv as a Stream | ok | failed table, Interruptions
+#     every row of outages.tsv, Migration migration.tsv and Database comparison
+#     dbcompare.tsv, and Residue the final audit alone;
 #   - the files of the spike's probes and its interruption are not read;
 #   - a missing file renders as `not measured` and the script still exits 0,
 #     for one file and for an empty directory;
@@ -31,6 +31,7 @@ HEADINGS='## Environment
 ## Memory
 ## Reachability
 ## Load
+## Interruptions
 ## Migration
 ## Database comparison
 ## Residue'
@@ -58,6 +59,7 @@ write_full_fixture() {
   printf 'pod\tkeystone-version\thttp://198.18.0.250:5000/v3\tok\t200\npod\tmariadb\t198.18.0.10:3306\tok\tgreeting\ntarget\tnodeport\thttp://198.18.0.3:30080/\tok\t200\n' \
     >"$KOLLA_OUT/reach.tsv"
   printf 'password\t1500\t0\nappcred\t1500\t0\nvalidate\t1499\t0\nwrite\t1480\t19\n' >"$KOLLA_OUT/load.tsv"
+  printf 'rolling-restart\tpassword\t3\t4.2\n' >"$KOLLA_OUT/outages.tsv"
   printf 'adopt\t310\nwrite-window\t19\n' >"$KOLLA_OUT/migration.tsv"
   printf 'assignment\t1234\t1234\n' >"$KOLLA_OUT/dbcompare.tsv"
   printf 'note: module ip_vs is loaded\naudit: no residue\n' >"$KOLLA_OUT/audit-final.txt"
@@ -80,7 +82,7 @@ setup() {
 # Tests
 # ---------------------------------------------------------------------------
 
-@test "a full run renders the ten headings in order" {
+@test "a full run renders the eleven headings in order" {
   write_full_fixture
   run "$RECORD_SH"
   assert_eq "exit status" 0 "$status"
@@ -99,6 +101,26 @@ setup() {
 | password | 1500 | 0 |
 | appcred | 1490 | 10 |
 | validate | 1499 | 0 |' "$(record_section Load)"
+}
+
+@test "Interruptions renders every row of outages.tsv, and not measured without it" {
+  write_full_fixture
+  printf 'rolling-restart\tpassword\t3\t4.2\nrolling-restart\twrite\t5\t6.0\nwriter-failover\tpassword\t0\t0.0\n' \
+    >"$KOLLA_OUT/outages.tsv"
+  run "$RECORD_SH"
+  assert_eq "exit status" 0 "$status"
+  soft assert_eq "the Interruptions section" '| Interruption | Stream | failed | Longest outage (s) |
+| --- | --- | --- | --- |
+| rolling-restart | password | 3 | 4.2 |
+| rolling-restart | write | 5 | 6.0 |
+| writer-failover | password | 0 | 0.0 |' "$(record_section Interruptions)"
+
+  # A run with one controller records no interruption.
+  rm "$KOLLA_OUT/outages.tsv"
+  run "$RECORD_SH"
+  assert_eq "without the file: exit status" 0 "$status"
+  soft assert_eq "without the file" "not measured" "$(record_section Interruptions)"
+  soft assert_eq "that section only" 1 "$(grep -c 'not measured' "$KOLLA_OUT/record.md")"
 }
 
 @test "Migration renders the last row of each step of migration.tsv" {
