@@ -93,6 +93,7 @@
 <text x="799" y="1267.2" font-size="20" font-weight="400" fill="#2B3440">docs-overlay</text>
 <text x="79" y="1295.2" font-size="20" font-weight="400" fill="#2B3440">helm-validate</text>
 <text x="319" y="1295.2" font-size="20" font-weight="400" fill="#2B3440">zizmor</text>
+<text x="559" y="1295.2" font-size="20" font-weight="400" fill="#2B3440">openbao-render</text>
 <text x="79" y="1323.2" font-size="20" font-weight="400" fill="#55606E">needed by no other job</text>
 <rect x="1466" y="1165" width="300" height="153" rx="13" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
 <text x="1485" y="1204.36" font-size="26" font-weight="700" fill="#2B3440">Infrastructure suite</text>
