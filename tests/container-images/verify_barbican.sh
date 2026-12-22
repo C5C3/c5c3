@@ -6,7 +6,7 @@
 # Verify barbican container image meets requirements
 # Usage: bash tests/container-images/verify_barbican.sh [image_name]
 # Default image: c5c3/barbican:22.0.0
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -1537,6 +1539,13 @@ test_manage_exceptions_logged() {
     "$(grep -c ' ERROR barbican\.cmd\.barbican_manage .*barbican-manage failed' <<<"$output" || true)"
 }
 
+# --- Test 22: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  assert_error_tracking barbican --uwsgi \
+    --job "barbican-manage db upgrade --db-url sqlite:////nonexistent/x.db"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -1582,6 +1591,8 @@ echo ""
 test_vault_request_timeout_patch_applied
 echo ""
 test_manage_exceptions_logged
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

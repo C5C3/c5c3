@@ -6,7 +6,7 @@
 # Verify glance container image meets requirements
 # Usage: bash tests/container-images/verify_glance.sh [image_name]
 # Default image: c5c3/glance:32.0.0
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/ceph_bindings.sh
 source "$SCRIPT_DIR/../lib/ceph_bindings.sh"
 # shellcheck source=tests/lib/uwsgi.sh
@@ -162,9 +164,10 @@ test_lhafile_importable() {
 # --- Test 11: the installed lhafile matches a recorded pin ---
 test_lhafile_version_pinned() {
   echo "Test: installed lhafile matches a recorded constraint-override pin"
-  # lhafile is the one pip input of this image that upper-constraints.txt does
-  # not carry, so without a pin it floats to whatever PyPI serves at build time
-  # and "which version is in our image" is only answerable by opening the image.
+  # upper-constraints.txt does not carry lhafile, so without a pin it floats to
+  # whatever PyPI serves at build time and "which version is in our image" is
+  # only answerable by opening the image. The other such input of this image,
+  # sentry-sdk, is checked by assert_sentry_sdk_pinned in tests/lib/glitchtip.sh.
   # The pin lives in overrides/<release>/constraints.txt, which
   # apply-constraint-overrides.sh merges into the constraints file the install
   # runs against. This asserts both halves: every release records a pin, and the
@@ -348,6 +351,13 @@ sys.exit(0 if store.rbd is not None and store.rados is not None
   done
 }
 
+# --- Test 14: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  assert_error_tracking glance --uwsgi \
+    --job "OS_DATABASE__CONNECTION=sqlite:////nonexistent/x.db glance-manage db sync"
+}
+
 # --- Run all tests ---
 echo "=== glance container verification tests ==="
 echo "Image: $IMAGE"
@@ -377,6 +387,8 @@ echo ""
 test_lhafile_version_pinned
 echo ""
 test_s3_location_repair_converges
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

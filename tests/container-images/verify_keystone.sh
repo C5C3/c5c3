@@ -6,7 +6,7 @@
 # Verify keystone container image meets requirements
 # Usage: bash tests/container-images/verify_keystone.sh [image_name]
 # Default image: c5c3/keystone:29.0.0
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/pymemcache.sh
 source "$SCRIPT_DIR/../lib/pymemcache.sh"
 # shellcheck source=tests/lib/uwsgi.sh
@@ -1063,6 +1065,13 @@ for name, call in CALLS:
   assert_eq "every project clean-up is retried after a DBDeadlock" "0" "$exit_code"
 }
 
+# --- Test 18: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  assert_error_tracking keystone --uwsgi \
+    --job "OS_DATABASE__CONNECTION=sqlite:////nonexistent/x.db keystone-manage db_sync"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -1100,6 +1109,8 @@ echo ""
 test_project_tag_filter_patch_applied
 echo ""
 test_project_cleanup_retry_patch_applied
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

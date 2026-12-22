@@ -9,7 +9,7 @@
 #   `nix build .#nova-compute-2026_1-image && ./result | docker load`
 # Optional env: NOVA_COMPUTE_RELEASE, the image's release (CI sets it from
 #   matrix.release); unset, test 2 finds the release from nova's version
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -26,6 +26,8 @@ source "$SCRIPT_DIR/../lib/assertions.sh"
 source "$SCRIPT_DIR/../lib/ceph_bindings.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/castellan.sh
 source "$SCRIPT_DIR/../lib/castellan.sh"
 
@@ -456,6 +458,12 @@ test_castellan_barbican_session_bounded() {
   assert_castellan_barbican_session_bounded
 }
 
+# --- Test 13: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  assert_error_tracking nova-compute --eventlet
+}
+
 # --- Run all tests ---
 echo "=== nova-compute container verification tests ==="
 echo "Image: $IMAGE"
@@ -483,6 +491,8 @@ echo ""
 test_root_tools_resolve
 echo ""
 test_castellan_barbican_session_bounded
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

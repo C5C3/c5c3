@@ -26,6 +26,7 @@ name: Build Images
       - tests/lib/ceph_bindings.sh
       - tests/lib/build_tools.sh
       - tests/lib/uwsgi.sh
+      - tests/lib/glitchtip.sh
       - tests/lib/static_image.sh
       - tests/lib/pymemcache.sh
       - tests/lib/castellan.sh
@@ -93,6 +94,7 @@ name: Build Images
       - tests/lib/ceph_bindings.sh
       - tests/lib/build_tools.sh
       - tests/lib/uwsgi.sh
+      - tests/lib/glitchtip.sh
       - tests/lib/static_image.sh
       - tests/lib/pymemcache.sh
       - tests/lib/castellan.sh
@@ -248,6 +250,9 @@ jobs:
               # The uWSGI import and graceful-shutdown checks of every API
               # service verify script.
               - 'tests/lib/uwsgi.sh'
+              # The error tracking check of every service verify script, with
+              # the pins of the backend it runs against.
+              - 'tests/lib/glitchtip.sh'
               - 'releases/**'
               - 'scripts/**'
               - 'overrides/**'

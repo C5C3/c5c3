@@ -484,6 +484,17 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
+        "/tests/lib/glitchtip\\.sh$/"
+      ],
+      "matchStrings": [
+        "GLITCHTIP_(?:POSTGRES_)?IMAGE=\"(?<depName>docker\\.io/(?:glitchtip/glitchtip|library/postgres)):(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]+)\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
         "/deploy/bases/nfs/nfs-server\\.yaml$/",
         "/tests/e2e/infrastructure/nfs-health/chainsaw-test\\.yaml$/"
       ],
@@ -1135,6 +1146,22 @@
       "automerge": true,
       "minimumReleaseAge": "3 days",
       "groupName": "aws-cli e2e fixture"
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["tests/lib/glitchtip.sh"],
+      "matchPackageNames": ["docker.io/glitchtip/glitchtip", "docker.io/library/postgres"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["tests/lib/glitchtip.sh"],
+      "matchPackageNames": ["docker.io/glitchtip/glitchtip", "docker.io/library/postgres"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "automerge": true,
+      "minimumReleaseAge": "3 days",
+      "groupName": "GlitchTip test fixture"
     },
     {
       "matchManagers": ["custom.regex"],

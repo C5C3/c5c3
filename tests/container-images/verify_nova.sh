@@ -6,7 +6,7 @@
 # Verify nova container image meets requirements
 # Usage: bash tests/container-images/verify_nova.sh [image_name]
 # Default image: c5c3/nova:33.0.0
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/castellan.sh
 source "$SCRIPT_DIR/../lib/castellan.sh"
 # shellcheck source=tests/lib/policy_enforcer.sh
@@ -1039,6 +1041,18 @@ test_manage_exceptions_logged() {
     "$(grep -c ' ERROR nova\.cmd\.manage .*Could not access cell0' <<<"$output" || true)"
 }
 
+# --- Test 26: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  # The hook sends nothing from a native thread of a process that eventlet
+  # patched, and uWSGI runs the requests in native threads. An upstream update
+  # that patches threads on import would silence the two APIs.
+  assert_wsgi_module_unpatched nova.wsgi.osapi_compute
+  assert_wsgi_module_unpatched nova.wsgi.metadata
+  assert_error_tracking nova --uwsgi --eventlet \
+    --job "OS_API_DATABASE__CONNECTION=sqlite:////nonexistent/x.db nova-manage api_db sync"
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -1092,6 +1106,8 @@ echo ""
 test_late_attachment_delete_ends_the_detach
 echo ""
 test_manage_exceptions_logged
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

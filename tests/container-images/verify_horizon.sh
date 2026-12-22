@@ -6,7 +6,7 @@
 # Verify horizon container image meets requirements
 # Usage: bash tests/container-images/verify_horizon.sh [image_name]
 # Default image: c5c3/horizon:25.7.0
-# Requires: Docker daemon running
+# Requires: Docker daemon running, curl, jq
 
 set -euo pipefail
 
@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/../lib/assertions.sh"
 # shellcheck source=tests/lib/build_tools.sh
 source "$SCRIPT_DIR/../lib/build_tools.sh"
+# shellcheck source=tests/lib/glitchtip.sh
+source "$SCRIPT_DIR/../lib/glitchtip.sh"
 # shellcheck source=tests/lib/uwsgi.sh
 source "$SCRIPT_DIR/../lib/uwsgi.sh"
 
@@ -757,6 +759,12 @@ EOF
   assert_eq "the login page makes no Memcached call" "0" "$exit_code"
 }
 
+# --- Test 13: errors reach the backend SENTRY_DSN names ---
+test_error_tracking() {
+  echo "Test: errors reach the backend SENTRY_DSN names"
+  assert_error_tracking horizon --uwsgi-preload
+}
+
 # --- Run all tests ---
 echo "=== horizon container verification tests ==="
 echo "Image: $IMAGE"
@@ -784,6 +792,8 @@ echo ""
 test_session_cookie_size_is_announced
 echo ""
 test_login_page_makes_no_memcached_call
+echo ""
+test_error_tracking
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

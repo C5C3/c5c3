@@ -102,7 +102,10 @@ cinder, neutron and nova verify scripts source, which the `svc_cinder`, `svc_neu
 and `svc_nova` filters name. They name
 `tests/lib/uwsgi.sh`, and so does the `base` filter: the
 uWSGI import and graceful-shutdown checks that the verify scripts of keystone,
-glance, placement, barbican, neutron, cinder, nova and horizon source.
+glance, placement, barbican, neutron, cinder, nova and horizon source. Both lists and
+the `base` filter also name `tests/lib/glitchtip.sh`, the
+[error tracking](./container-images.md#error-tracking) check that these eight scripts
+and the one of nova-compute source, with the image pins of the GlitchTip it runs against.
 The pull-request list and the `svc_keystone` filter name `hack/keystone-preflight.py`:
 `verify_keystone.sh` compares the `RELEASES` table its `tables` subcommand prints with
 the schema heads of the image (see [Keystone Preflight](../keystone/keystone-preflight.md)).
