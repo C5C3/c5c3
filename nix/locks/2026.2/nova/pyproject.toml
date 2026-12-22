@@ -11,6 +11,7 @@ requires-python = "==3.12.*"
 dependencies = [
     "nova",
     "pyroute2",
+    "sentry-sdk",
     "cryptography",
     "pymemcache",
     "pymysql",
@@ -619,6 +620,7 @@ constraint-dependencies = [
     "sphinxcontrib-applehelp==2.0.0",
     "scikit-learn==1.9.0",
     "lhafile==0.4.1",
+    "sentry-sdk==3.1.0",
 ]
 
 [tool.uv.sources]

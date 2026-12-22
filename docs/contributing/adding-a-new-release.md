@@ -98,7 +98,10 @@ Three more per-release inputs live elsewhere in the tree:
   the release ref. The `lhafile===` line pins the LHA reader the glance
   image-import plugin loads, which has no upper-constraints entry of its own;
   `tests/container-images/verify_glance.sh` Test 11 fails when any
-  `overrides/*/constraints.txt` lacks that pin.
+  `overrides/*/constraints.txt` lacks that pin. The `sentry-sdk===` line pins
+  the client that every service image reports its errors with;
+  `tests/container-images/verify_release_config.sh` Test 10 fails when a
+  release lacks it.
 - **`patches/<svc>/<version>/`**. Downstream source patches (cinder and
   glance carry some today). `hack/nix-lock.sh` lists them in the lock's
   `sources.json`, and `nix/lib/python-env.nix` applies them as derivation

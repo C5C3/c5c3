@@ -149,8 +149,8 @@ git diff --stat
  nix/locks/2026.1/neutron/pyproject.toml |  2 ++
  nix/locks/2026.1/neutron/uv.lock        | 52 +++++++++++++++++++++++++++++++++
  overrides/2026.1/constraints.txt        |  3 ++
- releases/2026.1/extra-packages.yaml     |  5 +++-
- 5 files changed, 64 insertions(+), 1 deletion(-)
+ releases/2026.1/extra-packages.yaml     |  3 ++
+ 5 files changed, 63 insertions(+)
 ```
 
 The lock gains `neutron-fwaas` 24.0.0 and its dependency `pyzmq` 27.1.0, at

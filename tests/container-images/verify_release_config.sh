@@ -500,6 +500,50 @@ test_cleanup_matrix_covers_services() {
   done <<< "$registered"
 }
 
+# --- Test 10: every service installs sentry-sdk at a pinned version ---
+test_sentry_sdk_listed_and_pinned() {
+  echo "Test: every service lists sentry-sdk and every release pins it once"
+
+  # A service without the entry builds and runs, but reports no error to the
+  # backend its SENTRY_DSN names. Without the pin the lock resolves the newest
+  # release on PyPI, because upper-constraints.txt has no entry for the package.
+  local release_dir found_any=false
+  for release_dir in "$PROJECT_ROOT"/releases/*/; do
+    [ -f "${release_dir}extra-packages.yaml" ] || continue
+    found_any=true
+    local release_name service packages
+    release_name=$(basename "$release_dir")
+
+    for service in $SERVICES; do
+      packages=$(yq -r ".\"${service}\".pip_packages // [] | .[]" "${release_dir}extra-packages.yaml")
+      if grep -qxF sentry-sdk <<<"$packages"; then
+        echo "  PASS: [$release_name] $service.pip_packages lists sentry-sdk"
+        PASS=$((PASS + 1))
+      else
+        echo "  FAIL: [$release_name] $service.pip_packages does not list sentry-sdk"
+        FAIL=$((FAIL + 1))
+      fi
+    done
+
+    local overrides="overrides/$release_name/constraints.txt" pins=0
+    if [ -f "$PROJECT_ROOT/$overrides" ]; then
+      pins=$(grep -c '^sentry-sdk===' "$PROJECT_ROOT/$overrides" || true)
+    fi
+    if [ "$pins" -eq 1 ]; then
+      echo "  PASS: [$release_name] $overrides pins sentry-sdk once"
+      PASS=$((PASS + 1))
+    else
+      echo "  FAIL: [$release_name] $overrides has $pins sentry-sdk=== lines, expected 1"
+      FAIL=$((FAIL + 1))
+    fi
+  done
+
+  if [ "$found_any" = false ]; then
+    echo "  FAIL: no releases/*/extra-packages.yaml files found"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
 # --- Run all tests ---
 echo "=== Release config verification tests ==="
 echo ""
@@ -518,6 +562,8 @@ echo ""
 test_option_catalogs_present_and_parse
 echo ""
 test_cleanup_matrix_covers_services
+echo ""
+test_sentry_sdk_listed_and_pinned
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
