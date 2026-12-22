@@ -2795,6 +2795,16 @@ up after 16 attempts and about 4.4 minutes when Cinder refuses connections, and
 after 2 attempts and about 8 minutes when Cinder does not answer. Until then
 the detach holds the instance lock, and other operations on the server wait.
 
+An outage can outlast the retries, and a volume can be stuck from an outage
+before the patch. The API therefore checks the mapping when Cinder shows a
+volume as `available` or `in-use` without an attachment for the server. If
+Cinder answers a 404 for the attachment of the mapping, the API skips
+`begin_detaching` and casts the detach. The request answers 202, and
+nova-compute destroys the mapping. Two limits remain. A detach whose volume was
+read before Cinder finished the delete answers 400 once. A detach accepted while
+an earlier one still waits for its next attempt records a `VolumeBDMNotFound`
+fault, although the volume is detached.
+
 Nightly random chaos found the attach gap (issues #1599, #1600 and #1602):
 `cinder-mariadb-partition` cut the Cinder API from its database while an
 attach was in flight. A local replay of that fault under attach and detach
@@ -2808,9 +2818,12 @@ the delete, and the next 34 detaches of the volume answered 400.
 The upstream attach and detach tests pass unchanged. The patch adds
 `CallCinderWithRetriesTestCase`, two tests for the attach and nine for the
 detach, among them `test_detach_volume_completes_after_a_lost_answer` and
-`test_detach_volume_keeps_the_mapping_when_cinder_stays_away`. `verify_nova.sh`
-drives the cleanups in the built image (tests 17, 23 and 24). Upstream status:
-not yet proposed.
+`test_detach_volume_keeps_the_mapping_when_cinder_stays_away`. Seven more tests
+cover the check in the API, such as `test_detach_volume_attachment_gone` and
+`test_detach_volume_attachment_still_there`, and
+`test_detach_volume_destroys_the_mapping_of_a_gone_attachment` covers the detach
+that the API then casts. `verify_nova.sh` drives the cleanups in the built image
+(tests 17, 23 and 24). Upstream status: not yet proposed.
 
 **Source patch:**
 `patches/nova/2026.1/0003-retry-the-error-state-of-a-failed-delete-when-the-database-is-lost.patch`
@@ -2992,7 +3005,9 @@ Test 23 fails a volume detach at five steps, from the action record in the API
 to the detach itself, and expects no volume left in `detaching`.
 Test 24 loses the answer to the first attachment delete of a detach and expects
 a second delete and no mapping. A detach whose deletes never get an answer has
-to keep its mapping after 19 attempts and roll the volume back.
+to keep its mapping after 19 attempts and roll the volume back. The API has to
+cast the detach of an `available` volume whose attachment is gone, and to refuse
+it while the attachment exists.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
