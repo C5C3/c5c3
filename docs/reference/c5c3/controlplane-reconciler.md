@@ -1954,16 +1954,17 @@ names, `{target}-root` (key `password`) when it is unset, on
 | --- | --- | --- |
 | `prereq` | On every source node, with the admin account: its grants, a base table in the database, every `user@host` entry of the Keystone account with `ALL PRIVILEGES` on the database, no `GRANT OPTION`, no table or column grant, no database grant by pattern that covers the database, no role and no global privilege beyond `USAGE`; on a Galera node no more nodes in the cluster (`wsrep_cluster_size`) than distinct members (`wsrep_gcomm_uuid`) the nodes of `source.nodes` reach, and every address of `source.nodes` answers from the same member in five connections; for `Replication` `log_bin=ON`, `binlog_format=ROW`, a `server_id` other than 4201 and, on a Galera node, `wsrep_gtid_mode=ON` and `log_slave_updates=ON`. One `FAIL: <node>: <finding>` line per finding | 2 |
 | `seed` | For `Replication` first checks that every target pod runs with `server_id=4201` and, on a Galera target, `log_bin` and `log_slave_updates`. Removes a channel `keystone-move` left on the target, drops the target database and pipes `mariadb-dump --single-transaction` of the database into it. For `Replication` the dump carries the GTID position, and the channel starts from it with `master_ssl=0`, restricted to the database | 2 |
-| `channel-check` | `Replication`: the channel exists and is restricted to the database, both threads run and `Seconds_Behind_Master` is at most 30. A channel that stopped without an error, as after a restart of target pod 0, gets its filter back and starts again, and the check fails for that round | 2 |
+| `channel-check` | `Replication`: the channel exists and is restricted to the database, both threads run and `Seconds_Behind_Master` is at most 30. A channel that stopped without an error, as after a restart of target pod 0, gets its filter back and starts again, and the check fails for that round. Then, with the admin account, it reads the current position of the source under `wsrep_sync_wait=1`, or without it on a server that has no such variable, and `MASTER_GTID_WAIT` for it returns 0 on the target within 30 s. A position that cannot be read or is empty fails the check: a Galera node that left its cluster keeps the channel running without lag | 2 |
 | `freeze` | For every entry of the Keystone account `REVOKE ALL PRIVILEGES` and `GRANT SELECT` on the database; a fresh session of the account must get `ERROR 1142` for a write. Then on every source node it ends the account's sessions from before the revoke: one that has been idle for 200 ms without a transaction at once, the rest once 30 s passed, one grace for all nodes; a session still open after 60 s fails the Job. The check and the `KILL` of a session are one statement, so a session Keystone took from its pool since the listing stays until it is idle again | 0 |
-| `catchup` | `Replication`: the target options as in `seed` and the filter of the channel, then `MASTER_GTID_WAIT` for the source position (120 s), no channel error, then `STOP SLAVE` and `RESET SLAVE ... ALL`, and no channel left on any target pod; a target pod it cannot read fails the Job | 0 |
+| `catchup` | `Replication`: the target options as in `seed` and the filter of the channel, then `MASTER_GTID_WAIT` for the current source position (120 s), read as in `channel-check`, no channel error, and the same rows on both sides, compared as `mariadb-dump` prints them, then `STOP SLAVE` and `RESET SLAVE ... ALL`, and no channel left on any target pod; a target pod it cannot read fails the Job | 0 |
 | `unfreeze` | For every entry `REVOKE SELECT` (a missing grant is fine) and `GRANT ALL PRIVILEGES` on the database | 2 |
 | `channel-remove` | The removal half of `catchup`, for a revert | 2 |
 
-**Deadlines.** `freeze` and `catchup` carry `activeDeadlineSeconds` 600, the
-`DumpRestore` copy 3600. The unfreeze waits until no cutover Job runs, so a pod
-that never starts, or a client that hangs on a dead connection, would otherwise
-keep the source frozen.
+**Deadlines.** `freeze` carries `activeDeadlineSeconds` 600. `catchup` and the
+`DumpRestore` copy read the whole database and carry 3600. The unfreeze waits
+until no cutover Job runs, so a pod that never starts, or a client that hangs on
+a dead connection, would otherwise keep the source frozen. A return to `Hold`
+ends a `catchup` before its deadline.
 
 **Rerun keys.** The base key is a digest over the method, the source host,
 port and nodes, the names and `resourceVersion`s of both source Secrets, the
@@ -1985,13 +1986,15 @@ the move waits at `ReadyForCutover`, and the generation once `cutover` is
 3. `prereq` runs; for `Replication` then `seed` while `seededAt` is unset,
    which records `seededAt`, and the channel check. The move reports
    `True/ReadyForCutover`; for `DumpRestore` right after `prereq`.
-4. With `sourceFrozenAt` set, a pass at `Hold` waits until no `freeze`,
-   `catchup` or copy Job runs, then runs `unfreeze` and clears
-   `sourceFrozenAt`, for `DumpRestore` also `seededAt`. A `catchup` that
-   ended may have removed the channel, so the pass deletes the `seed` Job and
-   clears `seededAt`, and the seed runs again. A pass at `Hold` deletes the
-   failed cutover Jobs. A failed `catchup` stays while `sourceFrozenAt` is
-   set, so the unfreeze sees it.
+4. With `sourceFrozenAt` set, a pass at `Hold` waits until no `freeze` or
+   copy Job runs, then runs `unfreeze` and clears `sourceFrozenAt`, for
+   `DumpRestore` also `seededAt`. It does not wait for a `catchup` that still
+   runs: one pass clears `seededAt`, the next one deletes the Job, and
+   `unfreeze` runs once the Job and its pod are gone. A `catchup` that ended
+   may have removed the channel, so the pass deletes the `seed` Job and clears
+   `seededAt`, and the seed runs again. A pass at `Hold` deletes the failed
+   cutover Jobs. A failed `catchup` stays while `sourceFrozenAt` is set, so the
+   unfreeze sees it.
 
 **Cutover.** Once `cutover` is `Proceed`:
 
@@ -2040,7 +2043,7 @@ Jobs.
 | `False` | `SeedFailed` | The failed Job and its `kubectl logs` command | the rest of 1m |
 | `False` | `ReplicationNotHealthy` | The failed channel check; no freeze runs from this state | the rest of 1m, at most the next bucket |
 | `True` | `ReadyForCutover` | Set `cutover` to `Proceed` to freeze the source | the next bucket |
-| `False` | `FreezeInProgress` | `sourceFrozenAt` is recorded, Job `freeze` or the cutover channel check runs, `unfreeze` runs after a return to `Hold`, or the `seed` Job is deleted after a catch-up that ended | 10s |
+| `False` | `FreezeInProgress` | `sourceFrozenAt` is recorded, Job `freeze` or the cutover channel check runs, `unfreeze` runs after a return to `Hold`, a `catchup` that still ran is deleted before it, or the `seed` Job is deleted after a catch-up that ended | 10s |
 | `False` | `CatchUpInProgress` | Job `catchup` or the `DumpRestore` copy runs | 10s |
 | `False` | `CutoverFailed` | The failed cutover Job and its `kubectl logs` command; the source is unfrozen; set `cutover` to `Hold`, then to `Proceed` | 10s while `unfreeze` runs, none after |
 | `False` | `SwitchingKeystone` | Waiting for the Keystone child to be `Ready` on the target | 10s |
@@ -5323,8 +5326,8 @@ cross-namespace teardown assertions.
 | `reconcile_adminpassword_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_keystone_test.go` | Keystone projection, infra gate, image/rotation/policy projection, condition contract, `ObservedGeneration` |
 | `reconcile_adoption_test.go` | `reconcileAdoption`: `NotAdopting` and the artifact cleanup, the attach inputs, both attach-check Jobs and their rerun key, the failed-Job retry, `AttachValidated`, the Managed-mode waits, the stop check, the admin password takeover and its recovery from a lost status |
-| `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
-| `reconcile_database_move_script_test.go` | The Bash scripts of the move Jobs against stub `mariadb` and `mariadb-dump` functions: they parse, no password reaches an argument or the output, each client gets the password of its own account, a source client passes `--skip-ssl`, and each check, freeze, catch-up, unfreeze and removal path runs, the `FAIL:` lines of `prereq` included: pattern grants, a Galera cluster behind fewer listed nodes, a node listed twice or an address that balances connections, the target options, the channel filter and its repair, sessions that end on their own or at the deadline on every node, and an unreachable target |
+| `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a running catch-up ended at `Hold`, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
+| `reconcile_database_move_script_test.go` | The Bash scripts of the move Jobs against stub `mariadb` and `mariadb-dump` functions: they parse, no password reaches an argument or the output, each client gets the password of its own account, a source client passes `--skip-ssl`, and each check, freeze, catch-up, unfreeze and removal path runs, the `FAIL:` lines of `prereq` included: pattern grants, a Galera cluster behind fewer listed nodes, a node listed twice or an address that balances connections, the target options, the channel filter and its repair, a source position that is empty, refused or not reached, a source without `wsrep_sync_wait`, rows that differ from the source or cannot be read, sessions that end on their own or at the deadline on every node, and an unreachable target |
 | `reconcile_catalog_promotion_test.go` | The promotion of an adopted catalog: the hold on an unresolved import, the snapshot, the import deletion order, the detach CRs, the Region description, a terminal error, a lost snapshot rebuilt from the managed CRs, and `isManagedORCChild` on detach catalog CRs |
 | `reconcile_korc_test.go` | AC mint, restricted↔unrestricted inversion, hash annotation/re-mint, missing-CRD safety, admin-credential push, catalog, condition contract |
 | `reconcile_projected_children_test.go` | Prune and sweep of projected satellite children: ownership, name prefix, the `Keep` set, an absent CRD, the wrapped errors |

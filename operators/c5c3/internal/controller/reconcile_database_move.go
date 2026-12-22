@@ -400,7 +400,9 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveHold(ctx context.Context, 
 }
 
 // databaseMoveMaxChannelLagSeconds is the most Seconds_Behind_Master the
-// channel check accepts.
+// channel check accepts, and the seconds it gives the target to reach the
+// current position of the source. databaseMoveChannelCheckScript holds both as
+// literals.
 const databaseMoveMaxChannelLagSeconds = 30
 
 // prepareDatabaseMove runs the steps both cutover settings share before the
@@ -688,15 +690,18 @@ func (r *ControlPlaneReconciler) databaseMoveUnfreezeStarted(ctx context.Context
 
 // unfreezeDatabaseMoveSource runs the unfreeze Job for the freeze recorded in
 // sourceFrozenAt, once no cutover Job runs any more: a freeze that ended after
-// the unfreeze would leave the source frozen. done is true once the unfreeze
-// completed: sourceFrozenAt is cleared, and for DumpRestore also seededAt,
-// since the next cutover copies again. For Replication a catch-up that ended
-// may have removed the channel: it removes it before it checks the target
-// pods, and its deadline can end it at any point. So the seed Job is deleted
-// and seededAt cleared, and the move seeds again; the seed removes a channel
-// left on the target and reloads the database. A non-empty
-// failure, the latch's cutover failure, keeps the reason CutoverFailed and
-// prefixes the message while it waits, runs or fails.
+// the unfreeze would leave the source frozen. It waits for a freeze and for
+// the copy of DumpRestore, and ends a catch-up that still runs
+// (endDatabaseMoveCatchup). done is true once the unfreeze completed:
+// sourceFrozenAt is cleared, and for DumpRestore also seededAt, since the next
+// cutover copies again. For Replication a catch-up that ended may have removed
+// the channel: it removes it before it checks the target pods, and its
+// deadline can end it at any point. So the seed Job is deleted and seededAt
+// cleared, and the move seeds again; the seed removes a channel left on the
+// target and reloads the database. A seededAt that is already unset stands for
+// a catch-up whose Job is gone. A non-empty failure, the latch's cutover
+// failure, keeps the reason CutoverFailed and prefixes the message while it
+// waits, runs or fails.
 func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs, failure string,
 ) (ctrl.Result, bool, error) {
@@ -710,15 +715,25 @@ func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context,
 		return ctrl.Result{}, false, err
 	}
 	frozenAt := st.SourceFrozenAt.UTC().Format(time.RFC3339)
-	caughtUp := false
+	catchup := databaseMoveJobName(cp, databaseMoveStepCatchup)
+	caughtUp := in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication && st.SeededAt == nil
 	for _, cj := range cutoverJobs {
+		if cj.Name == catchup && (job.TerminalCondition(cj) == "" || cj.DeletionTimestamp != nil) {
+			if err := r.endDatabaseMoveCatchup(ctx, st, cj); err != nil {
+				return ctrl.Result{}, false, err
+			}
+			setDatabaseMoveCondition(cp, metav1.ConditionFalse, reason,
+				fmt.Sprintf("%sJob %s is being deleted; the unfreeze of database %s on the source starts once it is gone",
+					prefix, cj.Name, in.database))
+			return ctrl.Result{RequeueAfter: adoptionPollInterval}, false, nil
+		}
 		if job.TerminalCondition(cj) == "" {
 			setDatabaseMoveCondition(cp, metav1.ConditionFalse, reason,
 				fmt.Sprintf("%sJob %s still runs; the unfreeze of database %s on the source starts once it ended",
 					prefix, cj.Name, in.database))
 			return ctrl.Result{RequeueAfter: adoptionPollInterval}, false, nil
 		}
-		caughtUp = caughtUp || cj.Name == databaseMoveJobName(cp, databaseMoveStepCatchup)
+		caughtUp = caughtUp || cj.Name == catchup
 	}
 
 	j := r.databaseMoveJob(cp, in, databaseMoveStepUnfreeze)
@@ -756,6 +771,28 @@ func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context,
 		st.SeededAt = nil
 	}
 	return ctrl.Result{}, true, nil
+}
+
+// endDatabaseMoveCatchup ends a catch-up that still runs, so the source does
+// not stay frozen until its deadline. The script only reads the source, but it
+// may have removed the channel, and a deleted Job no longer shows that. So the
+// first call clears seededAt, and a later pass, which read the cleared value
+// back, deletes the Job. The foreground deletion keeps the Job until its pod is
+// gone: a pod that outlives it could remove the channel of the next seed.
+func (r *ControlPlaneReconciler) endDatabaseMoveCatchup(ctx context.Context,
+	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, catchup *batchv1.Job,
+) error {
+	if st.SeededAt != nil {
+		st.SeededAt = nil
+		return nil
+	}
+	if catchup.DeletionTimestamp != nil {
+		return nil
+	}
+	if err := r.Delete(ctx, catchup, client.PropagationPolicy(metav1.DeletePropagationForeground)); client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("deleting running Job %s/%s: %w", catchup.Namespace, catchup.Name, err)
+	}
+	return nil
 }
 
 // deleteDatabaseMoveJob deletes the Job of step when this ControlPlane
@@ -942,9 +979,10 @@ func (r *ControlPlaneReconciler) deleteDatabaseMoveJobs(ctx context.Context, cp 
 
 // The activeDeadlineSeconds of the cutover Jobs. The unfreeze waits until
 // they ended, so a pod that never starts, or a client that hangs on a dead
-// connection, would keep the source frozen. freeze and catchup end within
-// bounds of their own (60 s for the sessions, 120 s for MASTER_GTID_WAIT);
-// the copy of DumpRestore gets an hour.
+// connection, would keep the source frozen. freeze ends within a bound of its
+// own (60 s for the sessions). catchup and the copy of DumpRestore read the
+// whole database, so their time grows with it, and they get an hour. A return
+// to Hold ends a catchup before that (endDatabaseMoveCatchup).
 const (
 	databaseMoveCutoverDeadlineSeconds int64 = 600
 	databaseMoveCopyDeadlineSeconds    int64 = 3600
@@ -955,9 +993,9 @@ const (
 // databaseMoveScriptPrelude and binds only the variables that script reads;
 // every password comes from a secretKeyRef. freeze and catchup run one pod
 // (backoffLimit 0): a retry of either is the human's decision. The cutover
-// Jobs carry a deadline: databaseMoveCutoverDeadlineSeconds for freeze and
-// catchup, databaseMoveCopyDeadlineSeconds for the seed of DumpRestore. Every
-// step's script opens a MariaDB connection, so every pod carries the
+// Jobs carry a deadline: databaseMoveCutoverDeadlineSeconds for freeze,
+// databaseMoveCopyDeadlineSeconds for catchup and the seed of DumpRestore.
+// Every step's script opens a MariaDB connection, so every pod carries the
 // keepalive sysctls of a pod with a database connection.
 func (r *ControlPlaneReconciler) databaseMoveJob(cp *c5c3v1alpha1.ControlPlane, in *databaseMoveInputs, step string) *batchv1.Job {
 	script, env := databaseMoveScriptAndEnv(cp, in, step)
@@ -968,9 +1006,10 @@ func (r *ControlPlaneReconciler) databaseMoveJob(cp *c5c3v1alpha1.ControlPlane, 
 	j := adoptionCheckJob(cp, databaseMoveJobName(cp, step), in.image, in.pullPolicy, backoff,
 		[]string{"bash", "-c", databaseMoveScriptPrelude + script}, env)
 	switch {
-	case step == databaseMoveStepFreeze || step == databaseMoveStepCatchup:
+	case step == databaseMoveStepFreeze:
 		j.Spec.ActiveDeadlineSeconds = ptr.To(databaseMoveCutoverDeadlineSeconds)
-	case step == databaseMoveStepSeed && in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore:
+	case step == databaseMoveStepCatchup,
+		step == databaseMoveStepSeed && in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore:
 		j.Spec.ActiveDeadlineSeconds = ptr.To(databaseMoveCopyDeadlineSeconds)
 	}
 	database.ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
@@ -996,10 +1035,6 @@ func databaseMoveScriptAndEnv(cp *c5c3v1alpha1.ControlPlane, in *databaseMoveInp
 		return databaseMoveChannelRemoveScript, targetAll
 	}
 	database := corev1.EnvVar{Name: "SOURCE_DATABASE", Value: in.database}
-	if step == databaseMoveStepChannelCheck {
-		return databaseMoveChannelCheckScript, slices.Concat([]corev1.EnvVar{database}, target)
-	}
-
 	src := &in.move.Source
 	method := corev1.EnvVar{Name: "MOVE_METHOD", Value: string(in.move.Method)}
 	addr := []corev1.EnvVar{
@@ -1020,6 +1055,8 @@ func databaseMoveScriptAndEnv(cp *c5c3v1alpha1.ControlPlane, in *databaseMoveInp
 			[]corev1.EnvVar{ksUser})
 	case databaseMoveStepSeed:
 		return databaseMoveSeedScript, slices.Concat([]corev1.EnvVar{method, database}, addr, admin, targetAll)
+	case databaseMoveStepChannelCheck:
+		return databaseMoveChannelCheckScript, slices.Concat([]corev1.EnvVar{database}, addr, admin, target)
 	case databaseMoveStepFreeze:
 		return databaseMoveFreezeScript, slices.Concat([]corev1.EnvVar{database, nodes}, addr, admin,
 			[]corev1.EnvVar{ksUser, ksPassword})
@@ -1068,6 +1105,30 @@ src_sql() {
     -u "$SOURCE_ADMIN_USER" -N -B -e "$2"
 }
 
+# src_position prints the position of the source's binary log. With
+# wsrep_sync_wait a Galera node first applies what its cluster committed, and
+# a node outside the primary component refuses the read (ERROR 1205). A server
+# built without WSREP has no such variable and is read without it.
+src_position() {
+  local sync
+  sync=$(src_sql "$SOURCE_HOST:$SOURCE_PORT" "SHOW SESSION VARIABLES LIKE 'wsrep_sync_wait'") || return 1
+  src_sql "$SOURCE_HOST:$SOURCE_PORT" "${sync:+SET SESSION wsrep_sync_wait = 1; }SELECT @@gtid_binlog_pos"
+}
+
+# need_source_position CONSEQUENCE sets pos to the position of the source, or
+# fails the script. An empty position fails too, since MASTER_GTID_WAIT returns
+# 0 for it at once.
+need_source_position() {
+  if ! pos=$(src_position); then
+    echo "FAIL: the source $SOURCE_HOST:$SOURCE_PORT gives no current position; $1"
+    exit 1
+  fi
+  if [ -z "$pos" ]; then
+    echo "FAIL: the source $SOURCE_HOST:$SOURCE_PORT reports no binary log position; $1"
+    exit 1
+  fi
+}
+
 # ks_sql SQL runs SQL as the Keystone account on the source address.
 ks_sql() {
   MYSQL_PWD=$KEYSTONE_DB_PASSWORD mariadb --skip-ssl -h "$SOURCE_HOST" -P "$SOURCE_PORT" \
@@ -1089,6 +1150,11 @@ tgt_sql() {
   local host=$1
   shift
   MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb --skip-ssl-verify-server-cert -h "$host" -P 3306 -u root -N -B "$@"
+}
+
+# tgt_dump ARGS... runs mariadb-dump as root on TARGET_HOST.
+tgt_dump() {
+  MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb-dump --skip-ssl-verify-server-cert -h "$TARGET_HOST" -P 3306 -u root "$@"
 }
 
 # channel_status FIELD... prints the value of each FIELD of the channel on
@@ -1358,6 +1424,12 @@ fi
 // restarted target pod leaves the channel stopped (skip_slave_start): a
 // channel stopped without an error gets its filter back and starts again, and
 // the check fails until the next one reads it running.
+//
+// A Galera node that left its cluster keeps its binlog connections, so its
+// channel shows two running threads and no lag while the cluster commits
+// writes the node never gets. The check therefore reads a current position
+// from the source address and fails unless the target reaches it within the
+// 30 s the lag may have.
 const databaseMoveChannelCheckScript = `
 if ! channel_exists; then
   echo "FAIL: the channel $channel does not exist on $TARGET_HOST"
@@ -1380,6 +1452,13 @@ if [ "${s[0]}" != Yes ] || [ "${s[1]}" != Yes ] || ! [[ "${s[2]}" =~ ^[0-9]+$ ]]
   echo "FAIL: the channel $channel is not healthy: Last_IO_Error=${s[3]:-} Last_SQL_Error=${s[4]:-}"
   exit 1
 fi
+need_source_position "the channel cannot be checked"
+waited=$(tgt_sql "$TARGET_HOST" -e "SELECT MASTER_GTID_WAIT($(sql_str "$pos"), 30)")
+if [ "$waited" != 0 ]; then
+  echo "FAIL: the channel $channel runs, but $TARGET_HOST did not reach the source position $pos within 30 s; it may follow a node that left its cluster"
+  exit 1
+fi
+echo "$TARGET_HOST reached the source position $pos"
 `
 
 // databaseMoveFreezeScript freezes the database on the source. For every
@@ -1481,8 +1560,19 @@ done
 // databaseMoveCatchupScript proves that the target holds every write of the
 // frozen source: it checks the options of every target pod and the filter of
 // the channel, waits with MASTER_GTID_WAIT for the position of the source,
-// fails on a channel error, then removes the channel and checks that no
-// target pod holds one.
+// fails on a channel error and on rows that differ from the source, then
+// removes the channel and checks that no target pod holds one. src_position
+// gives the position, so a Galera node that lags behind its cluster or left it
+// cannot give one that is too old.
+//
+// The position alone does not prove the rows. MASTER_GTID_WAIT compares
+// sequence numbers, and a transaction that a Galera node logs for itself alone,
+// such as a schema change under wsrep_osu_method=RSU, takes numbers the other
+// nodes give to transactions of the cluster. A channel that followed that node
+// and goes on from another one skips those without an error. The rows are
+// compared as mariadb-dump prints them, because CHECKSUM TABLE depends on the
+// storage format: a DATETIME column from before MariaDB 10.1 gets another
+// checksum on the target for the same values.
 const databaseMoveCatchupScript = `
 check_target_options
 if ! channel_exists; then
@@ -1494,7 +1584,7 @@ if [ "$dodb" != "$SOURCE_DATABASE" ]; then
   echo "FAIL: the channel $channel replicates with Replicate_Do_DB='$dodb', not $SOURCE_DATABASE"
   exit 1
 fi
-pos=$(src_sql "$SOURCE_HOST:$SOURCE_PORT" 'SELECT @@gtid_binlog_pos')
+need_source_position "the catch-up cannot be proven"
 echo "source position: $pos"
 waited=$(tgt_sql "$TARGET_HOST" -e "SELECT MASTER_GTID_WAIT($(sql_str "$pos"), 120)")
 if [ "$waited" != 0 ]; then
@@ -1507,6 +1597,14 @@ if [ "$errors" != "0 0 " ]; then
   exit 1
 fi
 echo "$TARGET_HOST reached $pos"
+args=(--single-transaction --no-create-info --skip-triggers --compact --order-by-primary "$SOURCE_DATABASE")
+src_rows=$(src_dump "${args[@]}" | sha256sum)
+tgt_rows=$(tgt_dump "${args[@]}" | sha256sum)
+if [ "$src_rows" != "$tgt_rows" ]; then
+  echo "FAIL: $TARGET_HOST reached $pos, but its rows of $SOURCE_DATABASE differ from the frozen source"
+  exit 1
+fi
+echo "$TARGET_HOST holds the rows of the source"
 remove_channel
 verify_no_channel
 `
