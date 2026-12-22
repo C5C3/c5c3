@@ -33,6 +33,14 @@
 # where pip put the binary in the Docker images. tests/lib/uwsgi.sh checks the
 # import in every service image.
 #
+# A venv that holds sentry_sdk, which is the venv of every service, gets
+# nix/lib/sentry/cobaltcore_sentry.py as a module of its site-packages, with
+# <name>@<version> as the release of its events, and cobaltcore-sentry.pth. The
+# interpreter runs that line at start, under uWSGI too, and it calls the
+# module's arm() when SENTRY_DSN is not empty. The first error of the process
+# then starts the SDK. The lock of tempest names sentry-sdk only as a constraint
+# and does not install it, so its image gets neither file.
+#
 # With cephBindings set, the rados and rbd modules sit at
 # /var/lib/openstack/ceph-bindings, and ceph-bindings.pth in the venv's own
 # site-packages names that directory: the venv's bin/python pins sys.prefix
@@ -90,6 +98,14 @@ let
         if [ -L "$out/bin/uwsgi" ]; then
           cp --remove-destination "$(readlink -f "$out/bin/uwsgi")" "$out/bin/uwsgi"
           chmod 0755 "$out/bin/uwsgi"
+        fi
+      ''
+      + ''
+        if [ -e "$out/${sitePackages}/sentry_sdk" ]; then
+          substitute ${./sentry/cobaltcore_sentry.py} "$out/${sitePackages}/cobaltcore_sentry.py" \
+            --replace-fail '@release@' '${name}@${env.version}'
+          echo 'import os; os.environ.get("SENTRY_DSN") and __import__("cobaltcore_sentry").arm()' \
+            > "$out/${sitePackages}/cobaltcore-sentry.pth"
         fi
       ''
       + lib.optionalString (cephBindings != null) ''

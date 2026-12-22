@@ -228,6 +228,20 @@ sets `PATH` to
 `/var/lib/openstack/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
 and has no `Cmd` and no `Entrypoint`.
 
+A venv that holds `sentry_sdk` also gets a start hook for it. The `postInstall`
+of `service-image.nix` installs `nix/lib/sentry/cobaltcore_sentry.py` into the
+venv's own `site-packages`, with `<name>@<version>` (for example
+`keystone@29.1.0`) as the release of its events, and writes
+`cobaltcore-sentry.pth` beside it. Python's `site` module runs the line of that
+file at interpreter start, in a console script and under uWSGI alike, and the
+line calls the module's `arm()` when `SENTRY_DSN` is not empty. The first error
+of the process then starts the SDK. Every service lock lists `sentry-sdk` as a
+dependency. The tempest lock names it only as a constraint, so its venv does not
+install the SDK, its image has neither file, and
+`tests/container-images/verify_tempest.sh` checks that. The unit-test venv does
+not pass through `service-image.nix`: it holds the SDK, and nothing starts it.
+`tests/unit/images/sentry_start_hook.bats` runs the module against a stub SDK.
+
 Each `images/<name>/image.nix` adds what its image needs: a WSGI script, the
 packages its processes run, the state directories, the `rados` and `rbd`
 modules of `nix/pkgs/ceph-bindings.nix` through a `ceph-bindings.pth` in the

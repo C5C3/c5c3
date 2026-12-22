@@ -254,6 +254,24 @@ PY
   done
 }
 
+# --- Test 14: the image carries no Sentry SDK and no start hook ---
+test_no_sentry_sdk() {
+  echo "Test: the image has neither sentry_sdk nor cobaltcore-sentry.pth"
+  # nix/lib/service-image.nix, which builds this image too, installs the hook
+  # only into a venv that holds the SDK. Tempest runs no service.
+  local output exit_code=0
+  output=$(docker run --rm "$IMAGE" python3 -c '
+import importlib.util
+import os
+import sysconfig
+
+pth = os.path.join(sysconfig.get_path("purelib"), "cobaltcore-sentry.pth")
+print("sdk=%s pth=%s" % (importlib.util.find_spec("sentry_sdk") is not None, os.path.exists(pth)))
+' 2>&1) || exit_code=$?
+  assert_eq "the probe exits 0" "0" "$exit_code"
+  assert_eq "neither the SDK nor the .pth is in the site-packages" "sdk=False pth=False" "$output"
+}
+
 # --- Run all tests ---
 echo "=== tempest container verification tests ==="
 echo "Image: $IMAGE"
@@ -283,6 +301,8 @@ echo ""
 test_cirros_image_present
 echo ""
 test_keystone_plugin_registers_cleanups
+echo ""
+test_no_sentry_sdk
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
