@@ -248,7 +248,22 @@ the command and its arguments, so a test can check that one command ran before a
 | `stub_calls <command>` | prints the arguments of each call to the command |
 | `stub_calls` | prints `calls.log` |
 | `stub_calls_matching <expression>` | prints the lines of `calls.log` that match the extended regular expression, nothing when none does |
-| `stub_calls_clear` | empties all logs between two cases of one test; the rules stay, and a used-up `--times` rule stays used up |
+| `stub_unmatched` | prints the calls of the test that no rule matched, each as the command and its arguments, nothing when there is none |
+| `stub_calls_clear` | empties the logs of the calls between two cases of one test; the rules stay, a used-up `--times` rule stays used up, and `unmatched.log`, which `stub_unmatched` prints, keeps its lines |
+
+A script that runs `kubectl ... 2>/dev/null || true` hides a call without a rule: it
+reads an empty answer and goes on, and the test can pass or fail for that reason alone.
+A file that tests such a script checks `stub_unmatched` after every test:
+
+```bash
+teardown() {
+  soft assert_eq "every call met an answer" '' "$(stub_unmatched)"
+  common_teardown
+}
+```
+
+bats takes the status of the last command of a `teardown`, so `common_teardown` comes
+last. A check after it would hide a failed `soft` whenever it passes.
 
 A fake that logs a line in a format of its own is declared with `--no-log`, and its body
 appends that line to `"$STUB_DIR/calls.log"`. `stub_script` takes the option before the
