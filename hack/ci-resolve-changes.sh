@@ -50,6 +50,10 @@
 #                       workflow_dispatch resolve to the night: the e2e-chaos
 #                       legs, e2e-chaos-random, e2e-brownfield-kolla and
 #                       e2e-external-keystone-dumprestore
+#   DISTRIBUTION      — inputs.distribution. kolla-rehearsal resolves a
+#                       workflow_dispatch to the rehearsal instead of the
+#                       night: e2e-brownfield-kolla alone, with three
+#                       controllers. Every other event ignores it
 #   EVENT_ACTION      — github.event.action, for the labeled no-op
 #   EVENT_LABEL       — github.event.label.name, for the labeled no-op
 #
@@ -219,6 +223,7 @@ if [[ "${noop}" == "true" ]]; then
   for out in changed-operators changed-services tempest-services; do
     emit "$out" '[]'
   done
+  emit kolla-controllers 1
   emit test-targets "$(matrix_of target "")"
   emit e2e-operators "$(matrix_of operator "")"
   emit e2e-operator-upgrade-operators "$(matrix_of operator "")"
@@ -616,7 +621,7 @@ fi
 [[ "${EVENT_NAME}" == "push" && "$is_tag" != "true" ]] && build_e2e_images=false
 
 # ---------------------------------------------------------------------------
-# 5. The night
+# 5. The night and the rehearsal
 #
 # A scheduled or dispatched run is the night: every e2e-chaos leg, the random
 # chaos run, the brownfield Kolla job and the DumpRestore leg of the
@@ -625,7 +630,13 @@ fi
 # nothing on it, so every FILTER_* and PR_LABELS value is ignored. This runs
 # last and overrides every flag above, the tag force and the push branch
 # included.
+#
+# A dispatch with DISTRIBUTION=kolla-rehearsal is the three-controller
+# rehearsal: the brownfield Kolla job on the same images and nothing else.
+# Nothing but this dispatch raises kolla_controllers, the number of Kolla-Ansible
+# controllers the job deploys.
 # ---------------------------------------------------------------------------
+kolla_controllers=1
 if [[ "${EVENT_NAME}" == "schedule" || "${EVENT_NAME}" == "workflow_dispatch" ]]; then
   for flag in go docs helm openbao_render target_cluster_chart e2e_infra e2e_prometheus \
     e2e_controlplane e2e_controlplane_sso e2e_external_keystone \
@@ -647,6 +658,13 @@ if [[ "${EVENT_NAME}" == "schedule" || "${EVENT_NAME}" == "workflow_dispatch" ]]
   test_targets=""
   e2e_ops=""
   upgrade_ops=""
+
+  if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DISTRIBUTION:-}" == "kolla-rehearsal" ]]; then
+    e2e_chaos=false
+    e2e_chaos_random=false
+    e2e_external_keystone_dumprestore=false
+    kolla_controllers=3
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -662,6 +680,7 @@ emit e2e-infra "$e2e_infra"
 emit e2e-chaos "$e2e_chaos"
 emit e2e-chaos-random "$e2e_chaos_random"
 emit e2e-brownfield-kolla "$e2e_brownfield_kolla"
+emit kolla-controllers "$kolla_controllers"
 emit e2e-prometheus "$e2e_prometheus"
 emit e2e-controlplane "$e2e_controlplane"
 emit e2e-controlplane-sso "$e2e_controlplane_sso"

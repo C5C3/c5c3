@@ -10,7 +10,9 @@
 # on the night. The author decided in #1943 that a c5c3 change and the label
 # ci:controlplane do not run it, and a shared Go change does not either. The
 # job loads run-scoped operator images, so its signal schedules
-# build-e2e-images. GitHub Actions resolves an unknown
+# build-e2e-images. A dispatch with distribution=kolla-rehearsal (#1953) runs
+# the job alone, and it is the one event that sets kolla-controllers to 3.
+# GitHub Actions resolves an unknown
 # `needs.<job>.outputs.<name>` to the empty string rather than failing, so a
 # renamed output or an unwired filter would leave the job skipped for good.
 #
@@ -78,6 +80,42 @@ run_resolve() {
   local outputs
   outputs="$(resolve_outputs refs/heads/main "$ALL_OPERATORS_FIXTURE" EVENT_NAME=schedule)"
   assert_contains "the night builds the images" "$outputs" "build-e2e-images=true"
+}
+
+# controllers <ref> [ENV=value ...]: the kolla-controllers line the resolve
+# script emits.
+controllers() {
+  local ref="$1"
+  shift
+  resolve_output kolla-controllers "$ref" "$ALL_OPERATORS_FIXTURE" "$@"
+}
+
+@test "a dispatched rehearsal schedules the job alone, with three controllers" {
+  local outputs
+  outputs="$(resolve_outputs refs/heads/some-branch "$ALL_OPERATORS_FIXTURE" \
+    EVENT_NAME=workflow_dispatch DISTRIBUTION=kolla-rehearsal)"
+  assert_eq "the flags that read true" "build-e2e-images=true
+e2e-brownfield-kolla=true" "$(grep '=true$' <<<"$outputs" | sort)"
+  assert_contains "three controllers" "$outputs" "kolla-controllers=3"
+}
+
+@test "everything but a dispatched rehearsal deploys one controller" {
+  local main=refs/heads/main
+  assert_eq "a schedule" "kolla-controllers=1" "$(controllers "$main" EVENT_NAME=schedule)"
+  assert_eq "a schedule with the rehearsal's value" "kolla-controllers=1" \
+    "$(controllers "$main" EVENT_NAME=schedule DISTRIBUTION=kolla-rehearsal)"
+  assert_eq "a nightly dispatch" "kolla-controllers=1" \
+    "$(controllers "$main" EVENT_NAME=workflow_dispatch DISTRIBUTION=nightly)"
+  assert_eq "a dispatch without the variable" "kolla-controllers=1" \
+    "$(controllers "$main" EVENT_NAME=workflow_dispatch)"
+  assert_eq "ci:full" "kolla-controllers=1" "$(controllers "$main" PR_LABELS='["ci:full"]')"
+  assert_eq "a pull request on the job's own files" "kolla-controllers=1" \
+    "$(controllers "$main" FILTER_tests_brownfield_kolla=true)"
+  assert_eq "a pull request with the rehearsal's value" "kolla-controllers=1" \
+    "$(controllers "$main" FILTER_tests_brownfield_kolla=true DISTRIBUTION=kolla-rehearsal)"
+  assert_eq "a v* tag" "kolla-controllers=1" "$(controllers refs/tags/v1.2.3)"
+  assert_eq "the no-op path" "kolla-controllers=1" \
+    "$(controllers "$main" EVENT_ACTION=labeled EVENT_LABEL=bug)"
 }
 
 @test "the no-op path and an unwired filter emit false" {

@@ -1250,6 +1250,38 @@ e2e-custom-image:
 	@kubectl get controlplane controlplane -n openstack >/dev/null 2>&1 || { echo 'the custom image suites patch the ControlPlane of the Quick Start (ControlPlane); bring that devstack up first' >&2; exit 1; }
 	chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-custom-image/
 
+.PHONY: kolla-rehearsal
+# kolla-rehearsal migrates the Keystone of three Kolla-Ansible controllers on
+# this Docker host with tests/e2e-brownfield-kolla/, the three-controller
+# rehearsal of docs/reference/testing/brownfield-kolla-e2e-tests.md. It tests
+# the operators the kind cluster runs, so bring up the devstack of
+# docs/guides/keystone/migrate-kolla-ansible-keystone.md first. The controllers
+# are privileged containers that load ip_vs into the host's kernel, and they
+# need 35 GiB of free disk. The measurements go to KOLLA_OUT (default
+# _output/brownfield-kolla), and record.md there is written after a red run
+# too. Make names the exit code of the step that failed. The test bed stays for
+# a look at it; hack/ci-kolla-sweep.sh removes it.
+# In CI: gh workflow run ci.yaml --ref <branch> -f distribution=kolla-rehearsal
+#
+# The preflights are kept separate so each failure names its own cause: no
+# reachable cluster, and a cluster without the c5c3-operator.
+kolla-rehearsal:
+	@kubectl version --request-timeout=2s >/dev/null 2>&1 || { echo 'kubectl is not configured or no cluster is reachable' >&2; exit 1; }
+	@kubectl get crd controlplanes.c5c3.io >/dev/null 2>&1 || { echo 'the rehearsal adopts Keystone with a ControlPlane; bring up the devstack of docs/guides/keystone/migrate-kolla-ansible-keystone.md first' >&2; exit 1; }
+	@out="$${KOLLA_OUT:-_output/brownfield-kolla}"; \
+	mkdir -p _output/reports "$$out" && out="$$(cd "$$out" && pwd)" || exit 1; \
+	export KOLLA_OUT="$$out" KOLLA_CONTROLLERS=3; \
+	rc=0; \
+	hack/ci-kolla-deploy.sh && hack/ci-kolla-probe.sh reach || rc=$$?; \
+	if [ "$$rc" -eq 0 ]; then \
+		start="$$(date +%s)"; \
+		chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-brownfield-kolla/ || rc=$$?; \
+		printf 'suite\t%s\n' "$$(($$(date +%s) - start))" >>"$$KOLLA_OUT/timings.tsv"; \
+	fi; \
+	hack/ci-kolla-record.sh || [ "$$rc" -ne 0 ] || rc=1; \
+	echo "the record is in $$KOLLA_OUT/record.md; hack/ci-kolla-sweep.sh removes the test bed"; \
+	exit "$$rc"
+
 .PHONY: tempest-test
 # tempest-test runs Tempest API tests against a deployed OpenStack service.
 # Requires a running kind cluster with the service deployed.

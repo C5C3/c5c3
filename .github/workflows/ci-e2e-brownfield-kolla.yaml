@@ -16,11 +16,20 @@
 # No login may fail, and writes may be refused for 300 s at most. Tempest runs
 # against the VIP at the end.
 #
-# The job is non-blocking (continue-on-error: true) under the rule of
-# "Kernel-module-dependent suites" in docs/reference/ci-cd/ci-workflow.md:
+# With the input controllers at 3 the job is the three-controller rehearsal
+# (#1953): three such containers with a Galera cluster, and a failure of the
+# MariaDB node that takes the writes. Logins may then fail for 30 s in a row at
+# most, in the rolling restart of MariaDB and in that failure alone. Each
+# controller pulls its own images, which raises the disk floor. The scripts read
+# the number from KOLLA_CONTROLLERS and the suite from the target.env that
+# hack/ci-kolla-deploy.sh writes.
+#
+# With one controller the job is non-blocking (continue-on-error) under the rule
+# of "Kernel-module-dependent suites" in docs/reference/ci-cd/ci-workflow.md:
 # the target loads ip_vs into the runner's kernel. Since needs.<job>.result
 # reads success for such a job, the night's report reads the job's conclusion
-# and its steps from the jobs listing.
+# and its steps from the jobs listing. A red rehearsal turns its run red, since
+# somebody started it to read the result.
 #
 # The kind cluster comes first: its creation sweeps whatever a lost Kolla job
 # left on the runner, and the target joins the kind node's network. The disk
@@ -42,6 +51,12 @@ name: E2E Brownfield Kolla
           reference to pull for it (see .github/actions/load-e2e-images).
         type: string
         required: true
+      controllers:
+        description: >
+          Number of Kolla-Ansible controllers to deploy, "1" or "3"; "3" is the
+          three-controller rehearsal.
+        type: string
+        default: "1"
 
 permissions:
   contents: read
@@ -60,12 +75,13 @@ jobs:
   e2e-brownfield-kolla:
     runs-on: self-hosted
     timeout-minutes: 120
-    continue-on-error: true
+    continue-on-error: ${{ inputs.controllers != '3' }}
     env:
       # Absolute, since Chainsaw runs the suite's scripts in the suite
       # directory. KOLLA_WORK keeps its default under RUNNER_TEMP, so
       # target.env never reaches the uploaded record.
       KOLLA_OUT: ${{ github.workspace }}/_output/brownfield-kolla
+      KOLLA_CONTROLLERS: ${{ inputs.controllers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -101,10 +117,11 @@ jobs:
           kind load docker-image "${IMAGE_PREFIX}/keystone:2026.1" --name "${KIND_CLUSTER}"
           kind load docker-image "${IMAGE_PREFIX}/tempest:2026.1" --name "${KIND_CLUSTER}"
       # The deployment took 4.8 GiB on top of kind in both runs of the spike
-      # (#1944). After the images are in the node, so a prune keeps them.
+      # (#1944), and each further controller stores the Kolla images once more.
+      # After the images are in the node, so a prune keeps them.
       - name: Secure disk space
         env:
-          DISK_SPACE_REQUIRED_GIB: "20"
+          DISK_SPACE_REQUIRED_GIB: ${{ inputs.controllers == '3' && '35' || '20' }}
         run: hack/ci-ensure-disk-space.sh
       - name: Setup E2E infrastructure
         uses: ./.github/actions/setup-e2e-infra
