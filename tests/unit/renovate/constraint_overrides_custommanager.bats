@@ -13,7 +13,8 @@
 #     reviewed PR rather than automerging them
 #
 # The file is where a pin lands for a package upper-constraints.txt does not
-# carry (lhafile, the LHA reader the image_decompression import plugin needs).
+# carry (lhafile, the LHA reader the image_decompression import plugin needs,
+# and sentry-sdk, the error reporting client of every service image).
 # Those pins reach the runtime service image, so an untracked one silently rots
 # and a CVE against it cannot be answered from the tree.
 #
@@ -98,6 +99,8 @@ RENOVATE_FILE="$PROJECT_ROOT/renovate.json"
   assert_gte "at least one overrides/*/constraints.txt was checked" "$files" 1
   assert_contains "regex captures the lhafile pin the service image installs" \
     "$all_captured" "lhafile="
+  assert_contains "regex captures the sentry-sdk pin of the service images" \
+    "$all_captured" "sentry-sdk="
 }
 
 @test "packageRules disable major constraint bumps, review minor/patch" {

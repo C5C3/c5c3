@@ -1654,7 +1654,8 @@ Add the service name and its upstream version to
 
 Add the service to `releases/<release>/extra-packages.yaml` with its Python extras and
 additional pip packages; its runtime packages go into `image.nix`, and
-`verify_release_config.sh` fails a service block with an `apt_packages` key. Then run
+`verify_release_config.sh` fails a service block with an `apt_packages` key and one
+that does not list `sentry-sdk`. Then run
 `make nix-lock`, which writes `nix/locks/<release>/<service>/` for every release, and
 commit the result: the flake outputs follow the lock directories, and `nix-lock-check`
 fails until the locks exist.
@@ -1663,7 +1664,8 @@ fails until the locks exist.
 <service>:
   pip_extras:
     - <extra>
-  pip_packages: []
+  pip_packages:
+    - sentry-sdk
 ```
 
 ### 4. Wire the change class, then verify matrix discovery
@@ -1893,7 +1895,7 @@ non-zero, the job fails.
 | --- | --- |
 | `verify_build_images_workflow.sh` | Workflow structure: job names, dependency chain, trigger events, permissions, action pinning, concurrency, matrix strategy, SBOM/attestation configuration, cosign signing configuration, OCI annotation configuration, vulnerability scanning configuration, test-service-images job structure and steps |
 | `verify_deviation_comments.sh` | `# DEVIATION` paragraphs in `images/<name>/image.nix` and `nix/lib/service-image.nix` cross-reference the Design Deviations section |
-| `verify_release_config.sh` | `source-refs.yaml`, `extra-packages.yaml` structure and content validity, test-excludes file format and directory structure |
+| `verify_release_config.sh` | `source-refs.yaml`, `extra-packages.yaml` structure and content validity, `sentry-sdk` in every service block and its pin in `overrides/<release>/constraints.txt`, test-excludes file format and directory structure |
 | `verify_spdx_headers.sh` | SPDX Apache-2.0 license headers present on all infrastructure files |
 | `test_apply_constraint_overrides.sh` | `scripts/apply-constraint-overrides.sh` correctly applies constraint overrides |
 | `tests/tempest/test_retry_helpers.py` | Tempest retry helper behavior |

@@ -15,21 +15,19 @@
 # longer applies, and the pull request that changes either file updates it.
 # region python
 diff --git a/releases/2026.1/extra-packages.yaml b/releases/2026.1/extra-packages.yaml
-index 24d0086b8..41189fa4e 100644
+index 421e2e91b..bf57904ae 100644
 --- a/releases/2026.1/extra-packages.yaml
 +++ b/releases/2026.1/extra-packages.yaml
-@@ -47,7 +47,10 @@ barbican:
-   pip_packages: []
- neutron:
+@@ -57,6 +57,9 @@ neutron:
    pip_extras: []
--  pip_packages: []
-+  pip_packages:
+   pip_packages:
+     - sentry-sdk
 +    # Downstream: Firewall as a Service. upper-constraints.txt does not pin
 +    # it, so overrides/2026.1/constraints.txt does.
 +    - neutron-fwaas
  cinder:
    pip_extras: []
-   pip_packages: []
+   pip_packages:
 # endregion python
 # region system
 diff --git a/images/neutron/image.nix b/images/neutron/image.nix

@@ -39,7 +39,7 @@ with option catalogs. Every hand-maintained row applies once per service.
 | Version validity | `release.ParseRelease`, eight CRD `Pattern` markers, the ControlPlane webhook regexp all accept `YYYY.[12]` | **yes** for the next cadence release (a `YYYY.3` changes all of them) |
 | Release config files | `releases/<version>/{source-refs,test-refs,extra-packages}.yaml`, `upper-constraints.txt`, `test-excludes/` | **no** — created by hand |
 | Option catalogs | `operators/<op>/api/v1alpha1/catalogs/<version>.json` via `hack/gen-option-catalog.sh <op> <version>` (needs the built image) | **no** — the verifier (Test 8) and build-images `--check` fail without them |
-| Constraint overrides | `overrides/<version>/constraints.txt` (`-horizon` strip, `lhafile===` pin) via `scripts/apply-constraint-overrides.sh` | **no** — carried over per release |
+| Constraint overrides | `overrides/<version>/constraints.txt` (`-horizon` strip, `lhafile===` and `sentry-sdk===` pins) via `scripts/apply-constraint-overrides.sh` | **no** — carried over per release |
 | Service patches | `patches/<svc>/<version>/*.patch` (cinder, glance today) | **no** — a missing dir builds the service unpatched, silently |
 | Tempest config | `tests/tempest/<svc>-<slug>/` for every service in `ALL_TEMPEST_SERVICES` of `hack/ci-generate-tempest-matrix.sh` (keystone, glance, barbican, neutron, cinder, nova) — the generator **hard-fails the whole pipeline** when any one is missing | **no** — six multi-CR directories |
 | Per-release e2e variant | `tests/e2e/<svc>/basic-deployment-<slug>/` for each of the eight services | **no** — hand-cloned, hard-coded names and image refs |
@@ -100,8 +100,10 @@ Copy `releases/<newest>/` as the template and adjust:
   keyed on the missing file, not on `RELEASE`.
 - **`overrides/<version>/constraints.txt`** (repo root) — carry over:
   the `-horizon` line strips the pin horizon has in its own
-  upper-constraints, and `lhafile===` pins the glance import plugin's
-  reader (`tests/container-images/verify_glance.sh` Test 11).
+  upper-constraints, `lhafile===` pins the glance import plugin's
+  reader (`tests/container-images/verify_glance.sh` Test 11), and
+  `sentry-sdk===` pins the error reporting client of every service image
+  (`tests/container-images/verify_release_config.sh` Test 10).
 - **`patches/<svc>/<version>/`** — re-triage every patch of the newest
   release against the new upstream tag: carry it over (it must still
   apply, and `test-service-images` runs the upstream unit suite against

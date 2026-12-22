@@ -748,8 +748,9 @@ the image are horizon's own:
   starts uWSGI with that mapping and asserts `image/svg+xml` for the splash
   logo and `text/css` for a compressed stylesheet
 
-The venv holds horizon with the one `pip_packages` entry of
-`releases/<release>/extra-packages.yaml`: `oslo.log`, pinned in
+The venv holds horizon with the two `pip_packages` entries of
+`releases/<release>/extra-packages.yaml`: `sentry-sdk`, which
+[every service image has](#extra-packages-yaml), and `oslo.log`, pinned in
 `upper-constraints.txt`. The horizon-operator names
 `oslo_log.formatters.JSONFormatter` in the rendered `LOGGING` settings when
 `spec.logging.format` is `json`. Horizon 27.0.0 (2026.2) dropped
@@ -943,8 +944,9 @@ config layout: `wsgi_app.init_app()` ignores `sys.argv` (and so uWSGI's
 `--pyargv`) and reads only `$OS_GLANCE_CONFIG_DIR/glance-api.conf`, so the shim
 redirects config discovery to the two mounted `--config-dir` roots instead.
 
-The venv holds glance with the two `pip_packages` of
-`releases/<release>/extra-packages.yaml`: `glance_store[s3]` (the S3 store
+The venv holds glance with the three `pip_packages` of
+`releases/<release>/extra-packages.yaml`: `sentry-sdk`, which
+[every service image has](#extra-packages-yaml), `glance_store[s3]` (the S3 store
 driver's extra is defined by `glance_store`; it pulls `boto3`,
 `botocore` and `s3transfer`, all pinned in `upper-constraints.txt`) and
 `lhafile` (optional LHA-archive support for the `image_decompression`
@@ -2615,8 +2617,10 @@ time through `wsgi_app.init_application`, so importing either one inside a
 bare image raises `ConfigFilesNotFoundError`. At 33.1.0 both also call
 `monkey_patch.patch(backend='threading')` at import.
 
-The venv carries `pyroute2`, the one `pip_packages` entry of the 2026.2
-release, and the eleven console scripts declared in `[project.scripts]` of
+The venv carries `sentry-sdk`, which
+[every service image has](#extra-packages-yaml), `pyroute2`, the other
+`pip_packages` entry of the 2026.2 release, and the eleven console scripts
+declared in `[project.scripts]` of
 `pyproject.toml` (33.1.0): `nova-compute`, `nova-conductor`, `nova-manage`,
 `nova-novncproxy`, `nova-policy`, `nova-rootwrap`, `nova-rootwrap-daemon`,
 `nova-scheduler`, `nova-serialproxy`, `nova-spicehtml5proxy` and
@@ -4020,7 +4024,8 @@ core OpenStack package. `hack/nix-lock.sh` reads both into each lock under
 keystone:
   pip_extras:
     - ldap
-  pip_packages: []
+  pip_packages:
+    - sentry-sdk
 ```
 
 | Key | Purpose |
@@ -4032,15 +4037,20 @@ No block carries `apt_packages`: every image names its runtime packages in
 `images/<name>/image.nix`, and `verify_release_config.sh` fails a block that
 carries the key.
 
+Every service lists `sentry-sdk`, the client that reports the errors of a process to a
+Sentry-compatible backend. `verify_release_config.sh` fails a service block without it.
+
 To add packages for a new service, add a new top-level key matching the service name
-with a `pip_extras` list, then run `make nix-lock`.
+with a `pip_extras` list and a `pip_packages` list that holds `sentry-sdk`, then run
+`make nix-lock`.
 
 `nova-compute` is the one key that is not a service. It configures the image of
 `images/nova-compute/`, which is built from the `nova` lock and has no
 `source-refs.yaml` key of its own: `hack/nix-lock.sh` writes its
 `pip_extras` and `pip_packages` into the `nova-compute` dependency group of
-the nova lock. `verify_release_config.sh` checks the block, `image.nix` and
-the group through its `DERIVED_IMAGES` list.
+the nova lock. The image also carries the `pip_packages` of nova, so the block
+does not repeat `sentry-sdk`. `verify_release_config.sh` checks the block,
+`image.nix` and the group through its `DERIVED_IMAGES` list.
 
 [Add Packages to an OpenStack Service Image](../../guides/add-packages-to-a-service-image.md)
 adds a package to `pip_packages` of neutron on a downstream branch.
@@ -4080,6 +4090,13 @@ itself (unlike keystone, which never appears there). A source install with
 `overrides/<release>/constraints.txt` ships a `-horizon` removal line for every
 release. The git ref in `source-refs.yaml` stays the single source of truth for what
 is built, independent of the upstream pin.
+
+**The `sentry-sdk` pin:** `upper-constraints.txt` has no entry for `sentry-sdk`, so
+`overrides/<release>/constraints.txt` pins it for every release. The options that
+`nix/lib/sentry/cobaltcore_sentry.py` passes to the SDK have names that only the 3.x
+releases know. Renovate proposes minor and patch updates of the pin and no majors.
+`verify_release_config.sh` fails when a release has no `sentry-sdk===` line or more than
+one.
 
 ### Script Usage
 

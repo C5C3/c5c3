@@ -8,6 +8,9 @@
 #   nix/locks/<release>/<service>/ (e.g. "keystone[ldap,...]").
 # pip_packages: additional pip packages installed alongside the service, locked
 #   the same way. Use an empty list when none are needed.
+#   Every service lists sentry-sdk, the client that reports the errors of a
+#   process with a SENTRY_DSN (nix/lib/sentry/cobaltcore_sentry.py).
+#   upper-constraints.txt does not pin it, overrides/2026.2/constraints.txt does.
 # The nova-compute block lists what the image adds to nova's packages:
 #   hack/nix-lock.sh writes it into the nova-compute dependency group of the
 #   nova lock, whose venv also carries nova's own pip_packages. No block
@@ -16,7 +19,8 @@
 keystone:
   pip_extras:
     - ldap
-  pip_packages: []
+  pip_packages:
+    - sentry-sdk
 horizon:
   pip_extras: []
   pip_packages:
@@ -25,6 +29,7 @@ horizon:
     # together with python-neutronclient, so nothing else installs it.
     # Pinned by upper-constraints.txt.
     - oslo.log
+    - sentry-sdk
 glance:
   pip_extras: []
   pip_packages:
@@ -37,15 +42,19 @@ glance:
     # overrides/2026.2/constraints.txt, which apply-constraint-overrides.sh
     # merges into the constraints file this install is run against.
     - lhafile
+    - sentry-sdk
 placement:
   pip_extras: []
-  pip_packages: []
+  pip_packages:
+    - sentry-sdk
 barbican:
   pip_extras: []
-  pip_packages: []
+  pip_packages:
+    - sentry-sdk
 neutron:
   pip_extras: []
-  pip_packages: []
+  pip_packages:
+    - sentry-sdk
 cinder:
   pip_extras:
     # cinder 29.0.0 moved the backup drivers' libraries out of its hard
@@ -57,7 +66,8 @@ cinder:
     - s3
     - gcs
     - swift
-  pip_packages: []
+  pip_packages:
+    - sentry-sdk
 nova:
   pip_extras: []
   pip_packages:
@@ -68,6 +78,7 @@ nova:
     # generated from this image loses the [os_vif_ovs] section. Pinned by
     # upper-constraints.txt.
     - pyroute2
+    - sentry-sdk
 nova-compute:
   # The image of images/nova-compute/. It is built from the nova source pin
   # above with nova's patches and constraints, so it has no source-refs.yaml

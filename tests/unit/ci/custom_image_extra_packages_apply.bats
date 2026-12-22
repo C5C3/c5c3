@@ -275,7 +275,8 @@ neutron-fwaas===24.0.0" "$(example_region)"
   require_mikefarah_yq
   apply_in_tree
   assert_eq "apply.sh exits 0" 0 "$status"
-  assert_eq "neutron lists the package" "neutron-fwaas" "$(yq '.neutron.pip_packages[]' "$TREE/$PACKAGES")"
+  assert_eq "neutron lists the package after sentry-sdk" "sentry-sdk
+neutron-fwaas" "$(yq '.neutron.pip_packages[]' "$TREE/$PACKAGES")"
   assert_eq "and keeps no extra" "0" "$(yq '.neutron.pip_extras | length' "$TREE/$PACKAGES")"
   assert_eq "no other service changed" \
     "$(yq 'del(.neutron)' "$PROJECT_ROOT/$PACKAGES")" "$(yq 'del(.neutron)' "$TREE/$PACKAGES")"
