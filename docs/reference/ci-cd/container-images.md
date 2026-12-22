@@ -2963,6 +2963,24 @@ images of both releases. The patch needs no operator configuration. Upstream
 status: merged on master as 5036ca8c95 (2026-07-24), not backported to
 `stable/2026.1`.
 
+**Source patch:**
+`patches/nova/2026.1/0007-log-the-exceptions-nova-manage-catches.patch` and its
+2026.2 twin `patches/nova/2026.2/0006-log-the-exceptions-nova-manage-catches.patch`
+write a log record for an exception that `nova-manage` catches. `main()` of
+`nova/cmd/manage.py` prints the traceback of a failed command to stdout and
+returns 255, and `DbCommands.sync` prints
+`ERROR: Could not access cell0.` with its hints and returns 1. Neither one
+logs, so the [start hook](nix-image-build.md#service-images) of the Sentry SDK
+finds no record of level ERROR and no unhandled exception to report, and a
+failed `nova-manage api_db sync` or `nova-manage db sync` leaves no event. The
+patch calls `LOG.exception` in both places. The printed text and the exit codes
+stay the same. The pod log of a failed command holds the traceback a second
+time, with and without `SENTRY_DSN`. The upstream tests `test_error_traceback`
+and `test_sync_cell0_unknown_error` run the two handlers and assert the call.
+Test 25 of `verify_nova.sh` runs both commands against a database file that
+cannot be created. The nova-compute image is built from the same lock and gets
+the patch too. Upstream status: not yet proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -2990,7 +3008,7 @@ runs counted 16,803 tests at 33.0.0, with 63 skips and 2 expected failures, and
 environment-dependent failure.
 
 **Image contract check:** `tests/container-images/verify_nova.sh` is the hard
-gate. Its 24 tests cover `nova-manage --version` and `nova-status --help`, the
+gate. Its 25 tests cover `nova-manage --version` and `nova-status --help`, the
 importability of `nova` and of `nova.virt.fake`, `os_vif`, `os_brick`,
 `websockify`, `oslo_privsep` and `oslo_limit`, together with the
 `ModuleNotFoundError` an `import libvirt` has to raise. Then come the three
@@ -3034,14 +3052,17 @@ cast the detach of an `available` volume whose attachment is gone, and to refuse
 it while the attachment exists. After `_terminate_volume_connections` lost an
 answer and got a 404 for the second delete, the mapping has to name the new
 attachment.
+Test 25 lets `nova-manage api_db sync` and `nova-manage db sync` fail and
+expects the exit codes 255 and 1, the printed text of upstream and one ERROR
+record for each.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 100 assertions.
-Pointed at a cinder image the script exits 1 with 55 of them failing. The 45
+Both release images pass all 106 assertions.
+Pointed at a cinder image the script exits 1 with 61 of them failing. The 45
 that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
 checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error

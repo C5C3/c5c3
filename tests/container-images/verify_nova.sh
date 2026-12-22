@@ -1013,6 +1013,32 @@ with mock.patch("time.sleep"):
   assert_eq "no mapping keeps an attachment that Cinder deleted" "ok:1:2:0 failed:0:19:1 1 0 new" "${output##*$'\n'}"
 }
 
+# --- Test 25: nova-manage logs the exceptions it catches ---
+test_manage_exceptions_logged() {
+  echo "Test: nova-manage logs the exceptions it catches"
+  # patches/nova/2026.1/0007-log-the-exceptions-nova-manage-catches.patch and
+  # patches/nova/2026.2/0006-log-the-exceptions-nova-manage-catches.patch.
+  # Upstream prints the exception and logs nothing, so a failed database job
+  # leaves no event in the backend SENTRY_DSN names. The database file cannot
+  # be created. oslo.log starts every line of a traceback with the name of the
+  # logger, so the records are counted by their message.
+  local connection=sqlite:////nonexistent/x.db output exit_code=0
+  output=$(docker run --rm -e OS_API_DATABASE__CONNECTION="$connection" "$IMAGE" \
+    nova-manage api_db sync 2>&1) || exit_code=$?
+  assert_eq "nova-manage api_db sync exits 255 as before" "255" "$exit_code"
+  assert_contains "it prints the traceback as before" "$output" "An error has occurred:"
+  assert_eq "it logs one ERROR record" "1" \
+    "$(grep -c ' ERROR nova\.cmd\.manage .*nova-manage failed' <<<"$output" || true)"
+
+  exit_code=0
+  output=$(docker run --rm -e OS_API_DATABASE__CONNECTION="$connection" "$IMAGE" \
+    nova-manage db sync 2>&1) || exit_code=$?
+  assert_eq "nova-manage db sync exits 1 as before" "1" "$exit_code"
+  assert_contains "it prints its hints as before" "$output" "ERROR: Could not access cell0."
+  assert_eq "it logs one ERROR record" "1" \
+    "$(grep -c ' ERROR nova\.cmd\.manage .*Could not access cell0' <<<"$output" || true)"
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -1064,6 +1090,8 @@ echo ""
 test_failed_detach_rolls_back
 echo ""
 test_late_attachment_delete_ends_the_detach
+echo ""
+test_manage_exceptions_logged
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

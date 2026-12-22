@@ -1,0 +1,103 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Log the exceptions nova-manage catches
+
+`main()` of nova/cmd/manage.py catches every exception of a command, prints
+its traceback to stdout and returns 255. `DbCommands.sync` catches every
+exception of the cell0 sync, prints "ERROR: Could not access cell0." with
+its hints and returns 1. Neither one logs, so a failed `nova-manage` job has
+no record of level ERROR and no unhandled exception. The service images of
+CobaltCore OpenStack report these two to the backend that SENTRY_DSN names
+(nix/lib/sentry/cobaltcore_sentry.py), and a failed database job of nova
+leaves no event there. With an api_database URL that does not open,
+`nova-manage api_db sync`, `nova-manage db sync` and
+`nova-manage cell_v2 list_cells` failed without one, while the failed
+database commands of keystone, glance, placement, neutron and cinder did
+leave one.
+
+Both places now call `LOG.exception` before they print. The printed text and
+the exit codes stay the same. The branch for `--post-mortem` logs nothing,
+because there a person debugs the exception. A command that answers an error
+with a message and a return code of its own stays as it is.
+
+The records go to the log with and without SENTRY_DSN, so the output of a
+failed command holds the traceback a second time.
+
+Tests: `test_error_traceback` of `TestNovaManageMain` and
+`test_sync_cell0_unknown_error` in nova/tests/unit/cmd/test_manage.py run
+the two handlers and now assert the call of `LOG.exception`. Their
+assertions on the output and the exit code are unchanged.
+
+test_manage_exceptions_logged in tests/container-images/verify_nova.sh runs
+`nova-manage api_db sync` and `nova-manage db sync` of the built image
+against a database file that cannot be created, and asserts the exit codes
+255 and 1 and one ERROR record of `nova.cmd.manage` for each.
+
+Applies to nova 33.1.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/nova/cmd/manage.py b/nova/cmd/manage.py
+index 0187423..957ef0e 100644
+--- a/nova/cmd/manage.py
++++ b/nova/cmd/manage.py
+@@ -248,6 +248,7 @@ class DbCommands(object):
+                 )
+                 print(msg)
+             except Exception as e:
++                LOG.exception('Could not access cell0')
+                 msg = _(
+                     'ERROR: Could not access cell0.\n'
+                     'Has the nova_api database been created?\n'
+@@ -3847,5 +3848,6 @@ def main():
+             import pdb
+             pdb.post_mortem()
+         else:
++            LOG.exception('nova-manage failed')
+             print(_("An error has occurred:\n%s") % traceback.format_exc())
+         return 255
+diff --git a/nova/tests/unit/cmd/test_manage.py b/nova/tests/unit/cmd/test_manage.py
+index be25411..fd20959 100644
+--- a/nova/tests/unit/cmd/test_manage.py
++++ b/nova/tests/unit/cmd/test_manage.py
+@@ -703,9 +703,10 @@ Cell %s: 456
+             ]
+             mock_db_sync.assert_has_calls(db_sync_calls)
+ 
++    @mock.patch.object(manage.LOG, 'exception')
+     @mock.patch.object(objects.CellMapping, 'get_by_uuid',
+                        side_effect=test.TestingException('invalid connection'))
+-    def test_sync_cell0_unknown_error(self, mock_get_by_uuid):
++    def test_sync_cell0_unknown_error(self, mock_get_by_uuid, mock_log):
+         """Asserts that a detailed error message is given when an unknown
+         error occurs trying to get the cell0 cell mapping.
+         """
+@@ -724,6 +725,7 @@ Is the cell0 database connection URL correct?
+ Error: invalid connection
+ """
+         self.assertEqual(expected, self.output.getvalue())
++        mock_log.assert_called_once_with('Could not access cell0')
+ 
+     def _fake_db_command(self, migrations=None):
+         if migrations is None:
+@@ -3751,9 +3753,10 @@ class TestNovaManageMain(test.NoDBTestCase):
+         self.output = StringIO()
+         self.useFixture(fixtures.MonkeyPatch('sys.stdout', self.output))
+ 
++    @mock.patch.object(manage.LOG, 'exception')
+     @mock.patch.object(manage.config, 'parse_args')
+     @mock.patch.object(manage, 'CONF')
+-    def test_error_traceback(self, mock_conf, mock_parse_args):
++    def test_error_traceback(self, mock_conf, mock_parse_args, mock_log):
+         with mock.patch.object(manage.cmd_common, 'get_action_fn',
+                                side_effect=test.TestingException('oops')):
+             mock_conf.post_mortem = False
+@@ -3763,6 +3766,7 @@ class TestNovaManageMain(test.NoDBTestCase):
+             self.assertIn('An error has occurred', output)
+             self.assertIn('Traceback', output)
+             self.assertIn('oops', output)
++            mock_log.assert_called_once_with('nova-manage failed')
+ 
+     @mock.patch('pdb.post_mortem')
+     @mock.patch.object(manage.config, 'parse_args')
