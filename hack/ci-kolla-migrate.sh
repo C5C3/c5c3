@@ -37,10 +37,10 @@
 # three. A fresh deployment has two, and one that rotated has three, the number
 # the suite wants to import.
 #
-# KOLLA_VIP, KOLLA_API_ADDRESS and KOLLA_ADMIN_PASSWORD come from
-# $KOLLA_WORK/target.env. The script prints no password and no key: it passes
-# them to the target by the name of an environment variable, and its files
-# are mode 600 in directories of mode 700.
+# KOLLA_VIP and KOLLA_ADMIN_PASSWORD come from $KOLLA_WORK/target.env. The
+# script prints no password and no key: it passes them to the target by the
+# name of an environment variable, and its files are mode 600 in directories of
+# mode 700.
 #
 # Optional env vars:
 #   KOLLA_OUT     — measurement directory (default: _output/brownfield-kolla)
@@ -97,7 +97,6 @@ read_target_env() {
   [[ -r "${file}" ]] || input_error "${file} is missing; run hack/ci-kolla-deploy.sh first"
   parse_target_env "${file}"
   [[ "${VIP}" =~ ${ipv4} ]] || input_error "${file} holds no address in KOLLA_VIP"
-  [[ "${API_ADDRESS}" =~ ${ipv4} ]] || input_error "${file} holds no address in KOLLA_API_ADDRESS"
 }
 
 # ---------------------------------------------------------------------------

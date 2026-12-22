@@ -7,9 +7,9 @@
 # bed (#1951) left on a runner without any state from the job that left it,
 # and whose --audit lists it:
 #   - a clean runner gets no removing call;
-#   - the labelled container, volume and network go in that order, the kind
-#     node disconnected first, then the target's image, and nothing the test
-#     bed did not label;
+#   - the labelled containers, volumes and network go in that order, for one
+#     controller and for three, the kind node disconnected first, then the
+#     target's image, and nothing the test bed did not label;
 #   - the working directories go, once when KOLLA_WORK is /tmp/brownfield-kolla;
 #   - a container docker cannot remove, a docker that cannot list, in a sweep
 #     and in --audit, and a missing docker fail with an annotation;
@@ -205,6 +205,31 @@ kolla_leftovers() {
   assert_eq "the kind node stays" "cobaltcore-control-plane io.x-k8s.kind.cluster=cobaltcore" "$(state_of containers)"
   assert_eq "the base image stays" "ubuntu:24.04 sha256:ccc" "$(state_of images)"
   assert_contains "the audit finds nothing" "$output" "audit: no residue"
+}
+
+@test "three controllers go with their three volumes" {
+  state containers "brownfield-kolla-host cobaltcore.brownfield-kolla=true" \
+    "brownfield-kolla-host-2 cobaltcore.brownfield-kolla=true" \
+    "brownfield-kolla-host-3 cobaltcore.brownfield-kolla=true" \
+    "cobaltcore-control-plane io.x-k8s.kind.cluster=cobaltcore"
+  state volumes "brownfield-kolla-docker cobaltcore.brownfield-kolla=true" \
+    "brownfield-kolla-docker-2 cobaltcore.brownfield-kolla=true" \
+    "brownfield-kolla-docker-3 cobaltcore.brownfield-kolla=true"
+  state networks "brownfield-kolla cobaltcore.brownfield-kolla=true"
+  state attached "brownfield-kolla brownfield-kolla-host" "brownfield-kolla brownfield-kolla-host-2" \
+    "brownfield-kolla brownfield-kolla-host-3" "brownfield-kolla cobaltcore-control-plane"
+
+  run with_stubs bash "$SWEEP_SH" --audit
+  assert_eq "the audit before the sweep exits 1" "1" "$status"
+  assert_contains "and counts the seven leftovers" "$output" "audit: 7 residue"
+  run with_stubs bash "$SWEEP_SH"
+  assert_eq "the sweep exits 0" "0" "$status"
+  assert_eq "the kind node alone stays" "cobaltcore-control-plane io.x-k8s.kind.cluster=cobaltcore" \
+    "$(state_of containers)"
+  assert_eq "no volume is left" "" "$(state_of volumes)"
+  run with_stubs bash "$SWEEP_SH" --audit
+  assert_eq "the audit after it exits 0" "0" "$status"
+  assert_eq "and finds nothing" "audit: no residue" "$output"
 }
 
 @test "what the test bed did not label stays on the runner" {
