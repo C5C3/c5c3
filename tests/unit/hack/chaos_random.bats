@@ -42,9 +42,10 @@
 #      exempt and named in the skip count, a restarted other container fails
 #      no-restarts with the windows open at its first sample after the
 #      restart. memory-growth skips a growing flux-system container unless
-#      the soak's meta.json lists no namespace to skip. The JUnit file holds one testsuite per check, which
-#      hack/ci-junit-failed-suites.py reads as random-<check> with the detail
-#      and the seed.
+#      the soak's meta.json lists no namespace to skip, and holds back a
+#      container for the warm-up meta.json lists. The JUnit file holds one
+#      testsuite per check, which hack/ci-junit-failed-suites.py reads as
+#      random-<check> with the detail and the seed.
 #   9. run: a refused Workflow apply fails workflow with kubectl's message and
 #      stops the soak; a soak Job still running 600 s after the churn end is
 #      stopped and fails dizzy-exit with "did not finish within 600 s"; up
@@ -778,6 +779,14 @@ STUB
   (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_DIR="$tmp/run"; cr_rejudge) >/dev/null 2>&1
   assert_eq "a soak that skipped no namespace has flux-system judged again too" \
     "false flux-system/source-0/manager: 150.0 to 246.0 MiB (+96.0 MiB, 64.0 %); 1 container(s) of exempt pods skipped" \
+    "$(check_in "$tmp/run" memory-growth)"
+  # The pod is 1452 minutes old at sample 12, the first around the midpoint.
+  jq '.memoryGrowthWarmup = ["flux-system/source-0/manager=1453"]' "$tmp/run/soak/meta.json" >"$tmp/meta.json"
+  mv "$tmp/meta.json" "$tmp/run/soak/meta.json"
+  : >"$tmp/run/checks.jsonl"
+  (in_cr "$tmp" CHAOS_RANDOM_ENV=ci; CR_DIR="$tmp/run"; cr_rejudge) >/dev/null 2>&1
+  assert_eq "a warm-up the soak's meta.json lists holds its container back again" \
+    "false no container could be judged; the reasons: warming up (1), restarted (1), exempt (1)" \
     "$(check_in "$tmp/run" memory-growth)"
   printf 's01-keystone-api-pod-failure\topenstack/keystone-0\n' >"$tmp/run/targets.tsv"
   : >"$tmp/run/checks.jsonl"

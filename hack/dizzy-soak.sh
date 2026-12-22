@@ -44,7 +44,8 @@ SOAK_DIR="${OVERLAY_ROOT}/dizzy-soak"
 # DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT or DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB
 # that is set but empty is refused, so its default applies only when it is
 # unset. A DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES that is set but empty
-# skips no namespace.
+# skips no namespace, and such a DIZZY_SOAK_MEMORY_GROWTH_WARMUP holds no
+# container back.
 DIZZY_SOAK_SERVICE="${DIZZY_SOAK_SERVICE:-mix}"
 DIZZY_SOAK_DURATION="${DIZZY_SOAK_DURATION-6h}"
 DIZZY_SCENARIO="${DIZZY_SCENARIO:-}"
@@ -62,6 +63,7 @@ DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH="${DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GR
 DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT="${DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT-10}"
 DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB="${DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB-16}"
 DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES="${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES-flux-system}"
+DIZZY_SOAK_MEMORY_GROWTH_WARMUP="${DIZZY_SOAK_MEMORY_GROWTH_WARMUP-openstack/shared-rabbitmq-server-0/rabbitmq=60}"
 
 # The objects of the soak, the local report directory and the waits. Plain
 # variables, so the unit test can point them elsewhere after sourcing.
@@ -134,6 +136,13 @@ Settings (environment):
   DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES  namespaces whose containers
                               memory-growth does not judge, space-separated
                               (default flux-system; empty judges every one).
+  DIZZY_SOAK_MEMORY_GROWTH_WARMUP  containers memory-growth judges only once
+                              their pod is that old at the run's midpoint,
+                              space-separated as
+                              <namespace>/<pod>/<container>=<minutes>
+                              (default
+                              openstack/shared-rabbitmq-server-0/rabbitmq=60;
+                              empty holds none back).
 EOF
 }
 
@@ -239,6 +248,9 @@ soak_preflight() {
   fi
   if ! soak_number_in "${DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB}" 'v > 0'; then
     soak_fail "DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB must be a positive number"
+  fi
+  if [[ ! "${DIZZY_SOAK_MEMORY_GROWTH_WARMUP}" =~ ^\ *(([a-z0-9.-]+/){2}[a-z0-9.-]+=[1-9][0-9]*(\ +|$))*$ ]]; then
+    soak_fail "DIZZY_SOAK_MEMORY_GROWTH_WARMUP must be empty or a list of <namespace>/<pod>/<container>=<minutes>"
   fi
   if [[ ! "${DIZZY_VERSION}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
     soak_fail "DIZZY_VERSION must be an image tag of letters, digits, '.', '_' and '-'"
@@ -423,7 +435,8 @@ soak_start() {
     --from-literal=DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH="${DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH}" \
     --from-literal=DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT="${DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT}" \
     --from-literal=DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB="${DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB}" \
-    --from-literal=DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES="${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES}"
+    --from-literal=DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES="${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES}" \
+    --from-literal=DIZZY_SOAK_MEMORY_GROWTH_WARMUP="${DIZZY_SOAK_MEMORY_GROWTH_WARMUP}"
 
   log "Creating the Job ${SOAK_NAMESPACE}/${SOAK_JOB} (dizzy ${DIZZY_VERSION}, ${DIZZY_SOAK_SERVICE}, ${DIZZY_SOAK_DURATION})..."
   if ! sed "s#ghcr.io/b42labs/dizzy:DIZZY_VERSION#ghcr.io/b42labs/dizzy:${DIZZY_VERSION}#" "${SOAK_DIR}/job.yaml" |

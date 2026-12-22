@@ -231,6 +231,7 @@ under the service `mix`, as in [Watching the run](#watching-the-run).
 | `DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT` | `10` | The memory growth of a container over the second half of the run in percent, a positive number. `memory-growth` fails a container above it and above `DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB` at once. |
 | `DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB` | `16` | The memory growth of a container over the second half of the run in MiB, a positive number. `memory-growth` fails a container above it and above `DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT` at once. |
 | `DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES` | `flux-system` | The namespaces whose containers `memory-growth` does not judge, space-separated. Set but empty, it judges every namespace. |
+| `DIZZY_SOAK_MEMORY_GROWTH_WARMUP` | `openstack/shared-rabbitmq-server-0/rabbitmq=60` | The containers `memory-growth` judges only once their pod is old enough at the run's midpoint, space-separated as `<namespace>/<pod>/<container>=<minutes>`. Set but empty, it holds no container back. A malformed entry stops `start` before its first `kubectl` call. |
 
 `start` writes the runner's settings and the resolved `DIZZY_VERSION` into the
 ConfigMap `dizzy-soak-config`, which the Job reads once at its start.
@@ -346,7 +347,19 @@ On a kind cluster, `source-controller` went from 54 to 255 MiB one hour
 after `make deploy-infra` had created the sources. A soak that ends then
 reads the refresh in its last tenth as growth.
 
-A plain soak that sets neither memory setting runs `memory-growth` with the
+The RabbitMQ broker is judged once its pod was 60 minutes old at the first
+sample around the midpoint. Until then its row in `platform/memory-growth.tsv`
+says `warming up`, and the check's detail names it. The broker fills its memory
+for about an hour after its start. In nine random runs of 42 minutes against a
+fresh ControlPlane, it grew by 11 to 19 MiB between minute 38 and minute 59 of
+its life, which crossed both bounds in two of them
+([#2053](https://github.com/c5c3/cobaltcore/issues/2053)). On a kind cluster,
+one broker pod went through five such runs in a row: it reached 194 MiB in the
+first and stood at 187 MiB after more than four hours. A six-hour soak judges
+the broker's growth and the nightly random run does not, while `no-restarts`
+reports its restarts and OOM kills in both.
+
+A plain soak that sets neither memory bound runs `memory-growth` with the
 defaults, so a soak that passed before this check existed can end `FAIL`
 and its Job `Failed`. A report written before has no `memory-growth` row.
 

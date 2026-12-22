@@ -25,8 +25,8 @@
 # DIZZY_SOAK_MAX_P95_SECONDS, DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT,
 # DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB,
 # DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH,
-# DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT, DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB and
-# DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES.
+# DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT, DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB,
+# DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES and DIZZY_SOAK_MEMORY_GROWTH_WARMUP.
 # It parses under bash 3.2 and
 # aggregates in jq and POSIX awk, because
 # tests/unit/hack/dizzy_soak_runner.bats sources it under the stock macOS
@@ -114,6 +114,13 @@ DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB="${DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB:-16}"
 # time (source-controller from 54 to 255 MiB on a kind cluster). A refresh in
 # the last tenth reads as growth.
 DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES="${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES-flux-system}"
+# The containers memory-growth judges only once their pod is old enough at the
+# run's midpoint, as space-separated <namespace>/<pod>/<container>=<minutes>;
+# empty holds none back. The broker fills its memory for about an hour after
+# its start, by 11 to 19 MiB between minute 38 and minute 59 of its life, and
+# then stays level under the same churn (#2053). A run of 42 minutes against a
+# fresh ControlPlane has its midpoint inside that hour.
+DIZZY_SOAK_MEMORY_GROWTH_WARMUP="${DIZZY_SOAK_MEMORY_GROWTH_WARMUP-openstack/shared-rabbitmq-server-0/rabbitmq=60}"
 
 # ---------------------------------------------------------------------------
 # The state of the run.
@@ -563,22 +570,36 @@ derive_operators_summary() {
 # is not in DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES, it has
 # MIN_MEMORY_SAMPLES samples, its pod has one UID in every pod sample of
 # platform/containers.tsv, was created before the run and its restart count
-# in platform/restarts.tsv is 0; otherwise the column names the first reason
-# that holds. awk reads the samples twice, counting first.
+# in platform/restarts.tsv is 0, and, for a container
+# DIZZY_SOAK_MEMORY_GROWTH_WARMUP lists, its pod had the listed age at the
+# first sample around the midpoint; otherwise the column names the first
+# reason that holds. awk reads the samples twice, counting first.
 # ---------------------------------------------------------------------------
 derive_memory_growth() {
   {
     printf 'namespace\tpod\tcontainer\tsamples\tmid_mib\tlast_mib\tgrowth_mib\tgrowth_percent\tjudged\n'
     if [[ -s platform/usage.tsv ]]; then
       EXEMPT="${EXEMPT_PODS}" awk -F '\t' -v start="${RUN_START}" -v min="${MIN_MEMORY_SAMPLES}" \
-        -v skip="${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES}" \
+        -v skip="${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES}" -v warmup="${DIZZY_SOAK_MEMORY_GROWTH_WARMUP}" \
         -v containers=platform/containers.tsv -v restarts=platform/restarts.tsv -v samples=platform/pod-samples.log '
         function mean(sum, count) { return count > 0 ? sum / count / 1048576 : 0 }
+        # The minutes of a UTC timestamp since a fixed day, by the Julian day
+        # number: POSIX awk has no mktime.
+        function minutes(t, y, m, a) {
+          m = substr(t, 6, 2) + 0
+          a = m < 3 ? 1 : 0
+          y = substr(t, 1, 4) + 4800 - a
+          m = m + 12 * a - 3
+          return (substr(t, 9, 2) + int((153 * m + 2) / 5) + 365 * y + int(y / 4) - int(y / 100) + int(y / 400)) * 1440 \
+            + substr(t, 12, 2) * 60 + substr(t, 15, 2) + substr(t, 18, 2) / 60
+        }
         BEGIN {
           split(ENVIRON["EXEMPT"], e, "\n")
           for (i in e) if (e[i] != "") exempt[e[i]] = 1
           split(skip, s, " ")
           for (i in s) if (s[i] != "") skipped[s[i]] = 1
+          split(warmup, w, " ")
+          for (i in w) if (split(w[i], p, "=") == 2) warm[p[1]] = p[2]
           # Distinct times: two samples within one second share a timestamp.
           while ((getline line <samples) > 0) if (line != "" && !(line in sample_time)) { sample_time[line] = 1; pod_samples++ }
           close(samples)
@@ -605,6 +626,7 @@ derive_memory_growth() {
           lo = int((45 * n[k] + 99) / 100)
           hi = int(55 * n[k] / 100)
           if (lo > hi) { lo = int(n[k] / 2 + 0.5); hi = lo }
+          if (i == lo) mid_time[k] = $1
           if (i >= lo && i <= hi) { mid_sum[k] += $6; mid_count[k]++ }
           t = int(n[k] / 10)
           if (t < 1) t = 1
@@ -621,6 +643,7 @@ derive_memory_growth() {
             else if (uids[pod] > 1 || appearances[pod] < pod_samples) judged = "pod replaced during the run"
             else if (created[pod] >= start) judged = "created during the run"
             else if (restarted[k] > 0) judged = "restarted"
+            else if ((k in warm) && minutes(mid_time[k]) - minutes(created[pod]) < warm[k] + 0) judged = "warming up"
             else judged = "yes"
             mid = mean(mid_sum[k], mid_count[k])
             last = mean(last_sum[k], last_count[k])
@@ -793,7 +816,8 @@ check_no_restarts() {
 # as the table prints them, so a growth at a bound passes. Either bound
 # alone is no defect: a small container's percent and a large one's MiB grow
 # with ordinary churn. The detail names how many containers of exempt pods
-# and of DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES it skipped.
+# and of DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES it skipped, and each
+# container it held back for its warm-up.
 check_memory_growth() {
   if [[ ! -s platform/usage.tsv ]]; then
     check memory-growth false "memory samples could not be read: $(grep ' usage: ' platform/errors.log 2>/dev/null | tail -n 1)"
@@ -808,6 +832,7 @@ check_memory_growth() {
       if ($9 == "exempt") { skipped++; next }
       if ($9 == "namespace skipped") { ns_skipped++; next }
       if ($9 != "yes") {
+        if ($9 == "warming up") warming = warming (warming == "" ? "" : ", ") id
         if (!($9 in reasons)) order[++nreasons] = $9
         reasons[$9]++
         next
@@ -825,6 +850,7 @@ check_memory_growth() {
         for (i = 1; i <= n; i++) if (s[i] != "") names = names (names == "" ? "" : ", ") s[i]
         suffix = suffix "; " ns_skipped " container(s) of " names " skipped"
       }
+      if (warming != "") suffix = suffix "; warming up at the midpoint: " warming
       if (failures != "") {
         printf "false\t%s%s\n", failures, suffix
         exit
@@ -1184,7 +1210,8 @@ write_meta() {
     --arg heap "${DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT}" --arg heap_mib "${DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB}" \
     --arg goroutines "${DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH}" \
     --arg memory_percent "${DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT}" --arg memory_mib "${DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB}" \
-    --argjson memory_skip "$(words_json "${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES}")" '
+    --argjson memory_skip "$(words_json "${DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES}")" \
+    --argjson memory_warmup "$(words_json "${DIZZY_SOAK_MEMORY_GROWTH_WARMUP}")" '
     def number: if . == "" then null else tonumber end;
     {run: $run, startTime: $start, service: $service, duration: $duration, dizzyVersion: $version,
      dizzyArgs: $args, namespaces: $namespaces, sampleIntervalSeconds: ($interval | tonumber),
@@ -1192,7 +1219,7 @@ write_meta() {
      maxOperatorHeapGrowthPercent: ($heap | tonumber), maxOperatorHeapGrowthMiB: ($heap_mib | tonumber),
      maxOperatorGoroutineGrowth: ($goroutines | tonumber),
      maxMemoryGrowthPercent: ($memory_percent | tonumber), maxMemoryGrowthMiB: ($memory_mib | tonumber),
-     memoryGrowthSkipNamespaces: $memory_skip}' >meta.json
+     memoryGrowthSkipNamespaces: $memory_skip, memoryGrowthWarmup: $memory_warmup}' >meta.json
 }
 
 # check_free_space — Refuse to start with less than MIN_FREE_KIB free on

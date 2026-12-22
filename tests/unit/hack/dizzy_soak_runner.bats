@@ -70,7 +70,9 @@
 #      count they skipped. memory-growth skips the containers of flux-system
 #      by default and names their count, judges them with
 #      DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES empty, and fails when it
-#      skips every container.
+#      skips every container. It judges the broker only from an age of 60
+#      minutes at the midpoint on, names it until then, and judges it at any
+#      age with DIZZY_SOAK_MEMORY_GROWTH_WARMUP empty.
 #
 # The runner is sourced in a subshell (its BASH_SOURCE guard keeps main()
 # from running) with stub kubectl, df and curl and a fake dizzy first on PATH;
@@ -986,9 +988,9 @@ mg_case() {
 
 # mg_samples <tmp> <namespace> <pod> <container> <uid|uid@sample:uid2> <restarts|r@sample:r2> <MiB...>
 # One sample per minute from MG_START: a usage.tsv line with the memory in
-# bytes and a containers.tsv line of a pod created a day before the run,
-# with the UID and the restartCount switching at the given sample. Every
-# sample time goes to pod-samples.log once.
+# bytes and a containers.tsv line of a pod created at MG_CREATED, a day before
+# the run when unset, with the UID and the restartCount switching at the given
+# sample. Every sample time goes to pod-samples.log once.
 mg_samples() {
   local tmp="$1" ns="$2" pod="$3" container="$4" uid_spec="$5" restart_spec="$6" i=0 mib ts uid restarts
   shift 6
@@ -1001,7 +1003,7 @@ mg_samples() {
     if [[ "$restart_spec" == *@* ]] && [[ "$i" -ge "$(sed 's/.*@\([0-9]*\):.*/\1/' <<<"$restart_spec")" ]]; then restarts="${restart_spec##*:}"; fi
     printf '%s\t%s\t%s\t%s\t1\t%s\n' "$ts" "$ns" "$pod" "$container" "$(awk -v m="$mib" 'BEGIN { printf "%.0f", m * 1048576 }')" \
       >>"$tmp/run/platform/usage.tsv"
-    printf '%s\t%s\t%s\t%s\t2026-01-01T00:00:00Z\tStatefulSet\t%s\t%s\t-\t-\n' "$ts" "$ns" "$pod" "$uid" "$container" "$restarts" \
+    printf '%s\t%s\t%s\t%s\t%s\tStatefulSet\t%s\t%s\t-\t-\n' "$ts" "$ns" "$pod" "$uid" "${MG_CREATED:-2026-01-01T00:00:00Z}" "$container" "$restarts" \
       >>"$tmp/run/platform/containers.tsv"
     grep -qxF "$ts" "$tmp/run/platform/pod-samples.log" || echo "$ts" >>"$tmp/run/platform/pod-samples.log"
   done
@@ -1024,7 +1026,8 @@ mg_check() {
   shift
   [[ $# -gt 0 ]] && shift
   (
-    unset DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES
+    unset DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES \
+      DIZZY_SOAK_MEMORY_GROWTH_WARMUP
     for assignment in "$@"; do
       export "${assignment?}"
     done
@@ -1178,6 +1181,50 @@ mg_row() {
     "$(mg_check "$tmp" "" "DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=flux-system openstack")"
 }
 
+@test "memory-growth judges the broker only once its pod was 60 minutes old at the midpoint" {
+  local tmp broker="openstack/shared-rabbitmq-server-0/rabbitmq"
+  tmp="$(mktemp -d "$BATS_TEST_TMPDIR/case.XXXXXX")"
+  local grew="false $broker: 177.6 to 197.0 MiB (+19.4 MiB, 10.9 %)"
+  # The broker of nightly run 50422758969 (#2053) in MiB, a sample a minute.
+  local -a samples=(
+    135 138 144 148 153 154 154 155 155 157 161 164 166 167 168 170 171
+    172 173 176 177 177 178 180 185 186 187 186 186 187 188 187 189 189
+    190 190 191 192 193 195 197 198 196 197
+  )
+  # The midpoint's samples start with sample 20, at 00:20.
+  assert_eq "the run has 44 samples" 44 "${#samples[@]}"
+
+  # broker_run <creation time> — The broker beside a flat container of its age.
+  broker_run() {
+    mg_case "$tmp"
+    MG_CREATED="$1" mg_samples "$tmp" openstack shared-rabbitmq-server-0 rabbitmq uid-mq 0 "${samples[@]}"
+    # shellcheck disable=SC2046 # one value per word
+    MG_CREATED="$1" mg_samples "$tmp" openstack steady-0 app uid-s 0 $(linear 100 100 44)
+  }
+
+  broker_run 2026-01-01T23:44:00Z
+  assert_eq "a broker 36 minutes old at the midpoint is not judged, and the detail names it" \
+    "true 1 of 2 containers judged; largest growth 0.0 MiB (0.0 %, openstack/steady-0/app); warming up at the midpoint: $broker" \
+    "$(mg_check "$tmp")"
+  assert_eq "its row keeps the growth and says warming up" "19.4 10.9 warming up" \
+    "$(mg_row "$tmp" shared-rabbitmq-server-0 | cut -f 7-9 | tr '\t' ' ')"
+  assert_eq "with DIZZY_SOAK_MEMORY_GROWTH_WARMUP empty it is judged and fails" "$grew" \
+    "$(mg_check "$tmp" "" DIZZY_SOAK_MEMORY_GROWTH_WARMUP=)"
+  assert_eq "and with a warm-up of 36 minutes too" "$grew" \
+    "$(mg_check "$tmp" "" "DIZZY_SOAK_MEMORY_GROWTH_WARMUP=$broker=36")"
+  assert_eq "a list holds a container back per entry, and with none left the check fails" \
+    "false no container could be judged; the reasons: warming up (2)" \
+    "$(mg_check "$tmp" "" "DIZZY_SOAK_MEMORY_GROWTH_WARMUP=openstack/steady-0/app=37 $broker=37")"
+
+  broker_run 2026-01-01T23:20:01Z
+  assert_eq "a broker one second short of 60 minutes is not judged" "warming up" \
+    "$(mg_check "$tmp" >/dev/null; mg_row "$tmp" shared-rabbitmq-server-0 | cut -f 9)"
+  broker_run 2026-01-01T23:20:00Z
+  assert_eq "a broker 60 minutes old at the midpoint is judged, and the same growth fails" "$grew" "$(mg_check "$tmp")"
+  broker_run 2025-12-31T23:44:00Z
+  assert_eq "and so is one created before the turn of the year" "$grew" "$(mg_check "$tmp")"
+}
+
 # ---------------------------------------------------------------------------
 # Test 2, continued: the conditions
 # ---------------------------------------------------------------------------
@@ -1299,6 +1346,8 @@ mg_row() {
     "$(jq -r '"\(.maxMemoryGrowthPercent | tojson) \(.maxMemoryGrowthMiB | tojson)"' "$RUN_DIR/meta.json")"
   assert_eq "and the namespaces memory-growth skips, as a list" '["flux-system"]' \
     "$(jq -c '.memoryGrowthSkipNamespaces' "$RUN_DIR/meta.json")"
+  assert_eq "and the warm-up of the broker, as a list" '["openstack/shared-rabbitmq-server-0/rabbitmq=60"]' \
+    "$(jq -c '.memoryGrowthWarmup' "$RUN_DIR/meta.json")"
   assert_eq "the scenario is copied into the run" "name: lab-soak" "$(cat "$RUN_DIR/scenario.yaml")"
   assert_contains "dizzy.log holds dizzy's output" "$(cat "$RUN_DIR/dizzy.log")" "$CLEAN_LEAK_LINE"
   assert_contains "and so does the pod log" "$(cat "$tmp/runner.log")" "churn finished"
