@@ -19,19 +19,23 @@
 # A call appends its arguments, joined by single spaces, to the call log of
 # its command, then takes the newest rule whose shell pattern matches them
 # and whose --times is not used up. Without such a rule it prints
-# "stub <command>: no rule matches: <arguments>" to stderr and exits 99.
+# "stub <command>: no rule matches: <arguments>" to stderr, appends the call
+# to unmatched.log and exits 99.
 # Before it answers or fails, it appends its command and its arguments to
 # calls.log, the log of the calls to every fake in their order. A --no-log
 # rule or fake writes no such line; its body can append one of its own.
+# stub_unmatched prints unmatched.log. It names a call without a rule also
+# when the script under test discards the stderr and the status of the call.
 # stub_clock declares a date whose clock moves on with each call.
 # docs/contributing/shell-unit-tests.md describes every option.
 #
 # STUB_DIR is $BATS_TEST_TMPDIR/stubs, created on first use and exported. It
 # holds bin/ with the fakes, state/ for what an --exec body keeps between
 # calls, rules/<command>/ with the files <n>.pattern, <n>.rc and so on of
-# each rule, calls/ with one call log per command, and calls.log, empty
-# until the first call. The files of a rule lie side by side, because a
-# directory per rule would start a mkdir for each.
+# each rule, calls/ with one call log per command, calls.log, empty until
+# the first call, and unmatched.log, absent until a call meets no rule. The
+# files of a rule lie side by side, because a directory per rule would start
+# a mkdir for each.
 #
 # A fake uses shell builtins only, because a test may fake sed, sleep or git
 # too, and it holds the absolute path of its STUB_DIR, so it also answers
@@ -133,6 +137,7 @@ while [ "$_stub_n" -gt 0 ]; do
 done
 _stub_log
 printf 'stub %s: no rule matches: %s\n' "$_stub_name" "$_stub_args" >&2
+printf '%s %s\n' "$_stub_name" "$_stub_args" >>"$STUB_DIR/unmatched.log"
 exit 99
 DISPATCH
   } >"$STUB_DIR/bin/$1"
@@ -370,12 +375,21 @@ stub_calls_matching() {
 
 # stub_calls_clear
 # Empties calls.log and removes the call log of every command. The rules stay
-# as they are, and a use of a --times rule stays used.
+# as they are, and a use of a --times rule stays used. unmatched.log keeps
+# its lines, because the check of stub_unmatched covers the whole test.
 stub_calls_clear() {
   _stubs_init
   : >"$STUB_DIR/calls.log"
   rm -rf "$STUB_DIR/calls"
   mkdir "$STUB_DIR/calls"
+}
+
+# stub_unmatched
+# Prints the calls of the test that no rule matched, "<command> <arguments>"
+# per call in their order; nothing, with status 0, when there is none.
+stub_unmatched() {
+  _stubs_init
+  [ ! -f "$STUB_DIR/unmatched.log" ] || cat "$STUB_DIR/unmatched.log"
 }
 
 # with_stubs <command> [<argument>...]

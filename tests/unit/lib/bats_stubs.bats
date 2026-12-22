@@ -12,10 +12,12 @@
 # for an unknown command, stub_script runs its body and logs the call,
 # calls.log holds the calls to every fake in their order but those a
 # --no-log rule or fake answered, stub_calls_matching prints its matching
-# lines, stub_calls_clear empties the logs and keeps the rules, a fake
-# answers with the environment cleared, with_stubs leaves the PATH of the
-# test alone, stub_clock moves the clock of date on with each +%s call and
-# passes every other call on, and every usage error has its message.
+# lines, stub_calls_clear empties the logs and keeps the rules,
+# stub_unmatched prints the calls no rule matched, also when the caller hid
+# them, a fake answers with the environment cleared, with_stubs leaves the
+# PATH of the test alone, stub_clock moves the clock of date on with each
+# +%s call and passes every other call on, and every usage error has its
+# message.
 #
 # Usage: bin/bats tests/unit/lib/bats_stubs.bats
 
@@ -269,6 +271,43 @@ BODY
   run stub_calls_clear
   assert_success
   assert_output ''
+}
+
+@test "stub_unmatched prints a call no rule matched, also when the caller hides it" {
+  stub_on kubectl 'get pods'
+
+  run with_stubs bash -c 'kubectl get nodes 2>/dev/null || true; kubectl get pods'
+  assert_success
+  assert_output ''
+  run stub_unmatched
+  assert_success
+  assert_output 'kubectl get nodes'
+}
+
+@test "stub_unmatched prints nothing before the first fake and after answered calls" {
+  run stub_unmatched
+  assert_success
+  assert_output ''
+
+  stub_on kubectl '*' --rc 1
+  run with_stubs kubectl get nodes
+  assert_failure 1
+  run stub_unmatched
+  assert_success
+  assert_output ''
+}
+
+@test "stub_unmatched still prints its lines after stub_calls_clear" {
+  stub_on kubectl 'get pods'
+  stub_on helm 'list'
+  run with_stubs kubectl get nodes
+  assert_failure 99
+  stub_calls_clear
+  run with_stubs helm upgrade x
+  assert_failure 99
+
+  assert_equal "$(stub_calls)" 'helm upgrade x'
+  assert_equal "$(stub_unmatched)" "$(printf 'kubectl get nodes\nhelm upgrade x')"
 }
 
 @test "a fake answers when the script under test clears the environment" {
