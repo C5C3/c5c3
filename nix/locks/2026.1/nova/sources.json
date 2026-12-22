@@ -9,6 +9,7 @@
     "patches/nova/2026.1/0003-retry-the-error-state-of-a-failed-delete-when-the-database-is-lost.patch",
     "patches/nova/2026.1/0004-wait-for-keystone-and-placement-while-nova-compute-starts.patch",
     "patches/nova/2026.1/0005-retry-the-revert-of-the-task-state-when-the-database-is-lost.patch",
-    "patches/nova/2026.1/0006-policy-initialize-enforcer-before-publishing-it.patch"
+    "patches/nova/2026.1/0006-policy-initialize-enforcer-before-publishing-it.patch",
+    "patches/nova/2026.1/0007-log-the-exceptions-nova-manage-catches.patch"
   ]
 }
