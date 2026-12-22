@@ -12,6 +12,11 @@
 #     differs, a lost write, a VIP that does not answer. These scripts run
 #     from a copy of the suite beside fakes of hack/ci-kolla-migrate.sh and
 #     hack/ci-run-tempest.sh;
+#   - with three controllers in target.env the same steps start the load before
+#     the restarts, take their manifests from three-controllers/, check every
+#     controller and fail the MariaDB writer over, and each of those manifests
+#     differs from its counterpart in the named fields alone;
+#   - no directory below the suite's is a test of its own for Chainsaw;
 #   - no step calls Docker, and the waits of a step fit the exec timeout;
 #   - the helpers of lib.sh, against a stub kubectl;
 #   - the inventory Job and the EC2 Job print every row as "@ <kind>: <row>"
@@ -46,6 +51,7 @@ ATTACH="$SUITE/07-controlplane-kolla-attach.yaml"
 MANAGED="$SUITE/08-controlplane-kolla-managed.yaml"
 NODEPORT="$SUITE/10-keystone-nodeport.yaml"
 DEPLOY_SH="$PROJECT_ROOT/hack/ci-kolla-deploy.sh"
+COMMON_SH="$PROJECT_ROOT/hack/ci-kolla-common.sh"
 
 setup() {
   require_tool yq
@@ -73,7 +79,8 @@ run_lib() {
 # repository $BATS_TEST_TMPDIR/repo, whose hack/ci-kolla-migrate.sh and
 # hack/ci-run-tempest.sh are fakes: each logs its arguments to calls.log and
 # runs the file <name>.body, when the test wrote one. KOLLA_OUT lies in that
-# repository and KOLLA_WORK beside it; the sleep and the clock are stubs.
+# repository and KOLLA_WORK beside it, with the target.env of one controller;
+# the sleep and the clock are stubs.
 suite_copy() {
   local repo="$BATS_TEST_TMPDIR/repo" name
   COPY="$repo/tests/e2e-brownfield-kolla"
@@ -82,6 +89,7 @@ suite_copy() {
   cp "$SUITE/../e2e/c5c3/completed-job-log.sh" "$repo/tests/e2e/c5c3/"
   export KOLLA_OUT="$repo/_output/brownfield-kolla" KOLLA_WORK="$BATS_TEST_TMPDIR/work"
   mkdir -p "$KOLLA_OUT" "$KOLLA_WORK"
+  printf 'KOLLA_VIP=198.18.0.250\nKOLLA_CONTROLLERS=1\n' >"$KOLLA_WORK/target.env"
   stub_on sleep '*'
   stub_clock 100
   for name in ci-kolla-migrate ci-run-tempest; do
@@ -93,6 +101,17 @@ echo "$name $*" >>"$STUB_DIR/calls.log"
 FAKE
     chmod +x "$repo/hack/$name.sh"
   done
+}
+
+# three_controllers — the copy runs against a deployment with three controllers.
+three_controllers() {
+  printf 'KOLLA_VIP=198.18.0.250\nKOLLA_CONTROLLERS=3\n' >"$KOLLA_WORK/target.env"
+}
+
+# deployed_addresses <n> — the addresses hack/ci-kolla-deploy.sh gives n
+# controllers.
+deployed_addresses() {
+  bash -c '. "$1"; set_controllers "$2"; printf "%s\n" "${KOLLA_ADDRESSES[@]}"' _ "$COMMON_SH" "$1"
 }
 
 # fake_body <ci-kolla-migrate|ci-run-tempest> <shell code> — what the fake does.
@@ -172,7 +191,9 @@ STEPS="seed prepare load-start adopt register exit readopt attach takeover traff
   for step in database-move verify; do
     soft assert_starts_with "$step: strict mode of the second script" "$(step_script "$step" try 1)" "set -euo pipefail"
   done
-  soft assert_eq "the number of try scripts" "20" "$(yq '[.spec.steps[].try[]] | length' "$TEST_YAML")"
+  soft assert_starts_with "database-move: strict mode of the third script" "$(step_script database-move try 2)" \
+    "set -euo pipefail"
+  soft assert_eq "the number of try scripts" "21" "$(yq '[.spec.steps[].try[]] | length' "$TEST_YAML")"
 }
 
 @test "the catch of the Test writes load.log, and no step has one of its own" {
@@ -192,7 +213,7 @@ STEPS="seed prepare load-start adopt register exit readopt attach takeover traff
   soft assert_eq "no script calls docker" "" "$(grep -nw docker <<<"$scripts" || true)"
   soft assert_eq "lib.sh calls no docker" "" "$(grep -v '^ *#' "$SUITE/lib.sh" | grep -nw docker || true)"
   soft assert_eq "the subcommands, in order" \
-    "preflight prepare export-keys traffic traffic-back traffic stop-keystone remove persist" \
+    "preflight prepare export-keys traffic traffic-back traffic stop-keystone fail-writer restore-writer remove persist" \
     "$(sed -nE 's#.*hack/ci-kolla-migrate\.sh ([a-z-]+)$#\1#p' <<<"$scripts" | xargs)"
 }
 
@@ -210,15 +231,19 @@ waits() {
 @test "database-move fits the exec timeout, as every other script does" {
   local step index sum
   soft assert_eq "the first script waits 600, 120 and 900 s" "1620" "$(waits "$(step_script database-move try)")"
-  soft assert_eq "the second script waits 1200 s" "1200" "$(waits "$(step_script database-move try 1)")"
+  soft assert_eq "the second script waits 60, 180, 600 and 120 s" "960" "$(waits "$(step_script database-move try 1)")"
+  # The waits of fail-writer and restore-writer, which the script calls.
+  sum="$(sed -nE 's/^(FAILOVER|TOKEN|SYNC)_SECONDS=//p' "$PROJECT_ROOT/hack/ci-kolla-migrate.sh" | awk '{ s += $1 } END { print s }')"
+  soft assert_eq "and 480 s in ci-kolla-migrate.sh" "480" "$sum"
+  soft assert_eq "the third script waits 1200 s" "1200" "$(waits "$(step_script database-move try 2)")"
   soft assert_contains "the MariaDB within 120 s" "$(step_script database-move try)" \
     'kubectl wait mariadb/kolla-mariadb -n "$NS" --for=condition=Ready --timeout=120s'
-  soft assert_eq "release waits 1620 s" "1620" "$(waits "$(step_script release try)")"
+  soft assert_eq "release waits 1740 s" "1740" "$(waits "$(step_script release try)")"
   soft assert_eq "takeover waits 1560 s" "1560" "$(waits "$(step_script takeover try)")"
   soft assert_eq "adopt_external waits 1320 s" "1320" \
     "$(waits "$(sed -n '/^adopt_external() {/,/^}/p' "$SUITE/lib.sh" | sed 's/^ *//')")"
   for step in $STEPS; do
-    for index in 0 1; do
+    for index in 0 1 2; do
       sum="$(waits "$(step_script "$step" try "$index")")"
       [ "$sum" -lt 1800 ] || soft assert_eq "$step, script $index: the waits stay below 1800 s" "below 1800" "$sum"
     done
@@ -283,7 +308,8 @@ kubectl create secret generic kolla-move-admin -n brownfield-kolla --from-file=$
 
 @test "load-start waits for the four READY lines" {
   local start
-  start="$(step_script load-start try)"
+  start="$(sed -n '/^start_load() {/,/^}/p' "$SUITE/lib.sh")"
+  soft assert_contains "the step" "$(step_script load-start try)" 'start_load'
   soft assert_contains "the ConfigMap" "$start" 'kubectl create configmap brownfield-load -n "$NS" --from-file=load.py=load.py'
   soft assert_contains "the 120 s wait" "$start" 'deadline=$(( $(date +%s) + 120 ))'
   soft assert_contains "a pod that ends first" "$start" 'Succeeded | Failed)'
@@ -297,6 +323,43 @@ kubectl create secret generic kolla-move-admin -n brownfield-kolla --from-file=$
   stub_on kubectl 'logs brownfield-load *' --out "$(printf 'READY %s\n' password appcred validate write)"
   run_step load-start
   soft assert_eq "four streams: exit 0" "0" "$status"
+  stub_on kubectl 'logs brownfield-load *' --out 'Traceback'
+  stub_on kubectl 'get pod brownfield-load *phase}' --out-raw Failed
+  run_step load-start
+  soft assert_eq "a pod that ended: exit 1" "1" "$status"
+  soft assert_contains "a pod that ended: the message" "$output" \
+    "ERROR: the load pod reached Failed before READY on: password appcred validate write"
+}
+
+@test "three controllers: the load runs before the restarts, and load-start creates no second pod" {
+  suite_copy
+  three_controllers
+  stub_on kubectl '*'
+  stub_on kubectl 'apply -f 01-load-pod.yaml' --exec ': >"$STUB_DIR/state/pod"'
+  stub_on kubectl 'get pod brownfield-load *-o name' --exec '[ ! -e "$STUB_DIR/state/pod" ] || echo pod/brownfield-load'
+  stub_on kubectl 'logs brownfield-load *' --out "$(printf 'READY %s\n' password appcred validate write)"
+  stub_listing kolla-ec2-read '@ ec2: AK1 h1'
+  run_step prepare
+  soft assert_eq "prepare: exit 0" "0" "$status"
+  soft assert_eq "prepare: the load is there first" "kubectl apply -f 01-load-pod.yaml
+ci-kolla-migrate preflight
+ci-kolla-migrate prepare" "$(stub_calls_matching '^(ci-kolla|kubectl apply -f 01)')"
+  assert_before "prepare: and ready" \
+    "$(grep -n '^kubectl logs brownfield-load' "$STUB_DIR/calls.log" | sed -n '1s/:.*//p')" \
+    "$(grep -n '^ci-kolla-migrate preflight' "$STUB_DIR/calls.log" | cut -d: -f1)"
+
+  stub_calls_clear
+  run_step load-start
+  soft assert_eq "load-start: exit 0" "0" "$status"
+  soft assert_contains "load-start: finds the four lines" "$output" "OK: the load is READY"
+  soft assert_eq "load-start: creates nothing" "" "$(stub_calls_matching '^kubectl (create|apply)')"
+
+  # A load that does not start stops the step before the restarts.
+  stub_calls_clear
+  stub_on kubectl 'logs brownfield-load *' --out 'READY password'
+  run_step prepare
+  soft assert_eq "no load: exit 1" "1" "$status"
+  soft assert_eq "no load: nothing restarts" "" "$(stub_calls_matching '^ci-kolla')"
 }
 
 @test "adopt and readopt call adopt_external, which asserts the conditions and the five imports, four resolved" {
@@ -372,6 +435,14 @@ kubectl apply -f 06-inventory-job.yaml" \
 kubectl create secret generic kolla-fernet-keys -n brownfield-kolla --from-file=$KOLLA_WORK/fernet-keys --dry-run=client -o yaml
 kubectl apply -f 07-controlplane-kolla-attach.yaml" \
     "$(stub_calls_matching '^(ci-kolla|kubectl (create|apply -f 0))')"
+
+  three_controllers
+  stub_calls_clear
+  run_step attach
+  soft assert_eq "three controllers: exit 0" "0" "$status"
+  soft assert_eq "three controllers: their manifest" \
+    "kubectl apply -f three-controllers/controlplane-kolla-attach.yaml" \
+    "$(stub_calls_matching '^kubectl apply -f [^-]')"
 }
 
 @test "takeover merges the preflight's fragment, and fails when an import changes its id or a token is refused" {
@@ -412,6 +483,25 @@ kubectl apply -f 07-controlplane-kolla-attach.yaml" \
   soft assert_contains "and the reverse" "$output" \
     "OK: a token of brownfield-user from http://controlplane-kolla-keystone.brownfield-kolla.svc.cluster.local:5000/v3 is valid at http://198.18.0.10:5000/v3"
   soft assert_not_contains "the password is on no command line" "$(stub_calls)" "hunter2"
+
+  three_controllers
+  stub_calls_clear
+  run_step takeover
+  soft assert_eq "three controllers: exit 0" "0" "$status"
+  soft assert_contains "three controllers: their manifest" "$(stub_calls_matching '^kubectl patch')" \
+    "-f three-controllers/controlplane-kolla-managed.yaml -o yaml"
+  local address managed=http://controlplane-kolla-keystone.brownfield-kolla.svc.cluster.local:5000/v3
+  for address in $(deployed_addresses 3); do
+    soft assert_contains "a token of $address" "$output" \
+      "OK: a token of brownfield-user from http://$address:5000/v3 is valid at $managed"
+    soft assert_contains "a token at $address" "$output" \
+      "OK: a token of brownfield-user from $managed is valid at http://$address:5000/v3"
+  done
+  stub_exec 'brownfield-load *http://198.18.0.12:5000/v3 http://controlplane*' 'HTTP Error 404: Not Found' 1
+  run_step takeover
+  soft assert_eq "one controller refuses: exit 1" "1" "$status"
+  soft assert_contains "one controller refuses: its address" "$output" \
+    "ERROR: a token of brownfield-user from http://198.18.0.12:5000/v3 is not valid at $managed"
 
   stub_exec 'brownfield-load *' 'HTTP Error 404: Not Found' 1
   run_step takeover
@@ -459,6 +549,16 @@ ci-kolla-migrate traffic-back" "$(stub_calls_matching '^ci-kolla')"
 
   stub_calls_clear
   stub_cp_cond AdoptionReady False WaitingForExistingKeystoneToStop "$accepts"
+  stub_on kubectl 'logs -n brownfield-kolla job/controlplane-kolla-keystone-stop-check' --out 'Traceback'
+  run_step release
+  soft assert_eq "the check reached nothing: exit 1" "1" "$status"
+  soft assert_contains "the check reached nothing: the message" "$output" \
+    "ERROR: not within 120s: the log of job/controlplane-kolla-keystone-stop-check names 198.18.0.10:5000"
+  soft assert_eq "the check reached nothing: Keystone is not stopped" "" "$(stub_calls_matching '^ci-kolla')"
+
+  stub_calls_clear
+  stub_on kubectl 'logs -n brownfield-kolla job/controlplane-kolla-keystone-stop-check' \
+    --out '198.18.0.10:5000: accepts connections'
   # Stopping Keystone lets the operator go on.
   fake_body ci-kolla-migrate ': >"$STUB_DIR/state/stopped"'
   stub_on kubectl "get controlplane *'AdoptionReady'*.status}" \
@@ -480,6 +580,32 @@ kubectl get cronjob controlplane-kolla-keystone-fernet-rotate controlplane-kolla
   stub_on kubectl 'get cronjob *' --rc 1
   run_step release
   soft assert_eq "a missing CronJob: exit 1" "1" "$status"
+}
+
+@test "three controllers: release stops no Keystone before the check reached every one" {
+  suite_copy
+  three_controllers
+  local missing log='198.18.0.10:5000: accepts connections
+198.18.0.11:5000: accepts connections
+198.18.0.12:5000: accepts connections'
+  stub_on kubectl '*'
+  stub_on kubectl 'get keystones.keystone.openstack.c5c3.io *' --out-raw 'controlplane-kolla-keystone'
+  stub_cp_cond AdoptionReady False WaitingForExistingKeystoneToStop \
+    'The existing Keystone still accepts connections on services.keystone.adoption.existingBackends (198.18.0.10:5000,198.18.0.11:5000,198.18.0.12:5000); stop it'
+  for missing in 10 11 12; do
+    stub_on kubectl 'logs -n brownfield-kolla job/controlplane-kolla-keystone-stop-check' \
+      --out "$(grep -v "^198.18.0.$missing:" <<<"$log")"
+    run_step release
+    soft assert_eq "a log without .$missing: exit 1" "1" "$status"
+    soft assert_contains "a log without .$missing: the message" "$output" "ERROR: not within 120s: the log of job/"
+  done
+  soft assert_eq "Keystone is not stopped" "" "$(stub_calls_matching '^ci-kolla')"
+  soft assert_contains "the release names three backends" "$(stub_calls_matching '^kubectl patch')" \
+    "--patch-file three-controllers/release.yaml"
+
+  stub_on kubectl 'logs -n brownfield-kolla job/controlplane-kolla-keystone-stop-check' --out "$log"
+  run_step release
+  soft assert_eq "a full log: Keystone stops" "ci-kolla-migrate stop-keystone" "$(stub_calls_matching '^ci-kolla')"
 }
 
 @test "catalog fails when a managed resource holds an id Kolla-Ansible did not register" {
@@ -531,7 +657,7 @@ tenant brownfield-kolla controlplane-kolla roottok" "$(stub_calls_matching '^(te
   stub_on kubectl 'get mariadb kolla-mariadb *' --out '{"spec": {"rootPasswordSecretKeyRef": {"name": "root", "key": "password"}}}'
   stub_exec '*information_schema*' "$(printf '%s\n' application_credential application_credential_role project user)"
   stub_exec '*CHECKSUM TABLE *' "$(printf 'keystone.%s\t%s\n' project 11 user 22)"
-  run_step database-move 1
+  run_step database-move 2
   soft assert_eq "equal checksums: exit 0" "0" "$status"
   soft assert_eq "one row per compared table" "$(printf '%s\t%s\t%s\n' project 11 11 user 22 22)" "$(cat "$KOLLA_OUT/dbcompare.tsv")"
   soft assert_eq "the two tables the load grows are left out" "2" \
@@ -539,20 +665,119 @@ tenant brownfield-kolla controlplane-kolla roottok" "$(stub_calls_matching '^(te
   soft assert_eq "the time counts from the first script on" "database-move" "$(cut -f1 "$KOLLA_OUT/migration.tsv")"
 
   stub_exec '* -h198.18.0.10 *CHECKSUM TABLE *' "$(printf 'keystone.%s\t%s\n' project 11 user 23)"
-  run_step database-move 1
+  run_step database-move 2
   soft assert_eq "a differing table: exit 1" "1" "$status"
   soft assert_contains "a differing table: the row" "$output" "$(printf 'user\t23\t22')"
   soft assert_not_contains "a differing table: no equal row" "$output" "$(printf 'project\t11\t11')"
   soft assert_contains "a differing table: the message" "$output" "ERROR: the checksums of these tables differ"
 
   stub_exec '*CHECKSUM TABLE *' "$(printf 'keystone.%s\t%s\n' project 11 user NULL)"
-  run_step database-move 1
+  run_step database-move 2
   soft assert_eq "a table neither side can read: exit 1" "1" "$status"
 
   stub_exec '* -h198.18.0.10 *information_schema*' project
-  run_step database-move 1
+  run_step database-move 2
   soft assert_eq "a table one side lacks: exit 1" "1" "$status"
   soft assert_contains "a table one side lacks: its name" "$output" "> user"
+}
+
+@test "database-move leaves the MariaDB of one controller alone" {
+  suite_copy
+  stub_on kubectl '*' --rc 97 --err 'tripwire: kubectl'
+  run_step database-move 1
+  soft assert_eq "exit 0" "0" "$status"
+  soft assert_contains "it says why" "$output" "OK: one controller has no other MariaDB node that could take over."
+  soft assert_eq "nothing is called" "" "$(stub_calls_matching '^(ci-kolla|kubectl)')"
+  soft assert_eq "nothing is recorded" "" "$(cat "$KOLLA_OUT/migration.tsv" 2>/dev/null || true)"
+}
+
+# failover_stubs — the state in which the second script of database-move passes
+# with three controllers: the interruption lasted from 999999000 to 999999020,
+# the write load-write-1-3 came after it, and the check ran again at 1000000000.
+failover_stubs() {
+  suite_copy
+  three_controllers
+  fake_body ci-kolla-migrate '[ "$1" != fail-writer ] ||
+    printf "%s\t%s\t%s\n" rolling-restart 1 2 writer-failover 999999000 999999020 >"$KOLLA_OUT/interruptions.tsv"'
+  stub_on kubectl '*'
+  stub_on kubectl 'logs brownfield-load -n brownfield-kolla' --out 'READY write
+{"t": 999998990, "s": "write", "op": "create", "ok": true, "ms": 5, "msg": "load-write-1-1"}
+{"t": 999999019, "s": "write", "op": "create", "ok": true, "ms": 5, "msg": "load-write-1-2"}
+{"t": 999999021, "s": "write", "op": "issue", "ok": true, "ms": 5, "msg": ""}
+{"t": 999999022, "s": "write", "op": "create", "ok": false, "ms": 5, "msg": "HTTP 500"}
+{"t": 999999023, "s": "write", "op": "create", "ok": true, "ms": 5, "msg": "load-write-1-3"}
+{"t": 999999024, "s": "write", "op": "create", "ok": true, "ms": 5, "msg": "load-write-1-4"}'
+  stub_on kubectl 'get mariadb kolla-mariadb *' --out '{"spec": {"rootPasswordSecretKeyRef": {"name": "root", "key": "password"}}}'
+  stub_on kubectl 'get secret root *' --out "{\"data\": {\"password\": \"$(printf hunter2 | base64)\"}}"
+  stub_exec "*WHERE name = 'load-write-1-3'*" load-write-1-3
+  stub_on kubectl 'get job controlplane-kolla-keystone-dbmove-channel-check *' \
+    --out '{"metadata": {"creationTimestamp": "2001-09-09T01:46:40Z"}, "status": {"succeeded": 1}}'
+  stub_controlplane '{"conditions": [{"type": "DatabaseMoveReady", "status": "True", "reason": "ReadyForCutover", "observedGeneration": 3}]}'
+}
+
+@test "three controllers: database-move fails the writer over and waits for the replication and its check" {
+  failover_stubs
+  run_step database-move 1
+  soft assert_eq "exit 0" "0" "$status"
+  soft assert_eq "the writer fails, the write arrives, the writer returns" "ci-kolla-migrate fail-writer
+ci-kolla-migrate restore-writer" "$(stub_calls_matching '^ci-kolla')"
+  assert_before "the row is there before the node returns" \
+    "$(grep -n "WHERE name = 'load-write-1-3'" "$STUB_DIR/calls.log" | sed -n '1s/:.*//p')" \
+    "$(grep -n '^ci-kolla-migrate restore-writer' "$STUB_DIR/calls.log" | cut -d: -f1)"
+  soft assert_contains "the first write after the interruption" "$output" \
+    "OK: the write load-write-1-3 is a row in kolla-mariadb"
+  soft assert_eq "the gap is recorded" "replication-gap" "$(cut -f1 "$KOLLA_OUT/migration.tsv")"
+  soft assert_eq "the gap counts from the kill" "1" "$(awk '$2 >= 1000 { print 1 }' "$KOLLA_OUT/migration.tsv")"
+}
+
+@test "three controllers: database-move fails without the write on the managed side" {
+  failover_stubs
+  stub_exec "*WHERE name = 'load-write-1-3'*" ''
+  run_step database-move 1
+  soft assert_eq "no row: exit 1" "1" "$status"
+  soft assert_contains "no row: the message" "$output" \
+    "ERROR: not within 180s: the write load-write-1-3 is a row in kolla-mariadb"
+  soft assert_eq "no row: the node stays down for the diagnosis" "ci-kolla-migrate fail-writer" \
+    "$(stub_calls_matching '^ci-kolla')"
+  stub_on kubectl 'logs brownfield-load -n brownfield-kolla' \
+    --out '{"t": 999998990, "s": "write", "op": "create", "ok": true, "ms": 5, "msg": "load-write-1-1"}'
+  run_step database-move 1
+  soft assert_eq "no write: exit 1" "1" "$status"
+  soft assert_contains "no write: the message" "$output" \
+    "ERROR: not within 60s: the load has an acknowledged write after the failover"
+}
+
+@test "three controllers: database-move fails without a channel check from after the failover" {
+  failover_stubs
+  local job
+  # An old check, one that still runs, and none.
+  for job in '{"metadata": {"creationTimestamp": "2001-09-09T01:29:00Z"}, "status": {"succeeded": 1}}' \
+    '{"metadata": {"creationTimestamp": "2001-09-09T01:46:40Z"}, "status": {"active": 1}}' ''; do
+    stub_on kubectl 'get job controlplane-kolla-keystone-dbmove-channel-check *' --out "$job"
+    run_step database-move 1
+    soft assert_eq "'$job': exit 1" "1" "$status"
+    soft assert_contains "'$job': the message" "$output" \
+      "ERROR: not within 600s: a job/controlplane-kolla-keystone-dbmove-channel-check from after the failover succeeded"
+  done
+}
+
+@test "three controllers: database-move declares the move with every node of the source" {
+  suite_copy
+  three_controllers
+  local base="$BATS_TEST_TMPDIR/repo/deploy/bases/shared-openbao/bootstrap"
+  mkdir -p "$base"
+  printf '#!/bin/bash\n' >"$base/setup-database-tenant.sh"
+  chmod +x "$base/setup-database-tenant.sh"
+  stub_on kubectl '*'
+  stub_on kubectl 'get secret openbao-init-keys -n shared-services *' \
+    --out "{\"data\": {\"init-output\": \"$(printf '{"root_token": "roottok"}' | base64)\"}}"
+  stub_controlplane '{"conditions": [{"type": "InfrastructureReady", "status": "True", "reason": "R", "observedGeneration": 3},
+    {"type": "DatabaseMoveReady", "status": "True", "reason": "ReadyForCutover", "observedGeneration": 3}]}'
+  run_step database-move
+  soft assert_eq "exit 0" "0" "$status"
+  soft assert_eq "their patch" \
+    "kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type merge --patch-file three-controllers/database-move.yaml" \
+    "$(stub_calls_matching '^kubectl patch')"
 }
 
 @test "cache-move ends once the Keystone child names the managed Memcached" {
@@ -660,6 +885,42 @@ ERROR: these acknowledged writes are no row in application_credential of kolla-m
   run_step load-verify
   soft assert_eq "no log: exit 2" "2" "$status"
   soft assert_contains "no log: the message" "$output" "ERROR: the log of the load pod could not be read"
+  assert_file_not_exists "$KOLLA_OUT/outages.tsv"
+}
+
+@test "load-verify gives every stream 30 s in a recorded interruption, and no more" {
+  require_tool python3
+  suite_copy
+  local log="logs brownfield-load -n brownfield-kolla" last
+  record() { printf '{"t": %s, "ms": 1000, "s": "%s", "op": "%s", "ok": %s, "msg": "%s"}\n' "$@"; }
+  stub_on kubectl '*'
+  stub_on kubectl 'get mariadb kolla-mariadb *' --out '{"spec": {"rootPasswordSecretKeyRef": {"name": "root", "key": "password"}}}'
+  stub_on kubectl 'get secret root *' --out "{\"data\": {\"password\": \"$(printf hunter2 | base64)\"}}"
+  stub_exec '*application_credential*' load-write-1-1
+  printf 'rolling-restart\t100\t200\n' >"$KOLLA_OUT/interruptions.tsv"
+  for last in 129 130; do
+    stub_on kubectl "$log" --out "$(
+      record 1 password login true ''
+      record 1 validate validate true ''
+      record 10 write create true load-write-1-1
+      record 99 appcred login true ''
+      record 100 appcred login false 'HTTP 503'
+      record "$last" appcred login false 'HTTP 503'
+      record 140 appcred login true ''
+      echo DONE
+    )"
+    run_step load-verify
+    if [ "$last" = 129 ]; then
+      soft assert_eq "30 s: exit 0" "0" "$status"
+      soft assert_eq "30 s: outages.tsv" "$(printf 'rolling-restart\tappcred\t2\t30.0')" \
+        "$(grep appcred "$KOLLA_OUT/outages.tsv")"
+      soft assert_eq "30 s: a row per stream" "4" "$(grep -c . "$KOLLA_OUT/outages.tsv")"
+    else
+      soft assert_eq "31 s: exit 1" "1" "$status"
+      soft assert_contains "31 s: the line" "$output" \
+        "FAIL: interruption rolling-restart: stream appcred: outage of 31.0 s exceeds 30 s"
+    fi
+  done
 }
 
 @test "verify fails on a missing row, and keeps the added ones" {
@@ -1015,6 +1276,9 @@ ERROR: job/kolla-ec2-read failed"
   stub_on kubectl 'exec -i -n brownfield-kolla kolla-mariadb-0 -c mariadb -- *' \
     --exec 'while [ "$1" != -- ]; do shift; done; shift; "$@"'
   stub_on mariadb '*' --exec 'echo "pw=$MYSQL_PWD"'
+  export KOLLA_WORK="$BATS_TEST_TMPDIR/work"
+  mkdir -p "$KOLLA_WORK"
+  : >"$KOLLA_WORK/target.env"
 
   run_lib 'target_sql "SELECT 1"'
   soft assert_eq "target_sql: 0" "0" "$status"
@@ -1028,11 +1292,40 @@ ERROR: job/kolla-ec2-read failed"
   soft assert_eq "source_sql: the client" "-ukeystone -h198.18.0.10 -P3306 --skip-ssl -e SELECT 2 -N -B" \
     "$(stub_calls mariadb)"
   soft assert_not_contains "no password is an argument" "$(stub_calls)" "-pw"
+  three_controllers
+  run_lib 'source_sql "SELECT 2"'
+  soft assert_contains "source_sql with three controllers: the listener" "$(stub_calls mariadb)" \
+    "-ukeystone -h198.18.0.250 -P3307 --skip-ssl -e SELECT 2 -N -B"
 
   stub_on mariadb '*' --rc 1 --err 'ERROR 2002 (HY000)'
   run_lib 'source_sql "SELECT 2"'
   soft assert_eq "no answer: 1" "1" "$status"
   soft assert_contains "no answer: the message" "$output" "ERROR: the Kolla-Ansible MariaDB did not answer: SELECT 2"
+}
+
+@test "the number of controllers comes from target.env and selects addresses and manifests" {
+  export KOLLA_WORK="$BATS_TEST_TMPDIR/work"
+  mkdir -p "$KOLLA_WORK"
+  local query='echo "$(controllers) $(controller_addresses | xargs) $(manifest 11-release.yaml) $(source_address)"' n
+  for n in '' 'KOLLA_CONTROLLERS=1'; do
+    printf 'KOLLA_VIP=198.18.0.250\n%s' "$n" >"$KOLLA_WORK/target.env"
+    KOLLA_CONTROLLERS=3 run_lib "$query"
+    soft assert_eq "'$n': one controller" "1 $(deployed_addresses 1) 11-release.yaml 198.18.0.10 3306" "$output"
+  done
+  three_controllers
+  run_lib "$query"
+  soft assert_eq "three controllers" \
+    "3 $(deployed_addresses 3 | xargs) three-controllers/release.yaml 198.18.0.250 3307" "$output"
+  for n in 0 2 4 three; do
+    echo "KOLLA_CONTROLLERS=$n" >"$KOLLA_WORK/target.env"
+    run_lib 'manifest 11-release.yaml'
+    soft assert_eq "$n: 1" "1" "$status"
+    soft assert_eq "$n: the message" "ERROR: $KOLLA_WORK/target.env has KOLLA_CONTROLLERS '$n', want 1 or 3" "$output"
+  done
+  rm "$KOLLA_WORK/target.env"
+  run_lib 'controllers'
+  soft assert_eq "no file: 1" "1" "$status"
+  soft assert_contains "no file: the message" "$output" "target.env is missing"
 }
 
 @test "keep_load_log writes the load's log into KOLLA_OUT and only warns without one" {
@@ -1098,8 +1391,76 @@ ERROR: job/kolla-ec2-read failed"
   soft assert_eq "the adoption" "2026.1 kolla-fernet-keys Paused Imported keystone" \
     "$(yq '.spec.services.keystone.adoption | [.installedRelease, .fernetKeysSecretRef.name, .keyRotation, .catalogManagement, .identityServiceName] | join(" ")' "$ATTACH")"
   soft assert_eq "the address is the deploy script's" \
-    "$(bash -c '. "$1"; set_controllers 1; echo "${KOLLA_ADDRESSES[0]}"' _ "$PROJECT_ROOT/hack/ci-kolla-common.sh")" \
-    "$(yq '.spec.infrastructure.database.host' "$ATTACH")"
+    "$(deployed_addresses 1)" "$(yq '.spec.infrastructure.database.host' "$ATTACH")"
+}
+
+# Chainsaw also makes a test of every directory below the suite's that holds a
+# <number>-<name>.yaml and no chainsaw-test.yaml: it applies the numbered files
+# in order, beside the suite and in the same namespace.
+@test "Chainsaw finds one test in the suite's directory" {
+  assert_eq "files that make another test" "" \
+    "$(cd "$SUITE" && find . -mindepth 2 \( -name '[0-9]*-*.yaml' -o -name '[0-9]*-*.yml' -o -name 'chainsaw-test.y*ml' \) | sort)"
+}
+
+# one_controller <file> — the manifest of three-controllers/ with the named
+# fields of one controller, as JSON: what its counterpart has to hold.
+one_controller() {
+  local database='.spec.infrastructure.database' source='.spec.services.keystone.adoption.databaseMove.source' filter
+  local attach="$database.host = \"198.18.0.10\" | $database.port = 3306 |
+    .spec.infrastructure.cache.servers = [\"198.18.0.10:11211\"]"
+  case "$(basename "$1")" in
+    controlplane-kolla-attach.yaml) filter="$attach" ;;
+    controlplane-kolla-managed.yaml) filter="$attach | del(.spec.sizing.database.antiAffinity) |
+      del(.spec.sizing.database | select(length == 0)) | del(.spec.sizing | select(length == 0))" ;;
+    release.yaml) filter='.spec.services.keystone.adoption.existingBackends = ["198.18.0.10:5000"]' ;;
+    database-move.yaml) filter="$database.replicas = 1 | $source.host = \"198.18.0.10\" | $source.port = 3306 | del($source.nodes)" ;;
+    *) filter='error("no counterpart")' ;;
+  esac
+  yq -o=json "$filter" "$1"
+}
+
+@test "each manifest of three-controllers/ differs from its counterpart in the named fields alone" {
+  local three="$SUITE/three-controllers" file name counterpart copy="$BATS_TEST_TMPDIR/copies"
+  soft assert_eq "the files" "controlplane-kolla-attach.yaml controlplane-kolla-managed.yaml database-move.yaml release.yaml" \
+    "$(ls "$three" | xargs)"
+  mkdir -p "$copy"
+  for file in "$three"/*.yaml; do
+    name="$(basename "$file")"
+    counterpart="$(echo "$SUITE"/[0-9][0-9]-"$name")"
+    soft assert_eq "$name: the other fields" "$(yq -o=json '.' "$counterpart")" "$(one_controller "$file")"
+    [ "$(yq '.kind' "$file")" = null ] ||
+      soft assert_eq "$name: the namespace" "brownfield-kolla" "$(yq '.metadata.namespace' "$file")"
+    # A field that only one of the two has fails the comparison.
+    yq '.spec.services.keystone.adoption.endpointType = "public"' "$file" >"$copy/$name"
+    soft assert_not_contains "$name: another field is seen" "$(yq -o=json '.' "$counterpart")" "endpointType"
+    [ "$(yq -o=json '.' "$counterpart")" != "$(one_controller "$copy/$name")" ] ||
+      soft assert_eq "$name: another field fails the comparison" "a difference" "none"
+  done
+}
+
+@test "the named fields of three-controllers/ are the three controllers and the listener" {
+  local three="$SUITE/three-controllers" file addresses port
+  addresses="$(deployed_addresses 3)"
+  port="$(sed -n 's/^MOVE_PORT=//p' "$PROJECT_ROOT/hack/ci-kolla-migrate.sh")"
+  soft assert_contains "the listener of kolla/mariadb-move.cfg has that port" "$(cat "$SUITE/kolla/mariadb-move.cfg")" \
+    "    bind {{ kolla_internal_vip_address }}:$port"
+  for file in "$three/controlplane-kolla-attach.yaml" "$three/controlplane-kolla-managed.yaml"; do
+    soft assert_eq "$(basename "$file"): the database" "198.18.0.250 $port" \
+      "$(yq '.spec.infrastructure.database | .host + " " + .port' "$file")"
+    soft assert_eq "$(basename "$file"): the cache" "$(sed 's/$/:11211/' <<<"$addresses")" \
+      "$(yq '.spec.infrastructure.cache.servers[]' "$file")"
+  done
+  soft assert_eq "07: External mode takes no sizing" "null" "$(yq '.spec.sizing' "$three/controlplane-kolla-attach.yaml")"
+  soft assert_eq "08: three replicas fit on one node" '{"database":{"antiAffinity":"Preferred"}}' \
+    "$(yq -o=json -I=0 '.spec.sizing' "$three/controlplane-kolla-managed.yaml")"
+  soft assert_eq "11: the backends" "$(sed 's/$/:5000/' <<<"$addresses")" \
+    "$(yq '.spec.services.keystone.adoption.existingBackends[]' "$three/release.yaml")"
+  file="$three/database-move.yaml"
+  soft assert_eq "13: the replicas" "3" "$(yq '.spec.infrastructure.database.replicas' "$file")"
+  soft assert_eq "13: the source" "198.18.0.250 $port" \
+    "$(yq '.spec.services.keystone.adoption.databaseMove.source | .host + " " + .port' "$file")"
+  soft assert_eq "13: its nodes" "$(sed 's/$/:3306/' <<<"$addresses")" \
+    "$(yq '.spec.services.keystone.adoption.databaseMove.source.nodes[]' "$file")"
 }
 
 @test "the merge patches hold a spec alone, with the values of the migration" {
@@ -1151,8 +1512,8 @@ ERROR: job/kolla-ec2-read failed"
   done
   soft assert_eq "the manifests' Keystone URLs name the VIP only" "" \
     "$(grep -hoE 'http://[^ "]+:5000/v3' "$SUITE"/[01][0-9]-*.yaml | sort -u | grep -vx 'http://198.18.0.250:5000/v3' || true)"
-  soft assert_eq "the steps name the VIP, the controller and the managed Keystone" \
-    'http://${child}.${NS}.svc.cluster.local:5000/v3 http://198.18.0.10:5000/v3 http://198.18.0.250:5000/v3' \
+  soft assert_eq "the steps name the VIP, a controller and the managed Keystone" \
+    'http://${address}:5000/v3 http://${child}.${NS}.svc.cluster.local:5000/v3 http://198.18.0.250:5000/v3' \
     "$(grep -hoE 'http://[^ "]+:5000/v3' "$TEST_YAML" "$SUITE/lib.sh" | LC_ALL=C sort -u | xargs)"
   soft assert_eq "the registration names controlplane-kolla" "controlplane-kolla" \
     "$(yq '.spec.controlPlaneRef.name' "$SUITE/04-keystoneservice-nova.yaml")"
@@ -1303,7 +1664,7 @@ for i, s in enumerate(json.load(sys.stdin)):
     echo '#!/bin/bash'
     yq '.spec.template.spec.containers[0].args[0]' "$EC2_JOB"
   } >"$dir/ec2-job.sh"
-  assert_eq "20 try scripts, the catch and the three Jobs" "24" "$(find "$dir" -name '*.sh' | wc -l | tr -d ' ')"
+  assert_eq "21 try scripts, the catch and the three Jobs" "25" "$(find "$dir" -name '*.sh' | wc -l | tr -d ' ')"
   # From the suite directory, -x follows ./lib.sh the way a step sources it.
   for file in "$dir"/*.sh "$SUITE/lib.sh" "$SUITE"/kolla/*.sh; do
     run bash -c 'cd "$1" && shellcheck -x "$2"' _ "$SUITE" "$file"

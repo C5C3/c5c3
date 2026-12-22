@@ -1,0 +1,63 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 08-controlplane-kolla-managed.yaml for a deployment with three controllers,
+# with the infrastructure of controlplane-kolla-attach.yaml in this directory.
+#
+# spec.sizing is here, before the database move declares the managed MariaDB:
+# External mode takes no sizing, and the update that declares the move changes
+# nothing beside the infrastructure and the move.
+---
+# region controlplane
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-kolla
+  namespace: brownfield-kolla
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: 198.18.0.250
+      port: 3307
+      database: keystone
+      secretRef:
+        name: kolla-keystone-db
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+        - 198.18.0.10:11211
+        - 198.18.0.11:11211
+        - 198.18.0.12:11211
+  sizing:
+    database:
+      # The kind cluster has one node, and a MariaDB with three replicas asks
+      # for three by default. Leave this out on a cluster with enough nodes.
+      antiAffinity: Preferred
+  services:
+    keystone:
+      mode: Managed
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        keyRotation: Paused
+        catalogManagement: Imported
+        identityServiceName: keystone
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: kolla-admin-password
+        key: password
+      userName: admin
+      projectName: admin
+      domainName: Default
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven
+# endregion controlplane

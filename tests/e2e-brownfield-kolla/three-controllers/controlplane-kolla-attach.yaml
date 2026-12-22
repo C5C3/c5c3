@@ -1,0 +1,65 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 07-controlplane-kolla-attach.yaml for a deployment with three controllers.
+# The suite applies it in place of that file when target.env names three.
+#
+#   - The database is the listener mariadb_move at the VIP, port 3307
+#     (kolla/mariadb-move.cfg), which leads to one MariaDB node at a time. The
+#     database move needs that: the replication and Keystone's writes have to
+#     follow the same node.
+#   - The cache lists the Memcached of every controller, as Kolla-Ansible's
+#     own keystone.conf does.
+---
+# region controlplane
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: controlplane-kolla
+  namespace: brownfield-kolla
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: 198.18.0.250
+      port: 3307
+      database: keystone
+      secretRef:
+        name: kolla-keystone-db
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+        - 198.18.0.10:11211
+        - 198.18.0.11:11211
+        - 198.18.0.12:11211
+  services:
+    keystone:
+      mode: External
+      external:
+        authURL: http://198.18.0.250:5000/v3
+        catalog:
+          identityServiceName: keystone
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        keyRotation: Paused
+        catalogManagement: Imported
+        identityServiceName: keystone
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: kolla-admin-password
+        key: password
+      userName: admin
+      projectName: admin
+      domainName: Default
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven
+# endregion controlplane

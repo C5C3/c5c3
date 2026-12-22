@@ -22,6 +22,52 @@ need_kolla_out() {
   esac
 }
 
+# controllers — Print how many controllers hack/ci-kolla-deploy.sh deployed: the
+# value of KOLLA_CONTROLLERS in target.env, and 1 without that key. Returns 1
+# without the file and for any number but 1 and 3. KOLLA_CONTROLLERS in the
+# environment is not read, since it says what the next deployment gets.
+controllers() {
+  local file="${KOLLA_WORK}/target.env" key value n=1
+  if [ ! -r "$file" ]; then
+    echo "ERROR: ${file} is missing; run hack/ci-kolla-deploy.sh first" >&2; return 1
+  fi
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    [ "$key" != KOLLA_CONTROLLERS ] || n="$value"
+  done <"$file"
+  case "$n" in
+    1 | 3) printf '%s\n' "$n" ;;
+    *) echo "ERROR: ${file} has KOLLA_CONTROLLERS '${n}', want 1 or 3" >&2; return 1 ;;
+  esac
+}
+
+# controller_addresses — Print the address of each controller, one per line.
+controller_addresses() {
+  local n i
+  n="$(controllers)" || return 1
+  for (( i = 0; i < n; i++ )); do
+    echo "198.18.0.$(( 10 + i ))"
+  done
+}
+
+# manifest <file> — Print the path of the manifest for this deployment: the
+# copy in three-controllers/ with three controllers, and <file> with one. The
+# copy has no number in its name, since Chainsaw runs a directory of numbered
+# manifests as a test of its own.
+manifest() {
+  local n
+  n="$(controllers)" || return 1
+  if [ "$n" = 3 ]; then echo "three-controllers/${1#*-}"; else echo "$1"; fi
+}
+
+# source_address — Print "<host> <port>" of the Kolla-Ansible database that the
+# ControlPlane uses: the MariaDB of the one controller, or the listener
+# mariadb_move, which leads to one of three.
+source_address() {
+  local n
+  n="$(controllers)" || return 1
+  if [ "$n" = 3 ]; then echo "198.18.0.250 3307"; else echo "198.18.0.10 3306"; fi
+}
+
 # assert_eq <description> <expected> <actual> — End the script unless the two
 # values are equal.
 assert_eq() {
@@ -234,10 +280,11 @@ target_sql() {
 # Keystone's own account, which keeps SELECT when the move freezes the source,
 # and print its rows, tab-separated.
 source_sql() {
-  local user pw
+  local user pw address
+  address="$(source_address)" || return 1
   user="$(secret_value kolla-keystone-db username)" || return 1
   pw="$(secret_value kolla-keystone-db password)" || return 1
-  sql_client "$pw" "-u${user}" -h198.18.0.10 -P3306 --skip-ssl -e "$1" \
+  sql_client "$pw" "-u${user}" "-h${address% *}" "-P${address#* }" --skip-ssl -e "$1" \
     || { echo "ERROR: the Kolla-Ansible MariaDB did not answer: $1" >&2; return 1; }
 }
 
@@ -326,6 +373,41 @@ adopt_external() {
   ../e2e/c5c3/completed-job-log.sh kolla-openstack-verify "$NS" | grep -qi identity \
     || { echo "ERROR: the verify Job lists no identity service"; exit 1; }
   echo "OK: the minted application credential lists the identity service."
+}
+
+# start_load — Create the load pod (01) unless it exists, and wait until all
+# four streams printed READY. A second call finds the pod and its lines. Returns
+# 1 when the pod ends first or a stream is not ready within 120 s, and prints
+# the log.
+start_load() {
+  local deadline log missing stream phase
+  if [ -z "$(kubectl get pod brownfield-load -n "$NS" --ignore-not-found -o name)" ]; then
+    kubectl create configmap brownfield-load -n "$NS" --from-file=load.py=load.py \
+      --dry-run=client -o yaml | kubectl apply -f - >/dev/null || return 1
+    kubectl apply -f 01-load-pod.yaml || return 1
+  fi
+  deadline=$(( $(date +%s) + 120 ))
+  while true; do
+    log="$(kubectl logs brownfield-load -n "$NS" 2>/dev/null || true)"
+    missing=""
+    for stream in password appcred validate write; do
+      grep -qx "READY ${stream}" <<<"$log" || missing="${missing} ${stream}"
+    done
+    if [ -z "$missing" ]; then
+      echo "OK: the load is READY on password, appcred, validate and write."; return 0
+    fi
+    phase="$(kubectl get pod brownfield-load -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    case "$phase" in
+      Succeeded | Failed)
+        printf '%s\n' "$log"
+        echo "ERROR: the load pod reached ${phase} before READY on:${missing}"; return 1 ;;
+    esac
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      printf '%s\n' "$log" | tail -n 40
+      echo "ERROR: the load is not READY on:${missing} within 120s (pod phase '${phase:-<none>}')"; return 1
+    fi
+    sleep 2
+  done
 }
 
 # keep_load_log — Write the load pod's log to KOLLA_OUT/load.log. The catch of
