@@ -42,6 +42,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
 
 SUITE="$PROJECT_ROOT/tests/e2e-custom-image/private-ca"
 TEST_YAML="$SUITE/chainsaw-test.yaml"
@@ -56,25 +57,19 @@ NOT_DOCUMENTED="ERROR: the CA stores are not read as documented:"
 NO_CONNECTION="ERROR: private-ca-endpoint.openstack.svc:443 accepted no connection from controlplane-keystone within 60 s:"
 
 setup() {
-  require_tool yq
+  require_mikefarah_yq
 }
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# step_script <step> <try|cleanup|catch> — the content of the step's first
-# script operation of that kind.
-step_script() {
-  yq ".spec.steps[] | select(.name == \"$1\") | [.$2[] | select(has(\"script\"))][0].script.content" "$TEST_YAML"
-}
-
 # run_script <step> <try|cleanup> [<dir>] — run that script in <dir>,
 # default the suite directory, as Chainsaw does, with the fakes first on
 # PATH.
 run_script() {
   local script="$BATS_TEST_TMPDIR/$1-$2.sh"
-  step_script "$1" "$2" >"$script"
+  suite_script "$TEST_YAML" "$1" "$2" >"$script"
   run with_stubs bash -c 'cd "$1" && bash "$2"' _ "${3:-$SUITE}" "$script"
 }
 
@@ -137,15 +132,15 @@ stores" "$(yq '.spec.steps[].name' "$TEST_YAML")"
     "$(yq '.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | select(.script.timeout == null) | .script.content' "$TEST_YAML")"
   assert_eq "patch-image applies the patch the guide imports" "00-patch-image.yaml" \
     "$(yq '.spec.steps[] | select(.name == "patch-image") | .try[0].patch.file' "$TEST_YAML")"
-  cleanup="$(step_script patch-image cleanup)"
+  cleanup="$(suite_script "$TEST_YAML" patch-image cleanup)"
   assert_contains "its cleanup sources the lib.sh of constraint-override" "$cleanup" \
     ". ../constraint-override/lib.sh"
   assert_contains "sets services.keystone.image back to unset" "$cleanup" \
     "-p '{\"spec\":{\"services\":{\"keystone\":{\"image\":null}}}}'"
   assert_contains "and waits for the rollout" "$cleanup" "wait_keystone_left $CHANGED_IMAGE 600"
-  assert_contains "the rollout script sources the same lib.sh" "$(step_script rollout try)" \
+  assert_contains "the rollout script sources the same lib.sh" "$(suite_script "$TEST_YAML" rollout try)" \
     ". ../constraint-override/lib.sh"
-  assert_contains "and waits for the changed image" "$(step_script rollout try)" \
+  assert_contains "and waits for the changed image" "$(suite_script "$TEST_YAML" rollout try)" \
     "wait_keystone_rollout $CHANGED_IMAGE 600"
 }
 
@@ -200,9 +195,9 @@ tls private-ca-endpoint-tls" \
 @test "refused, proof and stores run clients.py against the endpoint in controlplane-keystone" {
   local step
   for step in refused proof stores; do
-    assert_contains "$step runs clients.py in the keystone container" "$(step_script "$step" try)" \
+    assert_contains "$step runs clients.py in the keystone container" "$(suite_script "$TEST_YAML" "$step" try)" \
       "kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \\"
-    assert_contains "$step calls the endpoint" "$(step_script "$step" try)" \
+    assert_contains "$step calls the endpoint" "$(suite_script "$TEST_YAML" "$step" try)" \
       "python -c \"\$(cat clients.py)\" $URL"
   done
 }
@@ -403,17 +398,8 @@ OK: with REQUESTS_CA_BUNDLE=/dev/null, urllib 200,requests refused,keystoneauth1
 
 @test "the suite's scripts pass shellcheck" {
   require_tool shellcheck
-  local dir="$BATS_TEST_TMPDIR/scripts" ops='[.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | .script]'
-  local count i file
-  mkdir -p "$dir"
-  count="$(yq "$ops | length" "$TEST_YAML")"
-  assert_eq "ten scripts" 10 "$count"
-  for ((i = 0; i < count; i++)); do
-    {
-      echo "#!/bin/$(yq "$ops | .[$i].shell // \"sh\"" "$TEST_YAML")"
-      yq "$ops | .[$i].content" "$TEST_YAML"
-    } >"$dir/$i.sh"
-  done
+  local dir="$BATS_TEST_TMPDIR/scripts" file
+  assert_eq "ten scripts" 10 "$(suite_scripts "$TEST_YAML" "$dir")"
   # From the suite directory, -x follows ../constraint-override/lib.sh the
   # way a step sources it.
   for file in "$dir"/*.sh; do

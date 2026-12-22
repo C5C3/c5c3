@@ -49,6 +49,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
 
 SUITE="$PROJECT_ROOT/tests/e2e-custom-image/extra-packages"
 TEST_YAML="$SUITE/chainsaw-test.yaml"
@@ -71,25 +72,17 @@ NOT_PUBLISHED="ERROR: the running image already carries neutron-fwaas or ovn-nbc
 NO_ACL="ERROR: the Northbound database holds no ACL for tcp/22 in $PORT_GROUP:"
 
 setup() {
-  require_tool yq
+  require_mikefarah_yq
 }
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# step_script <step> <try|cleanup|catch> — the content of the step's first
-# script operation of that kind.
-step_script() {
-  yq ".spec.steps[] | select(.name == \"$1\") | [.$2[] | select(has(\"script\"))][0].script.content" "$TEST_YAML"
-}
-
 # run_script <step> <try|cleanup> — run that script in the suite directory,
 # as Chainsaw does, with the fakes first on PATH.
 run_script() {
-  local script="$BATS_TEST_TMPDIR/$1-$2.sh"
-  step_script "$1" "$2" >"$script"
-  run with_stubs bash -c 'cd "$1" && bash "$2"' _ "$SUITE" "$script"
+  run run_suite_script "$TEST_YAML" "$1" "$2"
 }
 
 # run_lib <command line> — source lib.sh from the suite directory, as a step
@@ -169,14 +162,14 @@ firewall" "$(yq '.spec.steps[].name' "$TEST_YAML")"
     "$(yq -o json -I0 '.spec.steps[] | select(.name == "devstack") | .try[1].assert.resource.status' "$TEST_YAML")"
   assert_eq "patch-image applies the patch the guide imports" "00-patch-image.yaml" \
     "$(yq '.spec.steps[] | select(.name == "patch-image") | .try[0].patch.file' "$TEST_YAML")"
-  cleanup="$(step_script patch-image cleanup)"
+  cleanup="$(suite_script "$TEST_YAML" patch-image cleanup)"
   assert_contains "its cleanup sources lib.sh" "$cleanup" ". ./lib.sh"
   assert_contains "sets image and extraConfig back to unset in one patch" "$cleanup" \
     "-p '{\"spec\":{\"services\":{\"neutron\":{\"image\":null,\"extraConfig\":null}}}}'"
   assert_contains "and waits for the rollouts away from the changed image" "$cleanup" \
     "wait_neutron_left $CHANGED_IMAGE 600"
-  assert_contains "the rollout script sources lib.sh" "$(step_script rollout try)" ". ./lib.sh"
-  assert_contains "and waits for the changed image" "$(step_script rollout try)" \
+  assert_contains "the rollout script sources lib.sh" "$(suite_script "$TEST_YAML" rollout try)" ". ./lib.sh"
+  assert_contains "and waits for the changed image" "$(suite_script "$TEST_YAML" rollout try)" \
     "wait_neutron_rollout $CHANGED_IMAGE 600"
   assert_eq "the rollout step asserts NeutronReady" \
     "{\"(conditions[?type == 'NeutronReady'])\":[{\"status\":\"True\"}]}" \
@@ -184,10 +177,10 @@ firewall" "$(yq '.spec.steps[].name' "$TEST_YAML")"
   assert_eq "and ExtraConfigHealthy=False for the owned key on the Neutron" \
     "{\"apiVersion\":\"neutron.openstack.c5c3.io/v1alpha1\",\"kind\":\"Neutron\",\"metadata\":{\"name\":\"controlplane-neutron\",\"namespace\":\"openstack\"},\"status\":{\"(conditions[?type == 'ExtraConfigHealthy'])\":[{\"status\":\"False\",\"reason\":\"OwnedKeysOverridden\"}]}}" \
     "$(yq -o json -I0 '.spec.steps[] | select(.name == "rollout") | .try[2].assert.resource' "$TEST_YAML")"
-  assert_contains "the catch prints the log of the db-sync Job" "$(step_script rollout catch)" \
+  assert_contains "the catch prints the log of the db-sync Job" "$(suite_script "$TEST_YAML" rollout catch)" \
     "kubectl logs job/controlplane-neutron-db-sync -n openstack --tail=40"
   assert_contains "the cleanup of firewall deletes the objects of firewall.py" \
-    "$(step_script firewall cleanup)" 'python -c "$(cat firewall.py)" delete'
+    "$(suite_script "$TEST_YAML" firewall cleanup)" 'python -c "$(cat firewall.py)" delete'
 }
 
 @test "00-patch-image.yaml sets the changed image and loads the plugin with its OVN driver" {
@@ -207,7 +200,7 @@ extraConfig" "$(yq '.spec.services.neutron | keys | .[]' "$patch")"
     "$provider"
   module="${provider#FIREWALL_V2:ovn:}"
   module="${module%.OVNFwaasDriver:default}"
-  assert_contains "the packages step imports the module of that driver" "$(step_script packages try)" \
+  assert_contains "the packages step imports the module of that driver" "$(suite_script "$TEST_YAML" packages try)" \
     "import importlib.metadata as m, $module;"
 }
 
@@ -602,17 +595,8 @@ $DROPS" "$output"
 
 @test "the suite's scripts and lib.sh pass shellcheck" {
   require_tool shellcheck
-  local dir="$BATS_TEST_TMPDIR/scripts" ops='[.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | .script]'
-  local count i file
-  mkdir -p "$dir"
-  count="$(yq "$ops | length" "$TEST_YAML")"
-  assert_eq "eight scripts" 8 "$count"
-  for ((i = 0; i < count; i++)); do
-    {
-      echo "#!/bin/$(yq "$ops | .[$i].shell // \"sh\"" "$TEST_YAML")"
-      yq "$ops | .[$i].content" "$TEST_YAML"
-    } >"$dir/$i.sh"
-  done
+  local dir="$BATS_TEST_TMPDIR/scripts" file
+  assert_eq "eight scripts" 8 "$(suite_scripts "$TEST_YAML" "$dir")"
   # From the suite directory, -x follows ./lib.sh and its source of
   # ../constraint-override/lib.sh the way a step sources them.
   for file in "$dir"/*.sh "$SUITE/lib.sh"; do

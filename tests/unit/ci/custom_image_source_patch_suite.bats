@@ -40,6 +40,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
 
 SUITE="$PROJECT_ROOT/tests/e2e-custom-image/source-patch"
 TEST_YAML="$SUITE/chainsaw-test.yaml"
@@ -53,31 +54,23 @@ NOT_UPSTREAM="ERROR: controlplane-keystone does not print the upstream message; 
 NOT_PATCHED="ERROR: controlplane-keystone does not print the message of the patch:"
 
 setup() {
-  require_tool yq
+  require_mikefarah_yq
 }
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-# step_script <step> <try|cleanup|catch> — the content of the step's first
-# script operation of that kind.
-step_script() {
-  yq ".spec.steps[] | select(.name == \"$1\") | [.$2[] | select(has(\"script\"))][0].script.content" "$TEST_YAML"
-}
-
 # run_script <step> <try|cleanup> — run that script in the suite directory,
 # as Chainsaw does, with the fakes first on PATH.
 run_script() {
-  local script="$BATS_TEST_TMPDIR/$1-$2.sh"
-  step_script "$1" "$2" >"$script"
-  run with_stubs bash -c 'cd "$1" && bash "$2"' _ "$SUITE" "$script"
+  run run_suite_script "$TEST_YAML" "$1" "$2"
 }
 
 # want_literal <step> — the message the step's script compares with, from
 # its line want='...'.
 want_literal() {
-  step_script "$1" try | sed -n "s/^want='\(.*\)'\$/\1/p"
+  suite_script "$TEST_YAML" "$1" try | sed -n "s/^want='\(.*\)'\$/\1/p"
 }
 
 # patch_message <-|+> — the message the cli.py hunk of the demo patch
@@ -141,16 +134,16 @@ proof" "$(yq '.spec.steps[].name' "$TEST_YAML")"
     "$(yq '.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | select(.script.timeout == null) | .script.content' "$TEST_YAML")"
   assert_eq "patch-image applies the patch the guide imports" "00-patch-image.yaml" \
     "$(yq '.spec.steps[] | select(.name == "patch-image") | .try[0].patch.file' "$TEST_YAML")"
-  cleanup="$(step_script patch-image cleanup)"
+  cleanup="$(suite_script "$TEST_YAML" patch-image cleanup)"
   assert_contains "its cleanup sources the lib.sh of constraint-override" "$cleanup" \
     ". ../constraint-override/lib.sh"
   assert_contains "sets services.keystone.image back to unset" "$cleanup" \
     "-p '{\"spec\":{\"services\":{\"keystone\":{\"image\":null}}}}'"
   assert_contains "and waits for the rollout away from the changed image" "$cleanup" \
     "wait_keystone_left $CHANGED_IMAGE 600"
-  assert_contains "the rollout script sources the same lib.sh" "$(step_script rollout try)" \
+  assert_contains "the rollout script sources the same lib.sh" "$(suite_script "$TEST_YAML" rollout try)" \
     ". ../constraint-override/lib.sh"
-  assert_contains "and waits for the changed image" "$(step_script rollout try)" \
+  assert_contains "and waits for the changed image" "$(suite_script "$TEST_YAML" rollout try)" \
     "wait_keystone_rollout $CHANGED_IMAGE 600"
 }
 
@@ -168,9 +161,9 @@ proof" "$(yq '.spec.steps[].name' "$TEST_YAML")"
 @test "unpatched and proof run message.py in controlplane-keystone and want the messages of the patch" {
   local step
   for step in unpatched proof; do
-    assert_contains "$step runs message.py in the keystone container" "$(step_script "$step" try)" \
+    assert_contains "$step runs message.py in the keystone container" "$(suite_script "$TEST_YAML" "$step" try)" \
       "kubectl exec -n openstack deploy/controlplane-keystone -c keystone -- \\"
-    assert_contains "$step runs message.py with python -c" "$(step_script "$step" try)" \
+    assert_contains "$step runs message.py with python -c" "$(suite_script "$TEST_YAML" "$step" try)" \
       'python -c "$(cat message.py)" 2>"$err"'
   done
   assert_eq "the demo patch removes the upstream message" "$UPSTREAM_MESSAGE" "$(patch_message -)"
@@ -302,17 +295,8 @@ Traceback (most recent call last):"
 
 @test "the suite's scripts pass shellcheck" {
   require_tool shellcheck
-  local dir="$BATS_TEST_TMPDIR/scripts" ops='[.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | .script]'
-  local count i file
-  mkdir -p "$dir"
-  count="$(yq "$ops | length" "$TEST_YAML")"
-  assert_eq "six scripts" 6 "$count"
-  for ((i = 0; i < count; i++)); do
-    {
-      echo "#!/bin/$(yq "$ops | .[$i].shell // \"sh\"" "$TEST_YAML")"
-      yq "$ops | .[$i].content" "$TEST_YAML"
-    } >"$dir/$i.sh"
-  done
+  local dir="$BATS_TEST_TMPDIR/scripts" file
+  assert_eq "six scripts" 6 "$(suite_scripts "$TEST_YAML" "$dir")"
   # From the suite directory, -x follows ../constraint-override/lib.sh the
   # way a step sources it.
   for file in "$dir"/*.sh; do

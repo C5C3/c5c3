@@ -31,6 +31,7 @@
 
 load '../../lib/bats/common'
 load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
 
 SUITE="$PROJECT_ROOT/tests/e2e-custom-image/constraint-override"
 TEST_YAML="$SUITE/chainsaw-test.yaml"
@@ -39,18 +40,12 @@ PUBLISHED=ghcr.io/c5c3/keystone:2026.1
 PROOF_EXEC="exec -n openstack deploy/controlplane-keystone -c keystone -- python -c *"
 
 setup() {
-  require_tool yq
+  require_mikefarah_yq
 }
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-# step_script <step> <try|cleanup> — the content of the step's first
-# operation of that kind, which is a script.
-step_script() {
-  yq ".spec.steps[] | select(.name == \"$1\") | .$2[0].script.content" "$TEST_YAML"
-}
 
 # count_calls <command> <pattern> — how many calls of the fake match the
 # extended regular expression.
@@ -73,14 +68,14 @@ rollout
 proof" "$(yq '.spec.steps[].name' "$TEST_YAML")"
   assert_eq "patch-image applies the patch the guide imports" "00-patch-image.yaml" \
     "$(yq '.spec.steps[] | select(.name == "patch-image") | .try[0].patch.file' "$TEST_YAML")"
-  cleanup="$(step_script patch-image cleanup)"
+  cleanup="$(suite_script "$TEST_YAML" patch-image cleanup)"
   assert_contains "its cleanup sources lib.sh" "$cleanup" ". ./lib.sh"
   assert_contains "sets services.keystone.image back to unset" "$cleanup" \
     "-p '{\"spec\":{\"services\":{\"keystone\":{\"image\":null}}}}'"
   assert_contains "and waits for the rollout" "$cleanup" \
     "wait_keystone_left $CUSTOM_IMAGE 600"
-  assert_contains "the rollout script sources lib.sh" "$(step_script rollout try)" ". ./lib.sh"
-  assert_contains "and waits for the custom image" "$(step_script rollout try)" \
+  assert_contains "the rollout script sources lib.sh" "$(suite_script "$TEST_YAML" rollout try)" ". ./lib.sh"
+  assert_contains "and waits for the custom image" "$(suite_script "$TEST_YAML" rollout try)" \
     "wait_keystone_rollout $CUSTOM_IMAGE 600"
 }
 
@@ -187,7 +182,7 @@ controlplane-keystone-5f7c9-b" "$output"
 
 @test "the proof fails on another Werkzeug version and on a failed exec, and passes on the pin" {
   local script="$BATS_TEST_TMPDIR/proof.sh"
-  step_script proof try >"$script"
+  suite_script "$TEST_YAML" proof try >"$script"
 
   stub_on kubectl "$PROOF_EXEC" --out '3.1.6'
   run with_stubs bash "$script"
@@ -207,17 +202,8 @@ controlplane-keystone-5f7c9-b" "$output"
 
 @test "the suite's scripts and lib.sh pass shellcheck" {
   require_tool shellcheck
-  local dir="$BATS_TEST_TMPDIR/scripts" ops='[.spec.steps[] | ((.try // []) + (.catch // []) + (.cleanup // []))[] | select(has("script")) | .script]'
-  local count i file
-  mkdir -p "$dir"
-  count="$(yq "$ops | length" "$TEST_YAML")"
-  assert_eq "five scripts" 5 "$count"
-  for ((i = 0; i < count; i++)); do
-    {
-      echo "#!/bin/$(yq "$ops | .[$i].shell // \"sh\"" "$TEST_YAML")"
-      yq "$ops | .[$i].content" "$TEST_YAML"
-    } >"$dir/$i.sh"
-  done
+  local dir="$BATS_TEST_TMPDIR/scripts" file
+  assert_eq "five scripts" 5 "$(suite_scripts "$TEST_YAML" "$dir")"
   # From the suite directory, -x follows ./lib.sh the way a step sources it.
   for file in "$dir"/*.sh "$SUITE/lib.sh"; do
     run bash -c 'cd "$1" && shellcheck -x "$2"' _ "$SUITE" "$file"
