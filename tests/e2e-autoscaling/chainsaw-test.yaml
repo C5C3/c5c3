@@ -705,7 +705,9 @@ spec:
 
           SELECTOR="$(kubectl get deployment "${DEPLOY}" -n "${NS}" -o json \
             | jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')"
-          POD="$(kubectl get pods -n "${NS}" -l "${SELECTOR}" -o json \
+          # The selector also matches the pods of the hourly trust-flush
+          # CronJob, so Job pods are left out here and in the wait below.
+          POD="$(kubectl get pods -n "${NS}" -l "${SELECTOR},!job-name" -o json \
             | jq -r '[.items[] | select(.metadata.deletionTimestamp == null)][0].metadata.name')"
           if ! kubectl create --raw "/api/v1/namespaces/${NS}/pods/${POD}/eviction" -f - <<EOF
           {"apiVersion": "policy/v1", "kind": "Eviction", "metadata": {"name": "${POD}", "namespace": "${NS}"}}
@@ -718,7 +720,7 @@ spec:
 
           deadline=$((SECONDS + 360))
           while :; do
-            ready="$(kubectl get pods -n "${NS}" -l "${SELECTOR}" -o json \
+            ready="$(kubectl get pods -n "${NS}" -l "${SELECTOR},!job-name" -o json \
               | jq -r --arg old "${POD}" '[.items[] | select(.metadata.name != $old and .metadata.deletionTimestamp == null)
                   | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')"
             replicas="$(kubectl get deployment "${DEPLOY}" -n "${NS}" -o jsonpath='{.status.readyReplicas}')"

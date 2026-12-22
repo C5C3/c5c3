@@ -169,7 +169,9 @@ spec:
           for deploy in keystone-worker-loss neutron-worker-loss placement-worker-loss; do
             sel="$(kubectl get deploy "$deploy" -n "$NAMESPACE" -o json |
               jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')"
-            ready="$(kubectl get pods -n "$NAMESPACE" -l "$sel" -o json | jq -r '.items[]
+            # The selector also matches the pods of Keystone's hourly
+            # trust-flush CronJob, so Job pods are left out.
+            ready="$(kubectl get pods -n "$NAMESPACE" -l "${sel},!job-name" -o json | jq -r '.items[]
               | select(.metadata.deletionTimestamp == null)
               | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
               | .spec.nodeName' | LC_ALL=C sort)"
@@ -252,7 +254,7 @@ spec:
               sel="$(kubectl get deploy "$deploy" -n "$NAMESPACE" -o json |
                 jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')"
               ready="$(kubectl get deploy "$deploy" -n "$NAMESPACE" -o jsonpath='{.status.readyReplicas}')"
-              on_victim="$(kubectl get pods -n "$NAMESPACE" -l "$sel" --field-selector "spec.nodeName=${VICTIM}" -o json |
+              on_victim="$(kubectl get pods -n "$NAMESPACE" -l "${sel},!job-name" --field-selector "spec.nodeName=${VICTIM}" -o json |
                 jq '[.items[] | select(.metadata.deletionTimestamp == null)
                   | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')"
               if [ "${ready:-0}" = 3 ] && [ "$on_victim" = 0 ]; then
