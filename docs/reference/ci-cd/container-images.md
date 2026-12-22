@@ -2751,23 +2751,33 @@ goes. No detach and no server delete finds it, and the volume stays
 `reserved` or `attaching`, which Cinder refuses to delete. The conductor
 destroys the mapping without deleting the attachment when the cast or the
 instance action fails after Cinder created it. A detach has the opposite gap:
-the API sets the volume to `detaching`, and when the compute service's first
-Cinder call fails, nothing rolls that back, so every later detach answers 400
-until the server is deleted. The patch deletes the attachment in both attach
-rollbacks and rolls a failed detach back to `in-use` through
+the API sets the volume to `detaching` first. When a later step fails, nothing
+rolls that back, so every later detach answers 400 until the server is
+deleted. The later steps need the database, the broker or Cinder: the API
+records the instance action and casts the detach, then the compute service
+records an event and looks up the block device mapping before its first Cinder
+call.
+
+The patch deletes the attachment in both attach rollbacks. On the compute
+service the decorator `roll_back_detaching_on_error` rolls a failed detach
+back to `in-use`, whichever step failed. Both use
 `compute_utils.call_cinder_with_retries`, which retries a 5xx or a connection
-failure with waits that add up to 254 seconds, the bound of cinder patch
-0007. Nightly random chaos found the attach gap (issues #1599, #1600 and
-#1602): `cinder-mariadb-partition` cut the Cinder API from its database
-while an attach was in flight. A local replay of that fault under attach and
-detach load reproduced both gaps on the published image. The upstream attach
-and detach tests pass unchanged. The patch adds
-`CallCinderWithRetriesTestCase`,
-`test_attach_volume_raises_new_flow_retries_attachment_delete`,
-`test_detach_volume_rolls_back_detaching` and
-`test_attach_volume_cast_fails_deletes_attachment`, and `verify_nova.sh`
-drives the three cleanups in the built image. Upstream status: not yet
-proposed.
+failure with waits that add up to 254 seconds, the bound of cinder patch 0007.
+The API does not retry, because a request must not wait that long. It records
+the action before it sets the volume to `detaching`, and it rolls the volume
+back once when the cast fails. A detach that Cinder refuses therefore leaves
+an action without an event in `openstack server event list`.
+
+Nightly random chaos found the attach gap (issues #1599, #1600 and #1602):
+`cinder-mariadb-partition` cut the Cinder API from its database while an
+attach was in flight. A local replay of that fault under attach and detach
+load reproduced both gaps on the published image. The `e2e-chaos-random` job
+of pull request #2084 found the detach that fails in the lookup of the block
+device mapping: `mariadb-pod-failure` started half a second after the API had
+set a volume to `detaching`. The upstream attach and detach tests pass
+unchanged. The patch adds `CallCinderWithRetriesTestCase`, two tests for the
+attach and six for the detach, and `verify_nova.sh` drives the cleanups in the
+built image (tests 17 and 23). Upstream status: not yet proposed.
 
 **Source patch:**
 `patches/nova/2026.1/0003-retry-the-error-state-of-a-failed-delete-when-the-database-is-lost.patch`
@@ -2910,7 +2920,7 @@ runs counted 16,803 tests at 33.0.0, with 63 skips and 2 expected failures, and
 environment-dependent failure.
 
 **Image contract check:** `tests/container-images/verify_nova.sh` is the hard
-gate. Its 22 tests cover `nova-manage --version` and `nova-status --help`, the
+gate. Its 23 tests cover `nova-manage --version` and `nova-status --help`, the
 importability of `nova` and of `nova.virt.fake`, `os_vif`, `os_brick`,
 `websockify`, `oslo_privsep` and `oslo_limit`, together with the
 `ModuleNotFoundError` an `import libvirt` has to raise. Then come the three
@@ -2945,14 +2955,16 @@ Test 22 lets a second thread call `policy.init()` while the first registers
 the rules, and fails unless the second gets the first thread's enforcer with
 `os_compute_api:servers:create` registered and loaded. It fails on a 2026.1
 image without patch 0006 and passes on 2026.2 without a patch.
+Test 23 fails a volume detach at five steps, from the action record in the API
+to the detach itself, and expects no volume left in `detaching`.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 96 assertions.
-Pointed at a cinder image the script exits 1 with 51 of them failing. The 45
+Both release images pass all 98 assertions.
+Pointed at a cinder image the script exits 1 with 53 of them failing. The 45
 that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
 checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error
