@@ -21,7 +21,8 @@
 #      DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT and DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB
 #      7.5 and 32, and all five refuse 0, -1, abc and the empty string before
 #      any kubectl call. An empty DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES
-#      reaches the runner empty.
+#      or DIZZY_SOAK_MEMORY_GROWTH_WARMUP reaches the runner empty, and a
+#      malformed DIZZY_SOAK_MEMORY_GROWTH_WARMUP is refused.
 #   3. start deletes a finished Job, creates the password Secret only when
 #      it is absent, from stdin, stops with the identity's state when K-ORC
 #      does not make it Available, and otherwise applies the clouds.yaml (the
@@ -317,7 +318,7 @@ run_soak() {
       DIZZY_CP_NAME DIZZY_CP_NAMESPACE EXTERNAL_OVERLAY DIZZY_SOAK_NAMESPACES DIZZY_SOAK_SAMPLE_INTERVAL \
       DIZZY_SOAK_MAX_ERROR_RATE DIZZY_SOAK_MAX_P95_SECONDS DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB \
       DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB \
-      DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES EXTERNAL_CLUSTER
+      DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES DIZZY_SOAK_MEMORY_GROWTH_WARMUP EXTERNAL_CLUSTER
     for assignment in "$@"; do
       [[ "$assignment" == KUBECTL_* ]] || export "${assignment?}"
     done
@@ -367,7 +368,7 @@ pinned_version() {
     DIZZY_CP_NAME DIZZY_CP_NAMESPACE EXTERNAL_OVERLAY DIZZY_SOAK_NAMESPACES DIZZY_SOAK_SAMPLE_INTERVAL \
     DIZZY_SOAK_MAX_ERROR_RATE DIZZY_SOAK_MAX_P95_SECONDS DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB \
     DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB \
-    DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES; do
+    DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES DIZZY_SOAK_MEMORY_GROWTH_WARMUP; do
     soft assert_contains "the usage names $setting" "$usage" "  $setting "
   done
 
@@ -458,6 +459,13 @@ preflight_fails() {
       soft assert_eq "$setting='$value': refused before any kubectl call" "" "$(stub_calls)"
     done
   done
+  for value in openstack/mq-0/rabbitmq mq-0/rabbitmq=60 openstack/mq-0/rabbitmq=0 openstack/mq-0/rabbitmq=1h \
+    "openstack/mq-0/rabbitmq=60,openstack/db-0/mariadb=60" "openstack/mq-0/rabbitmq=60 60"; do
+    preflight_fails "$tmp" "DIZZY_SOAK_MEMORY_GROWTH_WARMUP='$value'" \
+      "DIZZY_SOAK_MEMORY_GROWTH_WARMUP must be empty or a list of <namespace>/<pod>/<container>=<minutes>" \
+      DIZZY_SOAK_MEMORY_GROWTH_WARMUP="$value"
+    soft assert_eq "DIZZY_SOAK_MEMORY_GROWTH_WARMUP='$value': refused before any kubectl call" "" "$(stub_calls)"
+  done
   preflight_fails "$tmp" "DIZZY_VERSION with a slash" \
     "DIZZY_VERSION must be an image tag of letters, digits, '.', '_' and '-'" DIZZY_VERSION="v1/evil"
 
@@ -476,6 +484,14 @@ preflight_fails() {
   assert_eq "and reaches the runner empty, so memory-growth skips no namespace" \
     "DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=" \
     "$(grep '^DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=' "$tmp/capture/dizzy-soak-config.literals")"
+
+  for value in "" "openstack/mq-0/rabbitmq=90 openstack/db-0/mariadb=5"; do
+    new_case "$tmp"
+    run run_soak "$tmp" start -- DIZZY_SOAK_MEMORY_GROWTH_WARMUP="$value"
+    assert_eq "DIZZY_SOAK_MEMORY_GROWTH_WARMUP='$value' starts the soak" "0" "$status"
+    assert_eq "and reaches the runner as it is" "DIZZY_SOAK_MEMORY_GROWTH_WARMUP=$value" \
+      "$(grep '^DIZZY_SOAK_MEMORY_GROWTH_WARMUP=' "$tmp/capture/dizzy-soak-config.literals")"
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -538,7 +554,8 @@ preflight_fails() {
     DIZZY_SOAK_SAMPLE_INTERVAL=60 DIZZY_SOAK_MAX_ERROR_RATE= DIZZY_SOAK_MAX_P95_SECONDS= \
     DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_PERCENT=10 DIZZY_SOAK_MAX_OPERATOR_HEAP_GROWTH_MIB=16 \
     DIZZY_SOAK_MAX_OPERATOR_GOROUTINE_GROWTH=10 DIZZY_SOAK_MAX_MEMORY_GROWTH_PERCENT=10 DIZZY_SOAK_MAX_MEMORY_GROWTH_MIB=16 \
-    DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=flux-system)" \
+    DIZZY_SOAK_MEMORY_GROWTH_SKIP_NAMESPACES=flux-system \
+    DIZZY_SOAK_MEMORY_GROWTH_WARMUP=openstack/shared-rabbitmq-server-0/rabbitmq=60)" \
     "$(cat "$tmp/capture/dizzy-soak-config.literals")"
 
   # The Job.
