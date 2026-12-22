@@ -116,7 +116,7 @@ The workflow triggers on four event types:
 | `push` | `tags: ["v*"]` | Runs shell tests on manually pushed tags |
 | `pull_request` | `branches: [main, release/**]`, `types: [opened, synchronize, reopened, labeled]` | Runs on pull requests targeting main or a release series; the `labeled` type lets a `ci:*` label schedule jobs the paths alone did not |
 | `schedule` | `cron: "0 22 * * *"` | The nightly run against `main` at 22:00 UTC: the chaos jobs and the brownfield Kolla job |
-| `workflow_dispatch` | `distribution` | Defaults to `nightly`. Select `candidate` or `stable` to publish a distribution. |
+| `workflow_dispatch` | `distribution` | Defaults to `nightly`. Select `candidate` or `stable` to publish a distribution, or `kolla-rehearsal` to run the brownfield Kolla job against three controllers. |
 | `workflow_dispatch` | `candidate_tag` | For stable promotion, the tested RC tag in the series. When omitted, the branch tip must have exactly one RC tag for that series. |
 
 Most gate, test, and E2E jobs run **only on `pull_request` events** — they each carry a
@@ -138,6 +138,17 @@ brownfield Kolla job, and
 [`report-nightly-external-keystone-dumprestore`](#report-nightly-external-keystone-dumprestore)
 files a red `DumpRestore` job. Every other job keeps its `pull_request` or `push`
 guard and skips.
+
+A dispatch with `distribution=kolla-rehearsal` is the
+[three-controller rehearsal](../testing/brownfield-kolla-e2e-tests.md#the-three-controller-rehearsal)
+of #1953. It runs `changes`, `test-shell`, `build-e2e-images`,
+`e2e-brownfield-kolla` with three Kolla-Ansible controllers and
+`cleanup-e2e-tags`. It works on any branch, files no issue, and turns the run red
+when the job fails:
+
+```bash
+gh workflow run ci.yaml --ref <branch> -f distribution=kolla-rehearsal
+```
 
 The operator upgrade suites run after a push to `main` from a workflow of their own.
 When the CI or the Build Images run of such a push succeeds,
@@ -381,8 +392,8 @@ job in the PR and main image matrices consumes its outputs.
 
 **Dependencies:** none (the job has no `needs:`)
 **Condition:** Runs on a push to `main`, a `pull_request` event of
-type `opened`, `synchronize`, `reopened` or `labeled`, and the `schedule` and
-`workflow_dispatch` events of the nightly run.
+type `opened`, `synchronize`, `reopened` or `labeled`, the `schedule` and
+`workflow_dispatch` events of the nightly run, and a dispatched Kolla rehearsal.
 
 The job runs on `ubuntu-latest` with `timeout-minutes: 8`.
 
@@ -390,13 +401,13 @@ The job runs on `ubuntu-latest` with `timeout-minutes: 8`.
 | --- | --- | --- |
 | 1 | `actions/checkout@v7` | Checks out the repository (SHA-pinned) |
 | 2 | `dorny/paths-filter@v4` | Step id `filter`. Matches the changed paths against the filters of `.github/ci-filters.yaml` and writes the names of the change classes a changed path matches as the JSON array `changes`. Runs on `pull_request` and `push` events only; on the nightly run its outputs are empty |
-| 3 | `Resolve effective changes` | Step id `result`. Runs `hack/ci-resolve-changes.sh`. The step `env` passes the matched classes as the JSON array `MATCHED_FILTERS`, which the script reads as one `FILTER_<class>=true` per name, the pull request's label names as the JSON array `PR_LABELS`, the event as `EVENT_NAME`, `EVENT_ACTION` and `EVENT_LABEL`, and the operator lists `ALL_OPERATORS`, `SERVICE_OPERATORS` and `CANARY_OPERATOR: keystone`. The script writes `noop`, the job flags, the change sets, `tempest-services`, `test-targets`, `e2e-operators` and `e2e-operator-upgrade-operators` |
+| 3 | `Resolve effective changes` | Step id `result`. Runs `hack/ci-resolve-changes.sh`. The step `env` passes the matched classes as the JSON array `MATCHED_FILTERS`, which the script reads as one `FILTER_<class>=true` per name, the pull request's label names as the JSON array `PR_LABELS`, the event as `EVENT_NAME`, `EVENT_ACTION` and `EVENT_LABEL`, the dispatch input as `DISTRIBUTION`, and the operator lists `ALL_OPERATORS`, `SERVICE_OPERATORS` and `CANARY_OPERATOR: keystone`. The script writes `noop`, the job flags, the change sets, `tempest-services`, `test-targets`, `e2e-operators` and `e2e-operator-upgrade-operators` |
 | 4 | `Generate Tempest release matrix` | Step id `tempest-matrix`. Runs `hack/ci-generate-tempest-matrix.sh` with `TEMPEST_SERVICES` set to the `tempest-services` list of step 3, joined with spaces. The script scans `releases/*/` and writes `tempest-releases` with one entry per selected service and release, plus one `keystone-upgrade` entry for the newest release when `keystone` is selected and two or more releases exist. An empty selection emits every service. The script fails when the `tests/tempest/<service>-<slug>/` directory of any service is missing for any release, whatever the selection |
 | 5 | `Generate keystone-pressure release matrix` | Step id `keystone-pressure-matrix`. Runs `hack/ci-service-image-releases.sh` with `OPERATOR=keystone` and writes `keystone-pressure-releases` with one entry per release whose `releases/<release>/source-refs.yaml` carries a Keystone ref |
 | 6 | `Generate cleanup package matrix` | Step id `cleanup-matrix`. Runs `hack/ci-generate-cleanup-matrix.sh`, which derives the GHCR package names from `images/*/` and from every `operators/*/` directory that holds a `go.mod`. It writes `cleanup-packages` and `cleanup-e2e-packages`. The job exports the second |
 | 7 | `Shard the e2e-operator matrix` | Step id `e2e-operator-legs`. A `jq` filter turns `e2e-operators` into an `include` list and splits `nova` into two entries, `shard: "1"` and `shard: "2"`. It writes `legs` |
 
-Step 3 has four special cases. A `labeled` event whose label is
+Step 3 has five special cases. A `labeled` event whose label is
 neither a `ci:*` label nor `run-chaos` resolves to `noop=true`: every other flag
 is `false`, the change sets are `[]`, and `test-targets`, `e2e-operators` and
 `e2e-operator-upgrade-operators` hold the placeholder `__none__`. The `ci:full` label forces
@@ -409,7 +420,9 @@ ignores every class and label: `e2e-chaos`, `e2e-chaos-random`,
 `e2e-brownfield-kolla`, `e2e-external-keystone-dumprestore` and
 `build-e2e-images` are `true`, every other flag is `false`, the change sets are `[]`, and the three matrices
 hold `__none__`. That case runs last, so neither a tag ref nor the push case
-undoes it.
+undoes it. A `workflow_dispatch` event with `DISTRIBUTION=kolla-rehearsal`
+differs from it in the flags: `e2e-brownfield-kolla` and `build-e2e-images` alone
+are `true`, and `kolla-controllers` is `3`.
 [Change classes and labels](#change-classes-and-labels) describes the classes
 and the labels.
 
@@ -448,8 +461,9 @@ The flags come first. Each one is `true` or `false`:
 | `measure-sizing` | `true` under the `ci:measure-sizing` label. `e2e-controlplane`, `e2e-controlplane-sso` and `tempest` read it for `WITH_VPA` and for their three sizing steps (see [Sizing measurement](#sizing-measurement)) |
 | `actionlint` | Gates `actionlint` and `zizmor` |
 
-The change sets and the build flags follow. `build-e2e-images` passes the first
-four to `hack/ci-resolve-e2e-images.sh`:
+The change sets, the build flags and the number of Kolla-Ansible controllers
+follow. `build-e2e-images` passes the first four to
+`hack/ci-resolve-e2e-images.sh`:
 
 | Output | Meaning |
 | --- | --- |
@@ -461,6 +475,7 @@ four to `hack/ci-resolve-e2e-images.sh`:
 | `changed-libvirt` | `true` when the `image_libvirt` class changed: the libvirt image sources, `nix/pkgs/libvirt.nix`, `flake.nix`, `flake.lock`, `nix/lib/**` or `hack/ci-nix-build-e2e-images.sh`. Passed as `CHANGED_LIBVIRT` |
 | `build-e2e-images` | `true` when `has-e2e-operators`, `tempest`, `keystone-pressure` or an `e2e-*` flag other than `e2e-infra` is `true`. Gates `build-e2e-images` |
 | `has-e2e-operators` | `true` when `e2e-operators` holds at least one operator. Gates `e2e-operator` and `build-and-push` |
+| `kolla-controllers` | `3` on a dispatch with `distribution=kolla-rehearsal`, `1` on every other event. `e2e-brownfield-kolla` passes it to its workflow as the input `controllers` |
 
 The matrices come last:
 
@@ -1644,7 +1659,8 @@ and the chassis never turns Ready. The job is non-blocking already.
 **The brownfield Kolla job.** Kolla-Ansible's `modprobe ip_vs` in the
 privileged target of `e2e-brownfield-kolla` loads `ip_vs` into the runner's
 kernel. The job took the non-blocking entry described above when it entered
-CI in #1951.
+CI in #1951. It is blocking in a dispatched rehearsal with three controllers,
+which somebody starts to read its result.
 
 ### e2e-chaos-random
 
@@ -2348,22 +2364,26 @@ how long Keystone refuses writes.
 [Brownfield Kolla E2E Tests](../testing/brownfield-kolla-e2e-tests.md)
 describes the test bed, the suite, the load and the record.
 
+The input `controllers` of the called workflow is `1` by default. With `3` the job
+is the rehearsal of #1953: three such containers, a Galera cluster, and a failure
+of the MariaDB node that takes the writes.
+
 **Dependencies:** `needs: [changes, lint, shellcheck, test, test-integration, verify-codegen, chainsaw-lint, build-e2e-images]`
 **Condition:** Runs on a `pull_request`, `schedule` or `workflow_dispatch` event,
 and only when the pull request does not come from a fork,
 `e2e-brownfield-kolla == 'true'`, `build-e2e-images` succeeded, and no
 dependency failed or was cancelled, as [e2e-chaos-random](#e2e-chaos-random)
 does. The resolver sets the flag from the `tests_brownfield_kolla` class on a
-pull request, under `ci:full` and on every night.
+pull request, under `ci:full` and on every night, and for a dispatched rehearsal.
 **Permissions:** `contents: read`, `packages: read`.
 
-The job runs on `self-hosted` with `timeout-minutes: 120` and
-`continue-on-error: true`, so a red run of it does not fail the workflow (see
+The job runs on `self-hosted` with `timeout-minutes: 120`. With one controller
+`continue-on-error` is `true`, so a red run of it does not fail the workflow (see
 [Kernel-module-dependent suites](#kernel-module-dependent-suites)), and
 [report-nightly-brownfield-kolla](#report-nightly-brownfield-kolla) files a red
-night. Its `env`
-sets `KOLLA_OUT` to `_output/brownfield-kolla` under the workspace, where the
-Kolla scripts and the suite write their measurements.
+night. With three it is `false`. The job's `env` sets `KOLLA_CONTROLLERS` to the
+input `controllers`, and `KOLLA_OUT` to `_output/brownfield-kolla` under the
+workspace, where the Kolla scripts and the suite write their measurements.
 
 | Step | Action | Details |
 | --- | --- | --- |
@@ -2372,19 +2392,19 @@ Kolla scripts and the suite write their measurements.
 | 3 | Audit the baseline | `hack/ci-kolla-sweep.sh --audit` |
 | 4 | Load E2E images | `keystone-operator:dev`, `c5c3-operator:dev`, `horizon-operator:dev`, `keystone:2026.1` and `tempest:2026.1` through the image map |
 | 5 | Load images into kind | `kind load docker-image` for the five images |
-| 6 | Secure disk space | `hack/ci-ensure-disk-space.sh` with `DISK_SPACE_REQUIRED_GIB: "20"`, after the images are in the node, so a prune keeps them |
+| 6 | Secure disk space | `hack/ci-ensure-disk-space.sh` with `DISK_SPACE_REQUIRED_GIB` at `20`, or `35` with three controllers, after the images are in the node, so a prune keeps them |
 | 7 | Setup E2E infrastructure | `WITH_CONTROLPLANE: "true"`, `CONTROLPLANE_OPERATORS: external`, `WITH_CONTROLPLANE_CR: "false"` |
 | 8 | Set up Buildx for K-ORC provenance | `docker/setup-buildx-action` with `driver: docker` |
 | 9 | Deploy K-ORC | `hack/ci-deploy-korc.sh` with `GITHUB_TOKEN` |
 | 10 | Deploy the ControlPlane operators | The [`deploy-keystone-controlplane-operators`](#composite-action-tests-deploy-keystone-controlplane-operators) composite action |
-| 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh` |
+| 11 | Deploy Kolla-Ansible | `hack/ci-kolla-deploy.sh`, which deploys `KOLLA_CONTROLLERS` controllers |
 | 12 | Probe reachability | `hack/ci-kolla-probe.sh reach` |
 | 13 | Run the suite | `chainsaw test` on `tests/e2e-brownfield-kolla/`, whose steps call `hack/ci-kolla-migrate.sh` and `hack/ci-run-tempest.sh`; appends the row `suite<TAB><seconds>` to `timings.tsv` whatever Chainsaw returns, then ends with Chainsaw's status |
 | 14 | Dump diagnostic info | `hack/ci-dump-diagnostics.sh` with `OPERATOR: c5c3`, `if: always()` |
 | 15 | Sweep | `hack/ci-kolla-sweep.sh`, `if: always()` |
 | 16 | Audit the runner | `hack/ci-kolla-sweep.sh --audit` into `audit-final.txt`, `if: always()` |
 | 17 | Write the record | `hack/ci-kolla-record.sh`, then `record.md` into the step summary, `if: always()` |
-| 18 | Upload the record | `_output/brownfield-kolla/` without `tempest/config/tempest.conf`, which holds the admin password, as `e2e-brownfield-kolla-record` for 14 days, `if: always()`. The directory holds, among other files, `record.md`, `migration.tsv`, `dbcompare.tsv`, `load.tsv`, the `inventory-*.txt` files, `preflight/` and `tempest/` |
+| 18 | Upload the record | `_output/brownfield-kolla/` without `tempest/config/tempest.conf`, which holds the admin password, as `e2e-brownfield-kolla-record` for 14 days, `if: always()`. The directory holds, among other files, `record.md`, `migration.tsv`, `dbcompare.tsv`, `load.tsv`, the `inventory-*.txt` files, `preflight/` and `tempest/`, and with three controllers `outages.tsv` |
 | 19 | Upload JUnit report | `_output/reports/` as `e2e-brownfield-kolla-junit-report` for 14 days, `if: always()` |
 | 20 | Delete kind cluster | `hack/ci-delete-kind-cluster.sh`, `if: always()` |
 
@@ -3604,7 +3624,8 @@ The group names the event, so a scheduled run (`refs/heads/main-CI-schedule`) an
 dispatched run never join main's push group (`refs/heads/main-CI-push`). GitHub
 keeps one pending run per group and cancels the older pending one, so a night in
 main's push group would delay main's publish jobs or be cancelled by the next push.
-Neither event cancels a run in flight: a second dispatch waits for the first.
+Neither event cancels a run in flight: a second dispatch waits for the first. A
+Kolla rehearsal and a nightly dispatch on the same branch wait for each other too.
 
 The `Operator Upgrade` workflow (`.github/workflows/operator-upgrade.yaml`) has a
 group of its own, `operator-upgrade-main`, with `cancel-in-progress: true`: a newer

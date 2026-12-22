@@ -21,6 +21,10 @@ address. [Migrate a Kolla-Ansible Keystone](../../guides/keystone/migrate-kolla-
 is the guide for the same steps and imports the suite's manifests and controller
 scripts.
 
+Every night the suite runs against one Kolla-Ansible controller. On request it
+runs against three with a Galera cluster, which
+[The three-controller rehearsal](#the-three-controller-rehearsal) describes.
+
 The External-mode suite of
 [ControlPlane E2E Test Suites](./controlplane-e2e-tests.md) adopts a Keystone
 fixture built from CobaltCore OpenStack's own image. This suite adopts one that
@@ -44,6 +48,14 @@ volumes live on it and go with it. The deploy script makes every mount in the co
 `/` shared inside a container. Nothing of the deployment touches the runner's
 packages, sysctls, network links or `/etc`, and no step needs sudo.
 
+With `KOLLA_CONTROLLERS=3` there are two more such containers,
+`brownfield-kolla-host-2` at 198.18.0.11 and `brownfield-kolla-host-3` at
+198.18.0.12, each with a volume of its own. The first one is also the deployment
+host and reaches the other two over SSH. Its image then has `openssh-server` too,
+and the script creates the key in the first container, which its private half
+never leaves. `/etc/kolla/multinode` is the inventory: it names the three
+controllers and takes every other group from Kolla-Ansible's own `multinode`.
+
 `globals.yml` enables Keystone, turns off RabbitMQ and Fluentd, and sets
 `prechecks_enable_host_ntp_checks: "no"`, since the container runs no time
 daemon.
@@ -56,7 +68,7 @@ Every input of a deployment is pinned but Kolla's images:
 | --- | --- | --- |
 | Kolla-Ansible | the commit `KOLLA_ANSIBLE_REF` of `hack/ci-kolla-deploy.sh` | Renovate, a digest of `stable/2026.1` |
 | Base image of `brownfield-kolla-host` | `BASE_IMAGE` of `hack/ci-kolla-deploy.sh`, `ubuntu:24.04` at a digest | Renovate, a digest of the tag `24.04` alone |
-| Ubuntu packages of `brownfield-kolla-host`, Docker among them | `APT_SNAPSHOT` of `hack/ci-kolla-deploy.sh`, a snapshot of the archive on `snapshot.ubuntu.com`, passed to `apt-get --snapshot`. It must not be older than the base image's packages, whose exact dependencies an older snapshot cannot satisfy. The base image has no CA bundle, so a throwaway build stage takes one from the current archive to reach the snapshot over HTTPS, and the snapshot's `ca-certificates` replaces it | hand, with a new base image |
+| Ubuntu packages of `brownfield-kolla-host`, Docker among them, and `openssh-server` with three controllers | `APT_SNAPSHOT` of `hack/ci-kolla-deploy.sh`, a snapshot of the archive on `snapshot.ubuntu.com`, passed to `apt-get --snapshot`. It must not be older than the base image's packages, whose exact dependencies an older snapshot cannot satisfy. The base image has no CA bundle, so a throwaway build stage takes one from the current archive to reach the snapshot over HTTPS, and the snapshot's `ca-certificates` replaces it | hand, with a new base image |
 | Python packages of the venv | `hack/ci-kolla-constraints.txt`, one `name==version` per package, passed to `pip install --constraint` | hand, with a new Kolla-Ansible commit |
 | Ansible collections | `hack/ci-kolla-collections.yml`, one version per collection and a commit for `openstack.kolla`, installed with `ansible-galaxy collection install` in place of `kolla-ansible install-deps`, whose version ranges float | Renovate for the commit of `openstack.kolla`, a digest of `stable/2026.1`; hand for the others, with a new Kolla-Ansible commit |
 | Kolla's images | none: `quay.io/openstack.kolla` rebuilds its `2026.1` tags daily and serves no manifest a tag moved away from, and Kolla-Ansible cannot pull by digest. `images.tsv` records the digest of each image a run pulled | nobody |
@@ -91,7 +103,7 @@ also carries the pins that move by hand:
 ## The suite
 
 `hack/ci-kolla-deploy.sh` deploys the target and `hack/ci-kolla-probe.sh reach`
-checks that kind and the target reach each other. Then the suite runs with
+checks that kind and each target reach each other. Then the suite runs with
 
 ```bash
 chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-brownfield-kolla/
@@ -100,12 +112,15 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-brownfield-kolla
 The Test `brownfield-kolla` runs in the namespace `brownfield-kolla`, which
 Chainsaw creates and deletes. Its scripts read `KOLLA_WORK` (default
 `${RUNNER_TEMP:-/tmp}/brownfield-kolla`), the directory that holds
-`target.env`, and `KOLLA_OUT`, which must be an absolute path because Chainsaw
+`target.env` with the number of controllers, and `KOLLA_OUT`, which must be an absolute path because Chainsaw
 runs a script in the suite directory. No script prints a password, a secret or
 a token.
 
 The steps `seed` to `readopt` are phase 1 with its way back, and `attach` to
-`remove` the later phases. The number is the order in which they run:
+`remove` the later phases. The number is the order in which they run. The table
+describes one controller, and
+[Differences to one controller](#differences-to-one-controller) lists what changes
+with three:
 
 | # | Step | What it does | Waits |
 | --- | --- | --- | --- |
@@ -119,7 +134,7 @@ The steps `seed` to `readopt` are phase 1 with its way back, and `attach` to
 | 8 | `attach` | Runs `hack/ci-kolla-migrate.sh export-keys` and creates the Secret `kolla-fernet-keys`, which must hold three keys. Applies `07-controlplane-kolla-attach.yaml` with the database at 198.18.0.10:3306 and the cache at 198.18.0.10:11211 | `AdoptionReady=True/AttachValidated`, 600 s |
 | 9 | `takeover` | Merges the preflight's `controlplane-fragment.yaml` into `08-controlplane-kolla-managed.yaml` with `kubectl patch --local` and applies the result. Asserts `BootstrapReady` with reason `BootstrapSkipped` and the key rotation `Paused` on the Keystone child. Issues a token at the Kolla-Ansible Keystone and validates it at the child's Service, and the reverse | `Ready=True` at the new generation, 900 s; `AdoptionReady` with reason `KeyRotationPaused` and `CatalogReady` with reason `CatalogImported`, 300 s each; the five imports with their former ids, 60 s |
 | 10 | `traffic` | Creates the Service `keystone-nodeport` (`10-keystone-nodeport.yaml`) and runs `hack/ci-kolla-migrate.sh traffic`. Then it runs `traffic-back`, the way back of the guide, and `traffic` again, all under the load | a ready endpoint, 120 s; the script's own waits |
-| 11 | `release` | Patches the ControlPlane with `11-release.yaml` while the Kolla-Ansible Keystone still runs, so the operator's stop check has to name 198.18.0.10:5000 first. Then runs `hack/ci-kolla-migrate.sh stop-keystone`. At the end `admin` gets a token at the VIP with the password Kolla-Ansible set | the message `still accepts connections`, 300 s; `status.adoption.existingKeystoneStoppedAt`, 300 s; the two rotation CronJobs, 120 s; `AdoptionReady=True/KeyRotationReleased`, 600 s; `status.adoption.adminPasswordInOpenBao`, 300 s |
+| 11 | `release` | Patches the ControlPlane with `11-release.yaml` while the Kolla-Ansible Keystone still runs, so the operator's stop check has to name 198.18.0.10:5000 first. Then runs `hack/ci-kolla-migrate.sh stop-keystone`. At the end `admin` gets a token at the VIP with the password Kolla-Ansible set | the message `still accepts connections`, 300 s; `198.18.0.10:5000: accepts connections` in the log of the Job `controlplane-kolla-keystone-stop-check`, 120 s; `status.adoption.existingKeystoneStoppedAt`, 300 s; the two rotation CronJobs, 120 s; `AdoptionReady=True/KeyRotationReleased`, 600 s; `status.adoption.adminPasswordInOpenBao`, 300 s |
 | 12 | `catalog` | Patches with `12-catalog.yaml`. The managed identity service and its two endpoints must carry the ids of `inventory-before.txt`, and `status.catalog.imports` must be empty | `CatalogReady=True/CatalogRegistered`, 600 s; `AdoptionReady` at the new generation, 300 s |
 | 13 | `database-move` | Patches with `13-database-move.yaml` (`Replication`, `cutover: Hold`, one replica, 512 MiB), onboards the database tenant in OpenBao, then patches with `14-database-cutover.yaml`. Compares both databases with `CHECKSUM TABLE` into `dbcompare.tsv` and fails on a table whose checksums differ | `InfrastructureReady`, 600 s; the MariaDB, 120 s; `ReadyForCutover`, 900 s; `Completed`, 1200 s |
 | 14 | `cache-move` | Patches with `15-cache-move.yaml` | `AdoptionReady` at the last generation, 300 s; `Ready=True` at the new one, 900 s; the child on `kolla-memcached`, 300 s |
@@ -129,8 +144,9 @@ The steps `seed` to `readopt` are phase 1 with its way back, and `attach` to
 | 18 | `teardown` | Deletes the `ControlPlane`, then the Service `keystone-nodeport`, through which K-ORC still reaches Keystone when it revokes its credential | 600 s; 120 s |
 
 Chainsaw stops a script after 30 minutes. The waits of one script add up to
-1620 s at most, so a wait that expires reports its own `ERROR:` line. The step
-`database-move` is split into two scripts for that reason.
+1740 s at most, so a wait that expires reports its own `ERROR:` line. The step
+`database-move` has three scripts for that reason. The second one acts only with
+three controllers.
 
 The `catch` of the Test writes the pod log to `load.log` when a step fails, so a
 red run keeps the load's records. Before `load-start` there is no log, and the
@@ -266,6 +282,21 @@ create, one per line, even when the evaluation fails. This suite passes
 `--write-window-max 300`, writes the names to `acknowledged.txt` and appends the
 measured window to `migration.tsv` as the row `write-window`.
 
+Three options judge a load that ran through a planned interruption. The suite
+passes them when `KOLLA_OUT` holds an `interruptions.tsv`:
+
+| Option | Effect |
+| --- | --- |
+| `--interruptions <file>` | Reads one interruption per line, `<name><TAB><start><TAB><end>` in Unix seconds. A failed record belongs to an interruption when the time from its start to its end touches the interval. It is then no violation by itself and stays out of the write refusal window |
+| `--outage-max <seconds>` | Bounds the longest outage of each stream in each interruption. An outage is a run of failed records of one stream with no ok record between them, from the start of the first to the end of the last. A longer one prints `FAIL: interruption <name>: stream <s>: outage of <x> s exceeds <max> s` |
+| `--outage-summary <file>` | Writes `<interruption><TAB><stream><TAB><failed><TAB><longest outage>`, one row for each of the four streams. The suite writes `outages.tsv` |
+
+With them, `evaluate` also prints
+`interruption <name>: stream <s>: <n> failed, longest outage <x> s`. It exits 2
+when only one of the first two options is there, when `--outage-summary` comes
+without them, and when it cannot read the interruptions. Every other failed
+record counts as without the options.
+
 `tests/unit/ci/brownfield_kolla_load.bats` runs both commands against a stub
 Keystone on 127.0.0.1, and `tests/unit/ci/brownfield_kolla_suite.bats` checks
 the suite's manifests.
@@ -278,15 +309,16 @@ under `ci:full`; [e2e-brownfield-kolla](../ci-cd/ci-workflow.md#e2e-brownfield-k
 lists its steps. It creates the kind cluster, audits the runner, deploys K-ORC,
 the ControlPlane operators and Kolla-Ansible, probes reachability and runs the
 suite. Whatever the suite returns, the job then sweeps the test bed, audits the
-runner again and writes the record. The job may take 120 minutes. It sets
-`continue-on-error: true`, so a red run does not fail the pull request, and a
-reviewer reads its result before the merge.
+runner again and writes the record. The job may take 120 minutes. With one
+controller it continues on an error, so a red run does not fail the pull request,
+and a reviewer reads its result before the merge. A dispatched rehearsal deploys
+three controllers and fails its run when it is red.
 
 The job uploads two artifacts, each kept for 14 days:
 
 | Artifact | Content |
 | --- | --- |
-| `e2e-brownfield-kolla-record` | The directory `KOLLA_OUT`: `record.md` and the files it reads, `migration.tsv` and `dbcompare.tsv` among them; `load.log` with every record of the load; `acknowledged.txt`; the four `inventory-*.txt` files; `ec2-before.txt` and `ec2-after.txt`; `preflight/` with the bundle and the report of the preflight; `tempest/` with Tempest's results |
+| `e2e-brownfield-kolla-record` | The directory `KOLLA_OUT`: `record.md` and the files it reads, `migration.tsv` and `dbcompare.tsv` among them, with three controllers also `interruptions.tsv` and `outages.tsv`; `load.log` with every record of the load; `acknowledged.txt`; the four `inventory-*.txt` files; `ec2-before.txt` and `ec2-after.txt`; `preflight/` with the bundle and the report of the preflight; `tempest/` with Tempest's results |
 | `e2e-brownfield-kolla-junit-report` | Chainsaw's JUnit report from `_output/reports/` |
 
 `record.md` also goes into the step summary of the job. `target.env`, the
@@ -338,13 +370,87 @@ and the chaos report files that night. Read a red night in this order:
    night pulled. A digest that differs from the last green night's record
    points at a new upstream build of a floating tag.
 
+## The three-controller rehearsal
+
+The rehearsal runs the same suite against three controllers, with MariaDB as a
+Galera cluster of three nodes, and a VIP that moves between them. Nothing starts
+it by itself: no schedule, label or changed path. Start it before you merge a
+change to the database move or to the scripts of the guide:
+
+```bash
+gh workflow run ci.yaml --ref <branch> -f distribution=kolla-rehearsal
+```
+
+The dispatch builds the images of the branch and runs the job
+`e2e-brownfield-kolla` alone. A red job turns the run red. The job needs 35 GiB of
+free disk instead of 20, since each controller stores Kolla's images in its own
+volume.
+
+On a Docker host with the devstack of the guide, `make kolla-rehearsal` runs the
+deployment, the probe and the suite against the operators of that cluster. It
+stops before the deployment when no cluster answers or when the CRD
+`controlplanes.c5c3.io` is missing. It writes `record.md` after a red suite too,
+and its error names the exit code of the suite. The test bed stays afterwards, and
+`hack/ci-kolla-sweep.sh` removes it.
+
+### Differences to one controller
+
+| Part | With three controllers |
+| --- | --- |
+| Manifests | `07`, `08`, `11` and `13` come from `tests/e2e-brownfield-kolla/three-controllers/`. The database is the listener at 198.18.0.250:3307, the cache and the stop check name all three controllers, and `source.nodes` lists each MariaDB node. The managed MariaDB gets three replicas |
+| `prepare` | Starts the load before the `reconfigure` and installs the listener `kolla/mariadb-move.cfg`. `load-start` then finds the four `READY` lines |
+| `attach` | Exports the Fernet keys of every controller, once more when they differ, and fails when the second copies differ too |
+| `takeover` | Checks the tokens between the managed Keystone and each controller, in both directions |
+| `traffic` | Moves the traffic on every controller. The new sessions are the sum over all three |
+| `release` | Waits until the log of the stop check names every controller |
+| `database-move` | Runs its second script, the failure of a MariaDB node below |
+| `load-verify` | Passes `interruptions.tsv` to `load.py evaluate` with `--outage-max 30` |
+
+### The two interruptions
+
+`hack/ci-kolla-migrate.sh` writes both into `interruptions.tsv`. Each one starts
+right before the command that causes it and ends once five token requests at the
+VIP in a row succeeded, one second apart:
+
+- `rolling-restart` is the `reconfigure` of `prepare`, which restarts HAProxy,
+  ProxySQL and MariaDB on every controller.
+- `writer-failover` kills MariaDB on the controller the listener leads to, while
+  the managed MariaDB replicates from it. HAProxy then sends the connections of
+  Keystone and of the replication to the next node.
+
+In these two a stream may fail for 30 seconds in a row at most. Everywhere else no
+login and no token check may fail, as with one controller. A longer outage is a
+finding about the migration, so take it to the author of the change with its
+record and leave the bound as it is.
+
+The second script of `database-move` reads the name of the first application
+credential that the load created after the failover. It waits up to 180 s until
+the managed MariaDB holds that row, which shows that the replication follows the
+new node. Then it starts the MariaDB it killed and waits up to 300 s until the
+node is `Synced`. The listener must still lead to the other node. Up to 600 s
+later, a channel check from after the failover must have succeeded, and
+`DatabaseMoveReady` must report `ReadyForCutover` before the cutover starts.
+
+### The record of a rehearsal
+
+The artifact `e2e-brownfield-kolla-record` has the same layout as that of a night.
+These entries exist only with three controllers, or read differently:
+
+| Section of `record.md` | Entry |
+| --- | --- |
+| Interruptions | The failed requests and the longest outage of each stream in each of the two interruptions |
+| Migration | `listener-failover`, the seconds from the kill until another node answered at the listener, and `replication-gap`, the seconds from the kill until the managed MariaDB held a write from after it |
+| Reachability | Twelve rows instead of six |
+| Images and volumes, Memory | One row per volume and container of each controller, as `<target>/<name>`. The images are those of the first controller |
+
 ## Scripts
 
 The five scripts `hack/ci-kolla-*.sh` source `hack/ci-kolla-common.sh`, which
 holds the names of the test bed's Docker objects, the label
 `cobaltcore.brownfield-kolla=true` every one of them carries, the defaults of
-`KOLLA_WORK` and `KIND_CLUSTER`, the functions that run a command, Docker or
-`kolla-ansible` in the target, and the prefix `KOLLA_HOST_ROOT` the tests put in
+`KOLLA_WORK` and `KIND_CLUSTER`, the names and addresses of the one or three
+targets, the functions that run a command, Docker or `kolla-ansible` in a target,
+and the prefix `KOLLA_HOST_ROOT` the tests put in
 front of every host path. The scripts write into `KOLLA_OUT`. They exit 0 when
 done, 1 on a failure and 2 on a usage error. Each failure prints an `::error::`
 annotation, or `ERROR:` in the script the suite calls; the record script never
@@ -355,16 +461,17 @@ or `apt-get` fails the test.
 
 ### hack/ci-kolla-deploy.sh
 
-`hack/ci-kolla-deploy.sh` takes no argument. It builds and starts the target,
-installs Kolla-Ansible and its collections into a venv inside it from the pins
-above, and runs `kolla-ansible prechecks --use-test-images`, `pull`, `deploy` and
+`hack/ci-kolla-deploy.sh` takes no argument. It builds and starts the targets,
+installs Kolla-Ansible and its collections into a venv inside the first one from
+the pins above, and runs `kolla-ansible prechecks --use-test-images`, `pull`, `deploy` and
 `post-deploy` with the venv's `bin` first on `PATH`. It never runs
 `bootstrap-servers`, which would reconfigure Docker and edit `/etc/hosts`.
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `KOLLA_CONTROLLERS` | `1` | Controllers to deploy, `1` or `3`. Any other value exits 2 before the first Docker call |
 | `KOLLA_OUT` | `_output/brownfield-kolla` | Measurement directory |
-| `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/brownfield-kolla` | Working directory (mode 700), never uploaded. Holds `target.env` (mode 600) with the API address, the VIP and the admin password for the probes and the suite |
+| `KOLLA_WORK` | `${RUNNER_TEMP:-/tmp}/brownfield-kolla` | Working directory (mode 700), never uploaded. Holds `target.env` (mode 600) with the VIP, the admin password and the number of controllers for the other scripts and the suite |
 | `KIND_CLUSTER` | `cobaltcore` | kind cluster whose node joins `brownfield-kolla` |
 
 Exit 0 means deployed. A failed phase records `failed` in `timings.tsv`, and the
@@ -421,6 +528,10 @@ NodePort Service at the kind node's address on `brownfield-kolla` (`nodeport`).
 The target reaches kind through a NodePort only, so no row reads a ClusterIP. The
 probe fails on any row that is not `ok`.
 
+With three controllers it writes twelve rows: `mariadb` and `memcached` for the
+address of each controller, and `nodeport` from each target. The direction column
+of those three rows holds the name of the target.
+
 | Variable | Default | Description |
 | --- | --- | --- |
 | `KOLLA_OUT` | `_output/brownfield-kolla` | Measurement directory |
@@ -446,17 +557,29 @@ copies them to `/opt/brownfield-kolla/kolla` in the target and runs them there.
 | `traffic-back` | `traffic` | Runs `kolla/traffic-move.sh back`, then watches HAProxy for 30 s: the Kolla-Ansible servers must take new sessions and `cobaltcore` may not |
 | `stop-keystone` | `release` | Runs `kolla/stop-keystone.sh` |
 | `remove` | `remove` | Runs `kolla/remove-keystone.sh` and `kolla/stop-backing-services.sh`, then checks the containers and volumes that are left |
+| `fail-writer` | `database-move` | Kills MariaDB on the controller the listener leads to and waits up to 60 s until another node of the cluster answers there. Writes the seconds to `migration.tsv` as `listener-failover`. Exits 2 with one controller |
+| `restore-writer` | `database-move` | Starts that MariaDB again and waits up to 300 s until it is `Synced`. Fails when the listener leads back to it. Exits 2 with one controller |
 | `persist` | `verify` | Runs `kolla/haproxy-persist.sh`, takes `haproxy_socket_level_admin` out of `globals.yml` and runs `kolla-ansible reconfigure --tags loadbalancer`. Requests a token at the VIP for up to 120 s, since the run restarts HAProxy, and fails when the target still has a container whose name starts with `keystone` |
 
 A deployment that never rotated its Fernet keys has two of them, and one that
 rotated has three, the most the import takes. `prepare` rotates the fresh
 deployment once, so every night imports the full set.
 
+With three controllers, each subcommand runs the operator's commands on every one
+of them. `prepare` also requires the same keys in the container `keystone` of each
+controller after the rotation, and a listener that leads to a node of the Galera
+cluster. `export-keys` exports a second time when the three copies differ, and
+fails when those differ too. `stop-keystone` and `remove` refuse to start while a
+controller still runs `keystone_fernet`, and `remove` also when the keys on a
+controller are no longer the exported ones. `persist` takes `mariadb-move.cfg`
+away again. `prepare` and `fail-writer` append their interruption to
+`interruptions.tsv`.
+
 It exits 0 when done, 1 when an action failed, and 2 on a usage or input error.
 Each failure is one line `ERROR: <message>` on stderr. It prints no password and
 no key: passwords reach the target through the environment, and every file with a
 secret has mode 600 in a directory of mode 700. It reads `KOLLA_VIP`,
-`KOLLA_API_ADDRESS` and `KOLLA_ADMIN_PASSWORD` from `KOLLA_WORK/target.env` as
+`KOLLA_ADMIN_PASSWORD` and `KOLLA_CONTROLLERS` from `KOLLA_WORK/target.env` as
 data.
 
 | Variable | Default | Description |
@@ -469,9 +592,9 @@ data.
 
 `hack/ci-kolla-record.sh` takes no argument and writes `KOLLA_OUT/record.md` from
 the files below, with the headings Environment, Timings, Disk, Images and
-volumes, Memory, Reachability, Load, Migration, Database comparison and Residue.
-Load renders `load.tsv` as a table `Stream | ok | failed`, Migration
-`migration.tsv` as `Step | Seconds`, Database comparison `dbcompare.tsv` as
+volumes, Memory, Reachability, Load, Interruptions, Migration, Database comparison
+and Residue. Load renders `load.tsv` as a table `Stream | ok | failed`,
+Interruptions renders `outages.tsv`, Migration `migration.tsv` as `Step | Seconds`, Database comparison `dbcompare.tsv` as
 `Table | Source | Target`, and Residue renders `audit-final.txt`. A missing
 file renders as `not measured`, and the script exits 0 with whatever it finds, so
 a red run still uploads a record. Its one variable is `KOLLA_OUT`, with the same
@@ -485,9 +608,11 @@ default as above.
 | `images.tsv`, `volumes.tsv` | deploy | Kolla's images with digest and size, and its volumes with size |
 | `memory.tsv`, `containers.txt` | deploy | `docker stats` per Kolla container, and their names |
 | `audit-final.txt` | sweep `--audit` | the audit after the last sweep |
-| `reach.tsv` | probe `reach` | `<direction><TAB><target><TAB><address><TAB><ok or fail><TAB><detail>` |
+| `reach.tsv` | probe `reach` | `<direction><TAB><target><TAB><address><TAB><ok or fail><TAB><detail>`, six rows, or twelve with three controllers |
 | `load.tsv` | `load.py evaluate` of the suite | `<stream><TAB><ok><TAB><failed>` per stream of the load |
-| `migration.tsv` | the suite | `<step><TAB><seconds>` per step of the migration, and the row `write-window` with the seconds in which Keystone refused writes |
+| `interruptions.tsv` | migrate `prepare` and `fail-writer`, with three controllers | `<name><TAB><start><TAB><end>` in Unix seconds, for `load.py evaluate`. The deploy script removes the file of an earlier run |
+| `outages.tsv` | `load.py evaluate` of the suite, with three controllers | `<interruption><TAB><stream><TAB><failed><TAB><longest outage>` |
+| `migration.tsv` | the suite, migrate `fail-writer` | `<step><TAB><seconds>` per step of the migration, and the row `write-window` with the seconds in which Keystone refused writes. With three controllers also `listener-failover` and `replication-gap` |
 | `dbcompare.tsv` | the step `database-move` | `<table><TAB><source><TAB><target>`, the checksums of each compared table |
 
 The record counts the last row of each name in `timings.tsv`, `disk.tsv` and
