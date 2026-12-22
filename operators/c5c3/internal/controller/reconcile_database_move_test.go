@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -710,13 +712,15 @@ func TestReconcileDatabaseMove_HoldUnfreezes(t *testing.T) {
 	g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil())
 }
 
-// TestReconcileDatabaseMove_HoldWaitsForARunningCatchup pins a Hold that
-// arrives while catchup runs: the unfreeze starts only after catchup ended,
-// the move never switches, and since the completed catchup removed the
-// channel, the seed Job goes, the seed runs again and the move returns to
-// ReadyForCutover.
-func TestReconcileDatabaseMove_HoldWaitsForARunningCatchup(t *testing.T) {
+// TestReconcileDatabaseMove_HoldEndsARunningCatchup pins a Hold that arrives
+// while catchup runs: the first pass clears seededAt and leaves the Job, since
+// a deleted catchup no longer shows that it may have removed the channel. The
+// next pass deletes the Job in the foreground, and the unfreeze starts only once
+// the Job is gone, also when it reports Failed before that. Then the seed runs
+// again.
+func TestReconcileDatabaseMove_HoldEndsARunningCatchup(t *testing.T) {
 	g := NewGomegaWithT(t)
+	ctx := context.Background()
 	cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
 	r, c := readyForCutover(t, cp)
 	proceed(cp)
@@ -727,16 +731,80 @@ func TestReconcileDatabaseMove_HoldWaitsForARunningCatchup(t *testing.T) {
 	markMoveJob(t, c, cp, databaseMoveStepFreeze, batchv1.JobComplete, time.Now())
 	expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonCatchUpInProgress)
 
+	// The finalizer keeps the deleted Job the way the API server does until the
+	// garbage collector removed its pod.
+	catchup := databaseMoveJobName(cp, databaseMoveStepCatchup)
+	running := getAdoptionJob(t, c, cp, catchup)
+	running.Finalizers = append(running.Finalizers, metav1.FinalizerDeleteDependents)
+	g.Expect(c.Update(ctx, running)).To(Succeed())
+	var policies []metav1.DeletionPropagation
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if obj.GetName() == catchup {
+				do := (&client.DeleteOptions{}).ApplyOptions(opts)
+				policies = append(policies, ptr.Deref(do.PropagationPolicy, ""))
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	})
+
 	hold(cp)
+	st := cp.KeystoneDatabaseMoveStatus()
 	cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
-	g.Expect(cond.Message).To(ContainSubstring(databaseMoveJobName(cp, databaseMoveStepCatchup) + " still runs"))
-	g.Expect(moveJobs(t, c, cp)).NotTo(ContainElement(databaseMoveStepUnfreeze))
+	g.Expect(cond.Message).To(ContainSubstring("Job " + catchup + " is being deleted"))
+	g.Expect(st.SeededAt).To(BeNil(), "the catchup may have removed the channel")
+	g.Expect(policies).To(BeEmpty(), "the Job goes only once the cleared seededAt is stored")
+
+	expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+	g.Expect(policies).To(Equal([]metav1.DeletionPropagation{metav1.DeletePropagationForeground}),
+		"a pod that outlives the Job could remove the channel of the next seed")
+	markMoveJob(t, c, cp, databaseMoveStepCatchup, batchv1.JobFailed, time.Now())
+	expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+	g.Expect(policies).To(HaveLen(1), "a Job that is being deleted is not deleted again")
+	g.Expect(moveJobs(t, c, cp)).NotTo(ContainElement(databaseMoveStepUnfreeze),
+		"no unfreeze runs before the pod of the catchup is gone")
+
+	running = getAdoptionJob(t, c, cp, catchup)
+	running.Finalizers = nil
+	g.Expect(c.Update(ctx, running)).To(Succeed())
+	cond = expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+	g.Expect(cond.Message).To(ContainSubstring("Job " + databaseMoveJobName(cp, databaseMoveStepUnfreeze) +
+		" restores ALL PRIVILEGES"))
+	markMoveJob(t, c, cp, databaseMoveStepUnfreeze, batchv1.JobComplete, time.Now())
+
+	cond = expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+	g.Expect(cond.Message).To(ContainSubstring("the catch-up may have removed the channel keystone-move"))
+	expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonSeedInProgress)
+	g.Expect(getAdoptionJob(t, c, cp, databaseMoveJobName(cp, databaseMoveStepSeed)).Status.Conditions).
+		To(BeEmpty(), "the seed runs again")
+	g.Expect(st.SourceFrozenAt).To(BeNil())
+	g.Expect(st.SwitchedAt).To(BeNil(), "a Hold never switches")
+}
+
+// TestReconcileDatabaseMove_HoldAfterACompletedCatchup pins a Hold that
+// arrives after catchup completed and before a pass at Proceed saw it: the
+// move never switches, and since the completed catchup removed the channel,
+// the seed Job goes, the seed runs again and the move returns to
+// ReadyForCutover.
+func TestReconcileDatabaseMove_HoldAfterACompletedCatchup(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+	r, c := readyForCutover(t, cp)
+	proceed(cp)
+	moveOnce(t, r, cp)
+	markMoveJob(t, c, cp, databaseMoveStepChannelCheck, batchv1.JobComplete, time.Now())
+	moveOnce(t, r, cp) // sourceFrozenAt
+	moveOnce(t, r, cp) // freeze
+	markMoveJob(t, c, cp, databaseMoveStepFreeze, batchv1.JobComplete, time.Now())
+	expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonCatchUpInProgress)
 	markMoveJob(t, c, cp, databaseMoveStepCatchup, batchv1.JobComplete, time.Now())
+
+	hold(cp)
 	expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
 	firstSeed := getAdoptionJob(t, c, cp, databaseMoveJobName(cp, databaseMoveStepSeed))
 	markMoveJob(t, c, cp, databaseMoveStepUnfreeze, batchv1.JobComplete, time.Now())
 
-	cond = expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+	cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
 	g.Expect(cond.Message).To(ContainSubstring("the catch-up may have removed the channel keystone-move"))
 	g.Expect(adoptionJobExists(t, c, cp, databaseMoveJobName(cp, databaseMoveStepSeed))).To(BeFalse(),
 		"the completed seed Job goes, since its rerun key would report the old seed as done")
@@ -1322,9 +1390,13 @@ func TestDatabaseMoveJob_Shape(t *testing.T) {
 			wantBackoff = 0
 		}
 		g.Expect(*j.Spec.BackoffLimit).To(Equal(wantBackoff), step)
-		if step == databaseMoveStepFreeze || step == databaseMoveStepCatchup {
+		switch step {
+		case databaseMoveStepFreeze:
 			g.Expect(j.Spec.ActiveDeadlineSeconds).To(HaveValue(Equal(databaseMoveCutoverDeadlineSeconds)), step)
-		} else {
+		case databaseMoveStepCatchup:
+			g.Expect(j.Spec.ActiveDeadlineSeconds).To(HaveValue(Equal(databaseMoveCopyDeadlineSeconds)),
+				"catchup reads the whole database on both sides")
+		default:
 			g.Expect(j.Spec.ActiveDeadlineSeconds).To(BeNil(), "%s of Replication runs without a deadline", step)
 		}
 		for _, e := range ctr.Env {
@@ -1339,6 +1411,19 @@ func TestDatabaseMoveJob_Shape(t *testing.T) {
 		corev1.EnvVar{Name: "TARGET_HOST", Value: "takeover-mariadb-0.takeover-mariadb-internal.default.svc"},
 		corev1.EnvVar{Name: "TARGET_DOMAIN", Value: "takeover-mariadb-internal.default.svc"},
 		corev1.EnvVar{Name: "TARGET_REPLICAS", Value: "3"},
+		secretKeyEnv("TARGET_ROOT_PASSWORD", "takeover-mariadb-root", "password"),
+	))
+	// channel-check reads the source as the account of the move, and has no
+	// use for the one of Keystone.
+	check := r.databaseMoveJob(cp, in, databaseMoveStepChannelCheck).Spec.Template.Spec.Containers[0].Env
+	src := in.move.Source
+	g.Expect(check).To(ConsistOf(
+		corev1.EnvVar{Name: "SOURCE_DATABASE", Value: "keystone"},
+		corev1.EnvVar{Name: "SOURCE_HOST", Value: src.Host},
+		corev1.EnvVar{Name: "SOURCE_PORT", Value: strconv.Itoa(int(databaseMoveSourcePort(&src)))},
+		secretKeyEnv("SOURCE_ADMIN_USER", src.AdminSecretRef.Name, "username"),
+		secretKeyEnv("SOURCE_ADMIN_PASSWORD", src.AdminSecretRef.Name, "password"),
+		corev1.EnvVar{Name: "TARGET_HOST", Value: "takeover-mariadb-0.takeover-mariadb-internal.default.svc"},
 		secretKeyEnv("TARGET_ROOT_PASSWORD", "takeover-mariadb-root", "password"),
 	))
 

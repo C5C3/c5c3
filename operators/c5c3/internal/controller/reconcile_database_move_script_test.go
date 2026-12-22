@@ -37,7 +37,10 @@ const (
 // answers come from $STUB/fixtures/<host>/<name>, or fail with the text of
 // <name>.fail. The channel exists while $STUB/channel holds its status row.
 // A target pod answers with the options of a move target unless it has a
-// target-options fixture. A processlist fixture is emptied by its first read
+// target-options fixture, and the source with the position 0-1-208 unless it
+// has a source-position fixture. A source with the fixture no-wsrep has no
+// variable wsrep_sync_wait. mariadb-dump prints the same rows for every host
+// without a dump fixture. A processlist fixture is emptied by its first read
 // (the sessions ended on their own), or with processlist.stays by a KILL that
 // succeeds. The statement of end_session is answered as the server runs it:
 // with FORCE 0 it leaves a session alone while the fixture kill.in-use
@@ -84,6 +87,10 @@ mariadb-dump() {
     esac
   done
   printf '%s\t%s\t%s\n' "$host" "$user" "$MYSQL_PWD" >>"$STUB/auth"
+  if [ -e "$STUB/fixtures/$host/dump" ] || [ -e "$STUB/fixtures/$host/dump.fail" ]; then
+    answer "$host" dump
+    return
+  fi
   printf "CHANGE MASTER TO MASTER_LOG_FILE='binlog.000001', MASTER_LOG_POS=4;\nCREATE TABLE t (id int);\n"
 }
 
@@ -138,7 +145,24 @@ respond() {
       fi
       ;;
     'STOP SLAVE '*) : >"$STUB/channel" ;;
-    'SELECT @@gtid_binlog_pos') echo 0-1-208 ;;
+    "SHOW SESSION VARIABLES LIKE 'wsrep_sync_wait'")
+      if [ -e "$STUB/fixtures/$host/sync-wait.fail" ]; then
+        answer "$host" sync-wait
+      elif [ ! -e "$STUB/fixtures/$host/no-wsrep" ]; then
+        printf 'wsrep_sync_wait\t0\n'
+      fi
+      ;;
+    'SET SESSION wsrep_sync_wait = 1; SELECT @@gtid_binlog_pos' | 'SELECT @@gtid_binlog_pos')
+      if [ -e "$STUB/fixtures/$host/no-wsrep" ] && [ "$sql" != 'SELECT @@gtid_binlog_pos' ]; then
+        echo "ERROR 1193 (HY000) at line 1: Unknown system variable 'wsrep_sync_wait'" >&2
+        return 1
+      fi
+      if [ -e "$STUB/fixtures/$host/source-position" ] || [ -e "$STUB/fixtures/$host/source-position.fail" ]; then
+        answer "$host" source-position
+      else
+        echo 0-1-208
+      fi
+      ;;
     'SELECT MASTER_GTID_WAIT'*) answer "$host" gtid-wait ;;
     'SELECT CONNECTION_ID()') echo 100 ;;
     'SELECT p.ID'*)
@@ -610,11 +634,18 @@ func TestDatabaseMoveSeedScript(t *testing.T) {
 }
 
 // TestDatabaseMoveChannelCheckScript pins the channel check: both threads
-// running, the database as the only Replicate_Do_DB and a lag of at most 30 s
-// pass, anything else fails. A channel stopped without an error, as a
-// restarted target pod leaves it, gets its filter back and starts again.
+// running, the database as the only Replicate_Do_DB, a lag of at most 30 s and
+// a target that reaches the current source position pass, anything else fails.
+// A channel stopped without an error, as a restarted target pod leaves it, gets
+// its filter back and starts again. A check that fails on the target's own
+// status never contacts the source.
 func TestDatabaseMoveChannelCheckScript(t *testing.T) {
 	const target = "takeover-mariadb-0.takeover-mariadb-internal.default.svc"
+	const wait = "MASTER_GTID_WAIT("
+	at := func(host, file, content string) map[string]map[string]string {
+		return map[string]map[string]string{host: {file: content}}
+	}
+	reached := at(target, "gtid-wait", "0\n")
 	for _, tc := range []struct {
 		name    string
 		channel string
@@ -622,8 +653,12 @@ func TestDatabaseMoveChannelCheckScript(t *testing.T) {
 		want    string
 		stdin   string
 	}{
-		{name: "healthy", channel: moveChannelRow},
-		{name: "lag at the bound", channel: "keystone-move\tYes\tYes\t30\t0\t0\t\t\tkeystone\n"},
+		{name: "healthy", channel: moveChannelRow, fixture: reached},
+		{
+			name: "source built without WSREP", channel: moveChannelRow,
+			fixture: map[string]map[string]string{target: {"gtid-wait": "0\n"}, "db.brownfield": {"no-wsrep": ""}},
+		},
+		{name: "lag at the bound", channel: "keystone-move\tYes\tYes\t30\t0\t0\t\t\tkeystone\n", fixture: reached},
 		{name: "absent", want: "FAIL: the channel keystone-move does not exist"},
 		{name: "lagging", channel: "keystone-move\tYes\tYes\t31\t0\t0\t\t\tkeystone\n", want: "is not healthy"},
 		{
@@ -649,7 +684,7 @@ func TestDatabaseMoveChannelCheckScript(t *testing.T) {
 		},
 		{
 			name: "target unreachable", channel: moveChannelRow,
-			fixture: map[string]map[string]string{target: {"slaves.fail": "ERROR 2002 (HY000): Can't connect\n"}},
+			fixture: at(target, "slaves.fail", "ERROR 2002 (HY000): Can't connect\n"),
 			want:    "FAIL: cannot read the channels of " + target,
 		},
 	} {
@@ -659,20 +694,75 @@ func TestDatabaseMoveChannelCheckScript(t *testing.T) {
 			g.Expect(run.stdin).To(Equal(tc.stdin), "only a channel stopped without an error is started again")
 			if tc.want == "" {
 				g.Expect(run.exit).To(BeZero(), run.output)
+				g.Expect(run.output).To(ContainSubstring(target + " reached the source position 0-1-208"))
+				g.Expect(run.argv).To(ContainSubstring("SELECT " + wait + "'0-1-208', 30)"))
 				return
 			}
 			g.Expect(run.exit).To(Equal(1), run.output)
 			g.Expect(run.output).To(ContainSubstring(tc.want))
+			g.Expect(run.argv).NotTo(ContainSubstring("-h db.brownfield"), "the check failed before it reads the source")
+			g.Expect(run.argv).NotTo(ContainSubstring(wait))
+		})
+	}
+
+	// The channel's own status is healthy in every case below.
+	for _, tc := range []struct {
+		name    string
+		fixture map[string]map[string]string
+		want    string
+		waits   bool
+	}{
+		{
+			name: "source position not reached", fixture: at(target, "gtid-wait", "-1\n"), waits: true,
+			want: "did not reach the source position 0-1-208 within 30 s; it may follow a node that left its cluster",
+		},
+		{
+			name: "wait without a result", fixture: at(target, "gtid-wait", "NULL\n"), waits: true,
+			want: "did not reach the source position 0-1-208 within 30 s; it may follow a node that left its cluster",
+		},
+		{
+			name:    "source node outside the primary component",
+			fixture: at("db.brownfield", "source-position.fail", "ERROR 1205 (HY000) at line 1: Lock wait timeout exceeded\n"),
+			want:    "FAIL: the source db.brownfield:3307 gives no current position; the channel cannot be checked",
+		},
+		{
+			name:    "source node refuses statements",
+			fixture: at("db.brownfield", "source-position.fail", "ERROR 1047 (08S01) at line 1: WSREP has not yet prepared node\n"),
+			want:    "FAIL: the source db.brownfield:3307 gives no current position; the channel cannot be checked",
+		},
+		{
+			name:    "source unreachable",
+			fixture: at("db.brownfield", "sync-wait.fail", "ERROR 2002 (HY000): Can't connect\n"),
+			want:    "FAIL: the source db.brownfield:3307 gives no current position; the channel cannot be checked",
+		},
+		{
+			name: "source without a binary log position", fixture: at("db.brownfield", "source-position", "\n"),
+			want: "FAIL: the source db.brownfield:3307 reports no binary log position; the channel cannot be checked",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			run := runMoveScript(t, databaseMoveChannelCheckScript, moveScriptEnv("Replication"), tc.fixture, moveChannelRow)
+			g.Expect(run.exit).To(Equal(1), run.output)
+			g.Expect(failLines(run.output)).To(ConsistOf(ContainSubstring(tc.want)))
+			g.Expect(strings.Contains(run.argv, wait)).To(Equal(tc.waits), run.argv)
+			for file, content := range tc.fixture["db.brownfield"] {
+				if strings.HasSuffix(file, ".fail") {
+					g.Expect(run.output).To(ContainSubstring(content), "the error of the client is in the log of the Job")
+				}
+			}
 		})
 	}
 }
 
 // TestDatabaseMoveChannelCheckScript_MaxLag pins the lag the channel check
-// accepts to the bound the ReadyForCutover message names.
+// accepts, and its wait for the source position, to the bound the
+// ReadyForCutover message names.
 func TestDatabaseMoveChannelCheckScript_MaxLag(t *testing.T) {
 	g := NewGomegaWithT(t)
-	g.Expect(databaseMoveChannelCheckScript).To(ContainSubstring(
-		`"${s[2]}" -gt ` + strconv.Itoa(databaseMoveMaxChannelLagSeconds) + ` ]`))
+	bound := strconv.Itoa(databaseMoveMaxChannelLagSeconds)
+	g.Expect(databaseMoveChannelCheckScript).To(ContainSubstring(`"${s[2]}" -gt ` + bound + ` ]`))
+	g.Expect(databaseMoveChannelCheckScript).To(ContainSubstring(`MASTER_GTID_WAIT($(sql_str "$pos"), ` + bound + `)`))
 }
 
 // TestDatabaseMoveFreezeScript pins the freeze: every entry of the Keystone
@@ -803,10 +893,11 @@ func TestDatabaseMoveFreezeScript(t *testing.T) {
 }
 
 // TestDatabaseMoveCatchupScript pins the catch-up: it checks the options of
-// every target pod and the filter of the channel, waits for the source
-// position, removes the channel and checks every target pod; without a
-// channel, or with a target pod it cannot read, it fails, since the catch-up
-// cannot be proven.
+// every target pod and the filter of the channel, waits for the current
+// position of the source, compares the rows of both sides, removes the channel
+// and checks every target pod; without a channel or a current position, with
+// rows that differ or cannot be read, or with a target pod it cannot read, it
+// fails, since the catch-up cannot be proven.
 func TestDatabaseMoveCatchupScript(t *testing.T) {
 	target := func(wait string) map[string]map[string]string {
 		return map[string]map[string]string{
@@ -818,6 +909,11 @@ func TestDatabaseMoveCatchupScript(t *testing.T) {
 		run := runMoveScript(t, databaseMoveCatchupScript, moveScriptEnv("Replication"), target("0\n"), moveChannelRow)
 		g.Expect(run.exit).To(BeZero(), run.output)
 		g.Expect(run.output).To(ContainSubstring("reached 0-1-208"))
+		g.Expect(run.argv).To(ContainSubstring(
+			"-h db.brownfield -P 3307 -u c5c3_move -N -B -e SET SESSION wsrep_sync_wait = 1; SELECT @@gtid_binlog_pos\n"))
+		const rows = " --single-transaction --no-create-info --skip-triggers --compact --order-by-primary keystone\n"
+		g.Expect(run.argv).To(ContainSubstring("-h db.brownfield -P 3307 -u c5c3_move" + rows))
+		g.Expect(run.argv).To(ContainSubstring("-h takeover-mariadb-0.takeover-mariadb-internal.default.svc -P 3306 -u root" + rows))
 		g.Expect(run.output).To(ContainSubstring("no replication channel is left on takeover-mariadb"))
 		for i := range 3 {
 			g.Expect(run.argv).To(ContainSubstring("-h takeover-mariadb-" + strconv.Itoa(i) + ".takeover-mariadb-internal.default.svc"))
@@ -830,6 +926,36 @@ func TestDatabaseMoveCatchupScript(t *testing.T) {
 		g.Expect(run.output).To(ContainSubstring("did not reach 0-1-208 within 120 s"))
 		g.Expect(run.output).NotTo(ContainSubstring("removed the channel"))
 	})
+	for _, tc := range []struct {
+		name, host, file, content, want string
+	}{
+		{
+			name: "rows skipped below the position", host: "takeover-mariadb-0.takeover-mariadb-internal.default.svc",
+			file: "dump", content: "INSERT INTO `user` VALUES ('a');\n",
+			want: "reached 0-1-208, but its rows of keystone differ from the frozen source",
+		},
+		{
+			name: "rows of the source cannot be read", host: "db.brownfield",
+			file: "dump.fail", content: "mariadb-dump: Got error: 2013\n", want: "Got error: 2013",
+		},
+		{
+			name: "rows of the target cannot be read", host: "takeover-mariadb-0.takeover-mariadb-internal.default.svc",
+			file: "dump.fail", content: "mariadb-dump: Got error: 2013\n", want: "Got error: 2013",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			f := target("0\n")
+			if f[tc.host] == nil {
+				f[tc.host] = map[string]string{}
+			}
+			f[tc.host][tc.file] = tc.content
+			run := runMoveScript(t, databaseMoveCatchupScript, moveScriptEnv("Replication"), f, moveChannelRow)
+			g.Expect(run.exit).NotTo(BeZero(), run.output)
+			g.Expect(run.output).To(ContainSubstring(tc.want))
+			g.Expect(run.argv).NotTo(ContainSubstring("STOP SLAVE"), "the channel stays")
+		})
+	}
 	t.Run("channel error", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		run := runMoveScript(t, databaseMoveCatchupScript, moveScriptEnv("Replication"), target("0\n"),
@@ -861,6 +987,30 @@ func TestDatabaseMoveCatchupScript(t *testing.T) {
 			"runs without the options of a move target (server_id=4201 log_bin=0 log_slave_updates=0)"))
 		g.Expect(run.argv).NotTo(ContainSubstring("MASTER_GTID_WAIT"))
 	})
+	for _, tc := range []struct {
+		name, file, content, want string
+	}{
+		{
+			name: "source node outside the primary component", file: "source-position.fail",
+			content: "ERROR 1205 (HY000) at line 1: Lock wait timeout exceeded\n",
+			want:    "FAIL: the source db.brownfield:3307 gives no current position; the catch-up cannot be proven",
+		},
+		{
+			name: "source without a binary log position", file: "source-position", content: "\n",
+			want: "FAIL: the source db.brownfield:3307 reports no binary log position; the catch-up cannot be proven",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			f := target("0\n")
+			f["db.brownfield"] = map[string]string{tc.file: tc.content}
+			run := runMoveScript(t, databaseMoveCatchupScript, moveScriptEnv("Replication"), f, moveChannelRow)
+			g.Expect(run.exit).To(Equal(1), run.output)
+			g.Expect(failLines(run.output)).To(ConsistOf(tc.want))
+			g.Expect(run.argv).NotTo(ContainSubstring("MASTER_GTID_WAIT"))
+			g.Expect(run.argv).NotTo(ContainSubstring("STOP SLAVE"))
+		})
+	}
 	for _, tc := range []struct {
 		name, pod string
 	}{

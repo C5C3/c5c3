@@ -635,7 +635,7 @@ under `services.keystone.adoption.databaseMove`.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `method` | `string` (`Replication` \| `DumpRestore`) | Yes | none | How the data reaches the managed MariaDB. `Replication` seeds the target with a dump, replicates from the source through a GTID channel and freezes the source only for the catch-up. `DumpRestore` freezes the source for the whole copy, a dump piped into the target, and needs no binlog option on the source. Immutable while the block exists (webhook). |
-| `cutover` | `string` (`Hold` \| `Proceed`) | No | `Hold` | `Hold` prepares the move and waits at `ReadyForCutover`. `Proceed` freezes the source, completes the copy and switches the Keystone child to the managed MariaDB. A return to `Hold` before the switch unfreezes the source, and after a catch-up of `Replication` that ended seeds the target again, since the catch-up may have removed the channel; once `status.adoption.databaseMove.switchedAt` is set, `cutover` cannot return to `Hold` (webhook). |
+| `cutover` | `string` (`Hold` \| `Proceed`) | No | `Hold` | `Hold` prepares the move and waits at `ReadyForCutover`. `Proceed` freezes the source, completes the copy and switches the Keystone child to the managed MariaDB. A return to `Hold` before the switch unfreezes the source. It ends a catch-up of `Replication` that still runs, and once a catch-up ran it seeds the target again, since the catch-up may have removed the channel; once `status.adoption.databaseMove.switchedAt` is set, `cutover` cannot return to `Hold` (webhook). |
 | `source` | [`KeystoneDatabaseMoveSourceSpec`](#keystonedatabasemovesourcespec) | Yes | none | The existing database, as it left `spec.infrastructure.database` in the declaring update, and the account that freezes it. Immutable while the block exists (webhook). |
 
 ### KeystoneDatabaseMoveSourceSpec
@@ -676,8 +676,8 @@ spec changes, reported on [`DatabaseMoveReady`](#databasemoveready):
    `Replication`, the seed and the channel check. `DatabaseMoveReady` turns
    `True/ReadyForCutover`.
 3. **Cut over.** `cutover: Proceed` freezes the source. `Replication` checks
-   the channel, waits for the target to catch up and removes the channel;
-   `DumpRestore` copies the frozen database. The reconciler then records
+   the channel, waits for the target to catch up, compares its rows with the
+   source and removes the channel; `DumpRestore` copies the frozen database. The reconciler then records
    `status.adoption.databaseMove.switchedAt`, where going back ends.
 4. **Switch.** The Keystone child moves to `clusterRef`. The keystone-operator
    provisions the database objects, runs its schema check on the new route and
@@ -723,6 +723,30 @@ spec:
             adminSecretRef:
               name: keystone-db-move
 ```
+
+**A Galera source.** `source.host` and `source.port` must lead to one node of
+the cluster at a time: Keystone writes there and the channel of `Replication`
+reads the binary log there. An address in front of the nodes, such as a TCP
+listener of a load balancer, has to send every connection to the same node. It
+ends the open connections to a node that failed its health check, and it does
+not return to a former node by itself. Otherwise Keystone and the channel can
+end up on different nodes. List the address of each node in `source.nodes`.
+
+A node that left its cluster keeps its binary log connections. The channel then
+shows two running threads and no lag while it misses the writes of the other
+nodes. `channel-check` and `catchup` therefore read the source position with
+`wsrep_sync_wait`: a node that lags behind first applies what its cluster
+committed, and a node outside the primary component refuses the read. The
+[guide for Kolla-Ansible](../../guides/keystone/migrate-kolla-ansible-keystone.md)
+shows a listener for HAProxy.
+
+A channel that goes on from another node can skip transactions without an error.
+A transaction that a node logs for itself alone, such as a schema change under
+`wsrep_osu_method=RSU`, takes numbers the other nodes give to transactions of the
+cluster, and `MASTER_GTID_WAIT` compares numbers alone. `catchup` therefore also
+compares the rows of every table with the frozen source and fails when they
+differ. It reads both databases in full, which adds to the time writes are
+refused.
 
 **Go back before the switch.** While `cutover` is `Hold`, one update returns
 `spec.infrastructure.database` to the `host`, `port` and `secretRef` of the
@@ -3378,7 +3402,7 @@ it after a return to the source and after the block is removed.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `targetCluster` | `string` | No | The managed MariaDB the move copies into, recorded on the pass that first sees the block. A return to the source removes the channel on this MariaDB. |
-| `seededAt` | `*metav1.Time` | No | The time the copy completed: the seed of `Replication`, or the dump and restore of `DumpRestore` during the cutover. A return of a `DumpRestore` move to `Hold` clears it, and so does the unfreeze of a `Replication` move after a catch-up that ended. |
+| `seededAt` | `*metav1.Time` | No | The time the copy completed: the seed of `Replication`, or the dump and restore of `DumpRestore` during the cutover. A return of a `DumpRestore` move to `Hold` clears it, and so does the unfreeze of a `Replication` move once a catch-up ran. |
 | `sourceFrozenAt` | `*metav1.Time` | No | The time the cutover started the freeze of the source. Written before the `freeze` Job exists, and cleared once the source is unfrozen again. |
 | `switchedAt` | `*metav1.Time` | No | The time the copy was verified and the Keystone child was pointed at the managed MariaDB. From here on the move cannot go back. |
 | `completedAt` | `*metav1.Time` | No | The time the Keystone child turned Ready on the managed MariaDB. |
@@ -5100,10 +5124,10 @@ names the Jobs and the requeue intervals.
 | `False` | `PrerequisitesCheckFailed` | The prerequisites check failed. The message names the Job and the `kubectl logs` command; each `FAIL:` line of the log names a node and a finding. The check runs again after 1 minute. |
 | `False` | `SeedInProgress` | The seed copies the database into the target, or the first channel check after it runs. |
 | `False` | `SeedFailed` | The seed failed. The message names the Job. |
-| `False` | `ReplicationNotHealthy` | `Replication`: the channel check failed. No freeze runs from this state. |
+| `False` | `ReplicationNotHealthy` | `Replication`: the channel check failed. The `FAIL:` line in the log of its Job names the cause: the channel itself, a source that gives no current position, or a target that did not reach that position within 30 s. The last two are what a source node that left its Galera cluster causes. No freeze runs from this state. When it stays with a healthy source, go back before the switch and declare the move again, which repeats the seed. |
 | `True` | `ReadyForCutover` | The move waits for `cutover: Proceed`. For `Replication` the channel check runs again every 5 minutes. |
 | `False` | `FreezeInProgress` | The source is frozen, or after a return to `Hold` unfrozen, or a freeze undone at `Hold` ends before a new one. |
-| `False` | `CatchUpInProgress` | `Replication`: the target catches up and the channel is removed. `DumpRestore`: the frozen source is copied. |
+| `False` | `CatchUpInProgress` | `Replication`: the target catches up, its rows are compared with the source and the channel is removed. `DumpRestore`: the frozen source is copied. |
 | `False` | `CutoverFailed` | A cutover Job failed. The source is unfrozen, and no cutover Job runs until `cutover` was `Hold`. |
 | `False` | `SwitchingKeystone` | `switchedAt` is set, and the Keystone child is not `Ready` on the target yet. |
 | `True` | `Completed` | `completedAt` is set. The block can be removed. |
