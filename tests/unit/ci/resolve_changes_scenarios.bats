@@ -648,8 +648,10 @@ ALL_UPGRADE_JOBS='{"operator":["horizon+glance+placement+cinder","barbican","ovn
 
 # expect_night — the outputs of a scheduled or dispatched run: the chaos legs,
 # the random chaos run, the brownfield Kolla job, the DumpRestore leg of the
-# External-mode suite and the image build they load, nothing else.
+# External-mode suite and the image build they load, nothing else. The
+# brownfield Kolla job deploys one controller.
 expect_night() {
+  expect kolla-controllers 1
   expect_all true e2e-chaos e2e-chaos-random e2e-brownfield-kolla \
     e2e-external-keystone-dumprestore build-e2e-images
   expect noop false
@@ -671,6 +673,32 @@ expect_night() {
 
   scenario "a dispatched run" refs/heads/main EVENT_NAME=workflow_dispatch
   expect_night
+
+  scenario "a dispatched run with the default distribution" refs/heads/main \
+    EVENT_NAME=workflow_dispatch DISTRIBUTION=nightly
+  expect_night
+}
+
+@test "a dispatched Kolla rehearsal runs the brownfield Kolla job alone" {
+  local name args
+  while IFS='|' read -r name args; do
+    # shellcheck disable=SC2086 # deliberate: split the assignments
+    scenario "$name" refs/heads/some-branch EVENT_NAME=workflow_dispatch \
+      DISTRIBUTION=kolla-rehearsal $args
+    expect kolla-controllers 3
+    expect_all true e2e-brownfield-kolla build-e2e-images
+    # shellcheck disable=SC2086 # deliberate: expand the job list
+    expect_all false ${EXPENSIVE/e2e-brownfield-kolla/} noop go docs helm openbao-render \
+      target-cluster-chart e2e-infra e2e-ovn-overlay e2e-nova-libvirt e2e-bgp-fabric \
+      e2e-operator-upgrade measure-sizing actionlint changed-tempest changed-proxy \
+      changed-ovn changed-libvirt has-e2e-operators
+    expect_all '[]' changed-operators changed-services tempest-services
+    expect test-targets "$SENTINEL_TARGETS"
+    expect_all "$SENTINEL_OPERATORS" e2e-operators e2e-operator-upgrade-operators
+  done <<'EOF'
+a rehearsal|
+a rehearsal with filters and ci:full|FILTER_go_common=true FILTER_tests_chaos=true PR_LABELS=["ci:full"]
+EOF
 }
 
 @test "the night ignores paths and labels" {
@@ -687,6 +715,10 @@ expect_night() {
 
   scenario "a scheduled run with a labeled action" refs/heads/main \
     EVENT_NAME=schedule EVENT_ACTION=labeled EVENT_LABEL=bug
+  expect_night
+
+  scenario "a scheduled run with the rehearsal's distribution" refs/heads/main \
+    EVENT_NAME=schedule DISTRIBUTION=kolla-rehearsal
   expect_night
 }
 
@@ -740,7 +772,7 @@ expect_night() {
   scenario "the emitted output set" refs/heads/main FILTER_glance=true
   local expected key
   expected="noop go docs helm openbao-render target-cluster-chart e2e-infra e2e-chaos e2e-chaos-random
-    e2e-brownfield-kolla
+    e2e-brownfield-kolla kolla-controllers
     e2e-prometheus e2e-controlplane e2e-controlplane-sso e2e-external-keystone
     e2e-external-keystone-dumprestore
     e2e-autoscaling e2e-multicluster e2e-orders-multicluster e2e-ovn-overlay e2e-nova-libvirt

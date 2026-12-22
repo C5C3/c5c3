@@ -6,18 +6,23 @@
 # Verify the brownfield Kolla job (#1951): the called workflow
 # .github/workflows/ci-e2e-brownfield-kolla.yaml and its caller in
 # .github/workflows/ci.yaml.
-#   - the called workflow: workflow_call with the input image-map, top-level
-#     permissions of contents: read and packages: read, the env of the
-#     External-mode workflow, and one job e2e-brownfield-kolla on self-hosted
-#     with a 120-minute wall, continue-on-error: true and an absolute
-#     KOLLA_OUT;
+#   - the called workflow: workflow_call with the inputs image-map and
+#     controllers, top-level permissions of contents: read and packages: read,
+#     the env of the External-mode workflow, and one job e2e-brownfield-kolla on
+#     self-hosted with a 120-minute wall, an absolute KOLLA_OUT, the number of
+#     controllers in KOLLA_CONTROLLERS, and continue-on-error unless there are
+#     three (#1953);
 #   - its 20 steps in order, steps 1 to 13 under no if: and steps 14 to 20
 #     under always(), the action pins of the External-mode workflow, and what
-#     each step runs; the Kolla-Ansible deployment after the kind cluster;
+#     each step runs; the Kolla-Ansible deployment after the kind cluster; a
+#     disk floor of 35 GiB with three controllers and of 20 with one;
 #   - every hack/ script a step runs is executable;
 #   - the caller: the needs, the if and the permissions of e2e-chaos-random,
 #     read on its own output of the changes job, the called workflow with the
-#     image map, and cleanup-e2e-tags waiting for it;
+#     image map and the number of controllers, and cleanup-e2e-tags waiting for
+#     it;
+#   - ci.yaml: the dispatch value kolla-rehearsal beside the default nightly,
+#     handed to the resolver through the environment;
 #   - job report-nightly-brownfield-kolla: after changes, build-e2e-images and
 #     e2e-brownfield-kolla, only on a scheduled run, on ubuntu-latest with a
 #     10-minute wall, contents: read, issues: write and actions: read, the
@@ -114,6 +119,16 @@ top_level_env() {
   awk '/^env:$/ { p = 1; next } p && /^[^ ]/ { exit } p && /^  [A-Z]/' "$1"
 }
 
+# input_fields <file> <input> — Echo the type, required, options and default
+# lines of the workflow input.
+input_fields() {
+  awk -v key="      $2:" '
+    $0 == key { p = 1; next }
+    p && /^([^ ]| ? ? ? ? ? ?[a-z])/ { exit }
+    p && /^        (type|required|options|default):/
+  ' "$1"
+}
+
 # permissions_of <file> <job> — Echo the entries of the job's permissions
 # block, from the part of the job ci.yaml holds.
 permissions_of() {
@@ -169,11 +184,13 @@ check_called_workflow() {
   local wf="$1" job
   assert_file_matches "the workflow is named E2E Brownfield Kolla" "$wf" '^name: E2E Brownfield Kolla$'
   assert_eq "it runs on workflow_call alone" "workflow_call" "$(workflow_triggers "$wf")"
-  assert_eq "its one input is image-map" "      image-map:" \
+  assert_eq "its inputs are image-map and controllers" "      image-map:
+      controllers:" \
     "$(awk '/^    inputs:$/ { p = 1; next } p && /^([^ ]|  [^ ])/ { exit } p && /^      [a-z]/' "$wf")"
-  assert_eq "a required string" "        type: string
-        required: true" \
-    "$(awk '/^      image-map:$/ { p = 1; next } p && /^([^ ]|      [a-z])/ { exit } p && /^        (type|required):/' "$wf")"
+  assert_eq "image-map is a required string" "        type: string
+        required: true" "$(input_fields "$wf" image-map)"
+  assert_eq "controllers is a string that defaults to one" "        type: string
+        default: \"1\"" "$(input_fields "$wf" controllers)"
   assert_eq "the top-level permissions are contents: read and packages: read" \
     "  contents: read
   packages: read" "$(top_level_permissions "$wf")"
@@ -185,10 +202,13 @@ check_called_workflow() {
   job="$(CI_YAML="$wf" job_block "$JOB")"
   assert_contains "it runs on self-hosted" "$job" "    runs-on: self-hosted"
   assert_contains "its wall is 120 minutes" "$job" "    timeout-minutes: 120"
-  assert_contains "it does not gate the run" "$job" "    continue-on-error: true"
+  assert_contains "it gates the run with three controllers alone" "$job" \
+    "    continue-on-error: \${{ inputs.controllers != '3' }}"
   assert_not_contains "it widens no permission of the top level" "$job" "    permissions:"
   assert_contains "KOLLA_OUT is absolute, under the workspace" "$job" \
     '      KOLLA_OUT: ${{ github.workspace }}/_output/brownfield-kolla'
+  assert_contains "KOLLA_CONTROLLERS is the input" "$job" \
+    '      KOLLA_CONTROLLERS: ${{ inputs.controllers }}'
 }
 
 check_steps() {
@@ -266,7 +286,8 @@ check_step_bodies() {
   done
   assert_eq "five images, no more" "5" "$(grep -c '^            \${{ env.IMAGE_PREFIX }}/' <<<"$step" | tr -d ' ')"
 
-  assert_eq "the disk floor is 20 GiB" '          DISK_SPACE_REQUIRED_GIB: "20"' \
+  assert_eq "the disk floor is 35 GiB with three controllers and 20 with one" \
+    "          DISK_SPACE_REQUIRED_GIB: \${{ inputs.controllers == '3' && '35' || '20' }}" \
     "$(step_env "$wf" "$JOB" "Secure disk space")"
   assert_contains "checked by ci-ensure-disk-space.sh" "$(CI_YAML="$wf" job_step "$JOB" "Secure disk space")" \
     "run: hack/ci-ensure-disk-space.sh"
@@ -362,10 +383,26 @@ check_caller() {
     "    uses: ./.github/workflows/ci-e2e-brownfield-kolla.yaml"
   assert_contains "with the image map of the image build" "$job" \
     '      image-map: ${{ needs.build-e2e-images.outputs.image-map }}'
+  assert_contains "and the number of controllers the resolver chose" "$job" \
+    '      controllers: ${{ needs.changes.outputs.kolla-controllers }}'
   assert_contains "the changes job puts out the flag" "$(CI_YAML="$wf" job_block changes)" \
     '      e2e-brownfield-kolla: ${{ steps.result.outputs.e2e-brownfield-kolla }}'
+  assert_contains "and the number of controllers" "$(CI_YAML="$wf" job_block changes)" \
+    '      kolla-controllers: ${{ steps.result.outputs.kolla-controllers }}'
   assert_contains "cleanup-e2e-tags waits for it" "$(CI_YAML="$wf" job_caller cleanup-e2e-tags)" \
     "e2e-external-keystone, e2e-external-keystone-dumprestore, e2e-brownfield-kolla, e2e-multicluster"
+}
+
+# The value reaches the resolver through env:, never inside a run: script.
+check_dispatch() {
+  local wf="$1"
+  assert_eq "distribution offers the rehearsal and defaults to the night" \
+    "        type: choice
+        options: [nightly, candidate, stable, kolla-rehearsal]
+        default: nightly" "$(input_fields "$wf" distribution)"
+  assert_contains "the resolver reads the value from its environment" \
+    "$(step_env "$wf" changes "Resolve effective changes")" \
+    '          DISTRIBUTION: ${{ inputs.distribution }}'
 }
 
 check_report_job() {
@@ -452,6 +489,9 @@ check_listing_name() {
 
 @test "the caller in ci.yaml" {
   check_caller "$WORKFLOW"
+
+  echo "Test: the dispatch value kolla-rehearsal"
+  check_dispatch "$WORKFLOW"
 
   echo "Test: job $REPORT_JOB"
   check_report_job "$WORKFLOW"
