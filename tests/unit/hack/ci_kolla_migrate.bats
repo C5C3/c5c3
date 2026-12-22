@@ -19,12 +19,17 @@
 #   - stop-keystone and remove disable a unit before its container stops, and
 #     a second remove finds nothing to do;
 #   - persist leaves cobaltcore as the only server and waits for a token;
-#   - preflight returns the exit code of the report.
+#   - preflight returns the exit code of the report;
+#   - with three controllers every subcommand does its work on each one, checks
+#     each one, and names the one that differs; fail-writer and restore-writer
+#     follow the listener mariadb_move; and with one controller none of that
+#     happens.
 #
 # No test reaches a Docker daemon, systemd or the host's /etc. The fake docker
 # runs what the script sends to brownfield-kolla-host here, with /etc/kolla and
 # /opt/brownfield-kolla moved below $BATS_TEST_TMPDIR/target and the operator's
-# scripts taken from the repository. Behind it sit fakes of the containers
+# scripts taken from the repository. brownfield-kolla-host-2 and -3 have
+# target-2 and target-3 beside it. Behind it sit fakes of the containers
 # keystone, keystone_fernet, mariadb and haproxy, whose state is files.
 #
 # Usage: bin/bats tests/unit/hack/ci_kolla_migrate.bats
@@ -34,7 +39,7 @@ load '../../lib/bats/stubs'
 
 MIGRATE_SH="$PROJECT_ROOT/hack/ci-kolla-migrate.sh"
 KOLLA_SCRIPTS="$PROJECT_ROOT/tests/e2e-brownfield-kolla/kolla"
-SUBCOMMANDS="preflight prepare export-keys traffic traffic-back stop-keystone remove persist"
+SUBCOMMANDS="preflight prepare export-keys traffic traffic-back stop-keystone remove persist fail-writer restore-writer"
 ROOT_PASSWORD="r00tPwFromGenpwd"
 KEYSTONE_PASSWORD="k3yst0nePwFromGenpwd"
 ADMIN_PASSWORD="adm1nPwFromGenpwd"
@@ -58,35 +63,112 @@ MOVE_PASSWORD_VALUE="0123456789abcdef0123456789abcdef"
 #   sql         every statement the container mariadb got
 #   runtime     every command HAProxy's socket got
 #   reconfigure the tags of every kolla-ansible reconfigure
+#   other-cfg   exists when this controller renders another keystone.cfg
+#   push-stuck  exists when fernet-push.sh does not reach this controller
+#   cluster-status, local-state, cluster-size
+#               what the MariaDB of this controller reports, else Primary,
+#               Synced and 3
+# listener, beside the targets, names the one the listener mariadb_move leads
+# to, and stays-down exists while it finds no other.
 IFS= read -r -d '' FAKE_DOCKER <<'BODY' || true
-TARGET="${STUB_DIR%/stubs}/target"
+BASE="${STUB_DIR%/stubs}"
+# The target a call comes from: docker inside a target reaches its own daemon.
+TARGET="${FAKE_TARGET:-$BASE/target}"
 STATE="$TARGET/state"
 KOLLA="$TARGET/etc/kolla"
+
+# target_path <path>: a path of docker cp, with the directory of a target in
+# place of its name.
+target_path() {
+  case "$1" in
+    brownfield-kolla-host*:*)
+      local name="${1%%:*}"
+      echo "$BASE/target${name#brownfield-kolla-host}${1#*:}"
+      ;;
+    *) echo "$1" ;;
+  esac
+}
 
 no_container() {
   echo "Error response from daemon: No such container: $1" >&2
   exit 1
 }
 
-# reconfigure <tags>: what kolla-ansible reconfigure does to the two services.
+# reconfigure <tags>: what kolla-ansible reconfigure does to the two services
+# of every controller, from the configuration of the first.
 reconfigure() {
+  local config="$KOLLA/config" target state rendered
   echo "$1" >>"$STATE/reconfigure"
-  case ",$1," in
-    *,mariadb,*)
-      [ ! -f "$KOLLA/config/galera.cnf" ] ||
-        awk '$2 == "=" { print $1, $3 }' "$KOLLA/config/galera.cnf" >"$STATE/options"
+  for target in "$BASE"/target "$BASE"/target-[23]; do
+    [ -d "$target" ] || continue
+    state="$target/state"
+    rendered="$target/etc/kolla/haproxy/services.d"
+    case ",$1," in
+      *,mariadb,*)
+        [ ! -f "$config/galera.cnf" ] || awk '$2 == "=" { print $1, $3 }' "$config/galera.cnf" >"$state/options"
+        ;;
+    esac
+    case ",$1," in
+      *,loadbalancer,*)
+        [ ! -f "$config/haproxy-config/keystone.cfg" ] || cp "$config/haproxy-config/keystone.cfg" "$rendered/keystone.cfg"
+        [ ! -e "$state/other-cfg" ] || sed -i.bak 's/inter 2000/inter 9000/' "$rendered/keystone.cfg"
+        [ ! -d "$config/haproxy/services.d" ] || cp -R "$config/haproxy/services.d/." "$rendered/"
+        rm -f "$state/admin"
+        ! grep -q '^haproxy_socket_level_admin: "yes"$' "$KOLLA/globals.yml" || : >"$state/admin"
+        awk '$1 == "backend" { backend = $2 }
+          $1 == "server" && / disabled/ { print backend, $2, 0, 0, 1, 0, 0 }
+          $1 == "server" && !/ disabled/ { print backend, $2, 2, 3, 0, 1, 100 }' \
+          "$rendered/keystone.cfg" >"$state/servers"
+        ;;
+    esac
+  done
+}
+
+# move_client <client arguments>: the client of c5c3_move, with its statements in
+# $sql, at the listener or at a node of its own.
+move_client() {
+  local host="" port="" arg name node=""
+  for arg; do
+    case "$arg" in
+      -h*) host="${arg#-h}" ;;
+      -P*) port="${arg#-P}" ;;
+    esac
+  done
+  if [ "${MYSQL_PWD:-}" != 0123456789abcdef0123456789abcdef ]; then
+    echo "ERROR 1045 (28000): Access denied for user 'c5c3_move'@'198.18.0.10'" >&2
+    exit 1
+  fi
+  case "$host:$port" in
+    198.18.0.250:3307)
+      if [ -e "$BASE/target/etc/kolla/haproxy/services.d/mariadb-move.cfg" ]; then
+        node="$(cat "$BASE/listener" 2>/dev/null || echo target)"
+        if ! grep -q '^mariadb running$' "$BASE/$node/state/containers"; then
+          node=""
+          for name in target target-2 target-3; do
+            [ ! -e "$BASE/stays-down" ] || break
+            ! grep -q '^mariadb running$' "$BASE/$name/state/containers" || { node="$name"; break; }
+          done
+          [ -z "$node" ] || echo "$node" >"$BASE/listener"
+        fi
+      fi
       ;;
+    198.18.0.10:3306) node=target ;;
+    198.18.0.11:3306) node=target-2 ;;
+    198.18.0.12:3306) node=target-3 ;;
   esac
-  case ",$1," in
-    *,loadbalancer,*)
-      [ ! -f "$KOLLA/config/haproxy-config/keystone.cfg" ] ||
-        cp "$KOLLA/config/haproxy-config/keystone.cfg" "$KOLLA/haproxy/services.d/keystone.cfg"
-      rm -f "$STATE/admin"
-      ! grep -q '^haproxy_socket_level_admin: "yes"$' "$KOLLA/globals.yml" || : >"$STATE/admin"
-      awk '$1 == "backend" { backend = $2 }
-        $1 == "server" && / disabled/ { print backend, $2, 0, 0, 1, 0, 0 }
-        $1 == "server" && !/ disabled/ { print backend, $2, 2, 3, 0, 1, 100 }' \
-        "$KOLLA/haproxy/services.d/keystone.cfg" >"$STATE/servers"
+  if [ -z "$node" ] || ! grep -q '^mariadb running$' "$BASE/$node/state/containers"; then
+    echo "ERROR 2002 (HY000): Can't connect to server on '$host' (111)" >&2
+    exit 1
+  fi
+  node_state() { cat "$BASE/$node/state/$1" 2>/dev/null || echo "$2"; }
+  case "$sql" in
+    *@@hostname*)
+      echo "brownfield-kolla-host${node#target}"
+      printf 'wsrep_cluster_status\t%s\n' "$(node_state cluster-status Primary)"
+      ;;
+    *wsrep_local_state_comment*)
+      printf 'wsrep_cluster_size\t%s\n' "$(node_state cluster-size 3)"
+      printf 'wsrep_local_state_comment\t%s\n' "$(node_state local-state Synced)"
       ;;
   esac
 }
@@ -142,16 +224,31 @@ runtime() {
 case "$1" in
   inspect) echo 198.18.0.2; exit ;;
   cp)
-    from="${2/#brownfield-kolla-host:/$TARGET}"
-    to="${3/#brownfield-kolla-host:/$TARGET}"
+    from="$(target_path "$2")"
+    to="$(target_path "$3")"
+    # A - is a tar stream on stdout or stdin.
+    if [ "$to" = - ]; then
+      tar -C "$(dirname "$from")" -cf - "$(basename "$from")"
+      exit
+    elif [ "$from" = - ]; then
+      tar -C "$to" -xpf -
+      exit
+    fi
     mkdir -p "$(dirname "$to")" && cp -Rp "$from" "$to"
     exit
     ;;
   ps)
     case "$*" in
       *'{{.State}}'*) cat "$STATE/containers" ;;
-      *) sed 's/ .*//' "$STATE/containers" ;;
+      'ps -a '*) sed 's/ .*//' "$STATE/containers" ;;
+      *) sed -n 's/ running$//p' "$STATE/containers" ;;
     esac
+    exit
+    ;;
+  kill)
+    grep -q "^$4 running$" "$STATE/containers" || no_container "$4"
+    sed "s/^$4 running\$/$4 exited/" "$STATE/containers" >"$STATE/containers.new"
+    mv "$STATE/containers.new" "$STATE/containers"
     exit
     ;;
   stop | rm)
@@ -170,6 +267,7 @@ case "$1" in
   volume)
     case "$2" in
       ls) cat "$STATE/volumes" ;;
+      inspect) echo "$STATE/fernet" ;;
       rm)
         grep -vx "$3" "$STATE/volumes" >"$STATE/volumes.new"
         mv "$STATE/volumes.new" "$STATE/volumes"
@@ -208,7 +306,16 @@ done
 container="$1"
 shift
 
-if [ "$container" = brownfield-kolla-host ]; then
+case "$container" in
+  brownfield-kolla-host*)
+    TARGET="$BASE/target${container#brownfield-kolla-host}"
+    export FAKE_TARGET="$TARGET"
+    KOLLA="$TARGET/etc/kolla"
+    [ -d "$TARGET" ] || no_container "$container"
+    container=
+    ;;
+esac
+if [ -z "$container" ]; then
   case "$*" in
     *' kolla-ansible reconfigure --tags '*)
       while [ "$1" != --tags ]; do shift; done
@@ -239,11 +346,18 @@ grep -q "^$container running$" "$STATE/containers" || no_container "$container"
 case "$container $1" in
   'keystone ls') ls -1 "$STATE/fernet" ;;
   'keystone cat') cat "$STATE/fernet/${2##*/}" ;;
+  'keystone sh') cd "$STATE/fernet" && sha256sum [0-9]* ;;
   'keystone_fernet /usr/bin/fernet-rotate.sh')
     [ -e "$STATE/rotation-stuck" ] || echo "rotated-key-content" >"$STATE/fernet/$(ls "$STATE/fernet" | grep -c '^[0-9]')"
+    for other in "$BASE"/target-[23]; do
+      [ ! -d "$other" ] || [ -e "$other/state/push-stuck" ] || cp "$STATE/fernet/"* "$other/state/fernet/"
+    done
     ;;
   'mariadb mariadb')
     sql="$(cat)"
+    case "$*" in
+      *' -h'*) move_client "$@"; exit ;;
+    esac
     printf '%s\n' "$sql" >>"$STATE/sql"
     if [ "${MYSQL_PWD:-}" != r00tPwFromGenpwd ]; then
       echo "ERROR 1045 (28000): Access denied for user 'root'@'localhost'" >&2
@@ -322,8 +436,8 @@ setup() {
   # while the script waits, and one that failed its last check stays down. A
   # server also loses its last session. The session watch sleeps 30 seconds, and only the
   # servers in service get sessions meanwhile.
-  stub_on sleep '*' --exec 'state="${STUB_DIR%/stubs}/target/state"
-    [ -f "$state/servers" ] || exit 0
+  stub_on sleep '*' --exec 'for state in "${STUB_DIR%/stubs}"/target*/state; do
+    [ -f "$state/servers" ] || continue
     awk -v seconds="$1" -v sick="$([ -e "$state/sick" ] && echo 1)" \
       -v idle="$([ -e "$state/idle" ] && echo 1)" -v leak="$([ -e "$state/leak" ] && echo 1)" \
       -v busy="$([ -e "$state/busy" ] && echo 1)" '\''
@@ -332,9 +446,13 @@ setup() {
       seconds == 30 && $5 == 0 && !idle { $6 = 1; $7 += 12 }
       seconds == 30 && $5 != 0 && leak { $7 += 2 }
       { print }'\'' "$state/servers" >"$state/servers.new"
-    mv "$state/servers.new" "$state/servers"'
+    mv "$state/servers.new" "$state/servers"
+  done'
   stub_on systemctl '*'
-  stub_on systemctl 'cat *' --exec '[ -e "${STUB_DIR%/stubs}/target/etc/systemd/system/$2" ]'
+  stub_on systemctl 'cat *' --exec '[ -e "$FAKE_TARGET/etc/systemd/system/$2" ]'
+  stub_on systemctl 'start kolla-mariadb-container.service' --exec '
+    sed "s/^mariadb .*/mariadb running/" "$FAKE_TARGET/state/containers" >"$FAKE_TARGET/state/containers.new"
+    mv "$FAKE_TARGET/state/containers.new" "$FAKE_TARGET/state/containers"'
   stub_on openssl 'rand -hex 16' --out "$MOVE_PASSWORD_VALUE"
   stub_on python3 '*' --rc 97 --err 'tripwire: python3'
   stub_on python3 '-c *urllib.request* http*'
@@ -357,6 +475,28 @@ run_migrate() {
 # the fake /etc/kolla.
 run_override() {
   run with_stubs env KOLLA_CONFIG_DIR="$KOLLA" "$@" bash "$KOLLA_SCRIPTS/haproxy-override.sh"
+}
+
+# three_controllers — Add the second and the third controller. They have what
+# Kolla-Ansible renders and runs, and not what it keeps on the deployment host.
+three_controllers() {
+  local n
+  for n in 2 3; do
+    cp -Rp "$TARGET" "$TARGET-$n"
+    rm -f "${TARGET:?}-$n/etc/kolla/admin-openrc.sh" "${TARGET:?}-$n/etc/kolla/globals.yml" \
+      "${TARGET:?}-$n/etc/kolla/passwords.yml"
+  done
+  echo 'KOLLA_CONTROLLERS=3' >>"$KOLLA_WORK/target.env"
+}
+
+# failed_writer — Bring three controllers to the state prepare and fail-writer
+# leave, and forget the calls they took.
+failed_writer() {
+  three_controllers
+  prepared
+  run_migrate fail-writer
+  assert_eq "fail-writer exits 0" "0" "$status"
+  stub_calls_clear
 }
 
 # server_rows — "<backend> <server> <op state> <check result> <admin state>" of
@@ -394,8 +534,11 @@ prepared() {
   assert_eq "prepare exits 0" "0" "$status"
   : >"$STUB_DIR/calls.log"
   : >"$STUB_DIR/calls/docker"
-  : >"$STATE/runtime"
   : >"$STATE/reconfigure"
+  local state
+  for state in "$TARGET"*/state; do
+    : >"$state/runtime"
+  done
 }
 
 # ---------------------------------------------------------------------------
@@ -1109,4 +1252,654 @@ server cobaltcore 198.18.0.2:30500 check fastinter 500 inter 3000 rise 3 fall 4"
   assert_eq "exits 1" "1" "$status"
   assert_contains "and names the backend" "$(error_lines)" "in the override has no server cobaltcore"
   assert_eq "no reconfigure runs" "" "$(cat "$STATE/reconfigure")"
+}
+
+# ---------------------------------------------------------------------------
+# One controller and three
+# ---------------------------------------------------------------------------
+
+@test "a target.env with any number of controllers but 1 and 3 exits 2 before any docker call" {
+  local n
+  for n in 0 2 4 three ""; do
+    printf 'KOLLA_VIP=198.18.0.250\nKOLLA_CONTROLLERS=%s\n' "$n" \
+      >"$KOLLA_WORK/target.env"
+    run_migrate prepare
+    assert_eq "'$n' exits 2" "2" "$status"
+    assert_eq "'$n': the message names the file and the two numbers" \
+      "ERROR: $KOLLA_WORK/target.env has KOLLA_CONTROLLERS '$n', want 1 or 3" "$output"
+  done
+  assert_eq "nothing is called" "" "$(stub_calls)"
+}
+
+@test "one controller gets no listener and no interruption, with and without KOLLA_CONTROLLERS=1" {
+  local calls sub
+  for sub in preflight prepare export-keys traffic traffic-back stop-keystone remove persist; do
+    run_migrate "$sub"
+    assert_eq "$sub exits 0" "0" "$status"
+  done
+  assert_eq "no listener reaches /etc/kolla" "" "$(find "$KOLLA" -name 'mariadb-move*')"
+  assert_file_not_exists "$KOLLA_OUT/interruptions.tsv"
+  assert_eq "one bundle" "bundle" "$(ls "$KOLLA_OUT/preflight")"
+  assert_eq "one set of keys" "fernet-keys keystone-db move-admin target.env" "$(ls "$KOLLA_WORK" | paste -sd' ' -)"
+  calls="$(stub_calls docker)"
+  assert_not_contains "no call names another controller" "$calls" "brownfield-kolla-host-"
+  assert_not_contains "no key is summed" "$calls" "sha256sum"
+  assert_contains "the target compares its own two files" "$calls" \
+    "exec brownfield-kolla-host diff -u /etc/kolla/config/haproxy-config/keystone.cfg /etc/kolla/haproxy/services.d/keystone.cfg"
+
+  # The count of one written out, and the variable of the job, change nothing.
+  rm -rf "${TARGET:?}" "${KOLLA_WORK:?}" "${KOLLA_OUT:?}"
+  setup
+  stub_calls_clear
+  echo 'KOLLA_CONTROLLERS=1' >>"$KOLLA_WORK/target.env"
+  for sub in preflight prepare export-keys traffic traffic-back stop-keystone remove persist; do
+    KOLLA_CONTROLLERS=3 run_migrate "$sub"
+    assert_eq "$sub exits 0 again" "0" "$status"
+  done
+  assert_eq "the same docker calls" "$calls" "$(stub_calls docker)"
+}
+
+@test "fail-writer and restore-writer exit 2 with one controller, before any docker call" {
+  local sub
+  for sub in fail-writer restore-writer; do
+    run_migrate "$sub"
+    assert_eq "$sub exits 2" "2" "$status"
+    assert_eq "$sub says why" "ERROR: $sub needs three controllers, and $KOLLA_WORK/target.env names one" "$output"
+  done
+  assert_eq "nothing is called" "" "$(stub_calls)"
+}
+
+@test "three controllers: preflight hands three bundles to one report and leaves no admin-openrc.sh" {
+  three_controllers
+  run_migrate preflight
+  assert_eq "exits 0" "0" "$status"
+  assert_contains "the report gets the three" "$(stub_calls python3)" \
+    "report --release 2026.1 --out $KOLLA_OUT/preflight/report $KOLLA_OUT/preflight/bundle $KOLLA_OUT/preflight/bundle-2 $KOLLA_OUT/preflight/bundle-3"
+  assert_eq "one report" "1" "$(stub_calls python3 | grep -c 'preflight.py report')"
+  assert_file_exists "$KOLLA_OUT/preflight/bundle-2/facts.json"
+  assert_file_exists "$KOLLA_OUT/preflight/bundle-3/facts.json"
+  assert_file_exists "$KOLLA/admin-openrc.sh"
+  assert_file_not_exists "$TARGET-2/etc/kolla/admin-openrc.sh"
+  assert_file_not_exists "$TARGET-3/etc/kolla/admin-openrc.sh"
+  assert_not_contains "no password is printed" "$output" "$ADMIN_PASSWORD"
+  assert_eq "nor on a command line" "" "$(grep -F "$ADMIN_PASSWORD" "$STUB_DIR/calls.log" || true)"
+}
+
+@test "three controllers: preflight stops when admin-openrc.sh does not reach one" {
+  three_controllers
+  stub_on docker 'cp - brownfield-kolla-host-3:*' --exec 'cat >/dev/null; exit 1'
+  run_migrate preflight
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "it names the controller" \
+    "ERROR: admin-openrc.sh did not reach brownfield-kolla-host-3" "$(error_lines)"
+  assert_eq "nothing is collected" "" "$(stub_calls_matching 'preflight.py collect')"
+  assert_file_not_exists "$TARGET-2/etc/kolla/admin-openrc.sh"
+}
+
+@test "three controllers: a collect that fails on one leaves no admin-openrc.sh either" {
+  local n
+  three_controllers
+  for n in 2 3; do
+    stub_on python3 '*keystone-preflight.py collect *' --exec '[ "${FAKE_TARGET##*-}" = '"$n"' ] || {
+        while [ "$1" != --out ]; do shift; done
+        mkdir -p "$2"; echo "{}" >"$2/facts.json"; exit; }
+      [ -e "$FAKE_TARGET/etc/kolla/admin-openrc.sh" ] || echo "no admin-openrc.sh" >&2
+      echo "ERROR: OS_AUTH_URL is not set" >&2
+      exit 2'
+    run_migrate preflight
+    assert_eq "controller $n: exits 1" "1" "$status"
+    assert_eq "controller $n: with the line of collect" "ERROR: OS_AUTH_URL is not set" "$(error_lines)"
+    assert_not_contains "controller $n: it had the file" "$output" "no admin-openrc.sh"
+    assert_file_not_exists "$TARGET-2/etc/kolla/admin-openrc.sh"
+    assert_file_not_exists "$TARGET-3/etc/kolla/admin-openrc.sh"
+  done
+  assert_eq "no report runs" "" "$(stub_calls_matching 'preflight.py report')"
+}
+
+@test "three controllers: preflight warns about an admin-openrc.sh it cannot remove and cleans the next one" {
+  three_controllers
+  stub_on docker 'exec brownfield-kolla-host-2 rm -f /etc/kolla/admin-openrc.sh' --rc 1
+  run_migrate preflight
+  assert_eq "keeps the exit code of the report" "0" "$status"
+  assert_contains "names the controller" "$output" "WARNING: admin-openrc.sh is still on brownfield-kolla-host-2"
+  assert_file_not_exists "$TARGET-3/etc/kolla/admin-openrc.sh"
+}
+
+@test "three controllers: prepare installs the listener with its one reconfigure and checks each controller" {
+  local n rendered
+  three_controllers
+  rm -f "${STATE:?}/fernet/2" "${TARGET:?}-2/state/fernet/2" "${TARGET:?}-3/state/fernet/2"
+  run_migrate prepare
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "one reconfigure for both services" "mariadb,loadbalancer" "$(cat "$STATE/reconfigure")"
+  assert_contains "with the inventory of the three" "$(stub_calls docker)" \
+    "kolla-ansible reconfigure --tags mariadb,loadbalancer -i /etc/kolla/multinode"
+  assert_before "the listener is there before it" \
+    "$(call_line 'cp /opt/brownfield-kolla/kolla/mariadb-move.cfg /etc/kolla/config/haproxy/services.d/mariadb-move.cfg$')" \
+    "$(call_line 'kolla-ansible reconfigure ')"
+  assert_eq "it is the file of the guide" "$(cat "$KOLLA_SCRIPTS/mariadb-move.cfg")" \
+    "$(cat "$KOLLA/config/haproxy/services.d/mariadb-move.cfg")"
+  for n in "" -2 -3; do
+    rendered="$TARGET$n/etc/kolla/haproxy/services.d/keystone.cfg"
+    assert_eq "controller $n: cobaltcore is in both backends" "2" "$(grep -c 'server cobaltcore' "$rendered")"
+    assert_contains "controller $n: its HAProxy answers" "$output" \
+      "HAProxy 2.8.16 answers on its socket on brownfield-kolla-host$n"
+  done
+  assert_eq "the account is created once" "1" "$(cat "$TARGET"*/state/sql | grep -c '^CREATE USER')"
+  assert_contains "the listener is asked" "$output" \
+    "The listener at 198.18.0.250:3307 answers with wsrep_cluster_status Primary"
+  assert_contains "as c5c3_move, without TLS" "$(stub_calls docker)" \
+    "exec -i -e MYSQL_PWD mariadb mariadb -h198.18.0.250 -P3307 -uc5c3_move --skip-ssl"
+  assert_eq "one rotation" "1" "$(stub_calls_matching 'docker exec -e PATH=.* keystone_fernet /usr/bin/fernet-rotate.sh$' | grep -vc 'brownfield-kolla-host')"
+  assert_contains "the keys are compared" "$output" "Every controller has the same three Fernet keys"
+  assert_not_contains "and neither they nor their sums are printed" "$output" "fernet-key-content"
+  assert_not_contains "no sum" "$output" "$(sha256sum "$STATE/fernet/0" | cut -d' ' -f1)"
+  for n in "$ROOT_PASSWORD" "$KEYSTONE_PASSWORD" "$ADMIN_PASSWORD" "$MOVE_PASSWORD_VALUE"; do
+    assert_not_contains "the output has no password" "$output" "$n"
+    assert_eq "no command line has one" "" "$(grep -F "$n" "$STUB_DIR/calls.log" || true)"
+  done
+}
+
+@test "three controllers: prepare names the controller that renders another keystone.cfg" {
+  local n
+  three_controllers
+  for n in "" -2 -3; do
+    # The override of the run before came from what the first controller rendered.
+    rendered_keystone_cfg >"$KOLLA/haproxy/services.d/keystone.cfg"
+    : >"$TARGET$n/state/other-cfg"
+    run_migrate prepare
+    assert_eq "controller $n: exits 1" "1" "$status"
+    assert_eq "controller $n: is named" \
+      "ERROR: the rendered keystone.cfg differs from the override on brownfield-kolla-host$n" "$(error_lines)"
+    rm -f "${TARGET:?}$n/state/other-cfg"
+  done
+}
+
+@test "three controllers: prepare fails when the listener has no node in the primary component" {
+  three_controllers
+  echo non-Primary >"$STATE/cluster-status"
+  run_migrate prepare
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "and names the controller" \
+    "ERROR: the listener at 198.18.0.250:3307 has no node with wsrep_cluster_status Primary within 60 s: it answers 'brownfield-kolla-host non-Primary'" \
+    "$(error_lines)"
+  stub_on docker '*exec -i -e MYSQL_PWD mariadb mariadb -h198.18.0.250 *' --rc 1 \
+    --err "ERROR 2002 (HY000): Can't connect to server on '198.18.0.250' (111)"
+  run_migrate prepare
+  assert_eq "no answer: exits 1" "1" "$status"
+  assert_contains "no answer: with the error of the client" "$(error_lines)" \
+    "within 60 s: ERROR 2002 (HY000): Can't connect to server on '198.18.0.250' (111)"
+}
+
+@test "three controllers: prepare names the controller whose Fernet keys differ after the rotation" {
+  local n
+  three_controllers
+  rm -f "${STATE:?}/fernet/2" "${TARGET:?}-2/state/fernet/2" "${TARGET:?}-3/state/fernet/2"
+  : >"$TARGET-3/state/push-stuck"
+  run_migrate prepare
+  assert_eq "a push that fails: exits 1" "1" "$status"
+  assert_eq "a push that fails: the count and the controller" \
+    "ERROR: brownfield-kolla-host-3 has 2 Fernet keys, want 3" "$(error_lines)"
+  echo "another key" >"$TARGET-3/state/fernet/2"
+  run_migrate prepare
+  assert_eq "another key: exits 1" "1" "$status"
+  assert_eq "another key: the controller" \
+    "ERROR: the Fernet keys on brownfield-kolla-host-3 differ from those on brownfield-kolla-host" "$(error_lines)"
+  assert_not_contains "and prints none" "$output" "another key"
+}
+
+@test "three controllers: prepare and fail-writer append one line each to interruptions.tsv" {
+  local name start end
+  three_controllers
+  # The VIP answers one request, then fails twice: five in a row start again.
+  stub_on python3 '-c *KOLLA_ADMIN_PASSWORD* http*' --rc 1 --err 'HTTP 503' --times 2
+  stub_on python3 '-c *KOLLA_ADMIN_PASSWORD* http*' --times 1
+  run_migrate prepare
+  assert_eq "prepare exits 0" "0" "$status"
+  assert_eq "one line" "1" "$(grep -c '' "$KOLLA_OUT/interruptions.tsv")"
+  IFS="$(printf '\t')" read -r name start end <"$KOLLA_OUT/interruptions.tsv"
+  assert_eq "its name" "rolling-restart" "$name"
+  assert_eq "the end after the start" "1" "$((end > start))"
+  assert_eq "eight requests: one, two that fail, five in a row" "8" \
+    "$(stub_calls python3 | grep -c '^ http://198.18.0.250:5000/v3$')"
+  assert_eq "one second apart" "7" "$(stub_calls sleep | grep -cx 1)"
+
+  run_migrate fail-writer
+  assert_eq "fail-writer exits 0" "0" "$status"
+  assert_eq "a second line follows" "rolling-restart writer-failover" \
+    "$(cut -f1 "$KOLLA_OUT/interruptions.tsv" | paste -sd' ' -)"
+  assert_eq "every line has three fields" "" "$(awk -F '\t' 'NF != 3' "$KOLLA_OUT/interruptions.tsv")"
+}
+
+@test "three controllers: no five tokens in a row within 120 s exit 1 without a line" {
+  local sub
+  three_controllers
+  prepared
+  rm -f "${KOLLA_OUT:?}/interruptions.tsv"
+  stub_on python3 '-c *KOLLA_ADMIN_PASSWORD* http*' --exec 'n="$(cat "$STUB_DIR/state/tokens" 2>/dev/null || echo 0)"
+    echo $((n + 1)) >"$STUB_DIR/state/tokens"
+    [ $((n % 5)) -ne 4 ] || { echo "HTTP 503" >&2; exit 1; }'
+  for sub in prepare fail-writer; do
+    run_migrate "$sub"
+    assert_eq "$sub exits 1" "1" "$status"
+    assert_contains "$sub says so" "$(error_lines)" "ERROR: no 5 tokens in a row from http://198.18.0.250:5000/v3 within 120 s after"
+    assert_contains "$sub: with the last error" "$(error_lines)" ": HTTP 503"
+  done
+  assert_file_not_exists "$KOLLA_OUT/interruptions.tsv"
+}
+
+@test "three controllers: prepare and fail-writer need the admin password before they change anything" {
+  local sub
+  three_controllers
+  prepared
+  sed -i.bak '/^KOLLA_ADMIN_PASSWORD=/d' "$KOLLA_WORK/target.env"
+  for sub in prepare fail-writer; do
+    run_migrate "$sub"
+    assert_eq "$sub exits 2" "2" "$status"
+    assert_eq "$sub says why" "ERROR: $KOLLA_WORK/target.env holds no KOLLA_ADMIN_PASSWORD" "$output"
+  done
+  assert_eq "no reconfigure runs" "" "$(cat "$STATE/reconfigure")"
+  assert_eq "nothing is killed" "" "$(stub_calls_matching 'docker kill')"
+}
+
+@test "three controllers: export-keys brings three equal sets to the runner" {
+  local n
+  three_controllers
+  run_migrate export-keys
+  assert_eq "exits 0" "0" "$status"
+  for n in "" -2 -3; do
+    assert_eq "fernet-keys$n" "0 1 2" "$(ls "$KOLLA_WORK/fernet-keys$n" | paste -sd' ' -)"
+    assert_eq "fernet-keys$n is mode 700" "700" "$(mode "$KOLLA_WORK/fernet-keys$n")"
+    assert_eq "fernet-keys$n/0 is mode 600" "600" "$(mode "$KOLLA_WORK/fernet-keys$n/0")"
+    assert_contains "keystone_fernet has stopped on $n" "$(cat "$TARGET$n/state/containers")" "keystone_fernet exited"
+  done
+  assert_eq "each controller is exported once" "3" "$(stub_calls_matching ' bash /opt/.*/export-keys.sh ' | grep -c .)"
+  assert_not_contains "no key is printed" "$output" "fernet-key-content"
+}
+
+@test "three controllers: export-keys exports once more when the sets differ" {
+  three_controllers
+  # The rotation of the third controller pushes its keys after the first set was
+  # taken.
+  stub_on docker 'stop keystone_fernet' --exec 'base="${STUB_DIR%/stubs}"
+    sed "s/^keystone_fernet .*/keystone_fernet exited/" "$FAKE_TARGET/state/containers" >"$FAKE_TARGET/state/containers.new"
+    mv "$FAKE_TARGET/state/containers.new" "$FAKE_TARGET/state/containers"
+    [ "$FAKE_TARGET" = "$base/target-3" ] && [ ! -e "$base/rotated" ] || exit 0
+    : >"$base/rotated"
+    for t in target target-2 target-3; do echo rotated-key-content >"$base/$t/state/fernet/3"; done'
+  run_migrate export-keys
+  assert_eq "a second set that is equal exits 0" "0" "$status"
+  assert_contains "it says so" "$output" "The Fernet keys of the controllers differ; exporting them once more"
+  assert_eq "each controller is exported twice" "6" "$(stub_calls_matching ' bash /opt/.*/export-keys.sh ' | grep -c .)"
+  assert_eq "the runner has the keys of the rotation" "0 1 2 3" "$(ls "$KOLLA_WORK/fernet-keys" | paste -sd' ' -)"
+  assert_not_contains "no key is printed" "$output" "key-content"
+}
+
+@test "three controllers: export-keys fails when the second sets differ too" {
+  local n
+  three_controllers
+  for n in 2 3; do
+    echo "another-key-content" >"$TARGET-$n/state/fernet/1"
+    run_migrate export-keys
+    assert_eq "controller $n: exits 1" "1" "$status"
+    assert_eq "controller $n: with its message" "ERROR: the Fernet keys of the controllers differ" "$(error_lines)"
+    assert_not_contains "controller $n: no key is printed" "$output" "key-content"
+    cp "$STATE/fernet/1" "$TARGET-$n/state/fernet/1"
+  done
+  assert_eq "each run exports twice" "12" "$(stub_calls_matching ' bash /opt/.*/export-keys.sh ' | grep -c .)"
+}
+
+@test "three controllers: traffic adds up the sessions of the three HAProxies" {
+  local n
+  three_controllers
+  prepared
+  # The third controller holds the VIP.
+  : >"$STATE/idle"
+  : >"$TARGET-2/state/idle"
+  run_migrate traffic
+  assert_eq "sessions on one HAProxy alone exit 0" "0" "$status"
+  assert_contains "the watch saw cobaltcore grow" "$output" "cobaltcore: 12 new sessions in 30 s"
+  for n in "" -2 -3; do
+    assert_eq "controller $n: the old servers are in drain" "8 8 8" \
+      "$(awk '$1 ~ /^keystone_/ && $2 ~ /^ctl/ { print $5 }' "$TARGET$n/state/servers" | paste -sd' ' -)"
+  done
+  assert_eq "each controller reaches the NodePort first" "3" \
+    "$(stub_calls python3 | grep -c 'http://198.18.0.2:30500/healthcheck$')"
+  run_migrate traffic-back
+  assert_eq "traffic-back exits 0" "0" "$status"
+  assert_contains "and sees an old server grow" "$output" "ctl1: 12 new sessions in 30 s"
+
+  run_migrate traffic
+  : >"$TARGET-3/state/idle"
+  run_migrate traffic
+  assert_eq "no session on any HAProxy exits 1" "1" "$status"
+  assert_eq "and says so" "ERROR: cobaltcore took no session within 30 s" "$(error_lines)"
+}
+
+@test "three controllers: traffic fails when a Kolla-Ansible server on any of them takes a session" {
+  local n
+  for n in "" -2 -3; do
+    rm -rf "${TARGET:?}" "${TARGET:?}-2" "${TARGET:?}-3" "${KOLLA_WORK:?}"
+    setup
+    three_controllers
+    prepared
+    : >"$TARGET$n/state/leak"
+    run_migrate traffic
+    assert_eq "controller $n: exits 1" "1" "$status"
+    assert_eq "controller $n: names the server" "ERROR: ctl1 took 2 new sessions after the move" "$(error_lines)"
+  done
+}
+
+@test "three controllers: traffic names the controller the NodePort does not answer" {
+  three_controllers
+  prepared
+  stub_on python3 '-c *urllib.request* http*' --exec '[ "${FAKE_TARGET##*-}" != 2 ] || { echo "timed out" >&2; exit 1; }'
+  run_migrate traffic
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "with its name" \
+    "ERROR: http://198.18.0.2:30500/healthcheck does not answer the target within 60 s on brownfield-kolla-host-2: timed out" \
+    "$(error_lines)"
+  assert_eq "no HAProxy gets a command" "" "$(cat "$TARGET"*/state/runtime)"
+}
+
+@test "three controllers: stop-keystone and remove refuse while one runs keystone_fernet" {
+  local n sub before
+  three_controllers
+  run_migrate export-keys
+  for sub in stop-keystone remove; do
+    for n in "" -2 -3; do
+      sed -i.bak 's/^keystone_fernet .*/keystone_fernet running/' "$TARGET$n/state/containers"
+      rm -f "${TARGET:?}$n/state/containers.bak"
+      before="$(cat "$TARGET"*/state/containers "$TARGET"*/state/volumes)"
+      run_migrate "$sub"
+      assert_eq "$sub, controller $n: exits 1" "1" "$status"
+      assert_eq "$sub, controller $n: is named" \
+        "ERROR: the container keystone_fernet runs on brownfield-kolla-host$n; export-keys stops it" "$(error_lines)"
+      assert_eq "$sub, controller $n: no controller changed" "$before" \
+        "$(cat "$TARGET"*/state/containers "$TARGET"*/state/volumes)"
+      sed -i.bak 's/^keystone_fernet .*/keystone_fernet exited/' "$TARGET$n/state/containers"
+    done
+  done
+}
+
+@test "three controllers: stop-keystone and remove work on each one, and a second remove finds nothing" {
+  local n
+  three_controllers
+  run_migrate export-keys
+  run_migrate stop-keystone
+  assert_eq "stop-keystone exits 0" "0" "$status"
+  for n in "" -2 -3; do
+    assert_eq "controller $n: Keystone has exited" "keystone keystone_fernet keystone_ssh" \
+      "$(sed -n 's/ exited$//p' "$TARGET$n/state/containers" | paste -sd' ' -)"
+  done
+  run_migrate remove
+  assert_eq "remove exits 0" "0" "$status"
+  for n in "" -2 -3; do
+    assert_eq "controller $n: what it runs" "mariadb exited
+memcached exited
+haproxy running
+keepalived running
+proxysql running" "$(cat "$TARGET$n/state/containers")"
+    assert_eq "controller $n: the Fernet volume is gone" "mariadb" "$(cat "$TARGET$n/state/volumes")"
+  done
+  run_migrate remove
+  assert_eq "a second remove exits 0" "0" "$status"
+}
+
+@test "three controllers: remove deletes nothing when a key differs from the exported ones" {
+  local n
+  three_controllers
+  run_migrate export-keys
+  for n in "" -2 -3; do
+    echo "another-key-content" >"$TARGET$n/state/fernet/1"
+    run_migrate remove
+    assert_eq "controller $n: exits 1" "1" "$status"
+    assert_eq "controller $n: is named" \
+      "ERROR: the Fernet keys on brownfield-kolla-host$n differ from the exported ones" "$(error_lines)"
+    assert_not_contains "controller $n: no key is printed" "$output" "key-content"
+    echo "fernet-key-content-1" >"$TARGET$n/state/fernet/1"
+  done
+  assert_eq "no container and no volume goes" "" "$(stub_calls_matching 'docker (rm|volume rm) ')"
+  rm -rf "${KOLLA_WORK:?}/fernet-keys"
+  run_migrate remove
+  assert_eq "without the export: exits 1" "1" "$status"
+  assert_eq "without the export: says so" "ERROR: $KOLLA_WORK/fernet-keys holds no exported key" "$(error_lines)"
+}
+
+@test "three controllers: remove names the controller that keeps a part" {
+  three_controllers
+  run_migrate export-keys
+  stub_on docker 'exec brownfield-kolla-host-2 bash /opt/brownfield-kolla/kolla/remove-keystone.sh'
+  run_migrate remove
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "with its name" "ERROR: the container keystone is still there on brownfield-kolla-host-2" "$(error_lines)"
+}
+
+@test "three controllers: persist removes the listener from each one" {
+  three_controllers
+  prepared
+  assert_eq "prepare left it in two places on the first and one on the others" "4" \
+    "$(find "$TARGET"*/etc/kolla -name mariadb-move.cfg | grep -c .)"
+  run_migrate export-keys
+  run_migrate remove
+  run_migrate persist
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "no controller has it" "" "$(find "$TARGET"*/etc/kolla -name mariadb-move.cfg)"
+  assert_before "it goes before the reconfigure" "$(call_line ' rm -f .*mariadb-move.cfg$')" \
+    "$(call_line 'kolla-ansible reconfigure --tags loadbalancer ')"
+}
+
+@test "three controllers: persist names the one that still has a Keystone container" {
+  three_controllers
+  prepared
+  run_migrate export-keys
+  run_migrate remove
+  echo "keystone exited" >>"$TARGET-3/state/containers"
+  run_migrate persist
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "with its name" "ERROR: the target still has the containers keystone on brownfield-kolla-host-3" "$(error_lines)"
+}
+
+# ---------------------------------------------------------------------------
+# fail-writer and restore-writer
+# ---------------------------------------------------------------------------
+
+@test "fail-writer kills MariaDB where the listener leads and stops its unit" {
+  local n
+  for n in "" -2; do
+    rm -rf "${TARGET:?}" "${TARGET:?}-2" "${TARGET:?}-3" "${KOLLA_WORK:?}" "${KOLLA_OUT:?}"
+    setup
+    three_controllers
+    prepared
+    echo "target$n" >"$BATS_TEST_TMPDIR/listener"
+    stub_calls_clear
+    run_migrate fail-writer
+    assert_eq "controller $n: exits 0" "0" "$status"
+    assert_eq "controller $n: is killed, and no other" \
+      "docker exec brownfield-kolla-host$n docker kill -s KILL mariadb" \
+      "$(stub_calls_matching '^docker exec .* docker kill ')"
+    assert_before "controller $n: its unit stops after the kill" \
+      "$(call_line "^docker exec brownfield-kolla-host$n docker kill -s KILL mariadb\$")" \
+      "$(call_line "^docker exec brownfield-kolla-host$n systemctl stop kolla-mariadb-container.service\$")"
+    assert_eq "controller $n: its name is kept" "brownfield-kolla-host$n" "$(cat "$KOLLA_WORK/failed-writer")"
+    assert_eq "controller $n: the seconds are recorded" "1" \
+      "$(grep -c "^listener-failover	[0-9][0-9]*\$" "$KOLLA_OUT/migration.tsv")"
+    assert_eq "controller $n: the interruption is the last line" "writer-failover" \
+      "$(tail -n 1 "$KOLLA_OUT/interruptions.tsv" | cut -f1)"
+  done
+  assert_eq "no password is on a command line" "" "$(grep -F "$MOVE_PASSWORD_VALUE" "$STUB_DIR/calls.log" || true)"
+  assert_not_contains "nor in the output" "$output" "$MOVE_PASSWORD_VALUE"
+}
+
+@test "fail-writer kills nothing when the listener does not answer or leads nowhere" {
+  three_controllers
+  prepared
+  echo non-Primary >"$STATE/cluster-status"
+  run_migrate fail-writer
+  assert_eq "a node outside the primary component: exits 1" "1" "$status"
+  assert_eq "a node outside the primary component: is named" \
+    "ERROR: the listener at 198.18.0.250:3307 answers 'brownfield-kolla-host non-Primary', want Primary" "$(error_lines)"
+  rm -f "${TARGET:?}/etc/kolla/haproxy/services.d/mariadb-move.cfg"
+  run_migrate fail-writer
+  assert_eq "no listener: exits 1" "1" "$status"
+  assert_eq "no listener: says so" "ERROR: the listener at 198.18.0.250:3307 does not answer" "$(error_lines)"
+  stub_on docker '*exec -i -e MYSQL_PWD mariadb mariadb -h198.18.0.250 *' --out "db7
+wsrep_cluster_status$(printf '\t')Primary"
+  run_migrate fail-writer
+  assert_eq "another host: exits 1" "1" "$status"
+  assert_eq "another host: is named" \
+    "ERROR: the listener at 198.18.0.250:3307 leads to 'db7', which is no controller" "$(error_lines)"
+  assert_eq "nothing is killed" "" "$(stub_calls_matching 'docker kill')"
+  assert_file_not_exists "$KOLLA_WORK/failed-writer"
+}
+
+@test "fail-writer fails when no other controller answers within 60 s, and keeps the name" {
+  three_controllers
+  prepared
+  rm -f "${KOLLA_OUT:?}/interruptions.tsv"
+  : >"$BATS_TEST_TMPDIR/stays-down"
+  run_migrate fail-writer
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "with the last error" \
+    "ERROR: the listener at 198.18.0.250:3307 has no other node with wsrep_cluster_status Primary within 60 s: ERROR 2002 (HY000): Can't connect to server on '198.18.0.250' (111)" \
+    "$(error_lines)"
+  assert_eq "restore-writer finds the controller" "brownfield-kolla-host" "$(cat "$KOLLA_WORK/failed-writer")"
+  assert_file_not_exists "$KOLLA_OUT/interruptions.tsv"
+
+  run_migrate fail-writer
+  assert_eq "a second kill exits 2" "2" "$status"
+  assert_eq "and asks for the first node back" \
+    "ERROR: $KOLLA_WORK/failed-writer still names brownfield-kolla-host; run restore-writer first" "$(error_lines)"
+}
+
+@test "fail-writer fails when the other node is not in the primary component" {
+  three_controllers
+  prepared
+  echo non-Primary >"$TARGET-2/state/cluster-status"
+  run_migrate fail-writer
+  assert_eq "exits 1" "1" "$status"
+  assert_contains "with its state" "$(error_lines)" ": it answers 'brownfield-kolla-host-2 non-Primary'"
+}
+
+@test "fail-writer and restore-writer keep failed-writer in step with the node when a command fails" {
+  three_controllers
+  prepared
+  stub_on docker 'exec brownfield-kolla-host docker kill -s KILL mariadb' --rc 1 --times 1
+  run_migrate fail-writer
+  assert_eq "a failed kill: exits 1" "1" "$status"
+  assert_eq "a failed kill: says so" \
+    "ERROR: the container mariadb on brownfield-kolla-host cannot be killed" "$(error_lines)"
+  assert_file_not_exists "$KOLLA_WORK/failed-writer"
+
+  stub_on systemctl 'stop kolla-mariadb-container.service' --rc 1
+  run_migrate fail-writer
+  assert_eq "a failed stop: exits 1" "1" "$status"
+  assert_eq "a failed stop: says so" \
+    "ERROR: the unit kolla-mariadb-container.service on brownfield-kolla-host does not stop" "$(error_lines)"
+  assert_eq "a failed stop: the name is kept" "brownfield-kolla-host" "$(cat "$KOLLA_WORK/failed-writer")"
+
+  stub_on systemctl 'start kolla-mariadb-container.service' --rc 1
+  run_migrate restore-writer
+  assert_eq "a failed start: exits 1" "1" "$status"
+  assert_eq "a failed start: says so" \
+    "ERROR: the unit kolla-mariadb-container.service on brownfield-kolla-host does not start" "$(error_lines)"
+  assert_file_exists "$KOLLA_WORK/failed-writer"
+}
+
+@test "restore-writer starts the node and requires that the listener stays" {
+  failed_writer
+  run_migrate restore-writer
+  assert_eq "exits 0" "0" "$status"
+  assert_contains "the unit starts on the controller that failed" "$(stub_calls docker)" \
+    "exec brownfield-kolla-host systemctl start kolla-mariadb-container.service"
+  assert_contains "its own node is asked" "$(stub_calls docker)" "mariadb -h198.18.0.10 -P3306 -uc5c3_move"
+  assert_contains "the listener stays" "$output" "The listener at 198.18.0.250:3307 still leads to brownfield-kolla-host-2"
+  assert_file_not_exists "$KOLLA_WORK/failed-writer"
+}
+
+@test "restore-writer fails while the node is not back in the cluster of three" {
+  failed_writer
+  echo Joining >"$STATE/local-state"
+  run_migrate restore-writer
+  assert_eq "a node that joins: exits 1" "1" "$status"
+  assert_eq "a node that joins: with its state" \
+    "ERROR: MariaDB on brownfield-kolla-host is not Synced in a cluster of 3 within 300 s: wsrep_local_state_comment is Joining and wsrep_cluster_size 3" \
+    "$(error_lines)"
+  rm -f "${STATE:?}/local-state"
+  echo 2 >"$STATE/cluster-size"
+  run_migrate restore-writer
+  assert_eq "a cluster of two: exits 1" "1" "$status"
+  assert_contains "a cluster of two: with its size" "$(error_lines)" \
+    "wsrep_local_state_comment is Synced and wsrep_cluster_size 2"
+  assert_file_exists "$KOLLA_WORK/failed-writer"
+  rm -f "${STATE:?}/cluster-size"
+  run_migrate restore-writer
+  assert_eq "a later run finishes" "0" "$status"
+}
+
+@test "restore-writer fails when the listener returns to the restored node" {
+  failed_writer
+  stub_on systemctl 'start kolla-mariadb-container.service' --exec '
+    sed "s/^mariadb .*/mariadb running/" "$FAKE_TARGET/state/containers" >"$FAKE_TARGET/state/containers.new"
+    mv "$FAKE_TARGET/state/containers.new" "$FAKE_TARGET/state/containers"
+    echo target >"${STUB_DIR%/stubs}/listener"'
+  run_migrate restore-writer
+  assert_eq "exits 1" "1" "$status"
+  assert_eq "and names both" \
+    "ERROR: the listener at 198.18.0.250:3307 went from brownfield-kolla-host-2 to brownfield-kolla-host, want the controller that took over from brownfield-kolla-host" \
+    "$(error_lines)"
+}
+
+@test "restore-writer without failed-writer exits 2 and starts nothing" {
+  three_controllers
+  prepared
+  run_migrate restore-writer
+  assert_eq "exits 2" "2" "$status"
+  assert_eq "and says so" "ERROR: $KOLLA_WORK/failed-writer is missing; run fail-writer first" "$output"
+  assert_eq "no unit starts" "" "$(stub_calls_matching 'systemctl start')"
+}
+
+# ---------------------------------------------------------------------------
+# mariadb-move.cfg
+# ---------------------------------------------------------------------------
+
+@test "mariadb-move.cfg renders one listener whose first node alone is no backup" {
+  require_tool python3
+  python3 -c 'import jinja2' 2>/dev/null || skip "needs the Python package jinja2"
+  run python3 - "$KOLLA_SCRIPTS/mariadb-move.cfg" <<'PY'
+import sys
+import jinja2
+
+# Ansible renders a template with trim_blocks.
+env = jinja2.Environment(trim_blocks=True, undefined=jinja2.StrictUndefined)
+hosts = {"ctl%d" % n: "198.18.0.%d" % (9 + n) for n in (1, 2, 3)}
+env.filters["kolla_address"] = lambda network, host: hosts[host]
+
+
+class Facts:
+    def __init__(self, name):
+        self.hostname = name
+
+
+with open(sys.argv[1]) as f:
+    text = env.from_string(f.read()).render(
+        kolla_internal_vip_address="198.18.0.250", mariadb_port=3306,
+        groups={"mariadb": list(hosts)},
+        hostvars={name: {"ansible_facts": Facts(name)} for name in hosts})
+print("\n".join(line for line in text.splitlines() if line and not line.startswith("#")))
+PY
+  assert_eq "exits 0" "0" "$status"
+  assert_eq "the listener" "listen mariadb_move
+    mode tcp
+    bind 198.18.0.250:3307
+    option clitcpka
+    option srvtcpka
+    timeout client 3600s
+    timeout server 3600s
+    stick-table type ip size 1
+    stick on dst
+    default-server check inter 2000 rise 2 fall 3 on-marked-down shutdown-sessions
+    server ctl1 198.18.0.10:3306
+    server ctl2 198.18.0.11:3306 backup
+    server ctl3 198.18.0.12:3306 backup" "$output"
 }

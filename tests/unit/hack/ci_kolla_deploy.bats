@@ -140,6 +140,18 @@ kolla_subcommands() {
   done
 }
 
+@test "a new deployment drops the interruptions and measurements of an earlier one" {
+  mkdir -p "$KOLLA_OUT"
+  printf 'writer-failover\t1700000000\t1700000020\n' >"$KOLLA_OUT/interruptions.tsv"
+  printf 'deploy\t1\n' >"$KOLLA_OUT/timings.tsv"
+  printf 'start\t1\t1\n' >"$KOLLA_OUT/disk.tsv"
+  run_deploy
+  assert_eq "exits 0" "0" "$status"
+  assert_file_not_exists "$KOLLA_OUT/interruptions.tsv"
+  assert_eq "one deploy row" "1" "$(grep -c '^deploy' "$KOLLA_OUT/timings.tsv")"
+  assert_eq "one start row" "1" "$(grep -c '^start' "$KOLLA_OUT/disk.tsv")"
+}
+
 @test "KOLLA_INTERRUPT_AT_CONTAINER is not read: a full deployment is measured" {
   KOLLA_INTERRUPT_AT_CONTAINER=mariadb run_deploy
   assert_eq "exits 0" "0" "$status"
