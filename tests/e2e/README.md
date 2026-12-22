@@ -81,6 +81,13 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e/keystone/<suite>
   that run the proof list `tests/e2e/lib/**`. ovn and neutron list the
   scan, the metric check and the event budget, and c5c3 lists the scan
   and the metric check.
+- **Replay without a cluster.** A test under `tests/unit/ci/` can run a
+  suite's script against declared answers of `kubectl` and `curl`, such as
+  a dropped response or a late event, in seconds.
+  `tests/unit/ci/glance_gateway_large_upload_suite.bats` replays
+  `tests/e2e/glance/gateway-large-upload/` this way.
+  [Replaying a suite script](../../docs/contributing/shell-unit-tests.md#replaying-a-suite-script)
+  describes the helpers.
 
 ## Configuration
 
