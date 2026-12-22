@@ -359,12 +359,66 @@ load '../../lib/bats/dump_diagnostics'
 | `kustomize_render.bash` | `render <dir>` writes `kustomize build <dir>` to `RENDERED`, skips without kustomize or yq, and records a soft failure for a failed or empty build; `val <kind> <name> <expression>` and `count_named <kind> <name>` read an object of `RENDERED`; `resource_entries <file>` prints the `resources:` entries of a kustomization; `have <tool>` | `RENDERED` |
 | `markdown.bash` | `headings <file> [<level>]` prints `<line>:<text>` for each heading outside fenced code, or for the headings of one level such as `##`; `subsection <file> <heading>` prints the lines below the heading up to the next heading of any level outside fenced code; `section <file> <heading>` prints the lines below the heading up to the next heading of the same or a higher level; `section_body <file> <heading>` prints the lines between `## <heading>` and the next `## `, and nothing for a file that does not exist; `count_lines <text> <line>` prints how many lines of the text equal the line once leading blanks are cut | nothing |
 | `doc_fixture.bash` | `rewrite <file> <sed-script>` applies a sed script to a file in place | nothing |
+| `chainsaw.bash` | `suite_script`, `run_suite_script` and `suite_scripts` print, run and write the scripts of an end-to-end suite; see [Replaying a suite script](#replaying-a-suite-script) | `STUB_DIR` |
 
 A helper joins one of these files, or a new one, when three or more test files need it
 with the same body. A helper that two files share, or one whose body differs, stays in
 its test file. A helper that no single family owns goes into `common.bash` or
 `stubs.bash`. Each file names its callers in its header, and
-`tests/unit/lib/bats_family_helpers.bats` tests all nine.
+`tests/unit/lib/bats_family_helpers.bats` tests all ten.
+
+## Replaying a suite script
+
+The scripts in the `chainsaw-test.yaml` of an end-to-end suite run in a job with a
+cluster, which takes minutes and cannot reproduce a dropped response on request.
+`tests/lib/bats/chainsaw.bash` takes a script out of the suite, and the test declares
+what the cluster and the API answer. The file below runs as it is when saved as
+`tests/unit/lib/replay_example.bats`:
+
+```bash
+#!/usr/bin/env bats
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Verify that step 3 of the Glance large-upload suite skips without the
+# Glance CR.
+#
+# Usage: bin/bats tests/unit/lib/replay_example.bats
+
+load '../../lib/bats/common'
+load '../../lib/bats/stubs'
+load '../../lib/bats/chainsaw'
+
+SUITE="$PROJECT_ROOT/tests/e2e/glance/gateway-large-upload/chainsaw-test.yaml"
+
+setup() {
+  require_mikefarah_yq
+}
+
+teardown() {
+  soft assert_eq "every call met an answer" '' "$(stub_unmatched)"
+  common_teardown
+}
+
+@test "step 3 skips while the Glance CR is absent" {
+  stub_on kubectl 'get glance glance-upload -n openstack' --rc 1
+  run run_suite_script "$SUITE" 3 try
+  assert_eq "the script exits 0" 0 "$status"
+  assert_contains "the script says why it skips" "$output" "SKIP: Glance/glance-upload absent"
+}
+```
+
+| Function | Prints or does |
+| --- | --- |
+| `suite_script <file> <step> <kind> [<n>]` | prints the content of the n-th script, 1 by default, under the `try`, `catch`, `finally` or `cleanup` of the step; `<step>` is its name or its number counted from 1, and `apply`, `assert` and other operations are not counted |
+| `run_suite_script <file> <step> <kind> [<n>] [<env argument>...]` | runs that script as Chainsaw does, with the `shell:` it names or `sh`, in the directory of the suite; the remaining arguments go to `env`, such as `-u DOCKER_HOST NAMESPACE=x` |
+| `suite_scripts <file> <dir>` | writes every script of the suite to `<dir>/0.sh`, `<dir>/1.sh` and so on, each behind the shebang of its shell, and prints how many; for shellcheck |
+
+`suite_script` and `run_suite_script` return 1 and name the script when the suite has no
+such script. `run_suite_script` also refuses to run before the test declares a fake
+`kubectl`. Only declared commands are faked: any other command of the script runs for
+real, so declare `curl` and `sleep` too.
 
 ## Fixtures
 

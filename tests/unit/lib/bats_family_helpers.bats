@@ -26,7 +26,14 @@
 #     the part of a page they name, nothing for a page without it, and
 #     count_lines counts the lines equal to a line;
 #   - doc_fixture.bash: rewrite changes a file in place and leaves it as it
-#     was for a broken sed script.
+#     was for a broken sed script;
+#   - chainsaw.bash: suite_script prints a script of a suite by the name or
+#     the number of its step, out of a file with several documents and
+#     through a YAML alias, and names the script a suite does not have;
+#     run_suite_script runs it with its shell, in the directory of the suite
+#     and with the variables it is given, and fails without a fake kubectl;
+#     suite_scripts writes every script to a file and prints how many, and
+#     fails without a count when it cannot write one.
 #
 # Usage: bin/bats tests/unit/lib/bats_family_helpers.bats
 
@@ -41,6 +48,7 @@ load '../../lib/bats/renovate'
 load '../../lib/bats/kustomize_render'
 load '../../lib/bats/markdown'
 load '../../lib/bats/doc_fixture'
+load '../../lib/bats/chainsaw'
 
 # A git hook exports these, in a linked worktree with an absolute GIT_DIR.
 # They would point the git calls of the ls_remote_tag tests at the outer
@@ -456,4 +464,232 @@ page() {
   run rewrite "$file" 's/a'
   assert_failure
   assert_eq "the file holds its old lines" "$(printf 'a\nab')" "$(cat "$file")"
+}
+
+# make_suite
+# Writes a suite to $SUITE_YAML: a ConfigMap whose spec looks like the one of
+# a Test, then a Test with a catch of its own, a step with a name and
+# scripts of every kind, and a step without a name whose try is empty.
+make_suite() {
+  mkdir -p "$BATS_TEST_TMPDIR/suite"
+  SUITE_YAML="$BATS_TEST_TMPDIR/suite/chainsaw-test.yaml"
+  cat >"$SUITE_YAML" <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+spec:
+  steps:
+  - name: greet
+    try:
+    - script:
+        content: echo from the ConfigMap
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+spec:
+  catch:
+  - script:
+      content: echo catch of the Test
+  steps:
+  - name: greet
+    try:
+    - script: &where
+        shell: bash
+        content: |
+          echo "$0 in $PWD, FOO=${FOO-unset}, GONE=${GONE-unset}"
+          kubectl get pods
+          echo "to stderr" >&2
+          exit 3
+    - apply:
+        file: cm.yaml
+    - script:
+        content: echo "$0 ran the second script"
+    catch:
+    - script:
+        content: echo catch of the step
+    finally:
+    - script:
+        content: echo finally
+    cleanup:
+    - script: *where
+  - try: []
+YAML
+}
+
+@test "suite_script prints the same script for the name and for the number of a step" {
+  require_mikefarah_yq
+  make_suite
+
+  run suite_script "$SUITE_YAML" greet try
+  assert_success
+  assert_line --index 0 'echo "$0 in $PWD, FOO=${FOO-unset}, GONE=${GONE-unset}"'
+  assert_line --index 3 'exit 3'
+  local by_name="$output"
+  run suite_script "$SUITE_YAML" 1 try
+  assert_success
+  assert_output "$by_name"
+}
+
+@test "suite_script counts scripts only and finds them under every kind" {
+  require_mikefarah_yq
+  make_suite
+
+  run suite_script "$SUITE_YAML" greet try 2
+  assert_success
+  assert_output 'echo "$0 ran the second script"'
+  run suite_script "$SUITE_YAML" greet catch
+  assert_output 'echo catch of the step'
+  run suite_script "$SUITE_YAML" greet finally
+  assert_output 'echo finally'
+  # The cleanup is an alias of the first script.
+  run suite_script "$SUITE_YAML" greet cleanup
+  assert_success
+  assert_output "$(suite_script "$SUITE_YAML" greet try)"
+}
+
+@test "suite_script names the script that a suite does not have" {
+  require_mikefarah_yq
+  make_suite
+  local args
+  for args in 'nope try 1' '3 try 1' '0 try 1' '2 catch 1' '2 try 1' 'greet try 3' 'greet try 0'; do
+    # shellcheck disable=SC2086 # three arguments
+    set -- $args
+    run --separate-stderr suite_script "$SUITE_YAML" "$1" "$2" "$3"
+    assert_failure 1
+    assert_output ''
+    assert_equal "$stderr" "suite_script: $SUITE_YAML has no script $3 under $2 of step $1"
+  done
+}
+
+@test "the steps of a second Test document count on from those of the first" {
+  require_mikefarah_yq
+  make_suite
+  local dir="$BATS_TEST_TMPDIR/scripts"
+  cat >>"$SUITE_YAML" <<'YAML'
+---
+kind: Test
+spec:
+  steps:
+  - try:
+    - script:
+        content: echo from the second Test
+YAML
+
+  run suite_script "$SUITE_YAML" 3 try
+  assert_success
+  assert_output 'echo from the second Test'
+  run suite_scripts "$SUITE_YAML" "$dir"
+  assert_success
+  assert_output 7
+  assert_equal "$(cat "$dir/6.sh")" "$(printf '#!/bin/sh\necho from the second Test')"
+}
+
+@test "the helpers of a suite fail with the error of yq for a missing file" {
+  require_mikefarah_yq
+  local missing="$BATS_TEST_TMPDIR/missing.yaml"
+
+  run --separate-stderr suite_script "$missing" 1 try
+  assert_failure
+  assert_output ''
+  assert_contains "suite_script passes on what yq says" "$stderr" "$missing"
+  run --separate-stderr suite_scripts "$missing" "$BATS_TEST_TMPDIR/scripts"
+  assert_failure
+  assert_output ''
+  assert_contains "suite_scripts passes on what yq says" "$stderr" "$missing"
+}
+
+@test "run_suite_script runs a script with its shell, in the directory of the suite, and returns its status" {
+  require_mikefarah_yq
+  make_suite
+  stub_on kubectl 'get pods' --out pod-a
+  export GONE=1
+
+  run run_suite_script "$SUITE_YAML" greet try -u GONE FOO=bar
+  assert_failure 3
+  assert_output "bash in $BATS_TEST_TMPDIR/suite, FOO=bar, GONE=unset
+pod-a
+to stderr"
+  run run_suite_script "$SUITE_YAML" 1 cleanup
+  assert_failure 3
+  assert_line --index 0 "bash in $BATS_TEST_TMPDIR/suite, FOO=unset, GONE=1"
+
+  # Without a shell: Chainsaw takes sh.
+  run run_suite_script "$SUITE_YAML" greet try 2
+  assert_success
+  assert_output 'sh ran the second script'
+
+  run run_suite_script "$SUITE_YAML" greet try 3 FOO=bar
+  assert_failure 1
+  assert_output "suite_script: $SUITE_YAML has no script 3 under try of step greet"
+}
+
+@test "run_suite_script fails without a fake kubectl and does not run the script" {
+  require_mikefarah_yq
+  make_suite
+  local outer="$BATS_TEST_TMPDIR/outer"
+
+  run run_suite_script "$SUITE_YAML" greet try 2
+  assert_failure 1
+  assert_output 'run_suite_script: declare a fake kubectl first'
+
+  # An outer bats process exported its STUB_DIR, with a fake kubectl in it.
+  mkdir -p "$outer/bin"
+  printf '#!/bin/bash\n' >"$outer/bin/kubectl"
+  chmod +x "$outer/bin/kubectl"
+  export STUB_DIR="$outer"
+  run run_suite_script "$SUITE_YAML" greet try 2
+  assert_failure 1
+  assert_output 'run_suite_script: declare a fake kubectl first'
+
+  # Reading the call log creates STUB_DIR, but no fake.
+  stub_calls
+  run run_suite_script "$SUITE_YAML" greet try 2
+  assert_failure 1
+  assert_output 'run_suite_script: declare a fake kubectl first'
+
+  stub_on sleep '*'
+  run run_suite_script "$SUITE_YAML" greet try 2
+  assert_failure 1
+  assert_output 'run_suite_script: declare a fake kubectl first'
+}
+
+@test "suite_scripts writes every script of a suite behind its shebang and prints how many" {
+  require_mikefarah_yq
+  make_suite
+  local dir="$BATS_TEST_TMPDIR/scripts"
+
+  run suite_scripts "$SUITE_YAML" "$dir"
+  assert_success
+  assert_output 6
+  assert_equal "$(ls "$dir")" "$(printf '%s\n' 0.sh 1.sh 2.sh 3.sh 4.sh 5.sh)"
+  # In the order of the file, the catch of the Test first.
+  assert_equal "$(cat "$dir/0.sh")" "$(printf '#!/bin/sh\necho catch of the Test')"
+  assert_equal "$(cat "$dir/1.sh")" "$(printf '#!/bin/bash\n' && suite_script "$SUITE_YAML" greet try)"
+  assert_equal "$(cat "$dir/2.sh")" "$(printf '#!/bin/sh\necho "$0 ran the second script"')"
+  assert_equal "$(cat "$dir/5.sh")" "$(cat "$dir/1.sh")"
+}
+
+@test "suite_scripts fails without a count when it cannot write a script" {
+  require_mikefarah_yq
+  make_suite
+  local dir="$BATS_TEST_TMPDIR/scripts"
+
+  mkdir -p "$dir/3.sh"
+  run --separate-stderr suite_scripts "$SUITE_YAML" "$dir"
+  assert_failure
+  assert_output ''
+
+  # A directory below a file.
+  run --separate-stderr suite_scripts "$SUITE_YAML" "$SUITE_YAML/scripts"
+  assert_failure
+  assert_output ''
+}
+
+@test "suite_scripts prints 0 for a suite without a script" {
+  require_mikefarah_yq
+  printf '%s\n' 'kind: Test' 'spec:' '  steps:' '  - try:' '    - apply:' '        file: cm.yaml' \
+    >"$BATS_TEST_TMPDIR/chainsaw-test.yaml"
+
+  run suite_scripts "$BATS_TEST_TMPDIR/chainsaw-test.yaml" "$BATS_TEST_TMPDIR/scripts"
+  assert_success
+  assert_output 0
 }
