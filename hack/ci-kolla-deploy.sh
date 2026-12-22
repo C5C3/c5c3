@@ -66,11 +66,12 @@
 # With three controllers the first column of volumes.tsv, memory.tsv and
 # containers.txt reads <target>/<name>, and images.tsv is that of the first
 # target.
-# timings.tsv and disk.tsv start empty on each run. A measurement that fails
-# is a warning and leaves its file out. $KOLLA_WORK/target.env (mode 600, not
-# in KOLLA_OUT) holds KOLLA_VIP, KOLLA_ADMIN_PASSWORD and KOLLA_CONTROLLERS for
-# hack/ci-kolla-probe.sh, hack/ci-kolla-migrate.sh and the suite; the password is
-# masked in the log. KOLLA_WORK is mode 700.
+# timings.tsv and disk.tsv start empty on each run, and an interruptions.tsv of
+# hack/ci-kolla-migrate.sh that an earlier run left is removed. A measurement
+# that fails is a warning and leaves its file out. $KOLLA_WORK/target.env (mode
+# 600, not in KOLLA_OUT) holds KOLLA_VIP, KOLLA_ADMIN_PASSWORD and
+# KOLLA_CONTROLLERS for hack/ci-kolla-probe.sh, hack/ci-kolla-migrate.sh and the
+# suite; the password is masked in the log. KOLLA_WORK is mode 700.
 #
 # Optional env vars:
 #   KOLLA_CONTROLLERS             — controllers to deploy, 1 or 3 (default: 1)
@@ -561,6 +562,7 @@ main() {
   chmod 700 "${KOLLA_WORK}"
   : >"${KOLLA_OUT}/timings.tsv"
   : >"${KOLLA_OUT}/disk.tsv"
+  rm -f "${KOLLA_OUT}/interruptions.tsv"
   write_env_txt
   disk_row start
 
