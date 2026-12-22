@@ -53,6 +53,19 @@ must hold a write record and the window must stay within the bound, and
 failed write records pass. ``--acknowledged <file>`` writes the name of every
 ok create, one per line.
 
+``--interruptions <file>`` names the times when Keystone may be away: one line
+``<name><TAB><start><TAB><end>`` in epoch seconds each, as
+hack/ci-kolla-migrate.sh writes them. A failed record belongs to an
+interruption when the time from its start to its end touches the interval. It
+is then no violation by itself and stays out of the write refusal window. An
+outage is a run of failed records of one stream without an ok record between
+them, from the start of the first to the end of the last. ``evaluate`` prints
+``interruption <name>: stream <s>: <n> failed, longest outage <x> s`` for each
+interruption and stream, and fails one whose longest outage exceeds
+``--outage-max <seconds>``. The two options need each other.
+``--outage-summary <file>`` writes the same as
+``<interruption><TAB><stream><TAB><failed><TAB><longest outage>`` rows.
+
 docs/reference/testing/brownfield-kolla-e2e-tests.md describes both.
 """
 
@@ -61,6 +74,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import math
 import os
 import sys
 import threading
@@ -395,12 +409,79 @@ def is_record(value: Any) -> bool:
         and isinstance(value.get("msg"), str))
 
 
-def refusal_window(failed: list[dict]) -> float:
-    """Seconds from the start of the first failed write to the last's end."""
+def failed_span(failed: list[dict]) -> float:
+    """Seconds from the start of the first failed record to the last's end."""
     if not failed:
         return 0.0
     return (max(r["t"] + r["ms"] / 1000 for r in failed)
             - min(r["t"] for r in failed))
+
+
+def read_interruptions(path: str) -> list[tuple[str, float, float]]:
+    """Read the name, the start and the end of every interruption."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError as exc:
+        input_error(f"cannot read interruptions {path}: {exc}")
+    interruptions = []
+    for number, line in enumerate(lines, start=1):
+        fields = line.split("\t")
+        if len(fields) != 3:
+            input_error(f"line {number} of {path} does not have three fields")
+        try:
+            start, end = float(fields[1]), float(fields[2])
+        except ValueError:
+            start = end = math.nan
+        if not (math.isfinite(start) and math.isfinite(end)):
+            input_error(f"line {number} of {path} has a time that is no "
+                        "number")
+        if end < start:
+            input_error(f"line {number} of {path} ends before it starts")
+        interruptions.append((fields[0], start, end))
+    return interruptions
+
+
+def touches(rec: dict, interruption: tuple[str, float, float]) -> bool:
+    """Whether the record's time and the interruption's have a common point."""
+    _, start, end = interruption
+    return rec["t"] <= end and rec["t"] + rec["ms"] / 1000 >= start
+
+
+def longest_outage(records: list[dict],
+                   interruption: tuple[str, float, float]) -> float:
+    """Seconds of one stream's longest outage that touches the interruption."""
+    longest = 0.0
+    run: list[dict] = []
+    for rec in [*records, {"ok": True}]:
+        if not rec["ok"]:
+            run.append(rec)
+            continue
+        if any(touches(failed, interruption) for failed in run):
+            longest = max(longest, failed_span(run))
+        run = []
+    # The records count in milliseconds; what lies below is float noise.
+    return round(longest, 3)
+
+
+def judge_outages(records: dict[str, list[dict]],
+                  interruptions: list[tuple[str, float, float]],
+                  bound: float) -> tuple[list[str], list[str]]:
+    """Print each stream's outages; return the summary rows and the fails."""
+    rows, fails = [], []
+    for interruption in interruptions:
+        name = interruption[0]
+        for s, recs in records.items():
+            failed = sum(not r["ok"] and touches(r, interruption)
+                         for r in recs)
+            outage = longest_outage(recs, interruption)
+            rows.append(f"{name}\t{s}\t{failed}\t{outage:.1f}\n")
+            print(f"interruption {name}: stream {s}: {failed} failed, "
+                  f"longest outage {outage:.1f} s")
+            if outage > bound:
+                fails.append(f"interruption {name}: stream {s}: outage of "
+                             f"{outage:.1f} s exceeds {bound:g} s")
+    return rows, fails
 
 
 def cmd_evaluate(args: argparse.Namespace) -> int:
@@ -415,8 +496,18 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     bound = args.write_window_max
     if bound is not None and not bound >= 0:
         input_error(f"--write-window-max {bound} is no number of seconds")
+    if bool(args.interruptions) != (args.outage_max is not None):
+        input_error("--interruptions and --outage-max need each other")
+    if args.outage_summary and not args.interruptions:
+        input_error("--outage-summary needs --interruptions")
+    if args.outage_max is not None and not args.outage_max >= 0:
+        input_error(f"--outage-max {args.outage_max} is no number of seconds")
+    interruptions = (read_interruptions(args.interruptions)
+                     if args.interruptions else [])
 
     counts = {s: [0, 0] for s in STREAMS + (WRITE,)}
+    records: dict[str, list[dict]] = {s: [] for s in counts}
+    violations = dict.fromkeys(counts, 0)
     offending: list[str] = []
     failed_writes: list[dict] = []
     acknowledged: list[str] = []
@@ -433,18 +524,26 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
             rec = None
         if not is_record(rec):
             input_error(f"line {number} of {args.log} is not a load record")
+        if interruptions and not (is_number(rec.get("t"))
+                                  and is_number(rec.get("ms"))):
+            input_error(f"line {number} of {args.log} has no time to compare "
+                        "with the interruptions")
+        records[rec["s"]].append(rec)
         if rec["ok"]:
             counts[rec["s"]][0] += 1
             if rec["s"] == WRITE and rec["op"] == "create":
                 acknowledged.append(rec["msg"])
         else:
             counts[rec["s"]][1] += 1
+            if any(touches(rec, i) for i in interruptions):
+                continue
             if rec["s"] == WRITE:
                 failed_writes.append(rec)
                 if bound is not None:
                     # Inside the bound a refused write is what the window
                     # measures, not a violation.
                     continue
+            violations[rec["s"]] += 1
             offending.append(text)
 
     # The write stream is judged when the run had it or the caller asks for
@@ -458,15 +557,17 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
         print(f"stream {s}: {ok} ok, {failed} failed")
         if ok + failed == 0:
             fails.append(f"stream {s}: no record")
-        elif failed and not (s == WRITE and bound is not None):
-            fails.append(f"stream {s}: {failed} failed record(s)")
+        elif violations[s]:
+            fails.append(f"stream {s}: {violations[s]} failed record(s)")
     if WRITE in judged:
-        window = refusal_window(failed_writes)
+        window = failed_span(failed_writes)
         print(f"write refusal window: {window:.1f} s "
               f"({len(failed_writes)} failed)")
         if bound is not None and window > bound:
             fails.append(f"write refusal window: {window:.1f} s exceeds "
                          f"{bound:g} s")
+    outages, too_long = judge_outages(records, interruptions, args.outage_max)
+    fails += too_long
     if not done:
         fails.append("the load printed no DONE")
     if args.summary:
@@ -476,6 +577,9 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     if args.acknowledged:
         with open(args.acknowledged, "w", encoding="utf-8") as fh:
             fh.writelines(f"{name}\n" for name in acknowledged)
+    if args.outage_summary:
+        with open(args.outage_summary, "w", encoding="utf-8") as fh:
+            fh.writelines(outages)
     for fail in fails:
         print(f"FAIL: {fail}")
     if fails:
@@ -510,6 +614,13 @@ def parse(argv: list[str]) -> argparse.Namespace:
                     help="pass failed writes within this refusal window")
     ev.add_argument("--acknowledged", default="", metavar="FILE",
                     help="write the name of every ok create to FILE")
+    ev.add_argument("--interruptions", default="", metavar="FILE",
+                    help="pass failed records within the interruptions of FILE")
+    ev.add_argument("--outage-max", type=float, default=None,
+                    metavar="SECONDS",
+                    help="longest outage of a stream in an interruption")
+    ev.add_argument("--outage-summary", default="", metavar="FILE",
+                    help="write the outages of each interruption to FILE")
     ev.set_defaults(func=cmd_evaluate)
     return parser.parse_args(argv)
 
