@@ -15,6 +15,12 @@
 #
 #   chainsaw test --config tests/e2e/chainsaw-config.yaml tests/e2e-brownfield-kolla/
 #
+# The deployment has one controller, or three with KOLLA_CONTROLLERS=3 (#1953).
+# target.env says how many, and the steps are the same. With three, the
+# manifests 07, 08, 11 and 13 come from three-controllers/, the load starts
+# before the restarts of prepare, and database-move also kills the MariaDB node
+# that the replication reads from.
+#
 # Every action on the Kolla-Ansible side is a subcommand of
 # hack/ci-kolla-migrate.sh, named "migrate <subcommand>" below. Eighteen steps,
 # in this order:
@@ -25,8 +31,10 @@
 #    2. prepare       The preflight and everything that restarts a container on
 #                     the Kolla-Ansible side (migrate preflight, prepare), the
 #                     EC2 credential into ec2-before.txt (09), the Secrets
-#                     kolla-keystone-db and kolla-move-admin.
-#    3. load-start    The load pod (01) and its four READY lines.
+#                     kolla-keystone-db and kolla-move-admin. With three
+#                     controllers the load starts first.
+#    3. load-start    The load pod (01), unless prepare started it, and its four
+#                     READY lines.
 #    4. adopt         The External-mode ControlPlane (02): Ready, nothing of its
 #                     own deployed, the admin application credential minted, the
 #                     catalog imported; a client authenticates with it (03).
@@ -41,23 +49,31 @@
 #                     cache on the ControlPlane (07); its checks pass.
 #    9. takeover      The switch to Managed (08 with the fragment of the
 #                     preflight). The managed Keystone serves beside the
-#                     Kolla-Ansible one, and each validates the other's tokens.
+#                     Kolla-Ansible one, and it and each controller validate
+#                     each other's tokens.
 #   10. traffic       The NodePort (10), then HAProxy sends the requests to the
 #                     managed Keystone (migrate traffic), back to the
 #                     Kolla-Ansible one (migrate traffic-back) and to the
 #                     managed one again.
 #   11. release       The release of the key rotation (11) waits until the
-#                     Kolla-Ansible Keystone stops (migrate stop-keystone).
+#                     Kolla-Ansible Keystone stops (migrate stop-keystone). The
+#                     check behind it has to reach every controller first.
 #   12. catalog       The imported identity catalog becomes managed (12) and
 #                     keeps its ids.
 #   13. database-move The replication into the managed MariaDB (13), the cutover
 #                     (14), and the checksums of both sides in dbcompare.tsv.
+#                     With three controllers, between the two, the MariaDB node
+#                     at the listener is killed (migrate fail-writer), the
+#                     replication goes on from another one, and the first comes
+#                     back (migrate restore-writer).
 #   14. cache-move    The cache moves to the managed Memcached (15).
 #   15. remove        The Kolla-Ansible Keystone goes, MariaDB and Memcached
 #                     stop (migrate remove); the load runs on for 60 s.
 #   16. load-verify   The load stops, load.py evaluate judges its log into
 #                     load.tsv, and every acknowledged write is a row in the
-#                     managed MariaDB.
+#                     managed MariaDB. A login may fail only inside an
+#                     interruption that interruptions.tsv records, for 30 s in
+#                     a row at most; outages.tsv has the longest outages.
 #   17. verify        The rows of inventory-before.txt and the EC2 credential are
 #                     still there, HAProxy's configuration is permanent (migrate
 #                     persist), and Tempest passes against the VIP.
@@ -82,8 +98,8 @@ spec:
   # whatever the steps left in it.
   namespace: brownfield-kolla
   # The exec timeout holds for each script on its own. The waits of one script
-  # add up to 1620 s at most (release and the first script of database-move),
-  # so every script fits into 30 minutes and reports the wait that failed.
+  # add up to 1740 s at most (release), so every script fits into 30 minutes and
+  # reports the wait that failed.
   timeouts:
     assert: 5m
     exec: 30m
@@ -168,11 +184,18 @@ spec:
           need_kolla_out
           start="$(date +%s)"
 
+          # The reconfigure below restarts MariaDB and HAProxy. On one
+          # controller that takes Keystone away, so the load starts after it.
+          # With three the VIP moves to another controller, and the load
+          # measures what clients notice.
+          count="$(controllers)"
+          if [ "$count" = 3 ]; then
+            start_load
+          fi
+
           # The preflight prints its report and returns the report's status: 1
           # when a finding stops the migration.
           ../../hack/ci-kolla-migrate.sh preflight
-          # The reconfigure restarts MariaDB and HAProxy, which on one
-          # controller interrupts Keystone, so it runs before the load.
           ../../hack/ci-kolla-migrate.sh prepare
 
           capture_ec2 "${KOLLA_OUT}/ec2-before.txt"
@@ -194,34 +217,8 @@ spec:
         content: |
           set -euo pipefail
           NS=brownfield-kolla
-          kubectl create configmap brownfield-load -n "$NS" --from-file=load.py=load.py \
-            --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-          kubectl apply -f 01-load-pod.yaml
-
-          # Wait for READY on all four streams; a pod that ends first fails
-          # the step with its log.
-          deadline=$(( $(date +%s) + 120 ))
-          while true; do
-            log="$(kubectl logs brownfield-load -n "$NS" 2>/dev/null || true)"
-            missing=""
-            for stream in password appcred validate write; do
-              grep -qx "READY ${stream}" <<<"$log" || missing="${missing} ${stream}"
-            done
-            if [ -z "$missing" ]; then
-              echo "OK: the load is READY on password, appcred, validate and write."; exit 0
-            fi
-            phase="$(kubectl get pod brownfield-load -n "$NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
-            case "$phase" in
-              Succeeded | Failed)
-                printf '%s\n' "$log"
-                echo "ERROR: the load pod reached ${phase} before READY on:${missing}"; exit 1 ;;
-            esac
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              printf '%s\n' "$log" | tail -n 40
-              echo "ERROR: the load is not READY on:${missing} within 120s (pod phase '${phase:-<none>}')"; exit 1
-            fi
-            sleep 2
-          done
+          . ./lib.sh
+          start_load
   - name: adopt
     try:
     - script:
@@ -323,7 +320,8 @@ spec:
           assert_eq "the keys in kolla-fernet-keys" "3" \
             "$(kubectl get secret kolla-fernet-keys -n "$NS" -o json | jq '.data // {} | length')"
 
-          kubectl apply -f 07-controlplane-kolla-attach.yaml
+          attach="$(manifest 07-controlplane-kolla-attach.yaml)"
+          kubectl apply -f "$attach"
           wait_cp_cond_reason AdoptionReady True 600 AttachValidated
           mark attach "$start"
   - name: takeover
@@ -349,9 +347,10 @@ spec:
 
           # The preflight's fragment carries the settings of the Kolla-Ansible
           # Keystone, such as the token lifetime.
+          managed="$(manifest 08-controlplane-kolla-managed.yaml)"
           kubectl patch --local --type merge \
             --patch-file "${KOLLA_OUT}/preflight/report/controlplane-fragment.yaml" \
-            -f 08-controlplane-kolla-managed.yaml -o yaml | kubectl apply -f -
+            -f "$managed" -o yaml | kubectl apply -f -
           wait_cp_cond_at_generation Ready True 900
           wait_cp_cond_reason AdoptionReady True 300 KeyRotationPaused
           wait_cp_cond_reason CatalogReady True 300 CatalogImported
@@ -368,13 +367,16 @@ spec:
             exit 1
           fi
 
-          # Both Keystones serve with the same Fernet keys and data. The
-          # controller's address leaves HAProxy out.
-          kolla_url=http://198.18.0.10:5000/v3
+          # Every Keystone serves with the same Fernet keys and data. The
+          # address of a controller leaves HAProxy out.
           child_url="http://${child}.${NS}.svc.cluster.local:5000/v3"
           user=(brownfield-user brownfield brownfield-app)
-          secret_value kolla-seed user-password | check_token "$kolla_url" "$child_url" "${user[@]}"
-          secret_value kolla-seed user-password | check_token "$child_url" "$kolla_url" "${user[@]}"
+          addresses="$(controller_addresses)"
+          for address in $addresses; do
+            kolla_url="http://${address}:5000/v3"
+            secret_value kolla-seed user-password | check_token "$kolla_url" "$child_url" "${user[@]}"
+            secret_value kolla-seed user-password | check_token "$child_url" "$kolla_url" "${user[@]}"
+          done
           mark takeover "$start"
   - name: traffic
     try:
@@ -415,10 +417,23 @@ spec:
           child="$(keystone_child)"
 
           # The Kolla-Ansible Keystone still runs, so the operator's check has
-          # to fail first: that shows the check reaches it.
-          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file 11-release.yaml
+          # to fail first. The message lists every backend, whether it answers
+          # or not. The log of the check names those that do, which shows that
+          # the check reaches every controller.
+          release="$(manifest 11-release.yaml)"
+          addresses="$(controller_addresses)"
+          backends="${addresses//$'\n'/:5000,}:5000"
+          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file "$release"
           wait_cp_cond_reason AdoptionReady False 300 WaitingForExistingKeystoneToStop \
-            'still accepts connections on services.keystone.adoption.existingBackends (198.18.0.10:5000)'
+            "still accepts connections on services.keystone.adoption.existingBackends (${backends})"
+          all_reached() {
+            local log address
+            log="$(kubectl logs -n "$NS" "job/${CP}-keystone-stop-check" 2>/dev/null)" || return 1
+            for address in $addresses; do
+              grep -qxF "${address}:5000: accepts connections" <<<"$log" || return 1
+            done
+          }
+          wait_for 120 "the log of job/${CP}-keystone-stop-check names ${backends}" all_reached
           ../../hack/ci-kolla-migrate.sh stop-keystone
 
           adoption_status() { kubectl get controlplane "$CP" -n "$NS" -o "jsonpath={.status.adoption.$1}"; }
@@ -473,7 +488,7 @@ spec:
           mark catalog "$start"
   - name: database-move
     try:
-    # Two scripts, since the waits of both exceed the exec timeout of one.
+    # Three scripts, since their waits together exceed the exec timeout of one.
     - script:
         shell: bash
         content: |
@@ -484,7 +499,8 @@ spec:
           need_kolla_out
           date +%s >"${KOLLA_WORK}/database-move.start"
 
-          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file 13-database-move.yaml
+          move="$(manifest 13-database-move.yaml)"
+          kubectl patch controlplane "$CP" -n "$NS" --type merge --patch-file "$move"
           wait_cp_cond_at_generation InfrastructureReady True 600
           kubectl wait mariadb/kolla-mariadb -n "$NS" --for=condition=Ready --timeout=120s
 
@@ -497,6 +513,58 @@ spec:
 
           wait_cp_cond_at_generation DatabaseMoveReady True 900 ReadyForCutover
           echo "status.adoption.databaseMove: $(move_status tostring)"
+    # The waits below add up to 960 s. fail-writer waits 180 s and
+    # restore-writer 300 s, which makes 1440 s.
+    - script:
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=brownfield-kolla
+          CP=controlplane-kolla
+          . ./lib.sh
+          need_kolla_out
+          count="$(controllers)"
+          if [ "$count" = 1 ]; then
+            echo "OK: one controller has no other MariaDB node that could take over."; exit 0
+          fi
+
+          # Kill the node that Keystone writes to and the replication reads
+          # from. The listener leads both to another one.
+          ../../hack/ci-kolla-migrate.sh fail-writer
+          IFS="$(printf '\t')" read -r name start end < <(tail -n 1 "${KOLLA_OUT}/interruptions.tsv")
+          assert_eq "the last interruption" writer-failover "$name"
+
+          # The first write that Keystone acknowledged after the interruption
+          # is on the new node alone, so its row shows that the replication
+          # follows that node.
+          write=""
+          acknowledged() {
+            local log
+            log="$(kubectl logs brownfield-load -n "$NS" 2>/dev/null)" || return 1
+            write="$(jq -rR --argjson end "$end" 'fromjson? | objects
+              | select(.s == "write" and .op == "create" and .ok == true and .t > $end) | .msg' <<<"$log" | sed -n 1p)"
+            [ -n "$write" ]
+          }
+          wait_for 60 "the load has an acknowledged write after the failover" acknowledged
+          replicated() {
+            local rows
+            rows="$(target_sql "SELECT name FROM keystone.application_credential WHERE name = '${write}'")" || return 1
+            [ "$rows" = "$write" ]
+          }
+          wait_for 180 "the write ${write} is a row in kolla-mariadb" replicated
+          mark replication-gap "$start"
+
+          # The node comes back, and the operator checks the channel again: it
+          # runs the check every five minutes and starts no cutover without it.
+          ../../hack/ci-kolla-migrate.sh restore-writer
+          checked_again() {
+            local job
+            job="$(kubectl get job "${CP}-keystone-dbmove-channel-check" -n "$NS" -o json 2>/dev/null)" || return 1
+            jq -e --argjson end "$end" '.status.succeeded == 1
+              and (.metadata.creationTimestamp | fromdateiso8601) > $end' <<<"$job" >/dev/null
+          }
+          wait_for 600 "a job/${CP}-keystone-dbmove-channel-check from after the failover succeeded" checked_again
+          wait_cp_cond_at_generation DatabaseMoveReady True 120 ReadyForCutover
     - script:
         shell: bash
         content: |
@@ -616,10 +684,17 @@ spec:
 
           # The step ends with the status of evaluate, 1 for a violation and 2
           # for a log it cannot judge. The database move refuses writes for a
-          # while, so failed writes count only as the window they span.
+          # while, so failed writes count only as the window they span. With
+          # three controllers the load also ran through two interruptions, where
+          # every stream may fail for 30 s in a row.
+          options=(--write-window-max 300 --acknowledged "${KOLLA_OUT}/acknowledged.txt")
+          if [ -e "${KOLLA_OUT}/interruptions.tsv" ]; then
+            options+=(--interruptions "${KOLLA_OUT}/interruptions.tsv" --outage-max 30
+              --outage-summary "${KOLLA_OUT}/outages.tsv")
+          fi
           rc=0
           verdict="$(python3 load.py evaluate --log "${KOLLA_OUT}/load.log" --summary "${KOLLA_OUT}/load.tsv" \
-            --write-window-max 300 --acknowledged "${KOLLA_OUT}/acknowledged.txt" 2>&1)" || rc=$?
+            "${options[@]}" 2>&1)" || rc=$?
           printf '%s\n' "$verdict"
           window="$(sed -n 's/^write refusal window: \([0-9.]*\) s .*/\1/p' <<<"$verdict")"
           [ -z "$window" ] || printf 'write-window\t%s\n' "$window" >>"${KOLLA_OUT}/migration.tsv"

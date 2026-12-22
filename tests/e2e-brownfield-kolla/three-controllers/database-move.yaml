@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 13-database-move.yaml for a deployment with three controllers. host and port
+# of the source are the listener of the attach, which the replication follows.
+# nodes lists every MariaDB node, since the freeze ends the sessions on each.
+#
+# The managed MariaDB has three replicas with 512 MiB each, all on the one kind
+# node.
+---
+# region database-move
+spec:
+  infrastructure:
+    database:
+      host: null
+      port: null
+      clusterRef:
+        name: kolla-mariadb
+      replicas: 3
+      storageSize: 512Mi
+  services:
+    keystone:
+      adoption:
+        databaseMove:
+          method: Replication
+          cutover: Hold
+          source:
+            host: 198.18.0.250
+            port: 3307
+            nodes:
+              - 198.18.0.10:3306
+              - 198.18.0.11:3306
+              - 198.18.0.12:3306
+            secretRef:
+              name: kolla-keystone-db
+            adminSecretRef:
+              name: kolla-move-admin
+# endregion database-move
