@@ -900,20 +900,26 @@ test_late_attachment_delete_ends_the_detach() {
   # - whose delete never gets an answer,
   # then the casts of API._detach_volume for an available volume
   # - whose attachment in the mapping is gone,
-  # - whose attachment still exists.
-  # With a single delete and no check in the API, the first lost answer
-  # fails the detach, the mapping keeps an attachment that no longer exists,
-  # and the API refuses every later detach: the output is
-  # "failed:0:1:1 failed:0:1:1 0 0".
+  # - whose attachment still exists,
+  # then the attachment in the mapping after _terminate_volume_connections
+  # lost the answer to its first delete and Cinder answered the second one with
+  # the 404 of a late completion. This call goes through the real
+  # nova.volume.cinder.API, which has to take the 404 as done.
+  # With single deletes and no check in the API, the first lost answer fails
+  # the operation, the mapping keeps an attachment that no longer exists, and
+  # the API refuses every later detach: the output is
+  # "failed:0:1:1 failed:0:1:1 0 0 old".
   local output="" exit_code=0
   output=$(run_python_in_image \
     'from unittest import mock
 
+from cinderclient import exceptions as cinder_exception
 from nova.compute import api
 from nova.compute import manager
 import nova.conf
 from nova import exception
 from nova import objects
+from nova.volume import cinder
 
 objects.register_all()
 lost = exception.CinderConnectionFailed(reason="no answer")
@@ -979,12 +985,32 @@ def api_detach(attachment):
     return compute_api.compute_rpcapi.detach_volume.call_count
 
 
+def terminate_connections():
+    compute = manager.ComputeManager.__new__(manager.ComputeManager)
+    compute.volume_api = cinder.API()
+    bdm = mapping()
+    with mock.patch("nova.volume.cinder.cinderclient") as client, \
+            mock.patch.object(compute.volume_api, "attachment_create",
+                              return_value={"id": "new"}), \
+            mock.patch.object(bdm, "save"):
+        client.return_value.attachments.delete.side_effect = [
+            cinder_exception.ConnectionError("no answer"),
+            cinder_exception.NotFound(404)]
+        try:
+            compute._terminate_volume_connections(
+                mock.MagicMock(), mock.MagicMock(uuid="u"), [bdm])
+        except exception.CinderConnectionFailed:
+            pass
+    return bdm.attachment_id
+
+
 with mock.patch("time.sleep"):
     print(detach([lost, None]), detach(lost),
           api_detach(exception.VolumeAttachmentNotFound(attachment_id="old")),
-          api_detach({"id": "old"}))' 2>&1) || exit_code=$?
+          api_detach({"id": "old"}),
+          terminate_connections())' 2>&1) || exit_code=$?
   assert_eq "the driven calls exit 0" "0" "$exit_code"
-  assert_eq "no mapping keeps an attachment that Cinder deleted" "ok:1:2:0 failed:0:19:1 1 0" "${output##*$'\n'}"
+  assert_eq "no mapping keeps an attachment that Cinder deleted" "ok:1:2:0 failed:0:19:1 1 0 new" "${output##*$'\n'}"
 }
 
 # --- Run all tests ---

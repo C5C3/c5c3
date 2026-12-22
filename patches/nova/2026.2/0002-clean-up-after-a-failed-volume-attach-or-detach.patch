@@ -76,6 +76,21 @@ so the detach succeeds and the mapping goes. The rebuild of a server and the
 cleanup of a failed build detach through the same method and get the retry
 too.
 
+Five more functions of `ComputeManager` deleted an attachment once and kept
+a mapping that named it when the answer was lost. They use the helper too:
+
+- `_terminate_volume_connections`: resize, cold migration, shelve offload
+- `_remove_volume_connection`: a failed snapshot-based resize and
+  `nova-manage volume_attachment refresh`
+- `_rollback_volume_bdms`: the rollback of a live migration on the source
+- `_do_pre_live_migration`: the same on the destination
+- `_swap_volume`: the old volume of a swap
+
+`remove_volume_connection` is an RPC call with the default timeout of 60
+seconds. During an outage `nova-manage volume_attachment refresh` therefore
+ends with a MessagingTimeout, and nova-compute finishes the delete in the
+background. Running the command again is safe.
+
 The helper retries a 5xx or a connection failure and logs a warning for each.
 A 5xx from Keystone counts too: a request to Cinder fetches a new service
 token when the old one has expired, and nova/volume/cinder.py does not
@@ -103,12 +118,12 @@ The five attempts of `attachment_delete` itself stay in place. An attempt of
 the helper that gets a 500 or 504 therefore costs five requests, and a Cinder
 that answers nothing else gets up to 95 of them for one attachment.
 
-The rollback of an attach and the delete of a detach hold the instance lock
-during the retries, so another operation on the same server waits for them. The
-detach of a volume with shared targets also holds the lock of os-brick, which
-covers the whole host. A slow cleanup during an outage is the price of a
-volume that stays usable. The rollback of a detach runs after the locks are
-released and holds only its RPC worker.
+The rollback of an attach, the delete of a detach, a swap and a shelve offload
+hold the instance lock during the retries, so another operation on the same
+server waits for them. The detach of a volume with shared targets also holds
+the lock of os-brick, which covers the whole host. A slow cleanup during an
+outage is the price of a volume that stays usable. The rollback of a detach
+runs after the locks are released and holds only its RPC worker.
 
 An outage can outlast the retries, and a mapping can name a deleted attachment
 since before this patch. `API._detach_volume` therefore checks a volume that
@@ -139,11 +154,15 @@ list. A failed cast rolls the volume back once, as `API.swap_volume` does.
 Left alone: the attach to a shelved offloaded server in the API, which has
 the same shape as the conductor's; the detach from one, which sets only a
 volume without a Cinder attachment to detaching; `swap_volume`, whose lookup
-of the block device mapping has the same gap; and an attach whose event
-cannot be recorded, which keeps its attachment and its mapping until the
-server is deleted.
+of the block device mapping has the same gap; an attach whose event cannot be
+recorded, which keeps its attachment and its mapping until the server is
+deleted; the deletes whose failure Nova logs and ignores, after which no
+mapping in use names the attachment; and a resize, swap or migration whose
+retries end before Cinder answers.
 
-Tests: test_attach_volume_raises_new_flow,
+Tests: test_pre_live_migration_exceptions_delete_attachments moved. It replaces
+the whole `compute_utils` module of the manager with a mock, so it now lets
+the mocked helper call the delete. test_attach_volume_raises_new_flow,
 test_attach_volume_ignore_VolumeAttachmentNotFound,
 test_attach_volume_attachment_create_fails, test_detach_volume,
 test_detach_invalid_volume, test_detach_volume_api_raises and
@@ -165,6 +184,11 @@ and these tests, which fail without it:
 - test_detach_volume_attachment_gone
 - test_detach_volume_attachment_gone_multiattach
 - test_detach_volume_attachment_check_fails
+- test_terminate_volume_connections_retries_attachment_delete
+- test_remove_volume_connection_retries_attachment_delete
+- test_rollback_volume_bdms_retries_attachment_delete
+- test_swap_volume_retries_old_attachment_delete
+- test_pre_live_migration_rollback_retries_attachment_delete
 
 Four more tests pass without the patch and pin what the check of the API must
 leave alone: test_detach_volume_attachment_still_there,
@@ -179,8 +203,10 @@ both attach rollbacks delete the attachment, the compute's after a failed
 first delete, and that a detach rolls the volume back when it fails, when
 its lookup or its event loses the database, and when its cast fails.
 Test 24 drives a detach whose first delete loses its answer, one whose delete
-never gets an answer, and the detach of the API for a volume whose attachment
-is gone and for one whose attachment still exists.
+never gets an answer, the detach of the API for a volume whose attachment is
+gone and for one whose attachment still exists, and
+`_terminate_volume_connections` when its first delete loses its answer and the
+second one gets the 404 of a late completion.
 
 Applies to nova 34.1.0 (2026.2).
 
@@ -274,7 +300,7 @@ index f43ac74..3813655 100644
      @check_instance_lock
      @check_instance_state(vm_state=[vm_states.ACTIVE, vm_states.PAUSED,
 diff --git a/nova/compute/manager.py b/nova/compute/manager.py
-index f375a23..995ecff 100644
+index f375a23..b572b0d 100644
 --- a/nova/compute/manager.py
 +++ b/nova/compute/manager.py
 @@ -216,6 +216,42 @@ def wrap_instance_fault(function):
@@ -320,7 +346,19 @@ index f375a23..995ecff 100644
  @utils.expects_func_args('image_id', 'instance')
  def delete_image_on_error(function):
      """Used for snapshot related method to ensure the image created in
-@@ -7891,10 +7927,13 @@ class ComputeManager(manager.Manager):
+@@ -6465,8 +6501,9 @@ class ComputeManager(manager.Manager):
+                     # in other words, beware
+                     attachment_id = self.volume_api.attachment_create(
+                         context, bdm.volume_id, instance.uuid)['id']
+-                    self.volume_api.attachment_delete(context,
+-                                                      bdm.attachment_id)
++                    compute_utils.call_cinder_with_retries(
++                        self.volume_api.attachment_delete, context,
++                        bdm.attachment_id)
+                     bdm.attachment_id = attachment_id
+                     bdm.save()
+ 
+@@ -7891,10 +7928,13 @@ class ComputeManager(manager.Manager):
                      # Try to delete the attachment to make the volume
                      # available again. Note that DriverVolumeBlockDevice
                      # may have already deleted the attachment so ignore
@@ -337,7 +375,7 @@ index f375a23..995ecff 100644
                      except exception.VolumeAttachmentNotFound as exc:
                          LOG.debug('Ignoring VolumeAttachmentNotFound: %s',
                                    exc, instance=instance)
-@@ -8006,6 +8045,7 @@ class ComputeManager(manager.Manager):
+@@ -8006,6 +8046,7 @@ class ComputeManager(manager.Manager):
                                  instance=instance)
  
      @wrap_exception()
@@ -345,8 +383,55 @@ index f375a23..995ecff 100644
      @wrap_instance_event(prefix='compute')
      @wrap_instance_fault
      def detach_volume(self, context, volume_id, instance, attachment_id):
+@@ -8163,8 +8204,9 @@ class ComputeManager(manager.Manager):
+                     # swap_volume was successful in the driver, then we need to
+                     # "detach" the original attachment by deleting it.
+                     if not failed:
+-                        self.volume_api.attachment_delete(
+-                            context, bdm.attachment_id)
++                        compute_utils.call_cinder_with_retries(
++                            self.volume_api.attachment_delete, context,
++                            bdm.attachment_id)
+ 
+             # Need to make some decisions based on whether this was
+             # a Cinder initiated migration or not. The callback to
+@@ -8360,7 +8402,9 @@ class ComputeManager(manager.Manager):
+                                                  connector)
+         elif delete_attachment:
+             # cinder v3 api flow
+-            self.volume_api.attachment_delete(context, bdm.attachment_id)
++            compute_utils.call_cinder_with_retries(
++                self.volume_api.attachment_delete, context,
++                bdm.attachment_id)
+ 
+     def _deallocate_port_resource_for_instance(
+         self,
+@@ -9217,8 +9261,9 @@ class ComputeManager(manager.Manager):
+                 for bdm in bdms:
+                     if (bdm.is_volume and bdm.attachment_id is not None and
+                             bdm.volume_id in old_attachments):
+-                        self.volume_api.attachment_delete(context,
+-                                                          bdm.attachment_id)
++                        compute_utils.call_cinder_with_retries(
++                            self.volume_api.attachment_delete, context,
++                            bdm.attachment_id)
+                         bdm.attachment_id = old_attachments[bdm.volume_id]
+                         bdm.save()
+ 
+@@ -10100,8 +10145,9 @@ class ComputeManager(manager.Manager):
+                     # NOTE(lyarwood): 3.44 cinder api flow. Delete the
+                     # attachment used by the bdm and reset it to that of
+                     # the original bdm.
+-                    self.volume_api.attachment_delete(context,
+-                                                      bdm.attachment_id)
++                    compute_utils.call_cinder_with_retries(
++                        self.volume_api.attachment_delete, context,
++                        bdm.attachment_id)
+                     bdm.attachment_id = original_bdm.attachment_id
+                 # NOTE(lyarwood): Reset the connection_info to the original
+                 bdm.connection_info = original_bdm.connection_info
 diff --git a/nova/compute/utils.py b/nova/compute/utils.py
-index 5d8b550..d736395 100644
+index 5d8b550..b3f8748 100644
 --- a/nova/compute/utils.py
 +++ b/nova/compute/utils.py
 @@ -22,10 +22,13 @@ import math
@@ -363,7 +448,7 @@ index 5d8b550..d736395 100644
  
  from nova.accelerator import cyborg
  from nova import block_device
-@@ -1638,6 +1641,83 @@ def delete_arqs_if_needed(context, instance, arq_uuids=None):
+@@ -1638,6 +1641,85 @@ def delete_arqs_if_needed(context, instance, arq_uuids=None):
          cyclient.delete_arqs_by_uuid(arq_uuids)
  
  
@@ -415,14 +500,16 @@ index 5d8b550..d736395 100644
 +# Cinder. The two rollbacks of a failed attach use the helper to delete the
 +# attachment before they destroy the block device mapping, after which nothing
 +# would find it, and roll_back_detaching_on_error uses it to reset the
-+# detaching status. A detach (DriverVolumeBlockDevice._do_detach) keeps its
-+# mapping when the helper gives up, and Cinder can still complete the delete
-+# after that.
++# detaching status. The other callers keep a mapping that names the attachment
++# when the helper gives up, and Cinder can still complete the delete after
++# that: DriverVolumeBlockDevice._do_detach and, in ComputeManager,
++# _terminate_volume_connections, _remove_volume_connection,
++# _rollback_volume_bdms, _swap_volume and _do_pre_live_migration.
 +#
-+# The detach holds the instance lock and a worker of nova-compute during the
-+# retries, and its volume stays detaching, so two bounds apply.
-+# _stop_cinder_retries ends the retries, and no wait is longer than 16 seconds:
-+# once Cinder is back, the next attempt follows within 16 seconds.
++# These six hold a worker of nova-compute during the retries, some also the
++# instance lock, and the volume of a detach stays detaching, so two bounds
++# apply. _stop_cinder_retries ends the retries, and no wait is longer than 16
++# seconds: once Cinder is back, the next attempt follows within 16 seconds.
 +#
 +# nova.volume.cinder.API.attachment_delete repeats a 500 or 504 on its own,
 +# five requests without a wait. An attempt can therefore cost five requests.
@@ -854,6 +941,205 @@ index e8a38f7..2cf8061 100644
      @mock.patch('nova.compute.api.API._record_action_start')
      @mock.patch.object(compute_utils, 'EventReporter')
      @mock.patch.object(nova.volume.cinder.API, 'begin_detaching')
+diff --git a/nova/tests/unit/compute/test_compute_mgr.py b/nova/tests/unit/compute/test_compute_mgr.py
+index eea52a6..35c9ef2 100644
+--- a/nova/tests/unit/compute/test_compute_mgr.py
++++ b/nova/tests/unit/compute/test_compute_mgr.py
+@@ -6417,6 +6417,35 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
+             # Cinder-initiated call, we don't call migrate_volume_completion.
+             migrate_volume_completion.assert_not_called()
+ 
++    @mock.patch('retrying.time.sleep')
++    def test_swap_volume_retries_old_attachment_delete(self, mock_sleep):
++        """Tests that a volume swap completes when the answer to the delete of
++        the old attachment is lost.
++        """
++        bdm = objects.BlockDeviceMapping(
++            volume_id=uuids.old_volume_id, device_name='/dev/vdb',
++            attachment_id=uuids.old_attachment_id)
++        instance = fake_instance.fake_instance_obj(self.context)
++        with test.nested(
++            mock.patch.object(self.compute, 'volume_api', autospec=True),
++            mock.patch.object(self.compute.driver, 'swap_volume'),
++            mock.patch.object(self.compute, '_init_volume_connection',
++                              return_value=({}, mock.sentinel.new_cinfo)),
++        ) as (mock_vol_api, mock_driver_swap, mock_init_conn):
++            mock_vol_api.attachment_delete.side_effect = [
++                exception.CinderConnectionFailed(reason='lost'), None]
++            result = self.compute._swap_volume(
++                self.context, instance, bdm, mock.sentinel.connector,
++                uuids.old_volume_id, {'id': uuids.new_volume_id}, 0,
++                uuids.new_attachment_id, False)
++
++        self.assertEqual(
++            ({'save_volume_id': uuids.new_volume_id},
++             mock.sentinel.new_cinfo), result)
++        self.assertEqual(
++            [mock.call(self.context, uuids.old_attachment_id)] * 2,
++            mock_vol_api.attachment_delete.call_args_list)
++
+     @mock.patch('nova.volume.cinder.API.attachment_update')
+     def test_swap_volume_with_multiattach(self, attachment_update):
+         """Tests swap volume where the volume being swapped-to supports
+@@ -7730,6 +7759,30 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
+         attachment_delete.assert_called_once_with(
+             self.context, vol_bdm.attachment_id)
+ 
++    @mock.patch('retrying.time.sleep')
++    @mock.patch('nova.volume.cinder.API.attachment_delete',
++                side_effect=[exception.CinderConnectionFailed(reason='lost'),
++                             None])
++    @mock.patch('nova.virt.block_device.DriverVolumeBlockDevice.driver_detach')
++    def test_remove_volume_connection_retries_attachment_delete(
++            self, driver_detach, attachment_delete, mock_sleep):
++        """Tests that _remove_volume_connection deletes the attachment on the
++        second attempt when the answer to the first delete is lost.
++        """
++        instance = objects.Instance(uuid=uuids.instance)
++        vol_bdm = fake_block_device.fake_bdm_object(
++            self.context,
++            {'source_type': 'volume', 'destination_type': 'volume',
++             'volume_id': uuids.volume, 'device_name': '/dev/vdb',
++             'instance_uuid': instance.uuid,
++             'connection_info': '{"test": "test"}'})
++        vol_bdm.attachment_id = uuids.attachment_id
++        self.compute._remove_volume_connection(
++            self.context, vol_bdm, instance, delete_attachment=True)
++        self.assertEqual(
++            [mock.call(self.context, uuids.attachment_id)] * 2,
++            attachment_delete.call_args_list)
++
+     def test_delete_disk_metadata(self):
+         bdm = objects.BlockDeviceMapping(volume_id=uuids.volume_id, tag='foo')
+         instance = fake_instance.fake_instance_obj(self.context)
+@@ -9639,6 +9692,31 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
+         mock_attach_create.assert_called_once_with(
+             self.context, uuids.v3_volume_id, instance.uuid)
+ 
++    @mock.patch('retrying.time.sleep')
++    @mock.patch('nova.volume.cinder.API.attachment_delete',
++                side_effect=[exception.CinderConnectionFailed(reason='lost'),
++                             None])
++    @mock.patch('nova.volume.cinder.API.attachment_create',
++                return_value={'id': uuids.new_attachment_id})
++    @mock.patch('nova.objects.BlockDeviceMapping.save')
++    def test_terminate_volume_connections_retries_attachment_delete(
++            self, mock_bdm_save, mock_attach_create, mock_attach_delete,
++            mock_sleep):
++        """Tests that the BDM ends on the new attachment when the answer to
++        the delete of the old one is lost.
++        """
++        bdm = objects.BlockDeviceMapping(
++            volume_id=uuids.volume_id, destination_type='volume',
++            attachment_id=uuids.old_attachment_id)
++        instance = fake_instance.fake_instance_obj(self.context)
++        self.compute._terminate_volume_connections(
++            self.context, instance, [bdm])
++        self.assertEqual(
++            [mock.call(self.context, uuids.old_attachment_id)] * 2,
++            mock_attach_delete.call_args_list)
++        self.assertEqual(uuids.new_attachment_id, bdm.attachment_id)
++        mock_bdm_save.assert_called_once_with()
++
+     def test_instance_soft_delete_notification(self):
+         inst_obj = fake_instance.fake_instance_obj(self.context,
+             vm_state=vm_states.ACTIVE)
+@@ -13532,6 +13610,8 @@ class ComputeManagerMigrationTestCase(test.NoDBTestCase,
+                     {'id': uuids.vol2_attach_new}]
+             mock_bdms_get.return_value = [vol1_bdm, vol2_bdm]
+             mock_plm.side_effect = test.TestingException
++            mock_compute_utils.call_cinder_with_retries.side_effect = (
++                lambda call, *args: call(*args))
+ 
+             self.assertRaises(test.TestingException,
+                               compute.pre_live_migration,
+@@ -13555,6 +13635,50 @@ class ComputeManagerMigrationTestCase(test.NoDBTestCase,
+                 self.assertGreater(len(m.mock_calls), 0)
+         _test()
+ 
++    @mock.patch('nova.objects.InstanceGroup.get_by_instance_uuid', mock.Mock(
++        side_effect=exception.InstanceGroupNotFound(group_uuid='')))
++    @mock.patch('nova.compute.utils.add_instance_fault_from_exc', mock.Mock())
++    @mock.patch('nova.compute.utils.notify_about_instance_action', mock.Mock())
++    @mock.patch('nova.compute.utils.notify_about_instance_usage', mock.Mock())
++    @mock.patch('retrying.time.sleep')
++    @mock.patch.object(objects.BlockDeviceMapping, 'save')
++    @mock.patch.object(objects.BlockDeviceMappingList, 'get_by_instance_uuid')
++    def test_pre_live_migration_rollback_retries_attachment_delete(
++            self, mock_bdms_get, mock_bdm_save, mock_sleep):
++        """Tests that a failed pre_live_migration restores the original
++        attachment and raises its own error when the answer to the delete of
++        the new attachment is lost.
++        """
++        instance = fake_instance.fake_instance_obj(self.context,
++                                                   uuid=uuids.instance)
++        bdm = fake_block_device.fake_bdm_object(
++            self.context,
++            {'source_type': 'volume', 'destination_type': 'volume',
++             'volume_id': uuids.volume, 'device_name': '/dev/vdb',
++             'instance_uuid': instance.uuid,
++             'connection_info': '{"test": "test"}'})
++        bdm.attachment_id = uuids.attach_orig
++        mock_bdms_get.return_value = [bdm]
++
++        with test.nested(
++            mock.patch.object(self.compute, 'network_api', autospec=True),
++            mock.patch.object(self.compute, 'volume_api', autospec=True),
++            mock.patch.object(self.compute.driver, 'pre_live_migration',
++                              side_effect=test.TestingException),
++        ) as (mock_net_api, mock_vol_api, mock_plm):
++            mock_vol_api.attachment_create.return_value = {
++                'id': uuids.attach_new}
++            mock_vol_api.attachment_delete.side_effect = [
++                exception.CinderConnectionFailed(reason='lost'), None]
++            self.assertRaises(
++                test.TestingException, self.compute.pre_live_migration,
++                self.context, instance, {}, migrate_data_obj.LiveMigrateData())
++
++        self.assertEqual(
++            [mock.call(self.context, uuids.attach_new)] * 2,
++            mock_vol_api.attachment_delete.call_args_list)
++        self.assertEqual(uuids.attach_orig, bdm.attachment_id)
++
+     @mock.patch('nova.objects.InstanceGroup.get_by_instance_uuid', mock.Mock(
+         side_effect=exception.InstanceGroupNotFound(group_uuid='')))
+     def test_pre_live_migration_keeps_task_open_until_post_live_migration(
+@@ -14493,6 +14617,35 @@ class ComputeManagerMigrationTestCase(test.NoDBTestCase,
+         bdms[0].save.assert_called_once()
+         bdms[1].save.assert_called_once()
+ 
++    @mock.patch('retrying.time.sleep')
++    @mock.patch('nova.volume.cinder.API.attachment_delete',
++                side_effect=[exception.CinderConnectionFailed(reason='lost'),
++                             None, None])
++    def test_rollback_volume_bdms_retries_attachment_delete(
++            self, mock_delete_attachment, mock_sleep):
++        instance = fake_instance.fake_instance_obj(self.context,
++                                                   uuid=uuids.instance)
++        bdms = self._generate_volume_bdm_list(instance)
++        original_bdms = self._generate_volume_bdm_list(instance,
++                                                       original=True)
++
++        self.compute._rollback_volume_bdms(self.context, bdms,
++                original_bdms, instance)
++
++        # Assert that the first delete, whose answer is lost, is repeated and
++        # that both bdms go back to their original attachments.
++        self.assertEqual(
++            [mock.call(self.context, uuids.vol1_attach),
++             mock.call(self.context, uuids.vol1_attach),
++             mock.call(self.context, uuids.vol2_attach)],
++            mock_delete_attachment.call_args_list)
++        self.assertEqual(uuids.vol1_attach_original,
++                         bdms[0].attachment_id)
++        self.assertEqual(uuids.vol2_attach_original,
++                         bdms[1].attachment_id)
++        bdms[0].save.assert_called_once()
++        bdms[1].save.assert_called_once()
++
+     @mock.patch('nova.compute.manager.LOG')
+     @mock.patch('nova.volume.cinder.API.attachment_delete')
+     def test_rollback_volume_bdms_exc(self, mock_delete_attachment, mock_log):
 diff --git a/nova/tests/unit/compute/test_utils.py b/nova/tests/unit/compute/test_utils.py
 index 6bdf39e..7bd2d15 100644
 --- a/nova/tests/unit/compute/test_utils.py

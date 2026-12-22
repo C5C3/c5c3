@@ -2775,6 +2775,21 @@ detach then answers 400, because Cinder refuses to detach a volume that is not
 delete through `call_cinder_with_retries`. An attempt after a late completion
 gets a 404, which ends the detach as a success.
 
+Five more functions of `ComputeManager` delete an attachment that a mapping
+still names, and the patch makes them repeat the delete too:
+
+| Function | Operation |
+| --- | --- |
+| `_terminate_volume_connections` | resize, cold migration, shelve offload |
+| `_remove_volume_connection` | failed snapshot-based resize, `nova-manage volume_attachment refresh` |
+| `_rollback_volume_bdms` | live migration rollback on the source |
+| `pre_live_migration`, in 34.1.0 `_do_pre_live_migration` | live migration rollback on the destination |
+| `_swap_volume` | volume swap |
+
+During an outage `nova-manage volume_attachment refresh` ends with a
+`MessagingTimeout` after 60 seconds, and nova-compute finishes the delete in the
+background. The command can run again, because a second delete gets the 404.
+
 The helper retries a 5xx or a connection failure and logs a warning for each
 failed attempt. A 5xx from Keystone counts too, because a request to Cinder
 fetches a new service token when the old one has expired. The first token of a
@@ -2815,15 +2830,20 @@ set a volume to `detaching`. The same job of pull request #2081 found the late
 completion: during `cinder-rabbitmq-partition` Cinder needed 117 seconds for
 the delete, and the next 34 detaches of the volume answered 400.
 
-The upstream attach and detach tests pass unchanged. The patch adds
+`test_pre_live_migration_exceptions_delete_attachments` moved with the patch,
+because it replaces the whole `compute_utils` module with a mock. The other
+upstream tests pass unchanged. The patch adds
 `CallCinderWithRetriesTestCase`, two tests for the attach and nine for the
 detach, among them `test_detach_volume_completes_after_a_lost_answer` and
 `test_detach_volume_keeps_the_mapping_when_cinder_stays_away`. Seven more tests
 cover the check in the API, such as `test_detach_volume_attachment_gone` and
 `test_detach_volume_attachment_still_there`, and
 `test_detach_volume_destroys_the_mapping_of_a_gone_attachment` covers the detach
-that the API then casts. `verify_nova.sh` drives the cleanups in the built image
-(tests 17, 23 and 24). Upstream status: not yet proposed.
+that the API then casts. Each of the five functions has one test for a lost
+answer, such as
+`test_terminate_volume_connections_retries_attachment_delete`. `verify_nova.sh`
+drives the cleanups in the built image (tests 17, 23 and 24). Upstream status:
+not yet proposed.
 
 **Source patch:**
 `patches/nova/2026.1/0003-retry-the-error-state-of-a-failed-delete-when-the-database-is-lost.patch`
@@ -3007,7 +3027,9 @@ Test 24 loses the answer to the first attachment delete of a detach and expects
 a second delete and no mapping. A detach whose deletes never get an answer has
 to keep its mapping after 19 attempts and roll the volume back. The API has to
 cast the detach of an `available` volume whose attachment is gone, and to refuse
-it while the attachment exists.
+it while the attachment exists. After `_terminate_volume_connections` lost an
+answer and got a 404 for the second delete, the mapping has to name the new
+attachment.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
