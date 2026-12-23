@@ -64,7 +64,7 @@ spec:
         - operator: Exists
       initContainers:
         - name: load
-          image: ghcr.io/c5c3/libvirt:12.2.0-r15@sha256:fcb41c2d96f76ac7c22cd23ea8149bae99fccd6c50985e897c005affc3379a63
+          image: ghcr.io/c5c3/libvirt:12.2.0-r16@sha256:fcb41c2d96f76ac7c22cd23ea8149bae99fccd6c50985e897c005affc3379a63
           imagePullPolicy: IfNotPresent
           command: ["/bin/bash", "-c"]
           args:
@@ -92,7 +92,7 @@ spec:
               readOnly: true
       containers:
         - name: hold
-          image: ghcr.io/c5c3/libvirt:12.2.0-r15@sha256:fcb41c2d96f76ac7c22cd23ea8149bae99fccd6c50985e897c005affc3379a63
+          image: ghcr.io/c5c3/libvirt:12.2.0-r16@sha256:fcb41c2d96f76ac7c22cd23ea8149bae99fccd6c50985e897c005affc3379a63
           imagePullPolicy: IfNotPresent
           command: ["/bin/bash", "-c", "trap 'exit 0' TERM; sleep infinity & wait"]
           securityContext:
