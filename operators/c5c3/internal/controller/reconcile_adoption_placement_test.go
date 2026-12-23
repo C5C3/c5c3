@@ -18,8 +18,10 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
@@ -797,4 +799,320 @@ func TestReconcileAdoption_PlacedManagedWritesTheRecordBack(t *testing.T) {
 	r, _ := newAdoptionTestReconciler(t, adoptedKeystoneChild(unplaced, keystonev1alpha1.AdoptionKeyRotationPaused))
 	reconcileAdoptionOnce(t, r, unplaced)
 	g.Expect(unplaced.Status.Adoption.Placement).To(BeNil())
+}
+
+// undeclareAdoption removes the adoption, its infrastructure and the placement
+// the way the one update the webhook admits does.
+func undeclareAdoption(cp *c5c3v1alpha1.ControlPlane) {
+	cp.Spec.Services.Keystone.Adoption = nil
+	cp.Spec.Services.Keystone.Namespace = nil
+	cp.Spec.Services.Keystone.TargetClusterRef = nil
+	cp.Spec.Infrastructure = nil
+	cp.Generation++
+}
+
+// placedArtifacts returns every object adoptionArtifacts names, in namespace
+// identity, labelled as cp's children the way a placed adoption writes them.
+func placedArtifacts(cp *c5c3v1alpha1.ControlPlane) []client.Object {
+	objs := adoptionArtifacts(cp, "identity")
+	for _, obj := range objs {
+		obj.SetLabels(mergedLabels(remoteChildLabels(cp), controlPlaneChildLabels(cp)))
+	}
+	return objs
+}
+
+// placedNamespaceObject returns the Managed namespace identity as the attach
+// check creates it, once per cluster.
+func placedNamespaceObject(cp *c5c3v1alpha1.ControlPlane) *corev1.Namespace {
+	ns := placedNamespaceOnTarget(cp, "identity")
+	ns.Labels = mergedLabels(remoteChildLabels(cp), controlPlaneChildLabels(cp))
+	return ns
+}
+
+// TestReconcileAdoption_ReleasesThePlacement pins what happens to a recorded
+// placement the spec no longer declares: every object of the adoption goes, a
+// Managed namespace goes on each cluster it was created on, and only then is the
+// record cleared. The user's Secrets and an object of the same name that is not
+// the ControlPlane's stay.
+func TestReconcileAdoption_ReleasesThePlacement(t *testing.T) {
+	for clusterName, cluster := range adoptionClusters {
+		for _, lifecycle := range []c5c3v1alpha1.ServiceNamespaceLifecycle{
+			c5c3v1alpha1.ServiceNamespaceLifecycleManaged, c5c3v1alpha1.ServiceNamespaceLifecycleExternal,
+		} {
+			t.Run(string(lifecycle)+" namespace on the "+clusterName, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				cp := adoptionExternalControlPlane()
+				placeAdoption(cp, lifecycle, cluster)
+				inputs := placedAdoptionInputs(cp)
+				foreign := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: "identity", Name: stopCheckJobName(cp)}}
+				artifacts := slices.DeleteFunc(placedArtifacts(cp), func(o client.Object) bool {
+					return o.GetName() == foreign.Name
+				})
+				e := newPlacedAdoptionEnv(t, cp, slices.Concat(inputs, artifacts, []client.Object{foreign, placedNamespaceObject(cp)})...)
+				if cluster != "" {
+					g.Expect(e.home.Create(t.Context(), placedNamespaceObject(cp))).To(Succeed())
+				}
+				e.passes(t, 1)
+				g.Expect(cp.Status.Adoption.Placement).NotTo(BeNil())
+
+				undeclareAdoption(cp)
+				g.Expect(e.passes(t, 1)).To(BeZero())
+				g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonNotAdopting))
+				g.Expect(cp.Status.Adoption).To(BeNil())
+				site := e.home
+				if cluster != "" {
+					site = e.target
+				}
+				expectSwept(t, site, artifacts...)
+				expectPresent(t, site, append(inputs, foreign)...)
+				check := expectSwept
+				if lifecycle == c5c3v1alpha1.ServiceNamespaceLifecycleExternal {
+					check = expectPresent
+				}
+				check(t, site, placedNamespaceObject(cp))
+				check(t, e.home, placedNamespaceObject(cp))
+			})
+		}
+	}
+
+	t.Run("a cluster that does not resolve keeps the record", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+		e := newPlacedAdoptionEnv(t, cp, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		g.Expect(e.home.Create(t.Context(), placedNamespaceObject(cp))).To(Succeed())
+		e.passes(t, 1)
+		recorded := *cp.Status.Adoption.Placement
+		undeclareAdoption(cp)
+		e.resolver.err = mcruntime.ErrClusterNotFound
+
+		g.Expect(e.passes(t, 2)).To(Equal(namespaceRequeueAfter))
+		cond := adoptionCondition(t, cp)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+		g.Expect(cond.Message).To(ContainSubstring("cluster not found"))
+		g.Expect(cp.Status.Adoption.Placement).To(HaveValue(Equal(recorded)))
+		expectPresent(t, e.target, placedArtifacts(cp)...)
+		expectPresent(t, e.home, placedNamespaceObject(cp))
+
+		e.resolver.err = nil
+		e.passes(t, 1)
+		g.Expect(cp.Status.Adoption).To(BeNil())
+		expectSwept(t, e.target, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		expectSwept(t, e.home, placedNamespaceObject(cp))
+	})
+
+	t.Run("a forbidden Job delete on the management cluster keeps the record", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "")
+		e := newPlacedAdoptionEnv(t, cp, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		e.passes(t, 1)
+		undeclareAdoption(cp)
+		var policies []metav1.DeletionPropagation
+		denied := true
+		e.r.Client = interceptor.NewClient(e.home.(client.WithWatch), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, isJob := obj.(*batchv1.Job); isJob {
+					policies = append(policies, ptr.Deref((&client.DeleteOptions{}).ApplyOptions(opts).PropagationPolicy, ""))
+					if denied {
+						return apierrors.NewForbidden(batchv1.Resource("jobs"), obj.GetName(), errors.New("denied"))
+					}
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		_, err := e.r.reconcileAdoption(t.Context(), cp)
+		g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "got %v", err)
+		g.Expect(err).To(MatchError(ContainSubstring("deleting *v1.Job identity/cp-keystone-attach-db-check of a released adoption: ")))
+		g.Expect(cp.Status.Adoption.Placement).NotTo(BeNil())
+		expectPresent(t, e.home, placedNamespaceObject(cp))
+
+		denied = false
+		e.passes(t, 1)
+		g.Expect(cp.Status.Adoption).To(BeNil())
+		expectSwept(t, e.home, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		g.Expect(policies).To(HaveEach(metav1.DeletePropagationBackground))
+		g.Expect(e.resolver.names).To(BeEmpty(), "a record without targetCluster resolves no cluster")
+	})
+
+	t.Run("a read that fails keeps the record", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+		e := newPlacedAdoptionEnv(t, cp, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		e.passes(t, 1)
+		undeclareAdoption(cp)
+		name := database.ConnectionSecretName(attachInstanceName(cp))
+		e.resolver.reader = forbidSecret(e.target, name)
+
+		_, err := e.r.reconcileAdoption(t.Context(), cp)
+		g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "got %v", err)
+		g.Expect(err).To(MatchError(ContainSubstring("reading *v1.Secret identity/" + name + " of a released adoption: ")))
+		g.Expect(cp.Status.Adoption.Placement).NotTo(BeNil())
+		expectPresent(t, e.target, placedNamespaceObject(cp))
+	})
+
+	t.Run("a forbidden namespace delete on the target cluster keeps the record", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+		e := newPlacedAdoptionEnv(t, cp, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		e.passes(t, 1)
+		undeclareAdoption(cp)
+		e.resolver.children = interceptor.NewClient(e.target.(client.WithWatch), interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, isNamespace := obj.(*corev1.Namespace); isNamespace {
+					return apierrors.NewForbidden(corev1.Resource("namespaces"), obj.GetName(), errors.New("denied"))
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		_, err := e.r.reconcileAdoption(t.Context(), cp)
+		g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "got %v", err)
+		g.Expect(cp.Status.Adoption.Placement).NotTo(BeNil())
+		expectPresent(t, e.target, placedNamespaceObject(cp))
+
+		e.resolver.children = e.target
+		e.passes(t, 1)
+		g.Expect(cp.Status.Adoption).To(BeNil())
+		expectSwept(t, e.target, placedNamespaceObject(cp))
+	})
+
+	// The attach check needs no External Secrets kind on the target cluster, so an
+	// adoption can run on one that serves no PushSecret.
+	t.Run("a target cluster that serves no PushSecret", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+		artifacts := slices.DeleteFunc(placedArtifacts(cp), func(o client.Object) bool {
+			_, isPush := o.(*esov1alpha1.PushSecret)
+			return isPush
+		})
+		e := newPlacedAdoptionEnv(t, cp, append(artifacts, placedNamespaceObject(cp))...)
+		e.passes(t, 1)
+		undeclareAdoption(cp)
+		e.resolver.reader = interceptor.NewClient(e.target.(client.WithWatch), interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, isPush := obj.(*esov1alpha1.PushSecret); isPush {
+					return &meta.NoKindMatchError{GroupKind: esov1alpha1.SchemeGroupVersion.WithKind("PushSecret").GroupKind()}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		})
+
+		e.passes(t, 1)
+		g.Expect(cp.Status.Adoption).To(BeNil())
+		expectSwept(t, e.target, append(artifacts, placedNamespaceObject(cp))...)
+	})
+
+	t.Run("a changed lifecycle keeps the namespace and the user's Secrets", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+		inputs := placedAdoptionInputs(cp)
+		e := newPlacedAdoptionEnv(t, cp, slices.Concat(inputs, placedArtifacts(cp), []client.Object{placedNamespaceObject(cp)})...)
+		g.Expect(e.home.Create(t.Context(), placedNamespaceObject(cp))).To(Succeed())
+		e.passes(t, 1)
+
+		// The adoption is removed and declared again as External between two passes.
+		cp.Spec.Services.Keystone.Namespace.Lifecycle = c5c3v1alpha1.ServiceNamespaceLifecycleExternal
+		cp.Generation++
+		e.passes(t, 1)
+		g.Expect(cp.Status.Adoption.Placement).To(HaveValue(HaveField("Lifecycle", c5c3v1alpha1.ServiceNamespaceLifecycleExternal)))
+		expectSwept(t, e.target, placedArtifacts(cp)...)
+		expectPresent(t, e.target, append(inputs, placedNamespaceObject(cp))...)
+		expectPresent(t, e.home, placedNamespaceObject(cp))
+	})
+
+	t.Run("a namespace another service declares stays", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+		e := newPlacedAdoptionEnv(t, cp, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		g.Expect(e.home.Create(t.Context(), placedNamespaceObject(cp))).To(Succeed())
+		e.passes(t, 1)
+		undeclareAdoption(cp)
+		cp.Spec.Services.Horizon = &c5c3v1alpha1.ServiceHorizonSpec{
+			Namespace: &c5c3v1alpha1.ServiceNamespaceSpec{Name: "identity", Lifecycle: "Managed"},
+		}
+
+		e.passes(t, 1)
+		g.Expect(cp.Status.Adoption).To(BeNil())
+		expectSwept(t, e.target, append(placedArtifacts(cp), placedNamespaceObject(cp))...)
+		expectPresent(t, e.home, placedNamespaceObject(cp))
+	})
+}
+
+// TestReconcileAdoption_RedeclaredPlacement pins an adoption that is removed and
+// declared again with another placement between two passes: the recorded
+// placement is released first, and until that succeeds the new one gets neither
+// a record nor an object.
+func TestReconcileAdoption_RedeclaredPlacement(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := adoptionExternalControlPlane()
+	placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+	e := newPlacedAdoptionEnv(t, cp, placedAdoptionInputs(cp)...)
+	e.passes(t, 2)
+	expectPresent(t, e.target, placedNamespaceObject(cp))
+	expectPresent(t, e.home, placedNamespaceObject(cp))
+	g.Expect(adoptionJobExists(t, e.target, cp, attachDBCheckJobName(cp))).To(BeTrue())
+
+	old := cp.DeepCopy()
+	cp.Spec.Services.Keystone.Namespace.Name = "identity-next"
+	cp.Spec.Services.Keystone.TargetClusterRef = nil
+	cp.Generation++
+	for _, obj := range placedAdoptionInputs(cp) {
+		g.Expect(e.home.Create(t.Context(), obj)).To(Succeed())
+	}
+	next := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "identity-next"}}
+
+	e.resolver.err = mcruntime.ErrClusterNotFound
+	e.passes(t, 2)
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+	g.Expect(cp.Status.Adoption.Placement).To(HaveValue(HaveField("Namespace", "identity")))
+	expectSwept(t, e.home, next)
+
+	e.resolver.err = nil
+	e.passes(t, 1)
+	g.Expect(cp.Status.Adoption.Placement).To(HaveValue(Equal(c5c3v1alpha1.KeystoneAdoptionPlacementStatus{
+		Namespace: "identity-next", Lifecycle: "Managed",
+	})))
+	g.Expect(adoptionJobExists(t, e.target, old, attachDBCheckJobName(cp))).To(BeFalse())
+	expectSwept(t, e.target, placedNamespaceObject(old))
+	expectSwept(t, e.home, placedNamespaceObject(old), next)
+
+	e.passes(t, 1)
+	expectPresent(t, e.home, next)
+	g.Expect(adoptionJobExists(t, e.home, cp, attachDBCheckJobName(cp))).To(BeTrue())
+}
+
+// TestReconcileAdoption_NoRecordCallsNoResolver pins the cost of a ControlPlane
+// that adopts nothing and records nothing: no cluster is resolved, no read
+// bypasses the cache, and every cached read stays in its own namespace.
+func TestReconcileAdoption_NoRecordCallsNoResolver(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := keystoneExternalControlPlane()
+	cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{AttachCheckedInputs: "stale"}
+	r, c := newAdoptionTestReconciler(t)
+	resolver := &childrenResolver{children: c}
+	r.Resolver = resolver
+	namespaces := map[string]bool{}
+	record := func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		namespaces[key.Namespace] = true
+		return cl.Get(ctx, key, obj, opts...)
+	}
+	r.Client = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{Get: record})
+	r.APIReader = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("no uncached read expected")
+		},
+	})
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(cp.Status.Adoption).To(BeNil())
+	g.Expect(resolver.names).To(BeEmpty())
+	g.Expect(namespaces).To(Equal(map[string]bool{cp.Namespace: true}))
 }

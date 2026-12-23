@@ -3653,6 +3653,43 @@ func TestValidateCreate_RejectsNamespaceClaimedByOtherControlPlane(t *testing.T)
 		g.Expect(err.Error()).To(ContainSubstring("already claimed as a service namespace"))
 	})
 
+	// The adoption left the incumbent's spec, but the operator has yet to delete
+	// the recorded namespace with everything in it.
+	t.Run("a recorded placement of another ControlPlane stays claimed until it is released", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		incumbent := validControlPlane()
+		incumbent.Name = "other"
+		incumbent.Namespace = "other-ns"
+		incumbent.Status.Adoption = &KeystoneAdoptionStatus{Placement: &KeystoneAdoptionPlacementStatus{
+			Namespace: "identity", Lifecycle: ServiceNamespaceLifecycleManaged, TargetCluster: "edge",
+		}}
+		c := fake.NewClientBuilder().WithScheme(webhookScheme(t)).WithObjects(incumbent).Build()
+		w := &ControlPlaneWebhook{Client: c}
+
+		claiming := namespacedControlPlane()
+		claiming.Name = "newcomer"
+		claiming.Namespace = "newcomer-ns"
+		_, err := w.ValidateCreate(context.Background(), claiming)
+		g.Expect(err).To(MatchError(And(
+			ContainSubstring("services.keystone.namespace.name"),
+			ContainSubstring("already occupied by ControlPlane \"other\""),
+		)))
+
+		inside := validControlPlane()
+		inside.Name = "newcomer"
+		inside.Namespace = "identity"
+		_, err = w.ValidateCreate(context.Background(), inside)
+		g.Expect(err).To(MatchError(And(
+			ContainSubstring("metadata.namespace"),
+			ContainSubstring("already claimed as a service namespace"),
+		)))
+
+		incumbent.Status.Adoption = nil
+		g.Expect(c.Update(context.Background(), incumbent)).To(Succeed())
+		_, err = w.ValidateCreate(context.Background(), claiming)
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+
 	t.Run("a ControlPlane does not collide with itself", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		self := namespacedControlPlane()
