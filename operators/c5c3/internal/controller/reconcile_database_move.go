@@ -25,6 +25,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -153,6 +154,9 @@ func (in *databaseMoveInputs) key(step string, parts ...string) string {
 //
 //   - Without a block and without a status block it reports True/NotMoving
 //     before any API call.
+//   - Everything after that reads its Secrets and the target MariaDB, and runs
+//     its Jobs, at the adoption site. A cluster that does not resolve stops the
+//     pass before any of it (databaseMoveClusterUnavailable).
 //   - Without a block and with a status block (a revert, or a block removed
 //     after the move completed) it runs reconcileDatabaseMoveRemoval.
 //   - The pass that first sees the block writes targetCluster and creates no
@@ -175,8 +179,12 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMove(ctx context.Context, cp *
 				"spec.infrastructure.database names it")
 		return ctrl.Result{}, nil
 	}
+	site, err := r.adoptionSiteFor(ctx, cp)
+	if err != nil {
+		return databaseMoveClusterUnavailable(cp, err), nil
+	}
 	if move == nil {
-		return r.reconcileDatabaseMoveRemoval(ctx, cp, st)
+		return r.reconcileDatabaseMoveRemoval(ctx, cp, site, st)
 	}
 
 	infra := cp.Spec.Infrastructure
@@ -196,7 +204,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMove(ctx context.Context, cp *
 	}
 
 	if st.CompletedAt != nil {
-		if err := r.deleteDatabaseMoveJobs(ctx, cp, r.homeSite(cp)); err != nil {
+		if err := r.deleteDatabaseMoveJobs(ctx, cp, site); err != nil {
 			return ctrl.Result{}, err
 		}
 		setDatabaseMoveCondition(cp, metav1.ConditionTrue, c5c3v1alpha1.DatabaseMoveReasonCompleted,
@@ -208,27 +216,27 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMove(ctx context.Context, cp *
 		return ctrl.Result{}, err
 	}
 	if st.SwitchedAt != nil || (child != nil && child.Spec.Database.ClusterRef != nil) {
-		return r.reconcileDatabaseMoveSwitch(ctx, cp, st, child)
+		return r.reconcileDatabaseMoveSwitch(ctx, cp, site, st, child)
 	}
 
 	latched := false
 	if move.Cutover == c5c3v1alpha1.KeystoneDatabaseMoveCutoverProceed {
-		failed, err := r.failedDatabaseMoveCutoverJob(ctx, cp, move.Method)
+		failed, err := r.failedDatabaseMoveCutoverJob(ctx, cp, site, move.Method)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		latched = failed != "" || databaseMoveReason(cp) == c5c3v1alpha1.DatabaseMoveReasonCutoverFailed
-	} else if err := r.deleteFailedDatabaseMoveCutoverJobs(ctx, cp, move.Method, st); err != nil {
+		latched = failed != "" || databaseMoveLatchRecorded(cp)
+	} else if err := r.deleteFailedDatabaseMoveCutoverJobs(ctx, cp, site, move.Method, st); err != nil {
 		return ctrl.Result{}, err
 	}
-	in, finding, err := r.databaseMoveInputsFor(ctx, cp, move, target)
+	in, finding, err := r.databaseMoveInputsFor(ctx, cp, site, move, target)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if finding != nil {
 		if latched {
 			setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonCutoverFailed,
-				r.databaseMoveCutoverFailure(ctx, cp, move.Method)+"; "+finding.message)
+				r.databaseMoveCutoverFailure(ctx, cp, site, move.Method)+"; "+finding.message)
 		} else {
 			setDatabaseMoveCondition(cp, metav1.ConditionFalse, finding.reason, finding.message)
 		}
@@ -237,20 +245,40 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMove(ctx context.Context, cp *
 
 	switch {
 	case latched:
-		return r.reconcileDatabaseMoveLatch(ctx, cp, st, in)
+		return r.reconcileDatabaseMoveLatch(ctx, cp, site, st, in)
 	case move.Cutover == c5c3v1alpha1.KeystoneDatabaseMoveCutoverProceed:
-		return r.reconcileDatabaseMoveCutover(ctx, cp, st, in)
+		return r.reconcileDatabaseMoveCutover(ctx, cp, site, st, in)
 	default:
-		return r.reconcileDatabaseMoveHold(ctx, cp, st, in)
+		return r.reconcileDatabaseMoveHold(ctx, cp, site, st, in)
 	}
 }
 
-// databaseMoveReason returns the reason DatabaseMoveReady reports, or "".
-func databaseMoveReason(cp *c5c3v1alpha1.ControlPlane) string {
-	if c := conditions.GetCondition(cp.Status.Conditions, conditionTypeDatabaseMoveReady); c != nil {
-		return c.Reason
+// databaseMoveCutoverFailedMessage names a failed cutover without its Job: the
+// Job is gone, or its cluster does not answer.
+const databaseMoveCutoverFailedMessage = "A cutover Job of the move failed"
+
+// databaseMoveLatchRecorded reports whether the condition records a failed
+// cutover that cutover Proceed still holds: DatabaseMoveReady carries the
+// reason CutoverFailed.
+func databaseMoveLatchRecorded(cp *c5c3v1alpha1.ControlPlane) bool {
+	move := cp.KeystoneDatabaseMove()
+	c := conditions.GetCondition(cp.Status.Conditions, conditionTypeDatabaseMoveReady)
+	return move != nil && move.Cutover == c5c3v1alpha1.KeystoneDatabaseMoveCutoverProceed &&
+		c != nil && c.Reason == c5c3v1alpha1.DatabaseMoveReasonCutoverFailed
+}
+
+// databaseMoveClusterUnavailable holds the move while the cluster of the
+// adoption site does not resolve. It reports False/TargetClusterUnavailable
+// with the resolver's error. A recorded latch keeps the reason CutoverFailed,
+// because that reason is what stops the operator from freezing the source
+// again once the cluster is back; the error is appended to its message.
+func databaseMoveClusterUnavailable(cp *c5c3v1alpha1.ControlPlane, err error) ctrl.Result {
+	reason, message := commonmulticluster.TargetClusterUnavailable, err.Error()
+	if databaseMoveLatchRecorded(cp) {
+		reason, message = c5c3v1alpha1.DatabaseMoveReasonCutoverFailed, databaseMoveCutoverFailedMessage+"; "+message
 	}
-	return ""
+	setDatabaseMoveCondition(cp, metav1.ConditionFalse, reason, message)
+	return ctrl.Result{RequeueAfter: adoptionPollInterval}
 }
 
 // databaseMoveCompletedMessage is the message of True/Completed.
@@ -268,13 +296,13 @@ type databaseMoveFinding struct {
 	message string
 }
 
-// databaseMoveInputsFor reads both source Secrets and the target MariaDB and
-// returns the inputs of the move Jobs. A missing Secret, a Secret without a
+// databaseMoveInputsFor reads both source Secrets and the target MariaDB at site
+// and returns the inputs of the move Jobs. A missing Secret, a Secret without a
 // usable username or password, and a target without spec.image are returned
 // as a finding; any other read failure is returned as an error and leaves the
 // condition as it was.
 func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	move *c5c3v1alpha1.KeystoneDatabaseMoveSpec, target string,
+	site adoptionSite, move *c5c3v1alpha1.KeystoneDatabaseMoveSpec, target string,
 ) (*databaseMoveInputs, *databaseMoveFinding, error) {
 	refs := []struct{ name, field string }{
 		{move.Source.AdminSecretRef.Name, "services.keystone.adoption.databaseMove.source.adminSecretRef"},
@@ -283,23 +311,23 @@ func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *
 	versions := make([]string, 0, 2*len(refs))
 	for _, ref := range refs {
 		s := &corev1.Secret{}
-		err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: ref.name}, s)
+		err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: ref.name}, s)
 		switch {
 		case apierrors.IsNotFound(err):
 			return nil, &databaseMoveFinding{
 				reason: c5c3v1alpha1.DatabaseMoveReasonSourceSecretMissing,
-				message: fmt.Sprintf("Secret %s/%s (%s) does not exist; no Job of the move runs until it does",
-					cp.Namespace, ref.name, ref.field),
+				message: fmt.Sprintf("Secret %s/%s (%s) does not exist%s; no Job of the move runs until it does",
+					site.namespace, ref.name, ref.field, site.onCluster()),
 			}, nil
 		case err != nil:
-			return nil, nil, fmt.Errorf("reading Secret %s/%s: %w", cp.Namespace, ref.name, err)
+			return nil, nil, fmt.Errorf("reading Secret %s/%s: %w", site.namespace, ref.name, err)
 		}
 		for _, key := range []string{"username", "password"} {
 			if len(s.Data[key]) == 0 {
 				return nil, &databaseMoveFinding{
 					reason: c5c3v1alpha1.DatabaseMoveReasonSourceSecretMissing,
-					message: fmt.Sprintf("Secret %s/%s (%s) holds no %s key, or an empty one; "+
-						"no Job of the move runs until it does", cp.Namespace, ref.name, ref.field, key),
+					message: fmt.Sprintf("Secret %s/%s (%s)%s holds no %s key, or an empty one; "+
+						"no Job of the move runs until it does", site.namespace, ref.name, ref.field, site.onCluster(), key),
 				}, nil
 			}
 		}
@@ -307,20 +335,20 @@ func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *
 	}
 
 	mdb := &mariadbv1alpha1.MariaDB{}
-	err := r.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: target}, mdb)
+	err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: target}, mdb)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil, &databaseMoveFinding{
 			reason:  c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase,
-			message: fmt.Sprintf("the target MariaDB %s/%s does not exist yet", cp.KeystoneNamespace(), target),
+			message: fmt.Sprintf("the target MariaDB %s/%s does not exist yet%s", site.namespace, target, site.onCluster()),
 		}, nil
 	case err != nil:
-		return nil, nil, fmt.Errorf("reading MariaDB %s/%s: %w", cp.KeystoneNamespace(), target, err)
+		return nil, nil, fmt.Errorf("reading MariaDB %s/%s: %w", site.namespace, target, err)
 	case mdb.Spec.Image == "":
 		return nil, &databaseMoveFinding{
 			reason: c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase,
-			message: fmt.Sprintf("the target MariaDB %s/%s has no spec.image yet; the Jobs of the move run in "+
-				"the image the mariadb-operator fills in", cp.KeystoneNamespace(), target),
+			message: fmt.Sprintf("the target MariaDB %s/%s%s has no spec.image yet; the Jobs of the move run in "+
+				"the image the mariadb-operator fills in", site.namespace, target, site.onCluster()),
 		}, nil
 	}
 
@@ -345,15 +373,15 @@ func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *
 // per databaseMoveChannelCheckBucket. The move reports True/ReadyForCutover
 // once they passed: for DumpRestore after the prerequisites check alone.
 func (r *ControlPlaneReconciler) reconcileDatabaseMoveHold(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
 ) (ctrl.Result, error) {
 	if st.SourceFrozenAt != nil {
-		res, done, err := r.unfreezeDatabaseMoveSource(ctx, cp, st, in, "")
+		res, done, err := r.unfreezeDatabaseMoveSource(ctx, cp, site, st, in, "")
 		if err != nil || !done {
 			return res, err
 		}
 	}
-	if res, done, err := r.prepareDatabaseMove(ctx, cp, st, in); err != nil || !done {
+	if res, done, err := r.prepareDatabaseMove(ctx, cp, site, st, in); err != nil || !done {
 		return res, err
 	}
 	if in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore {
@@ -368,7 +396,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveHold(ctx context.Context, 
 	bucket := now.Truncate(databaseMoveChannelCheckBucket)
 	nextCheck := bucket.Add(databaseMoveChannelCheckBucket).Sub(now)
 	j := r.databaseMoveJob(cp, in, databaseMoveStepChannelCheck)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepChannelCheck, bucket.Format(time.RFC3339)),
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepChannelCheck, bucket.Format(time.RFC3339)),
 		databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -410,10 +438,10 @@ const databaseMoveMaxChannelLagSeconds = 30
 // seededAt is unset. done is true once both passed; otherwise the condition
 // is set and the result is the one to return.
 func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
 ) (ctrl.Result, bool, error) {
 	j := r.databaseMoveJob(cp, in, databaseMoveStepPrereq)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepPrereq), databaseMoveRetryDelay)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepPrereq), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -433,7 +461,7 @@ func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5
 	}
 
 	j = r.databaseMoveJob(cp, in, databaseMoveStepSeed)
-	outcome, err = r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepSeed), databaseMoveRetryDelay)
+	outcome, err = r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepSeed), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -461,16 +489,16 @@ func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5
 // when the status write that cleared sourceFrozenAt was lost: the cutover
 // finishes that unfreeze and freezes again.
 func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
 ) (ctrl.Result, error) {
 	replication := in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication
 	if st.SourceFrozenAt == nil {
-		if res, done, err := r.prepareDatabaseMove(ctx, cp, st, in); err != nil || !done {
+		if res, done, err := r.prepareDatabaseMove(ctx, cp, site, st, in); err != nil || !done {
 			return res, err
 		}
 		if replication {
 			j := r.databaseMoveJob(cp, in, databaseMoveStepChannelCheck)
-			outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j,
+			outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j,
 				in.key(databaseMoveStepChannelCheck, "cutover", strconv.FormatInt(cp.Generation, 10)), databaseMoveRetryDelay)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -495,12 +523,12 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 	}
 
 	frozenAt := st.SourceFrozenAt.UTC().Format(time.RFC3339)
-	undone, err := r.databaseMoveUnfreezeStarted(ctx, cp, in, frozenAt)
+	undone, err := r.databaseMoveUnfreezeStarted(ctx, cp, site, in, frozenAt)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if undone {
-		res, done, err := r.unfreezeDatabaseMoveSource(ctx, cp, st, in, "")
+		res, done, err := r.unfreezeDatabaseMoveSource(ctx, cp, site, st, in, "")
 		if err != nil || !done {
 			return res, err
 		}
@@ -510,13 +538,13 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 	}
 	j := r.databaseMoveJob(cp, in, databaseMoveStepFreeze)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepFreeze, frozenAt), databaseMoveCutoverJobKeep)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepFreeze, frozenAt), databaseMoveCutoverJobKeep)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	switch {
 	case outcome.failed:
-		return r.enterDatabaseMoveLatch(ctx, cp, st, in)
+		return r.enterDatabaseMoveLatch(ctx, cp, site, st, in)
 	case !outcome.done:
 		setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress,
 			fmt.Sprintf("Job %s revokes the writes of the Keystone account on database %s and ends its sessions",
@@ -531,13 +559,13 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 			in.database, in.target)
 	}
 	j = r.databaseMoveJob(cp, in, step)
-	outcome, err = r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(step, frozenAt), databaseMoveCutoverJobKeep)
+	outcome, err = r.runAdoptionCheckJob(ctx, cp, site, j, in.key(step, frozenAt), databaseMoveCutoverJobKeep)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	switch {
 	case outcome.failed:
-		return r.enterDatabaseMoveLatch(ctx, cp, st, in)
+		return r.enterDatabaseMoveLatch(ctx, cp, site, st, in)
 	case !outcome.done:
 		setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonCatchUpInProgress,
 			fmt.Sprintf("Job %s %s", j.Name, running))
@@ -558,11 +586,11 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 // enterDatabaseMoveLatch reports False/CutoverFailed after a cutover Job
 // failed and continues in the latch, which unfreezes the source.
 func (r *ControlPlaneReconciler) enterDatabaseMoveLatch(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
 ) (ctrl.Result, error) {
 	setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonCutoverFailed,
-		r.databaseMoveCutoverFailure(ctx, cp, in.move.Method))
-	return r.reconcileDatabaseMoveLatch(ctx, cp, st, in)
+		r.databaseMoveCutoverFailure(ctx, cp, site, in.move.Method))
+	return r.reconcileDatabaseMoveLatch(ctx, cp, site, st, in)
 }
 
 // reconcileDatabaseMoveLatch holds a failed cutover. The reason CutoverFailed
@@ -571,11 +599,11 @@ func (r *ControlPlaneReconciler) enterDatabaseMoveLatch(ctx context.Context, cp 
 // froze, and no cutover Job runs again until a pass saw cutover Hold. The
 // operator never retries a freeze on its own.
 func (r *ControlPlaneReconciler) reconcileDatabaseMoveLatch(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
 ) (ctrl.Result, error) {
-	failure := r.databaseMoveCutoverFailure(ctx, cp, in.move.Method)
+	failure := r.databaseMoveCutoverFailure(ctx, cp, site, in.move.Method)
 	if st.SourceFrozenAt != nil {
-		res, done, err := r.unfreezeDatabaseMoveSource(ctx, cp, st, in, failure)
+		res, done, err := r.unfreezeDatabaseMoveSource(ctx, cp, site, st, in, failure)
 		if err != nil || !done {
 			return res, err
 		}
@@ -597,20 +625,20 @@ func databaseMoveCutoverSteps(method c5c3v1alpha1.KeystoneDatabaseMoveMethod) []
 }
 
 // databaseMoveCutoverJobs returns the Jobs of the cutover steps of method
-// that exist, read through the cache.
+// that exist at site, read through the cache.
 func (r *ControlPlaneReconciler) databaseMoveCutoverJobs(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	method c5c3v1alpha1.KeystoneDatabaseMoveMethod,
+	site adoptionSite, method c5c3v1alpha1.KeystoneDatabaseMoveMethod,
 ) ([]*batchv1.Job, error) {
 	var jobs []*batchv1.Job
 	for _, step := range databaseMoveCutoverSteps(method) {
 		j := &batchv1.Job{}
 		name := databaseMoveJobName(cp, step)
-		err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, j)
+		err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: name}, j)
 		switch {
 		case apierrors.IsNotFound(err):
 			continue
 		case err != nil:
-			return nil, fmt.Errorf("reading Job %s/%s: %w", cp.Namespace, name, err)
+			return nil, fmt.Errorf("reading Job %s/%s: %w", site.namespace, name, err)
 		}
 		jobs = append(jobs, j)
 	}
@@ -620,9 +648,9 @@ func (r *ControlPlaneReconciler) databaseMoveCutoverJobs(ctx context.Context, cp
 // failedDatabaseMoveCutoverJob returns the name of the failed cutover Job of
 // method, or "" when none failed.
 func (r *ControlPlaneReconciler) failedDatabaseMoveCutoverJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	method c5c3v1alpha1.KeystoneDatabaseMoveMethod,
+	site adoptionSite, method c5c3v1alpha1.KeystoneDatabaseMoveMethod,
 ) (string, error) {
-	jobs, err := r.databaseMoveCutoverJobs(ctx, cp, method)
+	jobs, err := r.databaseMoveCutoverJobs(ctx, cp, site, method)
 	if err != nil {
 		return "", err
 	}
@@ -640,9 +668,9 @@ func (r *ControlPlaneReconciler) failedDatabaseMoveCutoverJob(ctx context.Contex
 // records a freeze: the unfreeze has yet to see it, since it may have
 // removed the channel.
 func (r *ControlPlaneReconciler) deleteFailedDatabaseMoveCutoverJobs(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	method c5c3v1alpha1.KeystoneDatabaseMoveMethod, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus,
+	site adoptionSite, method c5c3v1alpha1.KeystoneDatabaseMoveMethod, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus,
 ) error {
-	jobs, err := r.databaseMoveCutoverJobs(ctx, cp, method)
+	jobs, err := r.databaseMoveCutoverJobs(ctx, cp, site, method)
 	if err != nil {
 		return err
 	}
@@ -651,7 +679,7 @@ func (r *ControlPlaneReconciler) deleteFailedDatabaseMoveCutoverJobs(ctx context
 		if job.TerminalCondition(j) != batchv1.JobFailed || (st.SourceFrozenAt != nil && j.Name == catchup) {
 			continue
 		}
-		if err := r.Delete(ctx, j, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+		if err := site.client.Delete(ctx, j, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("deleting failed Job %s/%s: %w", j.Namespace, j.Name, err)
 		}
 	}
@@ -661,29 +689,29 @@ func (r *ControlPlaneReconciler) deleteFailedDatabaseMoveCutoverJobs(ctx context
 // databaseMoveCutoverFailure names the cutover Job that failed, or says that
 // one did when none is left in the cache.
 func (r *ControlPlaneReconciler) databaseMoveCutoverFailure(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	method c5c3v1alpha1.KeystoneDatabaseMoveMethod,
+	site adoptionSite, method c5c3v1alpha1.KeystoneDatabaseMoveMethod,
 ) string {
-	if name, err := r.failedDatabaseMoveCutoverJob(ctx, cp, method); err == nil && name != "" {
-		return fmt.Sprintf("Job %s failed; inspect it with kubectl logs -n %s job/%s", name, cp.Namespace, name)
+	if name, err := r.failedDatabaseMoveCutoverJob(ctx, cp, site, method); err == nil && name != "" {
+		return failedJobMessage(site, name)
 	}
-	return "A cutover Job of the move failed"
+	return databaseMoveCutoverFailedMessage
 }
 
 // databaseMoveUnfreezeStarted reports whether an unfreeze Job keyed for the
-// freeze recorded at frozenAt exists. The API server decides: a pass at Hold
+// freeze recorded at frozenAt exists. The API server of the site decides: a pass at Hold
 // may have created that Job after the cache last synced, and a miss would let
 // the cutover switch onto a source the unfreeze reopens.
 func (r *ControlPlaneReconciler) databaseMoveUnfreezeStarted(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	in *databaseMoveInputs, frozenAt string,
+	site adoptionSite, in *databaseMoveInputs, frozenAt string,
 ) (bool, error) {
 	j := &batchv1.Job{}
 	name := databaseMoveJobName(cp, databaseMoveStepUnfreeze)
-	err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, j)
+	err := r.teardownReader(site.client).Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: name}, j)
 	switch {
 	case apierrors.IsNotFound(err):
 		return false, nil
 	case err != nil:
-		return false, fmt.Errorf("reading Job %s/%s: %w", cp.Namespace, name, err)
+		return false, fmt.Errorf("reading Job %s/%s: %w", site.namespace, name, err)
 	}
 	return j.Annotations[job.PodSpecHashAnnotation] == in.key(databaseMoveStepUnfreeze, frozenAt), nil
 }
@@ -703,14 +731,14 @@ func (r *ControlPlaneReconciler) databaseMoveUnfreezeStarted(ctx context.Context
 // failure, keeps the reason CutoverFailed and prefixes the message while it
 // waits, runs or fails.
 func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs, failure string,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs, failure string,
 ) (ctrl.Result, bool, error) {
 	reason, prefix := c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress, ""
 	if failure != "" {
 		reason = c5c3v1alpha1.DatabaseMoveReasonCutoverFailed
 		prefix = failure + "; "
 	}
-	cutoverJobs, err := r.databaseMoveCutoverJobs(ctx, cp, in.move.Method)
+	cutoverJobs, err := r.databaseMoveCutoverJobs(ctx, cp, site, in.move.Method)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -719,7 +747,7 @@ func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context,
 	caughtUp := in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication && st.SeededAt == nil
 	for _, cj := range cutoverJobs {
 		if cj.Name == catchup && (job.TerminalCondition(cj) == "" || cj.DeletionTimestamp != nil) {
-			if err := r.endDatabaseMoveCatchup(ctx, st, cj); err != nil {
+			if err := r.endDatabaseMoveCatchup(ctx, site, st, cj); err != nil {
 				return ctrl.Result{}, false, err
 			}
 			setDatabaseMoveCondition(cp, metav1.ConditionFalse, reason,
@@ -737,7 +765,7 @@ func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context,
 	}
 
 	j := r.databaseMoveJob(cp, in, databaseMoveStepUnfreeze)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepUnfreeze, frozenAt), databaseMoveRetryDelay)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepUnfreeze, frozenAt), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -754,7 +782,7 @@ func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context,
 	}
 	if caughtUp {
 		seed := databaseMoveJobName(cp, databaseMoveStepSeed)
-		gone, err := r.deleteDatabaseMoveJob(ctx, cp, databaseMoveStepSeed)
+		gone, err := r.deleteDatabaseMoveJob(ctx, cp, site, databaseMoveStepSeed)
 		if err != nil {
 			return ctrl.Result{}, false, err
 		}
@@ -780,7 +808,7 @@ func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context,
 // back, deletes the Job. The foreground deletion keeps the Job until its pod is
 // gone: a pod that outlives it could remove the channel of the next seed.
 func (r *ControlPlaneReconciler) endDatabaseMoveCatchup(ctx context.Context,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, catchup *batchv1.Job,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, catchup *batchv1.Job,
 ) error {
 	if st.SeededAt != nil {
 		st.SeededAt = nil
@@ -789,27 +817,28 @@ func (r *ControlPlaneReconciler) endDatabaseMoveCatchup(ctx context.Context,
 	if catchup.DeletionTimestamp != nil {
 		return nil
 	}
-	if err := r.Delete(ctx, catchup, client.PropagationPolicy(metav1.DeletePropagationForeground)); client.IgnoreNotFound(err) != nil {
+	if err := site.client.Delete(ctx, catchup, client.PropagationPolicy(metav1.DeletePropagationForeground)); client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("deleting running Job %s/%s: %w", catchup.Namespace, catchup.Name, err)
 	}
 	return nil
 }
 
-// deleteDatabaseMoveJob deletes the Job of step when this ControlPlane
-// controls it, and reports whether the cache holds no Job of that name.
+// deleteDatabaseMoveJob deletes the Job of step at site when it is this
+// ControlPlane's child, and reports whether the cache holds no Job of that
+// name.
 func (r *ControlPlaneReconciler) deleteDatabaseMoveJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	step string,
+	site adoptionSite, step string,
 ) (bool, error) {
 	name := databaseMoveJobName(cp, step)
-	err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, &batchv1.Job{})
+	err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: name}, &batchv1.Job{})
 	switch {
 	case apierrors.IsNotFound(err):
 		return true, nil
 	case err != nil:
-		return false, fmt.Errorf("reading Job %s/%s: %w", cp.Namespace, name, err)
+		return false, fmt.Errorf("reading Job %s/%s: %w", site.namespace, name, err)
 	}
-	return false, r.deleteControlledArtifacts(ctx, cp, r.homeSite(cp), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-		Namespace: cp.Namespace, Name: name,
+	return false, r.deleteControlledArtifacts(ctx, cp, site, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+		Namespace: site.namespace, Name: name,
 	}})
 }
 
@@ -822,7 +851,7 @@ func (r *ControlPlaneReconciler) deleteDatabaseMoveJob(ctx context.Context, cp *
 // A Ready condition from before the switch never completes the move: it
 // names an older generation, or the route still names the source.
 func (r *ControlPlaneReconciler) reconcileDatabaseMoveSwitch(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, child *keystonev1alpha1.Keystone,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, child *keystonev1alpha1.Keystone,
 ) (ctrl.Result, error) {
 	if st.SwitchedAt == nil {
 		st.SwitchedAt = r.databaseMoveNow()
@@ -835,7 +864,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveSwitch(ctx context.Context
 				keystoneName(cp), st.TargetCluster))
 		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 	}
-	if err := r.deleteDatabaseMoveJobs(ctx, cp, r.homeSite(cp)); err != nil {
+	if err := r.deleteDatabaseMoveJobs(ctx, cp, site); err != nil {
 		return ctrl.Result{}, err
 	}
 	st.CompletedAt = r.databaseMoveNow()
@@ -854,7 +883,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveSwitch(ctx context.Context
 // status.adoption.databaseMove is cleared. The MariaDB and its volume stay
 // for a human to delete.
 func (r *ControlPlaneReconciler) reconcileDatabaseMoveRemoval(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus,
 ) (ctrl.Result, error) {
 	if st.SwitchedAt == nil {
 		if st.SourceFrozenAt != nil {
@@ -872,7 +901,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveRemoval(ctx context.Contex
 			// the seed after the cache last synced.
 			seed := &batchv1.Job{}
 			name := databaseMoveJobName(cp, databaseMoveStepSeed)
-			err := r.apiReader().Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: name}, seed)
+			err := r.teardownReader(site.client).Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: name}, seed)
 			switch {
 			case err == nil && job.TerminalCondition(seed) == "":
 				setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonRemovingReplication,
@@ -880,15 +909,15 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveRemoval(ctx context.Contex
 						name, databaseMoveChannel, st.TargetCluster))
 				return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 			case client.IgnoreNotFound(err) != nil:
-				return ctrl.Result{}, fmt.Errorf("reading Job %s/%s: %w", cp.Namespace, name, err)
+				return ctrl.Result{}, fmt.Errorf("reading Job %s/%s: %w", site.namespace, name, err)
 			}
-			res, done, err := r.removeDatabaseMoveChannel(ctx, cp, st)
+			res, done, err := r.removeDatabaseMoveChannel(ctx, cp, site, st)
 			if err != nil || !done {
 				return res, err
 			}
 		}
 	}
-	if err := r.deleteDatabaseMoveJobs(ctx, cp, r.homeSite(cp)); err != nil {
+	if err := r.deleteDatabaseMoveJobs(ctx, cp, site); err != nil {
 		return ctrl.Result{}, err
 	}
 	cp.Status.Adoption.DatabaseMove = nil
@@ -902,25 +931,25 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveRemoval(ctx context.Contex
 // targetCluster. A MariaDB that no longer exists, or never got an image, holds
 // no channel, so done is true without a Job.
 func (r *ControlPlaneReconciler) removeDatabaseMoveChannel(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus,
+	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus,
 ) (ctrl.Result, bool, error) {
 	mdb := &mariadbv1alpha1.MariaDB{}
-	err := r.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: st.TargetCluster}, mdb)
+	err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: st.TargetCluster}, mdb)
 	switch {
 	case apierrors.IsNotFound(err):
 		return ctrl.Result{}, true, nil
 	case err != nil:
-		return ctrl.Result{}, false, fmt.Errorf("reading MariaDB %s/%s: %w", cp.KeystoneNamespace(), st.TargetCluster, err)
+		return ctrl.Result{}, false, fmt.Errorf("reading MariaDB %s/%s: %w", site.namespace, st.TargetCluster, err)
 	case mdb.Spec.Image == "":
 		return ctrl.Result{}, true, nil
 	}
 	in := databaseMoveTargetInputs(mdb)
 	in.baseKey = checkInputsDigest(in.target, in.image)
 	j := r.databaseMoveJob(cp, in, databaseMoveStepChannelRemove)
-	if cleared, err := r.databaseMoveRemovalRan(ctx, cp, j); err != nil || cleared {
+	if cleared, err := r.databaseMoveRemovalRan(ctx, cp, site, j); err != nil || cleared {
 		return ctrl.Result{}, cleared, err
 	}
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepChannelRemove), databaseMoveRetryDelay)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepChannelRemove), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -941,13 +970,14 @@ func (r *ControlPlaneReconciler) removeDatabaseMoveChannel(ctx context.Context, 
 // still shows status.adoption.databaseMove. The pass that completes a removal
 // deletes the move's Jobs and clears the status block. A pass that read cp
 // from a cache that has not seen that write yet would create channel-remove
-// again, and nothing would delete that Job. So while the cache holds no
-// channel-remove Job, the API server's copy of the ControlPlane decides: the
-// removal ran when its status block is gone, or the ControlPlane is.
+// again, and nothing would delete that Job. So while the cache of the site
+// holds no channel-remove Job, the ControlPlane decides, read from the API
+// server of the management cluster: the removal ran when its status block is
+// gone, or the ControlPlane is.
 func (r *ControlPlaneReconciler) databaseMoveRemovalRan(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
-	j *batchv1.Job,
+	site adoptionSite, j *batchv1.Job,
 ) (bool, error) {
-	err := r.Get(ctx, client.ObjectKeyFromObject(j), &batchv1.Job{})
+	err := site.client.Get(ctx, client.ObjectKeyFromObject(j), &batchv1.Job{})
 	switch {
 	case err == nil:
 		return false, nil
@@ -965,13 +995,13 @@ func (r *ControlPlaneReconciler) databaseMoveRemovalRan(ctx context.Context, cp 
 	return live.KeystoneDatabaseMoveStatus() == nil, nil
 }
 
-// deleteDatabaseMoveJobs deletes every Job of a move that exists and this
-// ControlPlane controls. The reads go through the cache.
+// deleteDatabaseMoveJobs deletes every Job of a move that exists at site and is
+// this ControlPlane's child. The reads go through the cache.
 func (r *ControlPlaneReconciler) deleteDatabaseMoveJobs(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
 	objs := make([]client.Object, 0, len(databaseMoveSteps))
 	for _, step := range databaseMoveSteps {
 		objs = append(objs, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-			Namespace: cp.Namespace, Name: databaseMoveJobName(cp, step),
+			Namespace: site.namespace, Name: databaseMoveJobName(cp, step),
 		}})
 	}
 	return r.deleteControlledArtifacts(ctx, cp, site, objs...)
