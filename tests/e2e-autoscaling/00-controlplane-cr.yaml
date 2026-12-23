@@ -5,7 +5,8 @@
 # ControlPlane CR fixture for the e2e-autoscaling suite. It copies the
 # infrastructure, services and korc blocks of
 # tests/e2e/c5c3/full-controlplane-keystone/00-controlplane-cr.yaml, without
-# Horizon (it has no database) and without the hypervisor operator account.
+# Horizon (it has no database), without the hypervisor operator account and
+# without the service plugin of Neutron.
 #
 # credentialsMode: Static is what gives the suite its connection caps. On the
 # default Dynamic mode the service operators create no MariaDB User CR, and the

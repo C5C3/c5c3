@@ -241,8 +241,10 @@ paths any other chassis or metadata agent would share.
    `neutron` service user. On top of those it asserts the bus Secret
    `controlplane-keystone-neutron-messaging` the ControlPlane delivers and the
    child references brownfield, the `spec.ovn.centralRef` whose empty namespace
-   resolved to the ControlPlane's own, and `spec.workers.deployment.replicas`
-   taken from the `Minimal` profile; `NeutronReady=True`.
+   resolved to the ControlPlane's own, the service plugin `trunk` that the
+   fixture declares in `services.neutron.servicePlugins`, and
+   `spec.workers.deployment.replicas` taken from the `Minimal` profile;
+   `NeutronReady=True`.
 
 5j. **Network catalog** — owned K-ORC network Service plus an internal and a
    public Endpoint, both advertising the in-cluster Neutron API

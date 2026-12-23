@@ -9,6 +9,8 @@
 #   - services.horizon names no secretKeyRef: the default identity inherits
 #     the kind shim Secret horizon-secret-key, so the source's
 #     02-horizon-secret-key-externalsecret.yaml has no copy here;
+#   - services.neutron declares no servicePlugins: the source loads trunk to
+#     prove the projection of the field;
 #   - infrastructure.messaging.secretRef is controlplane-messaging, which
 #     hack/chaos-random.sh up writes with tests/e2e/cinder/broker-vhost.sh.
 # The source's comments explain each block; they are not copied.

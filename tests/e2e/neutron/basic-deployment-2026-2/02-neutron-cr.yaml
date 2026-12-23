@@ -8,6 +8,13 @@
 # same managed-mode wiring, same replica counts, a schema of its own
 # (neutron_basic_2026_2) so the two suites can run in parallel against the one
 # MariaDB cluster.
+#
+# On top of the twin it declares the service plugin trunk. The published image
+# carries the plugin, and the operator does not load it on its own. The section
+# e2e_service_plugin is made up: no option catalog has it, so the webhook admits
+# it in extraConfig because of the declaration alone, and oslo.config ignores it
+# at runtime. The 2026.1 twin declares nothing, because the operator upgrade
+# suite applies it to the last released operator, which refuses the section.
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: Neutron
 metadata:
@@ -38,6 +45,13 @@ spec:
   ovn:
     centralRef:
       name: neutron-basic-2026-2-ovn
+  servicePlugins:
+  - name: trunk
+    configSections:
+    - e2e_service_plugin
+  extraConfig:
+    e2e_service_plugin:
+      e2e_option: rendered
   keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
   serviceUser:
     username: admin
