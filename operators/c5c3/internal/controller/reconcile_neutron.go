@@ -438,13 +438,14 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 		}
 	}
 
-	// The BGP attachment and the two MTUs, assigned unconditionally like
-	// spec.nova above: clearing spec.services.neutron.bgp takes spec.bgp off
-	// the child, whose operator then removes the Northbound rows the ovn-bgp
-	// plugin created, and clearing mtu returns both MTUs to neutron's
-	// defaults.
+	// The BGP attachment, the two MTUs and the declared service plugins, assigned
+	// unconditionally like spec.nova above: clearing spec.services.neutron.bgp
+	// takes spec.bgp off the child, whose operator then removes the Northbound
+	// rows the ovn-bgp plugin created, clearing mtu returns both MTUs to
+	// neutron's defaults, and clearing servicePlugins unloads those plugins.
 	nn.Spec.BGP = cp.Spec.Services.Neutron.BGP.DeepCopy()
 	nn.Spec.MTU = cp.Spec.Services.Neutron.MTU.DeepCopy()
+	nn.Spec.ServicePlugins = cp.Spec.Services.Neutron.DeepCopy().ServicePlugins
 
 	// spec.ovnDBSync, spec.networkPolicy and spec.logging stay unprojected with
 	// the graceful-termination timings, the rollout strategy and affinity: the

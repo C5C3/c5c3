@@ -5695,6 +5695,60 @@ spec:
                         maxLength: 512
                         pattern: ^https?://
                         type: string
+                      servicePlugins:
+                        description: |-
+                          ServicePlugins declares service plugins neutron loads beside the
+                          operator's own, and the configuration sections each of them registers. It
+                          is projected onto the Neutron child's spec.servicePlugins, whose operator
+                          appends the names to [DEFAULT] service_plugins. The options of a plugin are
+                          set in extraConfig beside this list, whose option check skips a declared
+                          section whole. In spec.globalExtraConfig the check of every other declared
+                          service still refuses such a section. The Neutron operator renders
+                          extraConfig into a ConfigMap in clear text, so do not set a password or a
+                          token of a plugin there.
+
+                          The image has to carry every declared plugin: the Neutron pods otherwise
+                          stop with "ImportError: Class not found.". Four names are refused here.
+                          ovn-router and ovn-bgp are the operator's own entries: it always loads
+                          ovn-router, and it loads ovn-bgp while bgp is set. router takes the place
+                          of the OVN router and needs L3 agents, which this deployment does not run,
+                          and conntrack_helper makes neutron load router.
+                        items:
+                          description: |-
+                            NeutronServicePluginSpec declares one service plugin the image carries in
+                            addition to those the operator loads, and the configuration sections the
+                            plugin registers.
+                          properties:
+                            configSections:
+                              description: |-
+                                ConfigSections names the INI sections the plugin registers options in,
+                                without the brackets. The option check of extraConfig refuses a section or
+                                an option the catalog of the release does not know. It skips a section
+                                listed here whole, so it finds no misspelled neutron option in a section
+                                the plugin shares with neutron, such as quotas.
+                              items:
+                                maxLength: 255
+                                pattern: ^[A-Za-z0-9_][A-Za-z0-9_.:-]*$
+                                type: string
+                              maxItems: 32
+                              type: array
+                              x-kubernetes-list-type: set
+                            name:
+                              description: |-
+                                Name is the entry the operator appends to [DEFAULT] service_plugins: the
+                                alias of an entry point in the group neutron.service_plugins, such as
+                                firewall_v2, or a dotted class path.
+                              maxLength: 255
+                              pattern: ^[A-Za-z0-9_][A-Za-z0-9_.-]*$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        maxItems: 32
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                       targetClusterRef:
                         description: |-
                           TargetClusterRef names the registered target cluster the network service is

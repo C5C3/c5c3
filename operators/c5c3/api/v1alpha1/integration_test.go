@@ -1044,6 +1044,68 @@ func TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU(t *testing.T) {
 	}
 }
 
+// TestIntegration_CRD_CELOnly_ControlPlaneNeutronServicePlugins pins the markers
+// of servicePlugins in the ControlPlane's schema: those of an entry, copied from
+// the Neutron type, and those of the list, which ServiceNeutronSpec repeats.
+// Without them a list the child's schema rejects would pass the ControlPlane and
+// fail the projection on every pass. The refused names are webhook-only, so this
+// schema admits ovn-bgp.
+func TestIntegration_CRD_CELOnly_ControlPlaneNeutronServicePlugins(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	numbered := func(n int) []neutronv1alpha1.NeutronServicePluginSpec {
+		plugins := make([]neutronv1alpha1.NeutronServicePluginSpec, n)
+		for i := range plugins {
+			plugins[i].Name = fmt.Sprintf("plugin%d", i)
+		}
+		return plugins
+	}
+
+	for _, tc := range []struct {
+		name    string
+		plugins []neutronv1alpha1.NeutronServicePluginSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{
+			name:    "name-comma",
+			plugins: []neutronv1alpha1.NeutronServicePluginSpec{{Name: "firewall_v2,trunk"}},
+			wantSub: "spec.services.neutron.servicePlugins[0].name in body should match",
+		},
+		{
+			name:    "name-repeated",
+			plugins: []neutronv1alpha1.NeutronServicePluginSpec{{Name: "trunk"}, {Name: "trunk"}},
+			wantSub: `spec.services.neutron.servicePlugins[1]: Duplicate value: {"name":"trunk"}`,
+		},
+		{
+			name:    "entries-33",
+			plugins: numbered(33),
+			wantSub: "spec.services.neutron.servicePlugins: Too many: 33: must have at most 32 items",
+		},
+		{
+			name: "section-brackets",
+			plugins: []neutronv1alpha1.NeutronServicePluginSpec{
+				{Name: "firewall_v2", ConfigSections: []string{"[default_fwg_rules]"}},
+			},
+			wantSub: "spec.services.neutron.servicePlugins[0].configSections[0] in body should match",
+		},
+		{
+			name: "admitted",
+			plugins: []neutronv1alpha1.NeutronServicePluginSpec{
+				{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules"}},
+			},
+		},
+		{name: "entries-32", plugins: numbered(32)},
+		{name: "refused-by-the-webhook-alone", plugins: []neutronv1alpha1.NeutronServicePluginSpec{{Name: "ovn-bgp"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := stamp(neutronControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-neutron-plugins-"))
+			cp.Spec.Services.Neutron.ServicePlugins = tc.plugins
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+		})
+	}
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneSizing pins the sizing rules: profile
 // and profileRef are mutually exclusive, an API component takes either
 // autoscaling or verticalAutoscaling, and its podDisruptionBudget sets exactly
