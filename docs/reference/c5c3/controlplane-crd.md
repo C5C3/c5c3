@@ -544,10 +544,10 @@ validating webhook is bypassed) and mirrored by the validating webhook; see
 | `remoteCompute` | [`*ServiceNovaRemoteComputeSpec`](#servicenovaremotecomputespec) | No | `nil` (compute clusters receive the in-cluster contract) | Makes the compute contract resolvable from a compute cluster. The projected child publishes a second contract whose addresses leave the cluster, and the ControlPlane mirrors that one, instead of the in-cluster one, onto compute clusters. Admitted only beside a brownfield bus with `tls`, a published https Keystone, and published siblings (webhook). |
 | `databaseCredentialsMode` | `string` (`Static` \| `Dynamic`) | No | `""` (inherits `spec.infrastructure.database.credentialsMode`) | Per-service override of the ControlPlane-wide credentials mode for the managed **shared** database, so a staged migration can run Keystone on one mode while another service (e.g. Glance) stays on the other. Empty (the default) **inherits** the shared mode — deliberately **not** materialized by the defaulting webhook, so "inherit" stays distinguishable from an explicit override. A `Dynamic` override is **rejected** when the Keystone service declares a [dedicated](#dedicatedbackingservices) database (dedicated is `Static`-only — set `dedicatedBackingServices.database.credentialsMode` instead; see [Credential modes](#credential-modes)) and when the shared database is **brownfield** (`clusterRef` unset); `Static` is always admitted. **Forbidden in External mode (CEL + webhook)** — no managed database is provisioned there, so there is no credentials mode to override. |
 | `dedicatedBackingServices` | [`*KeystoneDedicatedBackingServicesSpec`](#dedicatedbackingservices) | No | `nil` (shares the ControlPlane-wide instances) | Opts the Keystone service **out** of the shared `spec.infrastructure` instances and gives it backing services of its own. Forbidden in External mode (CEL + webhook): no backing services are provisioned at all there. |
-| `namespace` | [`*ServiceNamespaceSpec`](#service-namespaces) | No | `nil` (placed in the ControlPlane's namespace) | Places the Keystone service — and the backing services, secret store, and credential material that follow it — in a namespace of its own. Create-only. Forbidden in External mode (CEL + webhook): no Keystone workload is deployed, so there is nothing to place. See [Service Namespaces](#service-namespaces). |
-| `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | No | `nil` (the local cluster the operator runs on) | Places the Keystone service, and the backing services, secret store, and credential material that follow it, on a registered target cluster. The projected `Keystone` CR stays on the management cluster and carries the ref verbatim, so the keystone operator is what writes the workload to the target. Requires a `namespace` block of its own, plus a `publicEndpoint` or a `gateway` so the identity catalog advertises an address other clusters resolve (webhook). Create-only: the validating webhook freezes the ref after creation. Forbidden in External mode (CEL + webhook): no Keystone workload is deployed, so there is nothing to place. See [ControlPlane placement](../target-clusters.md#controlplane-placement). |
+| `namespace` | [`*ServiceNamespaceSpec`](#service-namespaces) | No | `nil` (placed in the ControlPlane's namespace) | Places the Keystone service — and the backing services, secret store, and credential material that follow it — in a namespace of its own. Create-only. In External mode it is admitted only together with `adoption` (CEL + webhook), and then names the namespace the adopted Keystone will run in; see [Placing an adopted Keystone](#placing-an-adopted-keystone). See [Service Namespaces](#service-namespaces). |
+| `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | No | `nil` (the local cluster the operator runs on) | Places the Keystone service, and the backing services, secret store, and credential material that follow it, on a registered target cluster. The projected `Keystone` CR stays on the management cluster and carries the ref verbatim, so the keystone operator is what writes the workload to the target. Requires a `namespace` block of its own, plus a `publicEndpoint` or a `gateway` so the identity catalog advertises an address other clusters resolve (webhook). Create-only: the validating webhook freezes the ref after creation. In External mode it is admitted only together with `adoption` (CEL + webhook), and the `publicEndpoint` or `gateway` then comes with the switch to Managed; see [Placing an adopted Keystone](#placing-an-adopted-keystone). See [ControlPlane placement](../target-clusters.md#controlplane-placement). |
 | `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the container's system trust store) | The private CA bundle the operator verifies a **placed** Keystone's `publicEndpoint` with. K-ORC stays on the management cluster and dials that endpoint over `https` on every mint and re-mint, so a target published with a cert-manager-issued private CA needs its anchor here — the bundle is read from the ControlPlane's **own** namespace and projected verbatim as the inline `cacert` key into both K-ORC credentials Secrets, exactly as `external.caBundleSecretRef` is. `key` defaults to `ca.crt` (webhook-only). It reaches K-ORC and nothing else, so it is forbidden while any declared service does **not** share Keystone's target cluster: such a service dials the same endpoint through `[keystone_authtoken]`, which carries no option for a trust anchor. Placing Keystone away from a service therefore requires a publicly trusted certificate on its endpoint. Also forbidden without `targetClusterRef` (a co-located Keystone is reached over its in-cluster Service URL, which performs no TLS handshake for a bundle to verify) and forbidden in External mode (CEL + webhook), where `external.caBundleSecretRef` is the field. |
-| `adoption` | [`*KeystoneAdoptionSpec`](#keystoneadoptionspec) | No | `nil` | Takes over the existing Keystone this ControlPlane uses in External mode, on the same resource. Added in External mode together with `spec.infrastructure`; the switch of `mode` to `Managed` is admitted only while `AdoptionReady` is `True` with reason `AttachValidated` for the current generation. A ControlPlane cannot be created in Managed mode with it, and once the mode is `Managed` it can be neither added nor removed. `namespace`, `targetClusterRef` and `dedicatedBackingServices` are forbidden with it (CEL + webhook). Its `databaseMove` block later moves the adopted Keystone's database into a managed MariaDB; see [The database move](#the-database-move). |
+| `adoption` | [`*KeystoneAdoptionSpec`](#keystoneadoptionspec) | No | `nil` | Takes over the existing Keystone this ControlPlane uses in External mode, on the same resource. Added in External mode together with `spec.infrastructure`; the switch of `mode` to `Managed` is admitted only while `AdoptionReady` is `True` with reason `AttachValidated` for the current generation. A ControlPlane cannot be created in Managed mode with it, and once the mode is `Managed` it can be neither added nor removed. `namespace` and `targetClusterRef` may be declared with it and place the adopted Keystone; `dedicatedBackingServices` is forbidden with it (CEL + webhook). Its `databaseMove` block later moves the adopted Keystone's database into a managed MariaDB; see [The database move](#the-database-move). |
 
 ## KeystoneAdoptionSpec
 
@@ -560,8 +560,8 @@ stay valid across the takeover.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `installedRelease` | `string` | Yes | — | The OpenStack release the existing Keystone runs, such as `2026.1`. Pattern `^\d{4}\.[12]$`. Must equal `spec.openStackRelease` in External mode and while `keyRotation` is `Paused` (webhook). Immutable once the mode is `Managed`. |
-| `fernetKeysSecretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | — | The import Secret that holds the Fernet key repository of the existing Keystone, in the ControlPlane's namespace: one data key per key file, named `0`, `1`, ... The `key` field is ignored. Immutable once the mode is `Managed`. |
-| `credentialKeysSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` | The import Secret that holds the credential key repository of the existing Keystone, in the ControlPlane's namespace. Unset declares that the existing Keystone has none. Immutable once the mode is `Managed`. |
+| `fernetKeysSecretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | — | The import Secret that holds the Fernet key repository of the existing Keystone, in the namespace and on the cluster the adopted Keystone runs in: one data key per key file, named `0`, `1`, ... The `key` field is ignored. Immutable once the mode is `Managed`. |
+| `credentialKeysSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` | The import Secret that holds the credential key repository of the existing Keystone, beside the Fernet one. Unset declares that the existing Keystone has none. Immutable once the mode is `Managed`. |
 | `keyRotation` | `string` (`Paused` \| `Released`) | No | `Paused` | `Paused` while the existing Keystone serves; it must stay `Paused` in External mode. `Released`, set once in Managed mode, requires at least one `existingBackends` entry and waits for the stop check before the Keystone child is released. It cannot return to `Paused`. |
 | `existingBackends` | `[]string` | Conditional | `nil` | The direct `host:port` addresses of the existing Keystone's backends, not the address clients use. Item Pattern `^[A-Za-z0-9.-]+:[0-9]{1,5}$`, item MaxLength 261, MaxItems 16, `listType=atomic`. Required by `keyRotation: Released`. See [The stop check](#the-stop-check). |
 | `catalogManagement` | `string` (`Imported` \| `Managed`) | No | `Imported` | `Imported` while the identity `Service`, its `Endpoint`s and the `Region` stay unmanaged K-ORC imports; it must stay `Imported` in External mode. `Managed`, set once in Managed mode, promotes the imports to managed K-ORC CRs with `onDelete: detach` that keep the existing rows, their ids and their URLs. It cannot return to `Imported`. |
@@ -585,7 +585,9 @@ reported on [`AdoptionReady`](#adoptionready):
    stays External. The attach check runs two Jobs in the Keystone image of
    `spec.openStackRelease`: `keystone-manage db_sync --check` against the
    database, and a memcached `version` request to every cache server.
-   `AdoptionReady` turns `True/AttachValidated` once both pass.
+   `AdoptionReady` turns `True/AttachValidated` once both pass. The same
+   update may place the adopted Keystone; see
+   [Placing an adopted Keystone](#placing-an-adopted-keystone).
 2. **Switch to Managed.** One update sets `services.keystone.mode` to
    `Managed`, drops the `external` block, and changes nothing else that the
    gate compares (see
@@ -601,8 +603,8 @@ reported on [`AdoptionReady`](#adoptionready):
 4. **Release.** `keyRotation: Released` runs the stop check. Once it finds
    every backend silent, the child is released: its rotation CronJobs start,
    its admin password Job applies the admin password, and the admin password
-   moves into OpenBao at `bootstrap/{namespace}/{name}-keystone/admin` (only
-   for the admin identity `admin`/`admin`/`Default`, the only one
+   moves into OpenBao at `bootstrap/{keystone namespace}/{name}-keystone/admin`
+   (only for the admin identity `admin`/`admin`/`Default`, the only one
    `keystone-manage bootstrap` sets). `AdoptionReady` turns
    `True/KeyRotationReleased`.
 5. **Hand over the catalog.** `catalogManagement: Managed` snapshots the
@@ -625,6 +627,89 @@ Kubernetes Service in front of them, and verify them before setting
 `Released`. A failed check runs again every 30 seconds until every entry is
 silent.
 
+### Placing an adopted Keystone
+
+By default an adopted Keystone runs in the namespace of its ControlPlane. The
+update that adds `services.keystone.adoption` can also declare
+`services.keystone.namespace`, and `services.keystone.targetClusterRef` with
+it, to run the Keystone in a [service namespace](#service-namespaces) or on a
+[target cluster](../target-clusters.md#controlplane-placement):
+
+```yaml
+spec:
+  services:
+    keystone:
+      mode: External
+      namespace:
+        name: identity
+        lifecycle: Managed
+      targetClusterRef:       # optional
+        name: edge-1
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: keystone-fernet-keys
+```
+
+The attach check, the stop check, the admin password takeover and the
+[database move](#the-database-move) all run in that namespace on that cluster,
+so a check that passes proves the network path the Keystone will use. K-ORC,
+its credentials and the `KeystoneService` registrations stay in the
+ControlPlane's namespace on the management cluster.
+
+**Create the Secrets at the placement.** The operator copies no key and no
+password to another namespace or cluster. It reads these Secrets:
+
+| Secret | Location |
+| --- | --- |
+| `adoption.fernetKeysSecretRef`, `adoption.credentialKeysSecretRef` | the Keystone namespace on the Keystone's cluster |
+| `spec.infrastructure.database.secretRef` | the same |
+| `databaseMove.source.secretRef`, `databaseMove.source.adminSecretRef` | the same |
+| `spec.korc.adminCredential.passwordSecretRef` | the ControlPlane's namespace on the management cluster, and a second copy in the Keystone namespace on the Keystone's cluster |
+
+Both copies of the admin password must hold the same value. The attach check
+reports `AttachInputsMissing` when one is absent or the two differ, and the
+takeover compares them again before it writes the password to OpenBao.
+
+**The namespace.** With the lifecycle `Managed` the operator creates the
+namespace once the attach is applied, on both clusters for a target placement.
+`AdoptionReady` then reports `AttachInputsMissing` until you create the Secrets
+in it. With `External` you create the namespace yourself, and
+`AdoptionReady` reports `NamespaceNotFound` until it exists. While the mode is
+External a problem with the namespace or the cluster shows on `AdoptionReady`
+alone, so K-ORC and the catalog imports keep working.
+
+**The network path is not encrypted.** The attach check and a database move
+reach the existing MariaDB without TLS, and so does the adopted Keystone while
+`spec.infrastructure.database.tls` is unset. On a target cluster this traffic
+crosses the cluster boundary, and it carries the contents of the Keystone
+database, password hashes included. Use a trusted or encrypted network between
+the target cluster and MariaDB. Admission answers such a placement with a
+warning.
+
+**Change a placement** by taking it back: remove `adoption`,
+`spec.infrastructure`, `namespace` and `targetClusterRef` in one update, then
+declare them again with the new placement. The operator first deletes the check
+Jobs and the derived connection Secret it created at the old placement. It also
+deletes the old namespace when its lifecycle is `Managed`, **together with the
+Secrets you created there**. Keep a copy of them, or choose the lifecycle
+`External`, which leaves the namespace and your Secrets alone. Until the
+operator has finished, `status.adoption.placement` names the old namespace, and
+admission rejects another ControlPlane that claims it. A cluster name that never
+resolved is not recorded, so a mistyped one leaves nothing to clean up. After
+the switch to Managed the placement cannot change any more, and a Keystone
+adopted without one cannot get one.
+
+**The switch to Managed.** The update that switches the mode keeps `namespace`
+and `targetClusterRef` as they are. For a target cluster it also adds an https
+`publicEndpoint` or a `gateway`, which External mode forbids and every
+Keystone on a target cluster needs.
+
+**Registrations.** A `KeystoneService` in the Keystone namespace gets no tenant
+secret store there before the switch, because the operator provisions none for
+the Keystone in External mode. Place registrations in the ControlPlane's
+namespace until then.
+
 ### KeystoneDatabaseMoveSpec
 
 Declares the move of an adopted Keystone's database into the managed MariaDB,
@@ -641,8 +726,9 @@ under `services.keystone.adoption.databaseMove`.
 ### KeystoneDatabaseMoveSourceSpec
 
 Names the existing MariaDB a database move reads from and the accounts the move
-Jobs use on it. Both Secrets live in the ControlPlane's namespace and hold the
-keys `username` and `password`; the `key` field of each ref is ignored.
+Jobs use on it. Both Secrets live in the namespace and on the cluster of the
+adopted Keystone and hold the keys `username` and `password`; the `key` field of
+each ref is ignored.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
@@ -806,7 +892,8 @@ GRANT REPLICATION SLAVE, BINLOG MONITOR, CONNECTION ADMIN, PROCESS ON *.* TO 'c5
 
 | Field | Rule | Reason |
 | --- | --- | --- |
-| `services.keystone.namespace`, `targetClusterRef`, `dedicatedBackingServices` | Forbidden (CEL + webhook) | An adopted Keystone runs in the namespace and on the cluster of its ControlPlane, where the import Secrets and the attach check live. |
+| `services.keystone.dedicatedBackingServices` | Forbidden (CEL + webhook) | The adopted Keystone uses the existing database and cache that `spec.infrastructure` names, and the database move reads and writes the same block. |
+| `services.keystone.publicEndpoint`, `gateway` | Forbidden in External mode (CEL + webhook) | No Keystone workload is published before the switch to Managed. A Keystone placed on a target cluster gets one of them in the update that switches the mode. |
 | `services.keystone.external.caBundleSecretRef` | Forbidden (CEL + webhook) | After the switch to Managed the K-ORC credentials carry no CA bundle for the catalog's identity endpoint, so an existing Keystone published behind a private CA would lose its trust anchor at the switch. |
 | `spec.infrastructure.database.tls` | Forbidden in External mode (webhook) | The attach check connects with the DSN alone and mounts no TLS material, so it cannot validate a database that requires TLS. |
 | `spec.infrastructure.database.clusterRef`, `cache.clusterRef` | Forbidden in External mode (webhook) | The existing Keystone's database and cache are brownfield; a `clusterRef` would provision a new, empty instance. |
@@ -816,10 +903,13 @@ GRANT REPLICATION SLAVE, BINLOG MONITOR, CONNECTION ADMIN, PROCESS ON *.* TO 'c5
 ### Downgrade
 
 A downgrade of the c5c3-operator is supported only while the ControlPlane is
-External, and only after `services.keystone.adoption` and
-`spec.infrastructure` are removed. An older webhook prunes the adoption block
-it does not know and rejects every update of an External ControlPlane that
-still carries `spec.infrastructure`, the removal of the finalizer included.
+External, and only after `services.keystone.adoption`, its placement and
+`spec.infrastructure` are removed and `status.adoption` is empty. An older
+webhook prunes the adoption block it does not know and rejects every update of
+an External ControlPlane that still carries `spec.infrastructure`, the removal
+of the finalizer included. An older operator does not know
+`status.adoption.placement` either, so a placement it finds recorded there is
+never cleaned up.
 After the switch to Managed no downgrade is supported: an older operator's
 projection omits the Keystone child's `spec.adoption`, which the Keystone CEL
 rule rejects, so the projection fails and the child keeps serving as it is.
@@ -3390,11 +3480,25 @@ import is reported as `resolved: false` rather than omitted.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `placement` | [`*KeystoneAdoptionPlacementStatus`](#keystoneadoptionplacementstatus) | No | Where the adoption created its objects. Unset means the ControlPlane's namespace. |
 | `attachCheckedInputs` | `string` | No | The SHA-256 digest of the inputs the last successful attach check ran with: the database spec, the `resourceVersion` of the database Secret, the cache servers and the Keystone image. MaxLength 64. |
 | `keyRotation` | `string` (`Paused` \| `Released`) | No | Mirrors `spec.adoption.keyRotation` of the Keystone child. |
 | `existingKeystoneStoppedAt` | `*metav1.Time` | No | The time the stop check found every `existingBackends` entry silent. The Keystone child is released only after it is set. |
 | `adminPasswordInOpenBao` | `bool` | No | The admin password moved into OpenBao: the operator's `{name}-keystone-admin-credentials` Secret, synced from OpenBao, replaced the user's Secret as the source for K-ORC and the Keystone child. |
 | `databaseMove` | [`*KeystoneDatabaseMoveStatus`](#keystonedatabasemovestatus) | No | The progress of `services.keystone.adoption.databaseMove`. |
+
+### KeystoneAdoptionPlacementStatus
+
+Records the placement of an adoption that declares
+`services.keystone.namespace`. `reconcileAdoption` writes it one pass before the
+first object exists there. After `adoption` and the placement left the spec it is
+the only record of what to clean up, so it stays until the cleanup finished.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `namespace` | `string` | Yes | The name of `services.keystone.namespace`. |
+| `lifecycle` | `string` (`Managed` \| `External`) | No | The lifecycle of that namespace. A `Managed` one is deleted with the adoption's objects. |
+| `targetCluster` | `string` | No | The name of `services.keystone.targetClusterRef`. Unset means the management cluster. |
 
 ### KeystoneDatabaseMoveStatus
 
@@ -3669,7 +3773,7 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.services.keystone.adoption.databaseMove.source.nodes` | `listType=atomic`; MaxItems 16; item MaxLength 261; item Pattern `^[A-Za-z0-9.-]+:[0-9]{1,5}$` |
 | `spec.services.keystone.adoption` (CEL) | `keyRotation` `Released` without an `existingBackends` entry → "adoption.keyRotation Released requires at least one adoption.existingBackends entry" |
 | `spec.services.keystone.adoption` (CEL, transition) | `keyRotation` back from `Released` → "adoption.keyRotation cannot return to Paused once Released"; `catalogManagement` back from `Managed` → "adoption.catalogManagement cannot return to Imported once Managed". Both hold in every mode |
-| `spec.services.keystone` (CEL) | `adoption` with `namespace`, `targetClusterRef` or `dedicatedBackingServices` → "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane" |
+| `spec.services.keystone` (CEL) | `adoption` with `dedicatedBackingServices` → "services.keystone.dedicatedBackingServices cannot be combined with services.keystone.adoption" |
 | `spec.services.keystone` (CEL) | In External mode: `adoption.keyRotation` not `Paused` → "services.keystone.adoption.keyRotation must be Paused when services.keystone.mode is External"; `adoption.catalogManagement` not `Imported` → "services.keystone.adoption.catalogManagement must be Imported when services.keystone.mode is External"; `adoption.endpointType` or `adoption.identityServiceName` unlike its `external` twin → "services.keystone.adoption.endpointType must equal services.keystone.external.endpointType when services.keystone.mode is External" / "services.keystone.adoption.identityServiceName must equal services.keystone.external.catalog.identityServiceName when services.keystone.mode is External" |
 | `spec.services.keystone` (CEL) | `adoption` with `external.caBundleSecretRef` → "services.keystone.external.caBundleSecretRef cannot be combined with services.keystone.adoption: after the switch to Managed the K-ORC credentials carry no CA bundle for the catalog's identity endpoint" |
 | `spec.services.keystone` (CEL) | Outside External mode, `image` while `adoption.keyRotation` is `Paused` → "services.keystone.image is forbidden while services.keystone.adoption.keyRotation is Paused" |
@@ -3717,7 +3821,8 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.globalPolicyOverrides`, `spec.services.keystone.policyOverrides` (CEL) | `!has(self.rules) \|\| self.rules.all(k, size(self.rules[k]) > 0)` → "policy rule value must not be empty" |
 | `spec.services.keystone` (CEL) | `mode == 'External'` ⇒ `has(self.external)` → "external is required when services.keystone.mode is External" |
 | `spec.services.keystone` (CEL) | `has(self.external)` ⇒ `mode == 'External'` → "external may only be set when services.keystone.mode is External" |
-| `spec.services.keystone` (CEL) | `mode == 'External'` ⇒ each managed-only field (`image`, `policyOverrides`, `extraConfig`, `rotationInterval`, `gateway`, `publicEndpoint`, `federationProxyImage`, `databaseCredentialsMode`, `targetClusterRef`, `caBundleSecretRef`) absent → "services.keystone.\<field\> is forbidden when services.keystone.mode is External" (one rule per field) |
+| `spec.services.keystone` (CEL) | `mode == 'External'` ⇒ each managed-only field (`image`, `policyOverrides`, `extraConfig`, `rotationInterval`, `gateway`, `publicEndpoint`, `federationProxyImage`, `databaseCredentialsMode`, `dedicatedBackingServices`, `caBundleSecretRef`) absent → "services.keystone.\<field\> is forbidden when services.keystone.mode is External" (one rule per field) |
+| `spec.services.keystone` (CEL) | `mode == 'External'` without `adoption` ⇒ `namespace` and `targetClusterRef` absent → "services.keystone.\<field\> is forbidden when services.keystone.mode is External unless services.keystone.adoption is set" (one rule per field) |
 | `spec.services.glance.databaseCredentialsMode` | Enum: `Static`, `Dynamic` |
 | `spec.services.glance.gateway.hostname` | MinLength 1 (shared `GatewaySpec` marker) |
 | `spec.services.glance.publicEndpoint` | Pattern `^https?://`; MaxLength 512 (mirrors `services.keystone.publicEndpoint`; the value feeds the K-ORC image Endpoint URL) |
@@ -3907,9 +4012,10 @@ short-circuit on the first error.
 | Nova forbidden in External mode | `spec.services.nova` | `field.Forbidden` | `services.nova` set while `mode: External` (Nova needs its own External-mode design). **Cross-field, webhook-only.** |
 | Target-cluster ref shape | `spec.services.{keystone,horizon,glance,placement,barbican,neutron,cinder,nova}.targetClusterRef.name` | `field.Required` | The ref is set with an empty `name`. Defense-in-depth mirror of the `MinLength=1` marker on the shared `commonv1.TargetClusterRefSpec`, applied through `validation.TargetClusterRef` for a caller that bypasses CRD schema admission. |
 | Placed service needs a namespace of its own | `spec.services.{keystone,horizon,glance,placement,barbican,neutron,cinder,nova}.namespace` | `field.Required` | `targetClusterRef` is set while the service declares no `namespace` block. Every namespace maps to exactly one cluster and the ControlPlane's own stays on the local one, so the service's database, tenant store, and credential material would be provisioned in a namespace living on a different cluster than the ref names. **Cross-field, webhook-only.** |
-| Placed catalog service needs a public address | `spec.services.{keystone,glance,placement,barbican,neutron,cinder,nova}.publicEndpoint` | `field.Required` | The service is placed with neither a `publicEndpoint` nor a `gateway`. The catalog would then advertise the in-cluster Service DNS name, which resolves nowhere outside the cluster that service runs on, so every client reading the catalog from elsewhere gets an address it cannot connect to. Horizon is exempt: the dashboard is reached by a browser rather than looked up in the catalog. **Cross-field, webhook-only.** |
+| Placed catalog service needs a public address | `spec.services.{keystone,glance,placement,barbican,neutron,cinder,nova}.publicEndpoint` | `field.Required` | The service is placed with neither a `publicEndpoint` nor a `gateway`. The catalog would then advertise the in-cluster Service DNS name, which resolves nowhere outside the cluster that service runs on, so every client reading the catalog from elsewhere gets an address it cannot connect to. An External-mode Keystone with an `adoption` is exempt until the switch to Managed, because External mode forbids both fields. Horizon is exempt: the dashboard is reached by a browser rather than looked up in the catalog. **Cross-field, webhook-only.** |
 | Co-located services agree on the target cluster | `spec.services.{keystone,horizon,glance,placement,barbican,neutron,cinder,nova}.targetClusterRef` | `field.Invalid` | Two services declare the same `namespace.name` but do not name the same cluster — an unplaced service counts as naming the local one. The namespace exists on exactly one cluster, together with the backing services, the tenant store, and the credential material scoped to it. The co-location rule of the `namespace` assignment, one level out. **Cross-item, webhook-only.** |
-| Target-cluster ref forbidden in External mode | `spec.services.keystone.targetClusterRef` | `field.Forbidden` | The ref is set while `mode: External` — no Keystone workload is deployed, so there is nothing to place. Defense-in-depth mirror of the per-field CEL rule. |
+| Placement in External mode needs an adoption | `spec.services.keystone.namespace`, `.targetClusterRef` | `field.Forbidden` | One of them is set while `mode: External` and `adoption` is unset, so the ControlPlane will never deploy a Keystone: "services.keystone.{field} is forbidden when services.keystone.mode is External unless services.keystone.adoption is set". Defense-in-depth mirror of the per-field CEL rules. |
+| Placed adoption reaches MariaDB without TLS | `spec.services.keystone.targetClusterRef` | admission **warning** | The ref is set with an `adoption`, and `spec.infrastructure.database` names the existing database without `tls` or a `databaseMove` is declared. The attach check, the adopted Keystone and the move then reach that MariaDB from the target cluster in cleartext. **Webhook-only.** |
 | Placed service needs a published Keystone | `spec.services.keystone.publicEndpoint` | `field.Required` | Another service is placed on a target cluster while Keystone advertises neither a `publicEndpoint` nor a `gateway`. That service validates its tokens against Keystone and cannot resolve Keystone's in-cluster Service DNS name from another cluster, so the operator would project an empty `spec.keystoneEndpoint` onto the placed child — which the child's own CRD refuses (`MinLength=1`, `^https?://`) on every pass. The rule above only reaches a service carrying a ref of its own, so an unplaced Keystone falls outside it. **Cross-field, webhook-only.** |
 | Keystone endpoint must use https across a cluster boundary | `spec.services.keystone.publicEndpoint` | `field.Invalid` | The endpoint's scheme is `http` while Keystone carries a `targetClusterRef` **or** another service is placed away from an unplaced Keystone. Either way that URL is the `auth_url` the operator renders the admin password and every service-account password next to, and those credentials cross a cluster boundary to reach it — K-ORC dials it from the management cluster when Keystone moves, a placed service dials it from the target when the service moves. The `^https?://` pattern admits `http://` for the all-local case, where the URL feeds only the bootstrap and the catalog. **Cross-field, webhook-only.** |
 | Keystone CA bundle needs a placement | `spec.services.keystone.caBundleSecretRef` | `field.Forbidden` | The bundle is set while `targetClusterRef` is not. A co-located Keystone is reached over its in-cluster Service URL, which performs no TLS handshake the bundle could verify, so accepting the pair would report trust that nothing enforces — the hazard the External-mode plaintext rule rejects from the other side. **Cross-field, webhook-only.** |
@@ -3951,7 +4057,7 @@ which CEL on the Keystone block cannot read. The suffix `{attached}` stands for
 | Existing cache | `spec.infrastructure.cache.servers`, `.clusterRef` | `field.Required` / `field.Forbidden` | In External mode: no `servers` ("is required{attached}: it names the existing Keystone's cache"), or `clusterRef` set ("forbidden{attached}: the existing Keystone's cache is brownfield"). **Webhook-only.** |
 | No message bus | `spec.infrastructure.messaging` | `field.Forbidden` | In External mode the block is set: "forbidden{attached}: Keystone consumes no message bus". **Webhook-only.** |
 | Field shapes | `spec.services.keystone.adoption.{installedRelease,fernetKeysSecretRef.name,credentialKeysSecretRef.name,existingBackends,identityServiceName}` | `field.Invalid` / `field.Required` / `field.TooMany` | Defense-in-depth twins of the markers: the release pattern, a non-empty Fernet import name and, when the ref is set, credential import name, at most 16 `host:port` backends, and no comma in `identityServiceName`. |
-| CEL twins | `spec.services.keystone.adoption.*`, `.namespace`, `.targetClusterRef`, `.dedicatedBackingServices`, `.image`, `.external.caBundleSecretRef` | `field.Invalid` / `field.Required` / `field.Forbidden` | The single-object CEL rules of the schema table, with the same messages. |
+| CEL twins | `spec.services.keystone.adoption.*`, `.dedicatedBackingServices`, `.image`, `.external.caBundleSecretRef` | `field.Invalid` / `field.Required` / `field.Forbidden` | The single-object CEL rules of the schema table, with the same messages. |
 | Move in Managed mode | `spec.services.keystone.adoption.databaseMove` | `field.Forbidden` | The block is set in External mode: "services.keystone.adoption.databaseMove requires services.keystone.mode Managed". **Webhook-only.** |
 | Move after the release | `spec.services.keystone.adoption.databaseMove` | `field.Forbidden` | The block is set while `keyRotation` is not `Released`: "services.keystone.adoption.databaseMove requires services.keystone.adoption.keyRotation Released: the existing Keystone must be stopped before its database moves". **Webhook-only.** |
 | Move into a managed database | `spec.infrastructure.database.clusterRef` | `field.Required` | The block is set without `clusterRef`: "services.keystone.adoption.databaseMove requires spec.infrastructure.database.clusterRef, the managed MariaDB the data moves into". **Webhook-only.** |
@@ -4196,6 +4302,7 @@ not an immutable marker, because the gate reads the old object's
   `spec.korc.adminCredential` and `spec.openStackRelease` are unchanged,
   `services.keystone.image` is unset, and the old object's `AdoptionReady` is
   `True` with reason `AttachValidated` at the old object's generation. The
+  placement freezes hold `namespace` and `targetClusterRef` in that update. The
   first gate that fails answers, and a ControlPlane without an adoption can
   never pass the first one.
 
@@ -4258,7 +4365,9 @@ added, removed or renamed entry passes.
 | Managed → External rejected | `spec.services.keystone.mode` | Old not External, new External — "cannot be changed to External" |
 | External → Managed without an adoption | `spec.services.keystone.mode` | Old External, new not External, and the new object lacks `services.keystone.adoption` or `spec.infrastructure`: "switching an External-mode ControlPlane to Managed requires services.keystone.adoption and a validated attach" |
 | External → Managed with a changed input | `spec.services.keystone.mode` | The switching update changes the adoption, `spec.infrastructure`, `spec.korc.adminCredential` or `spec.openStackRelease`, or sets `services.keystone.image`: "{field} cannot change in the update that switches to Managed" ("services.keystone.image cannot be set …" for the image) |
+| External → Managed with a changed placement | `spec.services.keystone.namespace`, `.targetClusterRef` | The switching update adds, removes or changes the placement. The freezes of [Service Namespaces](#uniqueness-and-immutability) and of `targetClusterRef` answer |
 | External → Managed before the attach check | `spec.services.keystone.mode` | The old object's `AdoptionReady` is not `True/AttachValidated` at its generation: "the attach check has not validated generation {n}; wait for AdoptionReady=True/AttachValidated" |
+| Placement of an adoption frozen in External mode | `spec.services.keystone.namespace` and its `name` and `lifecycle`, `spec.services.keystone.targetClusterRef` | Both objects are External with an adoption and one of these was added, removed or changed: "the placement of an adopted Keystone is declared together with services.keystone.adoption and cannot change while it is set; remove services.keystone.adoption and declare it again with the new placement". **Webhook-only.** |
 | Adoption switches are one-way | `spec.services.keystone.adoption.keyRotation`, `.catalogManagement` | `Released` back to `Paused`, or `Managed` back to `Imported`, in any mode. CEL-backed, webhook twin |
 | Adoption frozen once Managed | `spec.services.keystone.adoption` and its `installedRelease`, `fernetKeysSecretRef`, `credentialKeysSecretRef`, `endpointType`, `identityServiceName` | The old object is Managed and the block was added or removed, or one of these fields changed. CEL-backed, webhook twin |
 | Adopting Keystone block kept once Managed | `spec.services.keystone` | The old object is Managed with an adoption and the new object drops `services.keystone`: "services.keystone cannot be removed while services.keystone.adoption is set and services.keystone.mode is Managed" (`field.Required`). CEL-backed on `spec.services`, webhook twin |
@@ -4693,6 +4802,7 @@ its Ready status.
 | `False` | `SecretStoreNotReady` | The store selected by `spec.secretStoreRef` (a ClusterSecretStore or a namespaced SecretStore) is not Ready; the secret backend is unreachable. |
 | `False` | `ExternalSecretError` | Error ensuring or checking the admin-password ExternalSecret. |
 | `False` | `WaitingForAdminPasswordSecret` | The ExternalSecret is ensured but ESO has not yet synced it to Ready. |
+| `False` | `TargetClusterUnavailable` | The target cluster of a placed Keystone does not resolve. Nothing is projected until it does. |
 
 ### KeystoneReady
 
@@ -5113,16 +5223,18 @@ the Jobs and the requeue intervals.
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `True` | `NotAdopting` | `services.keystone.adoption` is unset. Artifacts an earlier adoption left behind are deleted and `status.adoption` is cleared. |
-| `False` | `AttachInputsMissing` | External mode: the Fernet import Secret does not exist or holds no key, or a named credential import Secret does not exist. The message names it. |
+| `True` | `NotAdopting` | `services.keystone.adoption` is unset. Artifacts an earlier adoption left behind are deleted, a recorded placement is released and `status.adoption` is cleared. |
+| `False` | `NamespaceNotFound`, `NamespaceNotOwned`, `NamespaceTerminating`, `NamespaceError` | External mode: the namespace of a [placed adoption](#placing-an-adopted-keystone) cannot be used, for the causes these reasons have on `NamespacesReady`. |
+| `False` | `TargetClusterUnavailable` | The target cluster of a placed adoption, or of a recorded placement that is being released, does not resolve. The operator writes nothing there and keeps `status.adoption`. In External mode a declared placement is recorded only once its cluster resolves. |
+| `False` | `AttachInputsMissing` | External mode: the Fernet import Secret does not exist or holds no key, or a named credential import Secret does not exist. For a placed adoption also a copy of the admin password Secret that is absent or lacks its key, or two copies that differ. The message names the Secrets and no password. |
 | `False` | `WaitingForDBCredentials` | External mode: the database Secret of `spec.infrastructure.database.secretRef` does not exist. |
-| `False` | `AttachCheckInProgress` | External mode: an attach-check Job runs. |
-| `False` | `AttachCheckFailed` | External mode: an attach-check Job failed. The message names it and the `kubectl logs` command that shows why; the check runs again 5 minutes after the failure, or at once when an input changes. |
+| `False` | `AttachCheckInProgress` | External mode: an attach-check Job runs, or the placement was recorded on this pass and the check starts on the next one. |
+| `False` | `AttachCheckFailed` | External mode: an attach-check Job failed. The message names it and the `kubectl logs` command that shows why; the check runs again 5 minutes after the failure, or at once when an input changes. For a placed adoption also a Secret with the name of the derived connection Secret that the operator did not create. |
 | `True` | `AttachValidated` | External mode: the database is reachable with the credentials and at the schema head of `spec.openStackRelease`, and every cache server answers. The switch to Managed is admitted for this generation. |
 | `False` | `WaitingForKeystone` | Managed mode: the adopted Keystone child is missing, carries no `spec.adoption`, or `KeystoneReady` is not `True`. |
 | `True` | `KeyRotationPaused` | Managed mode: the adopted Keystone serves with the imported keys frozen. |
 | `False` | `WaitingForExistingKeystoneToStop` | Managed mode, `keyRotation: Released`: the stop check runs, an `existingBackends` entry still accepts connections (the check runs again every 30 seconds), or the check passed and the child does not carry `Released` yet. |
-| `False` | `AdminPasswordTakeoverInProgress` | Managed mode, released: the admin password moves into OpenBao. The message names the user Secret it waits for, the PushSecret and its Ready message, or the ExternalSecret. |
+| `False` | `AdminPasswordTakeoverInProgress` | Managed mode, released: the admin password moves into OpenBao. The message names the user Secret it waits for, two copies of a placed adoption that differ, the PushSecret and its Ready message, or the ExternalSecret. For a placed adoption also an ExternalSecret of that name that the operator did not create. |
 | `True` | `KeyRotationReleased` | Managed mode: the adopted Keystone rotates its keys, and its admin password is read from OpenBao. For an admin identity other than `admin`/`admin`/`Default` the message says the password stays in the user's Secret. |
 
 ### DatabaseMoveReady
@@ -5138,6 +5250,7 @@ names the Jobs and the requeue intervals.
 | Status | Reason | When |
 | --- | --- | --- |
 | `True` | `NotMoving` | `databaseMove` is unset and `status.adoption.databaseMove` is cleared. |
+| `False` | `TargetClusterUnavailable` | The target cluster of the adopted Keystone does not resolve. No Job is created or deleted. A move that reported `CutoverFailed` keeps that reason, and its message carries the resolver's error. |
 | `False` | `SourceSecretMissing` | A source Secret does not exist, or lacks the `username` or `password` key. The message names the Secret and the key. |
 | `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, or has no `spec.image` yet. |
 | `False` | `PrerequisitesCheckInProgress` | The target is recorded, or the prerequisites check runs. |
@@ -5199,6 +5312,12 @@ namespace, both when the ControlPlane is created and when it is deleted:
 Use `External` for namespaces whose quotas, RBAC, and policies are provisioned
 out-of-band, and `Managed` for a namespace the operator should own end to end.
 
+The Keystone namespace of an External-mode ControlPlane is ensured by the attach
+check of its [adoption](#placing-an-adopted-keystone), under the same two
+lifecycles, and its problems show on `AdoptionReady` in place of
+`NamespacesReady`. A `Managed` one is also deleted when the adoption is removed
+before the switch to Managed.
+
 ### Backing services follow the service
 
 Each namespace that hosts at least one service of the ControlPlane gets its **own
@@ -5257,7 +5376,9 @@ re-keyed on the Keystone service namespace:
 
 A **brownfield** or **External** admin-password Secret is the user's, supplied
 against the ControlPlane they wrote, so it stays in the ControlPlane's own
-namespace where they put it.
+namespace where they put it. An adoption that
+[places its Keystone](#placing-an-adopted-keystone) needs a second copy in the
+Keystone namespace.
 
 A namespace the control plane does **not** occupy gets a trio too when it is
 allowlisted for service registrations and hosts at least one `KeystoneService`,
@@ -5310,7 +5431,9 @@ A namespace is the **tenant key** the whole secret stack is scoped by (the
 OpenBao KV paths, the `keystone-<namespace>` database-engine role, the templated
 `eso-tenant` policy), so it belongs to **at most one** ControlPlane. Admission
 rejects an assignment that names a namespace another ControlPlane already occupies
-(its own or one of its service namespaces), and vice versa — the same rule
+(its own, one of its service namespaces, or the one its
+[`status.adoption.placement`](#keystoneadoptionplacementstatus) still records
+after the adoption left the spec), and vice versa — the same rule
 [`validateUniqueInNamespace`](#validation-rules) already enforces for a
 ControlPlane's own namespace, one level out. An `External`-lifecycle namespace
 that also hosts unrelated third-party workloads shares that namespace's OpenBao
@@ -5321,7 +5444,9 @@ The assignment is **create-only**: the block's presence, its `name`, and its
 so a later gated migration can relax it). Moving a live service across namespaces
 would leave its backing services, its secret store, and every OpenBao path scoped
 to the old namespace behind with no migration path — remove and recreate the
-ControlPlane to change it. Two services co-located in one namespace must also
+ControlPlane to change it. An [adoption](#placing-an-adopted-keystone) in
+External mode is the one exception: removing it removes the Keystone assignment
+with it. Two services co-located in one namespace must also
 agree on its lifecycle: they share that namespace's backing services and tenant
 store, so one must not have the teardown delete what the other declared
 untouchable.

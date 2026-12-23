@@ -741,19 +741,28 @@ in one consolidated script:
     through
     [`services.keystone.adoption`](../c5c3/controlplane-crd.md#keystoneadoptionspec),
     while the pod `takeover-load` (`15-takeover-load-pod.yaml`) runs
-    `tests/e2e-brownfield-kolla/load.py` against the Service `keystone`. Only
-    Block 12 follows it, because it stops the fixture's Keystone. It asserts
-    that:
+    `tests/e2e-brownfield-kolla/load.py` against the Service `keystone`. The
+    attach [places](../c5c3/controlplane-crd.md#placing-an-adopted-keystone) the
+    adopted Keystone in the service namespace `brownfield-takeover-identity`
+    with the lifecycle `Managed`. The Keystone, its Jobs, its Secrets and its
+    ExternalSecret live there; the ControlPlane, its K-ORC CRs and its
+    registration stay in `brownfield-takeover`. The block fails at once when
+    either namespace is left from an earlier run with its content. Only Block 12
+    follows it, because it stops the fixture's Keystone. It asserts that:
     - the External ControlPlane (`12-controlplane-takeover-external.yaml`) and
       its `KeystoneService` `takeover` (`16-keystoneservice-takeover.yaml`)
       reach `Ready`, the baseline of the identity rows and the K-ORC CRs is
       recorded, and the load is ready on its password, application credential
       and validation streams (11a);
-    - with the attach block (`13-controlplane-takeover-attach.yaml`) and a
-      wrong database password the attach check fails, `KORCReady`,
-      `AdminCredentialReady` and `CatalogReady` stay `True`, and the switch to
-      Managed is rejected until the repaired check reports `AttachValidated`
-      (11b);
+    - with the attach block (`13-controlplane-takeover-attach.yaml`) the
+      operator creates `brownfield-takeover-identity` with its ownership labels
+      and reports `AttachInputsMissing` for the Fernet import Secret there. The
+      suite then creates the database Secret, the Fernet keys and the second
+      copy of the admin password in that namespace. With a wrong database
+      password the attach check fails, `KORCReady`, `AdminCredentialReady` and
+      `CatalogReady` stay `True`, and the switch to Managed is rejected until
+      the repaired check reports `AttachValidated`. No Job runs in
+      `brownfield-takeover` (11b);
     - after the switch (`14-controlplane-takeover-managed.yaml`) the adopted
       child reports `BootstrapSkipped`, every K-ORC CR keeps its UID,
       management policy and OpenStack id, each Keystone accepts the other's
@@ -791,8 +800,9 @@ in one consolidated script:
     `dbmove-load` (`17-dbmove-load-pod.yaml`) runs `load.py` with its `write`
     stream, which creates one application credential a second (see
     [Brownfield Kolla E2E Tests](./brownfield-kolla-e2e-tests.md#the-load)).
-    The block freezes the fixture's `keystone` database, so it runs last. It
-    asserts that:
+    The move Jobs, the two source Secrets, the MariaDB and the Memcached are in
+    `brownfield-takeover-identity`. The block freezes the fixture's `keystone`
+    database, so it runs last. It asserts that:
     - the API server rejects a change of `spec.infrastructure.database` from
       `host` to `clusterRef` without `databaseMove`, and a declare whose
       `source.host` is not the host the ControlPlane names (12a);
@@ -833,9 +843,9 @@ in one consolidated script:
       three read streams and a write refusal window within 300 s, which the
       suite prints, and every name `--acknowledged` lists is a row of
       `keystone.application_credential` on the target (12h);
-    - deleting the registration and the ControlPlane leaves the identity
-      service, its endpoints and the region in the fixture's database at the
-      baseline (12i).
+    - deleting the registration and the ControlPlane deletes
+      `brownfield-takeover-identity` and leaves the identity service, its
+      endpoints and the region in the fixture's database at the baseline (12i).
 
     The block prints its method, its start time, its end time and its
     duration. It adds about 15 minutes, so the script's budget is 55 minutes.

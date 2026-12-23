@@ -1024,8 +1024,12 @@ nova) needs a `publicEndpoint` or a `gateway`, since its catalog entry would oth
 advertise an in-cluster Service DNS name that resolves nowhere else; the
 dashboard is exempt, being reached by a browser rather than looked up in the
 catalog. And services sharing a namespace must name the same cluster, an unplaced
-one counting as naming the local one. An External-mode keystone may carry no ref
-at all: no workload is deployed there, so there is nothing to place.
+one counting as naming the local one. An External-mode keystone carries a ref
+only together with
+[`services.keystone.adoption`](./c5c3/controlplane-crd.md#placing-an-adopted-keystone).
+The ref then names the cluster of the Keystone the adoption will deploy, and the
+`publicEndpoint` or `gateway` comes with the switch to Managed, because External
+mode forbids both.
 
 The remaining two are Keystone's, because every other service validates its
 tokens against it. Keystone has to be published as soon as any other service is
@@ -1192,9 +1196,9 @@ and the owned PushSecrets, on each placed cluster as well as at home, while the
 tenant store their OpenBao purge authenticates through is still alive. Then, per
 placed namespace: the service CRs, deleted on the management cluster and waited
 for, which is also what waits out each service operator's own remote sweep; then
-fourteen kinds selected by ownership label and deleted through the target's own
+fifteen kinds selected by ownership label and deleted through the target's own
 credentials (`MariaDB`, `Memcached`, `SecretStore`, `Certificate`,
-`ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `ExternalSecret`,
+`ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`, `ExternalSecret`,
 `PushSecret`, `VaultDynamicSecret`, `Password`, `OpenBaoTenant`,
 `OpenBaoCluster`); then,
 under the `Managed` lifecycle, the namespace itself, on the target as well as at
@@ -1241,6 +1245,14 @@ transport URL is the one of them a ControlPlane delivers: it writes
 the broker's CA bundle under `ca.crt` beside it while the bus runs TLS. The
 admin-password one is needed on both clusters, because the ControlPlane reads it
 in its own namespace at home to mint the K-ORC application credential.
+
+A Keystone that
+[adopts an existing one](./c5c3/controlplane-crd.md#placing-an-adopted-keystone)
+on a target cluster needs more of them there: the Fernet import Secret and a
+named credential import Secret, the database Secret and the admin-password Secret
+before the attach check can pass, and the source account of a database move. The
+operator compares the two copies of the admin password and refuses to go on while
+they differ.
 
 ## Per-cluster capabilities
 

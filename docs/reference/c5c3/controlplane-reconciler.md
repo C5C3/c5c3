@@ -103,7 +103,7 @@ bootstrap.Run(bootstrap.ManagerConfig{
 | `LeaderElectionID` | `c5c3.openstack.c5c3.io` (a package-level constant in `main.go`; referenced by the deploy-stack RBAC and asserted by `main_test.go` so a rename cannot silently break leader election) |
 | Primary reconciler | `ControlPlaneReconciler` (event recorder `controlplane-controller`), completed through the **multicluster** builder: it takes `mcMgr`, and its `Resolver` turns a service's [`targetClusterRef`](../target-clusters.md) into the client that service's children are written with |
 | Secondary reconciler | `CredentialRotationReconciler` (event recorder `credentialrotation-controller`), on the local manager: it only ever touches the management cluster |
-| `CacheByObject` | The local manager caches Jobs labelled `c5c3.io/adoption-check=true` alone (`controller.AdoptionCheckJobSelector`): the check Jobs of `services.keystone.adoption` are the only Jobs the operator creates, and no other Job of the cluster enters its cache |
+| `CacheByObject` | The local manager caches Jobs labelled `c5c3.io/adoption-check=true` alone (`controller.AdoptionCheckJobSelector`): the check Jobs of `services.keystone.adoption` are the only Jobs the operator creates, and no other Job of the cluster enters its cache. The cache of every engaged target cluster gets the same selectors, because a placed adoption runs its check Jobs there |
 | `TargetClusters` | `true`: the binary engages the clusters registered in `--clusters-namespace`. The provider engages nothing while that namespace holds no registration Secret, which is the single-cluster default every existing install keeps |
 | Webhook | `ControlPlaneWebhook`, registered **only** when `bootstrap.Run` passes `opts.Webhooks == true` to `SetupFunc` (the bootstrap layer resolves `bootstrap.SetupOptions` once from the flags). The reconcilers are registered only when `opts.Controllers` is true, which `--enable-controllers=false` clears for a standalone webhook deployment |
 
@@ -170,14 +170,14 @@ kinds (`ClusterSecretStore` and `SecretStore`):
 | K-ORC `Project`, `Role`, `RoleAssignment` | `Owns()` | Registered, but no CR the ControlPlane projects carries them any more. A registration's project, role imports and role assignments are claimed by its own `KeystoneService` (`claimKeystoneServiceChild`: a controller owner reference to the **registration** when co-located with it, ownership labels otherwise), never by the ControlPlane, so an `Owns()` leg keyed on a ControlPlane owner reference does not match them. Such a change wakes the registration's controller, and the ControlPlane sees it one step later when the registration's status moves, through the legs below |
 | `ExternalSecret` | `Owns()` | Re-reconciles when an owned ESO ExternalSecret (DB credential, admin password, K-ORC clouds.yaml) syncs or fails, so the credential conditions track ESO promptly |
 | `PushSecret` | `Owns()` | Re-reconciles when the owned admin-credential PushSecret, or the takeover PushSecret of an adoption, changes status |
-| `Job` | `Owns()` | Re-reconciles when a check Job of `services.keystone.adoption` finishes or fails: the two attach checks in External mode and the stop check before the key rotation is released (see [reconcileAdoption](#reconcileadoption)). The manager caches Jobs labelled `c5c3.io/adoption-check=true` alone (`AdoptionCheckJobSelector`, passed as `CacheByObject` in `main.go`), so the informer holds the check Jobs and no other Job of the cluster; a ControlPlane without an adoption creates none. A Job of a check name without that label is invisible to the cache, so a pass that creates a check Job reads the name through the uncached reader: it deletes such a Job when the ControlPlane controls it, and otherwise fails with an error naming the Job |
+| `Job` | `Owns()` + cross-namespace `Watches()` | Re-reconciles when a check Job of `services.keystone.adoption` finishes or fails: the two attach checks in External mode and the stop check before the key rotation is released (see [reconcileAdoption](#reconcileadoption)). The manager caches Jobs labelled `c5c3.io/adoption-check=true` alone (`AdoptionCheckJobSelector`, passed as `CacheByObject` in `main.go`), so the informer holds the check Jobs and no other Job of the cluster; a ControlPlane without an adoption creates none. A Job of a check name without that label is invisible to the cache, so a pass that creates a check Job reads the name through the uncached reader: it deletes such a Job when the ControlPlane controls it, and otherwise fails with an error naming the Job. The label-predicate twin wakes the ControlPlane for a Job in the Keystone namespace of a [placed adoption](./controlplane-crd.md#placing-an-adopted-keystone), and the same watch runs on every engaged target cluster |
 | `KeystoneService` (co-located child) | `Owns()` | Re-reconciles when a registration child projected for a built-in service changes. Both gates the service legs apply are status-only reads, and the standalone mapper leg below drops exactly those writes, so without this leg a child going Ready would only reach the ControlPlane at the next periodic requeue |
 | `KeystoneService` (placed child) | `Watches()` | The label-predicate twin, for a registration child of a service placed in a namespace of its own, which can carry no owner reference |
 | `KeystoneService` (standalone) | `Watches()` | Per-CR fan-out via `keystoneServiceToControlPlaneMapper`, behind `watch.CRUpdatePredicate()`: which allowlisted namespaces host a registration is what decides where `reconcileRegistrationTenantStores` provisions a store, so a CR appearing or being deleted has to re-drive the plane. Such a CR is no child of the ControlPlane, so it is mapped by its own `controlPlaneRef`, and the predicate drops the KeystoneService controller's status-only writes, which cannot move the provisioning set |
 | `Secret` | `Watches()` | Maps Secret events to referencing ControlPlane CRs via the `ControlPlaneSecretNameIndexKey` field indexer (`secretToControlPlaneMapper`) |
 | `ClusterSecretStore` | `Watches()` | Per-ref fan-out via `storeToControlPlaneMapper` (bound to the shared `watch.StoreRefFanOut` for the cluster kind): a status change on a cluster-scoped store enqueues only the ControlPlanes whose effective `spec.secretStoreRef` resolves to it |
 | `SecretStore` | `Watches()` | The namespaced twin, scoped to the store's own namespace, so a ControlPlane pinned to a per-tenant `SecretStore` reacts to its backend health (`storeToControlPlaneMapper` for the namespaced kind) |
-| projected service children + `Namespace` (cross-namespace) | `Watches()` | Label-predicate twin of the `Owns()` rows for a service placed in a namespace of its own: a cross-namespace child carries no owner reference (Kubernetes forbids one), so `Keystone` / `Horizon` / `Glance` / `GlanceBackend` / `Placement` / `Barbican` / `BarbicanSecretStore` / `Neutron` / `Cinder` / `CinderBackend` / `CinderBackupBackend` / `Nova` / `OpenBaoCluster` / `OpenBaoTenant` / `RabbitmqCluster` / `MariaDB` / `Memcached` / `ExternalSecret` / `KeystoneService` — and the `Namespace` itself — are watched a second time through the ownership labels the projections stamp (`crossNamespaceChildHandler` gated by `crossNamespaceChildPredicate`), so same-namespace children keep flowing through `Owns()` alone and neither leg double-enqueues the other's objects |
+| projected service children + `Namespace` (cross-namespace) | `Watches()` | Label-predicate twin of the `Owns()` rows for a service placed in a namespace of its own: a cross-namespace child carries no owner reference (Kubernetes forbids one), so `Keystone` / `Horizon` / `Glance` / `GlanceBackend` / `Placement` / `Barbican` / `BarbicanSecretStore` / `Neutron` / `Cinder` / `CinderBackend` / `CinderBackupBackend` / `Nova` / `OpenBaoCluster` / `OpenBaoTenant` / `RabbitmqCluster` / `MariaDB` / `Memcached` / `ExternalSecret` / `Job` / `KeystoneService` — and the `Namespace` itself — are watched a second time through the ownership labels the projections stamp (`crossNamespaceChildHandler` gated by `crossNamespaceChildPredicate`), so same-namespace children keep flowing through `Owns()` alone and neither leg double-enqueues the other's objects |
 
 The `Secret` watch uses `Watches()` with a `MapFunc` rather than `Owns()`
 because the admin-password Secret
@@ -340,9 +340,9 @@ latched K-ORC transport error from a child's status
 (`unlatchKORCTransportErrors` in `korc_unlatch.go`).
 
 The `batch/jobs` grant serves `reconcileAdoption`: it runs the check Jobs of
-`services.keystone.adoption` in the ControlPlane's namespace and deletes a
-failed one before it runs the check again. A ControlPlane without an adoption
-never creates a Job.
+`services.keystone.adoption` in the Keystone namespace and deletes a failed one
+before it runs the check again. On a target cluster the registered kubeconfig
+grants the same verbs. A ControlPlane without an adoption never creates a Job.
 
 The `CredentialRotationReconciler` markers (in
 `reconcile_credentialrotation.go`) are scoped tighter — it never mints, so it
@@ -472,9 +472,9 @@ runs only after the step before it has converged.
 | # | Step | Sets | Gate | Does | Requeue |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `reconcileSizing` | `SizingReady` | nothing | Resolves `spec.sizing` from the built-in profile or a `SizingProfile` | none: a missing or unreadable profile returns the error |
-| 2 | `reconcileNamespaces` | `NamespacesReady` | nothing | Ensures or verifies the namespaces services are placed in. `True/NoDedicatedNamespaces` when no service declares one | 15s while a namespace is unusable |
+| 2 | `reconcileNamespaces` | `NamespacesReady` | nothing | Ensures or verifies the namespaces services are placed in. `True/NoDedicatedNamespaces` when no service declares one, `True/EnsuredByAttachCheck` for a placed adoption in External mode | 15s while a namespace is unusable |
 | 3 | `reconcileInfrastructure` | `InfrastructureReady` | nothing | Ensures the managed MariaDB, Memcached and RabbitMQ children | 15s while a child is not Ready |
-| 4 | `reconcileESOTenantStore` | `ESOTenantStoreReady` | nothing | Provisions ServiceAccount, client Certificate and the `SecretStore` `openbao-tenant-store` in every namespace the ControlPlane occupies. `True/StoreRefOverridden` when `spec.secretStoreRef` is set | 10s while a store is not Ready |
+| 4 | `reconcileESOTenantStore` | `ESOTenantStoreReady` | nothing | Provisions ServiceAccount, client Certificate and the `SecretStore` `openbao-tenant-store` in every namespace the ControlPlane occupies, in External mode in its own alone. `True/StoreRefOverridden` when `spec.secretStoreRef` is set | 10s while a store is not Ready |
 | 5 | `reconcileDBCredentials` | `DBCredentialsReady` | the secret store, and in Dynamic mode the tenant onboarding a person runs (`setup-database-tenant.sh`) | Projects the DB-credential `ExternalSecret` of Keystone | 10s while it has not synced (`WaitingForDBCredentialSecret`) |
 | 6 | `reconcileAdminPassword` | `AdminPasswordReady` | the secret store | Projects the admin-password `ExternalSecret` | 10s while it has not synced |
 | 7 | `reconcileKeystone` | `KeystoneReady` | `InfrastructureReady` | Projects the Keystone child, with `spec.adoption` for an adopting ControlPlane | 5s gated, 15s while the child is not Ready |
@@ -756,13 +756,16 @@ With `services.keystone.adoption` set, External mode also carries
 `spec.infrastructure`, which names the existing database and cache. The four
 short-circuits stay: the block feeds only the attach check of
 [reconcileAdoption](#reconcileadoption), which runs as a tail member and gates
-nothing in the chain. After the switch to Managed the chain runs as for a
-brownfield database: `reconcileInfrastructure` provisions nothing,
-`reconcileDBCredentials` and `reconcileAdminPassword` take their brownfield
-paths until the admin password takeover, `reconcileKeystone` projects the
-adopted child, and K-ORC keeps the external URL in `clouds.yaml` until the
-child is Ready. From then on it authenticates against the child at
-`adoption.endpointType`. The catalog imports stay until
+nothing in the chain. A placement declared with the adoption stays out of the
+prefix as well: `reconcileNamespaces` leaves that namespace to the attach
+check, and `reconcileESOTenantStore` provisions no store in it. After the
+switch to Managed the chain runs as for a brownfield database:
+`reconcileInfrastructure` provisions nothing, `reconcileDBCredentials` and
+`reconcileAdminPassword` take their brownfield paths until the admin password
+takeover, `reconcileKeystone` projects the adopted child, and K-ORC keeps the
+external URL in `clouds.yaml` until the child is Ready. From then on it
+authenticates against the child at `adoption.endpointType`. The catalog imports
+stay until
 `adoption.catalogManagement` promotes them.
 
 `reconcileCatalog` neither skips nor behaves as it does in Managed mode: it
@@ -1038,6 +1041,7 @@ creates nothing on either side.
 | Status | Reason | When |
 | --- | --- | --- |
 | `True` | `NoDedicatedNamespaces` | No service declares a namespace of its own. |
+| `True` | `EnsuredByAttachCheck` | External mode with a [placed adoption](./controlplane-crd.md#placing-an-adopted-keystone). [reconcileAdoption](#reconcileadoption) ensures the Keystone namespace with the same code and reports it on `AdoptionReady`, so a namespace or cluster it cannot use never holds K-ORC or the catalog imports. |
 | `True` | `NamespacesReady` | Every declared service namespace is present (and, for `Managed`, owned). |
 | `False` | `NamespaceNotFound` | An `External` namespace does not exist; requeue. |
 | `False` | `NamespaceNotOwned` | A `Managed` namespace exists but does not carry the operator's ownership labels, or — on a target cluster — its `c5c3.io/controlplane-uid` annotation is missing or names a different ControlPlane, so it is never adopted. The message distinguishes the three, because the remedies differ. |
@@ -1465,7 +1469,9 @@ An ESO store and the Secrets it materialises are namespace-local and
 cluster-local, so each namespace the ControlPlane occupies gets its own trio,
 written to the cluster that namespace lives on and read back from there for the
 readiness gate. The condition is True only once every store is Ready, and it
-names the namespace of the first one that is not.
+names the namespace of the first one that is not. In External mode the
+ControlPlane's own namespace is the only one: the Keystone namespace of a placed
+adoption gets its trio with the first pass after the switch to Managed.
 
 | Scenario | Status | Reason |
 | --- | --- | --- |
@@ -1644,15 +1650,17 @@ brownfield path and reads the user's `passwordSecretRef` until the admin
 password takeover of [reconcileAdoption](#reconcileadoption) sets
 `status.adoption.adminPasswordInOpenBao`. From then on it takes the managed
 path, whether `clusterRef` is set or not: the ExternalSecret
-`{controlplane.Name}-keystone-admin-credentials` reads
-`bootstrap/{cp.Namespace}/{cp.Name}-keystone/admin`, and the effective ref,
-for K-ORC and for the Keystone child, is that Secret's `password` key. A pass
-whose status lost the flag restores it before anything else when the
-ExternalSecret exists and the takeover PushSecret is gone
-(`restoreAdminPasswordInOpenBao`), so the child never falls back to the
-user's Secret. The ExternalSecret need not be Ready: the takeover applies it
-only after the PushSecret wrote the password to OpenBao, and while it does
-not sync, `AdminPasswordReady` reports `WaitingForAdminPasswordSecret`. When
+`{controlplane.Name}-keystone-admin-credentials` in the Keystone namespace reads
+`bootstrap/{keystone namespace}/{cp.Name}-keystone/admin`, and the effective ref,
+for K-ORC and for the Keystone child, is that Secret's `password` key. Before the
+takeover K-ORC reads the user's Secret in the ControlPlane's namespace and the
+Keystone child reads the copy in its own. A pass whose status lost the flag restores it before anything else when the
+ExternalSecret exists in the Keystone namespace and the takeover PushSecret is
+gone (`restoreAdminPasswordInOpenBao`), so the child never falls back to the
+user's Secret. In a service namespace an ExternalSecret without the marks of this
+ControlPlane does not count. The ExternalSecret need not be Ready: the takeover
+applies it only after the PushSecret wrote the password to OpenBao, and while it
+does not sync, `AdminPasswordReady` reports `WaitingForAdminPasswordSecret`. When
 the admin identity is not user `admin` in project `admin` of domain `Default`,
 the takeover is skipped and the brownfield message says why. Such a
 ControlPlane keeps the user's Secret for good, also after a database move
@@ -1816,7 +1824,7 @@ path, because the child's credential/fernet keys are irreplaceable.
 | File | `reconcile_adoption.go` |
 | Condition | `AdoptionReady` |
 | Gate | none in External mode; `KeystoneReady` at `cp.Generation` in Managed mode |
-| Projects / Owns | in the ControlPlane's namespace: the Jobs `{name}-keystone-attach-db-check`, `{name}-keystone-attach-cache-check` and `{name}-keystone-stop-check`, the derived connection Secret of instance `{name}-keystone-attach`, and the PushSecret `{name}-keystone-admin-takeover`; each only while its stage runs |
+| Projects / Owns | at the adoption site (see [Where the adoption runs](#where-the-adoption-runs)): the Jobs `{name}-keystone-attach-db-check`, `{name}-keystone-attach-cache-check` and `{name}-keystone-stop-check`, the derived connection Secret of instance `{name}-keystone-attach`, and the PushSecret `{name}-keystone-admin-takeover`; each only while its stage runs. For a placed adoption also its `Managed` namespace |
 | Requeue | `adoptionPollInterval` = **10s** while a check or the takeover runs; a failed attach check runs again after `attachCheckRetryDelay` = **5m**, a failed stop check after `stopCheckRetryDelay` = **30s** |
 
 `reconcileAdoption` drives the takeover that
@@ -1828,23 +1836,68 @@ External-mode ControlPlane.
 Every check Job runs in the Keystone image of `spec.openStackRelease` with the
 ControlPlane's pull policy, under the restricted security context, without a
 service account token, and with an `emptyDir` at `/tmp` as its only writable
-path. The Jobs carry no TTL; `job.RunJobWithRerunKey` runs a Job again when
+path. The Jobs carry no TTL; `job.RunJobWithRerunKeyFunc` runs a Job again when
 its inputs digest changes, and the reconciler deletes a failed Job once its
 retry delay has passed.
 
 **No adoption.** The step reports `True/NotAdopting` before any API call,
 deletes every artifact an earlier adoption left behind that this ControlPlane
-controls, and clears `status.adoption`.
+controls, releases a recorded placement, and clears `status.adoption`. A
+ControlPlane without `status.adoption.placement` resolves no cluster here.
 
-**External mode, the attach check.**
+#### Where the adoption runs
+
+`adoptionSiteFor` names the client, the namespace and the cluster of every
+object of the adoption and of the [database move](#reconciledatabasemove).
+Without a placement that is the operator's own client and the ControlPlane's
+namespace. With
+[`services.keystone.namespace`](./controlplane-crd.md#placing-an-adopted-keystone)
+it is that namespace, on the cluster `services.keystone.targetClusterRef` names.
+A cluster that does not resolve reports `TargetClusterUnavailable`, writes
+nothing and is tried again after 15 s. The database move is tried again after
+10 s.
+
+`adoptionClaim` marks each object as [Owner-ref / GC model](#owner-ref-gc-model)
+describes: a controller owner reference in the ControlPlane's namespace, the
+ownership labels in another one, and the owner triple in addition on a target
+cluster. An object of the same name that carries no mark of this ControlPlane is
+refused and stays as it is.
+
+The first pass of a placed adoption resolves the cluster, writes
+`status.adoption.placement` and creates nothing, so no object exists at a place
+the status does not name. A cluster that does not resolve is not recorded: the
+release of a record needs its cluster, and a mistyped name never gets one. The
+next pass ensures the namespace, on the management cluster and on the target.
+
+**Releasing a placement.** Once `adoption` is gone from the spec, or came back
+with another placement, `releaseAdoptionPlacement` cleans up the recorded one
+before anything else runs. It resolves the recorded cluster, deletes the check
+Jobs, the derived connection Secret and the takeover PushSecret there, and
+deletes a `Managed` namespace on every cluster it was created on. A namespace
+that a service of the ControlPlane still declares stays on the clusters that
+service uses. The reads ask the API server directly, and the record is dropped
+only after every delete succeeded. While the recorded cluster does not resolve,
+`AdoptionReady` reports `TargetClusterUnavailable` and the record stays.
+`validateNamespaceClaims` counts a recorded namespace as claimed, so no other
+ControlPlane moves into it before the release deleted it.
+
+#### The attach check
+
+In External mode:
 
 1. The Fernet import Secret must exist and hold a key, and a named credential
    import Secret must exist (`AttachInputsMissing`). The key format is left to
-   the Keystone child.
+   the Keystone child. A placed adoption needs the admin password Secret twice:
+   K-ORC reads the copy in the ControlPlane's namespace, and the Keystone child
+   and the takeover read the copy beside the Keystone. A missing copy, or two
+   that hold different values, reports `AttachInputsMissing` too. The message
+   names both Secrets and neither password.
 2. `database.ReconcileConnectionSecret` derives the connection Secret of
    instance `{name}-keystone-attach` from `spec.infrastructure.database`, an
    instance name the Keystone child never uses. A missing database Secret
-   reports `WaitingForDBCredentials`.
+   reports `WaitingForDBCredentials`. At a placement a Secret of the derived name
+   without the marks of this ControlPlane reports `AttachCheckFailed` and keeps
+   its data.
 3. `{name}-keystone-attach-db-check` runs `keystone-manage db_sync --check`,
    which exits 0 only for a reachable database that accepts the credentials
    and sits at the schema head of the image's release.
@@ -1859,9 +1912,11 @@ controls, and clears `status.adoption`.
    generation of the old object (see
    [Update-only immutability rules](./controlplane-crd.md#update-only-immutability-rules)).
 
-**Managed mode.** The attach-check Jobs and the derived connection Secret are
-deleted. The step reads the Keystone child and mirrors its
-`spec.adoption.keyRotation` into `status.adoption.keyRotation`.
+#### Managed mode
+
+The attach-check Jobs and the derived connection Secret are deleted. The step
+reads the Keystone child and mirrors its `spec.adoption.keyRotation` into
+`status.adoption.keyRotation`.
 
 1. While the child is missing, carries no `spec.adoption`, or `KeystoneReady`
    is not `True` at `cp.Generation`: `WaitingForKeystone`.
@@ -1878,17 +1933,21 @@ deleted. The step reads the Keystone child and mirrors its
    `reconcileKeystone` projects `Released` onto the child.
 4. Once the child carries `Released`, the stop-check Job is deleted and the
    admin password moves into OpenBao (`reconcileAdminPasswordTakeover`):
-   - the user's Secret must hold its password key;
+   - the user's Secret in the Keystone namespace must hold its password key;
+   - for a placed adoption the two copies of the password must be equal before
+     anything is pushed;
    - while the ExternalSecret `{name}-keystone-admin-credentials` does not
      exist, the PushSecret `{name}-keystone-admin-takeover` pushes that key to
-     `bootstrap/{cp.Namespace}/{name}-keystone/admin`, property `password`,
-     through the ControlPlane's store, with `updatePolicy: Replace` and
+     `bootstrap/{keystone namespace}/{name}-keystone/admin`, property `password`,
+     through the store of that namespace, with `updatePolicy: Replace` and
      `deletionPolicy: None`;
    - once it is Ready the ExternalSecret is applied, and once the Secret it
      syncs holds the user's password the PushSecret is deleted and
      `status.adoption.adminPasswordInOpenBao` is set. The PushSecret is never
      created while the ExternalSecret exists, so a later change in OpenBao is
-     not overwritten.
+     not overwritten;
+   - for a placed adoption an ExternalSecret of that name without the marks of
+     this ControlPlane stops the takeover, and the message asks to delete it.
 5. The condition turns `True/KeyRotationReleased`. When the admin identity is
    not user `admin` in project `admin` of domain `Default`, step 4 is skipped
    and the message says the admin password stays in the user's Secret.
@@ -1896,15 +1955,17 @@ deleted. The step reads the Keystone child and mirrors its
 | Status | Reason | Message | Requeue |
 | --- | --- | --- | --- |
 | `True` | `NotAdopting` | "services.keystone.adoption is not set; this ControlPlane takes over no existing Keystone" | — |
-| `False` | `AttachInputsMissing` | Names the import Secret that does not exist or holds no key | 10s |
+| `False` | `TargetClusterUnavailable` | The resolver's error for the cluster of the placement, or of a recorded placement that is being released | 15s |
+| `False` | `NamespaceNotFound`, `NamespaceNotOwned`, `NamespaceTerminating`, `NamespaceError` | The messages of [reconcileNamespaces](#reconcilenamespaces) for the Keystone namespace of a placed adoption | 15s |
+| `False` | `AttachInputsMissing` | Names the import Secret that does not exist or holds no key, or both copies of the admin password Secret of a placed adoption | 10s |
 | `False` | `WaitingForDBCredentials` | The database Secret of `spec.infrastructure.database.secretRef` does not exist | 10s |
-| `False` | `AttachCheckInProgress` | "Attach check Job(s) {names} running" | 10s |
-| `False` | `AttachCheckFailed` | "Job {name} failed; inspect it with kubectl logs -n {ns} job/{name}" | the rest of 5m, then the Job is deleted and the check runs again |
+| `False` | `AttachCheckInProgress` | "Attach check Job(s) {names} running", or "Recorded namespace {ns} of the adopted Keystone; the attach check starts there on the next pass" | 10s |
+| `False` | `AttachCheckFailed` | "Job {name} failed; inspect it with kubectl logs -n {ns} job/{name}", followed by "on target cluster {cluster}" when the Job runs there; or the foreign Secret at a placement | the rest of 5m, then the Job is deleted and the check runs again |
 | `True` | `AttachValidated` | "The database {host} and the cache servers {servers} of the existing Keystone are reachable, and the database is at the schema head of {release}; switch services.keystone.mode to Managed to take it over" | — |
 | `False` | `WaitingForKeystone` | "waiting for the adopted Keystone {name} to be Ready" | 10s |
 | `True` | `KeyRotationPaused` | "The adopted Keystone {name} serves with the imported keys frozen; set services.keystone.adoption.keyRotation to Released once the existing Keystone no longer serves" | — |
 | `False` | `WaitingForExistingKeystoneToStop` | The stop check is running, failed (naming the backends that accept connections and the Job), or passed and the child does not carry `Released` yet | 10s; 30s after a failed check |
-| `False` | `AdminPasswordTakeoverInProgress` | Names the missing user Secret, the PushSecret and its Ready message, or the ExternalSecret it waits for | 10s |
+| `False` | `AdminPasswordTakeoverInProgress` | Names the missing user Secret, the two copies that differ, the PushSecret and its Ready message, the ExternalSecret it waits for, or the foreign ExternalSecret at a placement | 10s |
 | `True` | `KeyRotationReleased` | "The adopted Keystone {name} rotates its keys and reads its admin password from OpenBao at {path}", or the skip message for another admin identity | — |
 
 **Recovery from a lost status.** Every stage is derived from the cluster: the
@@ -1912,7 +1973,9 @@ child's `spec.adoption.keyRotation` records the release, which cannot be
 undone there, and an ExternalSecret without the takeover PushSecret
 records a finished takeover. A pass that starts from an empty
 `status.adoption` therefore neither projects `Paused` onto a released child
-nor runs the takeover again.
+nor runs the takeover again. In Managed mode it writes
+`status.adoption.placement` back from the spec, which cannot have changed since
+the switch.
 
 ### reconcileDatabaseMove
 
@@ -1921,7 +1984,7 @@ nor runs the takeover again.
 | File | `reconcile_database_move.go` |
 | Condition | `DatabaseMoveReady` |
 | Gate | no condition. It reads the Keystone child itself |
-| Projects / Owns | in the ControlPlane's namespace: the Jobs `{name}-keystone-dbmove-prereq`, `-seed`, `-channel-check`, `-freeze`, `-catchup`, `-unfreeze` and `-channel-remove`, each only while its stage runs |
+| Projects / Owns | at the [adoption site](#where-the-adoption-runs): the Jobs `{name}-keystone-dbmove-prereq`, `-seed`, `-channel-check`, `-freeze`, `-catchup`, `-unfreeze` and `-channel-remove`, each only while its stage runs |
 | Requeue | `adoptionPollInterval` = **10s** while a Job runs; at `ReadyForCutover` the channel check runs again every `databaseMoveChannelCheckBucket` = **5m**; a failed check runs again after `databaseMoveRetryDelay` = **1m**; a failed cutover Job stays for `databaseMoveCutoverJobKeep` = **24h** or until `cutover` returns to `Hold` |
 
 `reconcileDatabaseMove` moves the database of an adopted Keystone from the
@@ -1979,9 +2042,9 @@ the move waits at `ReadyForCutover`, and the generation once `cutover` is
 1. The pass that first sees the block records
    `status.adoption.databaseMove.targetCluster` and creates no Job, so no move
    Job exists before the status block does.
-2. Both source Secrets must exist in the ControlPlane's namespace and hold a
+2. Both source Secrets must exist in the Keystone namespace and hold a
    `username` and a `password` key (`SourceSecretMissing`); the target MariaDB
-   must exist and carry `spec.image` (`WaitingForTargetDatabase`). Any other
+   must exist there and carry `spec.image` (`WaitingForTargetDatabase`). Any other
    read error is returned and leaves the condition as it was.
 3. `prereq` runs; for `Replication` then `seed` while `seededAt` is unset,
    which records `seededAt`, and the channel check. The move reports
@@ -2021,7 +2084,10 @@ at once and runs `unfreeze`. While the reason is `CutoverFailed` or a failed
 cutover Job exists and `cutover` is `Proceed`, the only Job is that
 `unfreeze`, a finding is appended to the message, and no cutover Job runs
 again until a pass saw `cutover: Hold`. The operator never retries a freeze
-on its own.
+on its own. The latch also holds while the target cluster of a placed Keystone
+does not resolve: the condition keeps `CutoverFailed` with the message "A cutover
+Job of the move failed; {resolver error}", because `TargetClusterUnavailable`
+would lose the latch and freeze the source again once the cluster is back.
 
 **Revert and removal.** Without the block and with a status block whose
 `switchedAt` is unset, the step waits until no `seed` Job runs, then runs
@@ -2029,12 +2095,13 @@ on its own.
 image, seeded or not: a seed starts the channel before a later pass records
 `seededAt`. Then it deletes the Jobs and clears the status block. The MariaDB
 and its volume stay for a person to delete. Once `switchedAt` is set it clears
-the status block without a Job. `deleteAdoptionArtifacts` also deletes the
-Jobs.
+the status block without a Job. Once the adoption is gone, `reconcileAdoption`
+also deletes the Jobs.
 
 | Status | Reason | Message | Requeue |
 | --- | --- | --- | --- |
 | `True` | `NotMoving` | "services.keystone.adoption.databaseMove is not set; the Keystone database stays where spec.infrastructure.database names it" | none |
+| `False` | `TargetClusterUnavailable` | The resolver's error for the cluster of the placed Keystone. No Job is created or deleted. After a failed cutover the reason stays `CutoverFailed` | 10s |
 | `False` | `SourceSecretMissing` | Names the Secret `{ns}/{name}` and its field, or the key it lacks | 10s |
 | `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, or has no `spec.image` yet | 10s |
 | `False` | `PrerequisitesCheckInProgress` | The target is recorded, or Job `prereq` runs | 10s |
@@ -2067,10 +2134,10 @@ may have removed the channel. The unfreeze after any `catchup` that ended, at
 `seededAt`, and the seed runs again at `Hold`: it removes a channel left on
 the target and reloads the database.
 
-**Deleting the ControlPlane during a cutover.** `deleteAdoptionArtifacts`
-deletes the move Jobs and runs no `unfreeze`. A ControlPlane deleted between
-the freeze and the switch therefore leaves the source frozen: every
-`user@host` entry of Keystone's account keeps `SELECT` alone on the database.
+**Deleting the ControlPlane during a cutover.** The deletion removes the move
+Jobs and runs no `unfreeze`. A ControlPlane deleted between the freeze and the
+switch therefore leaves the source frozen: every `user@host` entry of
+Keystone's account keeps `SELECT` alone on the database.
 Restore each entry with the admin account, as `unfreeze` does:
 
 ```sql
@@ -4665,7 +4732,13 @@ projected. On deletion it:
    as well as at home, because both the PushSecrets and the store their purge
    authenticates through live there; the force-remove goes to the cluster the
    PushSecret was found on.
-4. **Tears down the cross-namespace children before releasing.** A service
+4. **Tears down the cross-namespace children before releasing.** A
+   `status.adoption.placement` the spec no longer declares goes first
+   (`releaseRecordedPlacementForDeletion`): the update that removed the adoption
+   can be deleted with the ControlPlane before `reconcileAdoption` saw it, and
+   the walk below visits only the namespaces of the spec. A cluster that does not
+   resolve is waited for and abandoned as described
+   [below](#placed-namespaces-remote-children). A service
    placed in a namespace of its own — and the backing services, tenant store,
    and credential material that follow it — carries no owner reference, so no GC
    cascade reaches it; releasing the finalizer first would strand every one of
@@ -4691,8 +4764,9 @@ projected. On deletion it:
    cascaded away — while one whose mark was stripped is still reaped, unlike at
    adoption, since nothing else ever comes back for it. A placed one is
    deleted on both clusters, since `reconcileNamespaces` created it on both. An **`External`** namespace survives,
-   so its residue (backing
-   services, credential material, tenant-store trio last) is swept by name, each
+   so its residue (the check Jobs, the move Jobs, the derived connection Secret and
+   the takeover PushSecret of an adoption, backing services, credential material,
+   tenant-store trio last) is swept by name, each
    object ownership-checked so a same-named object belonging to somebody else in
    that shared namespace is left alone. On a placed namespace both run against
    that cluster's client. The
@@ -4875,9 +4949,9 @@ stays for the CR's life: a cluster that stops resolving later still holds
 children.
 
 What it holds the ControlPlane open for is the label-selected sweep in step 4.
-Per placed namespace, `controlPlaneRemoteChildKinds` names the fourteen kinds the
+Per placed namespace, `controlPlaneRemoteChildKinds` names the fifteen kinds the
 ControlPlane writes there: `MariaDB`, `Memcached`, `SecretStore`, `Certificate`,
-`ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `ExternalSecret`,
+`ServiceAccount`, `Role`, `RoleBinding`, `Secret`, `Job`, `ExternalSecret`,
 `PushSecret`, `VaultDynamicSecret`, `Password`, `OpenBaoTenant`,
 `OpenBaoCluster`. Every
 object of them the ControlPlane owns is deleted through that cluster's client,
@@ -5326,7 +5400,9 @@ cross-namespace teardown assertions.
 | `reconcile_adminpassword_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_keystone_test.go` | Keystone projection, infra gate, image/rotation/policy projection, condition contract, `ObservedGeneration` |
 | `reconcile_adoption_test.go` | `reconcileAdoption`: `NotAdopting` and the artifact cleanup, the attach inputs, both attach-check Jobs and their rerun key, the failed-Job retry, `AttachValidated`, the Managed-mode waits, the stop check, the admin password takeover and its recovery from a lost status |
+| `reconcile_adoption_placement_test.go` | The [adoption site](#where-the-adoption-runs) in a service namespace and on a target cluster: the recorded placement before the first object, the namespace under both lifecycles, the attach inputs and the two copies of the admin password, a foreign Secret or Job, the marks of every object, an unresolved cluster, the stop check and the takeover there, a lost record, and the release of a placement that left the spec |
 | `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a running catch-up ended at `Hold`, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
+| `reconcile_database_move_placement_test.go` | The move of a placed adoption: the source Secrets and the target MariaDB in the Keystone namespace, every Job there, an unresolved cluster, and the `CutoverFailed` latch while it does not resolve |
 | `reconcile_database_move_script_test.go` | The Bash scripts of the move Jobs against stub `mariadb` and `mariadb-dump` functions: they parse, no password reaches an argument or the output, each client gets the password of its own account, a source client passes `--skip-ssl`, and each check, freeze, catch-up, unfreeze and removal path runs, the `FAIL:` lines of `prereq` included: pattern grants, a Galera cluster behind fewer listed nodes, a node listed twice or an address that balances connections, the target options, the channel filter and its repair, a source position that is empty, refused or not reached, a source without `wsrep_sync_wait`, rows that differ from the source or cannot be read, sessions that end on their own or at the deadline on every node, and an unreachable target |
 | `reconcile_catalog_promotion_test.go` | The promotion of an adopted catalog: the hold on an unresolved import, the snapshot, the import deletion order, the detach CRs, the Region description, a terminal error, a lost snapshot rebuilt from the managed CRs, and `isManagedORCChild` on detach catalog CRs |
 | `reconcile_korc_test.go` | AC mint, restricted↔unrestricted inversion, hash annotation/re-mint, missing-CRD safety, admin-credential push, catalog, condition contract |
@@ -5346,7 +5422,7 @@ cross-namespace teardown assertions.
 | `instrumentation_test.go` | Wiring smoke test (records through the instrumenter), condition_type drift guard |
 | `setupwithmanager_test.go` | `For`/`Owns`/`Watches` wiring, field-indexer registration |
 | `helpers_test.go` | `intervalToCron` |
-| `integration_test.go` | Full envtest reconciliation to `Ready=True`; `TestIntegration_KeystoneTakeover`, an adoption from a failing attach check through the switch to Managed, the release of the key rotation and the admin password takeover to the promoted catalog and the deletion; `TestIntegration_KeystoneDatabaseMove_Replication` and `TestIntegration_KeystoneDatabaseMove_RevertThenDumpRestore`, a database move by each method from the declare to `Completed`, the second after a revert; the deletion scenarios `TestIntegration_ControlPlaneDeletion_SweepsProjectedRegistrationsFirst` (registration-first teardown order, co-located) and `TestIntegration_DedicatedNamespaces` (the same in a dedicated namespace, with the cross-namespace sweep) (build tag `integration`) |
+| `integration_test.go` | Full envtest reconciliation to `Ready=True`; `TestIntegration_KeystoneTakeover`, an adoption from a failing attach check through the switch to Managed, the release of the key rotation and the admin password takeover to the promoted catalog and the deletion; `TestIntegration_KeystoneTakeoverPlaced`, the same as far as the admin password takeover with the Keystone in a `Managed` service namespace; `TestIntegration_KeystoneDatabaseMove_Replication` and `TestIntegration_KeystoneDatabaseMove_RevertThenDumpRestore`, a database move by each method from the declare to `Completed`, the second after a revert; the deletion scenarios `TestIntegration_ControlPlaneDeletion_SweepsProjectedRegistrationsFirst` (registration-first teardown order, co-located) and `TestIntegration_DedicatedNamespaces` (the same in a dedicated namespace, with the cross-namespace sweep) (build tag `integration`) |
 
 ---
 
@@ -5473,7 +5549,9 @@ operators/c5c3/
     │   ├── reconcile_adminpassword_test.go     AdminPassword tests
     │   ├── reconcile_keystone_test.go          Keystone projection tests
     │   ├── reconcile_adoption_test.go          Adoption tests
+    │   ├── reconcile_adoption_placement_test.go Placed adoption tests
     │   ├── reconcile_database_move_test.go     Database move tests
+    │   ├── reconcile_database_move_placement_test.go Placed database move tests
     │   ├── reconcile_database_move_script_test.go Database move script tests
     │   ├── reconcile_horizon_test.go           Horizon projection tests
     │   ├── reconcile_glance_test.go            Glance projection tests
