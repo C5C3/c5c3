@@ -124,9 +124,9 @@ var scheme = bootstrap.NewScheme(
 // Role grants read on each of them, so the cache reaches an assigned namespace
 // for these kinds alone, and every other informer stays on the placed
 // namespaces.
-// cacheByObject restricts the operator's Job informer to the check Jobs of an
-// adoption, the only Jobs it creates, so it caches no other Job of the
-// cluster.
+// cacheByObject restricts the operator's Job informers, the local one and the
+// one on every target cluster, to the check Jobs of an adoption, the only Jobs
+// it creates, so it caches no other Job of a cluster.
 var cacheByObject = map[client.Object]cache.ByObject{
 	&batchv1.Job{}: {Label: controller.AdoptionCheckJobSelector()},
 }

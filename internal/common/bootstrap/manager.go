@@ -103,12 +103,13 @@ type ManagerConfig struct {
 	// it.
 	AssignedNamespaceKinds []client.Object
 
-	// CacheByObject narrows the local manager's informer of a kind, usually
-	// to a label selector, so an operator that creates a few objects of a
-	// kind caches only those rather than every object of the cluster. The
-	// entries join the ByObject map cacheOptions builds and keep its namespace
-	// restriction; a target cluster's cache is not affected. An object of the
-	// kind outside the selector is invisible to the cached client.
+	// CacheByObject narrows the operator's informer of a kind, usually to a
+	// label selector, so an operator that creates a few objects of a kind
+	// caches only those rather than every object of the cluster. The entries
+	// apply to the local manager's cache, where they join the ByObject map
+	// cacheOptions builds and keep its namespace restriction, and to the cache
+	// of every target cluster. An object of the kind outside the selector is
+	// invisible to the cached client of either.
 	CacheByObject map[client.Object]cache.ByObject
 }
 
@@ -173,8 +174,11 @@ func localCacheOptions(cfg ManagerConfig, syncPeriod time.Duration, namespace, c
 // client-go global scheme, which carries no CRD kind, and a child write of a
 // CRD-backed kind fails on the target with "no kind is registered".
 //
-// The cache is unrestricted here, and the operator's own --namespace does not
-// reach it. What a target cluster's cache covers is decided per cluster by the
+// byObject, the operator's CacheByObject entries, narrows the informers of the
+// same kinds on the target. Each cluster gets its own copy of the map.
+//
+// The cache covers every namespace here, and the operator's own --namespace does
+// not reach it. What a target cluster's cache covers is decided per cluster by the
 // namespaces and assignedNamespaces keys of that cluster's registration Secret,
 // which the provider reads: the scope belongs to the credential the Secret carries, and two
 // clusters registered with the same operator may well grant it in different
@@ -182,10 +186,11 @@ func localCacheOptions(cfg ManagerConfig, syncPeriod time.Duration, namespace, c
 // cluster.New builds. The clusters namespace is deliberately not passed on
 // either: the registration Secrets live on the management cluster, so no target
 // cache has to be widened for them.
-func clusterOptions(scheme *runtime.Scheme, syncPeriod time.Duration) []cluster.Option {
+func clusterOptions(scheme *runtime.Scheme, syncPeriod time.Duration, byObject map[client.Object]cache.ByObject) []cluster.Option {
 	return []cluster.Option{func(o *cluster.Options) {
 		o.Scheme = scheme
 		o.Cache = cacheOptions(syncPeriod, "", "")
+		o.Cache.ByObject = maps.Clone(byObject)
 	}}
 }
 
@@ -195,7 +200,7 @@ func clusterOptions(scheme *runtime.Scheme, syncPeriod time.Duration) []cluster.
 func providerOptions(cfg ManagerConfig, clustersNamespace string, syncPeriod time.Duration) multicluster.KubeconfigProviderOptions {
 	return multicluster.KubeconfigProviderOptions{
 		Namespace:              clustersNamespace,
-		ClusterOptions:         clusterOptions(cfg.Scheme, syncPeriod),
+		ClusterOptions:         clusterOptions(cfg.Scheme, syncPeriod, cfg.CacheByObject),
 		AssignedNamespaceKinds: cfg.AssignedNamespaceKinds,
 	}
 }

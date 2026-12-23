@@ -316,7 +316,7 @@ func TestParseRunOptions_registerFlags(t *testing.T) {
 // applyClusterOptions applies the options for the given scheme to a fresh
 // cluster.Options and returns the result.
 func applyClusterOptions(scheme *runtime.Scheme, into cluster.Options) cluster.Options {
-	for _, opt := range clusterOptions(scheme, 10*time.Minute) {
+	for _, opt := range clusterOptions(scheme, 10*time.Minute, nil) {
 		opt(&into)
 	}
 	return into
@@ -370,6 +370,37 @@ func TestClusterOptions_clusterWideOperatorKeepsAnUnrestrictedTargetCache(t *tes
 	}
 	if applied.Cache.SyncPeriod == nil || *applied.Cache.SyncPeriod != 10*time.Minute {
 		t.Fatalf("expected the operator's sync period on the target cache, got: %v", applied.Cache.SyncPeriod)
+	}
+}
+
+// TestProviderOptions_narrowsTheTargetCacheByObject verifies that an operator's
+// CacheByObject entries reach the cache of a target cluster, so a watch leg on
+// the kind there caches no more than the one at home, and that two clusters do
+// not share the map. An operator without entries keeps an unrestricted cache.
+func TestProviderOptions_narrowsTheTargetCacheByObject(t *testing.T) {
+	selector := labels.SelectorFromSet(labels.Set{"example.com/check": "true"})
+	jobs := &batchv1.Job{}
+	engage := func(cfg ManagerConfig) cache.Options {
+		cfg.Scheme = runtime.NewScheme()
+		var o cluster.Options
+		for _, opt := range providerOptions(cfg, "c5c3-clusters", 10*time.Minute).ClusterOptions {
+			opt(&o)
+		}
+		return o.Cache
+	}
+
+	cfg := ManagerConfig{CacheByObject: map[client.Object]cache.ByObject{jobs: {Label: selector}}}
+	first, second := engage(cfg), engage(cfg)
+	if got := first.ByObject[jobs].Label; got == nil || got.String() != selector.String() {
+		t.Fatalf("Job selector on the target cluster = %v, want %s", got, selector)
+	}
+	delete(first.ByObject, jobs)
+	if len(second.ByObject) != 1 || len(cfg.CacheByObject) != 1 {
+		t.Fatal("expected every target cluster to get its own copy of the entries")
+	}
+
+	if got := engage(ManagerConfig{}).ByObject; got != nil {
+		t.Fatalf("expected no per-object cache scoping without entries, got: %v", got)
 	}
 }
 
