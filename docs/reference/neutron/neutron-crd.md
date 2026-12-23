@@ -64,6 +64,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `nova` | [`*NovaSpec`](#novaspec) | no | `nil` (notifications off) | The compute service this Neutron notifies when a port changes state, and the Keystone account it notifies as. The presence of the block is the switch: while it is set the operator turns both `notify_nova_on_port_*` flags on and renders the `[nova]` credentials. When it is absent, the flags stay off, the section stays empty, and Neutron sends no notifications to Nova. There is no `enabled` field, and no endpoint override: neutron's `[nova]` option group carries `region_name` and `endpoint_type` alone, so the compute endpoint is resolved from the Keystone catalog |
 | `bgp` | [`*NeutronBGPSpec`](#neutronbgpspec) | no | `nil` (no ovn-bgp plugin) | Switches on Neutron's `ovn-bgp` service plugin, which builds the routers that announce floating IPs, router gateway addresses and provider-network ports to the BGP fabric. The presence of the block is the switch. Admitted from OpenStack 2026.2 on and only together with both `spec.mtu` fields |
 | `mtu` | [`*NeutronMTUSpec`](#neutronmtuspec) | no | `nil` (neutron's own defaults) | The MTU of the physical networks and of the node network, rendered as `[DEFAULT] global_physnet_mtu` and `[ml2] path_mtu`. Independent of the BGP fabric |
+| `servicePlugins` | [`[]NeutronServicePluginSpec`](#neutronservicepluginspec) (MaxItems=32) | no | `nil` (the operator's own plugins alone) | Service plugins neutron loads beside the operator's own, each with the configuration sections it registers. The operator appends the names to `[DEFAULT] service_plugins` in the order of the list. The options of a plugin are set in `extraConfig`, and the image has to carry the plugin |
 | `ovnDBSync` | [`*OVNDBSyncSpec`](#ovndbsyncspec) | no | `nil` (no CronJob) | The recurring `neutron-ovn-db-sync-util` run. A nil block means no CronJob at all. See [ovnDBSync](#ovndbsync) |
 | `gateway` | [`*commonv1.GatewaySpec`](../keystone/keystone-crd.md#gatewayspec) | no | `nil` | External exposure through a Gateway API HTTPRoute forwarding to the `{name}` Service on port 9696. Requires `hostname` and `parentRef.name`, and takes an optional `path` and `annotations` map. Removing the block deletes the HTTPRoute. It does not change `status.endpoint`, which stays the cluster-local Service URL |
 | `networkPolicy` | [`*commonv1.NetworkPolicySpec`](../keystone/keystone-crd.md#networkpolicyspec) | no | `nil` | Ingress is restricted to TCP 9696 from the listed sources, with the operator namespace (when known) and, when `spec.gateway` is set, the Gateway namespace added automatically. Egress is derived for DNS, the database, Keystone, the cache, both OVN databases, and the broker port. It does not automatically allow the Nova API endpoint: add that destination through `additionalEgress` when `spec.nova` is set. At least one ingress source is required (fail-closed) |
@@ -72,7 +73,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `logging` | [`*commonv1.LoggingSpec`](../keystone/keystone-crd.md#loggingspec) | no | `text` / `INFO` / `debug: false` | oslo.log derivation: `format` (`text` or `json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
 | `secretStoreRef` | [`*commonv1.SecretStoreRefSpec`](../keystone/keystone-crd.md#secretstorerefspec) | no | `nil` (`openbao-cluster-store`) | Selects the External Secrets store the operator resolves `SecretsReady` against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. A namespaced store is resolved in this Neutron's own namespace. The ControlPlane projects this field onto the Neutron it owns |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | Names the registered target cluster that receives this Neutron's children: the three Deployments, the ConfigMaps, the Secrets, and the database CRs. The CR itself stays on the management cluster, and so do its status and its finalizers. Immutable, enforced by two CEL transition rules and by the webhook. See [Target Clusters](../target-clusters.md) |
-| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for options with no dedicated field. The render-time merge is `operator defaults < extraConfig`, so a user value wins, and each section is routed to the file its consumer reads. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the seventeen keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator. See [Defaulting and validation](#defaulting-and-validation) |
+| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for options with no dedicated field. The render-time merge is `operator defaults < extraConfig`, so a user value wins, and each section is routed to the file its consumer reads. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the seventeen keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator, except in the sections `servicePlugins` declares. See [Defaulting and validation](#defaulting-and-validation) |
 | `suspend` | `bool` | no | `false` | Pauses the operator's reconciliation of this Neutron. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the `spec.ovnDBSync` CronJob included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `spec.ovnDBSync.suspend` pauses the OVN database sync CronJob only, while the rest of the CR keeps reconciling. See [Suspension](./neutron-reconciler.md#suspension). |
 
 `DeploymentSpec`, `AutoscalingSpec`, `NetworkPolicySpec`,
@@ -209,10 +210,11 @@ checked for control characters at admission.
 ### NeutronBGPSpec
 
 The VRF ids the `ovn-bgp` plugin gives its routers. While the block is set, the
-operator appends `ovn-bgp` to `[DEFAULT] service_plugins` and renders a `[bgp]`
-section into `neutron.conf`. ovn-controller installs a router's routes into the
-VRF `ovnvrf<id>`, so each id has to appear in a list of the `OVNChassis` fabric:
-the main router's in
+operator adds `ovn-bgp` to `[DEFAULT] service_plugins`, after `ovn-router` and
+before the plugins of `spec.servicePlugins`, and renders a `[bgp]` section into
+`neutron.conf`. ovn-controller installs a router's routes into the VRF
+`ovnvrf<id>`, so each id has to appear in a list of the `OVNChassis` fabric: the
+main router's in
 [`spec.fabric.advertiseVRFIDs`](../ovn/ovn-chassis-crd.md#ovnfabricspec), the
 per-chassis routers' in `spec.fabric.learnVRFIDs`.
 
@@ -252,6 +254,64 @@ The bounds are those of an IPv4 link: 68 is the smallest MTU IPv4 requires every
 link to carry, and 65535 the largest the IP header can state. The
 [BGP Fabric Contract](../networking/bgp-fabric-contract.md#mtu) fixes both
 numbers for a fabric deployment.
+
+### NeutronServicePluginSpec
+
+One service plugin that the image carries and that neutron loads beside the
+operator's own. The entry holds no option values: those are set in
+`spec.extraConfig`.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `name` | `string` (MaxLength=255) | yes | none | The entry in `[DEFAULT] service_plugins`: the alias of an entry point in the group `neutron.service_plugins`, such as `firewall_v2`, or a dotted class path. `ovn-router`, `ovn-bgp`, `router` and `conntrack_helper` are refused, see [Webhook rules](#webhook-rules) |
+| `configSections` | `[]string` (MaxItems=32, items MaxLength=255) | no | `nil` | The INI sections the plugin registers options in, without the brackets. The option check of `spec.extraConfig` skips each of them whole |
+
+The following spec loads the Firewall as a Service plugin of `neutron-fwaas` and
+sets one of its options:
+
+```yaml
+spec:
+  servicePlugins:
+    - name: firewall_v2
+      configSections:
+        - default_fwg_rules
+  extraConfig:
+    default_fwg_rules:
+      ingress_action: deny
+```
+
+`neutron.conf` then holds `service_plugins = ovn-router,firewall_v2` and the
+section `[default_fwg_rules]`, and `ExtraConfigHealthy` stays `True`. With
+`spec.bgp` set, the list is `ovn-router,ovn-bgp,firewall_v2`.
+
+The operator does not check that the image carries a declared plugin. When it is
+missing, the Neutron pods stop with `ImportError: Class not found.` and
+`DeploymentReady` stays `False`.
+
+A declared section is exempt from the option check whether or not the catalog
+knows it. `neutron-fwaas` registers the section `[default_fwg_rules]`, which the
+catalog lacks, and adds `quota_firewall_group` to `[quotas]`, a section of
+neutron itself. A deployment that sets both options lists both sections. The
+webhook then no longer finds a misspelled neutron option in `[quotas]`. The keys
+listed under [Rejected owned keys](#rejected-owned-keys) stay refused in a
+declared section. An option name there has to match
+`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`, because oslo.config strips a key and would read
+`"auth_strategy "`, with a trailing space, as `auth_strategy`.
+
+Do not set a password or a token of a plugin in `spec.extraConfig`. The operator
+renders the options into a ConfigMap, and the value is in clear text there and in
+the Neutron resource. The Neutron API has no field that reads the option of a
+plugin from a Secret.
+
+An override of `[DEFAULT] service_plugins` in `spec.extraConfig` replaces the
+rendered list. While it is set, a declared plugin loads only when the override
+names it, and `ExtraConfigHealthy` is `False` with reason `OwnedKeysOverridden`.
+Replacing the override `ovn-router,firewall_v2` by the declaration above renders
+the same list.
+
+A change to the list rolls the API and both worker Deployments. The database
+tables of a plugin and its rows in the Northbound database stay after its entry
+is removed.
 
 ### OVNDBSyncSpec
 
@@ -295,7 +355,7 @@ What a CR that says nothing beyond the required fields gets in `neutron.conf`:
 | Section | Key | Value |
 | --- | --- | --- |
 | `[DEFAULT]` | `core_plugin` | `ml2` |
-| `[DEFAULT]` | `service_plugins` | `ovn-router`; `ovn-router,ovn-bgp` while `spec.bgp` is set |
+| `[DEFAULT]` | `service_plugins` | `ovn-router`; `ovn-router,ovn-bgp` while `spec.bgp` is set. The names of `spec.servicePlugins` follow, in the order of that list |
 | `[DEFAULT]` | `auth_strategy` | `keystone` |
 | `[DEFAULT]` | `api_paste_config` | `/var/lib/openstack/etc/neutron/api-paste.ini` |
 | `[DEFAULT]` | `state_path` | `/var/lib/neutron` |
@@ -507,6 +567,14 @@ The `Enum` marker on `spec.ovnDBSync.syncMode`, the `Pattern` markers on
 on both `spec.mtu` fields, and the `Minimum=1` and `Maximum=4294967295` markers
 on both `spec.bgp` ids belong here too. Neither bound has a webhook twin.
 
+The schema alone checks the shape of `spec.servicePlugins`. The list holds at
+most 32 entries, and no two share a `name`. A `name` matches
+`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`, which keeps commas, whitespace and newlines out
+of the comma-separated list. The `configSections` of an entry are at most 32
+distinct values, and each matches `^[A-Za-z0-9_][A-Za-z0-9_.:-]*$`, so a section
+written with its brackets is refused. A name and a section have at most 255
+characters.
+
 ### Webhook rules
 
 The validating webhook accumulates every violation into one admission response.
@@ -677,6 +745,24 @@ The release rule is exported as `ValidateBGPRelease`, and the
 [`NeutronMetadataAgent`](./neutron-metadata-agent-crd.md#webhook-rules) webhook
 runs it on its own `spec.bgp`, so both kinds answer with the same message.
 
+`spec.servicePlugins` refuses four names, with `field.Forbidden` on
+`spec.servicePlugins[<i>].name`:
+
+| Name | Message |
+| --- | --- |
+| `ovn-router` | `the operator always loads the OVN router; remove the entry` |
+| `ovn-bgp` | `set spec.bgp to load the ovn-bgp plugin: it needs the VRF ids, and its removal needs the cleanup the operator runs` |
+| `router` | `the plugin takes the place of the OVN router and needs L3 agents, which this deployment does not run` |
+| `conntrack_helper` | `the plugin makes neutron load the router plugin, which takes the place of the OVN router and needs L3 agents, which this deployment does not run` |
+
+Neutron keeps one plugin per type, and the later one wins. `router` has the type
+of `ovn-router`, so a declared `router` would replace the OVN router.
+`conntrack_helper` lists `router` in `required_service_plugins`, and neutron
+loads the plugins of that list too. The webhook compares the literal name and
+admits the class path of each of the four, as it does in an `extraConfig`
+override of `service_plugins`. It also admits a plugin from outside neutron that
+requires `router`, which replaces the OVN router in the same way.
+
 `spec.extraConfig` is a preserve-unknown-fields map CEL cannot constrain, so
 every guard on it is the webhook's alone:
 
@@ -688,16 +774,20 @@ every guard on it is the webhook's alone:
 | `extraConfig key and value must not contain a newline or carriage return: the rendered INI writes them verbatim, so a newline injects arbitrary config lines` | A control character in an option key or value |
 | `%s is managed via %s and must not be set in extraConfig (%s)` | An override of a `Rejected` owned key. The arguments are the key, the field or computation that owns it, and its impact; the parenthesis is dropped for an entry with no impact text |
 | `no such option in the neutron %s option catalog` | An option name the release catalog does not know. The argument is the catalog's release |
-| `no such section in the neutron %s option catalog` | A section name the release catalog does not know |
+| `no such section in the neutron %s option catalog (a section a service plugin registers must be listed in spec.servicePlugins[].configSections)` | A section name the release catalog does not know and no entry of `spec.servicePlugins` declares |
+| `an option name that no option catalog checks must match ^[A-Za-z0-9_][A-Za-z0-9_.-]*$: oslo.config strips the name and splits the line at the first '=' or ':', so another spelling can replace an operator-owned key` | An option name of another shape, such as `"auth_strategy "` with a trailing space, in a section an entry of `spec.servicePlugins` declares, or in any section when no catalog resolves for the release |
 
 The catalog is the flat union of `neutron.conf`, `ml2_conf.ini` and
 `neutron_ovn_metadata_agent.ini`, with no per-file provenance, so a section
 belonging to the metadata agent passes here and oslo.config ignores it at
 runtime. Owned keys are exempt from the scan, so an operator-owned key never
-doubles as an unknown option. The check re-runs on update only when
-`spec.extraConfig` or `spec.openStackRelease` changed, so an unrelated edit such
-as a replica change cannot retroactively reject a CR whose `extraConfig` a
-regenerated catalog has since invalidated.
+doubles as an unknown option. The scan also skips every section that
+`spec.servicePlugins[].configSections` lists. The check re-runs on update only
+when `spec.extraConfig`, `spec.openStackRelease` or the set of declared sections
+changed, so an unrelated edit such as a replica change or a new order of the
+plugins cannot retroactively reject a CR whose `extraConfig` a regenerated
+catalog has since invalidated. An update that removes a declaration while
+`spec.extraConfig` still holds its section is refused.
 
 Four admission warnings come out of the same check:
 
@@ -708,10 +798,11 @@ spec.extraConfig [%s] %s: deprecated option in neutron %s, replaced by %s
 spec.extraConfig [%s] %s: deprecated option in neutron %s with no replacement
 ```
 
-The first two are the fail-open paths: an unresolvable release skips the option
-check, so the webhook admits the object with a warning. The last two name a
-deprecated-but-accepted option and, where upstream declares one, its
-replacement.
+The first two are the fail-open paths: an unresolvable release skips the check
+against the catalog, so the webhook admits the object with a warning. It still
+refuses an option name that does not match `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`. The
+last two name a deprecated-but-accepted option and, where upstream declares one,
+its replacement.
 
 ### Rejected owned keys
 
@@ -753,7 +844,8 @@ CR with no update to remove it through. A new or changed value is still refused.
 
 Every other entry in the registry is honored and reported: the remaining
 `[DEFAULT]` keys, including the two `notify_nova_on_port_*` switches
-`spec.nova` owns and `service_plugins`, which `spec.bgp` owns; the `[keystone_authtoken]` keys `keystoneauth.Section` renders
+`spec.nova` owns and `service_plugins`, which `spec.bgp` and
+`spec.servicePlugins` own; the `[keystone_authtoken]` keys `keystoneauth.Section` renders
 and the nine `[nova]` keys it renders beside them, owned by `spec.nova`,
 `spec.keystoneEndpoint` and the operator; the
 `[oslo_messaging_notifications]`, `[oslo_messaging_rabbit]` and
