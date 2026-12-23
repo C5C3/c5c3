@@ -139,6 +139,10 @@ spec:
       ovn:
         centralRef:
           name: controlplane-keystone-ovn
+      # Loads the trunk plugin, which the image carries, beside the plugins of
+      # the operator.
+      servicePlugins:
+      - name: trunk
     # The block-storage service: one NFS volume backend and one NFS backup backend
     # on the kind NFS export (deploy/overlays/kind/nfs, WITH_NFS=true), one API replica.
     # The volume and backup Deployments are singletons the projection pins to

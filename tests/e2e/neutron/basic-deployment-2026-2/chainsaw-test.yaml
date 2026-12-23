@@ -29,6 +29,9 @@
 #     mechanism driver at the Northbound address the OVNCentral published
 #   - the rendered neutron.conf runs no RPC worker, drops the versioned
 #     notifications, and carries no transport_url line
+#   - the plugin spec.servicePlugins declares joins the operator's list, its
+#     section renders from extraConfig, the API loads it, and
+#     ExtraConfigHealthy stays True because nothing is overridden
 #   - the Neutron API answers the unauthenticated version document with 200 and
 #     rejects an unauthenticated /v2.0/networks request with exactly 401
 #
@@ -96,6 +99,11 @@ spec:
             (conditions[?type == 'OVNDBSyncReady']):
             - status: "True"
               reason: OVNDBSyncNotRequired
+            # Informational, outside the aggregate: a declared plugin and its
+            # section override no key the operator owns.
+            (conditions[?type == 'ExtraConfigHealthy']):
+            - status: "True"
+              reason: NoOwnedKeysOverridden
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
@@ -329,6 +337,28 @@ spec:
             exit 1
           fi
           echo "OK: $CM runs no RPC worker and renders no transport_url"
+          for line in 'service_plugins = ovn-router,trunk' '[e2e_service_plugin]' 'e2e_option = rendered'; do
+            if ! grep -Fxq "$line" /tmp/neutron-basic-2026-2.conf; then
+              echo "ERROR: neutron.conf has no line '$line'"
+              grep -n 'service_plugins\|e2e_' /tmp/neutron-basic-2026-2.conf || true
+              exit 1
+            fi
+          done
+          echo "OK: $CM loads trunk beside ovn-router and renders its section"
+    # The rendered list says what neutron is asked to load; its log says what it
+    # loaded. The log goes to a file first: grep -q stops reading at the first
+    # match, and kubectl logs would then fail on the closed pipe.
+    - script:
+        content: |
+          set -eu
+          kubectl logs deploy/neutron-basic-2026-2 -n openstack -c neutron-api \
+            > /tmp/neutron-basic-2026-2-api.log
+          if ! grep -Fq 'Loading Plugin: trunk' /tmp/neutron-basic-2026-2-api.log; then
+            echo "ERROR: neutron-api logged no 'Loading Plugin: trunk'"
+            grep -F 'Loading' /tmp/neutron-basic-2026-2-api.log || true
+            exit 1
+          fi
+          echo "OK: neutron-api loaded the declared plugin trunk"
     # D11: uwsgi.ini is exactly the start-time marker. uWSGI expands %t while it
     # reads the file, so the epoch second needs neither an entry point nor a
     # writable copy of a file the kubelet projects read-only. Neutron 29.0.0

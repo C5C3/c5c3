@@ -77,8 +77,8 @@
 #                        ControlPlane, then the owned Neutron CR ("…-neutron") on
 #                        the Barbican child's terms plus the bus Secret
 #                        ("…-neutron-messaging") it references brownfield, the
-#                        resolved OVN centralRef and the sized RPC workers;
-#                        NeutronReady=True.
+#                        resolved OVN centralRef, the declared service plugin and
+#                        the sized RPC workers; NeutronReady=True.
 #   5j. Network cat.   — the network registration's K-ORC Service +
 #                        internal/public Endpoints, resolved through its ownership
 #                        labels, both URLs the in-cluster Neutron API (no gateway
@@ -1483,6 +1483,8 @@ spec:
             "$(kubectl get neutrons.neutron.openstack.c5c3.io "${NEUTRON_CR}" -n "${CP_NS}" -o 'jsonpath={.spec.ovn.centralRef.name}')"
           assert_eq "Neutron ovn centralRef namespace defaulted to the ControlPlane's own" "openstack" \
             "$(kubectl get neutrons.neutron.openstack.c5c3.io "${NEUTRON_CR}" -n "${CP_NS}" -o 'jsonpath={.spec.ovn.centralRef.namespace}')"
+          assert_eq "Neutron carries the declared service plugin" "trunk" \
+            "$(kubectl get neutrons.neutron.openstack.c5c3.io "${NEUTRON_CR}" -n "${CP_NS}" -o 'jsonpath={.spec.servicePlugins[*].name}')"
           assert_eq "Neutron RPC workers sized from the Minimal profile" "1" \
             "$(kubectl get neutrons.neutron.openstack.c5c3.io "${NEUTRON_CR}" -n "${CP_NS}" -o 'jsonpath={.spec.workers.deployment.replicas}')"
           assert_eq "Neutron CR owned by ControlPlane" "${CP_NAME}" \
