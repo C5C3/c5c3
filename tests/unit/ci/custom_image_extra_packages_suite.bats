@@ -10,14 +10,16 @@
 #     cleanup timeout of 12 minutes, and has the steps devstack, published,
 #     patch-image, rollout, packages and firewall in that order; every script
 #     sets its own timeout; patch-image applies 00-patch-image.yaml, and its
-#     cleanup sets services.neutron.image and extraConfig back to unset in
-#     one patch and waits with wait_neutron_left; the rollout script waits
-#     with wait_neutron_rollout, and the step asserts NeutronReady and
-#     ExtraConfigHealthy=False with the reason OwnedKeysOverridden; the
-#     cleanup of firewall runs firewall.py delete;
-#   - the region "patch" of 00-patch-image.yaml sets the changed image and
-#     the two keys that load the plugin, service_plugins keeps ovn-router,
-#     and the driver it names is the module the packages step imports;
+#     cleanup sets image, servicePlugins and extraConfig of services.neutron
+#     back to unset in one patch and waits with wait_neutron_left; the
+#     rollout script waits with wait_neutron_rollout, and the step asserts
+#     NeutronReady and ExtraConfigHealthy=True with the reason
+#     NoOwnedKeysOverridden; the cleanup of firewall runs firewall.py delete;
+#   - the region "patch" of 00-patch-image.yaml sets the changed image,
+#     declares firewall_v2 with its section default_fwg_rules, sets one
+#     option in that section and the driver of the plugin, and leaves
+#     service_plugins to the operator; the driver it names is the module the
+#     packages step imports;
 #     ovncentral.yaml is the OVNCentral of the Quick Start (ControlPlane);
 #     controlplane-neutron.yaml adds the message bus and a Neutron on that
 #     OVNCentral and nothing else;
@@ -33,9 +35,9 @@
 #     Deployment when its budget runs out;
 #   - against a stub kubectl, devstack refuses a cluster without the
 #     ControlPlane, a ControlPlane without the network service and one whose
-#     Neutron sets image or extraConfig, before anything is patched; the
-#     cleanup of patch-image patches image and extraConfig away before it
-#     waits for the three rollouts, and a failed patch ends it; published
+#     Neutron sets image, servicePlugins or extraConfig, before anything is
+#     patched; the cleanup of patch-image patches the three fields away before
+#     it waits for the three rollouts, and a failed patch ends it; published
 #     fails on an image with the package or the program and on a failed
 #     exec; packages fails on another version, a failed import and an
 #     ovn-nbctl that does not run; firewall fails on a group that is not
@@ -105,8 +107,9 @@ stub_templates() {
   done
 }
 
-# stub_controlplane <neutron> <image and extraConfig> — the ControlPlane
-# exists, and the two reads of the devstack script answer the values.
+# stub_controlplane <neutron> <image, servicePlugins and extraConfig> — the
+# ControlPlane exists, and the two reads of the devstack script answer the
+# values.
 stub_controlplane() {
   stub_on kubectl 'get controlplane controlplane -n openstack' --out 'controlplane'
   stub_on kubectl 'get controlplane controlplane -n openstack -o jsonpath={.spec.services.neutron}' --out "$1"
@@ -164,8 +167,8 @@ firewall" "$(yq '.spec.steps[].name' "$TEST_YAML")"
     "$(yq '.spec.steps[] | select(.name == "patch-image") | .try[0].patch.file' "$TEST_YAML")"
   cleanup="$(suite_script "$TEST_YAML" patch-image cleanup)"
   assert_contains "its cleanup sources lib.sh" "$cleanup" ". ./lib.sh"
-  assert_contains "sets image and extraConfig back to unset in one patch" "$cleanup" \
-    "-p '{\"spec\":{\"services\":{\"neutron\":{\"image\":null,\"extraConfig\":null}}}}'"
+  assert_contains "sets image, servicePlugins and extraConfig back to unset in one patch" "$cleanup" \
+    "-p '{\"spec\":{\"services\":{\"neutron\":{\"image\":null,\"servicePlugins\":null,\"extraConfig\":null}}}}'"
   assert_contains "and waits for the rollouts away from the changed image" "$cleanup" \
     "wait_neutron_left $CHANGED_IMAGE 600"
   assert_contains "the rollout script sources lib.sh" "$(suite_script "$TEST_YAML" rollout try)" ". ./lib.sh"
@@ -174,8 +177,8 @@ firewall" "$(yq '.spec.steps[].name' "$TEST_YAML")"
   assert_eq "the rollout step asserts NeutronReady" \
     "{\"(conditions[?type == 'NeutronReady'])\":[{\"status\":\"True\"}]}" \
     "$(yq -o json -I0 '.spec.steps[] | select(.name == "rollout") | .try[1].assert.resource.status' "$TEST_YAML")"
-  assert_eq "and ExtraConfigHealthy=False for the owned key on the Neutron" \
-    "{\"apiVersion\":\"neutron.openstack.c5c3.io/v1alpha1\",\"kind\":\"Neutron\",\"metadata\":{\"name\":\"controlplane-neutron\",\"namespace\":\"openstack\"},\"status\":{\"(conditions[?type == 'ExtraConfigHealthy'])\":[{\"status\":\"False\",\"reason\":\"OwnedKeysOverridden\"}]}}" \
+  assert_eq "and ExtraConfigHealthy=True on the Neutron, since no owned key is overridden" \
+    "{\"apiVersion\":\"neutron.openstack.c5c3.io/v1alpha1\",\"kind\":\"Neutron\",\"metadata\":{\"name\":\"controlplane-neutron\",\"namespace\":\"openstack\"},\"status\":{\"(conditions[?type == 'ExtraConfigHealthy'])\":[{\"status\":\"True\",\"reason\":\"NoOwnedKeysOverridden\"}]}}" \
     "$(yq -o json -I0 '.spec.steps[] | select(.name == "rollout") | .try[2].assert.resource' "$TEST_YAML")"
   assert_contains "the catch prints the log of the db-sync Job" "$(suite_script "$TEST_YAML" rollout catch)" \
     "kubectl logs job/controlplane-neutron-db-sync -n openstack --tail=40"
@@ -183,16 +186,24 @@ firewall" "$(yq '.spec.steps[].name' "$TEST_YAML")"
     "$(suite_script "$TEST_YAML" firewall cleanup)" 'python -c "$(cat firewall.py)" delete'
 }
 
-@test "00-patch-image.yaml sets the changed image and loads the plugin with its OVN driver" {
+@test "00-patch-image.yaml sets the changed image and declares the plugin with its OVN driver" {
   local patch="$BATS_TEST_TMPDIR/patch.yaml" provider module
   patch_region >"$patch"
   assert_eq "the ControlPlane of the devstack" "ControlPlane controlplane openstack" \
     "$(yq '[.kind, .metadata.name, .metadata.namespace] | join(" ")' "$patch")"
-  assert_eq "services.neutron sets image and extraConfig alone" "image
+  assert_eq "services.neutron sets image, servicePlugins and extraConfig alone" "image
+servicePlugins
 extraConfig" "$(yq '.spec.services.neutron | keys | .[]' "$patch")"
   assert_eq "the image" "localhost/neutron 2026.1-fwaas1 IfNotPresent" \
     "$(yq '.spec.services.neutron.image | [.repository, .tag, .pullPolicy] | join(" ")' "$patch")"
-  assert_eq "service_plugins keeps ovn-router and adds firewall_v2" "ovn-router,firewall_v2" \
+  assert_eq "it declares firewall_v2 with the section of its default rules" \
+    '[{"name":"firewall_v2","configSections":["default_fwg_rules"]}]' \
+    "$(yq -o json -I0 '.spec.services.neutron.servicePlugins' "$patch")"
+  assert_eq "extraConfig sets the section of the plugin and its driver alone" "default_fwg_rules
+service_providers" "$(yq '.spec.services.neutron.extraConfig | keys | .[]' "$patch")"
+  assert_eq "ingress_action keeps the default of the plugin" "deny" \
+    "$(yq '.spec.services.neutron.extraConfig.default_fwg_rules.ingress_action' "$patch")"
+  assert_eq "no override of service_plugins, whose list the operator renders" "null" \
     "$(yq '.spec.services.neutron.extraConfig.DEFAULT.service_plugins' "$patch")"
   provider="$(yq '.spec.services.neutron.extraConfig.service_providers.service_provider' "$patch")"
   assert_eq "service_provider names the OVN driver as the default of FIREWALL_V2" \
@@ -387,7 +398,7 @@ rollout status deploy/controlplane-neutron-ovn-maintenance-worker -n openstack -
 # Tests: devstack and published
 # ---------------------------------------------------------------------------
 
-@test "devstack refuses a cluster without the ControlPlane, the network service, or with an image or extraConfig set" {
+@test "devstack refuses a cluster without the ControlPlane, the network service, or with an image, servicePlugins or extraConfig set" {
   stub_on kubectl 'get controlplane controlplane -n openstack' --rc 1 \
     --err 'Error from server (NotFound): controlplanes.c5c3.io "controlplane" not found'
   run_script devstack try
@@ -408,13 +419,18 @@ rollout status deploy/controlplane-neutron-ovn-maintenance-worker -n openstack -
   run_script devstack try
   assert_eq "an image: exit 1" 1 "$status"
   assert_eq "an image: the message" \
-    "ERROR: services.neutron of the ControlPlane controlplane already sets image or extraConfig; the suite would replace and then remove them" \
+    "ERROR: services.neutron of the ControlPlane controlplane already sets image, servicePlugins or extraConfig; the suite would replace and then remove them" \
     "$output"
+
+  stub_controlplane '{"ovn":{"centralRef":{"name":"controlplane-ovn"}}}' '[{"name":"trunk"}]'
+  run_script devstack try
+  assert_eq "a service plugin: exit 1" 1 "$status"
+  assert_contains "a service plugin: the message" "$output" "already sets image, servicePlugins or extraConfig"
 
   stub_controlplane '{"ovn":{"centralRef":{"name":"controlplane-ovn"}}}' '{"DEFAULT":{"debug":"true"}}'
   run_script devstack try
   assert_eq "an extraConfig: exit 1" 1 "$status"
-  assert_contains "an extraConfig: the message" "$output" "already sets image or extraConfig"
+  assert_contains "an extraConfig: the message" "$output" "already sets image, servicePlugins or extraConfig"
 
   assert_eq "no run patched anything" "" "$(stub_calls_matching '^kubectl (patch|apply|edit|replace|delete) ')"
 }
@@ -424,15 +440,15 @@ rollout status deploy/controlplane-neutron-ovn-maintenance-worker -n openstack -
   run_script devstack try
   assert_eq "exit 0" 0 "$status"
   assert_eq "no output" "" "$output"
-  assert_contains "it reads image and extraConfig in one call" "$(stub_calls kubectl)" \
-    "-o jsonpath={.spec.services.neutron.image}{.spec.services.neutron.extraConfig}"
+  assert_contains "it reads image, servicePlugins and extraConfig in one call" "$(stub_calls kubectl)" \
+    "-o jsonpath={.spec.services.neutron.image}{.spec.services.neutron.servicePlugins}{.spec.services.neutron.extraConfig}"
 }
 
 # ---------------------------------------------------------------------------
 # Tests: the cleanup of patch-image
 # ---------------------------------------------------------------------------
 
-@test "the cleanup of patch-image patches image and extraConfig away first, then waits for the three rollouts" {
+@test "the cleanup of patch-image patches image, servicePlugins and extraConfig away first, then waits for the three rollouts" {
   stub_on sleep '*'
   stub_on kubectl 'patch controlplane controlplane -n openstack --type merge *'
   stub_templates "$PUBLISHED"
@@ -440,7 +456,7 @@ rollout status deploy/controlplane-neutron-ovn-maintenance-worker -n openstack -
   run_script patch-image cleanup
   assert_eq "exit 0" 0 "$status"
   assert_eq "it patches first" \
-    'patch controlplane controlplane -n openstack --type merge -p {"spec":{"services":{"neutron":{"image":null,"extraConfig":null}}}}' \
+    'patch controlplane controlplane -n openstack --type merge -p {"spec":{"services":{"neutron":{"image":null,"servicePlugins":null,"extraConfig":null}}}}' \
     "$(stub_calls kubectl | sed -n 1p)"
   assert_eq "it patches once" 1 "$(count_calls kubectl '^patch ')"
   assert_eq "then waits for the three rollouts" 3 "$(count_calls kubectl '^rollout status ')"

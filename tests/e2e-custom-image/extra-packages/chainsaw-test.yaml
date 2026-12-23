@@ -5,16 +5,16 @@
 # Chainsaw E2E test for docs/guides/add-packages-to-a-service-image.md.
 # It runs the guide's steps on the Quick Start (ControlPlane) devstack:
 #   - the ControlPlane controlplane in openstack has the network service of
-#     the Quick Start, without an image or extraConfig of its own, and
-#     reports NeutronReady;
+#     the Quick Start, without an image, servicePlugins or extraConfig of
+#     its own, and reports NeutronReady;
 #   - the published Neutron carries neither neutron-fwaas nor ovn-nbctl;
 #   - 00-patch-image.yaml points services.neutron.image at
-#     localhost/neutron:2026.1-fwaas1 and loads the firewall plugin through
+#     localhost/neutron:2026.1-fwaas1, declares the firewall plugin in
+#     services.neutron.servicePlugins and sets its options in
 #     services.neutron.extraConfig, the three Deployments of
 #     controlplane-neutron roll the image out, NeutronReady is True, and the
-#     Neutron controlplane-neutron reports ExtraConfigHealthy=False with the
-#     reason OwnedKeysOverridden for service_plugins, which stays out of
-#     Ready;
+#     Neutron controlplane-neutron reports ExtraConfigHealthy=True, because
+#     a declared plugin overrides no key of the operator;
 #   - the changed image carries neutron-fwaas 24.0.0 with its OVN driver and
 #     runs ovn-nbctl;
 #   - firewall.py creates a firewall group on a router port through the
@@ -56,9 +56,10 @@ spec:
   steps:
   # ── Step 1: The devstack and its network service are there ───────────
   # A cluster without the ControlPlane, a ControlPlane without the network
-  # service, or a Neutron with an image or extraConfig of its own fails
-  # here, before anything is patched; the cleanup would remove both fields.
-  # The script says so at once instead of after the assert's wait.
+  # service, or a Neutron with an image, servicePlugins or extraConfig of
+  # its own fails here, before anything is patched; the cleanup would remove
+  # the three fields. The script says so at once instead of after the
+  # assert's wait.
   - name: devstack
     try:
     - script:
@@ -76,9 +77,9 @@ spec:
             exit 1
           fi
           own="$(kubectl get controlplane controlplane -n openstack \
-            -o jsonpath='{.spec.services.neutron.image}{.spec.services.neutron.extraConfig}')"
+            -o jsonpath='{.spec.services.neutron.image}{.spec.services.neutron.servicePlugins}{.spec.services.neutron.extraConfig}')"
           if [ -n "$own" ]; then
-            echo "ERROR: services.neutron of the ControlPlane controlplane already sets image or extraConfig; the suite would replace and then remove them"
+            echo "ERROR: services.neutron of the ControlPlane controlplane already sets image, servicePlugins or extraConfig; the suite would replace and then remove them"
             exit 1
           fi
     # Without services.neutron the c5c3-operator sets NeutronReady=True
@@ -132,12 +133,13 @@ spec:
   # ── Step 3: Point Neutron at the changed image and load the plugin ───
   # Guide step 6. Chainsaw's patch registers nothing for deletion, because
   # the ControlPlane belongs to the devstack. The cleanup runs when the test
-  # ends and is the guide's "Go back to the published image": both fields go
-  # in one patch, since the published image fails with the plugin, and the
-  # script waits for the three Deployments to leave the changed image before
-  # their rollouts, so a rollout status cannot read the old ReplicaSet as
-  # done (wait_neutron_left of lib.sh). The waits share one budget of 600 s,
-  # inside the script's timeout.
+  # ends and is the guide's "Go back to the published image": the three
+  # fields go in one patch, since the published image fails with the plugin
+  # and the webhook refuses the section of a plugin that is no longer
+  # declared, and the script waits for the three Deployments to leave the
+  # changed image before their rollouts, so a rollout status cannot read the
+  # old ReplicaSet as done (wait_neutron_left of lib.sh). The waits share one
+  # budget of 600 s, inside the script's timeout.
   - name: patch-image
     try:
     - patch:
@@ -150,16 +152,16 @@ spec:
           set -euo pipefail
           . ./lib.sh
           kubectl patch controlplane controlplane -n openstack --type merge \
-            -p '{"spec":{"services":{"neutron":{"image":null,"extraConfig":null}}}}'
+            -p '{"spec":{"services":{"neutron":{"image":null,"servicePlugins":null,"extraConfig":null}}}}'
           wait_neutron_left localhost/neutron:2026.1-fwaas1 600
   # ── Step 4: The Deployments run the changed image ────────────────────
   # The script waits for the image in the three pod templates, their
   # rollouts, and the old API pods to go (wait_neutron_rollout of lib.sh),
   # so the kubectl exec of the later steps cannot pick an old pod that is
-  # still terminating. The override of service_plugins is honored and
-  # reported: ExtraConfigHealthy=False stays out of Ready. A missing image
-  # shows in the catch as ErrImagePull or ImagePullBackOff, a plugin that
-  # does not load in the log of the db-sync Job.
+  # still terminating. ExtraConfigHealthy=True says that the patch
+  # overrides no key the operator owns. A missing image shows in the catch
+  # as ErrImagePull or ImagePullBackOff, a plugin that does not load in the
+  # log of the db-sync Job.
   - name: rollout
     try:
     - script:
@@ -190,8 +192,8 @@ spec:
             namespace: openstack
           status:
             (conditions[?type == 'ExtraConfigHealthy']):
-            - status: "False"
-              reason: OwnedKeysOverridden
+            - status: "True"
+              reason: NoOwnedKeysOverridden
     catch:
     - script:
         timeout: 1m
