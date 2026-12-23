@@ -3,11 +3,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # The flip of phase 3: 13-controlplane-takeover-attach.yaml in Managed mode,
-# without the external block, and with the infrastructure, the adoption and
-# the admin credential unchanged, as the validating webhook requires for the
-# update that switches the mode. kubectl apply drops the external block of
-# the last applied configuration. The webhook admits the update only while
-# AdoptionReady reports AttachValidated for the stored generation.
+# without the external block, and with the infrastructure, the placement, the
+# adoption and the admin credential unchanged, as the validating webhook
+# requires for the update that switches the mode. kubectl apply drops the
+# external block of the last applied configuration. The webhook admits the
+# update only while AdoptionReady reports AttachValidated for the stored
+# generation.
 ---
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
@@ -30,6 +31,9 @@ spec:
   services:
     keystone:
       mode: Managed
+      namespace:
+        name: brownfield-takeover-identity
+        lifecycle: Managed
       adoption:
         installedRelease: "2026.1"
         fernetKeysSecretRef:
