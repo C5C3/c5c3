@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# services.keystone.namespace in External mode violates the CEL rule: no Keystone
-# workload is deployed, so there is nothing to place in a namespace of its own.
+# services.keystone.namespace in External mode violates the CEL rule: without
+# services.keystone.adoption no Keystone workload runs there or ever will.
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
 metadata:

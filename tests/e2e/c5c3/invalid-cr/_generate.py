@@ -343,8 +343,9 @@ VALID_ADOPTION = (
 ADOPTING_EXTERNAL_KEYSTONE = VALID_EXTERNAL_KEYSTONE + VALID_ADOPTION
 
 # The Managed keystone body with the adoption attached (indent 6). A create in
-# this shape draws the webhook's External-first rule, so the placement and
-# key-rotation fixtures use it to let one CEL rule answer at the schema layer.
+# this shape draws the webhook's External-first rule, so the dedicated backing
+# services and key-rotation fixtures use it to let one CEL rule answer at the
+# schema layer.
 ADOPTING_MANAGED_KEYSTONE = "      mode: Managed\n" + VALID_ADOPTION
 
 # The keystone body of every flip update in the adoption-flip wave (indent 6).
@@ -1054,8 +1055,8 @@ FIXTURES: tuple[Fixture, ...] = (
     Fixture(
         filename="42-namespace-in-external-mode.yaml",
         comment=(
-            "services.keystone.namespace in External mode violates the CEL rule: no Keystone\n"
-            "workload is deployed, so there is nothing to place in a namespace of its own."
+            "services.keystone.namespace in External mode violates the CEL rule: without\n"
+            "services.keystone.adoption no Keystone workload runs there or ever will."
         ),
         name="cp-external-namespace",
         keystone=(
@@ -1888,8 +1889,8 @@ FIXTURES: tuple[Fixture, ...] = (
     Fixture(
         filename="79-target-cluster-in-external-mode.yaml",
         comment=(
-            "services.keystone.targetClusterRef in External mode violates the CEL rule: no\n"
-            "Keystone workload is deployed, so there is nothing to place on another cluster.\n"
+            "services.keystone.targetClusterRef in External mode violates the CEL rule: without\n"
+            "services.keystone.adoption no Keystone workload runs there or ever will.\n"
             "The rest of the CR is the minimal External sketch, so the ref is the only\n"
             "violation."
         ),
@@ -3781,27 +3782,19 @@ FIXTURES: tuple[Fixture, ...] = (
         infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
     ),
     Fixture(
-        filename="182-adoption-keystone-namespace.yaml",
-        comment=(
-            "services.keystone.namespace beside an adoption violates the CEL rule: the\n"
-            "adopted Keystone runs in the ControlPlane's namespace, where the import\n"
-            "Secrets and the takeover artifacts live. The fixture is Managed so this rule\n"
-            "is the only one the schema reports."
-        ),
-        name="cp-adoption-namespace",
-        keystone=ADOPTING_MANAGED_KEYSTONE + "      namespace:\n        name: identity\n",
-        infrastructure=MANAGED_INFRA,
-    ),
-    Fixture(
         filename="183-adoption-keystone-targetclusterref.yaml",
         comment=(
-            "services.keystone.targetClusterRef beside an adoption violates the CEL rule:\n"
-            "the adopted Keystone runs on the ControlPlane's cluster, beside the existing\n"
-            "database it took over. The fixture is Managed so this rule is the only one\n"
-            "the schema reports."
+            "services.keystone.targetClusterRef beside an External-mode adoption without a\n"
+            "services.keystone.namespace is rejected by the webhook: the ControlPlane's own\n"
+            "namespace stays on the management cluster, so a Keystone on a target cluster\n"
+            "needs a namespace of its own."
         ),
         name="cp-adoption-target-cluster",
-        keystone=ADOPTING_MANAGED_KEYSTONE + "      targetClusterRef:\n        name: edge-1\n",
+        keystone=(
+            ADOPTING_EXTERNAL_KEYSTONE
+            + "      targetClusterRef:\n"
+            + "        name: edge-1\n"
+        ),
         infrastructure=MANAGED_INFRA,
     ),
     Fixture(
@@ -4005,6 +3998,21 @@ FIXTURES: tuple[Fixture, ...] = (
         ),
         name="cp-transition-j",
         keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="182-adoption-keystone-namespace.yaml",
+        comment=(
+            "UPDATE adding services.keystone.namespace to the accepted base while it stays\n"
+            "in External mode is rejected by the webhook: an adoption declares its placement\n"
+            "in the update that adds it, and cannot change it afterwards."
+        ),
+        name="cp-transition-j",
+        keystone=(
+            ADOPTING_EXTERNAL_KEYSTONE
+            + "      namespace:\n"
+            + "        name: identity\n"
+        ),
         infrastructure=MANAGED_INFRA,
     ),
     Fixture(

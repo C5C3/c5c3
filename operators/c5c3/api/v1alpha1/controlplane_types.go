@@ -455,10 +455,10 @@ type ServicesSpec struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.publicEndpoint)",message="services.keystone.publicEndpoint is forbidden when services.keystone.mode is External"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.federationProxyImage)",message="services.keystone.federationProxyImage is forbidden when services.keystone.mode is External"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.dedicatedBackingServices)",message="services.keystone.dedicatedBackingServices is forbidden when services.keystone.mode is External"
-// +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.namespace)",message="services.keystone.namespace is forbidden when services.keystone.mode is External"
+// +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || has(self.adoption) || !has(self.namespace)",message="services.keystone.namespace is forbidden when services.keystone.mode is External unless services.keystone.adoption is set"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.databaseCredentialsMode)",message="services.keystone.databaseCredentialsMode is forbidden when services.keystone.mode is External"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.extraConfig)",message="services.keystone.extraConfig is forbidden when services.keystone.mode is External"
-// +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.targetClusterRef)",message="services.keystone.targetClusterRef is forbidden when services.keystone.mode is External"
+// +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || has(self.adoption) || !has(self.targetClusterRef)",message="services.keystone.targetClusterRef is forbidden when services.keystone.mode is External unless services.keystone.adoption is set"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.caBundleSecretRef)",message="services.keystone.caBundleSecretRef is forbidden when services.keystone.mode is External"
 //
 // The adoption rules below read services.keystone alone. The rules that span
@@ -466,7 +466,7 @@ type ServicesSpec struct {
 // The transition rules hold an adoption still once the mode is Managed, and
 // the old object's mode guards them so the External phase stays editable.
 //
-// +kubebuilder:validation:XValidation:rule="!has(self.adoption) || (!has(self.namespace) && !has(self.targetClusterRef) && !has(self.dedicatedBackingServices))",message="an adopted Keystone runs in the namespace and on the cluster of its ControlPlane"
+// +kubebuilder:validation:XValidation:rule="!has(self.adoption) || !has(self.dedicatedBackingServices)",message="services.keystone.dedicatedBackingServices cannot be combined with services.keystone.adoption"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.adoption) || !has(self.adoption.keyRotation) || self.adoption.keyRotation == 'Paused'",message="services.keystone.adoption.keyRotation must be Paused when services.keystone.mode is External"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.adoption) || !has(self.adoption.catalogManagement) || self.adoption.catalogManagement == 'Imported'",message="services.keystone.adoption.catalogManagement must be Imported when services.keystone.mode is External"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.adoption) || (has(self.adoption.endpointType) ? self.adoption.endpointType : 'public') == (has(self.external) && has(self.external.endpointType) ? self.external.endpointType : 'public')",message="services.keystone.adoption.endpointType must equal services.keystone.external.endpointType when services.keystone.mode is External"
@@ -486,7 +486,9 @@ type ServiceKeystoneSpec struct {
 	// reachable at external.authURL and no Keystone workload is deployed).
 	// Defaults to Managed via both the CRD schema default and the defaulting
 	// webhook. In External mode the typed external block is required and every
-	// managed-only field below is forbidden (CEL + webhook enforced).
+	// managed-only field below is forbidden (CEL + webhook enforced). namespace
+	// and targetClusterRef are the exception while adoption is set: they name
+	// where the attach check runs and where the adopted Keystone will run.
 	// +kubebuilder:default=Managed
 	// +optional
 	Mode KeystoneMode `json:"mode,omitempty"`
@@ -606,8 +608,10 @@ type ServiceKeystoneSpec struct {
 	// instead of the ControlPlane's. Omitting it (the default) keeps Keystone in
 	// the ControlPlane's namespace, exactly as before.
 	//
-	// Forbidden when services.keystone.mode is External: no Keystone workload is
-	// deployed, so there is nothing to place.
+	// Forbidden when services.keystone.mode is External unless adoption is set. An
+	// adoption declares the namespace of the Keystone it will deploy: the attach
+	// check runs there and reads its Secrets there. The block is added and removed
+	// together with adoption, and it cannot change while adoption is set.
 	// +optional
 	Namespace *ServiceNamespaceSpec `json:"namespace,omitempty"`
 
@@ -631,8 +635,11 @@ type ServiceKeystoneSpec struct {
 	// it can be relaxed to a gated migration later — the same rationale as the
 	// namespace freeze.
 	//
-	// Forbidden when services.keystone.mode is External: no Keystone workload is
-	// deployed, so there is nothing to place.
+	// Forbidden when services.keystone.mode is External unless adoption is set. An
+	// adoption declares the cluster of the Keystone it will deploy, and the ref
+	// follows the same rules as namespace. A Keystone on a target cluster also
+	// needs publicEndpoint or gateway in the update that switches the mode to
+	// Managed, because External mode forbids both.
 	// +optional
 	TargetClusterRef *commonv1.TargetClusterRefSpec `json:"targetClusterRef,omitempty"`
 
@@ -669,9 +676,11 @@ type ServiceKeystoneSpec struct {
 	// current generation. A ControlPlane cannot be created in Managed mode with
 	// it, and it cannot be added or removed once the mode is Managed.
 	//
-	// An adopted Keystone runs in the namespace and on the cluster of its
-	// ControlPlane, so namespace, targetClusterRef and
-	// dedicatedBackingServices are forbidden with it.
+	// namespace and targetClusterRef place the adopted Keystone. They are
+	// declared in the update that adds adoption and cannot change while it is
+	// set. The attach check, the import Secrets, the database Secret and a copy
+	// of the admin password Secret then belong in that namespace on that
+	// cluster. dedicatedBackingServices is forbidden with adoption.
 	// +optional
 	Adoption *KeystoneAdoptionSpec `json:"adoption,omitempty"`
 }
@@ -967,15 +976,16 @@ type KeystoneAdoptionSpec struct {
 	InstalledRelease string `json:"installedRelease"`
 
 	// FernetKeysSecretRef names the import Secret that holds the Fernet key
-	// repository of the existing Keystone, in the ControlPlane's namespace. One
-	// data key per key file, named 0, 1, ... The key field is ignored.
-	// Immutable once services.keystone.mode is Managed.
+	// repository of the existing Keystone, in the namespace and on the cluster
+	// services.keystone places the Keystone in. One data key per key file, named
+	// 0, 1, ... The key field is ignored. Immutable once services.keystone.mode
+	// is Managed.
 	FernetKeysSecretRef commonv1.SecretRefSpec `json:"fernetKeysSecretRef"`
 
 	// CredentialKeysSecretRef names the import Secret that holds the credential
-	// key repository of the existing Keystone, in the ControlPlane's
-	// namespace. Unset declares that the existing Keystone has none. Immutable
-	// once services.keystone.mode is Managed.
+	// key repository of the existing Keystone, beside the Secret of
+	// fernetKeysSecretRef. Unset declares that the existing Keystone has none.
+	// Immutable once services.keystone.mode is Managed.
 	// +optional
 	CredentialKeysSecretRef *commonv1.SecretRefSpec `json:"credentialKeysSecretRef,omitempty"`
 
@@ -1103,12 +1113,13 @@ type KeystoneDatabaseMoveSourceSpec struct {
 	Port int32 `json:"port,omitempty"`
 
 	// SecretRef names the Secret of Keystone's own account on the source,
-	// the former spec.infrastructure.database.secretRef, in the
-	// ControlPlane's namespace. Keys username and password.
+	// the former spec.infrastructure.database.secretRef, in the namespace and
+	// on the cluster services.keystone places the Keystone in. Keys username
+	// and password.
 	SecretRef commonv1.SecretRefSpec `json:"secretRef"`
 
 	// AdminSecretRef names the Secret of the account that checks, freezes and
-	// unfreezes the source, in the ControlPlane's namespace. Keys username and
+	// unfreezes the source, beside the Secret of secretRef. Keys username and
 	// password. The account needs ALL PRIVILEGES WITH GRANT OPTION on the
 	// Keystone database, SELECT on mysql.*, and CONNECTION ADMIN and PROCESS;
 	// Replication also needs REPLICATION SLAVE and BINLOG MONITOR.
