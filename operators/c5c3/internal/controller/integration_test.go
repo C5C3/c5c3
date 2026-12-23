@@ -232,6 +232,7 @@ func startControlPlaneEnvTest(
 				Watches(&mariadbv1alpha1.MariaDB{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
 				Watches(memcached, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
 				Watches(&esov1.ExternalSecret{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
+				Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
 				Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
 				Watches(&c5c3v1alpha1.KeystoneService{},
 					handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
