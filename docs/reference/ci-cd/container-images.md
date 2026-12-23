@@ -180,15 +180,27 @@ process without an error, such as an exec probe, never imports the SDK. A forked
 child, such as a worker of a service, starts a client of its own with its first
 error, and so does each uWSGI worker.
 
-The SDK reads these variables. The hook adds none of its own.
+The hook reads `COBALTCORE_SENTRY_IGNORE_LOGGERS`, and the SDK reads the other
+variables.
 
 | Variable | Effect |
 | --- | --- |
 | `SENTRY_DSN` | The backend, the project and its public key. A value that is no DSN turns error tracking off: the process writes one line, `cobaltcore_sentry: error tracking is off: BadDsn: ...`, to stderr and runs on |
 | `SENTRY_ENVIRONMENT` | The environment of every event. Without it the SDK sends `production` |
 | `SENTRY_RELEASE` | Replaces the release of every event, `<image>@<version>` (for example `keystone@29.1.0`) |
+| `COBALTCORE_SENTRY_IGNORE_LOGGERS` | Loggers whose records are not sent, separated by commas. Spaces around an entry and empty entries are ignored |
 | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` | A CA bundle for a backend with a certificate from a private CA. `SSL_CERT_FILE` wins |
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | The proxy on the way to the backend |
+
+Each entry of `COBALTCORE_SENTRY_IGNORE_LOGGERS` is a logger name or a pattern
+with the wildcards `*`, `?` and `[...]` of Python's `fnmatch`, and is matched
+against the full logger name, case included. `keystone.common` therefore covers
+that logger alone, and `keystone.common.*` covers its children. The list filters
+log records. An exception that reaches Python's exception hook has no logger and
+is always sent. In a process that called the `log.setup` of oslo.log, such as
+`keystone-manage`, an exception that ends the process is a CRITICAL record of
+the logger the service names there (`keystone`), so an entry that matches this
+name drops it. The pod log still shows every ignored record.
 
 An event holds the exception type and message, the formatted log message, the
 logger name, and the file, function and line number of each stack frame. The
@@ -240,10 +252,14 @@ in containers of the image, and reads the stored events from GlitchTip's API.
 The probes cover the three sources of an event, a fork, the content of an event
 with a secret in a local variable, in an argument of the log call, in `extra=`
 and in `sys.argv`, and the runs with no DSN, an invalid DSN and an unreachable
-backend. The eight API images also serve a failing WSGI app under uWSGI. In the
-horizon image the master loads it, as in the pods of the horizon-operator. The
-seven images with a database command let it fail, and cinder, nova and
-nova-compute run a `tpool` thread under eventlet's monkey patching.
+backend. The probe `ignored` logs errors on two loggers that
+`COBALTCORE_SENTRY_IGNORE_LOGGERS` names, and must leave no event and must not
+import the SDK. The probe `ignore-other` logs one on a logger the same list
+does not name, and must leave its event. The eight API images also serve a
+failing WSGI app under uWSGI. In the horizon image the master loads it, as in
+the pods of the horizon-operator. The seven images with a database command let
+it fail, and cinder, nova and nova-compute run a `tpool` thread under
+eventlet's monkey patching.
 `assert_wsgi_module_unpatched` checks that
 `cinder.wsgi.api`, `nova.wsgi.osapi_compute` and `nova.wsgi.metadata` leave
 threads unpatched: uWSGI runs requests in native threads, and the hook would
@@ -3248,14 +3264,14 @@ runs `wsgi_app.init_application` at module level and dies with
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 166 assertions.
-Pointed at a cinder image the script exits 1 with 65 of them failing. The 101
+Both release images pass all 170 assertions.
+Pointed at a cinder image the script exits 1 with 65 of them failing. The 105
 that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
 checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error
 message there), six assertions of the probe test that hold without the
 probe, the pymemcache and castellan bounds, which the cinder image
-carries too, and 56 assertions of the error tracking check, which fails on the
+carries too, and 60 assertions of the error tracking check, which fails on the
 two WSGI modules, on the event of `nova-manage` and on the release.
 
 **Build and verify:**
@@ -3490,7 +3506,7 @@ thirteen tests, of which test 10 runs right after test 4:
 13. Errors reach the backend that `SENTRY_DSN` names
     ([Error tracking](#error-tracking)).
 
-The 2026.1 and 2026.2 images pass all 149 assertions. Pointed at the nova
+The 2026.1 and 2026.2 images pass all 153 assertions. Pointed at the nova
 control-plane image, the script exits 1: test 2 reports
 `ModuleNotFoundError: No module named 'libvirt'`, tests 4, 6, 10 and 11 fail
 on the missing tools, posture and bindings, and test 13 fails on the release of

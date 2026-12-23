@@ -36,6 +36,9 @@ GLITCHTIP_POSTGRES_IMAGE="docker.io/library/postgres:18-alpine@sha256:8b91ad9fee
 GLITCHTIP_START_TIMEOUT=120
 # The API token GLITCHTIP_BOOTSTRAP_DEV creates: 64 times the letter d.
 GLITCHTIP_TOKEN="$(printf 'd%.0s' {1..64})"
+# The ignored loggers of the probes ignored and ignore-other: a name and a
+# pattern, with a space and an empty entry the hook has to skip.
+GLITCHTIP_IGNORE="probe.noise, probe.glob.*,"
 # Set by glitchtip_start.
 GLITCHTIP_URL=""
 GLITCHTIP_DSN=""
@@ -237,6 +240,16 @@ import os
 
 logging.getLogger("probe").warning(os.environ["PROBE_MARKER"])
 EOF
+  glitchtip_python ignored -e SENTRY_DSN="$GLITCHTIP_DSN" \
+    -e COBALTCORE_SENTRY_IGNORE_LOGGERS="$GLITCHTIP_IGNORE" <<EOF
+$clean
+
+
+import logging
+
+for name in ("probe.noise", "probe.glob.child"):
+    logging.getLogger(name).error(os.environ["PROBE_MARKER"])
+EOF
 
   glitchtip_result no-dsn
   REFERENCE_ERR="$PROBE_ERR"
@@ -276,6 +289,11 @@ EOF
 
   glitchtip_result warning
   assert_eq "a script that logs a WARNING exits 0" "0" "$PROBE_EXIT"
+
+  glitchtip_result ignored
+  assert_eq "a script that logs an ERROR on two ignored loggers exits 0" "0" "$PROBE_EXIT"
+  assert_eq "a record of an ignored logger does not import the SDK" \
+    "modules=cobaltcore_sentry" "$(grep '^modules=' <<<"$PROBE_OUT" || true)"
 }
 
 # glitchtip_start_uwsgi_case <lazy|preload>
@@ -371,6 +389,13 @@ import logging
 import os
 
 logging.getLogger("probe").error(os.environ["PROBE_MARKER"])
+EOF
+  glitchtip_python ignore-other -e SENTRY_DSN="$GLITCHTIP_DSN" \
+    -e COBALTCORE_SENTRY_IGNORE_LOGGERS="$GLITCHTIP_IGNORE" <<'EOF'
+import logging
+import os
+
+logging.getLogger("probe.kept").error(os.environ["PROBE_MARKER"])
 EOF
   glitchtip_python thread -e SENTRY_DSN="$GLITCHTIP_DSN" <<'EOF'
 import os
@@ -511,7 +536,9 @@ assert_event_content() {
 # assert_error_tracking <service> [--uwsgi | --uwsgi-preload] [--eventlet]
 #                       [--job <shell command>]
 # Assert that the image has the pinned sentry-sdk, and that its processes send
-# their errors, and nothing else, to the backend SENTRY_DSN names.
+# their errors, and nothing else, to the backend SENTRY_DSN names. An error
+# logged on a logger that COBALTCORE_SENTRY_IGNORE_LOGGERS matches is not sent
+# and does not import the SDK, and one on another logger is sent.
 #   --uwsgi          serve an application with the image's uwsgi, each worker of
 #                    which loads it
 #   --uwsgi-preload  the same with a master that loads it and forks the workers
@@ -522,8 +549,8 @@ assert_event_content() {
 assert_error_tracking() {
   local service="$1" uwsgi=no eventlet=no job="" modules fails clean
   local text event events patience=60
-  local -a stored=(unhandled release record thread fork-parent fork-child content control)
-  local -a silent=(no-dsn empty-dsn clean bad-dsn refused no-answer warning)
+  local -a stored=(unhandled release record ignore-other thread fork-parent fork-child content control)
+  local -a silent=(no-dsn empty-dsn clean bad-dsn refused no-answer warning ignored)
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -599,7 +626,7 @@ EOF
   glitchtip_result thread
   assert_eq "a script whose thread fails exits 0" "0" "$PROBE_EXIT"
   assert_contains "it prints the traceback of the thread" "$PROBE_ERR" "RuntimeError: MARKER"
-  for text in release fork content control; do
+  for text in release ignore-other fork content control; do
     glitchtip_result "$text"
   done
   if [ "$uwsgi" != no ]; then

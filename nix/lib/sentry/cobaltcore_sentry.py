@@ -15,6 +15,13 @@ about 0.6 seconds, which every short-lived process would pay, exec probes
 included. And the SDK imports urllib3, which must not happen before a service
 has applied eventlet's monkey patching.
 
+COBALTCORE_SENTRY_IGNORE_LOGGERS lists loggers whose records are not sent, as
+names or fnmatch patterns separated by commas. It filters log records alone. An
+exception that reaches sys.excepthook or threading.excepthook has no logger and
+is always sent. oslo.log replaces sys.excepthook: once a service has set it up,
+an exception that ends the process is a CRITICAL record of the logger the
+service names there, such as keystone, and a pattern that matches it applies.
+
 An event holds no value that the pod log of the same error does not hold.
 Messages are sent as logged, so a secret in a message reaches the backend.
 """
@@ -32,6 +39,7 @@ _lock = threading.Lock()
 _state = "armed"  # armed, starting, started, failed
 _starter = None  # The native id of the thread that starts the SDK.
 _handler = None  # The SDK's logging handler, which sends a record as an event.
+_ignored = ()  # The patterns of COBALTCORE_SENTRY_IGNORE_LOGGERS.
 
 
 def _native_pool_thread():
@@ -56,6 +64,15 @@ def _uwsgi_master():
     """
     uwsgi = sys.modules.get("uwsgi")
     return uwsgi is not None and uwsgi.worker_id() == 0
+
+
+def _ignores(name):
+    """Return whether the records of the logger with this name are not sent.
+
+    Matches as EventHandler of the SDK does. The SDK's own list exists only
+    after its import, which an ignored record must not cause.
+    """
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in _ignored)
 
 
 def _before_send(event, hint):
@@ -182,10 +199,16 @@ def arm() -> None:
     traceback of an error do not change. A second call does nothing: site runs
     the line of a .pth file twice in a virtual environment.
     """
-    global _armed
+    global _armed, _ignored, fnmatch
     if _armed:
         return
     _armed = True
+    entries = os.environ.get("COBALTCORE_SENTRY_IGNORE_LOGGERS", "").split(",")
+    _ignored = tuple(entry.strip() for entry in entries if entry.strip())
+    # Only _ignores() uses the module, and only when there is a pattern. Every
+    # other process, exec probes included, starts without it.
+    if _ignored:
+        import fnmatch
     call_handlers = logging.Logger.callHandlers
     excepthook = sys.excepthook
     thread_hook = threading.excepthook
@@ -193,7 +216,8 @@ def arm() -> None:
     # The SDK has patches of its own for the first two. They stay off, because
     # they capture an error without asking _ready().
     def report_call_handlers(self, record):
-        report = record.levelno >= logging.ERROR and _ready()
+        report = (record.levelno >= logging.ERROR
+                  and not _ignores(record.name) and _ready())
         try:
             return call_handlers(self, record)
         finally:
