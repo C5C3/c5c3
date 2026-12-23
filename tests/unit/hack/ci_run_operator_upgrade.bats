@@ -66,6 +66,15 @@ run_dump() {
   assert_eq "no second reinstall" 3 "$(stub_calls | grep -c 'keystone-pin charts/keystone')"
 }
 
+@test "baseline installs omit the poll limit while upgrade suites retain it" {
+  export POLL_INTERVAL_LIMIT=1s POD_KILL_SUITE=true
+  stub_on ci-deploy-operator.sh '*' --no-log --exec 'echo "baseline:${POLL_INTERVAL_LIMIT:-unset}" >>"$STUB_DIR/poll.log"'
+  stub_on chainsaw 'test *' --exec 'echo "suite:${POLL_INTERVAL_LIMIT:-unset}" >>"$STUB_DIR/poll.log"'
+  run_job keystone
+  assert_success
+  assert_eq "baseline and suite limits" "$(printf 'baseline:unset\nsuite:1s\nbaseline:unset\nsuite:1s')" "$(cat "$STUB_DIR/poll.log")"
+}
+
 @test "a test failure survives a successful cleanup and later suite" {
   stub_on chainsaw 'test *placement-helm-upgrade/' --rc 1
   run_job "placement barbican"

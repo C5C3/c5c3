@@ -44,7 +44,7 @@ const (
 	eventuallyTimeout = 30 * time.Second
 	// eventuallyLongTimeout covers the db-sync/Deployment path, which depends on
 	// the RequeueDatabaseWait backoff to rediscover a simulated Job completion.
-	eventuallyLongTimeout = 2 * RequeueDatabaseWait
+	eventuallyLongTimeout = 60 * time.Second
 	// pollInterval is the polling interval for Eventually assertions.
 	pollInterval = 500 * time.Millisecond
 )

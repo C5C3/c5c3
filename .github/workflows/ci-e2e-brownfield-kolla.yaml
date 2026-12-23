@@ -67,6 +67,7 @@ permissions:
 # create-kind-cluster action installs the KIND_VERSION of
 # hack/install-test-deps.sh.
 env:
+  POLL_INTERVAL_LIMIT: "1s"
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ghcr.io/c5c3
   KIND_CLUSTER: cobaltcore

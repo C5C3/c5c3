@@ -55,6 +55,7 @@ import (
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/polling"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -519,6 +520,9 @@ func TestSubConditionTypes_IncludesPolicyValidReady(t *testing.T) {
 // TestRequeueValidationWait_Value verifies the polling interval for policy
 // validation Job completion.
 func TestRequeueValidationWait_Value(t *testing.T) {
+	if polling.RunWithDefaults(t) {
+		return
+	}
 	g := NewGomegaWithT(t)
 	g.Expect(RequeueValidationWait).To(Equal(15 * time.Second))
 }

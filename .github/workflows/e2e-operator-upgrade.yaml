@@ -40,6 +40,7 @@ permissions:
 # A called workflow does not inherit the caller's env, so the values every job
 # reads are repeated here.
 env:
+  POLL_INTERVAL_LIMIT: "1s"
   REGISTRY: ghcr.io
   IMAGE_PREFIX: ghcr.io/c5c3
   KIND_CLUSTER: cobaltcore
