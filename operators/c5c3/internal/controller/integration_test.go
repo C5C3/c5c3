@@ -8261,7 +8261,18 @@ func attachTakeoverAdoption(t testing.TB, ctx context.Context, c client.Client, 
 	for _, s := range adoptionInputSecrets(cp) {
 		g.Expect(c.Create(ctx, s)).To(Succeed(), "create the adoption input Secret %s", s.GetName())
 	}
+	declareTakeoverAdoption(t, ctx, c, cp)
+}
+
+// declareTakeoverAdoption attaches services.keystone.adoption, with the
+// brownfield database and cache, to the External ControlPlane cp. The update
+// carries the namespace and the target cluster cp places its Keystone on.
+func declareTakeoverAdoption(t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+	t.Helper()
+	g := NewGomegaWithT(t)
 	g.Expect(updateTakeoverControlPlane(ctx, c, client.ObjectKeyFromObject(cp), func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Keystone.Namespace = cp.Spec.Services.Keystone.Namespace
+		live.Spec.Services.Keystone.TargetClusterRef = cp.Spec.Services.Keystone.TargetClusterRef
 		live.Spec.Infrastructure = &c5c3v1alpha1.InfrastructureSpec{
 			Database: commonv1.DatabaseSpec{
 				Host:      "mariadb.brownfield.svc",
@@ -8739,6 +8750,195 @@ func TestIntegration_KeystoneTakeover(t *testing.T) {
 			return apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(obj), obj))
 		}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the detach CR %s is released", obj.GetName())
 	}
+}
+
+// TestIntegration_KeystoneTakeoverPlaced takes a Keystone over into a namespace
+// of its own. The operator creates the namespace before the Secrets are in it,
+// so the attach check waits for them there, and it waits again while the two
+// copies of the admin password differ. The check Jobs, the stop check and the
+// takeover PushSecret run in that namespace, the failed check names it, and a
+// Job deleted there wakes the ControlPlane: the retry of a failed check is due
+// only after attachCheckRetryDelay, which is longer than this test waits.
+// Deleting the ControlPlane deletes the namespace.
+func TestIntegration_KeystoneTakeoverPlaced(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-takeover-placed-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create test namespace")
+	cp := integrationExternalControlPlane("cp-takeover-placed", ns.Name)
+	driveExternalControlPlaneToReady(t, ctx, c, cp)
+	cpKey := client.ObjectKeyFromObject(cp)
+
+	// Step 1: the operator creates the namespace and waits for its Secrets.
+	identity := ns.Name + "-identity"
+	cp.Spec.Services.Keystone.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name: identity, Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
+	}
+	declareTakeoverAdoption(t, ctx, c, cp)
+	missing := waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonAttachInputsMissing)
+	g.Expect(missing.Message).To(ContainSubstring(identity + "/kolla-fernet-keys"))
+	created := &corev1.Namespace{}
+	g.Expect(c.Get(ctx, client.ObjectKey{Name: identity}, created)).To(Succeed(), "the attach check creates the namespace")
+	g.Expect(isControlPlaneChild(created, cp)).To(BeTrue())
+	live := &c5c3v1alpha1.ControlPlane{}
+	g.Expect(c.Get(ctx, cpKey, live)).To(Succeed())
+	g.Expect(live.Status.Adoption.Placement).To(HaveValue(Equal(c5c3v1alpha1.KeystoneAdoptionPlacementStatus{
+		Namespace: identity, Lifecycle: "Managed",
+	})))
+	g.Expect(meta.FindStatusCondition(live.Status.Conditions, conditionTypeNamespacesReady).Reason).
+		To(Equal("EnsuredByAttachCheck"))
+
+	// Step 2: the Secrets arrive, the admin password with another value first.
+	for _, s := range adoptionInputSecrets(cp) {
+		g.Expect(c.Create(ctx, s)).To(Succeed(), "create the adoption input Secret %s", s.GetName())
+	}
+	adminPassword := adoptionSecret(cp, "external-admin", map[string]string{"password": "another-password"})
+	g.Expect(c.Create(ctx, adminPassword)).To(Succeed())
+	g.Eventually(func() (string, error) {
+		err := c.Get(ctx, cpKey, live)
+		return meta.FindStatusCondition(live.Status.Conditions, conditionTypeAdoptionReady).Message, err
+	}, itEventuallyTimeout, itPollInterval).Should(And(
+		ContainSubstring(identity+"/external-admin"),
+		ContainSubstring(ns.Name+"/external-admin"),
+		Not(ContainSubstring("another-password")),
+	), "the two copies of the admin password differ")
+	dbCheckKey := client.ObjectKey{Namespace: identity, Name: attachDBCheckJobName(cp)}
+	cacheCheckKey := client.ObjectKey{Namespace: identity, Name: attachCacheCheckJobName(cp)}
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, dbCheckKey, &batchv1.Job{}))).To(BeTrue(), "no check runs before the inputs are complete")
+	adminPassword.Data["password"] = []byte("super-secret-admin-password")
+	g.Expect(c.Update(ctx, adminPassword)).To(Succeed())
+
+	// Step 3: a failed check, then the Job event that starts the next attempt.
+	failedCheck := waitForJob(t, ctx, c, dbCheckKey, "")
+	g.Expect(isControlPlaneChild(failedCheck, cp)).To(BeTrue())
+	g.Expect(failedCheck.OwnerReferences).To(BeEmpty(), "an owner reference does not cross a namespace")
+	waitForJob(t, ctx, c, cacheCheckKey, "")
+	g.Expect(simulators.SimulateJobComplete(ctx, c, cacheCheckKey)).To(Succeed())
+	g.Expect(simulateJobFailed(ctx, c, dbCheckKey)).To(Succeed())
+	failed := waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonAttachCheckFailed)
+	g.Expect(failed.Message).To(ContainSubstring("kubectl logs -n " + identity + " job/" + dbCheckKey.Name))
+	g.Expect(c.Delete(ctx, failedCheck, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+	waitForJob(t, ctx, c, dbCheckKey, failedCheck.UID)
+	g.Expect(simulators.SimulateJobComplete(ctx, c, dbCheckKey)).To(Succeed())
+	waitForAdoptionReason(t, ctx, c, cpKey, c5c3v1alpha1.AdoptionReasonAttachValidated)
+
+	// Step 4: the switch, with the placement held as it is.
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Namespace: identity, Name: esoTenantStoreName},
+		&esov1.SecretStore{}))).To(BeTrue(), "External mode provisions no tenant store at the placement")
+	err := updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		flipTakeoverToManaged(live)
+		live.Spec.Services.Keystone.Namespace.Name = ns.Name + "-elsewhere"
+	})
+	g.Expect(err).To(HaveOccurred(), "the switch cannot move the placement")
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, flipTakeoverToManaged)).To(Succeed())
+	// The tenant store of the namespace appears with the switch, not before it.
+	g.Eventually(func() error {
+		return c.Get(ctx, client.ObjectKey{Namespace: identity, Name: esoTenantStoreName}, &esov1.SecretStore{})
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the switch provisions the tenant store of the namespace")
+	ensureReadySecretStore(t, ctx, c, esoTenantStoreName, identity)
+	ksKey := client.ObjectKey{Namespace: identity, Name: keystoneName(cp)}
+	simulateKeystoneReadyWhenPresent(t, ctx, c, ksKey)
+	simulateCloudsYamlMaterializedWhenPresent(t, ctx, c, cp)
+	waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonKeyRotationPaused)
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, dbCheckKey, &batchv1.Job{}))).To(BeTrue(), "the switch deletes the check Jobs")
+
+	// Step 5: the stop check and the takeover of the admin password.
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Keystone.Adoption.KeyRotation = c5c3v1alpha1.KeystoneAdoptionKeyRotationReleased
+		live.Spec.Services.Keystone.Adoption.ExistingBackends = []string{"keystone.kolla.svc:5000"}
+	})).To(Succeed())
+	stopCheckKey := client.ObjectKey{Namespace: identity, Name: stopCheckJobName(cp)}
+	waitForJob(t, ctx, c, stopCheckKey, "")
+	g.Expect(simulators.SimulateJobComplete(ctx, c, stopCheckKey)).To(Succeed())
+	ks := &keystonev1alpha1.Keystone{}
+	g.Eventually(func() (keystonev1alpha1.AdoptionKeyRotation, error) {
+		err := c.Get(ctx, ksKey, ks)
+		return ks.Spec.Adoption.KeyRotation, err
+	}, itEventuallyTimeout, itPollInterval).Should(Equal(keystonev1alpha1.AdoptionKeyRotationReleased))
+	simulateKeystoneReadyWhenPresent(t, ctx, c, ksKey)
+	takeoverKey := client.ObjectKey{Namespace: identity, Name: adminTakeoverPushSecretName(cp)}
+	simulatePushSecretSyncedWhenPresent(t, ctx, c, takeoverKey)
+	push := &esov1alpha1.PushSecret{}
+	g.Expect(c.Get(ctx, takeoverKey, push)).To(Succeed())
+	g.Expect(isControlPlaneChild(push, cp)).To(BeTrue())
+	g.Expect(push.Spec.Selector.Secret.Name).To(Equal("external-admin"))
+	esKey := client.ObjectKey{Namespace: identity, Name: adminPasswordSecretName(cp)}
+	g.Eventually(func() error {
+		return simulators.SimulateExternalSecretSync(ctx, c, esKey)
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the admin password ExternalSecret should be applied")
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: esKey.Name, Namespace: esKey.Namespace},
+		Data:       map[string][]byte{"password": []byte("super-secret-admin-password")},
+	})).To(Succeed(), "materialize the admin password ESO reads back from OpenBao")
+	keepKeystoneReadyAfterTakeover(t, ctx, c, cp)
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, takeoverKey, &esov1alpha1.PushSecret{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(), "the takeover PushSecret goes once the read-back matches")
+	jobs := &batchv1.JobList{}
+	g.Expect(c.List(ctx, jobs, client.InNamespace(ns.Name))).To(Succeed())
+	g.Expect(jobs.Items).To(BeEmpty(), "no Job of the adoption runs in the ControlPlane's namespace")
+
+	// Step 6: envtest runs no namespace controller, so the deleted namespace stays
+	// Terminating.
+	g.Expect(c.Get(ctx, cpKey, live)).To(Succeed())
+	g.Expect(c.Delete(ctx, live)).To(Succeed())
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, cpKey, &c5c3v1alpha1.ControlPlane{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue())
+	g.Expect(c.Get(ctx, client.ObjectKey{Name: identity}, created)).To(Succeed())
+	g.Expect(created.DeletionTimestamp).NotTo(BeNil(), "the Managed namespace goes with the ControlPlane")
+}
+
+// TestIntegration_KeystoneTakeoverPlaced_MissingExternalNamespace places the
+// adopted Keystone in an External namespace nobody created. The whole reconcile
+// chain reports that on AdoptionReady alone: NamespacesReady, KORCReady and
+// CatalogReady stay True at the generation that declares the adoption, and the
+// operator creates neither the namespace nor a check Job.
+func TestIntegration_KeystoneTakeoverPlaced_MissingExternalNamespace(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-takeover-absent-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create test namespace")
+	cp := integrationExternalControlPlane("cp-takeover-absent", ns.Name)
+	driveExternalControlPlaneToReady(t, ctx, c, cp)
+	cpKey := client.ObjectKeyFromObject(cp)
+
+	absent := ns.Name + "-identity"
+	cp.Spec.Services.Keystone.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name: absent, Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleExternal,
+	}
+	declareTakeoverAdoption(t, ctx, c, cp)
+	notFound := waitForAdoptionReason(t, ctx, c, cpKey, "NamespaceNotFound")
+	g.Expect(notFound.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(notFound.Message).To(ContainSubstring(absent))
+
+	g.Consistently(func(g Gomega) {
+		live := &c5c3v1alpha1.ControlPlane{}
+		g.Expect(c.Get(ctx, cpKey, live)).To(Succeed())
+		for _, condType := range []string{conditionTypeNamespacesReady, conditionTypeKORCReady, conditionTypeCatalogReady} {
+			cond := meta.FindStatusCondition(live.Status.Conditions, condType)
+			g.Expect(cond).NotTo(BeNil(), condType)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "%s: %s: %s", condType, cond.Reason, cond.Message)
+			g.Expect(cond.ObservedGeneration).To(Equal(live.Generation), condType)
+		}
+		g.Expect(meta.FindStatusCondition(live.Status.Conditions, conditionTypeNamespacesReady).Reason).
+			To(Equal("EnsuredByAttachCheck"))
+		g.Expect(meta.FindStatusCondition(live.Status.Conditions, conditionTypeAdoptionReady).Reason).
+			To(Equal("NamespaceNotFound"))
+		g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{Name: absent}, &corev1.Namespace{}))).
+			To(BeTrue(), "the operator does not create an External namespace")
+		jobs := &batchv1.JobList{}
+		g.Expect(c.List(ctx, jobs)).To(Succeed())
+		g.Expect(jobs.Items).To(BeEmpty(), "no check runs without the namespace")
+	}, 3*time.Second, itPollInterval).Should(Succeed())
 }
 
 // TestIntegration_KeystoneTakeover_DeleteWhileImported deletes an adopting

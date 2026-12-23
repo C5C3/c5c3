@@ -26,6 +26,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -36,6 +37,7 @@ import (
 	orcv1alpha1 "github.com/k-orc/openstack-resource-controller/v3/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -55,6 +57,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonenvtest "github.com/c5c3/cobaltcore/internal/common/testutil/envtest"
@@ -73,8 +76,9 @@ import (
 // the admin password it has to read back off that cluster, a placed built-in
 // service whose registration stays home while its credentials are mirrored onto
 // the target, a placed network service that takes the shared bus and its OVN gate
-// with it, a ControlPlane naming an unregistered cluster, and the deletion that
-// sweeps the placed namespaces off the target again.
+// with it, an adoption whose attach check runs on the target and leaves nothing
+// there once it is removed, a ControlPlane naming an unregistered cluster, and
+// the deletion that sweeps the placed namespaces off the target again.
 func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 
@@ -112,6 +116,11 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 		mcUnknownNamespace  = "mc-unknown"
 		mcUnknownKeystoneNS = "mc-unknown-identity"
 		mcUnknownCluster    = "does-not-exist"
+
+		// The ControlPlane that adopts an existing Keystone with a placement on the
+		// target cluster, and the namespace it places it in.
+		mcAdoptNamespace  = "mc-adopt"
+		mcAdoptKeystoneNS = "mc-adopt-identity"
 
 		// The two namespaces assigned on the target cluster: the first exists
 		// there only, the second exists nowhere.
@@ -1995,6 +2004,94 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			ig.Expect(apierrors.IsNotFound(targetClient.Get(ctx, secretKey, &corev1.Secret{}))).To(BeTrue())
 		}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
 			"deleting the order removes the topology children, the backup and the Secret")
+	})
+
+	t.Run("an adoption placed on the target cluster runs its attach check there", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+
+		mcEnsureNamespace(t, ctx, mgmtClient, mcAdoptNamespace)
+		ensureReadyClusterSecretStore(t, ctx, mgmtClient)
+		// Ready before the adoption, so no other step of the pass requeues while the
+		// attach check waits.
+		adopting := integrationExternalControlPlane("adopt-cp", mcAdoptNamespace)
+		driveExternalControlPlaneToReady(t, ctx, mgmtClient, adopting)
+		adoptingKey := client.ObjectKeyFromObject(adopting)
+		adopting.Spec.Services.Keystone.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
+			Name: mcAdoptKeystoneNS, Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
+		}
+		adopting.Spec.Services.Keystone.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: mcTargetCluster}
+		declareTakeoverAdoption(t, ctx, mgmtClient, adopting)
+
+		// The operator creates the namespace on both clusters and waits for the
+		// import Secrets on the target. The finalizer that holds the ControlPlane
+		// for the target's sweep is on before anything is written there.
+		missing := waitForAdoptionReason(t, ctx, mgmtClient, adoptingKey, adoptionReasonAttachInputsMissing)
+		g.Expect(missing.Message).To(ContainSubstring(mcAdoptKeystoneNS + "/kolla-fernet-keys"))
+		targetNS := &corev1.Namespace{}
+		mcExpectRemoteClaim(t, ctx, targetClient, client.ObjectKey{Name: mcAdoptKeystoneNS}, targetNS,
+			"service namespace", adopting)
+		g.Expect(targetNS.Annotations).To(HaveKeyWithValue(controlPlaneUIDAnnotation, string(adopting.UID)))
+		mcEventuallyExists(t, ctx, mgmtClient, client.ObjectKey{Name: mcAdoptKeystoneNS}, &corev1.Namespace{}, "service namespace")
+		live := &c5c3v1alpha1.ControlPlane{}
+		g.Expect(mgmtClient.Get(ctx, adoptingKey, live)).To(Succeed())
+		g.Expect(controllerutil.ContainsFinalizer(live, commonmulticluster.RemoteChildrenFinalizer)).To(BeTrue())
+		g.Expect(live.Status.Adoption.Placement).To(HaveValue(Equal(c5c3v1alpha1.KeystoneAdoptionPlacementStatus{
+			Namespace: mcAdoptKeystoneNS, Lifecycle: "Managed", TargetCluster: mcTargetCluster,
+		})))
+
+		// The Secrets arrive on the target alone, so the check Jobs run there. The
+		// Secret event wakes the ControlPlane, and so does each Job event: the retry
+		// of the failed check is due only after attachCheckRetryDelay.
+		for _, s := range append(adoptionInputSecrets(adopting),
+			adoptionSecret(adopting, "external-admin", map[string]string{"password": mcAdminPassword})) {
+			g.Expect(targetClient.Create(ctx, s)).To(Succeed(), "create the input Secret %s on the target", s.GetName())
+		}
+		dbCheckKey := client.ObjectKey{Namespace: mcAdoptKeystoneNS, Name: attachDBCheckJobName(adopting)}
+		cacheCheckKey := client.ObjectKey{Namespace: mcAdoptKeystoneNS, Name: attachCacheCheckJobName(adopting)}
+		connectionKey := client.ObjectKey{
+			Namespace: mcAdoptKeystoneNS, Name: database.ConnectionSecretName(attachInstanceName(adopting)),
+		}
+		mcExpectRemoteClaim(t, ctx, targetClient, dbCheckKey, &batchv1.Job{}, "database check Job", adopting)
+		mcExpectRemoteClaim(t, ctx, targetClient, cacheCheckKey, &batchv1.Job{}, "cache check Job", adopting)
+		mcExpectRemoteClaim(t, ctx, targetClient, connectionKey, &corev1.Secret{}, "derived connection Secret", adopting)
+		for _, key := range []client.ObjectKey{dbCheckKey, cacheCheckKey} {
+			mcExpectAbsent(t, ctx, mgmtClient, key, &batchv1.Job{}, "check Job")
+		}
+		mcExpectAbsent(t, ctx, mgmtClient, connectionKey, &corev1.Secret{}, "derived connection Secret")
+
+		g.Expect(simulators.SimulateJobComplete(ctx, targetClient, cacheCheckKey)).To(Succeed())
+		g.Expect(simulateJobFailed(ctx, targetClient, dbCheckKey)).To(Succeed())
+		failed := waitForAdoptionReason(t, ctx, mgmtClient, adoptingKey, adoptionReasonAttachCheckFailed)
+		g.Expect(failed.Message).To(ContainSubstring(fmt.Sprintf("kubectl logs -n %s job/%s on target cluster %q",
+			mcAdoptKeystoneNS, dbCheckKey.Name, mcTargetCluster)))
+		failedCheck := waitForJob(t, ctx, targetClient, dbCheckKey, "")
+		g.Expect(targetClient.Delete(ctx, failedCheck, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		waitForJob(t, ctx, targetClient, dbCheckKey, failedCheck.UID)
+		g.Expect(simulators.SimulateJobComplete(ctx, targetClient, dbCheckKey)).To(Succeed())
+		waitForAdoptionReason(t, ctx, mgmtClient, adoptingKey, c5c3v1alpha1.AdoptionReasonAttachValidated)
+
+		// Removing the adoption with its placement releases what it created on the
+		// target, although the spec no longer names that cluster.
+		g.Expect(updateTakeoverControlPlane(ctx, mgmtClient, adoptingKey, func(live *c5c3v1alpha1.ControlPlane) {
+			live.Spec.Infrastructure = nil
+			live.Spec.Services.Keystone.Adoption = nil
+			live.Spec.Services.Keystone.Namespace = nil
+			live.Spec.Services.Keystone.TargetClusterRef = nil
+		})).To(Succeed())
+		waitForAdoptionReason(t, ctx, mgmtClient, adoptingKey, adoptionReasonNotAdopting)
+		g.Expect(mgmtClient.Get(ctx, adoptingKey, live)).To(Succeed())
+		g.Expect(live.Status.Adoption).To(BeNil())
+		for _, key := range []client.ObjectKey{dbCheckKey, cacheCheckKey} {
+			mcExpectAbsent(t, ctx, targetClient, key, &batchv1.Job{}, "check Job")
+		}
+		mcExpectAbsent(t, ctx, targetClient, connectionKey, &corev1.Secret{}, "derived connection Secret")
+		g.Expect(targetClient.Get(ctx, client.ObjectKey{Namespace: mcAdoptKeystoneNS, Name: "kolla-fernet-keys"}, &corev1.Secret{})).
+			To(Succeed(), "envtest runs no namespace controller, so the user's Secret stands in the Terminating namespace")
+		for name, c := range map[string]client.Client{"target": targetClient, "management": mgmtClient} {
+			ns := &corev1.Namespace{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Name: mcAdoptKeystoneNS}, ns)).To(Succeed())
+			g.Expect(ns.DeletionTimestamp).NotTo(BeNil(), "the Managed namespace is deleted on the %s cluster", name)
+		}
 	})
 
 	t.Run("a ControlPlane naming an unregistered cluster creates nothing", func(t *testing.T) {
