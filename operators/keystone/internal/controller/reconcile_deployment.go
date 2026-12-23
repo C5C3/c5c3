@@ -131,9 +131,19 @@ func dbReadinessProbe() *corev1.Probe {
 // dbCredentialRefreshInterval cadence, kept well below the lease TTL) and when
 // the database route changes (database.ResolveEndpoint), so dbConnectionHash is
 // stamped into a pod-template annotation in every credentials mode to roll the
-// Deployment on every DSN change.
+// Deployment on every DSN change. The DSN of spec.errorTracking is an env var
+// too and gets an annotation of its own (errorTrackingDSNHashAnnotation).
 func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection) (ctrl.Result, error) {
 	deploy := buildKeystoneDeployment(keystone, configMapName, dbConnectionHash, domainsSecretName, fed)
+	// With spec.errorTracking, reconcileSecrets has seen the Secret in this pass.
+	// When it is gone by now, the next pass stops there and names the reason.
+	dsnHash, err := errortracking.DSNHash(ctx, children, keystone.Namespace, keystone.Spec.ErrorTracking)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if dsnHash != "" {
+		metav1.SetMetaDataAnnotation(&deploy.Spec.Template.ObjectMeta, errorTrackingDSNHashAnnotation, dsnHash)
+	}
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, keystone, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -292,6 +302,13 @@ func componentLabels(keystone *keystonev1alpha1.Keystone, component string) map[
 // so it only takes effect on a Pod restart). It follows the historical
 // keystone.c5c3.io/<x>-hash annotation-key style.
 const dbConnectionHashAnnotation = "keystone.c5c3.io/db-connection-hash"
+
+// errorTrackingDSNHashAnnotation is the pod-template annotation with the
+// SHA-256 of the DSN that spec.errorTracking names. The keystone container
+// reads SENTRY_DSN once, at its start, so a new DSN in the Secret has to roll
+// the API pods. The Jobs carry no such annotation: it would run finished Jobs
+// again on every new DSN, and each Job reads the Secret when its pod starts.
+const errorTrackingDSNHashAnnotation = "keystone.c5c3.io/error-tracking-dsn-hash"
 
 func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection) *appsv1.Deployment {
 	federationActive := fed != nil

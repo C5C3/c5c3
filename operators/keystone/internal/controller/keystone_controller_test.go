@@ -2636,6 +2636,25 @@ func TestKeystoneSecretIndexer_AdoptedKeystoneImportSecrets(t *testing.T) {
 		"a shared name is returned once")
 }
 
+// TestKeystoneSecretIndexer_ErrorTrackingDSNSecret verifies that the extractor
+// returns the DSN Secret of spec.errorTracking, so a new DSN enqueues the
+// Keystone, and that a name another reference holds is returned once.
+func TestKeystoneSecretIndexer_ErrorTrackingDSNSecret(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks := testKeystone()
+	ks.Spec.Database.SecretRef.Name = "keystone-db"
+	ks.Spec.Bootstrap.AdminPasswordSecretRef.Name = "keystone-admin"
+	g.Expect(keystoneSecretNameExtractor(ks)).To(Equal([]string{"keystone-db", "keystone-admin"}),
+		"without the block no name is added")
+
+	ks.Spec.ErrorTracking = &keystonev1alpha1.ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "keystone-sentry"}}
+	g.Expect(keystoneSecretNameExtractor(ks)).To(Equal([]string{"keystone-db", "keystone-admin", "keystone-sentry"}))
+
+	ks.Spec.ErrorTracking.DSNSecretRef.Name = "keystone-admin"
+	g.Expect(keystoneSecretNameExtractor(ks)).To(Equal([]string{"keystone-db", "keystone-admin"}),
+		"a shared name is returned once")
+}
+
 // --- secretToKeystoneMapper indexed-lookup behaviour ---
 
 // listCall captures the shape of a single List invocation so tests can assert

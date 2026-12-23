@@ -128,6 +128,116 @@ func notReadyClusterSecretStore(name string) *esov1.ClusterSecretStore {
 	}
 }
 
+// errorTrackingSecretsReconciler returns a Keystone whose spec.errorTracking
+// names the Secret keystone-sentry, and a reconciler whose client holds a ready
+// store, the database and admin Secrets and objs. The names of the Secrets the
+// reconciler reads are appended to the returned slice.
+func errorTrackingSecretsReconciler(objs ...client.Object) (*keystonev1alpha1.Keystone, *KeystoneReconciler, *[]string) {
+	s := secretsTestScheme()
+	ks := secretsTestKeystone()
+	ks.Spec.ErrorTracking = &keystonev1alpha1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: "keystone-sentry"},
+	}
+	objs = append(objs,
+		readyClusterSecretStore("openbao-cluster-store"),
+		opaqueSecret("keystone-db", map[string][]byte{"username": []byte("keystone"), "password": []byte("secret")}),
+		opaqueSecret("keystone-admin", map[string][]byte{"password": []byte("admin-password")}),
+	)
+	read := &[]string{}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					*read = append(*read, key.Name)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+	return ks, &KeystoneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}, read
+}
+
+// opaqueSecret returns a Secret in the namespace of secretsTestKeystone.
+func opaqueSecret(name string, data map[string][]byte) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Data: data}
+}
+
+// expectWaitingForErrorTrackingDSN reconciles the Secrets of ks and asserts
+// that the pass stops at the DSN Secret with message and polls for it.
+func expectWaitingForErrorTrackingDSN(t *testing.T, ks *keystonev1alpha1.Keystone, r *KeystoneReconciler, message string) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	result, err := r.reconcileSecrets(t.Context(), r.Client, ks)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
+
+	cond := meta.FindStatusCondition(ks.Status.Conditions, "SecretsReady")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+	g.Expect(cond.Message).To(Equal(message))
+}
+
+func TestReconcileSecrets_ErrorTrackingDSNMissing(t *testing.T) {
+	ks, r, _ := errorTrackingSecretsReconciler()
+	expectWaitingForErrorTrackingDSN(t, ks, r, "Error tracking DSN ExternalSecret default/keystone-sentry not found yet")
+}
+
+// TestReconcileSecrets_ErrorTrackingDSNKeyMissing covers a Secret without the
+// key dsn. The gate names the missing key only when a Ready ExternalSecret of
+// the same name exists; without one it reports the ExternalSecret as missing.
+func TestReconcileSecrets_ErrorTrackingDSNKeyMissing(t *testing.T) {
+	ks, r, _ := errorTrackingSecretsReconciler(
+		readyExternalSecret("keystone-sentry", "default"),
+		opaqueSecret("keystone-sentry", map[string][]byte{"url": []byte("http://key@sentry.example.com/1")}))
+	expectWaitingForErrorTrackingDSN(t, ks, r, "Error tracking DSN Secret exists but is missing expected keys")
+}
+
+// TestReconcileSecrets_ErrorTrackingDSNReady verifies that the pass goes on
+// with the Secret in place, and that a Keystone without the block reaches
+// SecretsReady=True without a read of the Secret.
+func TestReconcileSecrets_ErrorTrackingDSNReady(t *testing.T) {
+	dsn := opaqueSecret("keystone-sentry", map[string][]byte{"dsn": []byte("http://key@sentry.example.com/1")})
+	for _, tc := range []struct {
+		name     string
+		mutate   func(*keystonev1alpha1.Keystone)
+		wantRead []string
+	}{
+		{"with the block", func(*keystonev1alpha1.Keystone) {}, []string{"keystone-db", "keystone-admin", "keystone-sentry"}},
+		{
+			"without the block", func(ks *keystonev1alpha1.Keystone) { ks.Spec.ErrorTracking = nil },
+			[]string{"keystone-db", "keystone-admin"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ks, r, read := errorTrackingSecretsReconciler(dsn.DeepCopy())
+			tc.mutate(ks)
+
+			result, err := r.reconcileSecrets(t.Context(), r.Client, ks)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result).To(Equal(ctrl.Result{}))
+			g.Expect(meta.IsStatusConditionTrue(ks.Status.Conditions, "SecretsReady")).To(BeTrue())
+			g.Expect(*read).To(Equal(tc.wantRead))
+		})
+	}
+}
+
+// TestReconcileSecrets_ErrorTrackingDSNOnChildrenCluster verifies that the DSN
+// Secret is read beside the workloads: the management cluster holds none.
+func TestReconcileSecrets_ErrorTrackingDSNOnChildrenCluster(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ks, r, read := errorTrackingSecretsReconciler(
+		opaqueSecret("keystone-sentry", map[string][]byte{"dsn": []byte("http://key@sentry.example.com/1")}))
+	children := r.Client
+	r.Client = fake.NewClientBuilder().WithScheme(r.Scheme).Build()
+
+	result, err := r.reconcileSecrets(t.Context(), children, ks)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result).To(Equal(ctrl.Result{}))
+	g.Expect(meta.IsStatusConditionTrue(ks.Status.Conditions, "SecretsReady")).To(BeTrue())
+	g.Expect(*read).To(ContainElement("keystone-sentry"))
+}
+
 func TestReconcileSecrets_BothReady(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := secretsTestScheme()

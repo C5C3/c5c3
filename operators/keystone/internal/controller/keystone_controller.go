@@ -63,8 +63,9 @@ const keystoneFinalizer = "keystone.openstack.c5c3.io/finalizer"
 
 // KeystoneSecretNameIndexKey is the field-indexer key under which Keystone
 // CRs are indexed by the union of their referenced Secret names
-// (spec.database.secretRef.name, spec.bootstrap.adminPasswordSecretRef.name
-// and the key import Secrets of spec.adoption).
+// (spec.database.secretRef.name, spec.bootstrap.adminPasswordSecretRef.name,
+// spec.errorTracking.dsnSecretRef.name and the key import Secrets of
+// spec.adoption).
 // Used by SetupWithManager to register the indexer and by
 // secretToKeystoneMapper to perform an O(1) reverse lookup, replacing the
 // prior unfiltered List of all Keystone CRs in the namespace.
@@ -74,10 +75,12 @@ const KeystoneSecretNameIndexKey = "spec.secretRefs.name"
 // keystoneSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under KeystoneSecretNameIndexKey. It returns the deduplicated, non-empty
 // union of Secret names referenced by a Keystone CR — spec.database.secretRef.name,
-// spec.bootstrap.adminPasswordSecretRef.name, and for an adopted Keystone
+// spec.bootstrap.adminPasswordSecretRef.name, with error tracking
+// spec.errorTracking.dsnSecretRef.name, and for an adopted Keystone
 // spec.adoption.fernetKeysSecretRef.name and
-// spec.adoption.credentialKeysSecretRef.name — so the field indexer can resolve a Secret event to the referencing CR(s)
-// without listing every Keystone in the namespace.
+// spec.adoption.credentialKeysSecretRef.name — so the field indexer can
+// resolve a Secret event to the referencing CR(s) without listing every
+// Keystone in the namespace.
 func keystoneSecretNameExtractor(obj client.Object) []string {
 	ks, ok := obj.(*keystonev1alpha1.Keystone)
 	if !ok {
@@ -86,6 +89,9 @@ func keystoneSecretNameExtractor(obj client.Object) []string {
 		return nil
 	}
 	candidates := []string{ks.Spec.Database.SecretRef.Name, ks.Spec.Bootstrap.AdminPasswordSecretRef.Name}
+	if et := ks.Spec.ErrorTracking; et != nil {
+		candidates = append(candidates, et.DSNSecretRef.Name)
+	}
 	// The key import Secrets of an adopted Keystone: a change of one is a
 	// re-import after a rotation on the existing Keystone.
 	if a := ks.Spec.Adoption; a != nil {
