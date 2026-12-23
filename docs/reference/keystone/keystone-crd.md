@@ -171,6 +171,7 @@ status:
 | `gateway` | [`*GatewaySpec`](#gatewayspec) | No | `nil` | Gateway API HTTPRoute configuration. When set, an HTTPRoute is created targeting the `{name}` Service on port 5000 and attached to the referenced pre-existing Gateway; `status.endpoint` uses `spec.bootstrap.publicEndpoint` when set, or `https://{hostname}/v3` otherwise. When removed, the HTTPRoute is deleted and `status.endpoint` reverts to the cluster-local Service URL. |
 | `uwsgi` | [`*UWSGISpec`](#uwsgispec) | No | `nil` | uWSGI application server parameters. When set, the operator uses these values for the Deployment container command. When `nil`, hardcoded defaults (processes=2, threads=4, httpKeepAlive=true) are used in the reconciler. |
 | `logging` | [`*LoggingSpec`](#loggingspec) | No | See below | oslo.log configuration for the Keystone API container. When `nil`, the defaulting webhook materializes a baseline (`format=text`, `level=INFO`, `debug=false`, no per-logger overrides) so downstream reconciler code never sees a nil pointer. When set, zero-valued sub-fields are partially filled with the same baseline. |
+| `errorTracking` | [`*ErrorTrackingSpec`](#errortrackingspec) | No | `nil` | Sends the errors of every container that runs `spec.image` to a Sentry-compatible backend. When `nil`, nothing is sent, and the defaulting webhook does not create the block. |
 | `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for additional configuration. The render-time merge follows `plugins < operator defaults < extraConfig` (each stage merged key-wise), so `extraConfig` wins over both. Overrides of operator-owned keys are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event. Option names are validated at admission against a per-release option catalog embedded in the operator (release derived from `spec.image.tag`; an image without a tag or a release with no embedded catalog skips the check with an admission warning). Sections declared by `spec.plugins` and operator-owned keys are exempt; an unknown section or option is rejected with the section and key named, and a deprecated-but-accepted option is admitted with a warning naming its replacement. Values are never checked, and the rule is webhook-only with no CEL backstop. |
 | `suspend` | `bool` | No | `false` | Pauses the operator's reconciliation of this Keystone. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the CronJobs included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. The `suspend` fields of `fernet`, `credentialKeys`, `trustFlush` and `passwordRotation` pause one scheduled job only, while the rest of the CR keeps reconciling. See step 3 of [Reconciliation Flow](./keystone-reconciler.md#reconciliation-flow). |
 
@@ -988,6 +989,103 @@ spec:
     perLoggerLevels:
       sqlalchemy.engine: WARNING
       keystone.middleware: DEBUG
+```
+
+---
+
+## ErrorTrackingSpec
+
+Sends the errors of the Keystone processes as events to a Sentry-compatible
+backend, such as Sentry or GlitchTip. This is a pointer field
+(`*ErrorTrackingSpec`) on `KeystoneSpec`. Without it no container gets an
+error-tracking variable and nothing is sent.
+[Error tracking](../ci-cd/container-images.md#error-tracking) describes what the
+image sends and which errors it cannot report.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `dsnSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes | — | The Secret in the namespace of the CR that holds the DSN of the backend. An unset `key` means `dsn`. The operator resolves this default itself, so the stored CR does not show it. |
+| `environment` | `string` | No | — | The environment of every event: 1 to 64 characters without whitespace and `/`. Without it the SDK sends `production`. |
+| `ignoreLoggers` | `[]string` | No | `nil` | Loggers whose records of level ERROR and above are not sent. An entry is a logger name or a pattern with `*`, `?` and `[...]`, matched against the full name. At most 64 entries of 1 to 255 characters. |
+
+### Variables and containers
+
+The operator adds up to three variables to a container:
+
+| Variable | Value | Set when |
+| --- | --- | --- |
+| `SENTRY_DSN` | `secretKeyRef` to `dsnSecretRef` | `spec.errorTracking` is set |
+| `SENTRY_ENVIRONMENT` | `environment` | `environment` is not empty |
+| `COBALTCORE_SENTRY_IGNORE_LOGGERS` | The entries of `ignoreLoggers`, joined by commas | `ignoreLoggers` is not empty |
+
+Every container that runs `spec.image` gets them:
+
+- the API Deployment
+- the Jobs `db-sync`, `schema-check`, `adoption-schema-check`, `db-expand`,
+  `db-migrate`, `db-contract`, `bootstrap`, `admin-password` and
+  `policy-validation`
+- the CronJobs `fernet-rotate`, `credential-rotate`, `trust-flush` and
+  `admin-password-rotate`
+
+The `federation-proxy` sidecar runs another image and gets none.
+
+### Waiting for the DSN
+
+The operator reads the DSN Secret before it creates a workload. While the Secret
+or its key is missing, `SecretsReady` is `False` with the reason
+`WaitingForErrorTrackingDSN`, and running pods stay as they are. The operator
+does not check the DSN itself. With a value that is no DSN, the image writes one
+line to stderr and runs without error tracking.
+
+### Rollouts and Jobs
+
+| Change | API Deployment | Jobs | CronJobs |
+| --- | --- | --- | --- |
+| The block is added, changed or removed | Rolls | `db-sync`, `schema-check` and `policy-validation` run again, and so does `adoption-schema-check` when its gate runs. `bootstrap` and `admin-password` do not | The next run uses the new variables |
+| The DSN in the Secret changes | Rolls, through the annotation `keystone.c5c3.io/error-tracking-dsn-hash` | None runs again | The next run reads the new DSN |
+
+### Notes for operators
+
+- With `spec.networkPolicy` set, the pods reach a backend on TCP 443 or 6443
+  without a further rule, because the
+  [auto-derived egress](#auto-derived-egress) for the kube-apiserver opens both
+  ports to every destination. The policy therefore does not limit which backend
+  on these two ports a DSN can name. A backend on another port needs a rule in
+  [`additionalEgress`](#networkpolicyspec), because the operator derives none
+  from the DSN. For a backend behind a Service of the cluster, the port that
+  counts is the one its pods listen on (`targetPort`), not the one in the DSN.
+- `ignoreLoggers` needs a Keystone image that reads
+  `COBALTCORE_SENTRY_IGNORE_LOGGERS`. An image built before the variable existed
+  sends every error.
+- Once `keystone-manage` has set up its logging, an exception that ends it is a
+  CRITICAL record of the logger `keystone`. An entry that matches this name,
+  such as `*`, drops the errors of failed Jobs too.
+- The exec probes run in the API container. The operator empties `SENTRY_DSN`
+  for them, so a failing probe sends no event.
+- An ignored record still appears in the pod log.
+
+### Example
+
+```yaml
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: keystone
+  namespace: openstack
+spec:
+  deployment:
+    replicas: 3
+  image:
+    repository: c5c3/keystone
+    tag: "2026.1"
+  # ... other required fields ...
+  errorTracking:
+    dsnSecretRef:
+      name: keystone-error-tracking
+    environment: production-eu
+    ignoreLoggers:
+      - oslo_messaging.*
+      - keystone.common.fernet_utils
 ```
 
 ---
@@ -2325,6 +2423,9 @@ single `apierrors.NewInvalid` error. It does **not** short-circuit on the first 
 | Adoption release | `spec.image.tag` | `field.Invalid` | While `spec.adoption.keyRotation` is `Paused`, on create and on every update: the tag is missing, names no release (`latest`, a digest alone), or names a release other than `spec.adoption.installedRelease` (`the release of spec.image.tag must equal spec.adoption.installedRelease while key rotation is Paused`). The tag is parsed with `release.ParseRelease`, so `2026.1-p1` matches `2026.1`. Webhook-only. The exported `ValidateAdoptionRelease` holds the rule, and the reconciler repeats it before the schema check (`AdoptedReleaseMismatch`). After the release, the existing upgrade rules apply. |
 | Adoption password rotation | `spec.passwordRotation.enabled` | `field.Forbidden` | `spec.adoption` is set, `spec.adoption.keyRotation` is not `Released`, and `enabled` is `true` (`password rotation on an adopted Keystone requires spec.adoption.keyRotation Released: the adopted Keystone applies a changed admin password only after the release`). Webhook-only. The reconciler creates no rotation resource for such an object and sets `PasswordRotationReady=False` with reason `AdoptedKeystone`. |
 | Adoption transitions | `spec.adoption`, `spec.adoption.installedRelease`, `spec.adoption.fernetKeysSecretRef`, `spec.adoption.credentialKeysSecretRef`, `spec.adoption.keyRotation` | `field.Invalid` | Update only: the block is added or removed, a field changes, or `keyRotation` returns from `Released` to `Paused`. The messages equal those of the five CEL transition rules. Defense-in-depth. |
+| Error tracking environment | `spec.errorTracking.environment` | `field.Invalid` | A non-empty value with whitespace or `/`, or with more than 64 characters (`must be 1 to 64 characters without whitespace or '/'`). Checked by the shared `validation.ErrorTracking`. Defense-in-depth alongside the `Pattern` marker. |
+| Error tracking logger count | `spec.errorTracking.ignoreLoggers` | `field.TooMany` | More than 64 entries. Defense-in-depth alongside the `MaxItems` marker. |
+| Error tracking logger entry | `spec.errorTracking.ignoreLoggers[i]` | `field.Invalid` | An entry that is empty, longer than 255 characters or holds a character other than letters, digits and `_ . - * ? [ ] !`, such as a comma. Defense-in-depth alongside the `Pattern` marker on the items. |
 
 **Error format:** All validation errors are returned as a structured
 `apierrors.StatusError` with `GroupKind{Group: "keystone.openstack.c5c3.io", Kind: "Keystone"}`,
@@ -2409,6 +2510,7 @@ All integration tests use the `//go:build integration` tag and call
 | `TestIntegration_CELRejectsPolicyRuleEmptyValue` | Non-empty rule values | `policyOverrides.rules` with a rule whose value is the empty string | Invalid/Forbidden containing "policyOverrides" |
 | `TestIntegration_CRD_CELOnly_AdoptedDatabaseMove` | Adopted database move | An adopted Keystone moves from `database.host` to `database.clusterRef` and back, on an API server without the webhook | The move is admitted; the move back is Invalid containing "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef" |
 | `TestIntegration_CRD_CELOnly_AdoptionTransitions` | Adoption transitions | Adding or removing `spec.adoption`, changing `installedRelease`, `fernetKeysSecretRef` or `credentialKeysSecretRef`, and `keyRotation` from `Released` to `Paused`, without the webhook; `Paused` to `Released` is admitted | Invalid containing the message of each rule |
+| `TestIntegration_CRD_ErrorTrackingSchema` | Error-tracking markers | On an API server without the webhook: a full `errorTracking` block, `dsnSecretRef` alone, the environment `prod/eu`, the logger entry `keystone,oslo`, 65 logger entries and an empty `dsnSecretRef.name` | The first two are admitted; the other four are Invalid on their field |
 
 **Admission pipeline note:** In Kubernetes, the admission order is: mutating webhooks
 then schema validation (CEL) then validating webhooks. The defaulting webhook converts
@@ -2512,6 +2614,9 @@ is pinned by a Chainsaw step.
 | `adoption-paused-password-rotation-rejected` | `51-adoption-paused-password-rotation.yaml` | An update of `48-adoption-base.yaml` that enables password rotation while `Paused` (webhook-only) | Error containing "spec.passwordRotation.enabled" and "requires spec.adoption.keyRotation Released" |
 | `adoption-database-moved-admitted` | `52-adoption-database-moved.yaml` | An update of `48-adoption-base.yaml` that moves `spec.database` from `host` to `clusterRef` | No error |
 | `adoption-database-returned-rejected` | `53-adoption-database-returned.yaml` | The move back from `clusterRef` to `host` (CEL transition rule) | Error containing "spec" and "database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef" |
+| `errortracking-environment-invalid-rejected` | `54-errortracking-environment-invalid.yaml` | `spec.errorTracking.environment` Pattern | Error containing "spec.errorTracking.environment" and "should match" |
+| `errortracking-ignorelogger-invalid-rejected` | `55-errortracking-ignorelogger-invalid.yaml` | `spec.errorTracking.ignoreLoggers` items Pattern | Error containing "spec.errorTracking.ignoreLoggers[0]" and "should match" |
+| `errortracking-ignoreloggers-too-many-rejected` | `56-errortracking-ignoreloggers-too-many.yaml` | `spec.errorTracking.ignoreLoggers` MaxItems=64 | Error containing "spec.errorTracking.ignoreLoggers" and "must have at most 64 items" |
 
 Steps `14`-`17` reuse the `immutable-fields` name from `13-immutable-base.yaml`,
 so each is applied as an UPDATE of the base CR and is rejected by the
@@ -2561,7 +2666,7 @@ the field name, so the loose-substring assertion (`maxActiveKeys`) keeps the tes
 stable regardless of which layer fires first and across upstream Kubernetes
 admission-pipeline changes.
 
-The 24 generated fixtures (`02-…` through `20-…`, with the `08-replicas-zero.yaml`
+The 60 generated fixtures (`02-…` through `56-…`, with the `08-replicas-zero.yaml`
 gap explained above) share an otherwise-identical minimal valid Keystone scaffold.
 The create-rejection fixtures (`02-…` through `12-…`,
 `13-policy-overrides-empty-rule-value.yaml`, and the validation-marker set
@@ -2578,7 +2683,7 @@ After editing the scaffold or any per-fixture override, regenerate via
 `python3 tests/e2e/keystone/invalid-cr/_generate.py`. The
 `verify-invalid-cr-fixtures` CI job (and the matching
 `make verify-invalid-cr-fixtures` Makefile target) runs `_generate.py --check`
-in drift mode and the `test_generate.py` unit suite (`len(FIXTURES) == 25` plus
+in drift mode and the `test_generate.py` unit suite (`len(FIXTURES) == 60` plus
 a cross-reference assertion that every `Fixture.filename` appears as a
 `file:` step in `chainsaw-test.yaml`), so a hand-edit to any generated fixture
 — or a rename/removal that desynchs `FIXTURES` from `chainsaw-test.yaml` —

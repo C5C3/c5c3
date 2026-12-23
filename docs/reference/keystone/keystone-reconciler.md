@@ -85,9 +85,10 @@ The controller watches the primary Keystone CR and all owned resources:
 | `PushSecret` | `Watches()` | Maps backup PushSecret events to the owning Keystone CR via `pushSecretToKeystoneMapper` (name-match against `openBaoBackupPushSecretNames`). A predicate admits only the transitions that affect the [OpenBao Finalizer](#openbao-finalizer) state machine — `esoPushSecretFinalizer` set churn, `DeletionTimestamp` flip, or `Generation` bump — and suppresses ESO's status-only re-emits. Replaces the prior `Owns(PushSecret)` wiring. |
 
 Secrets use `Watches()` with a `MapFunc` instead of `Owns()` because some Secrets
-(ESO-provided credentials in `spec.database.secretRef` and
-`spec.bootstrap.adminPasswordSecretRef`) are owned by the ExternalSecret controller,
-not by the Keystone CR, so an owner-reference filter would never match them. The
+(ESO-provided credentials in `spec.database.secretRef`,
+`spec.bootstrap.adminPasswordSecretRef` and `spec.errorTracking.dsnSecretRef`) are
+owned by the ExternalSecret controller, not by the Keystone CR, so an
+owner-reference filter would never match them. The
 mapper therefore combines an indexed reverse lookup with an owner-ref fallback for
 rotation staging Secrets — see [Secret Field Indexer](#secret-field-indexer)
 below. The `MariaDB`, `ClusterSecretStore`, and `SecretStore` watches exist so the operator reacts
@@ -127,7 +128,7 @@ number of Secret events, not with the number of Keystone CRs.
 | Aspect | Value |
 | --- | --- |
 | Index key | `KeystoneSecretNameIndexKey = "spec.secretRefs.name"` (exported package-level constant in `operators/keystone/internal/controller/keystone_controller.go`) |
-| Indexed fields | `spec.database.secretRef.name`, `spec.bootstrap.adminPasswordSecretRef.name` and, on an adopted Keystone, `spec.adoption.fernetKeysSecretRef.name` and `spec.adoption.credentialKeysSecretRef.name`. The extractor emits their deduplicated union and skips empty strings, so unset optional fields do not pollute the index. A change of an import Secret enqueues the adopted Keystone, which copies the new keys while its key rotation is `Paused`. |
+| Indexed fields | `spec.database.secretRef.name`, `spec.bootstrap.adminPasswordSecretRef.name`, with `spec.errorTracking` its `dsnSecretRef.name`, and on an adopted Keystone `spec.adoption.fernetKeysSecretRef.name` and `spec.adoption.credentialKeysSecretRef.name`. The extractor emits their deduplicated union and skips empty strings, so unset optional fields do not pollute the index. A change of an import Secret enqueues the adopted Keystone, which copies the new keys while its key rotation is `Paused`. A change of the DSN Secret enqueues the Keystone, which rolls its API pods. |
 | Registration site | `SetupWithManager` → `registerSecretNameIndex(ctx, mgr.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToKeystoneMapper(mgr.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{KeystoneSecretNameIndexKey: secret.Name}`. On List error, the error is logged and swallowed (the `handler.MapFunc` contract forbids returning errors) so the owner-ref fallback still runs. |
 | Owner-ref fallback | For each `ownerReference` on the Secret where `Kind == "Keystone"` and the parsed group of `APIVersion` equals `keystonev1alpha1.GroupVersion.Group` (`keystone.openstack.c5c3.io`, any version), the mapper enqueues `{Namespace: secret.Namespace, Name: ownerRef.Name}`. A cached `Get` against the informer cache drops owner-refs whose target Keystone no longer exists (stale or spurious refs); any non-`NotFound` error falls through and enqueues anyway so a transient cache blip cannot swallow a legitimate event. Group-only matching means existing Secrets continue to resolve after a future API version bump. This preserves the enqueue path for rotation staging Secrets (`{name}-fernet-keys-rotation`, `{name}-credential-keys-rotation`; see [Key Rotation RBAC Split](#key-rotation-rbac-split)) which are owned by the Keystone CR but not referenced by name from the spec. |
@@ -289,6 +290,7 @@ controller-observable semantics and are stable across releases — consumers
 | `cobaltcore.c5c3.io/rotation-completed-at` | Annotation | Staging Secrets (written by the rotation CronJob) | RFC3339 UTC timestamp (e.g. `2026-04-18T12:34:56Z`) | Single-shot commit marker. The operator only applies a staging Secret's data to the production Secret when this annotation is present and parses cleanly; the annotation is removed implicitly when the staging Secret is deleted at the end of a successful apply. |
 | `cobaltcore.c5c3.io/admin-password-hash` | Annotation | Bootstrap Job pod template (`{name}-bootstrap`) | `hex(SHA-256(password))` of the `password` key of the admin Secret | Records on the pod template the digest of the admin password the Job applies. The same digest is the re-run key of the Job, so a rotated password re-runs the idempotent bootstrap Job. See [`reconcileBootstrap`](#reconcilebootstrap). |
 | `cobaltcore.c5c3.io/pod-spec-hash` | Annotation | Operator-managed Jobs (`{name}-bootstrap`, migration Jobs) | The re-run key of the Job, stamped at creation time: `hex(SHA-256(PodTemplateSpec))` for a migration Job, the admin-password digest for `{name}-bootstrap` | Change-detection gate for finished Jobs. The operator compares the desired key against this annotation and recreates the Job (so it re-runs) when they differ, without normalizing API-server defaults. |
+| `keystone.c5c3.io/error-tracking-dsn-hash` | Annotation | API Deployment pod template (`{name}`), with `spec.errorTracking` set | `hex(SHA-256(DSN))` of the key `spec.errorTracking.dsnSecretRef` names | Rolls the API pods when the DSN changes. A container reads the DSN from its environment at start, so a running pod does not see a new one. No Job and no CronJob carries it. See [`reconcileDeployment`](#reconciledeployment). |
 
 The Go constants backing the rotation keys are exported from
 `operators/keystone/internal/controller/rotation_staging.go`:
@@ -1526,6 +1528,7 @@ ExternalSecrets managed by the External Secrets Operator.
 | 0 | selected secret store | Ready condition of the store chosen by `spec.secretStoreRef` — a `ClusterSecretStore` (default `openbao-cluster-store`) or a namespaced `SecretStore` resolved in the Keystone's own namespace |
 | 1 | DB credentials `ExternalSecret` | `spec.database.secretRef.name` |
 | 2 | Admin credentials `ExternalSecret` | `spec.bootstrap.adminPasswordSecretRef.name` |
+| 3 | Error-tracking DSN Secret, only with `spec.errorTracking` | `spec.errorTracking.dsnSecretRef`, key `dsn` when the ref names none |
 
 The store check runs first so upstream OpenBao outages surface
 as `SecretsReady=False` immediately. Per-ExternalSecret `Ready` conditions
@@ -1544,6 +1547,9 @@ shared cluster store `openbao-cluster-store`), and gated with the store-ref-awar
 | `False` | `ClusterSecretStoreUnsupported` | `"ClusterSecretStore \"<name>\" cannot be read by a namespace-scoped operator; set spec.secretStoreRef to a SecretStore in namespace \"<namespace>\""`. Set only when the operator runs with `--namespace` and the effective store is a `ClusterSecretStore`, which an omitted `spec.secretStoreRef` resolves to. The store is not read; see [Secret stores in namespace-scoped mode](../../guides/multi-tenant-deployment.md#secret-stores-in-namespace-scoped-mode) | 15s |
 | `False` | `WaitingForDBCredentials` | "Waiting for ESO to sync database credentials from OpenBao" | 15s |
 | `False` | `WaitingForAdminCredentials` | "Waiting for ESO to sync admin credentials from OpenBao" | 15s |
+| `False` | `WaitingForErrorTrackingDSN` | `"Error tracking DSN ExternalSecret <namespace>/<name> not found yet"`: neither a ready Secret nor an ExternalSecret of that name exists. A Secret created by hand without the key gets this message too | 15s |
+| `False` | `WaitingForErrorTrackingDSN` | "Waiting for the error tracking DSN Secret": the ExternalSecret exists and has not synced | 15s |
+| `False` | `WaitingForErrorTrackingDSN` | "Error tracking DSN Secret exists but is missing expected keys": the ExternalSecret has synced, and its Secret lacks the key | 15s |
 | `True` | `SecretsAvailable` | — | — |
 
 **Error handling:** API errors from `secrets.GateStoreReady()` /
@@ -2459,6 +2465,13 @@ in every credentials mode, and the Deployment rolls whenever the DSN changes.
 A Static or brownfield Keystone rolls once after the operator upgrade that
 introduced the annotation for those modes, when the annotation first appears.
 
+With `spec.errorTracking` set, `SENTRY_DSN` reaches the container the same way,
+and the pod template carries a second annotation,
+`keystone.c5c3.io/error-tracking-dsn-hash`, with the SHA-256 of the DSN. When the
+Secret or its key disappears after `reconcileSecrets` checked it, the
+sub-reconciler returns the error and applies no Deployment. The next pass stops
+at `SecretsReady=False / WaitingForErrorTrackingDSN`, and the running pods stay.
+
 **Deployment Spec:**
 
 | Field | Value |
@@ -2487,6 +2500,8 @@ both variants, the liveness timeout of every API front end. Every other uWSGI
 front end connects in its liveness probe too, because an HTTP check waits
 behind busy workers and restarted a healthy nova-api that waited on its
 dependencies.
+With `spec.errorTracking` set, each exec probe runs its command with an empty
+`SENTRY_DSN`. A failing probe would otherwise send an event on every attempt.
 The liveness and readiness probes are intentionally separated. The liveness
 probe only verifies uWSGI is accepting connections, without exercising the
 database code path, so the kubelet does not kill pods during transient
@@ -3940,6 +3955,9 @@ For a Keystone CR named `{name}` the operator manages:
 
 Every workload reads the database URL from the env var `OS_DATABASE__CONNECTION`,
 which comes from `{name}-db-connection`, unless the table says otherwise.
+With `spec.errorTracking` set, every container that runs `spec.image` also reads
+`SENTRY_DSN` from the Secret that `spec.errorTracking.dsnSecretRef` names. The
+`federation-proxy` sidecar does not.
 
 | Workload | Mounts | Reads through env | Writes through the API |
 | --- | --- | --- | --- |
@@ -3947,10 +3965,10 @@ which comes from `{name}-db-connection`, unless the table says otherwise.
 | Deployment `{name}`, sidecar `federation-proxy` | `{name}-federation-{hash}` | Nothing | Nothing |
 | Jobs `-db-sync`, `-schema-check`, `-db-expand`, `-db-migrate`, `-db-contract` | The config ConfigMap; the domains Secret and the database TLS Secrets when they exist | The database URL | Nothing |
 | Job `-bootstrap` | The config ConfigMap, `{name}-fernet-keys`; the domains Secret and the database TLS Secrets when they exist | The database URL, and `BOOTSTRAP_PASSWORD` from the admin password Secret | Nothing |
-| Job `-policy-validation` | The config ConfigMap; the domains Secret when it exists | No Secret | Nothing |
+| Job `-policy-validation` | The config ConfigMap; the domains Secret when it exists | No Secret without `spec.errorTracking` | Nothing |
 | CronJobs `-fernet-rotate`, `-credential-rotate` | The config ConfigMap, both key Secrets, the script ConfigMap; the domains Secret and the database TLS Secrets when they exist | The database URL | Patches its staging Secret |
 | CronJob `-trust-flush` | The config ConfigMap, both key Secrets; the domains Secret and the database TLS Secrets when they exist | The database URL | Nothing |
-| CronJob `-admin-password-rotate` | Its script ConfigMap | No Secret | Patches `{name}-admin-password-rotation` |
+| CronJob `-admin-password-rotate` | Its script ConfigMap | No Secret without `spec.errorTracking` | Patches `{name}-admin-password-rotation` |
 
 ---
 
