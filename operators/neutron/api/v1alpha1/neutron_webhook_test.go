@@ -1879,3 +1879,62 @@ func TestValidateBGPRelease(t *testing.T) {
 	g.Expect(first.Year).To(gomega.Equal(BGPFirstRelease.Year))
 	g.Expect(first.Minor).To(gomega.Equal(BGPFirstRelease.Minor))
 }
+
+// TestNeutronValidate_ServicePluginNames covers the names spec.servicePlugins
+// refuses, on create and on update, and three names it admits. The class path
+// stands for a vendor plugin without an entry point.
+func TestNeutronValidate_ServicePluginNames(t *testing.T) {
+	tests := []struct {
+		name    string
+		plugins []NeutronServicePluginSpec
+		wantErr string // empty: the object must be admitted
+	}{
+		{
+			name:    "ovn-router rejected",
+			plugins: []NeutronServicePluginSpec{{Name: "ovn-router"}},
+			wantErr: "spec.servicePlugins[0].name: Forbidden: the operator always loads the OVN router; remove the entry",
+		},
+		{
+			name:    "ovn-bgp rejected behind an admitted entry",
+			plugins: []NeutronServicePluginSpec{{Name: "firewall_v2"}, {Name: "ovn-bgp"}},
+			wantErr: "spec.servicePlugins[1].name: Forbidden: set spec.bgp to load the ovn-bgp plugin: " +
+				"it needs the VRF ids, and its removal needs the cleanup the operator runs",
+		},
+		{
+			name:    "router rejected",
+			plugins: []NeutronServicePluginSpec{{Name: "router"}},
+			wantErr: "spec.servicePlugins[0].name: Forbidden: the plugin takes the place of the OVN router " +
+				"and needs L3 agents, which this deployment does not run",
+		},
+		{
+			name:    "conntrack_helper rejected",
+			plugins: []NeutronServicePluginSpec{{Name: "conntrack_helper"}},
+			wantErr: "spec.servicePlugins[0].name: Forbidden: the plugin makes neutron load the router plugin, " +
+				"which takes the place of the OVN router and needs L3 agents, which this deployment does not run",
+		},
+		{
+			name: "aliases and a class path admitted",
+			plugins: []NeutronServicePluginSpec{
+				{Name: "firewall_v2"}, {Name: "trunk"}, {Name: "networking_vendor.plugin.VendorPlugin"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			w := &NeutronWebhook{}
+			obj := validNeutron()
+			obj.Spec.ServicePlugins = tt.plugins
+
+			_, createErr := w.ValidateCreate(context.Background(), obj)
+			_, updateErr := w.ValidateUpdate(context.Background(), validNeutron(), obj)
+			for _, err := range []error{createErr, updateErr} {
+				if tt.wantErr == "" {
+					g.Expect(err).NotTo(gomega.HaveOccurred())
+					continue
+				}
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tt.wantErr)))
+			}
+		})
+	}
+}

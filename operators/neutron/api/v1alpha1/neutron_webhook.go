@@ -35,6 +35,13 @@ const defaultMessagingCABundleKey = "ca.crt"
 // topology-spread selector check composes the API Deployment's selector from it.
 const neutronAppName = "neutron"
 
+// The [DEFAULT] service_plugins entries the operator renders itself.
+// ValidateServicePlugins refuses them in spec.servicePlugins.
+const (
+	OVNRouterServicePlugin = "ovn-router"
+	OVNBGPServicePlugin    = "ovn-bgp"
+)
+
 // DefaultUWSGIThreads is the thread count of each uWSGI worker process of the
 // Neutron API when spec.apiServer.uwsgi leaves threads unset. The defaulting
 // webhook does not write it into the resource: the reconciler resolves it at
@@ -295,6 +302,7 @@ func (w *NeutronWebhook) validate(
 	}
 
 	allErrs = append(allErrs, ValidateBGP(specPath, n.Spec.OpenStackRelease, n.Spec.BGP, n.Spec.MTU)...)
+	allErrs = append(allErrs, ValidateServicePlugins(specPath, n.Spec.ServicePlugins)...)
 
 	// The OVN control plane is what the ML2/OVN mechanism driver writes the
 	// logical network model into, so a Neutron without one has nothing to
@@ -694,6 +702,42 @@ func ValidateBGP(specPath *field.Path, openStackRelease string, bgp *NeutronBGPS
 	if mainRouter, chassisRouter := bgp.EffectiveVRFIDs(); mainRouter == chassisRouter {
 		errs = append(errs, field.Invalid(bgpPath.Child("chassisRouterVRFID"), chassisRouter,
 			"must differ from mainRouterVRFID: one VRF cannot both announce the provider routes and learn the leaf defaults"))
+	}
+	return errs
+}
+
+// ValidateServicePlugins refuses the names under specPath.servicePlugins that
+// are not the user's to declare: the two plugins the operator loads itself,
+// router, whose plugin has the type of the OVN router, and conntrack_helper,
+// which lists router in required_service_plugins, so neutron loads router with
+// it. Neutron keeps one plugin per type and the later one wins, so both would
+// replace ovn-router. The comparison is on the literal name; the class path of
+// one of the four passes, as it does in an extraConfig override of
+// service_plugins, and so does another plugin that requires router.
+//
+// The ControlPlane webhook runs it on spec.services.neutron, whose list is
+// projected onto this CR unchanged. The shape of the names and sections, the
+// item counts and the duplicates are left to the CRD schema.
+func ValidateServicePlugins(specPath *field.Path, plugins []NeutronServicePluginSpec) field.ErrorList {
+	var errs field.ErrorList
+	for i, plugin := range plugins {
+		namePath := specPath.Child("servicePlugins").Index(i).Child("name")
+		switch plugin.Name {
+		case OVNRouterServicePlugin:
+			errs = append(errs, field.Forbidden(namePath,
+				"the operator always loads the OVN router; remove the entry"))
+		case OVNBGPServicePlugin:
+			errs = append(errs, field.Forbidden(namePath, fmt.Sprintf(
+				"set %s to load the ovn-bgp plugin: it needs the VRF ids, and its removal needs the cleanup the operator runs",
+				specPath.Child("bgp"))))
+		case "router":
+			errs = append(errs, field.Forbidden(namePath,
+				"the plugin takes the place of the OVN router and needs L3 agents, which this deployment does not run"))
+		case "conntrack_helper":
+			errs = append(errs, field.Forbidden(namePath,
+				"the plugin makes neutron load the router plugin, which takes the place of the OVN router "+
+					"and needs L3 agents, which this deployment does not run"))
+		}
 	}
 	return errs
 }

@@ -15,8 +15,9 @@
 # webhook message is asserted only where the rule has no schema counterpart: the
 # cron grammar of spec.ovnDBSync.schedule, the two spec.extraConfig checks (the
 # map is preserve-unknown-fields, which CEL cannot constrain), the
-# metadata.name bound, which comes from the name of a child object, and the
-# three spec.bgp rules, which read the release or compare two blocks.
+# metadata.name bound, which comes from the name of a child object, the three
+# spec.bgp rules, which read the release or compare two blocks, and the plugin
+# names spec.servicePlugins refuses.
 #
 # The test runs in an ephemeral namespace: the fixtures reference an OVNCentral,
 # a RabbitmqCluster, a MariaDB, a Memcached and two Secrets that do not exist
@@ -400,3 +401,22 @@ spec:
             ($error != null): true
             (contains($error, 'spec.bgp.chassisRouterVRFID')): true
             (contains($error, 'must differ from mainRouterVRFID')): true
+  # A spec.servicePlugins name with a comma must be rejected by the CRD pattern.
+  - try:
+    - apply:
+        file: 35-serviceplugins-name-pattern.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.servicePlugins[0].name')): true
+            (contains($error, 'should match')): true
+  # The spec.servicePlugins name ovn-bgp must be rejected by the validating
+  # webhook (webhook-only).
+  - try:
+    - apply:
+        file: 36-serviceplugins-operator-name.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.servicePlugins[0].name')): true
+            (contains($error, 'set spec.bgp to load the ovn-bgp plugin')): true
