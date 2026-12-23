@@ -591,7 +591,9 @@ func ownedSettingWarning(owned config.OwnedKey, path *field.Path) string {
 // non-empty merged config, so an override without a tag, an unparseable tag, or
 // a release the build ships no catalog for never blocks admission. Every unknown
 // option/section becomes a field error attributed to the concrete block(s) that
-// carry it; every deprecated-but-accepted option becomes a warning.
+// carry it; every deprecated-but-accepted option becomes a warning. Neutron is
+// the exception to the fail-open: an option name its catalog does not check has
+// to have the shape of one, and without a catalog that is every name.
 func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.ErrorList) {
 	var warnings admission.Warnings
 	var errs field.ErrorList
@@ -620,7 +622,7 @@ func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.Er
 			// No plugin sections: the projection never sets spec.plugins on the
 			// child. Only the operator-owned keys are exempt.
 			ex := config.CatalogExemptions{Keys: config.KeyExemptionsFromRegistry(keystonev1alpha1.OwnedConfigKeys)}
-			w, e := attributeCatalogFindings("keystone", catalog, merged, ex,
+			w, e := attributeCatalogFindings("keystone", catalog, merged, ex, unsupportedPluginSectionHint,
 				iniBlock{cp.Spec.GlobalExtraConfig, globalPath},
 				iniBlock{ks.ExtraConfig, specPath.Child("services", "keystone", "extraConfig")})
 			warnings = append(warnings, w...)
@@ -645,7 +647,7 @@ func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.Er
 				Sections: sections,
 				Keys:     config.KeyExemptionsFromRegistry(glancev1alpha1.OwnedConfigKeys),
 			}
-			w, e := attributeCatalogFindings("glance", catalog, merged, ex,
+			w, e := attributeCatalogFindings("glance", catalog, merged, ex, unsupportedPluginSectionHint,
 				iniBlock{cp.Spec.GlobalExtraConfig, globalPath},
 				iniBlock{gl.ExtraConfig, specPath.Child("services", "glance", "extraConfig")})
 			warnings = append(warnings, w...)
@@ -666,7 +668,7 @@ func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.Er
 			// is statically registered, so the catalog enumerates all of them), which
 			// is why the exemptions are keys-only, as they are for keystone.
 			ex := config.CatalogExemptions{Keys: config.KeyExemptionsFromRegistry(placementv1alpha1.OwnedConfigKeys)}
-			w, e := attributeCatalogFindings("placement", catalog, merged, ex,
+			w, e := attributeCatalogFindings("placement", catalog, merged, ex, unsupportedPluginSectionHint,
 				iniBlock{cp.Spec.GlobalExtraConfig, globalPath},
 				iniBlock{pl.ExtraConfig, specPath.Child("services", "placement", "extraConfig")})
 			warnings = append(warnings, w...)
@@ -687,7 +689,7 @@ func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.Er
 				Sections: barbicanExemptSections(merged),
 				Keys:     config.KeyExemptionsFromRegistry(barbicanv1alpha1.OwnedConfigKeys),
 			}
-			w, e := attributeCatalogFindings("barbican", catalog, merged, ex,
+			w, e := attributeCatalogFindings("barbican", catalog, merged, ex, unsupportedPluginSectionHint,
 				iniBlock{cp.Spec.GlobalExtraConfig, globalPath},
 				iniBlock{bn.ExtraConfig, specPath.Child("services", "barbican", "extraConfig")})
 			warnings = append(warnings, w...)
@@ -698,21 +700,32 @@ func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.Er
 	// --- Neutron ----------------------------------------------------------
 	if nn := cp.Spec.Services.Neutron; nn != nil {
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, nn.ExtraConfig)
+		neutronPath := specPath.Child("services", "neutron", "extraConfig")
+		pluginSections := neutronv1alpha1.ServicePluginSections(nn.ServicePlugins)
+		// The child's webhook refuses the same names, so an admitted one would fail
+		// the projection on every pass.
+		errs = append(errs, neutronv1alpha1.ValidateUncheckedOptionNames(
+			globalPath, cp.Spec.OpenStackRelease, cp.Spec.GlobalExtraConfig, pluginSections)...)
+		errs = append(errs, neutronv1alpha1.ValidateUncheckedOptionNames(
+			neutronPath, cp.Spec.OpenStackRelease, nn.ExtraConfig, pluginSections)...)
 		catalog, ok := neutronv1alpha1.OptionCatalogForRelease(cp.Spec.OpenStackRelease)
 		if !ok {
 			if w := failOpenCatalogWarning("neutron", "spec.openStackRelease", cp.Spec.OpenStackRelease, merged); w != "" {
 				warnings = append(warnings, w)
 			}
 		} else {
-			// No exempt sections: the neutron catalog is the flat union of the
-			// neutron.conf, ml2_conf.ini and neutron_ovn_metadata_agent.ini generator
-			// files, so it already enumerates every section the child configures,
-			// which is why the exemptions are keys-only, as they are for keystone and
-			// placement.
-			ex := config.CatalogExemptions{Keys: config.KeyExemptionsFromRegistry(neutronv1alpha1.OwnedConfigKeys)}
-			w, e := attributeCatalogFindings("neutron", catalog, merged, ex,
+			// The neutron catalog is the flat union of the neutron.conf, ml2_conf.ini
+			// and neutron_ovn_metadata_agent.ini generator files. The sections of the
+			// declared service plugins are not in it, or not with the options the
+			// plugin adds, so they are skipped whole, as the child's webhook skips
+			// them.
+			ex := config.CatalogExemptions{
+				Sections: pluginSections,
+				Keys:     config.KeyExemptionsFromRegistry(neutronv1alpha1.OwnedConfigKeys),
+			}
+			w, e := attributeCatalogFindings("neutron", catalog, merged, ex, neutronPluginSectionHint,
 				iniBlock{cp.Spec.GlobalExtraConfig, globalPath},
-				iniBlock{nn.ExtraConfig, specPath.Child("services", "neutron", "extraConfig")})
+				iniBlock{nn.ExtraConfig, neutronPath})
 			warnings = append(warnings, w...)
 			errs = append(errs, e...)
 		}
@@ -733,7 +746,7 @@ func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.Er
 			// A section named after a declared backend is reported as unknown, which
 			// is what the cinder child's own catalog check does with it too.
 			ex := config.CatalogExemptions{Keys: config.KeyExemptionsFromRegistry(cinderv1alpha1.OwnedConfigKeys)}
-			w, e := attributeCatalogFindings("cinder", catalog, merged, ex,
+			w, e := attributeCatalogFindings("cinder", catalog, merged, ex, unsupportedPluginSectionHint,
 				iniBlock{cp.Spec.GlobalExtraConfig, globalPath},
 				iniBlock{cd.ExtraConfig, specPath.Child("services", "cinder", "extraConfig")})
 			warnings = append(warnings, w...)
@@ -753,9 +766,9 @@ func validateExtraConfigCatalogs(cp *ControlPlane) (admission.Warnings, field.Er
 			// No exempt sections: the nova catalog covers the namespaces nova's own
 			// generator config registers, so it already enumerates every section the
 			// child configures, which is why the exemptions are keys-only, as they
-			// are for keystone, placement, neutron and cinder.
+			// are for keystone, placement and cinder.
 			ex := config.CatalogExemptions{Keys: config.KeyExemptionsFromRegistry(novav1alpha1.OwnedConfigKeys)}
-			w, e := attributeCatalogFindings("nova", catalog, merged, ex,
+			w, e := attributeCatalogFindings("nova", catalog, merged, ex, unsupportedPluginSectionHint,
 				iniBlock{cp.Spec.GlobalExtraConfig, globalPath},
 				iniBlock{nv.ExtraConfig, specPath.Child("services", "nova", "extraConfig")})
 			warnings = append(warnings, w...)
@@ -805,11 +818,20 @@ func failOpenCatalogWarning(svc, releaseField, tag string, merged map[string]map
 		svc, fmt.Sprintf("%d.%d", rel.Year, rel.Minor))
 }
 
+// The two hints attributeCatalogFindings appends to the error of an unknown
+// section. Neutron alone has a field that declares the sections of a plugin.
+const (
+	unsupportedPluginSectionHint = "(plugin-registered sections are not configurable through the ControlPlane)"
+	neutronPluginSectionHint     = "(a section a service plugin registers must be listed in " +
+		"spec.services.neutron.servicePlugins[].configSections)"
+)
+
 // attributeCatalogFindings runs the unknown-option scan ONCE on the merged map,
 // then attributes each finding to every block that carries it — anchoring the
 // field error/warning at the real leaf. A pair present in both the global and
-// the per-service block yields one error per block.
-func attributeCatalogFindings(svc string, catalog *config.OptionCatalog, merged map[string]map[string]string, ex config.CatalogExemptions, blocks ...iniBlock) (admission.Warnings, field.ErrorList) {
+// the per-service block yields one error per block. sectionHint ends the error
+// of an unknown section.
+func attributeCatalogFindings(svc string, catalog *config.OptionCatalog, merged map[string]map[string]string, ex config.CatalogExemptions, sectionHint string, blocks ...iniBlock) (admission.Warnings, field.ErrorList) {
 	unknown, deprecated := catalog.FindUnknownOptions(merged, ex)
 	base := catalog.Release
 
@@ -822,8 +844,7 @@ func attributeCatalogFindings(svc string, catalog *config.OptionCatalog, merged 
 			fldPath := b.path.Key(u.Section).Key(u.Key)
 			if u.SectionUnknown {
 				errs = append(errs, field.Invalid(fldPath, u.Key,
-					fmt.Sprintf("no such section in the %s %s option catalog "+
-						"(plugin-registered sections are not configurable through the ControlPlane)", svc, base)))
+					fmt.Sprintf("no such section in the %s %s option catalog %s", svc, base, sectionHint)))
 				continue
 			}
 			errs = append(errs, field.Invalid(fldPath, u.Key,
@@ -856,10 +877,11 @@ func attributeCatalogFindings(svc string, catalog *config.OptionCatalog, merged 
 // controlPlaneExtraConfigCatalogInputsChanged reports whether anything the
 // option-catalog check (Family B) depends on differs between oldObj and newObj:
 // the global INI block, any per-service INI block (its presence and its
-// extraConfig), the release, or the Keystone image override that selects the
-// Keystone catalog. ValidateUpdate gates the catalog re-validation on this so a
-// CR whose extraConfig went stale-invalid is not rejected by an otherwise-
-// unrelated update. It mirrors the keystone child's extraConfigCatalogInputsChanged.
+// extraConfig), the release, the Keystone image override that selects the
+// Keystone catalog, or the set of sections the Neutron service plugins declare.
+// ValidateUpdate gates the catalog re-validation on this so a CR whose
+// extraConfig went stale-invalid is not rejected by an otherwise-unrelated
+// update. It mirrors the keystone child's extraConfigCatalogInputsChanged.
 func controlPlaneExtraConfigCatalogInputsChanged(oldObj, newObj *ControlPlane) bool {
 	if !reflect.DeepEqual(oldObj.Spec.GlobalExtraConfig, newObj.Spec.GlobalExtraConfig) {
 		return true
@@ -917,6 +939,10 @@ func controlPlaneExtraConfigCatalogInputsChanged(oldObj, newObj *ControlPlane) b
 	}
 	if oldNn != nil && newNn != nil {
 		if !reflect.DeepEqual(oldNn.ExtraConfig, newNn.ExtraConfig) {
+			return true
+		}
+		if !reflect.DeepEqual(neutronv1alpha1.ServicePluginSections(oldNn.ServicePlugins),
+			neutronv1alpha1.ServicePluginSections(newNn.ServicePlugins)) {
 			return true
 		}
 	}

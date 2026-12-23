@@ -11,6 +11,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
 
 // TestMergedExtraConfig_PerServiceWinsPerKey verifies the merge semantics: a key
@@ -441,11 +442,118 @@ func TestValidateCreate_AcceptsEmptyNeutronExtraConfig(t *testing.T) {
 	}
 }
 
+// TestValidateCreate_NeutronServicePluginSections covers a section a service
+// plugin registers. services.neutron.extraConfig takes it once
+// services.neutron.servicePlugins declares it, and the refusal of an undeclared
+// one names that field. globalExtraConfig reaches every declared service, so
+// Keystone's catalog still refuses the declared section there, with its own
+// message. A name oslo.config reads as another option is refused in a declared
+// section of either block, and in every section of a release without a catalog.
+func TestValidateCreate_NeutronServicePluginSections(t *testing.T) {
+	firewallRules := map[string]map[string]string{"default_fwg_rules": {"ingress_action": "deny"}}
+	declared := []neutronv1alpha1.NeutronServicePluginSpec{
+		{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules"}},
+	}
+	paddedKey := map[string]map[string]string{"DEFAULT": {"auth_strategy ": "noauth"}}
+	declaredDefault := []neutronv1alpha1.NeutronServicePluginSpec{
+		{Name: "vendor", ConfigSections: []string{"DEFAULT"}},
+	}
+
+	for _, tc := range []struct {
+		name    string
+		release string // empty: the release of neutronControlPlane
+		plugins []neutronv1alpha1.NeutronServicePluginSpec
+		global  map[string]map[string]string
+		neutron map[string]map[string]string
+		wantErr string // empty: the object must be admitted
+		notErr  string
+	}{
+		{name: "declared", plugins: declared, neutron: firewallRules},
+		{
+			name:    "undeclared",
+			plugins: []neutronv1alpha1.NeutronServicePluginSpec{{Name: "firewall_v2"}},
+			neutron: firewallRules,
+			wantErr: "spec.services.neutron.extraConfig[default_fwg_rules][ingress_action]: Invalid value: \"ingress_action\": " +
+				"no such section in the neutron 2026.1 option catalog (a section a service plugin registers must be listed in " +
+				"spec.services.neutron.servicePlugins[].configSections)",
+		},
+		{
+			name:    "declared, in globalExtraConfig",
+			plugins: declared,
+			global:  firewallRules,
+			wantErr: "spec.globalExtraConfig[default_fwg_rules][ingress_action]: Invalid value: \"ingress_action\": " +
+				"no such section in the keystone 2026.1 option catalog " +
+				"(plugin-registered sections are not configurable through the ControlPlane)",
+			notErr: "in the neutron 2026.1 option catalog",
+		},
+		{
+			name:    "Rejected key with a trailing space",
+			plugins: declaredDefault,
+			neutron: paddedKey,
+			wantErr: "spec.services.neutron.extraConfig[DEFAULT][auth_strategy ]: Invalid value: \"auth_strategy \": " +
+				"an option name that no option catalog checks must match",
+		},
+		{
+			name:    "Rejected key with a trailing space, in globalExtraConfig",
+			plugins: declaredDefault,
+			global:  paddedKey,
+			wantErr: "spec.globalExtraConfig[DEFAULT][auth_strategy ]: Invalid value: \"auth_strategy \": " +
+				"an option name that no option catalog checks must match",
+		},
+		{
+			name:    "Rejected key with a trailing space in an undeclared section beside a release without a catalog",
+			release: "2027.1",
+			neutron: paddedKey,
+			wantErr: "spec.services.neutron.extraConfig[DEFAULT][auth_strategy ]: Invalid value: \"auth_strategy \": " +
+				"an option name that no option catalog checks must match",
+		},
+		{
+			name: "Rejected key with a trailing space in an undeclared section beside a release without a catalog, " +
+				"in globalExtraConfig",
+			release: "2027.1",
+			global:  paddedKey,
+			wantErr: "spec.globalExtraConfig[DEFAULT][auth_strategy ]: Invalid value: \"auth_strategy \": " +
+				"an option name that no option catalog checks must match",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := neutronControlPlane()
+			if tc.release != "" {
+				cp.Spec.OpenStackRelease = tc.release
+			}
+			cp.Spec.GlobalExtraConfig = tc.global
+			cp.Spec.Services.Neutron.ServicePlugins = tc.plugins
+			cp.Spec.Services.Neutron.ExtraConfig = tc.neutron
+
+			_, err := (&ControlPlaneWebhook{}).ValidateCreate(context.Background(), cp)
+			if tc.wantErr == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(MatchError(ContainSubstring(tc.wantErr)))
+			if tc.notErr != "" {
+				g.Expect(err).NotTo(MatchError(ContainSubstring(tc.notErr)))
+			}
+		})
+	}
+}
+
 // TestControlPlaneExtraConfigCatalogInputsChanged_Neutron pins the update gate
 // for the neutron leg: the catalog family re-runs when the neutron block is
-// added, dropped, or edited, and stays gated off for an update that leaves it
-// alone.
+// added, dropped, or edited, or when the set of declared plugin sections
+// changes, and stays gated off for an update that leaves them alone. The names
+// of the plugins and the order of the entries are no input of the check.
 func TestControlPlaneExtraConfigCatalogInputsChanged_Neutron(t *testing.T) {
+	withPlugins := func(plugins ...neutronv1alpha1.NeutronServicePluginSpec) *ControlPlane {
+		cp := neutronControlPlane()
+		cp.Spec.Services.Neutron.ServicePlugins = plugins
+		return cp
+	}
+	firewall := neutronv1alpha1.NeutronServicePluginSpec{
+		Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules", "quotas"},
+	}
+	trunk := neutronv1alpha1.NeutronServicePluginSpec{Name: "trunk"}
 	withoutNeutron := func() *ControlPlane {
 		cp := neutronControlPlane()
 		cp.Spec.Services.Neutron = nil
@@ -480,6 +588,40 @@ func TestControlPlaneExtraConfigCatalogInputsChanged_Neutron(t *testing.T) {
 			oldCP:    withExtraConfig(map[string]map[string]string{"DEFAULT": {"debug": "false"}}),
 			newCP:    withExtraConfig(map[string]map[string]string{"DEFAULT": {"debug": "true"}}),
 			expected: true,
+		},
+		{
+			name:     "a plugin declares sections",
+			oldCP:    neutronControlPlane(),
+			newCP:    withPlugins(firewall),
+			expected: true,
+		},
+		{
+			name:     "a declaration loses its sections",
+			oldCP:    withPlugins(firewall),
+			newCP:    withPlugins(neutronv1alpha1.NeutronServicePluginSpec{Name: "firewall_v2"}),
+			expected: true,
+		},
+		{
+			name:     "a plugin without sections joins",
+			oldCP:    withPlugins(firewall),
+			newCP:    withPlugins(firewall, trunk),
+			expected: false,
+		},
+		{
+			name:  "a plugin changes its name and keeps its sections",
+			oldCP: withPlugins(firewall),
+			newCP: withPlugins(neutronv1alpha1.NeutronServicePluginSpec{
+				Name: "vendor_firewall", ConfigSections: []string{"default_fwg_rules", "quotas"},
+			}),
+			expected: false,
+		},
+		{
+			name:  "plugins and sections change their order",
+			oldCP: withPlugins(firewall, trunk),
+			newCP: withPlugins(trunk, neutronv1alpha1.NeutronServicePluginSpec{
+				Name: "firewall_v2", ConfigSections: []string{"quotas", "default_fwg_rules"},
+			}),
+			expected: false,
 		},
 		{
 			name:  "an unrelated neutron edit leaves the gate closed",
