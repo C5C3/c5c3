@@ -514,3 +514,25 @@ func EffectiveLogging(spec *LoggingSpec) LoggingSpec {
 	out.Default()
 	return out
 }
+
+// ErrorTrackingSpec sends the errors of a service's workloads to a
+// Sentry-compatible backend. Without the block nothing is sent.
+type ErrorTrackingSpec struct {
+	// DSNSecretRef names the Secret that holds the DSN. Key defaults to "dsn".
+	DSNSecretRef SecretRefSpec `json:"dsnSecretRef"`
+
+	// Environment is the environment of every event: 1 to 64 characters without
+	// whitespace and "/". When omitted, the SDK sends its default, "production".
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[^\s/]{1,64}$`
+	Environment string `json:"environment,omitempty"`
+
+	// IgnoreLoggers lists logger names whose records of level ERROR and above
+	// are not sent. An entry is a name or an fnmatch pattern and is matched
+	// against the full logger name, case included: "keystone.common" covers
+	// that logger alone, "keystone.common.*" covers its children.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_.*?\[\]!-]{1,255}$`
+	IgnoreLoggers []string `json:"ignoreLoggers,omitempty"`
+}
