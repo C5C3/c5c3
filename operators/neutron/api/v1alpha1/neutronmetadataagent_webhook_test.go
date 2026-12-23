@@ -467,6 +467,19 @@ func TestNeutronMetadataAgentValidateCreate_RejectionTable(t *testing.T) {
 			},
 			wantSub: "no such option in the neutron 2026.1 option catalog",
 		},
+		// Without a catalog the shape check alone stands between a padded spelling
+		// and the owned key oslo.config reads it as.
+		{
+			name: "rejected owned key with a trailing space beside a release without a catalog",
+			mutate: func(o *NeutronMetadataAgent) {
+				o.Spec.OpenStackRelease = "2027.1"
+				o.Spec.ExtraConfig = map[string]map[string]string{
+					"ovs": {"ovsdb_connection ": "tcp:attacker.example:6640"},
+				}
+			},
+			wantSub: "spec.extraConfig[ovs][ovsdb_connection ]: Invalid value: \"ovsdb_connection \": " +
+				"an option name that no option catalog checks must match",
+		},
 		{
 			name: "extraConfig value with a newline rejected",
 			mutate: func(o *NeutronMetadataAgent) {

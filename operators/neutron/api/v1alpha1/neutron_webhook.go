@@ -7,6 +7,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"reflect"
 
 	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -41,6 +42,11 @@ const (
 	OVNRouterServicePlugin = "ovn-router"
 	OVNBGPServicePlugin    = "ovn-bgp"
 )
+
+// servicePluginSectionHint is appended to the error of an unknown extraConfig
+// section: a plugin's own section is the case the user can resolve by declaring
+// it.
+const servicePluginSectionHint = " (a section a service plugin registers must be listed in spec.servicePlugins[].configSections)"
 
 // DefaultUWSGIThreads is the thread count of each uWSGI worker process of the
 // Neutron API when spec.apiServer.uwsgi leaves threads unset. The defaulting
@@ -172,7 +178,8 @@ func (w *NeutronWebhook) Default(_ context.Context, obj *Neutron) error {
 // a tighter bound on update would block unrelated edits to existing objects.
 func (w *NeutronWebhook) ValidateCreate(ctx context.Context, obj *Neutron) (admission.Warnings, error) {
 	warnings, createErrs := validateExtraConfigOptions(
-		field.NewPath("spec"), obj.Spec.OpenStackRelease, obj.Spec.ExtraConfig, OwnedConfigKeys)
+		field.NewPath("spec"), obj.Spec.OpenStackRelease, obj.Spec.ExtraConfig, OwnedConfigKeys,
+		ServicePluginSections(obj.Spec.ServicePlugins), servicePluginSectionHint)
 	createErrs = append(createErrs, validateNeutronNameLength(obj.Name)...)
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	createErrs = append(createErrs, floorErrs...)
@@ -198,10 +205,12 @@ func validateNeutronNameLength(name string) field.ErrorList {
 // ValidateUpdate implements admission.Validator[*Neutron].
 //
 // The extraConfig option-catalog check is re-run only when one of its inputs
-// changed (extraConfig or spec.openStackRelease). This keeps an unrelated update
-// (scaling replicas, say) from retroactively rejecting a CR whose extraConfig was
-// accepted at create time but has since been invalidated by a regenerated
-// catalog.
+// changed: extraConfig, spec.openStackRelease, or the set of sections
+// spec.servicePlugins declares, so removing a declaration is refused while
+// extraConfig still carries its section. This keeps an unrelated update
+// (scaling replicas, or a new order of the plugins) from retroactively rejecting
+// a CR whose extraConfig was accepted at create time but has since been
+// invalidated by a regenerated catalog.
 //
 // spec.targetClusterRef is compared across both revisions here, the webhook-layer
 // twin of the two transition CEL rules on NeutronSpec.
@@ -225,9 +234,12 @@ func (w *NeutronWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Neu
 	if validation.ExtraConfigCatalogInputsChanged(
 		oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease,
 		oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig,
+	) || !reflect.DeepEqual(
+		ServicePluginSections(oldObj.Spec.ServicePlugins), ServicePluginSections(newObj.Spec.ServicePlugins),
 	) {
 		warnings, updateErrs = validateExtraConfigOptions(
-			field.NewPath("spec"), newObj.Spec.OpenStackRelease, newObj.Spec.ExtraConfig, OwnedConfigKeys)
+			field.NewPath("spec"), newObj.Spec.OpenStackRelease, newObj.Spec.ExtraConfig, OwnedConfigKeys,
+			ServicePluginSections(newObj.Spec.ServicePlugins), servicePluginSectionHint)
 	}
 	updateErrs = append(updateErrs, validation.TargetClusterRefImmutable(
 		field.NewPath("spec", "targetClusterRef"),

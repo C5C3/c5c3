@@ -6,6 +6,7 @@ package v1alpha1
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -1204,6 +1205,7 @@ func TestNeutronValidate_ExtraConfigFailsOpenWithoutCatalog(t *testing.T) {
 	tests := []struct {
 		name    string
 		release string
+		plugins []NeutronServicePluginSpec
 		wantSub string
 	}{
 		{
@@ -1216,6 +1218,12 @@ func TestNeutronValidate_ExtraConfigFailsOpenWithoutCatalog(t *testing.T) {
 			release: "2027.1",
 			wantSub: `no catalog for release "2027.1" is embedded in this operator build`,
 		},
+		{
+			name:    "release with no embedded catalog beside a declared plugin",
+			release: "2027.1",
+			plugins: []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules"}}},
+			wantSub: `no catalog for release "2027.1" is embedded in this operator build`,
+		},
 	}
 
 	for _, tc := range tests {
@@ -1225,10 +1233,13 @@ func TestNeutronValidate_ExtraConfigFailsOpenWithoutCatalog(t *testing.T) {
 
 			obj := validNeutron()
 			obj.Spec.OpenStackRelease = tc.release
-			// An option no catalog carries: with a catalog resolved this would be a
-			// rejection, so the acceptance below is attributable to the fail-open path.
+			obj.Spec.ServicePlugins = tc.plugins
+			// An option and a section no catalog carries: with a catalog resolved both
+			// would be a rejection, so the acceptance below is attributable to the
+			// fail-open path.
 			obj.Spec.ExtraConfig = map[string]map[string]string{
-				"ml2": {"not_an_option": "x"},
+				"ml2":           {"not_an_option": "x"},
+				"not_a_section": {"host": "example.com"},
 			}
 
 			warnings, err := w.ValidateCreate(context.Background(), obj)
@@ -1264,6 +1275,200 @@ func TestNeutronValidateUpdate_ExtraConfigCatalogGate(t *testing.T) {
 	_, err = w.ValidateUpdate(context.Background(), stale, edited)
 	g.Expect(err).To(gomega.HaveOccurred())
 	g.Expect(err.Error()).To(gomega.ContainSubstring("no such option in the neutron 2026.1 option catalog"))
+
+	// The set of declared sections is an input too: a removed declaration is
+	// refused while extraConfig keeps its section.
+	declared := validNeutron()
+	declared.Spec.ServicePlugins = []NeutronServicePluginSpec{
+		{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules"}},
+	}
+	declared.Spec.ExtraConfig = map[string]map[string]string{
+		"default_fwg_rules": {"ingress_action": "deny"},
+	}
+	undeclared := declared.DeepCopy()
+	undeclared.Spec.ServicePlugins = nil
+	_, err = w.ValidateUpdate(context.Background(), declared, undeclared)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
+		"spec.extraConfig[default_fwg_rules][ingress_action]")))
+
+	undeclared.Spec.ExtraConfig = nil
+	_, err = w.ValidateUpdate(context.Background(), declared, undeclared)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+
+	// The order of the plugins and of their sections is no input: a reorder
+	// leaves the stale extraConfig unchecked.
+	ordered := stale.DeepCopy()
+	ordered.Spec.ServicePlugins = []NeutronServicePluginSpec{
+		{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules", "quotas"}},
+		{Name: "trunk"},
+	}
+	reordered := stale.DeepCopy()
+	reordered.Spec.ServicePlugins = []NeutronServicePluginSpec{
+		{Name: "trunk"},
+		{Name: "firewall_v2", ConfigSections: []string{"quotas", "default_fwg_rules"}},
+	}
+	_, err = w.ValidateUpdate(context.Background(), ordered, reordered)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+}
+
+// TestServicePluginSections covers the union both webhooks exempt from the
+// option check. Nil and empty input give an empty map that is not nil, so
+// reflect.DeepEqual sees no difference between the two.
+func TestServicePluginSections(t *testing.T) {
+	tests := []struct {
+		name    string
+		plugins []NeutronServicePluginSpec
+		want    map[string]struct{}
+	}{
+		{name: "nil list", want: map[string]struct{}{}},
+		{name: "empty list", plugins: []NeutronServicePluginSpec{}, want: map[string]struct{}{}},
+		{name: "entry without sections", plugins: []NeutronServicePluginSpec{{Name: "trunk"}}, want: map[string]struct{}{}},
+		{
+			name: "sections of several entries are merged",
+			plugins: []NeutronServicePluginSpec{
+				{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules", "quotas"}},
+				{Name: "trunk"},
+				{Name: "vendor", ConfigSections: []string{"quotas", "vendor"}},
+			},
+			want: map[string]struct{}{"default_fwg_rules": {}, "quotas": {}, "vendor": {}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			g.Expect(ServicePluginSections(tt.plugins)).To(gomega.Equal(tt.want))
+		})
+	}
+}
+
+// TestValidateUncheckedOptionNames covers the names refused in a declared
+// section, and in every section of a release without a catalog: oslo.config reads
+// each of them as another option or as no option at all. A section that is not
+// declared is left to the option check of a release with a catalog.
+func TestValidateUncheckedOptionNames(t *testing.T) {
+	path := field.NewPath("spec", "extraConfig")
+	declared := map[string]struct{}{"DEFAULT": {}, "absent": {}}
+
+	for _, key := range []string{
+		"auth_strategy ", " auth_strategy", "auth_strategy\t", "auth_strategy\x1f", "auth_strategy\u00a0",
+		"auth_strategy:x", "auth_strategy=x", "[x", "#x", ";x",
+	} {
+		t.Run(fmt.Sprintf("refused %q", key), func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			extraConfig := map[string]map[string]string{"DEFAULT": {key: "noauth"}}
+
+			for _, errs := range []field.ErrorList{
+				ValidateUncheckedOptionNames(path, "2026.1", extraConfig, declared),
+				ValidateUncheckedOptionNames(path, "2027.1", extraConfig, declared),
+				ValidateUncheckedOptionNames(path, "2027.1", extraConfig, nil),
+			} {
+				g.Expect(errs).To(gomega.HaveLen(1))
+				g.Expect(errs[0].Type).To(gomega.Equal(field.ErrorTypeInvalid))
+				g.Expect(errs[0].Field).To(gomega.Equal(path.Key("DEFAULT").Key(key).String()))
+			}
+
+			g.Expect(ValidateUncheckedOptionNames(path, "2026.1", extraConfig, nil)).To(gomega.BeEmpty())
+		})
+	}
+
+	t.Run("admitted", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		extraConfig := map[string]map[string]string{
+			"DEFAULT": {"ingress_action": "deny", "host-1.example.com": "1/1", "_private": "x", "3par_url": "x"},
+		}
+		g.Expect(ValidateUncheckedOptionNames(path, "2026.1", extraConfig, declared)).To(gomega.BeEmpty())
+		g.Expect(ValidateUncheckedOptionNames(path, "2027.1", extraConfig, nil)).To(gomega.BeEmpty())
+	})
+}
+
+// TestNeutronValidate_ServicePluginConfigSections covers what a declared section
+// admits in spec.extraConfig: a section the catalog lacks, and an option the
+// plugin adds to a section the catalog knows. An undeclared section is refused
+// with the field to declare it in, and a declaration opens no Rejected key and
+// no name oslo.config reads as another option, with or without a catalog.
+func TestNeutronValidate_ServicePluginConfigSections(t *testing.T) {
+	const undeclaredErr = "spec.extraConfig[default_fwg_rules][ingress_action]: Invalid value: \"ingress_action\": " +
+		"no such section in the neutron 2026.1 option catalog " +
+		"(a section a service plugin registers must be listed in spec.servicePlugins[].configSections)"
+	firewallRules := map[string]map[string]string{"default_fwg_rules": {"ingress_action": "deny"}}
+
+	tests := []struct {
+		name        string
+		release     string // empty: the release of validNeutron
+		plugins     []NeutronServicePluginSpec
+		extraConfig map[string]map[string]string
+		wantErr     string // empty: the object must be admitted
+	}{
+		{
+			name:        "declared section the catalog lacks",
+			plugins:     []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules"}}},
+			extraConfig: firewallRules,
+		},
+		{
+			name:        "plugin option in a declared section the catalog knows",
+			plugins:     []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: []string{"quotas"}}},
+			extraConfig: map[string]map[string]string{"quotas": {"quota_firewall_group": "10"}},
+		},
+		{
+			name:        "plugin option in an undeclared section the catalog knows",
+			plugins:     []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules"}}},
+			extraConfig: map[string]map[string]string{"quotas": {"quota_firewall_group": "10"}},
+			wantErr:     "spec.extraConfig[quotas][quota_firewall_group]",
+		},
+		{name: "absent list", extraConfig: firewallRules, wantErr: undeclaredErr},
+		{name: "empty list", plugins: []NeutronServicePluginSpec{}, extraConfig: firewallRules, wantErr: undeclaredErr},
+		{
+			name:        "entry without sections",
+			plugins:     []NeutronServicePluginSpec{{Name: "firewall_v2"}},
+			extraConfig: firewallRules,
+			wantErr:     undeclaredErr,
+		},
+		{
+			name:        "Rejected key in a declared section",
+			plugins:     []NeutronServicePluginSpec{{Name: "vendor", ConfigSections: []string{"ovn"}}},
+			extraConfig: map[string]map[string]string{"ovn": {"ovn_nb_connection": "tcp:192.0.2.1:6641"}},
+			wantErr:     "ovn_nb_connection is managed via spec.ovn.centralRef",
+		},
+		{
+			name:        "Rejected key with a trailing space in a declared section",
+			plugins:     []NeutronServicePluginSpec{{Name: "vendor", ConfigSections: []string{"DEFAULT"}}},
+			extraConfig: map[string]map[string]string{"DEFAULT": {"auth_strategy ": "noauth"}},
+			wantErr: "spec.extraConfig[DEFAULT][auth_strategy ]: Invalid value: \"auth_strategy \": " +
+				"an option name that no option catalog checks must match",
+		},
+		{
+			name:        "Rejected key with a trailing space beside a release without a catalog",
+			release:     "2027.1",
+			plugins:     []NeutronServicePluginSpec{{Name: "vendor", ConfigSections: []string{"DEFAULT"}}},
+			extraConfig: map[string]map[string]string{"DEFAULT": {"auth_strategy ": "noauth"}},
+			wantErr:     "spec.extraConfig[DEFAULT][auth_strategy ]",
+		},
+		{
+			name:        "Rejected key with a trailing space in an undeclared section beside a release without a catalog",
+			release:     "2027.1",
+			extraConfig: map[string]map[string]string{"DEFAULT": {"auth_strategy ": "noauth"}},
+			wantErr: "spec.extraConfig[DEFAULT][auth_strategy ]: Invalid value: \"auth_strategy \": " +
+				"an option name that no option catalog checks must match",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validNeutron()
+			if tt.release != "" {
+				obj.Spec.OpenStackRelease = tt.release
+			}
+			obj.Spec.ServicePlugins = tt.plugins
+			obj.Spec.ExtraConfig = tt.extraConfig
+
+			_, err := (&NeutronWebhook{}).ValidateCreate(context.Background(), obj)
+			if tt.wantErr == "" {
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				return
+			}
+			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tt.wantErr)))
+		})
+	}
 }
 
 // TestNeutronValidateUpdate_CarriedRejectedKeyStaysUpdatable covers a Rejected
