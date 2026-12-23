@@ -333,9 +333,65 @@ kubectl apply -f tests/e2e-brownfield-kolla/07-controlplane-kolla-attach.yaml
 The operator checks the schema, the credentials and the cache. Wait for
 `AdoptionReady` with status `True` and reason `AttachValidated`.
 
+#### Run the managed Keystone in another namespace or cluster
+
+The managed Keystone runs in the namespace of the ControlPlane unless this step
+places it elsewhere. Choose the place now, since admission rejects the choice
+after step 5. Add a `namespace` to the manifests of this step and of step 5, and
+a `targetClusterRef` to run it on a
+[registered cluster](../../reference/target-clusters.md):
+
+```yaml
+services:
+  keystone:
+    namespace:
+      name: kolla-identity
+      lifecycle: Managed
+    targetClusterRef:
+      name: edge-1
+```
+
+The operator creates the namespace, on both clusters when you name one, and then
+waits with reason `AttachInputsMissing` for the Secrets of this step. Create
+`kolla-fernet-keys`, `kolla-keystone-db` and, when you have it,
+`kolla-credential-keys` there in place of `brownfield-kolla`. Create
+`kolla-admin-password` there as a second copy and keep the one of step 3, because
+the operator copies no password. The place needs a network path to MariaDB and
+Memcached, which the check proves.
+
+The check, the managed Keystone and the database move of step 9 reach the
+MariaDB of Kolla-Ansible without TLS. With a `targetClusterRef` the contents of
+the Keystone database, password hashes included, cross the network between the
+two clusters unencrypted. Choose a target cluster only when you trust that
+network or encrypt it.
+
+The later steps change in these points:
+
+- With a `targetClusterRef`, step 5 also adds an https
+  `services.keystone.publicEndpoint` or a `gateway`, since K-ORC reaches the
+  Keystone from the management cluster.
+- The policy ConfigMap of step 5, the NodePort Service of step 6, the Jobs whose
+  logs steps 7 and 9 read, the Secret `kolla-move-admin` of step 9, and the
+  managed MariaDB and Memcached are in `kolla-identity` on that cluster. The Keystone resource that step 10 reads
+  is in `kolla-identity` too, always on the cluster of the ControlPlane. The
+  commands on the ControlPlane stay as they are.
+- `setup-database-tenant.sh` in step 9 takes the same arguments and finds the
+  namespace itself. It reads the MariaDB with your current `kubectl` context, so
+  it finds none on another cluster. Set
+  `spec.infrastructure.database.credentialsMode` to `Static` for that case, as
+  [Credential modes](../../reference/c5c3/controlplane-crd.md#credential-modes)
+  describes.
+
+The nightly suite does not cover this variant. Block 11 of the
+[External Keystone suite](../../reference/testing/controlplane-e2e-tests.md#external-keystone)
+runs a takeover with a namespace of its own. See
+[Placing an adopted Keystone](../../reference/c5c3/controlplane-crd.md#placing-an-adopted-keystone)
+for the rules.
+
 **Way back.** Apply `02-controlplane-kolla.yaml` again, which removes the attach.
-Then start the rotation of Kolla-Ansible on every controller with
-`systemctl enable --now kolla-keystone_fernet-container.service`.
+A `namespace` with the lifecycle `Managed` goes with it, **and so do the Secrets
+you created there**. Then start the rotation of Kolla-Ansible on every controller
+with `systemctl enable --now kolla-keystone_fernet-container.service`.
 
 ### 5. Switch to Managed
 
