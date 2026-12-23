@@ -1546,6 +1546,115 @@ test_error_tracking() {
     --job "barbican-manage db upgrade --db-url sqlite:////nonexistent/x.db"
 }
 
+# --- Test 23: an order whose task cannot load it fails its request ---
+test_order_load_failure_answered_patch_applied() {
+  echo "Test: an order whose task cannot load it fails its request and leaves no row"
+  # Proves both build paths applied
+  # patches/barbican/2026.1/0015-do-not-accept-an-order-whose-task-cannot-load-it.patch
+  # and patches/barbican/2026.2/0014-do-not-accept-an-order-whose-task-cannot-load-it.patch
+  # (#2099). Without a queue Barbican runs the task of an order inside its
+  # request. Upstream commits the order first, drops the error of a task that
+  # cannot load it, and answers 202 for an order that stays PENDING. The
+  # requests go to the WSGI application over an in-memory database, as in
+  # Test 16, with IS_SERVER_SIDE set to False as main_app does. The bare image
+  # has no key encryption key, so the test sets the one of
+  # barbican/tests/utils.py. An order whose load raises DBConnectionError must
+  # answer 503, one whose load raises ValueError 500 without the text of the
+  # exception, and neither may leave a row. The order without a fault must
+  # answer 202, be ACTIVE and be the only one GET /orders lists. An unpatched
+  # image exits 1 with one line per failed check, below the tracebacks that
+  # Barbican logs, and stderr is echoed on failure.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c \
+    'import json
+import sys
+from unittest import mock
+
+from oslo_db import exception as db_exc
+import webob
+
+from barbican.api import app
+from barbican.common import config
+from barbican import context
+from barbican.model import models
+from barbican.model import repositories as repo
+from barbican.plugin.crypto import simple_crypto
+from barbican import queue
+
+CONF = config.CONF
+CONF.set_override("connection", "sqlite://", "database")
+CONF.set_override("db_auto_create", True)
+simple_crypto.CONF.set_override(
+    "kek", ["dGhpcnR5X3R3b19ieXRlX2tleWJsYWhibGFoYmxhaGg="],
+    "simple_crypto_plugin")
+repo.setup_database_engine_and_factory()
+queue.IS_SERVER_SIDE = False
+wsgi_app = app.build_wsgi_app(transactional=True)
+
+order = {"type": "key", "meta": {
+    "name": "verify", "algorithm": "AES", "bit_length": 256, "mode": "cbc",
+    "payload_content_type": "application/octet-stream"}}
+bad = []
+
+
+def call(method, body=None):
+    request = webob.Request.blank("/orders", method=method)
+    request.accept = "application/json"
+    if body is not None:
+        request.content_type = "application/json"
+        request.body = json.dumps(body).encode()
+    ctx = context.RequestContext(project_id="verify", is_admin=True)
+    ctx.policy_enforcer = None
+    request.environ["barbican.context"] = ctx
+    return request.get_response(wsgi_app)
+
+
+def order_states():
+    states = [row.status for row in repo.get_session().query(models.Order)]
+    repo.clear()
+    return states
+
+
+def expect(what, got, want):
+    if got != want:
+        bad.append("%s: %r, want %r" % (what, got, want))
+
+
+for what, error, status, description in (
+        ("POST /orders whose order cannot be loaded",
+         db_exc.DBConnectionError(), 503,
+         "Order creation failure seen - the service is temporarily "
+         "unavailable, please try again later."),
+        ("POST /orders whose load raises ValueError",
+         ValueError("verify-marker"), 500,
+         "Order creation failure seen - please contact site "
+         "administrator.")):
+    with mock.patch.object(repo.OrderRepo, "get", side_effect=error):
+        response = call("POST", order)
+    expect(what, (response.status_int, response.content_type),
+           (status, "application/json"))
+    expect(what + ", its description", response.json.get("description"),
+           description)
+    expect(what + ", its body holds the text of the exception",
+           "verify-marker" in response.text, False)
+    expect(what + ", the orders it leaves", order_states(), [])
+
+expect("POST /orders without a fault", call("POST", order).status_int, 202)
+expect("POST /orders without a fault, the orders it leaves", order_states(),
+       ["ACTIVE"])
+response = call("GET")
+expect("GET /orders, its status and total",
+       (response.status_int, response.json.get("total")), (200, 1))
+
+if bad:
+    sys.exit("\n".join(bad))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "an order that cannot be loaded answers 503 or 500 and leaves no row, the next one is ACTIVE" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== barbican container verification tests ==="
 echo "Image: $IMAGE"
@@ -1593,6 +1702,8 @@ echo ""
 test_manage_exceptions_logged
 echo ""
 test_error_tracking
+echo ""
+test_order_load_failure_answered_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

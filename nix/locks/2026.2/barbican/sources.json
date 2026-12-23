@@ -16,6 +16,7 @@
     "patches/barbican/2026.2/0010-publish-the-policy-enforcer-after-its-rules-are-registered.patch",
     "patches/barbican/2026.2/0011-answer-errors-that-leave-the-api-application.patch",
     "patches/barbican/2026.2/0012-add-a-timeout-option-for-requests-to-the-vault-secret-store.patch",
-    "patches/barbican/2026.2/0013-log-the-exceptions-barbican-manage-catches.patch"
+    "patches/barbican/2026.2/0013-log-the-exceptions-barbican-manage-catches.patch",
+    "patches/barbican/2026.2/0014-do-not-accept-an-order-whose-task-cannot-load-it.patch"
   ]
 }

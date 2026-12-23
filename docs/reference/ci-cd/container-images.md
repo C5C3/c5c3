@@ -2037,6 +2037,84 @@ that raises, so the patch adds `test_failed_command_logs_the_exception`. Test 21
 of `verify_barbican.sh` runs `barbican-manage db upgrade` against a database
 file that cannot be created. Upstream status: not yet proposed.
 
+**Source patch:**
+`patches/barbican/2026.1/0015-do-not-accept-an-order-whose-task-cannot-load-it.patch`
+and its 2026.2 twin
+`patches/barbican/2026.2/0014-do-not-accept-an-order-whose-task-cannot-load-it.patch`
+fail a `POST /v1/orders` whose order Barbican cannot load for processing
+(issue #2099). The diffs of the twins are identical.
+
+Upstream commits the new order, hands it to `TaskClient` and answers 202. The
+barbican-operator renders `[queue] enable = false` and
+[deploys no worker](../barbican/index.md), so `_DirectTaskInvokerClient` runs
+the task in the thread and the database session of the request. The task loads
+the order first. When that fails, there is no order it could set to `ERROR`.
+`process_and_suppress_exceptions` drops the exception, the request answers 202,
+and the order stays `PENDING` forever, because nothing processes it again. In
+the playground a fault deleted the Galera primary. Barbican committed an order,
+failed to load it 5 seconds later with MariaDB error 2003, and answered 202.
+The client polled the order for 58 seconds and gave up.
+
+With the patch, `process_and_suppress_exceptions` raises the new
+`TaskNotStarted` when the task failed before it had loaded its order, and
+suppresses every later exception as before. `_DirectTaskInvokerClient` raises
+the original exception of a `TaskNotStarted`, so the request fails with it.
+`OrdersController.on_post` commits before the hand-over only when a worker takes
+the task, which it reads from the new `TaskClient.runs_tasks_in_process`.
+Without a worker, the request commits the order together with its result. Before
+it creates the order, such a request commits the row that Barbican inserts for a
+new project. The lock on that row would otherwise block the other first requests
+of the project until the secret store has answered, and fail them with a 503
+after the 10 seconds of the connection's `read_timeout`.
+
+A load that raises `DBConnectionError` or `sqlalchemy.exc.OperationalError`
+answers 503 with `Order creation failure seen - the service is temporarily
+unavailable, please try again later.` (the mapping of patch 0012, 2026.2: 0011).
+Any other exception of the load answers 500 with `Order creation failure seen -
+please contact site administrator.` Neither leaves an order, so the client can
+send the request again. The request does not retry the load itself, because it
+would hold a uWSGI thread for longer than a primary election takes. An order
+whose processing fails after the load answers 202 and is `ERROR`, as upstream. A
+request that loses the database after the load answers 500, as upstream, and
+leaves no order, where upstream leaves a `PENDING` one. With a worker nothing
+changes for the client: it has its 202 before the worker loads the order. The
+patch needs no operator configuration.
+
+Barbican checks `[quotas] quota_orders` against the committed orders of the
+project, without a lock. Without a worker it counts an order only once the order
+is processed, so parallel requests of one project can exceed a finite quota by
+up to the number of requests in flight. Upstream has the same race for the
+milliseconds until its commit. The default quota is unlimited.
+
+`barbican-manage db clean --clean-unassociated-projects`
+([`dbClean.cleanUnassociatedProjects`](../barbican/barbican-crd.md#dbcleanspec))
+deletes the projects without a committed child, and an order in process is not
+committed. The patch makes this pass leave a project that a request has locked
+for the next run (`FOR UPDATE SKIP LOCKED`). Otherwise the delete would wait for
+the request, and either deadlock with it, which fails the order with a 500, or
+fail the clean-up run on the foreign key. An order can also commit just before
+the lock, so the pass looks for children again under the lock. It deletes one
+project per statement, because MariaDB runs a `DELETE` that names a large part of
+the table as a full scan, which waits for the locked project. A batch of this
+pass has at most 500 projects, also with a larger `--batch-size`.
+
+No upstream test moves. The patch adds two tests to
+`barbican/tests/tasks/test_resources.py`, four to
+`barbican/tests/queue/test_client.py`, two to
+`barbican/tests/queue/test_server.py`, nine to
+`barbican/tests/api/controllers/test_orders.py` and four to
+`barbican/tests/cmd/test_db_cleanup.py`. They cover the 503 and the 500
+with an empty `orders` table, the order that follows a failed one, an order
+whose processing fails, a database that is lost after the load, the commit of
+the project before the task, the commit before the hand-over to a worker, the
+projects that the clean-up leaves because of a lock or a new child, its deletes
+of one project each, and the count of a retried batch.
+`verify_barbican.sh` Test 23 sends three orders to the application of the built
+image: one whose load raises `DBConnectionError`, one whose load raises
+`ValueError`, and one without a fault, which must be `ACTIVE` and the only row.
+An unpatched image answers all three with 202. Upstream status: not yet
+proposed.
+
 **Final image properties:**
 
 - Runs as `openstack` user (UID 42424, GID 42424)
@@ -2080,8 +2158,10 @@ whose secret lookup loses the database answers 503 with a JSON body and a
 commit that raises another error answers a JSON 500, that a request to a Vault
 server that never answers fails after the `[vault_plugin] timeout` set for it
 and that the key manager keeps castellan's 60 seconds without the key, that a
-failed `barbican-manage db upgrade` exits 1 and logs one ERROR record,
-non-root execution, and the absence of build tools. Both plugin halves are
+failed `barbican-manage db upgrade` exits 1 and logs one ERROR record, that an
+order whose task cannot load it answers 503 or 500 and leaves no row and an
+order without a fault ends `ACTIVE`, non-root execution, and the absence of
+build tools. Both plugin halves are
 loaded through their entry-point metadata, which is how Barbican and
 Castellan resolve them at runtime. Importing by module path would pass against
 the `.py` file on disk while runtime lookup raises stevedore `NoMatches`.
