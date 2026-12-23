@@ -101,12 +101,15 @@ func bgpEvents(r *NeutronReconciler) []string {
 }
 
 // TestBGPPluginConfigured pins how the step reads the plugin off the spec: the
-// operator's own list follows spec.bgp, and a service_plugins override decides
-// alone, because it wins the merge key by key.
+// list the operator computes carries it while spec.bgp is set or
+// spec.servicePlugins names it, which only a CR stored without the webhook does,
+// and a service_plugins override decides alone, because it wins the merge key by
+// key.
 func TestBGPPluginConfigured(t *testing.T) {
 	cases := []struct {
 		name     string
 		bgp      bool
+		plugins  []neutronv1alpha1.NeutronServicePluginSpec
 		override *string
 		want     bool
 	}{
@@ -115,6 +118,17 @@ func TestBGPPluginConfigured(t *testing.T) {
 		{name: "an override dropping the plugin under spec.bgp", bgp: true, override: ptr.To("ovn-router"), want: false},
 		{name: "an override adding the plugin", override: ptr.To("ovn-router, ovn-bgp"), want: true},
 		{name: "an override naming a longer plugin", override: ptr.To("ovn-router,ovn-bgp-extra"), want: false},
+		{name: "a declared plugin", plugins: declaredPlugins("firewall_v2"), want: false},
+		{name: "a declared plugin beside spec.bgp", bgp: true, plugins: declaredPlugins("firewall_v2"), want: true},
+		{name: "ovn-bgp declared past the webhook", plugins: declaredPlugins("ovn-bgp"), want: true},
+		{
+			name: "an override dropping the plugin beside a declared one", bgp: true,
+			plugins: declaredPlugins("firewall_v2"), override: ptr.To("ovn-router,firewall_v2"), want: false,
+		},
+		{
+			name:    "an override adding the plugin beside a declared one",
+			plugins: declaredPlugins("firewall_v2"), override: ptr.To("ovn-router,ovn-bgp"), want: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,6 +137,7 @@ func TestBGPPluginConfigured(t *testing.T) {
 			if tc.bgp {
 				neutron.Spec.BGP = &neutronv1alpha1.NeutronBGPSpec{}
 			}
+			neutron.Spec.ServicePlugins = tc.plugins
 			if tc.override != nil {
 				neutron.Spec.ExtraConfig = map[string]map[string]string{"DEFAULT": {"service_plugins": *tc.override}}
 			}

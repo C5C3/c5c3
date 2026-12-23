@@ -903,6 +903,117 @@ func TestReconcileConfig_BGPRendersThePluginAndVRFIDs(t *testing.T) {
 	}
 }
 
+// declaredPlugins returns the spec.servicePlugins list that names plugins
+// without a section.
+func declaredPlugins(names ...string) []neutronv1alpha1.NeutronServicePluginSpec {
+	plugins := make([]neutronv1alpha1.NeutronServicePluginSpec, 0, len(names))
+	for _, name := range names {
+		plugins = append(plugins, neutronv1alpha1.NeutronServicePluginSpec{Name: name})
+	}
+	return plugins
+}
+
+// TestReconcileConfig_ServicePluginsJoinTheOperatorsList covers the rendered
+// service_plugins: the declared names follow the operator's entries in the
+// order of the resource, an absent and an empty list add nothing, and an
+// extraConfig override replaces the list and is reported.
+func TestReconcileConfig_ServicePluginsJoinTheOperatorsList(t *testing.T) {
+	override := func(list string) map[string]map[string]string {
+		return map[string]map[string]string{"DEFAULT": {"service_plugins": list}}
+	}
+	tests := []struct {
+		name        string
+		bgp         *neutronv1alpha1.NeutronBGPSpec
+		plugins     []neutronv1alpha1.NeutronServicePluginSpec
+		extraConfig map[string]map[string]string
+		wantPlugins string
+		wantReason  string
+	}{
+		{
+			name:        "absent list",
+			wantPlugins: "service_plugins = ovn-router\n",
+			wantReason:  config.ConditionReasonNoOwnedKeysOverridden,
+		},
+		{
+			name:        "empty list",
+			plugins:     []neutronv1alpha1.NeutronServicePluginSpec{},
+			wantPlugins: "service_plugins = ovn-router\n",
+			wantReason:  config.ConditionReasonNoOwnedKeysOverridden,
+		},
+		{
+			name:        "two plugins keep their order",
+			plugins:     declaredPlugins("firewall_v2", "trunk"),
+			wantPlugins: "service_plugins = ovn-router,firewall_v2,trunk\n",
+			wantReason:  config.ConditionReasonNoOwnedKeysOverridden,
+		},
+		{
+			name:        "ovn-bgp stays before a declared plugin",
+			bgp:         &neutronv1alpha1.NeutronBGPSpec{},
+			plugins:     declaredPlugins("firewall_v2"),
+			wantPlugins: "service_plugins = ovn-router,ovn-bgp,firewall_v2\n",
+			wantReason:  config.ConditionReasonNoOwnedKeysOverridden,
+		},
+		{
+			name:        "an override drops a declared plugin",
+			plugins:     declaredPlugins("firewall_v2"),
+			extraConfig: override("ovn-router"),
+			wantPlugins: "service_plugins = ovn-router\n",
+			wantReason:  config.ConditionReasonOwnedKeysOverridden,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			neutron := neutronForConfig()
+			neutron.Spec.BGP = tt.bgp
+			neutron.Spec.ServicePlugins = tt.plugins
+			neutron.Spec.ExtraConfig = tt.extraConfig
+			r, name := renderConfig(t, neutron)
+
+			g.Expect(renderedConfigMap(t, r, name).Data[neutronConfDataKey]).To(ContainSubstring(tt.wantPlugins))
+			cond := meta.FindStatusCondition(neutron.Status.Conditions, config.ConditionTypeExtraConfigHealthy)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Reason).To(Equal(tt.wantReason))
+		})
+	}
+
+	// The move from the override to the declaration renders the same files, so
+	// nothing rolls, and ends the report.
+	t.Run("the override and the declaration render alike", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		overridden := neutronForConfig()
+		overridden.Spec.ExtraConfig = override("ovn-router,firewall_v2")
+		_, overriddenName := renderConfig(t, overridden)
+		declared := neutronForConfig()
+		declared.Spec.ServicePlugins = declaredPlugins("firewall_v2")
+		_, declaredName := renderConfig(t, declared)
+
+		g.Expect(declaredName).To(Equal(overriddenName), "the name carries the hash of the content")
+		cond := meta.FindStatusCondition(overridden.Status.Conditions, config.ConditionTypeExtraConfigHealthy)
+		g.Expect(cond).NotTo(BeNil())
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(config.ConditionReasonOwnedKeysOverridden))
+		cond = meta.FindStatusCondition(declared.Status.Conditions, config.ConditionTypeExtraConfigHealthy)
+		g.Expect(cond).NotTo(BeNil())
+		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		g.Expect(cond.Reason).To(Equal(config.ConditionReasonNoOwnedKeysOverridden))
+	})
+
+	t.Run("the option of a declared section goes to neutron.conf", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron := neutronForConfig()
+		neutron.Spec.ServicePlugins = []neutronv1alpha1.NeutronServicePluginSpec{
+			{Name: "firewall_v2", ConfigSections: []string{"default_fwg_rules"}},
+		}
+		neutron.Spec.ExtraConfig = map[string]map[string]string{"default_fwg_rules": {"ingress_action": "deny"}}
+		r, name := renderConfig(t, neutron)
+		data := renderedConfigMap(t, r, name).Data
+
+		g.Expect(data[neutronConfDataKey]).To(ContainSubstring("[default_fwg_rules]\ningress_action = deny\n"))
+		g.Expect(iniSections(data[ml2ConfDataKey])).NotTo(ContainElement("default_fwg_rules"))
+	})
+}
+
 // TestReconcileConfig_BGPTopologyPresentFollowsTheRenderedPlugin covers the
 // flag: it follows the merged service_plugins list rather than spec.bgp, so an
 // extraConfig override that adds the plugin sets it and one that drops it
