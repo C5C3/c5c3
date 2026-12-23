@@ -7,6 +7,7 @@ package v1alpha1
 import (
 	"context"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1161,6 +1162,85 @@ func TestValidate_LoggingPerLoggerLevelsRejectsEmptyKey(t *testing.T) {
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("logging.perLoggerLevels"))
 	g.Expect(err.Error()).To(ContainSubstring("must not be empty"))
+}
+
+// --- Error tracking tests ---
+
+func TestDefault_ErrorTrackingStaysNil(t *testing.T) {
+	g := NewGomegaWithT(t)
+	w := &KeystoneWebhook{}
+	k := &Keystone{}
+
+	g.Expect(w.Default(context.Background(), k)).To(Succeed())
+	g.Expect(k.Spec.ErrorTracking).To(BeNil())
+
+	// The key default is resolved when a pod is rendered.
+	set := ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry"}}
+	k.Spec.ErrorTracking = set.DeepCopy()
+	g.Expect(w.Default(context.Background(), k)).To(Succeed())
+	g.Expect(k.Spec.ErrorTracking).To(HaveValue(Equal(set)))
+}
+
+func TestValidate_ErrorTrackingNilSkipsValidation(t *testing.T) {
+	g := NewGomegaWithT(t)
+	w := &KeystoneWebhook{}
+	k := validKeystone()
+	// errorTracking is nil by default in validKeystone()
+
+	_, err := w.ValidateCreate(context.Background(), k)
+	g.Expect(err).NotTo(HaveOccurred())
+}
+
+func TestValidate_ErrorTrackingValidAccepted(t *testing.T) {
+	g := NewGomegaWithT(t)
+	w := &KeystoneWebhook{}
+	k := validKeystone()
+	k.Spec.ErrorTracking = &ErrorTrackingSpec{
+		DSNSecretRef:  commonv1.SecretRefSpec{Name: "sentry", Key: "url"},
+		Environment:   "prod-eu",
+		IgnoreLoggers: []string{"keystone.common", "oslo.messaging.*"},
+	}
+
+	_, err := w.ValidateCreate(context.Background(), k)
+	g.Expect(err).NotTo(HaveOccurred())
+}
+
+func TestValidate_ErrorTrackingRejectsInvalid(t *testing.T) {
+	cases := []struct {
+		name    string
+		spec    ErrorTrackingSpec
+		path    string
+		message string
+	}{
+		{
+			"environment",
+			ErrorTrackingSpec{Environment: "prod/eu"},
+			"spec.errorTracking.environment", "must be 1 to 64 characters without whitespace or '/'",
+		},
+		{
+			"too many loggers",
+			ErrorTrackingSpec{IgnoreLoggers: slices.Repeat([]string{"keystone"}, 65)},
+			"spec.errorTracking.ignoreLoggers", "must have at most 64 items",
+		},
+		{
+			"logger",
+			ErrorTrackingSpec{IgnoreLoggers: []string{"keystone", "keystone,oslo"}},
+			"spec.errorTracking.ignoreLoggers[1]", "must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &KeystoneWebhook{}
+			k := validKeystone()
+			tc.spec.DSNSecretRef.Name = "sentry"
+			k.Spec.ErrorTracking = &tc.spec
+
+			_, err := w.ValidateCreate(context.Background(), k)
+			g.Expect(err).To(MatchError(ContainSubstring(tc.path + ": ")))
+			g.Expect(err).To(MatchError(ContainSubstring(tc.message)))
+		})
+	}
 }
 
 // --- Autoscaling validation tests ---

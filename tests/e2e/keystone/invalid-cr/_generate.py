@@ -265,6 +265,14 @@ ADOPTION = """\
       name: kolla-fernet-keys
 """
 
+# spec.errorTracking with the one required field. The fixtures 54 to 56 append
+# the field under test.
+ERROR_TRACKING = """\
+  errorTracking:
+    dsnSecretRef:
+      name: keystone-sentry
+"""
+
 
 @dataclass(frozen=True)
 class Fixture:
@@ -1167,6 +1175,40 @@ FIXTURES: list[Fixture] = [
 # rule on KeystoneSpec answers before the validating webhook with "database
 # mode is immutable; only an adopted Keystone moves from spec.database.host to
 # spec.database.clusterRef".""",
+    ),
+    Fixture(
+        filename="54-errortracking-environment-invalid.yaml",
+        name="invalid-errortracking-environment",
+        trailing=ERROR_TRACKING + "    environment: prod/eu\n",
+        comment="""\
+# spec.errorTracking.environment prod/eu. Sentry admits no slash in an
+# environment. The Pattern marker on ErrorTrackingSpec.Environment answers
+# before the validating webhook with "should match".""",
+    ),
+    Fixture(
+        filename="55-errortracking-ignorelogger-invalid.yaml",
+        name="invalid-errortracking-ignorelogger",
+        trailing=ERROR_TRACKING
+        + """\
+    ignoreLoggers:
+    - keystone,oslo
+""",
+        comment="""\
+# An entry of spec.errorTracking.ignoreLoggers with a comma. The operator joins
+# the entries with commas in one environment variable, so this one would become
+# two. The Pattern marker on the items of ErrorTrackingSpec.IgnoreLoggers
+# answers before the validating webhook with "should match".""",
+    ),
+    Fixture(
+        filename="56-errortracking-ignoreloggers-too-many.yaml",
+        name="invalid-errortracking-ignoreloggers",
+        trailing=ERROR_TRACKING
+        + "    ignoreLoggers:\n"
+        + "".join(f"    - keystone.probe{i}\n" for i in range(1, 66)),
+        comment="""\
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".""",
     ),
 ]
 
