@@ -108,7 +108,7 @@ func (w *NeutronMetadataAgentWebhook) Default(_ context.Context, obj *NeutronMet
 // a tighter bound on update would block unrelated edits to existing objects.
 func (w *NeutronMetadataAgentWebhook) ValidateCreate(_ context.Context, obj *NeutronMetadataAgent) (admission.Warnings, error) {
 	warnings, createErrs := validateExtraConfigOptions(
-		field.NewPath("spec"), obj.Spec.OpenStackRelease, obj.Spec.ExtraConfig, MetadataAgentOwnedConfigKeys)
+		field.NewPath("spec"), obj.Spec.OpenStackRelease, obj.Spec.ExtraConfig, MetadataAgentOwnedConfigKeys, nil, "")
 	createErrs = append(createErrs, validateMetadataAgentNameLength(obj.Name)...)
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	createErrs = append(createErrs, floorErrs...)
@@ -164,7 +164,7 @@ func (w *NeutronMetadataAgentWebhook) ValidateUpdate(ctx context.Context, oldObj
 		oldObj.Spec.ExtraConfig, newObj.Spec.ExtraConfig,
 	) {
 		warnings, updateErrs = validateExtraConfigOptions(
-			field.NewPath("spec"), newObj.Spec.OpenStackRelease, newObj.Spec.ExtraConfig, MetadataAgentOwnedConfigKeys)
+			field.NewPath("spec"), newObj.Spec.OpenStackRelease, newObj.Spec.ExtraConfig, MetadataAgentOwnedConfigKeys, nil, "")
 	}
 	updateErrs = append(updateErrs, validation.TargetClusterRefImmutable(
 		field.NewPath("spec", "targetClusterRef"),
