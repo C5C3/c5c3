@@ -301,6 +301,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 	rbacv1.SchemeGroupVersion.WithKind("Role"),
 	rbacv1.SchemeGroupVersion.WithKind("RoleBinding"),
 	corev1.SchemeGroupVersion.WithKind("Secret"),
+	batchv1.SchemeGroupVersion.WithKind("Job"),
 	esov1.SchemeGroupVersion.WithKind("ExternalSecret"),
 	esov1alpha1.SchemeGroupVersion.WithKind("PushSecret"),
 	esgenv1alpha1.SchemeGroupVersion.WithKind("VaultDynamicSecret"),
@@ -335,10 +336,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // to the ControlPlane reconciler, which projects one registration per built-in
 // service, resets foreign spec fields on one, and sweeps it on the deletion
 // opt-in.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1847 (deleteProjectedRegistrations) to delete keystoneservices.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1916 (deleteProjectedRegistrations) to delete keystoneservices.
 // +kubebuilder:rbac:groups=c5c3.io,resources=keystoneservices,verbs=create;update;patch;delete
 // Projected and Owned by reconcileInfrastructure.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1692 (sweepExternalNamespaceResidue) to delete mariadbs.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1760 (sweepExternalNamespaceResidue) to delete mariadbs.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_infrastructure.go:810 (ensureMariaDB) to update mariadbs.
 // +kubebuilder:rbac:groups=k8s.mariadb.com,resources=mariadbs,verbs=get;list;watch;create;update;delete
 // Read by mariaDBDatabaseEndpoint (database.ResolveEndpoint) through the
@@ -461,7 +462,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // deleteBarbicanEnsembleIn both re-check isControlPlaneChild against the live
 // object before deleting. Removing the grant entirely needs the binding to move
 // to the openbao-operator, which already creates the ServiceAccount it binds.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1355 (deleteBarbicanAuthDelegatorBinding) to delete clusterrolebindings.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1419 (deleteBarbicanAuthDelegatorBinding) to delete clusterrolebindings.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:815 (deleteOwnedEnsembleObject) to delete rolebindings and roles.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:805 (deleteOwnedEnsembleObject) to get rolebindings and roles.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterrolebindings,verbs=get;create;patch;delete
@@ -482,7 +483,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // (korc_unlatch.go) uses to clear a latched transport error from a child's
 // Progressing condition. No other status verb is granted.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_credentialrotation.go:520 (clearPasswordHashAnnotation) to update applicationcredentials.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:2397 (forceRemoveKORCFinalizers) to update domains, endpoints, regions and services.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:2470 (forceRemoveKORCFinalizers) to update domains, endpoints, regions and services.
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=applicationcredentials;services;endpoints;users;domains;regions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=projects;roles;roleassignments,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:389 (reconcileKORC) to patch applicationcredentials/status.
@@ -506,7 +507,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Password generator that mints the metadata shared secret.
 // +kubebuilder:rbac:groups=generators.external-secrets.io,resources=vaultdynamicsecrets,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova_metadata_secret.go:275 (deleteGeneratedNovaMetadataSecret) to delete passwords.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1681 (sweepExternalNamespaceResidue) to get passwords.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1748 (sweepExternalNamespaceResidue) to get passwords.
 // +kubebuilder:rbac:groups=generators.external-secrets.io,resources=passwords,verbs=get;create;patch;delete
 // Required so reconcileDBCredentials can project the per-ControlPlane mTLS client
 // Certificate the VaultDynamicSecret generator presents to the OpenBao listener.
@@ -714,7 +715,8 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// it run their full body every pass, which is what dominates the group's
 	// steady-state API cost. Adoption gates on KeystoneReady in Managed mode
 	// only: its External-mode attach check consumes no condition this chain
-	// produces, and without services.keystone.adoption it only reads the cache.
+	// produces. Without services.keystone.adoption and without
+	// status.adoption.placement it only reads the cache and resolves no cluster.
 	// DatabaseMove consumes no chain condition and reads the Keystone child
 	// itself: the tail runs only once the prefix passed, which provisioned the
 	// target MariaDB and the database credential and holds the child on the

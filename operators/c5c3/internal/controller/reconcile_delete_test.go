@@ -30,6 +30,7 @@ import (
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -3492,12 +3493,34 @@ func TestTeardownDedicatedNamespaces_SweepsExternalNamespaceResidue(t *testing.T
 	foreignSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 		Name: esoTenantServiceAccountName, Namespace: "shared-ns",
 	}}
+	// What the adoption of that Keystone created: the check Jobs, the Jobs of a
+	// database move, the derived connection Secret and the takeover PushSecret. The
+	// stop-check Job of the same name is somebody else's.
+	cp.Spec.Services.Keystone.Adoption = &c5c3v1alpha1.KeystoneAdoptionSpec{}
+	foreignJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: stopCheckJobName(cp), Namespace: "shared-ns"}}
+	var adoption []client.Object
+	for _, obj := range adoptionArtifacts(cp, "shared-ns") {
+		if obj.GetName() == foreignJob.Name {
+			continue
+		}
+		obj.SetLabels(controlPlaneChildLabels(cp))
+		adoption = append(adoption, obj)
+	}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shared-ns"}}
 
+	jobPolicies := map[string]metav1.DeletionPropagation{}
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(
 		cp, ns, ours, adminPw, glanceDB, glanceDBVDS, glanceDBCert, glanceDBSA,
-		placementDB, placementDBVDS, placementDBCert, placementDBSA, foreignSA,
-	).Build()
+		placementDB, placementDBVDS, placementDBCert, placementDBSA, foreignSA, foreignJob,
+	).WithObjects(adoption...).WithInterceptorFuncs(interceptor.Funcs{
+		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			if _, isJob := obj.(*batchv1.Job); isJob {
+				do := (&client.DeleteOptions{}).ApplyOptions(opts)
+				jobPolicies[obj.GetName()] = ptr.Deref(do.PropagationPolicy, "")
+			}
+			return cl.Delete(ctx, obj, opts...)
+		},
+	}).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
 
 	done, err := r.teardownDedicatedNamespaces(context.Background(), cp)
@@ -3565,6 +3588,12 @@ func TestTeardownDedicatedNamespaces_SweepsExternalNamespaceResidue(t *testing.T
 		Name: esoTenantServiceAccountName, Namespace: "shared-ns",
 	}, &corev1.ServiceAccount{})).To(Succeed(),
 		"an object we do not own must survive, even under a name we also use")
+
+	expectSwept(t, c, adoption...)
+	expectPresent(t, c, foreignJob)
+	g.Expect(jobPolicies).To(HaveLen(len(databaseMoveSteps) + 2))
+	g.Expect(jobPolicies).To(HaveEach(metav1.DeletePropagationBackground),
+		"the API server orphans the Pods of a Job deleted without a policy")
 }
 
 // TestTeardownDedicatedNamespaces_StallEscape verifies the bounded escape: past the
@@ -4417,6 +4446,8 @@ func TestTeardownDedicatedNamespaces_SweepsThePlacedNamespaceOnItsTarget(t *test
 			Name: esoTenantServiceAccountName, Namespace: ns,
 		}}),
 		onTarget(cp, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "keystone-admin", Namespace: ns}}),
+		// A check Job of an adoption whose Keystone is placed there.
+		onTarget(cp, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: attachDBCheckJobName(cp), Namespace: ns}}),
 	}
 	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "someone-elses", Namespace: ns}}
 	remoteNS := placedNamespaceOnTarget(cp, ns)
@@ -4791,6 +4822,136 @@ func TestDeleteBarbicanAuthDelegatorBinding_KeepsHoldingOnOtherDeleteErrors(t *t
 	}
 
 	g.Expect(r.deleteBarbicanAuthDelegatorBinding(ctx, cp)).NotTo(Succeed())
+}
+
+// TestReconcileDelete_ReleasesARecordedPlacementFirst covers a ControlPlane that
+// is deleted before a pass saw its adoption go: status.adoption.placement names a
+// namespace the spec does not, so no namespace sweep visits it. The adoption's
+// objects and a Managed namespace go through the recorded cluster before the
+// finalizers do. A cluster that does not resolve holds them, and past the
+// abandon window it is given up on with a Warning, while the management
+// cluster's copy of the namespace still goes.
+func TestReconcileDelete_ReleasesARecordedPlacementFirst(t *testing.T) {
+	const recordedNamespace = "brownfield-identity"
+	for _, tt := range []struct {
+		name       string
+		cluster    string
+		lifecycle  c5c3v1alpha1.ServiceNamespaceLifecycle
+		unresolved bool
+		abandon    bool
+		forbidden  bool
+	}{
+		{name: "Managed on a target cluster", cluster: placedTeardownCluster, lifecycle: "Managed"},
+		{name: "External on a target cluster", cluster: placedTeardownCluster, lifecycle: "External"},
+		{name: "Managed on the management cluster", lifecycle: "Managed"},
+		{name: "a cluster that may still engage", cluster: placedTeardownCluster, lifecycle: "Managed", unresolved: true},
+		{name: "an abandoned cluster", cluster: placedTeardownCluster, lifecycle: "Managed", unresolved: true, abandon: true},
+		{
+			name: "an abandoned cluster with an External namespace", cluster: placedTeardownCluster,
+			lifecycle: "External", unresolved: true, abandon: true,
+		},
+		{name: "a forbidden delete", cluster: placedTeardownCluster, lifecycle: "Managed", forbidden: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := t.Context()
+			s := namespaceTeardownScheme(t)
+			if tt.abandon {
+				abandonImmediately(t)
+			}
+
+			cp := deletingControlPlane(time.Minute)
+			if tt.cluster != "" {
+				cp.Finalizers = append(cp.Finalizers, commonmulticluster.RemoteChildrenFinalizer)
+			}
+			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{Placement: &c5c3v1alpha1.KeystoneAdoptionPlacementStatus{
+				Namespace: recordedNamespace, Lifecycle: tt.lifecycle, TargetCluster: tt.cluster,
+			}}
+			artifacts := adoptionArtifacts(cp, recordedNamespace)
+			for _, obj := range artifacts {
+				onTarget(cp, obj)
+			}
+			localNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+				Name: recordedNamespace, Labels: controlPlaneChildLabels(cp),
+			}}
+			remoteNS := placedNamespaceOnTarget(cp, recordedNamespace)
+			userSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "kolla-database", Namespace: recordedNamespace}}
+			atHome, onRemote := []client.Object{cp, localNS}, []client.Object{remoteNS, userSecret}
+			if tt.cluster == "" {
+				atHome, onRemote = append(append(atHome, artifacts...), userSecret), nil
+			} else {
+				onRemote = append(onRemote, artifacts...)
+			}
+			target := fake.NewClientBuilder().WithScheme(s).WithObjects(onRemote...).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+						if _, isJob := obj.(*batchv1.Job); isJob && tt.forbidden {
+							return apierrors.NewForbidden(batchv1.Resource("jobs"), obj.GetName(), errors.New("denied"))
+						}
+						return cl.Delete(ctx, obj, opts...)
+					},
+				}).Build()
+			local := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(cp).WithObjects(atHome...).Build()
+			rec := record.NewFakeRecorder(20)
+			resolver := &childrenResolver{children: target}
+			if tt.unresolved {
+				resolver.err = mcruntime.ErrClusterNotFound
+			}
+			r := &ControlPlaneReconciler{Client: local, Scheme: s, Recorder: rec, Resolver: resolver}
+
+			key := client.ObjectKeyFromObject(cp)
+			g.Expect(local.Get(ctx, key, cp)).To(Succeed())
+			g.Expect(cp.Status.Adoption).NotTo(BeNil())
+			res, err := r.reconcileDelete(ctx, cp)
+			events := strings.Join(drainEvents(rec), "\n")
+
+			if tt.forbidden || (tt.unresolved && !tt.abandon) {
+				held := &c5c3v1alpha1.ControlPlane{}
+				g.Expect(local.Get(ctx, key, held)).To(Succeed())
+				g.Expect(held.Finalizers).To(ConsistOf(controlPlaneORCFinalizer, commonmulticluster.RemoteChildrenFinalizer))
+				g.Expect(cp.Status.Adoption.Placement).NotTo(BeNil())
+				g.Expect(events).NotTo(ContainSubstring("RemoteChildrenAbandoned"))
+				expectPresent(t, target, append(artifacts, remoteNS, userSecret)...)
+				expectPresent(t, local, localNS)
+				if tt.forbidden {
+					g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "got %v", err)
+					return
+				}
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(res.RequeueAfter).To(Equal(namespaceRequeueAfter))
+				cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeNamespacesReady)
+				g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+				g.Expect(cond.Message).To(ContainSubstring(recordedNamespace))
+				return
+			}
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(apierrors.IsNotFound(local.Get(ctx, key, &c5c3v1alpha1.ControlPlane{}))).To(BeTrue())
+			site := local
+			if tt.cluster != "" {
+				site = target
+			}
+			if tt.lifecycle == c5c3v1alpha1.ServiceNamespaceLifecycleExternal {
+				expectPresent(t, local, localNS)
+			} else {
+				expectSwept(t, local, localNS)
+			}
+			if tt.abandon {
+				g.Expect(events).To(ContainSubstring("RemoteChildrenAbandoned"))
+				g.Expect(events).To(ContainSubstring(recordedNamespace))
+				expectPresent(t, target, append(artifacts, remoteNS)...)
+				return
+			}
+			g.Expect(events).NotTo(ContainSubstring("RemoteChildrenAbandoned"))
+			expectSwept(t, site, artifacts...)
+			expectPresent(t, site, userSecret)
+			if tt.cluster != "" && tt.lifecycle == "Managed" {
+				expectSwept(t, target, remoteNS)
+			} else if tt.cluster != "" {
+				expectPresent(t, target, remoteNS)
+			}
+		})
+	}
 }
 
 // TestReconcileDelete_HoldsBothFinalizersUntilThePlacedNamespaceIsSwept pins the

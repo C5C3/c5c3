@@ -995,16 +995,21 @@ func (r *ControlPlaneReconciler) databaseMoveRemovalRan(ctx context.Context, cp 
 	return live.KeystoneDatabaseMoveStatus() == nil, nil
 }
 
-// deleteDatabaseMoveJobs deletes every Job of a move that exists at site and is
-// this ControlPlane's child. The reads go through the cache.
-func (r *ControlPlaneReconciler) deleteDatabaseMoveJobs(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
+// databaseMoveJobObjects names the Job of every step of a move in namespace.
+func databaseMoveJobObjects(cp *c5c3v1alpha1.ControlPlane, namespace string) []client.Object {
 	objs := make([]client.Object, 0, len(databaseMoveSteps))
 	for _, step := range databaseMoveSteps {
 		objs = append(objs, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
-			Namespace: site.namespace, Name: databaseMoveJobName(cp, step),
+			Namespace: namespace, Name: databaseMoveJobName(cp, step),
 		}})
 	}
-	return r.deleteControlledArtifacts(ctx, cp, site, objs...)
+	return objs
+}
+
+// deleteDatabaseMoveJobs deletes every Job of a move that exists at site and is
+// this ControlPlane's child. The reads go through the cache.
+func (r *ControlPlaneReconciler) deleteDatabaseMoveJobs(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
+	return r.deleteControlledArtifacts(ctx, cp, site, databaseMoveJobObjects(cp, site.namespace)...)
 }
 
 // The activeDeadlineSeconds of the cutover Jobs. The unfreeze waits until

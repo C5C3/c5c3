@@ -4172,7 +4172,9 @@ func validateServiceTargetClusters(cp *ControlPlane) field.ErrorList {
 //
 // Both directions are rejected: a namespace this ControlPlane claims must not be
 // another's (own or service) namespace, and this ControlPlane's own namespace
-// must not be another's service namespace. The List is cluster-wide through the
+// must not be another's service namespace. A service namespace is one the other's
+// spec declares, or the one its status.adoption.placement still records after the
+// adoption left the spec. The List is cluster-wide through the
 // injected uncached API reader — a service namespace can be claimed from any
 // namespace, so a namespace-scoped List would miss the claim it must find.
 //
@@ -4201,16 +4203,22 @@ func (w *ControlPlaneWebhook) validateNamespaceClaims(ctx context.Context, obj *
 		if other.UID == obj.UID && other.Namespace == obj.Namespace && other.Name == obj.Name {
 			continue
 		}
-		// Everything the other ControlPlane occupies: its own namespace (whose
-		// tenant scope validateUniqueInNamespace already guards) and every service
-		// namespace it claims.
-		occupied := map[string]struct{}{other.Namespace: {}}
+		// The service namespaces the other ControlPlane claims. A placement its spec
+		// dropped stays claimed until the operator released it: the release deletes a
+		// Managed namespace with everything in it.
+		claimed := map[string]struct{}{}
 		for _, ns := range other.DedicatedServiceNamespaces() {
-			occupied[ns.Name] = struct{}{}
+			claimed[ns.Name] = struct{}{}
+		}
+		if a := other.Status.Adoption; a != nil && a.Placement != nil {
+			claimed[a.Placement.Namespace] = struct{}{}
 		}
 
 		for _, a := range claims {
-			if _, taken := occupied[a.ns.Name]; taken && a.ns.Name != "" {
+			// The other's own namespace is occupied too; validateUniqueInNamespace
+			// already guards its tenant scope.
+			_, taken := claimed[a.ns.Name]
+			if (taken || a.ns.Name == other.Namespace) && a.ns.Name != "" {
 				allErrs = append(allErrs, field.Invalid(a.path.Child("name"), a.ns.Name, fmt.Sprintf(
 					"namespace %q is already occupied by ControlPlane %q in namespace %q; a namespace is the tenant "+
 						"key the OpenBao paths and the per-tenant secret store are scoped by, so it belongs to at "+
@@ -4220,15 +4228,13 @@ func (w *ControlPlaneWebhook) validateNamespaceClaims(ctx context.Context, obj *
 			}
 		}
 
-		for _, ns := range other.DedicatedServiceNamespaces() {
-			if ns.Name == obj.Namespace {
-				allErrs = append(allErrs, field.Forbidden(field.NewPath("metadata", "namespace"), fmt.Sprintf(
-					"namespace %q is already claimed as a service namespace by ControlPlane %q in namespace %q; a "+
-						"namespace is the tenant key the OpenBao paths and the per-tenant secret store are scoped "+
-						"by, so it belongs to at most one ControlPlane",
-					obj.Namespace, other.Name, other.Namespace,
-				)))
-			}
+		if _, taken := claimed[obj.Namespace]; taken {
+			allErrs = append(allErrs, field.Forbidden(field.NewPath("metadata", "namespace"), fmt.Sprintf(
+				"namespace %q is already claimed as a service namespace by ControlPlane %q in namespace %q; a "+
+					"namespace is the tenant key the OpenBao paths and the per-tenant secret store are scoped "+
+					"by, so it belongs to at most one ControlPlane",
+				obj.Namespace, other.Name, other.Namespace,
+			)))
 		}
 	}
 

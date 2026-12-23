@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
@@ -231,9 +233,14 @@ func declaredAdoptionPlacement(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.Keys
 // attach check never holds K-ORC or the catalog imports of an External-mode
 // ControlPlane.
 //
-//   - Without an adoption it reports True/NotAdopting before any API call,
-//     then deletes the artifacts an earlier adoption left behind and clears
-//     status.adoption.
+//   - A status.adoption.placement the spec no longer declares is released first
+//     (releaseAdoptionPlacement): the adoption is gone, or it was declared again
+//     with another placement. The switch to Managed freezes the placement, so an
+//     adoption in Managed mode never takes this branch.
+//   - Without an adoption it reports True/NotAdopting, then deletes the
+//     artifacts an earlier adoption left in the ControlPlane's namespace and
+//     clears status.adoption. A ControlPlane that records no placement resolves
+//     no cluster for this.
 //   - In External mode it runs the attach check (reconcileAttachCheck).
 //   - In Managed mode it writes a lost status.adoption.placement back from the
 //     spec, deletes the attach-check artifacts and follows the adopted Keystone
@@ -241,10 +248,17 @@ func declaredAdoptionPlacement(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.Keys
 //
 // Every object of the adoption lives at its site (adoptionSiteFor).
 func (r *ControlPlaneReconciler) reconcileAdoption(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
+	if !cp.IsAdoptingKeystone() || cp.IsExternalKeystone() {
+		if recorded := undeclaredAdoptionPlacement(cp); recorded != nil {
+			if res, done, err := r.releaseAdoptionPlacement(ctx, cp, recorded); err != nil || !done {
+				return res, err
+			}
+		}
+	}
 	if !cp.IsAdoptingKeystone() {
 		setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonNotAdopting,
 			"services.keystone.adoption is not set; this ControlPlane takes over no existing Keystone")
-		if err := r.deleteAdoptionArtifacts(ctx, cp, r.homeSite(cp)); err != nil {
+		if err := r.deleteControlledArtifacts(ctx, cp, r.homeSite(cp), adoptionArtifacts(cp, cp.Namespace)...); err != nil {
 			return ctrl.Result{}, err
 		}
 		cp.Status.Adoption = nil
@@ -267,6 +281,103 @@ func (r *ControlPlaneReconciler) reconcileAdoption(ctx context.Context, cp *c5c3
 		return ctrl.Result{}, err
 	}
 	return r.reconcileAdoptedKeystone(ctx, cp, site)
+}
+
+// undeclaredAdoptionPlacement returns status.adoption.placement when it differs
+// from what the spec declares, and nil when both agree or nothing is recorded.
+// It is the placement whose objects no other step looks after any more.
+func undeclaredAdoptionPlacement(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneAdoptionPlacementStatus {
+	if cp.Status.Adoption == nil || cp.Status.Adoption.Placement == nil ||
+		ptr.Equal(cp.Status.Adoption.Placement, declaredAdoptionPlacement(cp)) {
+		return nil
+	}
+	return cp.Status.Adoption.Placement
+}
+
+// recordedPlacementClusterRef returns the reference to the target cluster
+// recorded names, or nil for a placement on the management cluster.
+func recordedPlacementClusterRef(recorded *c5c3v1alpha1.KeystoneAdoptionPlacementStatus) *commonv1.TargetClusterRefSpec {
+	if recorded.TargetCluster == "" {
+		return nil
+	}
+	return &commonv1.TargetClusterRefSpec{Name: recorded.TargetCluster}
+}
+
+// releaseAdoptionPlacement deletes what the adoption created at recorded and
+// then clears status.adoption.placement. done is false while the recorded
+// cluster does not resolve: the record stays, and AdoptionReady reports
+// False/TargetClusterUnavailable. A failed read or delete is returned as an
+// error and keeps the record too, so the next pass starts over.
+func (r *ControlPlaneReconciler) releaseAdoptionPlacement(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+	recorded *c5c3v1alpha1.KeystoneAdoptionPlacementStatus,
+) (ctrl.Result, bool, error) {
+	children, err := commonmulticluster.ResolveChildrenClient(ctx, r.Resolver, r.Client,
+		recordedPlacementClusterRef(recorded))
+	if err != nil {
+		return adoptionClusterUnavailable(cp, err), false, nil
+	}
+	if err := r.deleteRecordedPlacement(ctx, cp, recorded, children); err != nil {
+		return ctrl.Result{}, false, err
+	}
+	cp.Status.Adoption.Placement = nil
+	return ctrl.Result{}, true, nil
+}
+
+// deleteRecordedPlacement deletes this ControlPlane's adoption artifacts in the
+// recorded namespace through children, and with lifecycle Managed the namespace
+// on every cluster it was created on. A namespace a service still declares
+// stays on the clusters that service uses (declaresNamespaceOn).
+//
+// The reads ask the API server (teardownReader), because the caller drops the
+// record of these objects: a Job the cache has not seen would stay behind.
+func (r *ControlPlaneReconciler) deleteRecordedPlacement(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+	recorded *c5c3v1alpha1.KeystoneAdoptionPlacementStatus, children client.Client,
+) error {
+	reader := r.teardownReader(children)
+	for _, obj := range adoptionArtifacts(cp, recorded.Namespace) {
+		key := client.ObjectKeyFromObject(obj)
+		switch err := reader.Get(ctx, key, obj); {
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+			continue
+		case err != nil:
+			return fmt.Errorf("reading %T %s of a released adoption: %w", obj, key, err)
+		}
+		if !isControlPlaneChild(obj, cp) {
+			continue
+		}
+		err := children.Delete(ctx, obj, client.PropagationPolicy(metav1.DeletePropagationBackground))
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("deleting %T %s of a released adoption: %w", obj, key, err)
+		}
+	}
+	if recorded.Lifecycle == c5c3v1alpha1.ServiceNamespaceLifecycleExternal {
+		return nil
+	}
+	for _, c := range r.clustersFor(children) {
+		cluster := ""
+		if commonmulticluster.IsRemote(c) {
+			cluster = recorded.TargetCluster
+		}
+		if declaresNamespaceOn(cp, recorded.Namespace, cluster) {
+			continue
+		}
+		if err := r.deleteManagedNamespace(ctx, c, cp, recorded.Namespace); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// declaresNamespaceOn reports whether a service of cp still declares namespace
+// on cluster, where "" is the management cluster. A namespace placed on a target
+// cluster exists on the management cluster as well, so the management cluster
+// needs the name alone.
+func declaresNamespaceOn(cp *c5c3v1alpha1.ControlPlane, namespace, cluster string) bool {
+	if cluster == "" {
+		return slices.Contains(controlPlaneNamespaces(cp), namespace)
+	}
+	ref := targetClusterRefForNamespace(cp, namespace)
+	return ref != nil && ref.Name == cluster
 }
 
 // adoptionClusterUnavailable reports the resolver's err on AdoptionReady and
@@ -986,39 +1097,41 @@ func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c
 	return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 }
 
-// deleteAdoptionArtifacts deletes everything an adoption creates at site beside
-// the Keystone child: the attach-check artifacts, the Jobs of a database move,
-// the stop-check Job and the takeover PushSecret.
-func (r *ControlPlaneReconciler) deleteAdoptionArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
-	if err := r.deleteAttachCheckArtifacts(ctx, cp, site); err != nil {
-		return err
+// attachCheckArtifacts names what the attach check creates in namespace: its two
+// Jobs and the derived connection Secret.
+func attachCheckArtifacts(cp *c5c3v1alpha1.ControlPlane, namespace string) []client.Object {
+	return []client.Object{
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: attachDBCheckJobName(cp)}},
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: attachCacheCheckJobName(cp)}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: namespace, Name: database.ConnectionSecretName(attachInstanceName(cp)),
+		}},
 	}
-	if err := r.deleteDatabaseMoveJobs(ctx, cp, site); err != nil {
-		return err
-	}
-	return r.deleteControlledArtifacts(ctx, cp, site,
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: stopCheckJobName(cp)}},
-		&esov1alpha1.PushSecret{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: adminTakeoverPushSecretName(cp)}})
 }
 
-// deleteAttachCheckArtifacts deletes the two attach-check Jobs and the derived
-// connection Secret at site, each only when it exists and is a child of this
-// ControlPlane. The reads go through the cache, so a ControlPlane that never
-// attached costs no API call.
-func (r *ControlPlaneReconciler) deleteAttachCheckArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
-	return r.deleteControlledArtifacts(ctx, cp, site,
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: attachDBCheckJobName(cp)}},
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: attachCacheCheckJobName(cp)}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-			Namespace: site.namespace,
-			Name:      database.ConnectionSecretName(attachInstanceName(cp)),
-		}},
+// adoptionArtifacts names everything an adoption creates in namespace beside the
+// Keystone child: the attach-check artifacts, the Jobs of a database move, the
+// stop-check Job and the takeover PushSecret.
+func adoptionArtifacts(cp *c5c3v1alpha1.ControlPlane, namespace string) []client.Object {
+	return slices.Concat(
+		attachCheckArtifacts(cp, namespace),
+		databaseMoveJobObjects(cp, namespace),
+		[]client.Object{
+			&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: stopCheckJobName(cp)}},
+			&esov1alpha1.PushSecret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: adminTakeoverPushSecretName(cp)}},
+		},
 	)
+}
+
+// deleteAttachCheckArtifacts deletes the attachCheckArtifacts at site.
+func (r *ControlPlaneReconciler) deleteAttachCheckArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
+	return r.deleteControlledArtifacts(ctx, cp, site, attachCheckArtifacts(cp, site.namespace)...)
 }
 
 // deleteControlledArtifacts deletes each of objs that exists on the site's
 // cluster and is a child of cp. Jobs are deleted with background propagation so
-// their Pods go with them.
+// their Pods go with them. The reads go through the cache, so a ControlPlane
+// that adopts nothing costs no API call.
 func (r *ControlPlaneReconciler) deleteControlledArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite, objs ...client.Object) error {
 	for _, obj := range objs {
 		err := commonreconcile.DeleteOrphanedChildFunc(ctx, site.client, obj, func(live client.Object) bool {

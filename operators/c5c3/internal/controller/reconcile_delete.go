@@ -644,7 +644,8 @@ func (r *ControlPlaneReconciler) reconcileDeleteRemoteChildren(
 }
 
 // sweepNamespacesBeforeRelease is the cross-namespace teardown both release paths
-// gate on: every namespace the ControlPlane placed a service in is swept, on the
+// gate on: a placement an adoption recorded and the spec no longer declares is
+// released, every namespace the ControlPlane placed a service in is swept, on the
 // cluster it lives on, and the cluster-scoped auth-delegator binding and the
 // OpenBaoTenant in the openbao-operator namespace, which no namespace sweep can
 // reach, are deleted afterwards. It reports whether the ControlPlane may be
@@ -656,7 +657,11 @@ func (r *ControlPlaneReconciler) reconcileDeleteRemoteChildren(
 func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) (bool, error) {
-	done, err := r.teardownDedicatedNamespaces(ctx, cp)
+	done, err := r.releaseRecordedPlacementForDeletion(ctx, cp)
+	if err != nil || !done {
+		return false, err
+	}
+	done, err = r.teardownDedicatedNamespaces(ctx, cp)
 	if err != nil || !done {
 		return false, err
 	}
@@ -667,6 +672,61 @@ func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 	if err := r.deleteBarbicanOpenBaoTenant(ctx, cp); err != nil {
 		return false, err
 	}
+	return true, nil
+}
+
+// releaseRecordedPlacementForDeletion deletes what an adoption created at a
+// placement the spec does not declare any more, and reports whether the teardown
+// may go on. teardownDedicatedNamespaces walks the namespaces of the spec, so it
+// reaches neither the namespace nor the cluster of such a record: the update
+// that removed the adoption was deleted together with the ControlPlane before
+// reconcileAdoption saw it. A record the spec still declares is left to
+// teardownDedicatedNamespaces.
+//
+// A cluster that does not resolve is treated as teardownDedicatedNamespaces
+// treats one: the pass reports not done, and past
+// commonmulticluster.AbandonAfter a Warning records that the objects were left
+// there. The management cluster's copy of a Managed namespace is deleted in
+// that case too. The record is dropped with either outcome, so the Warning is
+// emitted once.
+func (r *ControlPlaneReconciler) releaseRecordedPlacementForDeletion(
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+) (bool, error) {
+	recorded := undeclaredAdoptionPlacement(cp)
+	if recorded == nil {
+		return true, nil
+	}
+	children, wait := commonmulticluster.ResolveChildrenClientForDeletion(ctx, r.Resolver, r.Client,
+		recordedPlacementClusterRef(recorded), *cp.DeletionTimestamp)
+	switch {
+	case wait:
+		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
+			Type:               conditionTypeNamespacesReady,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: cp.Generation,
+			Reason:             commonmulticluster.TargetClusterUnavailable,
+			Message: fmt.Sprintf("target cluster %q does not resolve; waiting at least %s for it before "+
+				"abandoning what the removed adoption created in namespace %q there",
+				recorded.TargetCluster, commonmulticluster.AbandonAfter, recorded.Namespace),
+		})
+		return false, nil
+	case children == nil:
+		r.Recorder.Event(cp, "Warning", "RemoteChildrenAbandoned", fmt.Sprintf(
+			"Target cluster %q is no longer registered; releasing the remote-children finalizer without "+
+				"deleting the objects it holds in namespace %q labelled as owned by this ControlPlane",
+			recorded.TargetCluster, recorded.Namespace))
+		if recorded.Lifecycle != c5c3v1alpha1.ServiceNamespaceLifecycleExternal &&
+			!declaresNamespaceOn(cp, recorded.Namespace, "") {
+			if err := r.deleteManagedNamespace(ctx, r.Client, cp, recorded.Namespace); err != nil {
+				return false, err
+			}
+		}
+	default:
+		if err := r.deleteRecordedPlacement(ctx, cp, recorded, children); err != nil {
+			return false, err
+		}
+	}
+	cp.Status.Adoption.Placement = nil
 	return true, nil
 }
 
@@ -910,11 +970,13 @@ func (r *ControlPlaneReconciler) deleteRemoteNamespaceChildren(
 		namespace, controlPlaneRemoteChildKinds)
 }
 
-// teardownReader returns the reader the teardown decides ownership from on the
-// cluster c writes to: that cluster's own uncached reader for a resolved target
-// client, and the management cluster's for the local one. Both are uncached,
-// because a teardown read is one-shot and several of the kinds it names are ones
-// the operator never watches (see ControlPlaneReconciler.APIReader).
+// teardownReader returns the uncached reader of the cluster c writes to: that
+// cluster's own for a resolved target client, and the management cluster's for
+// the local one. The teardown decides ownership from it, because a teardown read
+// is one-shot and several of the kinds it names are ones the operator never
+// watches (see ControlPlaneReconciler.APIReader). An adoption uses it for the
+// reads a stale cache would answer wrongly: the unfreeze and seed Jobs of a
+// database move, and the objects of a placement it releases.
 func (r *ControlPlaneReconciler) teardownReader(c client.Client) client.Reader {
 	if commonmulticluster.IsRemote(c) {
 		return commonmulticluster.LiveReader(c)
@@ -1444,11 +1506,12 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // nothing cascades and every object has to be named. The set is deterministic
 // (every name is derived from the ControlPlane), so nothing has to be discovered:
 // the backing services, the admin-password and Keystone DB-credential material, the
-// Glance, Placement, Barbican, Neutron, Cinder, and Nova DB-credential material,
-// the Barbican secret store with the dedicated OpenBao ensemble behind it, the
-// Nova metadata shared secret, the bus delivery the network, block-storage and
-// compute services read, the endpoint CA bundle the Nova child reads, and the
-// tenant-store trio.
+// Jobs, the derived Secret and the takeover PushSecret of an adoption, the Glance,
+// Placement, Barbican, Neutron, Cinder, and Nova DB-credential material, the
+// Barbican secret store with the dedicated OpenBao ensemble behind it, the Nova
+// metadata shared secret, the bus delivery the network, block-storage and compute
+// services read, the endpoint CA bundle the Nova child reads, and the tenant-store
+// trio.
 //
 // The tenant-store trio goes LAST: the service children deleted before this ran
 // their own ESO cleanup through that store, and an ESO PushSecret cannot purge its
@@ -1510,6 +1573,13 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 				Name: dbCredentialServiceAccountName, Namespace: namespace,
 			}},
 		)
+		// What an adoption of that Keystone created beside it: the Jobs of its
+		// checks and of its database move, the derived connection Secret and the
+		// takeover PushSecret. A Managed ControlPlane can neither add nor remove an
+		// adoption, so a spec without one left none of them here.
+		if cp.IsAdoptingKeystone() {
+			objs = append(objs, adoptionArtifacts(cp, namespace)...)
+		}
 	}
 	// The Glance credential material, which follows the Glance service: the
 	// DB-credential ExternalSecret plus, in Dynamic mode, the VaultDynamicSecret
@@ -1691,7 +1761,9 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 		if !isControlPlaneChild(obj, cp) {
 			continue
 		}
-		if err := client.IgnoreNotFound(c.Delete(ctx, obj)); err != nil {
+		// The API server orphans the Pods of a Job deleted without a policy.
+		err := c.Delete(ctx, obj, client.PropagationPolicy(metav1.DeletePropagationBackground))
+		if client.IgnoreNotFound(err) != nil {
 			logger.V(1).Info("best-effort residue sweep could not delete an object",
 				"object", key, "error", err.Error())
 		}
