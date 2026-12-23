@@ -1565,6 +1565,17 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.neutron.bgp.chassisRouterVRFID')): true
             (contains($error, 'must differ from mainRouterVRFID')): true
+    # services.neutron.servicePlugins naming ovn-bgp: the Neutron child's rule on
+    # the projected list, mirrored by validateNeutron through
+    # neutronv1alpha1.ValidateServicePlugins (webhook-only).
+    - apply:
+        file: 211-neutron-serviceplugins-operator-name.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.neutron.servicePlugins[0].name')): true
+            (contains($error, 'spec.services.neutron.bgp')): true
+            (contains($error, 'to load the ovn-bgp plugin')): true
   # services.keystone.adoption.installedRelease outside the release pattern must
   # be rejected by the CRD pattern (schema).
   - try:

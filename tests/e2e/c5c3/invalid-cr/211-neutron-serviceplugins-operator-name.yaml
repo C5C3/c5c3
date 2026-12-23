@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# services.neutron.servicePlugins naming ovn-bgp. The list is projected onto the
+# Neutron child unchanged, where the child's webhook would reject the name on
+# every pass: spec.bgp loads that plugin, together with the VRF ids it needs and
+# the cleanup after its removal. validateNeutron runs the child's rule through
+# neutronv1alpha1.ValidateServicePlugins (webhook-only).
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-neutron-plugin-ovn-bgp
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+    messaging:
+      secretRef:
+        name: bus-url
+  services:
+    keystone:
+      mode: Managed
+    neutron:
+      ovn:
+        centralRef:
+          name: ovn
+      servicePlugins:
+      - name: ovn-bgp
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

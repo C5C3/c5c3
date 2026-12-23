@@ -8854,6 +8854,60 @@ func TestValidateNeutron_BGPRules(t *testing.T) {
 	}
 }
 
+// TestValidateNeutron_ServicePluginNames pins the mirror of the names the
+// Neutron child refuses in spec.servicePlugins: the ControlPlane projects the
+// list unchanged, so an admitted ovn-bgp would fail the projection on every
+// pass. The path and the message name the ControlPlane's fields.
+func TestValidateNeutron_ServicePluginNames(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		plugins []string
+		wantSub string // empty: the object must be admitted
+	}{
+		{
+			name:    "ovn-router",
+			plugins: []string{"ovn-router"},
+			wantSub: "spec.services.neutron.servicePlugins[0].name: Forbidden: the operator always loads the OVN router; remove the entry",
+		},
+		{
+			name:    "ovn-bgp behind an admitted entry",
+			plugins: []string{"firewall_v2", "ovn-bgp"},
+			wantSub: "spec.services.neutron.servicePlugins[1].name: Forbidden: set spec.services.neutron.bgp to load the ovn-bgp plugin",
+		},
+		{
+			name:    "router",
+			plugins: []string{"router"},
+			wantSub: "spec.services.neutron.servicePlugins[0].name: Forbidden: the plugin takes the place of the OVN router",
+		},
+		{
+			name:    "conntrack_helper",
+			plugins: []string{"conntrack_helper"},
+			wantSub: "spec.services.neutron.servicePlugins[0].name: Forbidden: the plugin makes neutron load the router plugin",
+		},
+		{name: "other plugins", plugins: []string{"firewall_v2", "trunk"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := neutronControlPlane()
+			for _, name := range tc.plugins {
+				cp.Spec.Services.Neutron.ServicePlugins = append(cp.Spec.Services.Neutron.ServicePlugins,
+					neutronv1alpha1.NeutronServicePluginSpec{Name: name})
+			}
+
+			w := &ControlPlaneWebhook{}
+			_, createErr := w.ValidateCreate(context.Background(), cp)
+			_, updateErr := w.ValidateUpdate(context.Background(), neutronControlPlane(), cp)
+			for _, err := range []error{createErr, updateErr} {
+				if tc.wantSub == "" {
+					g.Expect(err).NotTo(HaveOccurred())
+					continue
+				}
+				g.Expect(err).To(MatchError(ContainSubstring(tc.wantSub)))
+			}
+		})
+	}
+}
+
 // TestValidateCreate_RejectsNeutronCredentialsModeOverrideDynamicOnDedicated is
 // the neutron mirror of the keystone dedicated-database rejection: the override
 // retargets the shared database the service does not use, and a dedicated

@@ -1440,6 +1440,31 @@ func TestReconcileNeutron_ProjectsBGPAndMTU(t *testing.T) {
 		"clearing mtu must take spec.mtu off the child")
 }
 
+// TestReconcileNeutron_ProjectsServicePlugins covers the declared plugins: the
+// child gets them with their order and their sections, and clearing the list
+// takes it off the child, so the neutron-operator unloads the plugins.
+func TestReconcileNeutron_ProjectsServicePlugins(t *testing.T) {
+	g := NewGomegaWithT(t)
+	plugins := []neutronv1alpha1.NeutronServicePluginSpec{
+		{Name: "trunk"},
+		{Name: "firewall_v2", ConfigSections: []string{"quotas", "default_fwg_rules"}},
+	}
+	cp := neutronControlPlane()
+	cp.Spec.Services.Neutron.ServicePlugins = plugins
+	r := newNeutronTestReconciler(t, cp)
+	ctx := context.Background()
+
+	_, err := r.reconcileNeutron(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedNeutron(t, r.Client, cp).Spec.ServicePlugins).To(Equal(plugins))
+
+	cp.Spec.Services.Neutron.ServicePlugins = nil
+	_, err = r.reconcileNeutron(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(getProjectedNeutron(t, r.Client, cp).Spec.ServicePlugins).To(BeEmpty(),
+		"clearing servicePlugins must take spec.servicePlugins off the child")
+}
+
 func TestReconcileNeutron_ReplicasOverrideAndRevert(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := neutronControlPlane()

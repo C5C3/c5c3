@@ -4183,6 +4183,24 @@ FIXTURES: tuple[Fixture, ...] = (
         keystone=ADOPTION_FLIP_KEYSTONE + VALID_DATABASE_MOVE,
         infrastructure=DATABASE_MOVE_INFRA_UPDATE.replace("      - mc:11211\n", "      - mc-2:11211\n"),
     ),
+    Fixture(
+        filename="211-neutron-serviceplugins-operator-name.yaml",
+        comment=(
+            "services.neutron.servicePlugins naming ovn-bgp. The list is projected onto the\n"
+            "Neutron child unchanged, where the child's webhook would reject the name on\n"
+            "every pass: spec.bgp loads that plugin, together with the VRF ids it needs and\n"
+            "the cleanup after its removal. validateNeutron runs the child's rule through\n"
+            "neutronv1alpha1.ValidateServicePlugins (webhook-only)."
+        ),
+        name="cp-neutron-plugin-ovn-bgp",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+        neutron=(
+            VALID_NEUTRON
+            + "      servicePlugins:\n"
+            + "      - name: ovn-bgp\n"
+        ),
+    ),
 )
 
 

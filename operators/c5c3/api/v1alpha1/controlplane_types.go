@@ -2049,13 +2049,14 @@ type BarbicanDedicatedBackingServicesSpec struct {
 // ServicePlacementSpec DECISION above: the reconciler (L2) PROJECTS this struct
 // into a Neutron CR; the database, cache, message bus, and Keystone endpoint of
 // that Neutron CR are DERIVED from the ControlPlane (infrastructure.* and the
-// Keystone child's naming convention) rather than set by the user here, and the
-// L1 api package stays free of a dependency on the neutron module.
+// Keystone child's naming convention) rather than set by the user here.
 //
-// One field has no counterpart on the other services: the required ovn block,
-// because Neutron's ML2/OVN mechanism driver has no logical network model to
-// write to without an OVN control plane. The RPC workers the child runs in
-// Deployments beside the API are sized by spec.sizing.neutron.workers.
+// Four fields have no counterpart on the other services. The ovn block is
+// required, because Neutron's ML2/OVN mechanism driver has no logical network
+// model to write to without an OVN control plane. bgp, mtu and servicePlugins
+// carry the types of the Neutron API, which this package imports for them, and
+// are projected unchanged. The RPC workers the child runs in Deployments beside
+// the API are sized by spec.sizing.neutron.workers.
 type ServiceNeutronSpec struct {
 	// Image optionally overrides the Neutron container image. When nil the
 	// reconciler derives the image from spec.openStackRelease.
@@ -2140,6 +2141,28 @@ type ServiceNeutronSpec struct {
 	// it with or without the fabric.
 	// +optional
 	MTU *neutronv1alpha1.NeutronMTUSpec `json:"mtu,omitempty"`
+
+	// ServicePlugins declares service plugins neutron loads beside the
+	// operator's own, and the configuration sections each of them registers. It
+	// is projected onto the Neutron child's spec.servicePlugins, whose operator
+	// appends the names to [DEFAULT] service_plugins. The options of a plugin are
+	// set in extraConfig beside this list, whose option check skips a declared
+	// section whole. In spec.globalExtraConfig the check of every other declared
+	// service still refuses such a section. The Neutron operator renders
+	// extraConfig into a ConfigMap in clear text, so do not set a password or a
+	// token of a plugin there.
+	//
+	// The image has to carry every declared plugin: the Neutron pods otherwise
+	// stop with "ImportError: Class not found.". Four names are refused here.
+	// ovn-router and ovn-bgp are the operator's own entries: it always loads
+	// ovn-router, and it loads ovn-bgp while bgp is set. router takes the place
+	// of the OVN router and needs L3 agents, which this deployment does not run,
+	// and conntrack_helper makes neutron load router.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	ServicePlugins []neutronv1alpha1.NeutronServicePluginSpec `json:"servicePlugins,omitempty"`
 
 	// DedicatedBackingServices opts the network service out of the
 	// ControlPlane-wide shared instances declared in spec.infrastructure and gives

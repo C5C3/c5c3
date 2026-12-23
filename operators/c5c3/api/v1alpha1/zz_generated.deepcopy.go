@@ -3529,6 +3529,13 @@ func (in *ServiceNeutronSpec) DeepCopyInto(out *ServiceNeutronSpec) {
 		*out = new(neutronapiv1alpha1.NeutronMTUSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ServicePlugins != nil {
+		in, out := &in.ServicePlugins, &out.ServicePlugins
+		*out = make([]neutronapiv1alpha1.NeutronServicePluginSpec, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.DedicatedBackingServices != nil {
 		in, out := &in.DedicatedBackingServices, &out.DedicatedBackingServices
 		*out = new(NeutronDedicatedBackingServicesSpec)
