@@ -9,6 +9,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -617,6 +618,104 @@ func TestIntegration_CRD_SchemaOnly_RejectsBGPAndMTUBounds(t *testing.T) {
 			ns := newNamespace(t, ctx, c, "schemaonly-mtu-")
 			o := integrationNeutron("mtu-"+tc.name, ns)
 			o.Spec.MTU = &tc.mtu
+
+			err := c.Create(ctx, o)
+			if tc.wantSub == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			expectRejected(t, err, tc.wantSub)
+		})
+	}
+}
+
+// TestIntegration_CRD_SchemaOnly_RejectsServicePluginShape pins the markers of
+// spec.servicePlugins against an API server with no webhook: the shape and the
+// length of the names and sections, both item counts and both duplicate checks
+// have no webhook twin, so the schema is their only gate. An entry without
+// sections and an entry on each upper bound are admitted.
+func TestIntegration_CRD_SchemaOnly_RejectsServicePluginShape(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	numbered := func(n int) []NeutronServicePluginSpec {
+		plugins := make([]NeutronServicePluginSpec, n)
+		for i := range plugins {
+			plugins[i].Name = fmt.Sprintf("plugin%d", i)
+		}
+		return plugins
+	}
+	sections := func(n int) []string {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf("section%d", i)
+		}
+		return names
+	}
+
+	for _, tc := range []struct {
+		name    string
+		plugins []NeutronServicePluginSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{
+			name: "name-empty", plugins: []NeutronServicePluginSpec{{Name: ""}},
+			wantSub: "spec.servicePlugins[0].name in body should match",
+		},
+		{
+			name: "name-comma", plugins: []NeutronServicePluginSpec{{Name: "firewall_v2,trunk"}},
+			wantSub: "spec.servicePlugins[0].name in body should match",
+		},
+		{
+			name: "name-newline", plugins: []NeutronServicePluginSpec{{Name: "firewall_v2\ntrunk"}},
+			wantSub: "spec.servicePlugins[0].name in body should match",
+		},
+		{
+			name: "name-256", plugins: []NeutronServicePluginSpec{{Name: strings.Repeat("a", 256)}},
+			wantSub: "spec.servicePlugins[0].name: Too long: may not be more than 255 bytes",
+		},
+		{
+			name: "entries-33", plugins: numbered(33),
+			wantSub: "spec.servicePlugins: Too many: 33: must have at most 32 items",
+		},
+		{
+			name: "name-repeated", plugins: []NeutronServicePluginSpec{{Name: "trunk"}, {Name: "trunk"}},
+			wantSub: `spec.servicePlugins[1]: Duplicate value: {"name":"trunk"}`,
+		},
+		{
+			name:    "section-brackets",
+			plugins: []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: []string{"[default_fwg_rules]"}}},
+			wantSub: "spec.servicePlugins[0].configSections[0] in body should match",
+		},
+		{
+			name:    "section-repeated",
+			plugins: []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: []string{"quotas", "quotas"}}},
+			wantSub: `spec.servicePlugins[0].configSections[1]: Duplicate value: "quotas"`,
+		},
+		{
+			name:    "sections-33",
+			plugins: []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: sections(33)}},
+			wantSub: "spec.servicePlugins[0].configSections: Too many: 33: must have at most 32 items",
+		},
+		{
+			name:    "section-256",
+			plugins: []NeutronServicePluginSpec{{Name: "firewall_v2", ConfigSections: []string{strings.Repeat("a", 256)}}},
+			wantSub: "spec.servicePlugins[0].configSections[0]: Too long: may not be more than 255 bytes",
+		},
+		{name: "without-sections", plugins: []NeutronServicePluginSpec{{Name: "firewall_v2"}}},
+		{name: "boundaries", plugins: append(numbered(31), NeutronServicePluginSpec{Name: strings.Repeat("a", 255)})},
+		{
+			name: "section-boundaries",
+			plugins: []NeutronServicePluginSpec{
+				{Name: "firewall_v2", ConfigSections: append(sections(31), strings.Repeat("a", 255))},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ns := newNamespace(t, ctx, c, "schemaonly-plugins-")
+			o := integrationNeutron("plugins-"+tc.name, ns)
+			o.Spec.ServicePlugins = tc.plugins
 
 			err := c.Create(ctx, o)
 			if tc.wantSub == "" {

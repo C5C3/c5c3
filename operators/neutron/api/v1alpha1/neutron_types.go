@@ -220,13 +220,14 @@ type NeutronSpec struct {
 	// BGP switches on Neutron's ovn-bgp service plugin, which builds the
 	// routers that announce floating IPs, router gateway addresses and ports on
 	// the flat provider network to the BGP fabric as host routes. The presence
-	// of the block is the switch: while it is set the operator renders
-	// service_plugins = ovn-router,ovn-bgp and the [bgp] VRF ids into
-	// neutron.conf. The plugin exists from OpenStack 2026.2 on, and the fabric
-	// contract fixes both MTUs, so the webhook admits the block only on 2026.2
-	// or later and only together with both spec.mtu fields. Removing it is the
-	// detach: once every API and worker pod runs a configuration without the
-	// plugin, a Job removes the Northbound rows the plugin created.
+	// of the block is the switch: while it is set the operator renders ovn-bgp
+	// into service_plugins, after ovn-router and before the plugins declared in
+	// spec.servicePlugins, and the [bgp] VRF ids into neutron.conf. The plugin
+	// exists from OpenStack 2026.2 on, and the fabric contract fixes both MTUs,
+	// so the webhook admits the block only on 2026.2 or later and only together
+	// with both spec.mtu fields. Removing it is the detach: once every API and
+	// worker pod runs a configuration without the plugin, a Job removes the
+	// Northbound rows the plugin created.
 	// +optional
 	BGP *NeutronBGPSpec `json:"bgp,omitempty"`
 
@@ -236,6 +237,26 @@ type NeutronSpec struct {
 	// An unset field renders no key, so neutron keeps its own default for it.
 	// +optional
 	MTU *NeutronMTUSpec `json:"mtu,omitempty"`
+
+	// ServicePlugins declares service plugins neutron loads beside the
+	// operator's own, and the configuration sections each of them registers. The
+	// operator appends the names to [DEFAULT] service_plugins in the order of
+	// this list. The options of a plugin are set in spec.extraConfig, whose
+	// option check skips a declared section whole. The operator renders
+	// spec.extraConfig into a ConfigMap in clear text, so do not set a password
+	// or a token of a plugin there.
+	//
+	// The image has to carry every declared plugin: the Neutron pods otherwise
+	// stop with "ImportError: Class not found.". Four names are refused here.
+	// ovn-router and ovn-bgp are the operator's own entries: it always loads
+	// ovn-router, and it loads ovn-bgp while spec.bgp is set. router takes the
+	// place of the OVN router and needs L3 agents, which this deployment does
+	// not run, and conntrack_helper makes neutron load router.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=32
+	ServicePlugins []NeutronServicePluginSpec `json:"servicePlugins,omitempty"`
 
 	// OVNDBSync configures the recurring neutron-ovn-db-sync-util run that
 	// compares the Neutron database against the OVN Northbound database. When nil
@@ -317,7 +338,8 @@ type NeutronSpec struct {
 	// The option names are validated against the flat union catalog of
 	// neutron.conf, ml2_conf.ini and neutron_ovn_metadata_agent.ini, which carries
 	// no per-file provenance. A section that belongs to the other process
-	// therefore passes validation, and oslo.config ignores it at runtime.
+	// therefore passes validation, and oslo.config ignores it at runtime. A
+	// section declared in spec.servicePlugins[].configSections is not checked.
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
 
@@ -537,6 +559,30 @@ type NeutronMTUSpec struct {
 	// +kubebuilder:validation:Minimum=68
 	// +kubebuilder:validation:Maximum=65535
 	NodeNetwork *int32 `json:"nodeNetwork,omitempty"`
+}
+
+// NeutronServicePluginSpec declares one service plugin the image carries in
+// addition to those the operator loads, and the configuration sections the
+// plugin registers.
+type NeutronServicePluginSpec struct {
+	// Name is the entry the operator appends to [DEFAULT] service_plugins: the
+	// alias of an entry point in the group neutron.service_plugins, such as
+	// firewall_v2, or a dotted class path.
+	// +kubebuilder:validation:MaxLength=255
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`
+	Name string `json:"name"`
+
+	// ConfigSections names the INI sections the plugin registers options in,
+	// without the brackets. The option check of extraConfig refuses a section or
+	// an option the catalog of the release does not know. It skips a section
+	// listed here whole, so it finds no misspelled neutron option in a section
+	// the plugin shares with neutron, such as quotas.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=255
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_.:-]*$`
+	ConfigSections []string `json:"configSections,omitempty"`
 }
 
 // OVNDBSyncSpec configures the recurring neutron-ovn-db-sync-util run. Neutron

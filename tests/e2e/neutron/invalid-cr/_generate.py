@@ -22,13 +22,13 @@ Secrets.
 Most of these rejections are answered by the CRD schema, not by the validating
 webhook: the API server validates the object against the structural schema and
 its CEL rules before it calls any validating webhook, so wherever both layers
-carry the same rule the schema message is the one the user sees. Four rules have
-no schema counterpart and are answered by the webhook: the cron grammar of
+carry the same rule the schema message is the one the user sees. The webhook
+answers the rules without a schema counterpart: the cron grammar of
 spec.ovnDBSync.schedule, the two spec.extraConfig checks (the map is
-preserve-unknown-fields, which CEL cannot constrain), and the metadata.name
-bound, which comes from the name of a child object. Each fixture comment names
-the layer that answers it, and the matching Chainsaw step asserts that layer's
-message.
+preserve-unknown-fields, which CEL cannot constrain), the metadata.name bound,
+which comes from the name of a child object, the three spec.bgp rules, and the
+names spec.servicePlugins refuses. Each fixture comment names the layer that
+answers it, and the matching Chainsaw step asserts that layer's message.
 
 The fixtures deliberately carry NO metadata.namespace: Chainsaw runs each Test
 in its own ephemeral namespace, so the create-rejection fixtures never depend on
@@ -720,6 +720,32 @@ FIXTURES: tuple[Fixture, ...] = (
             "  mtu:\n"
             "    physicalNetwork: 1460\n"
             "    nodeNetwork: 1500\n"
+        ),
+    ),
+    Fixture(
+        filename="35-serviceplugins-name-pattern.yaml",
+        comment=(
+            "spec.servicePlugins[].name with a comma is rejected by the CRD pattern: the\n"
+            "INI renderer writes the name verbatim into the comma-separated\n"
+            "service_plugins list, so this entry would load two plugins."
+        ),
+        name="neutron-invalid-serviceplugins-pattern",
+        extra=(
+            "  servicePlugins:\n"
+            "  - name: firewall_v2,trunk\n"
+        ),
+    ),
+    Fixture(
+        filename="36-serviceplugins-operator-name.yaml",
+        comment=(
+            "spec.servicePlugins[].name ovn-bgp is rejected by the validating webhook\n"
+            "(webhook-only): spec.bgp loads that plugin, together with the VRF ids it\n"
+            "needs and the cleanup after its removal."
+        ),
+        name="neutron-invalid-serviceplugins-operator",
+        extra=(
+            "  servicePlugins:\n"
+            "  - name: ovn-bgp\n"
         ),
     ),
 )
