@@ -136,6 +136,9 @@ type NovaReconciler struct {
 	// bootstrap.ControllerOptions, so the zero value is safe.
 	MaxConcurrentReconciles int
 
+	// WatchMariaDBChildren enables local watches for owned MariaDB resources.
+	WatchMariaDBChildren bool
+
 	// HTTPClient is the health-check client seam. Production leaves it nil so the
 	// health check uses http.DefaultClient; tests inject a stub transport.
 	HTTPClient healthcheck.HTTPDoer
@@ -819,6 +822,27 @@ func (r *NovaReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroll
 		Owns(&policyv1.PodDisruptionBudget{}, engageLocal, engageNoProviders).
 		Owns(&autoscalingv2.HorizontalPodAutoscaler{}, engageLocal, engageNoProviders).
 		Owns(&networkingv1.NetworkPolicy{}, engageLocal, engageNoProviders)
+
+	if r.WatchMariaDBChildren {
+		for _, child := range []struct {
+			object client.Object
+			kind   schema.GroupVersionKind
+		}{
+			{&mariadbv1alpha1.Database{}, mariadbv1alpha1.GroupVersion.WithKind("Database")},
+			{&mariadbv1alpha1.User{}, mariadbv1alpha1.GroupVersion.WithKind("User")},
+			{&mariadbv1alpha1.Grant{}, mariadbv1alpha1.GroupVersion.WithKind("Grant")},
+		} {
+			available, err := gateway.IsGVKAvailable(local.GetRESTMapper(), child.kind)
+			if err != nil {
+				return fmt.Errorf("probing MariaDB child watch %s: %w", child.kind, err)
+			}
+			if available {
+				b = b.Owns(child.object, engageLocal, engageNoProviders)
+			} else {
+				setupLog.Info("MariaDB child kind not installed; watch disabled", "kind", child.kind)
+			}
+		}
+	}
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)

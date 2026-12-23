@@ -72,16 +72,30 @@ make_chart() {
 # Runs the deploy script against the stubs and the stub chart in <tmp>.
 # E2E_COVERAGE, KIND_NODES and DOCKER_EXIT are inherited from the caller.
 run_deploy() {
-  local tmp="$1"
+  local tmp="$1" operator="${2:-keystone}"
   (
     PATH="$STUB_DIR/bin:$PATH"
     export PATH
-    export OPERATOR="keystone"
-    export IMAGE_REPO="ghcr.io/c5c3/keystone-operator"
+    export OPERATOR="$operator"
+    export IMAGE_REPO="ghcr.io/c5c3/${operator}-operator"
     export CHART_DIR="$tmp/chart"
     unset KIND_CLUSTER
     bash "$DEPLOY_SH"
   ) 2>&1
+}
+
+@test "Nova watches coexist with coverage arguments" {
+  local tmp
+  new_tmp with-extra-volumes
+  E2E_COVERAGE=true NOVA_WATCH_MARIADB_CHILDREN=true KIND_NODES=cobaltcore-control-plane \
+    run run_deploy "$tmp" nova
+  assert_eq "deploy exits 0" "0" "$status"
+  assert_file_contains_fixed "watch flag reaches Helm" "$STUB_DIR/calls/helm" \
+    '--set-json extraArgs=["--watch-mariadb-children=true"]'
+  assert_file_contains_fixed "coverage environment still reaches Helm" "$STUB_DIR/calls/helm" \
+    '--set-json extraEnv=[{"name":"GOCOVERDIR","value":"/coverage"}]'
+  assert_file_contains_fixed "coverage volume still reaches Helm" "$STUB_DIR/calls/helm" \
+    '--set-json extraVolumes=[{"name":"coverage","hostPath":{"path":"/var/lib/cobaltcore-coverage/nova","type":"Directory"}}]'
 }
 
 # new_tmp [with-extra-volumes]

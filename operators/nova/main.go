@@ -14,6 +14,7 @@
 package main
 
 import (
+	"flag"
 	"os"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
@@ -45,12 +46,17 @@ var scheme = bootstrap.NewScheme(
 )
 
 func main() {
+	var watchMariaDBChildren bool
 	if err := bootstrap.Run(bootstrap.ManagerConfig{
 		Scheme:           scheme,
 		LeaderElectionID: "nova.openstack.c5c3.io",
 		// The reconciler resolves spec.targetClusterRef, so the binary engages
 		// the clusters registered in --clusters-namespace.
 		TargetClusters: true,
+		RegisterFlags: func(fs *flag.FlagSet) {
+			fs.BoolVar(&watchMariaDBChildren, "watch-mariadb-children", false,
+				"Watch locally owned MariaDB Database, User and Grant resources for faster reconciliation")
+		},
 		SetupFunc: func(mcMgr mcmanager.Manager, opts bootstrap.SetupOptions) error {
 			mgr := mcMgr.GetLocalManager()
 			// Register the operator's Prometheus collectors on the
@@ -69,6 +75,7 @@ func main() {
 					OperatorNamespace:       bootstrap.DetectOperatorNamespace(),
 					NamespaceScoped:         opts.Namespace != "",
 					MaxConcurrentReconciles: opts.MaxConcurrentReconciles,
+					WatchMariaDBChildren:    watchMariaDBChildren,
 					Resolver:                mcMgr,
 				}).SetupWithManager(mcMgr); err != nil {
 					return err

@@ -67,6 +67,19 @@ source "$PROJECT_ROOT/tests/lib/nova_api_budget.sh"
 # make the two matrix scenarios below assert nothing.
 ALL_OPS="keystone c5c3 horizon glance placement barbican ovn neutron cinder nova"
 
+@test "measured Nova CI legs enable MariaDB child watches" {
+  local job step
+  for job in e2e-operator e2e-chaos e2e-controlplane tempest; do
+    case "$job" in
+      e2e-operator) step="Deploy operator" ;;
+      e2e-controlplane) step="Deploy nova-operator" ;;
+      *) step="Deploy nova operator" ;;
+    esac
+    assert_contains "${job} enables the Nova watch" "$(job_step "$job" "$step")" \
+      'NOVA_WATCH_MARIADB_CHILDREN: "true"'
+  done
+}
+
 CHART="$PROJECT_ROOT/operators/nova/helm/nova-operator"
 
 # The PATH a stubbed run prepends its stub directory to, captured before any of
