@@ -18,6 +18,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -160,6 +161,82 @@ func TestReconcileDeployment_DeploymentAndServiceCreated(t *testing.T) {
 	g.Expect(r.Client.Get(context.Background(), types.NamespacedName{
 		Name: "test-keystone", Namespace: "default",
 	}, &svc)).To(Succeed())
+}
+
+// TestReconcileDeployment_ErrorTrackingDSNHash verifies that the API pods roll
+// on a new DSN: the applied pod template carries the hash of the DSN, a changed
+// Secret changes it, and a Keystone without the block has no such annotation.
+// A Secret that is gone by the time the Deployment is built leaves the
+// Deployment unapplied.
+func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
+	const annotation = "keystone.c5c3.io/error-tracking-dsn-hash"
+	reconcileDSN := func(ks *keystonev1alpha1.Keystone, objs ...client.Object) (*KeystoneReconciler, error) {
+		r := newDeployTestReconciler(deployTestScheme(), append(objs, ks)...)
+		_, err := r.reconcileDeployment(t.Context(), r.Client, ks, "keystone-config-abc123", "", "", nil)
+		return r, err
+	}
+	appliedAnnotations := func(g *GomegaWithT, r *KeystoneReconciler, ks *keystonev1alpha1.Keystone) map[string]string {
+		deploy := &appsv1.Deployment{}
+		g.Expect(r.Get(t.Context(), client.ObjectKeyFromObject(ks), deploy)).To(Succeed())
+		return deploy.Spec.Template.Annotations
+	}
+	tracked := func() *keystonev1alpha1.Keystone {
+		ks := deployTestKeystone()
+		ks.Spec.ErrorTracking = &keystonev1alpha1.ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "keystone-sentry"}}
+		return ks
+	}
+	dsn := func(value string) *corev1.Secret {
+		return &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "keystone-sentry", Namespace: "default"},
+			Data:       map[string][]byte{"dsn": []byte(value)},
+		}
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := tracked()
+		r, err := reconcileDSN(ks, dsn("http://key@sentry.example.com/1"))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(appliedAnnotations(g, r, ks)).To(HaveKeyWithValue(annotation, "d2ddd977c62b167352090a19f4934828e4c10eaaf6ffcc62b0e02732715862d2"))
+
+		g.Expect(r.Update(t.Context(), dsn("http://key@sentry.example.com/2"))).To(Succeed())
+		_, err = r.reconcileDeployment(t.Context(), r.Client, ks, "keystone-config-abc123", "", "", nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(appliedAnnotations(g, r, ks)).To(HaveKeyWithValue(annotation, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := deployTestKeystone()
+		r, err := reconcileDSN(ks, dsn("http://key@sentry.example.com/1"))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(appliedAnnotations(g, r, ks)).NotTo(HaveKey(annotation))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := tracked()
+		s := deployTestScheme()
+		// The management cluster holds no DSN Secret.
+		r := newDeployTestReconciler(s, ks)
+		children := fake.NewClientBuilder().WithScheme(s).
+			WithObjects(ks.DeepCopy(), dsn("http://key@sentry.example.com/1")).Build()
+		_, err := r.reconcileDeployment(t.Context(), children, ks, "keystone-config-abc123", "", "", nil)
+		g.Expect(err).NotTo(HaveOccurred())
+		deploy := &appsv1.Deployment{}
+		g.Expect(children.Get(t.Context(), client.ObjectKeyFromObject(ks), deploy)).To(Succeed())
+		g.Expect(deploy.Spec.Template.Annotations).To(HaveKey(annotation))
+	})
+
+	t.Run("a missing Secret", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		ks := tracked()
+		r, err := reconcileDSN(ks)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "got: %v", err)
+		g.Expect(err).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
+		err = r.Get(t.Context(), client.ObjectKeyFromObject(ks), &appsv1.Deployment{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "the Deployment must not be applied, got: %v", err)
+	})
 }
 
 func TestReconcileDeployment_NotReady_Requeues(t *testing.T) {

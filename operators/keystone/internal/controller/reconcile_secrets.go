@@ -18,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -55,7 +56,8 @@ const esoCleanupFinalizer = "external-secrets.io/cleanup"
 
 // reconcileSecrets checks that ESO-provided Kubernetes Secrets exist before
 // proceeding. It verifies the DB credentials and admin credentials
-// ExternalSecrets are ready. Both the selected store and the credential
+// ExternalSecrets are ready, and with spec.errorTracking the Secret that holds
+// the DSN. Both the selected store and the credential
 // Secrets are read on the children cluster: they are materialised beside the
 // workload that consumes them.
 func (r *KeystoneReconciler) reconcileSecrets(ctx context.Context, children client.Client,
@@ -99,6 +101,10 @@ func (r *KeystoneReconciler) reconcileSecrets(ctx context.Context, children clie
 			WaitingMsg:   "Waiting for ESO to sync admin credentials from OpenBao",
 			ExpectedKeys: []string{"password"},
 		},
+	}
+	if keystone.Spec.ErrorTracking != nil {
+		credentialGates = append(credentialGates,
+			errortracking.CredentialGate(keystone.Namespace, keystone.Spec.ErrorTracking))
 	}
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&keystone.Status.Conditions, keystone.Generation, "SecretsReady")

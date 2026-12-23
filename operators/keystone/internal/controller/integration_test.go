@@ -4948,6 +4948,65 @@ func TestIntegration_AdminPasswordRotationCutover(t *testing.T) {
 	waitForCondition(t, ctx, c, key, "Ready", metav1.ConditionTrue, eventuallyTimeout)
 }
 
+// TestIntegration_ErrorTrackingDSNRotationRollsDeployment verifies the DSN
+// Secret of a Keystone that is Ready. A new DSN reaches the operator through the
+// Secret watch and rolls the API Deployment without running a finished Job
+// again. When the Secret disappears, SecretsReady names the reason and the
+// Deployment stays as it is.
+func TestIntegration_ErrorTrackingDSNRotationRollsDeployment(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-dsn-rotate-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+
+	createPrerequisites(t, ctx, c, ns.Name)
+	dsn := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "keystone-sentry", Namespace: ns.Name},
+		Data:       map[string][]byte{"dsn": []byte("http://key@sentry.example.com/1")},
+	}
+	g.Expect(c.Create(ctx, dsn)).To(Succeed())
+
+	ks := integrationBrownfieldKeystone("test-keystone", ns.Name)
+	ks.Spec.ErrorTracking = &keystonev1alpha1.ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: dsn.Name}}
+	g.Expect(c.Create(ctx, ks)).To(Succeed())
+
+	driveFullReconciliation(t, ctx, c, ks.Name, ns.Name)
+
+	jobUIDs := func() map[string]types.UID {
+		uids := map[string]types.UID{}
+		for _, suffix := range []string{"-db-sync", "-schema-check", "-bootstrap"} {
+			j := &batchv1.Job{}
+			g.Expect(c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: ks.Name + suffix}, j)).To(Succeed())
+			uids[suffix] = j.UID
+		}
+		return uids
+	}
+	initialJobs := jobUIDs()
+
+	dsn.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+	g.Expect(c.Update(ctx, dsn)).To(Succeed())
+	sum := sha256.Sum256(dsn.Data["dsn"])
+	deployKey := client.ObjectKeyFromObject(ks)
+	deploy := &appsv1.Deployment{}
+	g.Eventually(func(ig Gomega) {
+		ig.Expect(c.Get(ctx, deployKey, deploy)).To(Succeed())
+		ig.Expect(deploy.Spec.Template.Annotations).To(HaveKeyWithValue(
+			errorTrackingDSNHashAnnotation, hex.EncodeToString(sum[:]),
+		))
+	}, eventuallyTimeout, pollInterval).Should(Succeed())
+	g.Expect(jobUIDs()).To(Equal(initialJobs), "a new DSN must not run a finished Job again")
+
+	generation := deploy.Generation
+	g.Expect(c.Delete(ctx, dsn)).To(Succeed())
+	cond := waitForCondition(t, ctx, c, deployKey, "SecretsReady", metav1.ConditionFalse, eventuallyTimeout)
+	g.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+	g.Expect(c.Get(ctx, deployKey, deploy)).To(Succeed())
+	g.Expect(deploy.Generation).To(Equal(generation), "the running pods must stay")
+}
+
 // --- Task 3.2 admin-password no-churn ---
 
 // TestIntegration_AdminPasswordUnchangedNoChurn verifies that re-reconciling a
