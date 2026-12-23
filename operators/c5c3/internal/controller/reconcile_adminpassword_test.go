@@ -729,3 +729,95 @@ func TestManagedAdminPassword(t *testing.T) {
 		})
 	}
 }
+
+// TestReconcileAdminPassword_PlacedAdoptionRestoresTheTakeover pins where the
+// lost adminPasswordInOpenBao flag of a placed adoption is restored from: the
+// ExternalSecret and the absent PushSecret on the Keystone's cluster. A
+// takeover that still pushes, an ExternalSecret somebody else created, one that
+// exists on the management cluster alone, a refused read and a cluster that does
+// not resolve all leave the flag unset, so the Keystone child keeps its source.
+func TestReconcileAdminPassword_PlacedAdoptionRestoresTheTakeover(t *testing.T) {
+	newEnv := func(t *testing.T, takeover ...func(cp *c5c3v1alpha1.ControlPlane) client.Object) *placedAdoptionEnv {
+		cp := releasingControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+		var atSite []client.Object
+		for _, build := range takeover {
+			obj := build(cp)
+			obj.SetLabels(remoteChildLabels(cp))
+			atSite = append(atSite, obj)
+		}
+		return newPlacedAdoptionEnv(t, cp, atSite...)
+	}
+	externalSecret := func(cp *c5c3v1alpha1.ControlPlane) client.Object { return adminPasswordExternalSecret(cp) }
+	pushSecret := func(cp *c5c3v1alpha1.ControlPlane) client.Object { return adminTakeoverPushSecret(cp) }
+	flag := func(e *placedAdoptionEnv) bool {
+		return e.cp.Status.Adoption != nil && e.cp.Status.Adoption.AdminPasswordInOpenBao
+	}
+
+	t.Run("finished takeover", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		e := newEnv(t, externalSecret)
+		_, err := e.r.reconcileAdminPassword(t.Context(), e.cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(flag(e)).To(BeTrue())
+		g.Expect(conditions.GetCondition(e.cp.Status.Conditions, conditionTypeAdminPasswordReady).Reason).NotTo(
+			Equal("BrownfieldUserSuppliedCredential"), "the pass follows the OpenBao path at once")
+	})
+
+	t.Run("takeover that still pushes", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		e := newEnv(t, externalSecret, pushSecret)
+		_, err := e.r.reconcileAdminPassword(t.Context(), e.cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(flag(e)).To(BeFalse())
+	})
+
+	for name, cluster := range adoptionClusters {
+		t.Run("ExternalSecret of somebody else on the "+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := releasingControlPlane()
+			placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleExternal, cluster)
+			foreign := adminPasswordExternalSecret(cp)
+			foreign.UID = "theirs"
+			e := newPlacedAdoptionEnv(t, cp, foreign)
+			_, err := e.r.reconcileAdminPassword(t.Context(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(flag(e)).To(BeFalse(), "nothing was pushed to OpenBao")
+			g.Expect(conditions.GetCondition(cp.Status.Conditions, conditionTypeAdminPasswordReady).Reason).To(
+				Equal("BrownfieldUserSuppliedCredential"), "the Keystone child keeps reading the user's Secret")
+		})
+	}
+
+	t.Run("ExternalSecret only at home", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		e := newEnv(t)
+		es := externalSecret(e.cp)
+		es.SetLabels(remoteChildLabels(e.cp))
+		g.Expect(e.home.Create(t.Context(), es)).To(Succeed())
+		_, err := e.r.reconcileAdminPassword(t.Context(), e.cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(flag(e)).To(BeFalse())
+	})
+
+	t.Run("refused read", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		e := newEnv(t, externalSecret)
+		e.resolver.children = forbidSecret(e.target, adminPasswordSecretName(e.cp))
+		_, err := e.r.reconcileAdminPassword(t.Context(), e.cp)
+		g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "got %v", err)
+		g.Expect(flag(e)).To(BeFalse())
+	})
+
+	t.Run("cluster that does not resolve", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		e := newEnv(t, externalSecret)
+		e.resolver.err = mcruntime.ErrClusterNotFound
+		res, err := e.r.reconcileAdminPassword(t.Context(), e.cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(adminPasswordRequeueAfter))
+		cond := conditions.GetCondition(e.cp.Status.Conditions, conditionTypeAdminPasswordReady)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+		g.Expect(flag(e)).To(BeFalse())
+	})
+}

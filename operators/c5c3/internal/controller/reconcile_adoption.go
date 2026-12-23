@@ -675,10 +675,10 @@ func stopCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batc
 // adoptionCheckJob builds a check Job of the adoption in the namespace
 // services.keystone places the Keystone in: one container in image, pulled with
 // pullPolicy, under the restricted security context, no service account token,
-// and an emptyDir at /tmp as the only writable path and the only volume. The attach and stop
-// checks run in the Keystone image, the Jobs of a database move in the image
-// of the target MariaDB. It carries adoptionCheckLabel, the label the
-// operator's Job cache selects on, and no TTL; the reconciler deletes it.
+// and an emptyDir at /tmp as the only writable path and the only volume. The
+// attach and stop checks run in the Keystone image, the Jobs of a database move
+// in the image of the target MariaDB. It carries adoptionCheckLabel, the label
+// the operator's Job cache selects on, and no TTL; the reconciler deletes it.
 func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name, image string, pullPolicy corev1.PullPolicy,
 	backoffLimit int32, command []string, env []corev1.EnvVar,
 ) *batchv1.Job {
@@ -767,7 +767,7 @@ func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, c
 				keystoneName(cp), cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name, skip))
 		return ctrl.Result{}, nil
 	}
-	if res, done, err := r.reconcileAdminPasswordTakeover(ctx, cp); err != nil || !done {
+	if res, done, err := r.reconcileAdminPasswordTakeover(ctx, cp, site); err != nil || !done {
 		return res, err
 	}
 	setAdoptionCondition(cp, metav1.ConditionTrue, c5c3v1alpha1.AdoptionReasonKeyRotationReleased,
@@ -794,13 +794,15 @@ func adminPasswordTakeoverSkip(cp *c5c3v1alpha1.ControlPlane) string {
 // adminTakeoverPushSecret builds <cp>-keystone-admin-takeover, which pushes
 // the password key of the user's admin password Secret to the path
 // adminPasswordExternalSecret reads, property password, through the
-// ControlPlane's effective store. UpdatePolicy Replace overwrites a value an
+// ControlPlane's effective store. It lives in the namespace services.keystone
+// places the Keystone in: the path carries that namespace, and the OpenBao
+// policy of a tenant store grants a namespace its own paths alone. UpdatePolicy Replace overwrites a value an
 // earlier attempt left there, and DeletionPolicy None keeps the pushed value
 // when the PushSecret is deleted after the takeover.
 func adminTakeoverPushSecret(cp *c5c3v1alpha1.ControlPlane) *esov1alpha1.PushSecret {
 	ref := cp.Spec.KORC.AdminCredential.PasswordSecretRef
 	return &esov1alpha1.PushSecret{
-		ObjectMeta: metav1.ObjectMeta{Name: adminTakeoverPushSecretName(cp), Namespace: cp.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: adminTakeoverPushSecretName(cp), Namespace: cp.KeystoneNamespace()},
 		Spec: esov1alpha1.PushSecretSpec{
 			UpdatePolicy:    esov1alpha1.PushSecretUpdatePolicyReplace,
 			DeletionPolicy:  esov1alpha1.PushSecretDeletionPolicyNone,
@@ -830,12 +832,18 @@ func adminTakeoverPushSecret(cp *c5c3v1alpha1.ControlPlane) *esov1alpha1.PushSec
 //     user's Secret must hold its password key, and the takeover PushSecret
 //     pushes it. Once the PushSecret reports Ready the ExternalSecret is
 //     applied. The PushSecret is never created while the ExternalSecret
-//     exists, so a later change in OpenBao is not overwritten.
+//     exists, so a later change in OpenBao is not overwritten, nor while the
+//     two copies of a placed adoption's admin password Secret differ
+//     (adminPasswordCopyProblem), so a stale copy never reaches OpenBao. At a
+//     placement an ExternalSecret that somebody else created proves no push, and
+//     the takeover waits until it is deleted.
 //  2. Once the ExternalSecret is Ready and its Secret holds the user's
 //     password, the PushSecret is deleted and the flag is set.
 //     reconcileAdminPassword then follows the OpenBao path and the Keystone
 //     child reads the operator's Secret.
-func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
+//
+// All four objects live at site, beside the Keystone.
+func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite,
 ) (ctrl.Result, bool, error) {
 	if adoptionStatus(cp).AdminPasswordInOpenBao {
 		return ctrl.Result{}, true, nil
@@ -846,31 +854,50 @@ func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Cont
 	}
 
 	ref := cp.Spec.KORC.AdminCredential.PasswordSecretRef
-	key := cmp.Or(ref.Key, "password")
-	userPassword, err := secrets.GetSecretValue(ctx, r.Client, types.NamespacedName{Namespace: cp.Namespace, Name: ref.Name}, key)
+	userPassword, ok, err := readAdminPasswordCopy(ctx, site.client, cp, site.namespace)
 	if err != nil {
-		if !apierrors.IsNotFound(err) && !errors.Is(err, secrets.ErrKeyNotFound) {
-			return ctrl.Result{}, false, fmt.Errorf("reading admin password Secret %s/%s: %w", cp.Namespace, ref.Name, err)
-		}
-		return inProgress(fmt.Sprintf("The admin password Secret %s/%s (spec.korc.adminCredential.passwordSecretRef) "+
-			"does not exist or lacks the key %q; the takeover into OpenBao waits for it", cp.Namespace, ref.Name, key))
+		return ctrl.Result{}, false, err
+	}
+	if !ok {
+		return inProgress(fmt.Sprintf("The admin password Secret %s/%s%s (spec.korc.adminCredential.passwordSecretRef) "+
+			"does not exist or lacks the key %q; the takeover into OpenBao waits for it",
+			site.namespace, ref.Name, site.onCluster(), adminPasswordSecretKey(cp)))
 	}
 
-	esKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: adminPasswordSecretName(cp)}
-	esExists, esReady, err := secrets.WaitForExternalSecret(ctx, r.Client, esKey)
+	esKey := types.NamespacedName{Namespace: site.namespace, Name: adminPasswordSecretName(cp)}
+	esExists, esReady, err := secrets.WaitForExternalSecret(ctx, site.client, esKey)
 	if err != nil {
 		return ctrl.Result{}, false, fmt.Errorf("reading ExternalSecret %s: %w", esKey, err)
 	}
+	if esExists && declaredAdoptionPlacement(cp) != nil {
+		foreign, err := r.preexistingForeign(ctx, site.client, cp, adminPasswordExternalSecret(cp))
+		if err != nil {
+			return ctrl.Result{}, false, err
+		}
+		if foreign {
+			return inProgress(fmt.Sprintf("ExternalSecret %s%s exists and was not created by this ControlPlane; "+
+				"delete it to continue the takeover", esKey, site.onCluster()))
+		}
+	}
 	if !esExists {
+		if declaredAdoptionPlacement(cp) != nil {
+			problem, err := r.adminPasswordCopyProblem(ctx, cp, site)
+			if err != nil {
+				return ctrl.Result{}, false, err
+			}
+			if problem != "" {
+				return inProgress("The takeover into OpenBao waits: " + problem)
+			}
+		}
 		ps := adminTakeoverPushSecret(cp)
-		if err := secrets.EnsurePushSecret(ctx, r.Client, r.Scheme, cp, ps); err != nil {
+		if err := r.ensureUnownedOrOwned(ctx, site.client, cp, ps); err != nil {
 			return ctrl.Result{}, false, fmt.Errorf("ensuring PushSecret %s/%s: %w", ps.Namespace, ps.Name, err)
 		}
 		if !pushSecretReady(ps) {
 			return inProgress(fmt.Sprintf("PushSecret %s pushes the admin password to OpenBao at %s: %s",
 				ps.Name, adminPasswordRemoteKeyFor(cp), pushSecretMessage(ps)))
 		}
-		if err := r.ensureUnownedOrOwned(ctx, r.Client, cp, adminPasswordExternalSecret(cp)); err != nil {
+		if err := r.ensureUnownedOrOwned(ctx, site.client, cp, adminPasswordExternalSecret(cp)); err != nil {
 			return ctrl.Result{}, false, fmt.Errorf("ensuring ExternalSecret %s: %w", esKey, err)
 		}
 		return inProgress(fmt.Sprintf("PushSecret %s pushed the admin password; waiting for ExternalSecret %s to read it back",
@@ -881,21 +908,21 @@ func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Cont
 	}
 
 	ps := &esov1alpha1.PushSecret{}
-	psKey := types.NamespacedName{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}
-	switch err := r.Get(ctx, psKey, ps); {
+	psKey := types.NamespacedName{Namespace: site.namespace, Name: adminTakeoverPushSecretName(cp)}
+	switch err := site.client.Get(ctx, psKey, ps); {
 	case apierrors.IsNotFound(err):
 		// The takeover finished on an earlier pass whose status write was lost.
 	case err != nil:
 		return ctrl.Result{}, false, fmt.Errorf("reading PushSecret %s: %w", psKey, err)
 	default:
-		synced, err := secrets.GetSecretValue(ctx, r.Client, esKey, "password")
+		synced, err := secrets.GetSecretValue(ctx, site.client, esKey, "password")
 		if client.IgnoreNotFound(err) != nil && !errors.Is(err, secrets.ErrKeyNotFound) {
 			return ctrl.Result{}, false, fmt.Errorf("reading Secret %s: %w", esKey, err)
 		}
 		if err != nil || synced != userPassword {
 			return inProgress(fmt.Sprintf("waiting for Secret %s to hold the password of Secret %s", esKey.Name, ref.Name))
 		}
-		if err := r.deleteControlledArtifacts(ctx, cp, r.homeSite(cp), ps); err != nil {
+		if err := r.deleteControlledArtifacts(ctx, cp, site, ps); err != nil {
 			return ctrl.Result{}, false, err
 		}
 	}
