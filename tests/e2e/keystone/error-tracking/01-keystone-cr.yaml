@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Keystone CR fixture for the error-tracking E2E test.
+# The DSN Secret does not exist when the CR is applied; the test creates it
+# from the DSN GlitchTip prints. spec.trustFlush passes keystone-manage
+# trust_flush a date it cannot parse, so a Job of the CronJob ends with an
+# exception. The schedule fires on 1 January only; the test starts the Job.
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: keystone-error-tracking
+  namespace: openstack
+spec:
+  secretStoreRef:
+    kind: SecretStore
+    name: openbao-tenant-store
+  deployment:
+    replicas: 1
+  image:
+    repository: ghcr.io/c5c3/keystone
+    tag: "2026.1"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: keystone_error_tracking
+    secretRef:
+      name: keystone-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+    backend: dogpile.cache.pymemcache
+  fernet:
+    rotationSchedule: "0 0 * * 0"
+    maxActiveKeys: 3
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+  errorTracking:
+    dsnSecretRef:
+      name: keystone-error-tracking-dsn
+    environment: e2e-error-tracking
+    ignoreLoggers:
+    - keystone.e2e.noise.*
+  trustFlush:
+    schedule: "0 0 1 1 *"
+    args: ["--date", "e2e-error-tracking-job"]

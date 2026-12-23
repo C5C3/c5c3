@@ -1,0 +1,314 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for spec.errorTracking against a GlitchTip the suite
+# deploys. Validates that:
+#   - a Keystone whose DSN Secret does not exist waits at SecretsReady=False
+#     with the reason WaitingForErrorTrackingDSN, and becomes Ready once the
+#     Secret is there;
+#   - the keystone container has the DSN, the environment and the ignored
+#     loggers, and the pod template the hash of the DSN;
+#   - an error logged in an API pod reaches GlitchTip with the environment of
+#     the CR, and one of an ignored logger does not;
+#   - an exception that ends a Job the operator built reaches GlitchTip.
+#
+# Every script that polls sets its own timeout, because the configuration's
+# exec timeout of 30s would cut the poll short.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: keystone-error-tracking
+spec:
+  namespace: openstack
+  timeouts:
+    assert: 5m
+  steps:
+  # ── Step 1: GlitchTip ──────────────────────────────────────────────────
+  - name: glitchtip
+    try:
+    - apply:
+        file: 00-glitchtip.yaml
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: error-tracking-glitchtip
+            namespace: openstack
+          status:
+            availableReplicas: 1
+    catch:
+    - script:
+        content: |
+          echo "=== All pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 2>&1 || true
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 --previous 2>&1 || true
+          done
+          echo "=== GlitchTip log ==="
+          kubectl logs -n $NAMESPACE deployment/error-tracking-glitchtip -c glitchtip --tail=200 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+  # ── Step 2: The Keystone waits for the DSN Secret ──────────────────────
+  - name: waits-for-dsn-secret
+    try:
+    - apply:
+        file: 01-keystone-cr.yaml
+    - assert:
+        resource:
+          apiVersion: keystone.openstack.c5c3.io/v1alpha1
+          kind: Keystone
+          metadata:
+            name: keystone-error-tracking
+            namespace: openstack
+          status:
+            (conditions[?type == 'SecretsReady']):
+            - status: "False"
+              reason: WaitingForErrorTrackingDSN
+    catch:
+    - script:
+        content: |
+          echo "=== All pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 2>&1 || true
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 --previous 2>&1 || true
+          done
+          echo "=== GlitchTip log ==="
+          kubectl logs -n $NAMESPACE deployment/error-tracking-glitchtip -c glitchtip --tail=200 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+  # ── Step 3: Create the DSN Secret ──────────────────────────────────────
+  # GlitchTip creates the DSN when it starts, so none sits in Git. A script
+  # creates the Secret, so Chainsaw does not track it. The cleanup runs at the
+  # end of the test, whichever later step failed.
+  - name: dsn-secret
+    cleanup:
+    - script:
+        timeout: 60s
+        content: |
+          kubectl delete secret keystone-error-tracking-dsn -n openstack --ignore-not-found
+    try:
+    - script:
+        timeout: 60s
+        shell: bash
+        content: |
+          set -euo pipefail
+          DSN=$(kubectl logs -n openstack deployment/error-tracking-glitchtip -c glitchtip \
+            | sed -n 's/^.*DSN: *//p' | sed -n '1p')
+          if [ -z "$DSN" ]; then
+            echo "FAIL: the log of the glitchtip container holds no 'DSN: ' line"
+            exit 1
+          fi
+          kubectl create secret generic keystone-error-tracking-dsn -n openstack \
+            --from-literal=dsn="$DSN" --dry-run=client -o yaml | kubectl apply -f -
+    catch:
+    - script:
+        content: |
+          echo "=== All pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 2>&1 || true
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 --previous 2>&1 || true
+          done
+          echo "=== GlitchTip log ==="
+          kubectl logs -n $NAMESPACE deployment/error-tracking-glitchtip -c glitchtip --tail=200 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+  # ── Step 4: Ready, with the variables and the hash on the Deployment ───
+  - name: ready-with-error-tracking
+    try:
+    - assert:
+        resource:
+          apiVersion: keystone.openstack.c5c3.io/v1alpha1
+          kind: Keystone
+          metadata:
+            name: keystone-error-tracking
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: keystone-error-tracking
+            namespace: openstack
+          spec:
+            template:
+              metadata:
+                (length(annotations."keystone.c5c3.io/error-tracking-dsn-hash")): 64
+              spec:
+                (containers[?name == 'keystone'].env[] | [?name == 'SENTRY_DSN'].valueFrom.secretKeyRef):
+                - name: keystone-error-tracking-dsn
+                  key: dsn
+                (containers[?name == 'keystone'].env[] | [?name == 'SENTRY_ENVIRONMENT'].value):
+                - e2e-error-tracking
+                (containers[?name == 'keystone'].env[] | [?name == 'COBALTCORE_SENTRY_IGNORE_LOGGERS'].value):
+                - keystone.e2e.noise.*
+    catch:
+    - script:
+        content: |
+          echo "=== All pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 2>&1 || true
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 --previous 2>&1 || true
+          done
+          echo "=== GlitchTip log ==="
+          kubectl logs -n $NAMESPACE deployment/error-tracking-glitchtip -c glitchtip --tail=200 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+  # ── Step 5: Errors of an API pod ───────────────────────────────────────
+  # Two processes in the keystone container log one error each, the ignored one
+  # first. Each ends after it sent what it had to send, so an event of the
+  # first would be under way before the second starts.
+  - name: api-pod-errors
+    try:
+    - script:
+        timeout: 4m
+        shell: bash
+        content: |
+          set -euo pipefail
+          # A pod of an earlier rollout keeps phase Running while it
+          # terminates.
+          POD=$(kubectl get pods -n openstack \
+            -l app.kubernetes.io/name=keystone,app.kubernetes.io/instance=keystone-error-tracking,app.kubernetes.io/component=api \
+            -o json \
+            | jq -r '[.items[] | select(.metadata.deletionTimestamp == null)
+                | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+                | .metadata.name][0] // empty')
+          if [ -z "$POD" ]; then
+            echo "FAIL: no Ready keystone-error-tracking API pod"
+            exit 1
+          fi
+          log_error() {
+            kubectl exec -n openstack "$POD" -c keystone -- /var/lib/openstack/bin/python -c \
+              'import logging, sys; logging.getLogger(sys.argv[1]).error(sys.argv[2])' "$1" "$2"
+          }
+          log_error keystone.e2e.noise.probe e2e-error-tracking-ignored
+          log_error keystone.e2e.probe e2e-error-tracking-api
+          MARKER=e2e-error-tracking-api
+          # The Keystone image has python3 and no curl. Without SENTRY_DSN an
+          # error of the request itself leaves no event.
+          events() {
+            kubectl exec -n openstack "$POD" -c keystone -- env -u SENTRY_DSN \
+              /var/lib/openstack/bin/python -c 'if True:
+              import urllib.request
+              request = urllib.request.Request(
+                  "http://error-tracking-glitchtip.openstack.svc:8000"
+                  "/api/0/projects/org/project/events/?limit=100",
+                  headers={"Authorization": "Bearer " + "d" * 64})
+              print(urllib.request.urlopen(request, timeout=10).read().decode())'
+          }
+          # titled <text>: the events on stdin whose title contains the text.
+          titled() {
+            jq -c --arg text "$1" '.[] | select(.title | contains($text))'
+          }
+          DEADLINE=$((SECONDS + 120))
+          until EVENTS=$(events) && FOUND=$(titled "$MARKER" <<<"$EVENTS") && [ -n "$FOUND" ]; do
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "FAIL: GlitchTip has no event titled with $MARKER after 120 s"
+              exit 1
+            fi
+            sleep 2
+          done
+          ENVIRONMENT=$(jq -r '.tags[] | select(.key == "environment") | .value' <<<"$FOUND" | sort -u)
+          if [ "$ENVIRONMENT" != e2e-error-tracking ]; then
+            echo "FAIL: the event of $MARKER has the environment '$ENVIRONMENT', not e2e-error-tracking"
+            exit 1
+          fi
+          IGNORED=$(titled e2e-error-tracking-ignored <<<"$EVENTS")
+          if [ -n "$IGNORED" ]; then
+            echo "FAIL: the record of the ignored logger is stored: $IGNORED"
+            exit 1
+          fi
+          echo "PASS: the error of keystone.e2e.probe is stored and that of the ignored logger is not"
+    catch:
+    - script:
+        content: |
+          echo "=== All pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 2>&1 || true
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 --previous 2>&1 || true
+          done
+          echo "=== GlitchTip log ==="
+          kubectl logs -n $NAMESPACE deployment/error-tracking-glitchtip -c glitchtip --tail=200 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+  # ── Step 6: An exception of a Job ──────────────────────────────────────
+  # keystone-manage trust_flush cannot parse the date of the CR and ends with
+  # a ValueError that names it. Its pod restarts on failure, so more than one
+  # event may be stored. The step deletes the Job once an event is there, and
+  # the cleanup deletes it when the step fails.
+  - name: job-exception
+    cleanup:
+    - script:
+        timeout: 60s
+        content: |
+          kubectl delete job keystone-error-tracking-manual-flush -n openstack --ignore-not-found
+    try:
+    - script:
+        timeout: 4m
+        shell: bash
+        content: |
+          set -euo pipefail
+          # A pod of an earlier rollout keeps phase Running while it
+          # terminates.
+          POD=$(kubectl get pods -n openstack \
+            -l app.kubernetes.io/name=keystone,app.kubernetes.io/instance=keystone-error-tracking,app.kubernetes.io/component=api \
+            -o json \
+            | jq -r '[.items[] | select(.metadata.deletionTimestamp == null)
+                | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+                | .metadata.name][0] // empty')
+          if [ -z "$POD" ]; then
+            echo "FAIL: no Ready keystone-error-tracking API pod"
+            exit 1
+          fi
+          kubectl create job keystone-error-tracking-manual-flush \
+            --from=cronjob/keystone-error-tracking-trust-flush -n openstack
+          MARKER=e2e-error-tracking-job
+          # The Keystone image has python3 and no curl. Without SENTRY_DSN an
+          # error of the request itself leaves no event.
+          events() {
+            kubectl exec -n openstack "$POD" -c keystone -- env -u SENTRY_DSN \
+              /var/lib/openstack/bin/python -c 'if True:
+              import urllib.request
+              request = urllib.request.Request(
+                  "http://error-tracking-glitchtip.openstack.svc:8000"
+                  "/api/0/projects/org/project/events/?limit=100",
+                  headers={"Authorization": "Bearer " + "d" * 64})
+              print(urllib.request.urlopen(request, timeout=10).read().decode())'
+          }
+          # titled <text>: the events on stdin whose title contains the text.
+          titled() {
+            jq -c --arg text "$1" '.[] | select(.title | contains($text))'
+          }
+          DEADLINE=$((SECONDS + 120))
+          until EVENTS=$(events) && FOUND=$(titled "$MARKER" <<<"$EVENTS") && [ -n "$FOUND" ]; do
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "FAIL: GlitchTip has no event titled with $MARKER after 120 s"
+              exit 1
+            fi
+            sleep 2
+          done
+          kubectl delete job keystone-error-tracking-manual-flush -n openstack
+          echo "PASS: the exception of the trust-flush Job is stored"
+    catch:
+    - script:
+        content: |
+          echo "=== All pod logs ==="
+          for pod in $(kubectl get pods -n $NAMESPACE -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 2>&1 || true
+            kubectl logs -n $NAMESPACE "$pod" --all-containers --tail=60 --previous 2>&1 || true
+          done
+          echo "=== GlitchTip log ==="
+          kubectl logs -n $NAMESPACE deployment/error-tracking-glitchtip -c glitchtip --tail=200 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -40 || true

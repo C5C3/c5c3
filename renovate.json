@@ -484,10 +484,12 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
-        "/tests/lib/glitchtip\\.sh$/"
+        "/tests/lib/glitchtip\\.sh$/",
+        "/tests/e2e/keystone/error-tracking/00-glitchtip\\.yaml$/"
       ],
       "matchStrings": [
-        "GLITCHTIP_(?:POSTGRES_)?IMAGE=\"(?<depName>docker\\.io/(?:glitchtip/glitchtip|library/postgres)):(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]+)\""
+        "GLITCHTIP_(?:POSTGRES_)?IMAGE=\"(?<depName>docker\\.io/(?:glitchtip/glitchtip|library/postgres)):(?<currentValue>[^@\"]+)@(?<currentDigest>sha256:[a-f0-9]+)\"",
+        "image: (?<depName>docker\\.io/(?:glitchtip/glitchtip|library/postgres)):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"
       ],
       "datasourceTemplate": "docker",
       "versioningTemplate": "docker"
@@ -1149,14 +1151,20 @@
     },
     {
       "matchManagers": ["custom.regex"],
-      "matchFileNames": ["tests/lib/glitchtip.sh"],
+      "matchFileNames": [
+        "tests/lib/glitchtip.sh",
+        "tests/e2e/keystone/error-tracking/00-glitchtip.yaml"
+      ],
       "matchPackageNames": ["docker.io/glitchtip/glitchtip", "docker.io/library/postgres"],
       "matchUpdateTypes": ["major"],
       "enabled": false
     },
     {
       "matchManagers": ["custom.regex"],
-      "matchFileNames": ["tests/lib/glitchtip.sh"],
+      "matchFileNames": [
+        "tests/lib/glitchtip.sh",
+        "tests/e2e/keystone/error-tracking/00-glitchtip.yaml"
+      ],
       "matchPackageNames": ["docker.io/glitchtip/glitchtip", "docker.io/library/postgres"],
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "automerge": true,

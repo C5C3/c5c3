@@ -23,7 +23,7 @@ scaling, key rotation, image upgrades, cross-release upgrades, and deletion clea
 workload suites use suite-specific Keystone CRs. Chainsaw runs up to 4 suites concurrently
 by default; suites that need exclusive cluster resources disable concurrency.
 
-`tests/e2e/keystone/` holds **61 suites**. The [Test Suite Inventory](#test-suite-inventory)
+`tests/e2e/keystone/` holds **62 suites**. The [Test Suite Inventory](#test-suite-inventory)
 also includes the three operator-level suites under `tests/e2e/keystone-operator/`.
 The [Test Suite Details](#test-suite-details) sections walk through a representative
 subset step by step.
@@ -137,10 +137,11 @@ Deployment rollout, bootstrap Job).
 | database-tls | `keystone-dbtls` | `spec.database.tls` up to `verify-full`: `DatabaseTLSReady=True`, cert-manager client cert, encrypted MariaDB connection; a manual Job from each of `keystone-dbtls-trust-flush` and `keystone-dbtls-credential-rotate` completes over TLS, and the rotation's log holds `Credential keys staging Secret updated successfully` |
 | [db-expand-failure](#db-expand-failure) | `keystone-db-expand-failure` | A 2026.1 → 2026.2 upgrade whose expand Job is OOM-killed until `BackoffLimitExceeded`: `DatabaseReady=False/ExpandFailed` naming the failed Job while `upgradePhase` stays `Expanding`, a Warning `ExpandFailed` event, the `keystone_operator_db_sync_total{result="failed"}` sample, and the Deployment still on 2026.1 |
 | env-key-material | — (operator-level) | The keystone-operator pod in `keystone-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container on the `keystone:2026.1` image by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no variable named like key material and no value such as a PEM block; a finding names the variable, never its value |
+| [error-tracking](#error-tracking) | `keystone-error-tracking` | `spec.errorTracking` against a GlitchTip of the suite: `WaitingForErrorTrackingDSN` until the DSN Secret exists, then Ready; an error of an API pod is stored with the environment of the CR, one of an ignored logger is not, and the exception that ends a trust-flush Job is |
 | gateway-quick-start | `keystone-gateway-qs` | Envoy Gateway quick-start wiring: GatewayClass/Gateway Programmed, HTTPRoute attached, endpoint reachable |
 | gateway-quick-start-smoke | `keystone-smoke` | `curl https://keystone.127-0-0-1.nip.io/v3` returns HTTP 200 with a Keystone v3 JSON body |
 | httproute | `keystone-httproute` | `spec.gateway` lifecycle: HTTPRoute created, updated, and removed with the spec block |
-| invalid-cr | multiple (rejected) | Every CEL XValidation and webhook rejection path pinned to a deterministic admission failure. The generator writes 57 fixtures; the ten adoption fixtures `44`-`53` reject `spec.adoption` created on a managed database, with a tag of another release, starting `Released` or with password rotation while key rotation is `Paused`, and, as updates of the admitted base `48-adoption-base.yaml`, a changed `installedRelease`, the removal of the block and password rotation enabled while key rotation is still `Paused`; the move of its database from `host` to `clusterRef` (`52`) is admitted and the move back (`53`) is rejected |
+| invalid-cr | multiple (rejected) | Every CEL XValidation and webhook rejection path pinned to a deterministic admission failure. The generator writes 60 fixtures; the ten adoption fixtures `44`-`53` reject `spec.adoption` created on a managed database, with a tag of another release, starting `Released` or with password rotation while key rotation is `Paused`, and, as updates of the admitted base `48-adoption-base.yaml`, a changed `installedRelease`, the removal of the block and password rotation enabled while key rotation is still `Paused`; the move of its database from `host` to `clusterRef` (`52`) is admitted and the move back (`53`) is rejected |
 | key-repository-mode | `keystone-keymode` | After Ready, one script on the API pod issues and validates a token and creates, reads and deletes a credential, which loads both key repositories. The next step requires `POST /v3/auth/tokens => generated` and `POST /v3/credentials => generated` in the last 2000 lines of the API pod's log and fails with "the pod served no token or credential request" before any warning check. That log must hold no `key_repository is world readable` for `/etc/keystone/fernet-keys` or `/etc/keystone/credential-keys`, no key file in either directory may have the `0o004` mode bit, and no container of any `keystone-keymode-*` pod (API, db-sync and bootstrap) may log the warning. Needs keystone patch 0005 in the image |
 | [leader-election](#leader-election) | `keystone-lease` (operator-level) | Deleting the operator's Lease `keystone.openstack.c5c3.io` in `keystone-system`: a new Lease with a holder within 90s, acquired after the old one's last renewal unless the leader recreated it within its own term, renewed by its holder and unchanged for 30s; after a failover the former leader restarts; the CR stays Ready throughout and the re-elected leader reconciles a replica patch |
 | logging | `keystone-logging` | `spec.logging` propagation to oslo.log: defaults, level/format overrides, per-logger levels |
@@ -1263,6 +1264,51 @@ last 100 log lines of each API pod with and without `--previous`.
 
 ---
 
+### error-tracking
+
+**File:** `tests/e2e/keystone/error-tracking/chainsaw-test.yaml`
+
+**Purpose:** Proves that an error of a Keystone the operator deployed reaches the
+backend `spec.errorTracking` names. The suite runs its own GlitchTip, and the
+marker texts it logs are the titles it looks for in GlitchTip's API. The
+[image check](../ci-cd/container-images.md#error-tracking) covers what an event
+holds and which processes send one.
+
+**Steps:**
+
+| # | Step Name | Type | Details |
+| --- | --- | --- | --- |
+| 1 | `glitchtip` | `apply` + `assert` (5m) | `00-glitchtip.yaml`: a Deployment `error-tracking-glitchtip` with GlitchTip and PostgreSQL in one pod, and its Service. The Deployment has one available replica |
+| 2 | `waits-for-dsn-secret` | `apply` + `assert` (5m) | `01-keystone-cr.yaml`, Keystone CR `keystone-error-tracking`, reports `SecretsReady=False` with the reason `WaitingForErrorTrackingDSN` |
+| 3 | `dsn-secret` | `script` (60s) | Creates the Secret `keystone-error-tracking-dsn` from the `DSN: ` line of the GlitchTip log. Without that line the step fails and names it |
+| 4 | `ready-with-error-tracking` | `assert` (5m) | `Ready=True/AllReady`; the `keystone` container has `SENTRY_DSN` from the Secret, `SENTRY_ENVIRONMENT` and `COBALTCORE_SENTRY_IGNORE_LOGGERS`; the pod template has a 64-character `keystone.c5c3.io/error-tracking-dsn-hash` |
+| 5 | `api-pod-errors` | `script` (4m) | Two Python processes in an API pod log one error each, first on `keystone.e2e.noise.probe`, which `ignoreLoggers` covers, then on `keystone.e2e.probe`. Within 120s GlitchTip has the event of the second with the environment `e2e-error-tracking`, and at that moment none of the first |
+| 6 | `job-exception` | `script` (4m) | A Job from the CronJob `keystone-error-tracking-trust-flush` ends with a `ValueError` over the date `e2e-error-tracking-job`. Within 120s GlitchTip has an event whose title contains it |
+
+**Fixtures:** `00-glitchtip.yaml`, `01-keystone-cr.yaml`
+
+**Cleanup:** Scripts create the Secret of step 3 and the Job of step 6, so
+Chainsaw does not track them. Each of the two steps has a `cleanup` that deletes
+its object at the end of the test, also after a failure.
+
+**Catch blocks:** Every step dumps the last 60 log lines of all pods in the
+namespace, the GlitchTip log and the events.
+
+**Design notes:**
+
+- GlitchTip creates the project and its key when it starts and prints the DSN,
+  so no DSN is in Git. The images are those of `tests/lib/glitchtip.sh`, and
+  `tests/unit/renovate/glitchtip_fixture_custommanager.bats` requires both files
+  to pin the same ones.
+- The process of an ignored logger ends before the second one starts. An event
+  it had sent would therefore be on its way first.
+- `spec.trustFlush.args` holds a date `keystone-manage trust_flush` cannot
+  parse, and the schedule fires on 1 January only, so step 6 starts the Job.
+- The Keystone image has no `curl`. The API pod's Python reads GlitchTip's API,
+  with `SENTRY_DSN` unset so that a failed request leaves no event.
+
+---
+
 ### rapid-spec-changes
 
 **File:** `tests/e2e/keystone/rapid-spec-changes/chainsaw-test.yaml`
@@ -1459,6 +1505,10 @@ tests/e2e/keystone/
 ├── deletion-cleanup/
 │   ├── chainsaw-test.yaml              Garbage collection
 │   └── 00-keystone-cr.yaml             Keystone CR for cleanup test
+├── error-tracking/
+│   ├── chainsaw-test.yaml              Errors of the API and of a Job reach GlitchTip
+│   ├── 00-glitchtip.yaml               GlitchTip and PostgreSQL in one pod
+│   └── 01-keystone-cr.yaml             Keystone CR with spec.errorTracking
 ├── events/
 │   ├── chainsaw-test.yaml              Kubernetes event emission
 │   └── 00-keystone-cr.yaml             Keystone CR for event test

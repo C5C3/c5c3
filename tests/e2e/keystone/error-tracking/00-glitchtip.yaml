@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# In-suite GlitchTip for the error-tracking E2E test: a Sentry-compatible
+# backend with its PostgreSQL in one pod. The options are those of
+# glitchtip_start in tests/lib/glitchtip.sh, which runs the same two images for
+# the image checks. The pins equal the pins there: one Renovate pull request
+# moves both files, and
+# tests/unit/renovate/glitchtip_fixture_custommanager.bats compares them.
+#
+# GLITCHTIP_BOOTSTRAP_DEV creates the organization org, the project project and
+# the API token of 64 times the letter d, prints the DSN of the project, and
+# needs DEBUG. The host of the DSN is the one GLITCHTIP_DOMAIN names. An empty
+# VALKEY_URL makes GlitchTip queue in PostgreSQL. GlitchTip exits while
+# PostgreSQL does not listen yet, and the kubelet starts it again.
+#
+# The containers deliberately carry no restricted securityContext: the
+# entrypoint of the PostgreSQL image starts as root to create its data
+# directory. It is a test-only fixture, never a production workload.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: error-tracking-glitchtip
+  namespace: openstack
+  labels:
+    app.kubernetes.io/name: glitchtip
+    app.kubernetes.io/instance: error-tracking-glitchtip
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: glitchtip
+      app.kubernetes.io/instance: error-tracking-glitchtip
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: glitchtip
+        app.kubernetes.io/instance: error-tracking-glitchtip
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - name: postgres
+        image: docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+        # The server asks for no password. Only the glitchtip container of this
+        # pod connects.
+        args: ["-c", "listen_addresses=127.0.0.1"]
+        env:
+        - name: POSTGRES_HOST_AUTH_METHOD
+          value: trust
+        resources:
+          requests:
+            cpu: 50m
+            memory: 128Mi
+          limits:
+            memory: 512Mi
+      - name: glitchtip
+        image: docker.io/glitchtip/glitchtip:7.0.2@sha256:274526c96b3d22b15f3895dd23072617a3b78ba10cd56b2bc0b9aacfd4ddef5c
+        env:
+        - name: DATABASE_URL
+          value: postgres://postgres@127.0.0.1:5432/postgres
+        - name: VALKEY_URL
+          value: ""
+        - name: SECRET_KEY
+          value: error-tracking-e2e
+        - name: DEBUG
+          value: "true"
+        - name: GLITCHTIP_BOOTSTRAP_DEV
+          value: "true"
+        - name: GLITCHTIP_DOMAIN
+          value: http://error-tracking-glitchtip.openstack.svc:8000
+        ports:
+        - name: http
+          containerPort: 8000
+        readinessProbe:
+          httpGet:
+            path: /_health/
+            port: 8000
+          periodSeconds: 5
+          timeoutSeconds: 5
+        resources:
+          requests:
+            cpu: 50m
+            memory: 256Mi
+          limits:
+            memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: error-tracking-glitchtip
+  namespace: openstack
+  labels:
+    app.kubernetes.io/name: glitchtip
+    app.kubernetes.io/instance: error-tracking-glitchtip
+spec:
+  selector:
+    app.kubernetes.io/name: glitchtip
+    app.kubernetes.io/instance: error-tracking-glitchtip
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+    protocol: TCP
