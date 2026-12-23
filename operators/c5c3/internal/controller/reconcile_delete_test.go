@@ -172,6 +172,47 @@ func TestReconcile_RemoteChildrenFinalizerInstall(t *testing.T) {
 			"a ControlPlane that places a service on a resolvable cluster must carry the remote-children finalizer")
 	})
 
+	// The adoption writes in the tail group of the pass, after the blocking prefix.
+	// Every write to the target reads the persisted CR first, so one that comes
+	// before the finalizer fails the test.
+	t.Run("installs it before an adoption in External mode writes to the target", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := adoptionTestScheme(t)
+		cp := adoptionExternalControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, placedTeardownCluster)
+		key := client.ObjectKeyFromObject(cp)
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+			WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}).Build()
+		var written []string
+		target := interceptor.NewClient(fake.NewClientBuilder().WithScheme(s).Build(), interceptor.Funcs{
+			Create: func(ctx context.Context, w client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				live := &c5c3v1alpha1.ControlPlane{}
+				g.Expect(c.Get(ctx, key, live)).To(Succeed())
+				g.Expect(controllerutil.ContainsFinalizer(live, commonmulticluster.RemoteChildrenFinalizer)).To(BeTrue(),
+					"%T %s is written before the finalizer that reclaims it", obj, obj.GetName())
+				written = append(written, obj.GetName())
+				return w.Create(ctx, obj, opts...)
+			},
+		})
+		r := &ControlPlaneReconciler{
+			Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10),
+			Resolver: &childrenResolver{children: target},
+		}
+
+		for range 6 {
+			_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: key})
+			g.Expect(err).NotTo(HaveOccurred())
+			// The blocking prefix waits for the tenant store, which External Secrets
+			// reports Ready.
+			store := &esov1.SecretStore{}
+			if c.Get(context.Background(), client.ObjectKey{Namespace: cp.Namespace, Name: esoTenantStoreName}, store) == nil {
+				store.Status.Conditions = []esov1.SecretStoreStatusCondition{{Type: esov1.SecretStoreReady, Status: corev1.ConditionTrue}}
+				g.Expect(c.Update(context.Background(), store)).To(Succeed())
+			}
+		}
+		g.Expect(written).To(ContainElement("identity"), "the passes must reach the first write to the target")
+	})
+
 	t.Run("never installs it for a ControlPlane that places nothing", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := controllerTestScheme(t)
