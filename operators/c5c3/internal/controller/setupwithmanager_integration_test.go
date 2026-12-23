@@ -614,7 +614,7 @@ func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 // GlanceReady condition — which is exactly what a status-only child update has to
 // re-enqueue the ControlPlane for.
 //
-// Both subtests walk the same arc on the two ownership shapes: a child co-located
+// The first two subtests walk the same arc on the two ownership shapes: a child co-located
 // with the ControlPlane carries a controller owner reference and rides the Owns
 // leg, while one placed in a namespace of its own can carry none and rides the
 // labelled cross-namespace leg.
@@ -622,6 +622,11 @@ func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 // The gate requeues on korcRequeueAfter, which would converge each relay on its
 // own, so this asserts behavior rather than watch latency; the mapper and the
 // label predicate are pinned by their unit tests.
+//
+// A third subtest covers the labelled leg of the check Jobs an adoption places in
+// a service namespace. There the Job event is the only thing that starts a
+// deleted check again in time: the retry of a failed one is due only after
+// attachCheckRetryDelay, which is longer than the test waits.
 func TestControlPlaneSetup_ProjectedChildStatusReEnqueues(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 
@@ -735,6 +740,39 @@ func TestControlPlaneSetup_ProjectedChildStatusReEnqueues(t *testing.T) {
 
 		relayChildAccountCondition(t, ctx, c, cp, child,
 			reasonServiceAccountStoreNotReady, "upstream secret backend unreachable")
+	})
+
+	t.Run("check Job of a placed adoption", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-labelled-job-"}}
+		g.Expect(c.Create(ctx, ns)).To(Succeed(), "create the ControlPlane namespace")
+		cp := integrationExternalControlPlane("cp", ns.Name)
+		driveExternalControlPlaneToReady(t, ctx, c, cp)
+		cpKey := client.ObjectKeyFromObject(cp)
+
+		identity := ns.Name + "-identity"
+		cp.Spec.Services.Keystone.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
+			Name: identity, Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
+		}
+		declareTakeoverAdoption(t, ctx, c, cp)
+		waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonAttachInputsMissing)
+		for _, s := range append(adoptionInputSecrets(cp),
+			adoptionSecret(cp, "external-admin", map[string]string{"password": "super-secret-admin-password"})) {
+			g.Expect(c.Create(ctx, s)).To(Succeed(), "create the adoption input Secret %s", s.GetName())
+		}
+
+		dbCheckKey := client.ObjectKey{Namespace: identity, Name: attachDBCheckJobName(cp)}
+		cacheCheckKey := client.ObjectKey{Namespace: identity, Name: attachCacheCheckJobName(cp)}
+		failedCheck := waitForJob(t, ctx, c, dbCheckKey, "")
+		g.Expect(metav1.GetControllerOf(failedCheck)).To(BeNil(), "the Owns leg does not match the Job")
+		waitForJob(t, ctx, c, cacheCheckKey, "")
+		g.Expect(simulators.SimulateJobComplete(ctx, c, cacheCheckKey)).To(Succeed())
+		g.Expect(simulateJobFailed(ctx, c, dbCheckKey)).To(Succeed())
+		waitForAdoptionReason(t, ctx, c, cpKey, adoptionReasonAttachCheckFailed)
+
+		g.Expect(c.Delete(ctx, failedCheck, client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		waitForJob(t, ctx, c, dbCheckKey, failedCheck.UID)
 	})
 }
 
