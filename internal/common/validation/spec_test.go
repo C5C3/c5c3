@@ -5,6 +5,8 @@
 package validation
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/onsi/gomega"
@@ -81,4 +83,67 @@ func TestLogging(t *testing.T) {
 	}
 	errs := Logging(p, &commonv1.LoggingSpec{PerLoggerLevels: map[string]string{"a\nb": "INFO"}}, "x.conf")
 	g.Expect(errs[0].Detail).To(gomega.ContainSubstring("verbatim into x.conf"))
+}
+
+func TestErrorTracking(t *testing.T) {
+	const (
+		environmentDetail = "must be 1 to 64 characters without whitespace or '/'"
+		loggerDetail      = "must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !"
+	)
+	p := field.NewPath("spec", "errorTracking")
+	loggers := p.Child("ignoreLoggers")
+	tooMany := slices.Repeat([]string{"probe"}, 65)
+	tests := []struct {
+		name string
+		spec *commonv1.ErrorTrackingSpec
+		want field.ErrorList
+	}{
+		{name: "nil block"},
+		{name: "empty environment and nil list", spec: &commonv1.ErrorTrackingSpec{}},
+		{
+			name: "every value at its bound",
+			spec: &commonv1.ErrorTrackingSpec{
+				Environment: strings.Repeat("e", 64),
+				IgnoreLoggers: append(slices.Repeat([]string{"probe"}, 62),
+					"key-stone_1.[!a]*?", strings.Repeat("l", 255)),
+			},
+		},
+		{
+			name: "environment with a slash",
+			spec: &commonv1.ErrorTrackingSpec{Environment: "prod/eu"},
+			want: field.ErrorList{field.Invalid(p.Child("environment"), "prod/eu", environmentDetail)},
+		},
+		{
+			name: "environment with whitespace",
+			spec: &commonv1.ErrorTrackingSpec{Environment: "prod\n"},
+			want: field.ErrorList{field.Invalid(p.Child("environment"), "prod\n", environmentDetail)},
+		},
+		{
+			name: "environment of 65 characters",
+			spec: &commonv1.ErrorTrackingSpec{Environment: strings.Repeat("e", 65)},
+			want: field.ErrorList{field.Invalid(p.Child("environment"), strings.Repeat("e", 65), environmentDetail)},
+		},
+		{
+			name: "65 loggers",
+			spec: &commonv1.ErrorTrackingSpec{IgnoreLoggers: tooMany},
+			want: field.ErrorList{field.TooMany(loggers, 65, 64)},
+		},
+		{
+			name: "loggers with a comma, without a character and with 256",
+			spec: &commonv1.ErrorTrackingSpec{
+				IgnoreLoggers: []string{"keystone.common", "keystone,oslo", "", strings.Repeat("l", 256)},
+			},
+			want: field.ErrorList{
+				field.Invalid(loggers.Index(1), "keystone,oslo", loggerDetail),
+				field.Invalid(loggers.Index(2), "", loggerDetail),
+				field.Invalid(loggers.Index(3), strings.Repeat("l", 256), loggerDetail),
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			g.Expect(ErrorTracking(p, tc.spec)).To(gomega.Equal(tc.want))
+		})
+	}
 }

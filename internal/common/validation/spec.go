@@ -7,6 +7,7 @@ package validation
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -154,6 +155,44 @@ func Logging(fldPath *field.Path, logging *commonv1.LoggingSpec, configFile stri
 		case !slices.Contains(logLevels, lvl):
 			errs = append(errs, field.Invalid(perLoggerPath.Key(name), lvl,
 				"level must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL"))
+		}
+	}
+	return errs
+}
+
+// maxIgnoreLoggers is the MaxItems marker on ErrorTrackingSpec.IgnoreLoggers.
+const maxIgnoreLoggers = 64
+
+// The Pattern markers on ErrorTrackingSpec.Environment and on the items of
+// ErrorTrackingSpec.IgnoreLoggers.
+var (
+	errorTrackingEnvironmentPattern = regexp.MustCompile(`^[^\s/]{1,64}$`)
+	ignoreLoggerPattern             = regexp.MustCompile(`^[A-Za-z0-9_.*?\[\]!-]{1,255}$`)
+)
+
+// ErrorTracking is the defense-in-depth twin of the CRD markers on
+// ErrorTrackingSpec. The entries of ignoreLoggers reach the container in one
+// environment variable, separated by commas, so an entry with a comma would
+// become two, and the number and length of the entries bound its size. The
+// markers on SecretRefSpec check dsnSecretRef alone, as for every other Secret
+// reference. A nil block carries nothing to validate.
+func ErrorTracking(fldPath *field.Path, spec *commonv1.ErrorTrackingSpec) field.ErrorList {
+	if spec == nil {
+		return nil
+	}
+	var errs field.ErrorList
+	if spec.Environment != "" && !errorTrackingEnvironmentPattern.MatchString(spec.Environment) {
+		errs = append(errs, field.Invalid(fldPath.Child("environment"), spec.Environment,
+			"must be 1 to 64 characters without whitespace or '/'"))
+	}
+	loggersPath := fldPath.Child("ignoreLoggers")
+	if len(spec.IgnoreLoggers) > maxIgnoreLoggers {
+		errs = append(errs, field.TooMany(loggersPath, len(spec.IgnoreLoggers), maxIgnoreLoggers))
+	}
+	for i, logger := range spec.IgnoreLoggers {
+		if !ignoreLoggerPattern.MatchString(logger) {
+			errs = append(errs, field.Invalid(loggersPath.Index(i), logger,
+				"must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !"))
 		}
 	}
 	return errs
