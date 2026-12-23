@@ -3702,8 +3702,33 @@ type CatalogAdoptedEndpoint struct {
 	ID string `json:"id,omitempty"`
 }
 
+// KeystoneAdoptionPlacementStatus records where an adoption created objects
+// outside the ControlPlane's namespace. After services.keystone.adoption and
+// its placement leave the spec, only this record names the namespace and the
+// cluster to clean up.
+type KeystoneAdoptionPlacementStatus struct {
+	// Namespace is the name of services.keystone.namespace.
+	Namespace string `json:"namespace"`
+
+	// Lifecycle is the lifecycle of services.keystone.namespace. A Managed
+	// namespace is deleted with the adoption's objects.
+	// +optional
+	Lifecycle ServiceNamespaceLifecycle `json:"lifecycle,omitempty"`
+
+	// TargetCluster is the name of services.keystone.targetClusterRef. Unset
+	// means the management cluster.
+	// +optional
+	TargetCluster string `json:"targetCluster,omitempty"`
+}
+
 // KeystoneAdoptionStatus reports the progress of services.keystone.adoption.
 type KeystoneAdoptionStatus struct {
+	// Placement records where the adoption created its objects, written before
+	// the first of them exists and cleared once they are gone. Unset means the
+	// ControlPlane's namespace.
+	// +optional
+	Placement *KeystoneAdoptionPlacementStatus `json:"placement,omitempty"`
+
 	// AttachCheckedInputs is the digest of the inputs the last successful
 	// attach check ran with: the database spec, the resourceVersion of the
 	// database Secret, the cache servers and the Keystone image.

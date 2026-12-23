@@ -662,6 +662,41 @@ func TestReconcileNamespaces_UnresolvableTargetCreatesNothing(t *testing.T) {
 	g.Expect(target.Get(ctx, types.NamespacedName{Name: "identity"}, &corev1.Namespace{})).NotTo(Succeed())
 }
 
+// TestReconcileNamespaces_ExternalModeLeavesTheNamespaceToTheAttachCheck pins
+// that the namespace of an External-mode adoption cannot hold the chain: the
+// step reports True on a namespace that does not exist and on a cluster that
+// does not resolve, and it writes and resolves nothing. After the switch to
+// Managed the same namespace is ensured like any other.
+func TestReconcileNamespaces_ExternalModeLeavesTheNamespaceToTheAttachCheck(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := namespacesTestScheme(t)
+	cp := adoptionExternalControlPlane()
+	placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleExternal, "edge")
+	resolver := &childrenResolver{err: mcruntime.ErrClusterNotFound}
+	r := &ControlPlaneReconciler{
+		Client:   fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build(),
+		Scheme:   s,
+		Resolver: resolver,
+	}
+
+	res, err := r.reconcileNamespaces(t.Context(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue())
+	cond := namespacesCondition(cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.Reason).To(Equal("EnsuredByAttachCheck"))
+	g.Expect(cond.Message).To(ContainSubstring(`"identity"`))
+	g.Expect(resolver.names).To(BeEmpty())
+	created := &corev1.NamespaceList{}
+	g.Expect(r.List(t.Context(), created)).To(Succeed())
+	g.Expect(created.Items).To(BeEmpty())
+
+	flipAdoptionToManaged(cp)
+	_, err = r.reconcileNamespaces(t.Context(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(namespacesCondition(cp).Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+}
+
 // TestReconcileNamespaces_UnplacedNamespaceStaysLocal is the regression guard for
 // the ControlPlanes that place nothing, which is every one of them today: a
 // registered target cluster must cost neither a lookup nor a namespace, and the

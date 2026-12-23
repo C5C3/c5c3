@@ -13691,6 +13691,31 @@ spec:
                     - Paused
                     - Released
                     type: string
+                  placement:
+                    description: |-
+                      Placement records where the adoption created its objects, written before
+                      the first of them exists and cleared once they are gone. Unset means the
+                      ControlPlane's namespace.
+                    properties:
+                      lifecycle:
+                        description: |-
+                          Lifecycle is the lifecycle of services.keystone.namespace. A Managed
+                          namespace is deleted with the adoption's objects.
+                        enum:
+                        - Managed
+                        - External
+                        type: string
+                      namespace:
+                        description: Namespace is the name of services.keystone.namespace.
+                        type: string
+                      targetCluster:
+                        description: |-
+                          TargetCluster is the name of services.keystone.targetClusterRef. Unset
+                          means the management cluster.
+                        type: string
+                    required:
+                    - namespace
+                    type: object
                 type: object
               catalog:
                 description: |-

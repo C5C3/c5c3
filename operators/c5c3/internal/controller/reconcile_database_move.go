@@ -196,7 +196,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMove(ctx context.Context, cp *
 	}
 
 	if st.CompletedAt != nil {
-		if err := r.deleteDatabaseMoveJobs(ctx, cp); err != nil {
+		if err := r.deleteDatabaseMoveJobs(ctx, cp, r.homeSite(cp)); err != nil {
 			return ctrl.Result{}, err
 		}
 		setDatabaseMoveCondition(cp, metav1.ConditionTrue, c5c3v1alpha1.DatabaseMoveReasonCompleted,
@@ -368,7 +368,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveHold(ctx context.Context, 
 	bucket := now.Truncate(databaseMoveChannelCheckBucket)
 	nextCheck := bucket.Add(databaseMoveChannelCheckBucket).Sub(now)
 	j := r.databaseMoveJob(cp, in, databaseMoveStepChannelCheck)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, j, in.key(databaseMoveStepChannelCheck, bucket.Format(time.RFC3339)),
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepChannelCheck, bucket.Format(time.RFC3339)),
 		databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -413,7 +413,7 @@ func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5
 	st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
 ) (ctrl.Result, bool, error) {
 	j := r.databaseMoveJob(cp, in, databaseMoveStepPrereq)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, j, in.key(databaseMoveStepPrereq), databaseMoveRetryDelay)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepPrereq), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -433,7 +433,7 @@ func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5
 	}
 
 	j = r.databaseMoveJob(cp, in, databaseMoveStepSeed)
-	outcome, err = r.runAdoptionCheckJob(ctx, cp, j, in.key(databaseMoveStepSeed), databaseMoveRetryDelay)
+	outcome, err = r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepSeed), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -470,7 +470,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 		}
 		if replication {
 			j := r.databaseMoveJob(cp, in, databaseMoveStepChannelCheck)
-			outcome, err := r.runAdoptionCheckJob(ctx, cp, j,
+			outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j,
 				in.key(databaseMoveStepChannelCheck, "cutover", strconv.FormatInt(cp.Generation, 10)), databaseMoveRetryDelay)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -510,7 +510,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 	}
 	j := r.databaseMoveJob(cp, in, databaseMoveStepFreeze)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, j, in.key(databaseMoveStepFreeze, frozenAt), databaseMoveCutoverJobKeep)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepFreeze, frozenAt), databaseMoveCutoverJobKeep)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -531,7 +531,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 			in.database, in.target)
 	}
 	j = r.databaseMoveJob(cp, in, step)
-	outcome, err = r.runAdoptionCheckJob(ctx, cp, j, in.key(step, frozenAt), databaseMoveCutoverJobKeep)
+	outcome, err = r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(step, frozenAt), databaseMoveCutoverJobKeep)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -737,7 +737,7 @@ func (r *ControlPlaneReconciler) unfreezeDatabaseMoveSource(ctx context.Context,
 	}
 
 	j := r.databaseMoveJob(cp, in, databaseMoveStepUnfreeze)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, j, in.key(databaseMoveStepUnfreeze, frozenAt), databaseMoveRetryDelay)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepUnfreeze, frozenAt), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -808,7 +808,7 @@ func (r *ControlPlaneReconciler) deleteDatabaseMoveJob(ctx context.Context, cp *
 	case err != nil:
 		return false, fmt.Errorf("reading Job %s/%s: %w", cp.Namespace, name, err)
 	}
-	return false, r.deleteControlledArtifacts(ctx, cp, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+	return false, r.deleteControlledArtifacts(ctx, cp, r.homeSite(cp), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 		Namespace: cp.Namespace, Name: name,
 	}})
 }
@@ -835,7 +835,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveSwitch(ctx context.Context
 				keystoneName(cp), st.TargetCluster))
 		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 	}
-	if err := r.deleteDatabaseMoveJobs(ctx, cp); err != nil {
+	if err := r.deleteDatabaseMoveJobs(ctx, cp, r.homeSite(cp)); err != nil {
 		return ctrl.Result{}, err
 	}
 	st.CompletedAt = r.databaseMoveNow()
@@ -888,7 +888,7 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveRemoval(ctx context.Contex
 			}
 		}
 	}
-	if err := r.deleteDatabaseMoveJobs(ctx, cp); err != nil {
+	if err := r.deleteDatabaseMoveJobs(ctx, cp, r.homeSite(cp)); err != nil {
 		return ctrl.Result{}, err
 	}
 	cp.Status.Adoption.DatabaseMove = nil
@@ -920,7 +920,7 @@ func (r *ControlPlaneReconciler) removeDatabaseMoveChannel(ctx context.Context, 
 	if cleared, err := r.databaseMoveRemovalRan(ctx, cp, j); err != nil || cleared {
 		return ctrl.Result{}, cleared, err
 	}
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, j, in.key(databaseMoveStepChannelRemove), databaseMoveRetryDelay)
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, r.homeSite(cp), j, in.key(databaseMoveStepChannelRemove), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
 	}
@@ -967,14 +967,14 @@ func (r *ControlPlaneReconciler) databaseMoveRemovalRan(ctx context.Context, cp 
 
 // deleteDatabaseMoveJobs deletes every Job of a move that exists and this
 // ControlPlane controls. The reads go through the cache.
-func (r *ControlPlaneReconciler) deleteDatabaseMoveJobs(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
+func (r *ControlPlaneReconciler) deleteDatabaseMoveJobs(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
 	objs := make([]client.Object, 0, len(databaseMoveSteps))
 	for _, step := range databaseMoveSteps {
 		objs = append(objs, &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 			Namespace: cp.Namespace, Name: databaseMoveJobName(cp, step),
 		}})
 	}
-	return r.deleteControlledArtifacts(ctx, cp, objs...)
+	return r.deleteControlledArtifacts(ctx, cp, site, objs...)
 }
 
 // The activeDeadlineSeconds of the cutover Jobs. The unfreeze waits until

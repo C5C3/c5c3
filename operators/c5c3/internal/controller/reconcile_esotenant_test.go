@@ -335,6 +335,43 @@ func TestReconcileESOTenantStore_ProvisionsAStorePerNamespace(t *testing.T) {
 	g.Expect(abroad.Labels).To(HaveKeyWithValue(controlPlaneNamespaceLabel, "openstack"))
 }
 
+// TestReconcileESOTenantStore_ExternalModeSkipsTheKeystoneNamespace pins that
+// the namespace of an External-mode adoption gets no tenant store, even on a
+// cluster that does not resolve, and that the step gates on the store at home
+// alone. The switch to Managed provisions the store there.
+func TestReconcileESOTenantStore_ExternalModeSkipsTheKeystoneNamespace(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := korcTestScheme(t)
+	cp := adoptionExternalControlPlane()
+	placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, "edge")
+	resolver := &childrenResolver{err: errors.New("cluster edge is not engaged")}
+	r := &ControlPlaneReconciler{
+		Client: fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build(), Scheme: s, Resolver: resolver,
+	}
+	storeIn := func(c client.Client, ns string) error {
+		return c.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: esoTenantStoreName}, &esov1.SecretStore{})
+	}
+
+	_, err := r.reconcileESOTenantStore(t.Context(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(storeIn(r.Client, "default")).To(Succeed())
+	g.Expect(apierrors.IsNotFound(storeIn(r.Client, "identity"))).To(BeTrue())
+	g.Expect(conditions.GetCondition(cp.Status.Conditions, conditionTypeESOTenantStoreReady).Message).To(
+		ContainSubstring(`in namespace "default"`))
+
+	flipAdoptionToManaged(cp)
+	_, err = r.reconcileESOTenantStore(t.Context(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(conditions.GetCondition(cp.Status.Conditions, conditionTypeESOTenantStoreReady).Reason).To(
+		Equal(commonmulticluster.TargetClusterUnavailable))
+
+	target := fake.NewClientBuilder().WithScheme(s).Build()
+	r.Resolver = &childrenResolver{children: target}
+	_, err = r.reconcileESOTenantStore(t.Context(), cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(storeIn(target, "identity")).To(Succeed())
+}
+
 // TestReconcileESOTenantStore_GatesOnEveryNamespace verifies the readiness gate
 // aggregates: a store still issuing its client cert in a SERVICE namespace holds
 // the condition False, and the message names that namespace — otherwise the

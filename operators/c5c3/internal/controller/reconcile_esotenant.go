@@ -212,14 +212,20 @@ func (r *ControlPlaneReconciler) reconcileESOTenantStore(ctx context.Context, cp
 	// client certificate has to be issued by the cert-manager there. Every cluster
 	// is resolved before the first write, so one that does not resolve leaves the
 	// whole ensemble unwritten.
-	namespaces := controlPlaneNamespaces(cp)
+	//
+	// The namespace of an External-mode adoption gets no store. It may not exist
+	// yet, and nothing the attach check does there goes through ESO.
+	namespaces := []string{cp.Namespace}
+	for _, ns := range prefixServiceNamespaces(cp) {
+		namespaces = append(namespaces, ns.Name)
+	}
 	children, err := r.childrenClientsFor(ctx, cp, namespaces...)
 	if err != nil {
 		conditionFailer(cp, conditionTypeESOTenantStoreReady)(commonmulticluster.TargetClusterUnavailable, err.Error())
 		return ctrl.Result{RequeueAfter: esoTenantStoreRequeueAfter}, nil
 	}
 
-	if err := r.ensureESOTenantStoreObjects(ctx, cp, children); err != nil {
+	if err := r.ensureESOTenantStoreObjects(ctx, cp, namespaces, children); err != nil {
 		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeESOTenantStoreReady,
 			Status:             metav1.ConditionFalse,
@@ -276,8 +282,8 @@ func (r *ControlPlaneReconciler) reconcileESOTenantStore(ctx context.Context, cp
 }
 
 // ensureESOTenantStoreObjects create-or-updates the ServiceAccount, the mTLS
-// client Certificate, and the namespaced SecretStore — in EVERY namespace the
-// ControlPlane occupies. Ordering (SA → Certificate → SecretStore) makes the auth
+// client Certificate, and the namespaced SecretStore — in each of
+// namespaces. Ordering (SA → Certificate → SecretStore) makes the auth
 // identity and TLS material exist before the store that references them,
 // mirroring ensureDynamicDBCredentialObjects.
 //
@@ -298,7 +304,7 @@ func (r *ControlPlaneReconciler) reconcileESOTenantStore(ctx context.Context, cp
 // esoTenantStoreClusters derives the clusters its trio is written to. The caller
 // resolves all of them before anything is written (see reconcileESOTenantStore).
 func (r *ControlPlaneReconciler) ensureESOTenantStoreObjects(
-	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, children map[string]client.Client,
+	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, namespaces []string, children map[string]client.Client,
 ) error {
 	// server/mountPath come from the SHARED cluster store, not the tenant stores
 	// this method is building — a tenant store cannot describe its own OpenBao
@@ -309,7 +315,7 @@ func (r *ControlPlaneReconciler) ensureESOTenantStoreObjects(
 	// resolved once for all of them.
 	server, mountPath := openBaoConnectionFor(ctx, r.Client, cp.Namespace, secrets.EffectiveStoreRef(nil))
 
-	for _, ns := range controlPlaneNamespaces(cp) {
+	for _, ns := range namespaces {
 		for _, c := range r.esoTenantStoreClusters(cp, ns, children[ns]) {
 			if err := r.ensureESOTenantStoreTrioIn(ctx, c, cp, ns, server, mountPath); err != nil {
 				return err
