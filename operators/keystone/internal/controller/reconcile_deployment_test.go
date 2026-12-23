@@ -3005,32 +3005,42 @@ func TestReconcileDeployment_PDBFallbackLogged(t *testing.T) {
 	}
 }
 
-// keystoneWorkloadPodSpecs builds the pod spec of every workload the operator
-// renders from a Keystone, keyed by workload name, with no identity backend
-// projected. It sets spec.trustFlush and spec.passwordRotation on ks, so both
-// optional CronJobs render. The tests that pin a contract every pod has to
-// honour iterate over it.
-func keystoneWorkloadPodSpecs(ks *keystonev1alpha1.Keystone, fed *federationProjection) map[string]corev1.PodSpec {
+// keystoneWorkloadPodTemplates builds the pod template of every workload the
+// operator renders from a Keystone, keyed by workload name, with no identity
+// backend projected. It sets spec.trustFlush and spec.passwordRotation on ks,
+// so both optional CronJobs render. The tests that pin a contract every pod
+// has to honour iterate over it.
+func keystoneWorkloadPodTemplates(ks *keystonev1alpha1.Keystone, fed *federationProjection) map[string]corev1.PodTemplateSpec {
 	const cm, domains = "keystone-config-abc123", ""
 	ks.Spec.TrustFlush = &keystonev1alpha1.TrustFlushSpec{Schedule: "0 * * * *"}
 	ks.Spec.PasswordRotation = &keystonev1alpha1.PasswordRotationSpec{Schedule: "0 0 1 * *"}
-	cronPod := func(cj *batchv1.CronJob) corev1.PodSpec { return cj.Spec.JobTemplate.Spec.Template.Spec }
-	return map[string]corev1.PodSpec{
-		"api":                     buildKeystoneDeployment(ks, cm, "", domains, fed).Spec.Template.Spec,
-		"db-sync":                 buildDBSyncJob(ks, cm, domains).Spec.Template.Spec,
-		"schema-check":            buildSchemaCheckJob(ks, cm, domains).Spec.Template.Spec,
-		"adoption-schema-check":   buildAdoptionSchemaCheckJob(ks, cm, domains).Spec.Template.Spec,
-		"db-expand":               buildExpandJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
-		"db-migrate":              buildMigrateJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
-		"db-contract":             buildContractJob(ks, cm, domains, "2026.1").Spec.Template.Spec,
-		"bootstrap":               buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template.Spec,
-		"admin-password":          buildAdminPasswordJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template.Spec,
-		"policy-validation":       buildPolicyValidationJob(ks, cm, domains).Spec.Template.Spec,
+	cronPod := func(cj *batchv1.CronJob) corev1.PodTemplateSpec { return cj.Spec.JobTemplate.Spec.Template }
+	return map[string]corev1.PodTemplateSpec{
+		"api":                     buildKeystoneDeployment(ks, cm, "", domains, fed).Spec.Template,
+		"db-sync":                 buildDBSyncJob(ks, cm, domains).Spec.Template,
+		"schema-check":            buildSchemaCheckJob(ks, cm, domains).Spec.Template,
+		"adoption-schema-check":   buildAdoptionSchemaCheckJob(ks, cm, domains).Spec.Template,
+		"db-expand":               buildExpandJob(ks, cm, domains, "2026.1").Spec.Template,
+		"db-migrate":              buildMigrateJob(ks, cm, domains, "2026.1").Spec.Template,
+		"db-contract":             buildContractJob(ks, cm, domains, "2026.1").Spec.Template,
+		"bootstrap":               buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template,
+		"admin-password":          buildAdminPasswordJob(ks, cm, domains, "keystone-fernet-keys", "hash").Spec.Template,
+		"policy-validation":       buildPolicyValidationJob(ks, cm, domains).Spec.Template,
 		"fernet-rotate":           cronPod(fernetRotationCronJob(ks, cm, "keystone-scripts", domains)),
 		"credential-rotate":       cronPod(credentialRotationCronJob(ks, cm, "keystone-scripts", domains)),
 		"trust-flush":             cronPod(trustFlushCronJob(ks, cm, domains)),
 		"admin-password-rotation": cronPod(adminPasswordRotationCronJob(ks, "keystone-scripts")),
 	}
+}
+
+// keystoneWorkloadPodSpecs returns the pod specs of
+// keystoneWorkloadPodTemplates.
+func keystoneWorkloadPodSpecs(ks *keystonev1alpha1.Keystone, fed *federationProjection) map[string]corev1.PodSpec {
+	specs := map[string]corev1.PodSpec{}
+	for name, tpl := range keystoneWorkloadPodTemplates(ks, fed) {
+		specs[name] = tpl.Spec
+	}
+	return specs
 }
 
 // TestKeystoneWorkloads_ImagePullPolicy pins the pull policy of every

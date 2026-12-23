@@ -395,13 +395,13 @@ func adminPasswordRotationCronJob(keystone *keystonev1alpha1.Keystone, scriptCon
 								ImagePullPolicy: pullPolicy,
 								Command:         []string{"/scripts/admin_password_rotate.sh"},
 								SecurityContext: deployment.RestrictedSecurityContext(),
-								Env: []corev1.EnvVar{
+								Env: append([]corev1.EnvVar{
 									{Name: "SECRET_NAME", Value: adminPasswordStagingSecretName(keystone)},
 									{Name: "SECRET_NAMESPACE", ValueFrom: &corev1.EnvVarSource{
 										FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"},
 									}},
 									{Name: "PASSWORD_LENGTH", Value: strconv.Itoa(int(normalizedAdminPasswordLength(keystone)))},
-								},
+								}, errorTrackingEnv(keystone)...),
 								VolumeMounts: []corev1.VolumeMount{
 									{Name: "scripts", MountPath: "/scripts", ReadOnly: true},
 								},

@@ -120,7 +120,7 @@ func keyRotationCronJob(keystone *keystonev1alpha1.Keystone, configMapName, scri
 			ImagePullPolicy: pullPolicy,
 			Command:         []string{"/scripts/" + p.keyKind + "_rotate.sh"},
 			SecurityContext: deployment.RestrictedSecurityContext(),
-			Env: []corev1.EnvVar{
+			Env: append([]corev1.EnvVar{
 				// SECRET_NAME points at the staging Secret — the CronJob SA
 				// is only permitted to patch the staging Secret, never the
 				// production Secret.
@@ -140,7 +140,7 @@ func keyRotationCronJob(keystone *keystonev1alpha1.Keystone, configMapName, scri
 				// rotate CronJob reads the DB URL from the derived Secret instead
 				// of the ConfigMap.
 				buildDBConnectionEnvVar(keystone),
-			},
+			}, errorTrackingEnv(keystone)...),
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: keyVolName, MountPath: keyDir},
 				{Name: otherVolName, MountPath: otherKeyDir, ReadOnly: true},

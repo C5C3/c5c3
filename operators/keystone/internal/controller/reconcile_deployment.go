@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -21,6 +22,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -35,6 +37,28 @@ import (
 // string duplication; it delegates to the shared database.ConnectionEnvVar.
 func buildDBConnectionEnvVar(keystone *keystonev1alpha1.Keystone) corev1.EnvVar {
 	return database.ConnectionEnvVar(keystone.Name)
+}
+
+// errorTrackingEnv returns the error tracking variables of a container that
+// runs spec.image, or nil without spec.errorTracking. Every builder of such a
+// container appends them after its own variables. The federation-proxy sidecar
+// runs Apache from another image, which has no Sentry client, and gets none.
+func errorTrackingEnv(keystone *keystonev1alpha1.Keystone) []corev1.EnvVar {
+	return errortracking.EnvVars(keystone.Spec.ErrorTracking)
+}
+
+// untrackProbes keeps the exec probes of c out of error tracking. A probe
+// inherits the environment of its container, and each attempt is a new process,
+// so a failing one would start the SDK and send an event every time. Every exec
+// probe of the keystone container is one command behind "/bin/sh -c", so an
+// assignment in front of that command empties the variable for the probe alone.
+func untrackProbes(c *corev1.Container) {
+	for _, p := range []*corev1.Probe{c.StartupProbe, c.LivenessProbe, c.ReadinessProbe} {
+		if p != nil && p.Exec != nil {
+			last := len(p.Exec.Command) - 1
+			p.Exec.Command[last] = errortracking.DSNEnvVar + "= " + p.Exec.Command[last]
+		}
+	}
 }
 
 // dbReadinessProbeConnectTimeoutSeconds bounds the TCP connect attempt in
@@ -298,8 +322,9 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 			Image:           keystone.Spec.Image.Reference(),
 			ImagePullPolicy: keystone.Spec.Image.EffectivePullPolicy(),
 			Command:         uwsgiCommand(keystone.Spec.UWSGI, federationActive),
-			Env: append([]corev1.EnvVar{buildDBConnectionEnvVar(keystone)},
-				database.SocketTimeoutEnvVars(keystone.Spec.ExtraConfig, "database")...),
+			Env: slices.Concat([]corev1.EnvVar{buildDBConnectionEnvVar(keystone)},
+				database.SocketTimeoutEnvVars(keystone.Spec.ExtraConfig, "database"),
+				errorTrackingEnv(keystone)),
 			Ports: []corev1.ContainerPort{{
 				Name:          "keystone",
 				ContainerPort: 5000,
@@ -356,6 +381,9 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 			},
 		},
 	})
+	if keystone.Spec.ErrorTracking != nil {
+		untrackProbes(&deploy.Spec.Template.Spec.Containers[0])
+	}
 	// project the db-tls client keypair into the API pod when DB
 	// TLS is enabled; the gate is centralised in dbTLSEnabled so deployment
 	// and job builders decide identically.
