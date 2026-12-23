@@ -1697,7 +1697,8 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		// The check Jobs of services.keystone.adoption, so a finished attach or
 		// stop check wakes the ControlPlane at watch latency. The manager caches
 		// Jobs under AdoptionCheckJobSelector only (main.go), so this informer
-		// holds no other Job of the cluster.
+		// holds no other Job of the cluster. The Jobs of a Keystone placed in a
+		// namespace of its own ride the labelled cross-namespace leg below.
 		Owns(&batchv1.Job{}, engageLocal, engageNoProviders).
 		// The registration children of the built-in services: Glance, Placement and
 		// Barbican each project one KeystoneService and hold their projection until
@@ -1746,6 +1747,10 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		Watches(memcached, crossNamespaceChildHandler(),
 			mcbuilder.WithPredicates(crossNamespaceChildPredicate()), engageLocal, engageNoProviders).
 		Watches(&esov1.ExternalSecret{}, crossNamespaceChildHandler(),
+			mcbuilder.WithPredicates(crossNamespaceChildPredicate()), engageLocal, engageNoProviders).
+		// The check and move Jobs of an adoption whose Keystone is placed in a
+		// namespace of its own. They run there, so they carry the ownership labels.
+		Watches(&batchv1.Job{}, crossNamespaceChildHandler(),
 			mcbuilder.WithPredicates(crossNamespaceChildPredicate()), engageLocal, engageNoProviders).
 		// A registration child of a service placed in a namespace of its own: the
 		// same status flips the Owns leg above carries for a co-located one, which
@@ -1808,6 +1813,10 @@ func (r *ControlPlaneReconciler) buildControlPlaneController(mgr mcmanager.Manag
 		{&corev1.Secret{}, crossNamespaceChildMapper},
 		{&openbaov1alpha1.OpenBaoCluster{}, crossNamespaceChildMapper},
 		{&openbaov1alpha1.OpenBaoTenant{}, crossNamespaceChildMapper},
+		// The check and move Jobs of an adoption whose Keystone runs on that
+		// cluster. A target cluster's cache holds Jobs under the same selector as
+		// the management cluster's (bootstrap.ManagerConfig.CacheByObject).
+		{&batchv1.Job{}, crossNamespaceChildMapper},
 		{&corev1.Namespace{}, crossNamespaceChildMapper},
 		{&corev1.Secret{}, secretToControlPlaneMapper(local.GetClient())},
 		{&esov1.SecretStore{}, namespacedStoreToControlPlaneMapper(local.GetClient())},
