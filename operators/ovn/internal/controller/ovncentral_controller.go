@@ -233,7 +233,7 @@ var OVNCentralRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=apps,resources=statefulsets;deployments;daemonsets,verbs=get;list;watch;create;patch;delete
 // jobs covers the chassis maintenance Jobs; cronjobs covers the recurring
 // database backup.
-// Unexercised by the e2e suites; used by internal/common/job/job.go:205 (recreateStaleJob) to delete jobs.
+// Unexercised by the e2e suites; used by internal/common/job/job.go:220 (recreateStaleJob) to delete jobs.
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by operators/ovn/internal/controller/reconcile_backup.go:238 (reconcileBackup) to delete cronjobs.
 // +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;patch;delete

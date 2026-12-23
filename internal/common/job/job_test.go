@@ -623,6 +623,92 @@ func TestRunJobWithRerunKey_failed_keyUnchanged_imageChanged(t *testing.T) {
 	g.Expect(fetched.Spec.Template.Spec.Containers[0].Image).To(Equal("busybox:latest"))
 }
 
+// TestRunJobWithRerunKeyFunc verifies that the caller's claim decides about the
+// Job: a claimed Job is created and recreated with the claim's mark and without
+// an owner reference, and an existing Job the claim refuses is neither deleted
+// nor recreated, whatever its re-run key says.
+func TestRunJobWithRerunKeyFunc(t *testing.T) {
+	const mark = "example.com/claimed-by"
+	errRefused := errors.New("refusing the Job")
+	claim := func(obj client.Object) error {
+		if obj.GetUID() != "" && obj.GetLabels()[mark] != "test-owner" {
+			return errRefused
+		}
+		obj.SetLabels(map[string]string{mark: "test-owner"})
+		return nil
+	}
+	stored := func(j *batchv1.Job, claimedBy string) *batchv1.Job {
+		j.UID = "stored-uid"
+		j.Labels = map[string]string{mark: claimedBy}
+		return j
+	}
+
+	tests := []struct {
+		name     string
+		existing *batchv1.Job
+		claim    func(client.Object) error
+		rerunKey string
+		wantDone bool
+		wantErr  error
+		// wantKey is the re-run key of the Job left behind; empty when none may
+		// exist.
+		wantKey string
+	}{
+		{name: "creates a claimed Job", claim: claim, rerunKey: "key-a", wantKey: "key-a"},
+		{
+			name: "recreates a stale Job claimed", existing: stored(completedJobWithRerunKey("key-a"), "test-owner"),
+			claim: claim, rerunKey: "key-b", wantKey: "key-b",
+		},
+		{
+			name: "reports a claimed Job complete", existing: stored(completedJobWithRerunKey("key-a"), "test-owner"),
+			claim: claim, rerunKey: "key-a", wantDone: true, wantKey: "key-a",
+		},
+		{
+			name: "leaves a refused completed Job", existing: stored(completedJobWithRerunKey("key-a"), "somebody-else"),
+			claim: claim, rerunKey: "key-b", wantErr: errRefused, wantKey: "key-a",
+		},
+		{
+			name: "leaves a refused failed Job", existing: stored(failedJobWithRerunKey("key-a"), "somebody-else"),
+			claim: claim, rerunKey: "key-b", wantErr: errRefused, wantKey: "key-a",
+		},
+		{
+			name: "creates nothing without a claim", rerunKey: "key-a", wantErr: errRefused,
+			claim: func(client.Object) error { return errRefused },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			b := fake.NewClientBuilder().WithScheme(newScheme())
+			if tt.existing != nil {
+				b = b.WithObjects(tt.existing).WithStatusSubresource(&batchv1.Job{})
+			}
+			c := b.Build()
+
+			done, _, err := RunJobWithRerunKeyFunc(t.Context(), c, testJob(), tt.rerunKey, tt.claim)
+			if tt.wantErr != nil {
+				g.Expect(err).To(MatchError(tt.wantErr))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			g.Expect(done).To(Equal(tt.wantDone))
+
+			left := &batchv1.Job{}
+			err = c.Get(t.Context(), client.ObjectKeyFromObject(testJob()), left)
+			if tt.wantKey == "" {
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no Job may be created without a claim")
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(left.Annotations).To(HaveKeyWithValue(PodSpecHashAnnotation, tt.wantKey))
+			g.Expect(left.OwnerReferences).To(BeEmpty())
+			if tt.wantErr == nil {
+				g.Expect(left.Labels).To(HaveKeyWithValue(mark, "test-owner"))
+			}
+		})
+	}
+}
+
 // TestRunJob_existingComplete_noHashAnnotation verifies that a completed Job
 // without a hash annotation (e.g. created before the hash mechanism was
 // introduced) is treated as stale and recreated.

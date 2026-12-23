@@ -6,6 +6,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -452,6 +453,50 @@ func TestReconcileConnectionSecret_remoteCreatesLabelledAndUnowned(t *testing.T)
 		multicluster.OwnerNamespaceLabel: connNamespace,
 	}))
 	g.Expect(derived.OwnerReferences).To(BeEmpty(), "a remote child must carry no owner reference")
+}
+
+// TestReconcileConnectionSecret_claim pins the claim seam: the caller's claim
+// marks the derived Secret in place of the owner reference, and an error it
+// returns leaves no derived Secret behind.
+func TestReconcileConnectionSecret_claim(t *testing.T) {
+	errRefused := errors.New("refusing the Secret")
+	tests := []struct {
+		name    string
+		claim   func(client.Object) error
+		wantErr error
+	}{
+		{name: "marks the created Secret", claim: func(obj client.Object) error {
+			obj.SetLabels(map[string]string{"example.com/claimed-by": "keystone-owner"})
+			return nil
+		}},
+		{name: "creates nothing it refuses", claim: func(client.Object) error { return errRefused }, wantErr: errRefused},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			s := connScheme()
+			owner := connOwner()
+			var conds []metav1.Condition
+			c := fake.NewClientBuilder().WithScheme(s).
+				WithObjects(owner, upstreamSecret(map[string][]byte{"password": []byte("s3cr3t")})).
+				Build()
+			params := connParams(c, s, owner, staticDBSpec(), &conds)
+			params.Claim = tt.claim
+
+			_, _, err := ReconcileConnectionSecret(t.Context(), params)
+			derived := &corev1.Secret{}
+			getErr := c.Get(t.Context(), client.ObjectKey{Name: "keystone-db-connection", Namespace: connNamespace}, derived)
+			if tt.wantErr != nil {
+				g.Expect(err).To(MatchError(tt.wantErr))
+				g.Expect(apierrors.IsNotFound(getErr)).To(BeTrue())
+				return
+			}
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getErr).NotTo(HaveOccurred())
+			g.Expect(derived.Labels).To(HaveKeyWithValue("example.com/claimed-by", "keystone-owner"))
+			g.Expect(derived.OwnerReferences).To(BeEmpty())
+		})
+	}
 }
 
 func TestReconcileConnectionSecret_dynamicUsesSecretUsername(t *testing.T) {

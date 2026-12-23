@@ -266,6 +266,12 @@ type ConnectionSecretFlowParams struct {
 	Recorder record.EventRecorder
 	// Owner is the CR that owns the derived Secret.
 	Owner client.Object
+	// Claim marks a derived Secret as the owner's before it is created. Nil
+	// uses multicluster.Claim with Owner; an owner whose Secret lives in
+	// another namespace of the local cluster supplies its own, because an owner
+	// reference cannot cross namespaces. The flow updates an existing derived
+	// Secret without a claim.
+	Claim func(client.Object) error
 	// InstanceName drives the derived Secret name and the Static-mode username.
 	InstanceName string
 	// Namespace is the namespace of both the upstream and derived Secrets.
@@ -404,7 +410,11 @@ func ReconcileConnectionSecret(ctx context.Context, p ConnectionSecretFlowParams
 				ConnectionSecretKey: []byte(connStr),
 			},
 		}
-		if err := multicluster.Claim(p.Client, p.Scheme, p.Owner, derived); err != nil {
+		claim := p.Claim
+		if claim == nil {
+			claim = func(obj client.Object) error { return multicluster.Claim(p.Client, p.Scheme, p.Owner, obj) }
+		}
+		if err := claim(derived); err != nil {
 			return ctrl.Result{}, "", fmt.Errorf("setting owner reference on derived Secret %s/%s: %w",
 				derived.Namespace, derived.Name, err)
 		}

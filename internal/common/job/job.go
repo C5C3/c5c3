@@ -99,11 +99,26 @@ func RunJob(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner 
 // or a failed Get; the current Job otherwise; and the old terminal Job on the
 // recreate-stale branch so its terminal metrics can still be emitted.
 func RunJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, job *batchv1.Job, rerunKey string) (bool, *batchv1.Job, error) {
+	return RunJobWithRerunKeyFunc(ctx, c, job, rerunKey, func(obj client.Object) error {
+		return multicluster.Claim(c, scheme, owner, obj)
+	})
+}
+
+// RunJobWithRerunKeyFunc is RunJobWithRerunKey with the claim supplied by the
+// caller. multicluster.Claim sets a controller owner reference on the local
+// cluster, which Kubernetes forbids for an owner in another namespace, so an
+// owner whose Job runs in a namespace of its own needs another mark.
+//
+// claim makes the object it is handed the caller's own, or returns an error
+// when it may not. It runs on the Job about to be created, and on a copy of an
+// existing one. An error for an existing Job is returned before anything is
+// deleted or created.
+func RunJobWithRerunKeyFunc(ctx context.Context, c client.Client, job *batchv1.Job, rerunKey string, claim func(client.Object) error) (bool, *batchv1.Job, error) {
 	existing := &batchv1.Job{}
 	err := c.Get(ctx, client.ObjectKeyFromObject(job), existing)
 
 	if apierrors.IsNotFound(err) {
-		return false, nil, createJobWithRerunKey(ctx, c, scheme, owner, job, rerunKey)
+		return false, nil, createJobWithRerunKey(ctx, c, job, rerunKey, claim)
 	}
 	if err != nil {
 		return false, nil, fmt.Errorf("getting Job %s/%s: %w", job.Namespace, job.Name, err)
@@ -112,11 +127,11 @@ func RunJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime.Sc
 	// The same claim the create branch makes, on the Job that is actually there.
 	// Everything below reads it as this owner's own — a completion reported as
 	// the owner's, a stale re-run key answered by deleting it — so the claim is
-	// what licenses that. On a target cluster it is a strict test: a live Job of
-	// this name carrying neither an owner reference nor the ownership labels is
-	// somebody else's and is refused rather than adopted and deleted, which is the
-	// only guard there, since no cluster-crossing owner reference exists to be one.
-	// Locally the claim keeps exactly the reach SetControllerReference always had:
+	// what licenses that. multicluster.Claim is a strict test on a target cluster: a
+	// live Job of this name carrying neither an owner reference nor the ownership
+	// labels is somebody else's and is refused rather than adopted and deleted, which
+	// is the only guard there, since no cluster-crossing owner reference exists to be
+	// one. Locally it keeps exactly the reach SetControllerReference always had:
 	// it refuses a Job another controller owns and adopts one carrying no
 	// controller reference at all. Narrowing that would change how a
 	// single-cluster install treats a Job of this name it did not create — a
@@ -125,7 +140,7 @@ func RunJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime.Sc
 	//
 	// It is claimed on a copy: the claim exists to answer the ownership question,
 	// and the Job the caller observes must stay what the API server returned.
-	if err := multicluster.Claim(c, scheme, owner, existing.DeepCopy()); err != nil {
+	if err := claim(existing.DeepCopy()); err != nil {
 		return false, nil, err
 	}
 
@@ -141,7 +156,7 @@ func RunJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime.Sc
 		// genuinely-stuck Job does not requeue forever.
 		existingKey := existing.Annotations[PodSpecHashAnnotation]
 		if rerunKey != existingKey {
-			if err := recreateStaleJob(ctx, c, scheme, owner, job, existing, rerunKey); err != nil {
+			if err := recreateStaleJob(ctx, c, job, existing, rerunKey, claim); err != nil {
 				return false, existing, err
 			}
 			return false, existing, nil
@@ -157,7 +172,7 @@ func RunJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime.Sc
 		// avoid maintaining a normalization layer for API-server defaults
 		existingKey := existing.Annotations[PodSpecHashAnnotation]
 		if rerunKey != existingKey {
-			if err := recreateStaleJob(ctx, c, scheme, owner, job, existing, rerunKey); err != nil {
+			if err := recreateStaleJob(ctx, c, job, existing, rerunKey, claim); err != nil {
 				return false, existing, err
 			}
 			return false, existing, nil
@@ -168,12 +183,12 @@ func RunJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime.Sc
 	return false, existing, nil
 }
 
-// createJobWithRerunKey sets the owner reference, stores the re-run key in the
+// createJobWithRerunKey claims the Job, stores the re-run key in the
 // PodSpecHashAnnotation, and creates the Job. It returns nil on success and on
 // AlreadyExists (old Job still terminating).
-func createJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, job *batchv1.Job, rerunKey string) error {
+func createJobWithRerunKey(ctx context.Context, c client.Client, job *batchv1.Job, rerunKey string, claim func(client.Object) error) error {
 	toCreate := job.DeepCopy()
-	if err := multicluster.Claim(c, scheme, owner, toCreate); err != nil {
+	if err := claim(toCreate); err != nil {
 		return fmt.Errorf("setting owner reference on Job %s/%s: %w", job.Namespace, job.Name, err)
 	}
 	if toCreate.Annotations == nil {
@@ -193,19 +208,19 @@ func createJobWithRerunKey(ctx context.Context, c client.Client, scheme *runtime
 // recreateStaleJob deletes a terminal Job (completed or permanently failed)
 // whose stored re-run key no longer matches the desired template, then creates
 // a replacement carrying the new key. It is the shared delete-and-recreate path
-// for both terminal-state branches of RunJobWithRerunKey.
+// for both terminal-state branches of RunJobWithRerunKeyFunc.
 //
 // The Background propagation policy is set explicitly for envtest/production
 // consistency: the default on most API servers is already Background, so this is
 // a no-op in production but prevents envtest from adding an `orphan` finalizer
 // that would block the subsequent Create with AlreadyExists. Verified: only the
 // keystone operator uses RunJob; no other operator in the monorepo is affected
-func recreateStaleJob(ctx context.Context, c client.Client, scheme *runtime.Scheme, owner client.Object, job, existing *batchv1.Job, rerunKey string) error {
+func recreateStaleJob(ctx context.Context, c client.Client, job, existing *batchv1.Job, rerunKey string, claim func(client.Object) error) error {
 	propagation := metav1.DeletePropagationBackground
 	if err := c.Delete(ctx, existing, &client.DeleteOptions{PropagationPolicy: &propagation}); err != nil {
 		return fmt.Errorf("deleting stale Job %s/%s: %w", existing.Namespace, existing.Name, err)
 	}
-	return createJobWithRerunKey(ctx, c, scheme, owner, job, rerunKey)
+	return createJobWithRerunKey(ctx, c, job, rerunKey, claim)
 }
 
 // EnsureCronJob creates a CronJob if it does not exist or applies its desired
