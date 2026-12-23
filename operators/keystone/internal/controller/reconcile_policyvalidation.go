@@ -181,6 +181,7 @@ func buildPolicyValidationJob(keystone *keystonev1alpha1.Keystone, configMapName
 		},
 		ConfigMapName:   configMapName,
 		ConfigMountPath: "/etc/keystone/keystone.conf.d/",
+		Env:             errorTrackingEnv(keystone),
 		SecurityContext: deployment.RestrictedSecurityContext(),
 		BackoffLimit:    2,
 		Pod:             keystoneJobPod(keystone),

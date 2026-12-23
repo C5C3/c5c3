@@ -449,6 +449,7 @@ func keystoneManagePodTemplate(keystone *keystonev1alpha1.Keystone, p keystoneMa
 		// of the ConfigMap.
 		buildDBConnectionEnvVar(keystone),
 	}, p.env...)
+	env = append(env, errorTrackingEnv(keystone)...)
 
 	tpl := corev1.PodTemplateSpec{
 		ObjectMeta: metav1.ObjectMeta{

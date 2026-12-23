@@ -128,7 +128,7 @@ func keystoneJobSetParams(keystone *keystonev1alpha1.Keystone, configMapName, do
 		// Override [database].connection via oslo.config env-var so every db_sync
 		// variant reads the DB URL from the derived Secret instead of the
 		// ConfigMap.
-		Env:               []corev1.EnvVar{buildDBConnectionEnvVar(keystone)},
+		Env:               append([]corev1.EnvVar{buildDBConnectionEnvVar(keystone)}, errorTrackingEnv(keystone)...),
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,
 		Pod:               keystoneJobPod(keystone),
