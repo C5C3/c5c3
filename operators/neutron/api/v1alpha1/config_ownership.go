@@ -41,7 +41,7 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 var OwnedConfigKeys = []config.OwnedKey{
 	// [DEFAULT]
 	{Section: "DEFAULT", Key: "core_plugin", OwnedBy: "operator-computed", Impact: "the operator deploys the ML2 plugin; another core plugin loads a mechanism stack the rendered ml2 sections do not configure"},
-	{Section: "DEFAULT", Key: "service_plugins", OwnedBy: "spec.bgp", Impact: "the list carries the OVN router, and ovn-bgp while spec.bgp is set; dropping one leaves the API serving an extension nothing implements, and adding ovn-bgp by hand runs the plugin without the VRF ids the fabric expects and without the cleanup that follows its removal"},
+	{Section: "DEFAULT", Key: "service_plugins", OwnedBy: "spec.bgp and spec.servicePlugins", Impact: "the list carries the OVN router, ovn-bgp while spec.bgp is set, and the plugins of spec.servicePlugins; an override replaces it whole, so every plugin it leaves out is not loaded, and adding ovn-bgp by hand runs the plugin without the VRF ids the fabric expects and without the cleanup that follows its removal"},
 	// auth_strategy names the WSGI pipeline api-paste.ini serves the API through,
 	// and keystone is the only one of them that runs keystonemiddleware. It is
 	// Rejected for the same reason api_paste_config below is: extraConfig has the

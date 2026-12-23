@@ -256,7 +256,8 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 			"core_plugin": "ml2",
 			// The OVN L3 plugin serves the routers; the ML2/OVN mechanism driver
 			// implements the rest of the API in the Northbound model. spec.bgp
-			// adds the ovn-bgp plugin.
+			// adds the ovn-bgp plugin, and spec.servicePlugins the plugins the
+			// image carries beyond the two.
 			"service_plugins":  defaultServicePlugins(neutron),
 			"auth_strategy":    "keystone",
 			"api_paste_config": apiPasteConfigPath,
@@ -401,16 +402,18 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 	return defaults
 }
 
-// bgpServicePlugin is the service_plugins entry of neutron's ovn-bgp plugin.
-const bgpServicePlugin = "ovn-bgp"
-
-// defaultServicePlugins is the operator's own [DEFAULT] service_plugins: the
-// OVN router, and the ovn-bgp plugin while spec.bgp is set.
+// defaultServicePlugins is the [DEFAULT] service_plugins the operator computes:
+// the OVN router, the ovn-bgp plugin while spec.bgp is set, and the names of
+// spec.servicePlugins in their order.
 func defaultServicePlugins(neutron *neutronv1alpha1.Neutron) string {
+	plugins := []string{neutronv1alpha1.OVNRouterServicePlugin}
 	if neutron.Spec.BGP != nil {
-		return "ovn-router," + bgpServicePlugin
+		plugins = append(plugins, neutronv1alpha1.OVNBGPServicePlugin)
 	}
-	return "ovn-router"
+	for _, plugin := range neutron.Spec.ServicePlugins {
+		plugins = append(plugins, plugin.Name)
+	}
+	return strings.Join(plugins, ",")
 }
 
 // servicePluginsLoadBGP reports whether a service_plugins list loads the
@@ -418,7 +421,7 @@ func defaultServicePlugins(neutron *neutronv1alpha1.Neutron) string {
 // it.
 func servicePluginsLoadBGP(list string) bool {
 	for _, plugin := range strings.Split(list, ",") {
-		if strings.TrimSpace(plugin) == bgpServicePlugin {
+		if strings.TrimSpace(plugin) == neutronv1alpha1.OVNBGPServicePlugin {
 			return true
 		}
 	}
@@ -427,14 +430,14 @@ func servicePluginsLoadBGP(list string) bool {
 
 // bgpPluginConfigured reports whether the neutron.conf the CR renders loads the
 // ovn-bgp plugin. The spec.extraConfig override of service_plugins wins the
-// merge key by key, so it decides when it is set; the operator's own list
+// merge key by key, so it decides when it is set; the list the operator computes
 // decides otherwise. It reads the spec alone, so a step after Config can ask
 // without the merged map.
 func bgpPluginConfigured(neutron *neutronv1alpha1.Neutron) bool {
 	if v, ok := neutron.Spec.ExtraConfig["DEFAULT"]["service_plugins"]; ok {
 		return servicePluginsLoadBGP(v)
 	}
-	return neutron.Spec.BGP != nil
+	return servicePluginsLoadBGP(defaultServicePlugins(neutron))
 }
 
 // novaSection renders [nova], the Keystone credentials the Neutron server posts
