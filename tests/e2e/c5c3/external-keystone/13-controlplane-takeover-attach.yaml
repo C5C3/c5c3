@@ -11,10 +11,17 @@
 # as admission requires in External mode, so the identity Service import
 # keeps its name filter after the flip.
 #
-# The suite first creates takeover-db with a wrong password, so the attach
-# check fails, then writes the fixture's keystone password and the check
-# passes. The fixture serves plain TCP, so neither a CA bundle nor
-# database.tls is set. Key rotation starts Paused and the catalog Imported.
+# services.keystone.namespace places the adopted Keystone in the service
+# namespace brownfield-takeover-identity, and its lifecycle Managed lets the
+# operator create and delete that namespace. The attach check reads
+# takeover-db, kolla-fernet-keys and a second copy of takeover-admin-password
+# there; korc.adminCredential reads the copy beside this ControlPlane.
+#
+# The suite creates the three Secrets once the operator created the namespace.
+# takeover-db starts with a wrong password, so the attach check fails; then
+# the suite writes the fixture's keystone password and the check passes. The
+# fixture serves plain TCP, so neither a CA bundle nor database.tls is set.
+# Key rotation starts Paused and the catalog Imported.
 ---
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
@@ -37,6 +44,9 @@ spec:
   services:
     keystone:
       mode: External
+      namespace:
+        name: brownfield-takeover-identity
+        lifecycle: Managed
       external:
         authURL: http://keystone.brownfield-keystone.svc:5000/v3
         catalog:

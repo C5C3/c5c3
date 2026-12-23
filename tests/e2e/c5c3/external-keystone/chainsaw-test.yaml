@@ -62,13 +62,17 @@
 #   - Takeover           : an External ControlPlane takes over the fixture's
 #                         Keystone on the same CR (Block 11, namespace
 #                         brownfield-takeover) while load.py authenticates
-#                         through the Service keystone. A failing attach check
-#                         holds the switch to Managed at admission, the adopted
-#                         child serves with the fixture's keys and catalog, the
-#                         release waits until the fixture's Keystone stops, the
-#                         admin password moves into OpenBao, and the catalog
-#                         promotion keeps every id and URL. Block 11 stops the
-#                         fixture's Keystone, so only Block 12 follows it.
+#                         through the Service keystone. The adopted Keystone is
+#                         placed in the service namespace
+#                         brownfield-takeover-identity, which the operator
+#                         creates. The attach check runs there: it waits for its
+#                         Secrets, and a failure holds the switch to Managed at
+#                         admission. The adopted child serves with the fixture's
+#                         keys and catalog, the release waits until the
+#                         fixture's Keystone stops, the admin password moves
+#                         into OpenBao, and the catalog promotion keeps every id
+#                         and URL. Block 11 stops the fixture's Keystone, so
+#                         only Block 12 follows it.
 #   - Database move      : the takeover ControlPlane moves the adopted Keystone's
 #                         database from the fixture's MariaDB to the managed
 #                         MariaDB takeover-mariadb (Block 12, #1950) by the
@@ -122,7 +126,8 @@ spec:
   # that namespace. The fixture, the three negative ControlPlanes, the adopted
   # Keystones of Block 10 (brownfield-adopted) and the takeover ControlPlane of
   # Blocks 11 and 12 (brownfield-takeover) live in their own namespaces, created
-  # and torn down inside the script.
+  # and torn down inside the script. The operator creates and deletes
+  # brownfield-takeover-identity, the namespace of the takeover's Keystone.
   namespace: brownfield
   # The step budget carries the four ControlPlanes plus the Block 6 nova
   # registration, which adds waits of its own: a 600s Ready wait, two verify
@@ -351,11 +356,11 @@ spec:
             deadline=$(( $(date +%s) + timeout ))
             while kubectl get "$res" "$name" -n "$ns" >/dev/null 2>&1; do
               if [ "$(date +%s)" -ge "$deadline" ]; then
-                echo "ERROR: ${res}/${name} in ${ns} still present after ${timeout}s"; return 1
+                echo "ERROR: ${res}/${name}${ns:+ in ${ns}} still present after ${timeout}s"; return 1
               fi
               sleep 5
             done
-            echo "OK: ${res}/${name} in ${ns} is gone"
+            echo "OK: ${res}/${name}${ns:+ in ${ns}} is gone"
           }
 
           # kubectl wait --for=condition=complete only ever watches the condition it
@@ -1595,17 +1600,21 @@ spec:
           # the switch to Managed, the release of key rotation, the admin
           # password takeover and the catalog promotion, as phases 2 and 3 of
           # docs/future/brownfield-keystone-adoption.md describe, while
-          # takeover-load authenticates through the Service keystone. The block
-          # stops the fixture's Keystone, so only Block 12 follows it.
+          # takeover-load authenticates through the Service keystone. The
+          # ControlPlane, its K-ORC CRs and its registration live in ${TK_NS}.
+          # The adopted Keystone, its Jobs and its Secrets live in the service
+          # namespace ${TK_KS_NS}, which the operator creates and deletes. The
+          # block stops the fixture's Keystone, so only Block 12 follows it.
           B11_START="$(date +%s)"
           B11_START_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "Block 11 starts at ${B11_START_AT}"
           TK_NS="brownfield-takeover"
+          TK_KS_NS="brownfield-takeover-identity"
           TK="controlplane-takeover"
           TK_CHILD="${TK}-keystone"
-          TK_URL="http://${TK_CHILD}.${TK_NS}.svc.cluster.local:5000/v3"
+          TK_URL="http://${TK_CHILD}.${TK_KS_NS}.svc.cluster.local:5000/v3"
           BACKEND_URL="http://keystone-backend.${FIX_NS}.svc:5000/v3"
-          TK_ADMIN_KV="bootstrap/${TK_NS}/${TK_CHILD}/admin"
+          TK_ADMIN_KV="bootstrap/${TK_KS_NS}/${TK_CHILD}/admin"
           TK_NEW_ADMIN_PW="takeover_admin_rotated_pw_0"
           LOAD_PY="../../../e2e-brownfield-kolla/load.py"
 
@@ -1633,7 +1642,7 @@ spec:
           # child_rotation prints spec.adoption.keyRotation of the Keystone
           # child of ${TK}.
           child_rotation() {
-            kubectl get keystone "${TK_CHILD}" -n "${TK_NS}" -o jsonpath='{.spec.adoption.keyRotation}' 2>/dev/null || true
+            kubectl get keystone "${TK_CHILD}" -n "${TK_KS_NS}" -o jsonpath='{.spec.adoption.keyRotation}' 2>/dev/null || true
           }
           # sync_takeover_slices points the EndpointSlices keystone-takeover
           # and keystone-internal-takeover in ${FIX_NS} at the Ready pods of
@@ -1642,9 +1651,9 @@ spec:
           # beside the controller's slice of the same Service.
           sync_takeover_slices() {
             local selector ips svc
-            selector="$(kubectl get deployment "${TK_CHILD}" -n "${TK_NS}" -o json \
+            selector="$(kubectl get deployment "${TK_CHILD}" -n "${TK_KS_NS}" -o json \
               | jq -r '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")')" || return 1
-            ips="$(kubectl get pods -n "${TK_NS}" -l "${selector}" -o json | jq -c '[.items[]
+            ips="$(kubectl get pods -n "${TK_KS_NS}" -l "${selector}" -o json | jq -c '[.items[]
               | select(.metadata.deletionTimestamp == null and (.status.podIP // "") != "")
               | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
               | .status.podIP]')" || return 1
@@ -1711,15 +1720,14 @@ spec:
             kubectl get controlplane -n "${TK_NS}" 2>&1 || true
             exit 1
           fi
+          if kubectl get namespace "${TK_KS_NS}" >/dev/null 2>&1; then
+            echo "ERROR: the service namespace ${TK_KS_NS} remains from an earlier run:"
+            kubectl get namespace "${TK_KS_NS}" --show-labels 2>&1 || true
+            exit 1
+          fi
           kubectl create namespace "${TK_NS}" --dry-run=client -o yaml | kubectl apply -f -
           kubectl create secret generic takeover-admin-password -n "${TK_NS}" \
             --from-literal="password=${BOOTSTRAP_ADMIN_PW}" --dry-run=client -o yaml | kubectl apply -f -
-          kubectl create secret generic takeover-db -n "${TK_NS}" \
-            --from-literal=username=keystone --from-literal=password=deliberately_wrong_db_pw \
-            --dry-run=client -o yaml | kubectl apply -f -
-          copy_fixture_fernet_keys "${WORK}/fernet-takeover"
-          kubectl create secret generic kolla-fernet-keys -n "${TK_NS}" --from-file="${WORK}/fernet-takeover" \
-            --dry-run=client -o yaml | kubectl apply -f -
           kubectl apply -f 12-controlplane-takeover-external.yaml
           kubectl apply -f 16-keystoneservice-takeover.yaml
           wait_cp_true "${TK}" "${TK_NS}" Ready 900
@@ -1739,10 +1747,26 @@ spec:
           wait_load_ready takeover-load password appcred validate
           echo "OK: 11a recorded the baseline of ${TK}, and the load is READY on password, appcred and validate"
 
-          # 11b: the attach check fails on a wrong database password, and the
-          # switch to Managed is rejected until a repaired check passes. The
-          # tail of the ControlPlane keeps K-ORC and the imports Ready.
+          # 11b: the operator creates the service namespace, and the attach
+          # check waits for the Secrets it reads there. It then fails on a
+          # wrong database password, and the switch to Managed is rejected
+          # until a repaired check passes. The tail of the ControlPlane keeps
+          # K-ORC and the imports Ready.
           kubectl apply -f 13-controlplane-takeover-attach.yaml
+          wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady False 300 AttachInputsMissing
+          assert_contains "the AttachInputsMissing message" "$(cp_message "${TK}" "${TK_NS}" AdoptionReady)" \
+            "${TK_KS_NS}/kolla-fernet-keys"
+          assert_eq "the owner labels of the namespace ${TK_KS_NS}" "${TK_NS} ${TK} c5c3-operator" \
+            "$(kubectl get namespace "${TK_KS_NS}" -o json | jq -r '.metadata.labels
+              | [."c5c3.io/controlplane-namespace", ."c5c3.io/controlplane-name", ."app.kubernetes.io/managed-by"] | join(" ")')"
+          kubectl create secret generic takeover-admin-password -n "${TK_KS_NS}" \
+            --from-literal="password=${BOOTSTRAP_ADMIN_PW}" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic takeover-db -n "${TK_KS_NS}" \
+            --from-literal=username=keystone --from-literal=password=deliberately_wrong_db_pw \
+            --dry-run=client -o yaml | kubectl apply -f -
+          copy_fixture_fernet_keys "${WORK}/fernet-takeover"
+          kubectl create secret generic kolla-fernet-keys -n "${TK_KS_NS}" --from-file="${WORK}/fernet-takeover" \
+            --dry-run=client -o yaml | kubectl apply -f -
           wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady False 600 AttachCheckFailed
           assert_contains "the AttachCheckFailed message" "$(cp_message "${TK}" "${TK_NS}" AdoptionReady)" \
             "${TK_CHILD}-attach-db-check"
@@ -1754,18 +1778,19 @@ spec:
           if [ "${rc}" = "0" ]; then echo "ERROR: the switch to Managed was admitted before the attach check passed"; exit 1; fi
           assert_contains "the rejection of the switch before the attach check passed" "${out}" \
             "the attach check has not validated generation"
-          kubectl create secret generic takeover-db -n "${TK_NS}" \
+          kubectl create secret generic takeover-db -n "${TK_KS_NS}" \
             --from-literal=username=keystone --from-literal="password=${KEYSTONE_DB_PW}" \
             --dry-run=client -o yaml | kubectl apply -f -
           wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady True 600 AttachValidated
+          assert_empty "the Jobs in ${TK_NS} after the attach check" "$(kubectl get jobs -n "${TK_NS}" -o name)"
 
           # 11c: the switch. The adopted Keystone child serves with the
           # fixture's keys and data, the catalog stays imported, and every
           # K-ORC CR keeps its UID, policy and OpenStack id.
           kubectl apply -f 14-controlplane-takeover-managed.yaml
-          AD_NS="${TK_NS}" wait_keystone_cond "${TK_CHILD}" Ready True - 900
+          AD_NS="${TK_KS_NS}" wait_keystone_cond "${TK_CHILD}" Ready True - 900
           assert_eq "the BootstrapReady reason of ${TK_CHILD}" "BootstrapSkipped" \
-            "$(AD_NS="${TK_NS}" keystone_cond "${TK_CHILD}" BootstrapReady reason)"
+            "$(AD_NS="${TK_KS_NS}" keystone_cond "${TK_CHILD}" BootstrapReady reason)"
           wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady True 300 KeyRotationPaused
           wait_cp_cond_reason "${TK}" "${TK_NS}" CatalogReady True 300 CatalogImported
           wait_cp_true "${TK}" "${TK_NS}" Ready 600
@@ -1826,7 +1851,7 @@ spec:
           done
           deadline=$(( $(date +%s) + 90 ))
           until grep -qxF 'keystone-backend.brownfield-keystone.svc:5000: accepts connections' \
-              <<<"$(kubectl logs -n "${TK_NS}" "job/${TK_CHILD}-stop-check" 2>&1 || true)"; do
+              <<<"$(kubectl logs -n "${TK_KS_NS}" "job/${TK_CHILD}-stop-check" 2>&1 || true)"; do
             if [ "$(date +%s)" -ge "${deadline}" ]; then
               echo "ERROR: the log of job/${TK_CHILD}-stop-check names no serving backend within 90s"; exit 1
             fi
@@ -1867,7 +1892,7 @@ spec:
             "$(kubectl get controlplane "${TK}" -n "${TK_NS}" -o json | jq -r 'if .status.adoption.existingKeystoneStoppedAt then "yes" else "no" end')"
           for cj in fernet-rotate credential-rotate; do
             deadline=$(( $(date +%s) + 120 ))
-            until kubectl get cronjob "${TK_CHILD}-${cj}" -n "${TK_NS}" >/dev/null 2>&1; do
+            until kubectl get cronjob "${TK_CHILD}-${cj}" -n "${TK_KS_NS}" >/dev/null 2>&1; do
               if [ "$(date +%s)" -ge "${deadline}" ]; then echo "ERROR: no CronJob ${TK_CHILD}-${cj} within 120s of the release"; exit 1; fi
               sleep 5
             done
@@ -1880,26 +1905,26 @@ spec:
           assert_contains "the KeyRotationReleased message" "$(cp_message "${TK}" "${TK_NS}" AdoptionReady)" "${TK_ADMIN_KV}"
           assert_eq "status.adoption.adminPasswordInOpenBao" "true" \
             "$(kubectl get controlplane "${TK}" -n "${TK_NS}" -o jsonpath='{.status.adoption.adminPasswordInOpenBao}')"
-          wait_gone pushsecret "${TK_CHILD}-admin-takeover" "${TK_NS}" 120
+          wait_gone pushsecret "${TK_CHILD}-admin-takeover" "${TK_KS_NS}" 120
           deadline=$(( $(date +%s) + 120 ))
-          until [ "$(kubectl get keystone "${TK_CHILD}" -n "${TK_NS}" -o jsonpath='{.spec.bootstrap.adminPasswordSecretRef.name}')" = "${TK_CHILD}-admin-credentials" ]; do
+          until [ "$(kubectl get keystone "${TK_CHILD}" -n "${TK_KS_NS}" -o jsonpath='{.spec.bootstrap.adminPasswordSecretRef.name}')" = "${TK_CHILD}-admin-credentials" ]; do
             if [ "$(date +%s)" -ge "${deadline}" ]; then echo "ERROR: ${TK_CHILD} does not read ${TK_CHILD}-admin-credentials within 120s"; exit 1; fi
             sleep 5
           done
           echo "OK: ${TK_CHILD} reads its admin password from ${TK_CHILD}-admin-credentials"
-          wait_job "${TK_CHILD}-admin-password" "${TK_NS}" 300
-          job_uid="$(kubectl get job "${TK_CHILD}-admin-password" -n "${TK_NS}" -o jsonpath='{.metadata.uid}')"
+          wait_job "${TK_CHILD}-admin-password" "${TK_KS_NS}" 300
+          job_uid="$(kubectl get job "${TK_CHILD}-admin-password" -n "${TK_KS_NS}" -o jsonpath='{.metadata.uid}')"
           bao_exec bao kv put -mount=kv-v2 "${TK_ADMIN_KV}" password="${TK_NEW_ADMIN_PW}" >/dev/null
-          kubectl annotate externalsecrets.external-secrets.io "${TK_CHILD}-admin-credentials" -n "${TK_NS}" \
+          kubectl annotate externalsecrets.external-secrets.io "${TK_CHILD}-admin-credentials" -n "${TK_KS_NS}" \
             force-sync="$(date +%s)" --overwrite
           deadline=$(( $(date +%s) + 300 ))
           while true; do
-            uid="$(kubectl get job "${TK_CHILD}-admin-password" -n "${TK_NS}" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
+            uid="$(kubectl get job "${TK_CHILD}-admin-password" -n "${TK_KS_NS}" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
             if [ -n "${uid}" ] && [ "${uid}" != "${job_uid}" ]; then break; fi
             if [ "$(date +%s)" -ge "${deadline}" ]; then echo "ERROR: the admin password Job did not run again within 300s of the new password"; exit 1; fi
             sleep 5
           done
-          wait_job "${TK_CHILD}-admin-password" "${TK_NS}" 300
+          wait_job "${TK_CHILD}-admin-password" "${TK_KS_NS}" 300
           AUTH_URL="${TK_URL}" BOOTSTRAP_ADMIN_PW="${TK_NEW_ADMIN_PW}" osc_admin token issue >/dev/null
           echo "OK: the password written to OpenBao issues an admin token at the managed Keystone"
           set +e +o pipefail
@@ -1972,11 +1997,11 @@ spec:
           # naming the statement and returns 1.
           target_sql() { # <statement>
             local ref pw
-            ref="$(kubectl get mariadb "${MOVE_TARGET}" -n "${TK_NS}" -o json \
+            ref="$(kubectl get mariadb "${MOVE_TARGET}" -n "${TK_KS_NS}" -o json \
               | jq -r '.spec.rootPasswordSecretKeyRef | "\(.name) \(.key)"')" || return 1
-            pw="$(kubectl get secret "${ref% *}" -n "${TK_NS}" -o json \
+            pw="$(kubectl get secret "${ref% *}" -n "${TK_KS_NS}" -o json \
               | jq -r --arg k "${ref#* }" '.data[$k] | @base64d')" || return 1
-            kubectl exec -n "${TK_NS}" "${MOVE_TARGET}-0" -c mariadb -- \
+            kubectl exec -n "${TK_KS_NS}" "${MOVE_TARGET}-0" -c mariadb -- \
               env MYSQL_PWD="${pw}" mariadb -uroot -h127.0.0.1 --skip-ssl-verify-server-cert -N -B -e "$1" \
               || { echo "ERROR: the managed MariaDB ${MOVE_TARGET} did not answer: $1" >&2; return 1; }
           }
@@ -1988,7 +2013,7 @@ spec:
           # child_database prints the host and the clusterRef name of the
           # child's spec.database.
           child_database() {
-            kubectl get keystone "${TK_CHILD}" -n "${TK_NS}" -o json \
+            kubectl get keystone "${TK_CHILD}" -n "${TK_KS_NS}" -o json \
               | jq -r '"\(.spec.database.host // "-") \(.spec.database.clusterRef.name // "-")"'
           }
           # declare_move prints the merge patch that declares the move from
@@ -2025,20 +2050,20 @@ spec:
           # fixture with its root account. A Replication move needs two Galera
           # options the fixture lacks: the check names both, and passes once
           # mariadbd restarted in place with them.
-          kubectl create secret generic takeover-db-admin -n "${TK_NS}" \
+          kubectl create secret generic takeover-db-admin -n "${TK_KS_NS}" \
             --from-literal=username=root --from-literal="password=${DB_ROOT_PW}" \
             --dry-run=client -o yaml | kubectl apply -f -
           kubectl patch controlplane "${TK}" -n "${TK_NS}" --type merge -p "$(declare_move "${FIX_DB_HOST}")"
           wait_cp_cond_at_generation "${TK}" "${TK_NS}" InfrastructureReady True 900
-          kubectl wait "mariadb/${MOVE_TARGET}" -n "${TK_NS}" --for=condition=Ready --timeout=300s
+          kubectl wait "mariadb/${MOVE_TARGET}" -n "${TK_KS_NS}" --for=condition=Ready --timeout=300s
           BAO_TOKEN="${BAO_TOKEN}" ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${TK_NS}" "${TK}"
-          echo "OK: the OpenBao database-engine role of ${TK_NS} is onboarded"
+          echo "OK: the OpenBao database-engine role of ${TK_KS_NS} is onboarded"
           if [ "${MOVE_METHOD}" = Replication ]; then
             wait_cp_cond_at_generation "${TK}" "${TK_NS}" DatabaseMoveReady False 900 PrerequisitesCheckFailed
             # The reconciler runs a failed check again after a minute, so the
             # log may belong to a run that has not printed its findings yet.
             deadline=$(( $(date +%s) + 120 ))
-            until prereq_log="$(kubectl logs -n "${TK_NS}" "job/${MOVE_JOB}-prereq" 2>&1)" \
+            until prereq_log="$(kubectl logs -n "${TK_KS_NS}" "job/${MOVE_JOB}-prereq" 2>&1)" \
                 && grep -q '^the prerequisites check found ' <<<"${prereq_log}"; do
               if [ "$(date +%s)" -ge "${deadline}" ]; then
                 printf '%s\n' "${prereq_log:-}" | tail -n 40
@@ -2099,22 +2124,22 @@ spec:
             # the restart can still fail; it is deleted the same way.
             deadline=$(( $(date +%s) + 600 ))
             while true; do
-              prereq="$(kubectl get job "${MOVE_JOB}-prereq" -n "${TK_NS}" -o json 2>/dev/null \
+              prereq="$(kubectl get job "${MOVE_JOB}-prereq" -n "${TK_KS_NS}" -o json 2>/dev/null \
                 | jq -r '[.status.conditions[]? | select(.status == "True") | .type] | join(" ")' || true)"
               case " ${prereq} " in *" Complete "*) break ;; esac
               if [ "$(date +%s)" -ge "${deadline}" ]; then
-                kubectl logs -n "${TK_NS}" "job/${MOVE_JOB}-prereq" --tail=40 2>&1 || true
+                kubectl logs -n "${TK_KS_NS}" "job/${MOVE_JOB}-prereq" --tail=40 2>&1 || true
                 echo "ERROR: the prerequisites check did not pass within 600s of the restart"; exit 1
               fi
               case " ${prereq} " in
-                *" Failed "*) kubectl delete job "${MOVE_JOB}-prereq" -n "${TK_NS}" --ignore-not-found >/dev/null ;;
+                *" Failed "*) kubectl delete job "${MOVE_JOB}-prereq" -n "${TK_KS_NS}" --ignore-not-found >/dev/null ;;
               esac
               sleep 5
             done
           fi
-          wait_job "${MOVE_JOB}-prereq" "${TK_NS}" 900
+          wait_job "${MOVE_JOB}-prereq" "${TK_KS_NS}" 900
           assert_contains "the log of the prerequisites check" \
-            "$(../completed-job-log.sh "${MOVE_JOB}-prereq" "${TK_NS}" 2>&1 || true)" \
+            "$(../completed-job-log.sh "${MOVE_JOB}-prereq" "${TK_KS_NS}" 2>&1 || true)" \
             "the prerequisites check passed on ${FIX_DB_HOST}:3306"
 
           # 12c: the load that writes.
@@ -2156,12 +2181,12 @@ spec:
           assert_empty "SHOW ALL SLAVES STATUS on ${MOVE_TARGET}" "$(target_sql 'SHOW ALL SLAVES STATUS')"
           deadline=$(( $(date +%s) + 60 ))
           while true; do
-            left="$(kubectl get jobs -n "${TK_NS}" -l c5c3.io/adoption-check -o name)"
+            left="$(kubectl get jobs -n "${TK_KS_NS}" -l c5c3.io/adoption-check -o name)"
             [ -z "${left}" ] && break
             if [ "$(date +%s)" -ge "${deadline}" ]; then echo "ERROR: Jobs with the label c5c3.io/adoption-check are left 60s after the move completed: ${left}"; exit 1; fi
             sleep 5
           done
-          echo "OK: no Job with the label c5c3.io/adoption-check is left in ${TK_NS}"
+          echo "OK: no Job with the label c5c3.io/adoption-check is left in ${TK_KS_NS}"
 
           # 12f: the data. Every table of keystone but the two the write stream
           # grows on the target alone has the same checksum on both sides,
@@ -2198,7 +2223,7 @@ spec:
             "{\"spec\":{\"infrastructure\":{\"cache\":{\"servers\":null,\"clusterRef\":{\"name\":\"${MOVE_CACHE}\"}}}}}"
           wait_cp_cond_at_generation "${TK}" "${TK_NS}" Ready True 900
           assert_eq "the cache of ${TK_CHILD}" "${MOVE_CACHE}" \
-            "$(kubectl get keystone "${TK_CHILD}" -n "${TK_NS}" -o jsonpath='{.spec.cache.clusterRef.name}')"
+            "$(kubectl get keystone "${TK_CHILD}" -n "${TK_KS_NS}" -o jsonpath='{.spec.cache.clusterRef.name}')"
           assert_eq "the phase of dbmove-load after the cache move" "Running" \
             "$(kubectl get pod dbmove-load -n "${FIX_NS}" -o jsonpath='{.status.phase}')"
           if kubectl logs dbmove-load -n "${FIX_NS}" | grep -qx DONE; then
@@ -2225,11 +2250,13 @@ spec:
           echo "OK: all ${acknowledged} acknowledged writes are rows on ${MOVE_TARGET}"
           echo "OK: ${MOVE_METHOD} move, ${window}"
 
-          # 12i: deleting the registration and the ControlPlane leaves the
-          # adopted rows in the fixture's database.
+          # 12i: deleting the registration and the ControlPlane deletes the
+          # service namespace and leaves the adopted rows in the fixture's
+          # database.
           kubectl delete keystoneservice takeover -n "${TK_NS}" --timeout=300s
           kubectl delete controlplane "${TK}" -n "${TK_NS}" --wait=false
           wait_gone controlplane "${TK}" "${TK_NS}" 600
+          wait_gone namespace "${TK_KS_NS}" "" 300
           out="$(fixture_sql "${IDENTITY_ROWS_SQL}")" || exit 1
           if [ "${out}" != "${TK0_ROWS}" ]; then
             echo "ERROR: the rows of the identity service changed after ${TK} is gone:"
@@ -2295,32 +2322,37 @@ spec:
             -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
           kubectl get controlplane controlplane-takeover -n brownfield-takeover \
             -o jsonpath='adoption: {.status.adoption}{"\n"}catalog: {.status.catalog}{"\n"}' 2>&1 || true
-          echo "=== Keystone brownfield-takeover/controlplane-takeover-keystone conditions ==="
-          kubectl get keystone controlplane-takeover-keystone -n brownfield-takeover \
+          echo "=== Keystone brownfield-takeover-identity/controlplane-takeover-keystone conditions ==="
+          kubectl get keystone controlplane-takeover-keystone -n brownfield-takeover-identity \
             -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true
-          echo "=== K-ORC CRs, Jobs, CronJobs, pods, PushSecrets and ExternalSecrets in brownfield-takeover ==="
+          echo "=== K-ORC CRs, PushSecrets and ExternalSecrets in brownfield-takeover ==="
           kubectl get applicationcredentials.openstack.k-orc.cloud,services.openstack.k-orc.cloud,endpoints.openstack.k-orc.cloud,regions.openstack.k-orc.cloud,users.openstack.k-orc.cloud \
             -n brownfield-takeover 2>&1 || true
-          kubectl get jobs,cronjobs,pods,pushsecrets,externalsecrets -n brownfield-takeover 2>&1 || true
+          kubectl get pushsecrets,externalsecrets -n brownfield-takeover 2>&1 || true
+          echo "=== Namespace brownfield-takeover-identity, its Jobs, CronJobs, pods, PushSecrets and ExternalSecrets ==="
+          kubectl get namespace brownfield-takeover-identity --show-labels 2>&1 || true
+          kubectl get jobs,cronjobs,pods,pushsecrets,externalsecrets -n brownfield-takeover-identity 2>&1 || true
           for job in attach-db-check attach-cache-check stop-check admin-password; do
             echo "=== Job controlplane-takeover-keystone-${job} logs ==="
-            kubectl logs -n brownfield-takeover "job/controlplane-takeover-keystone-${job}" --tail=60 2>&1 || true
+            kubectl logs -n brownfield-takeover-identity "job/controlplane-takeover-keystone-${job}" --tail=60 2>&1 || true
           done
-          echo "=== Events (brownfield-takeover, last 40) ==="
-          kubectl get events -n brownfield-takeover --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
-          kubectl logs -n brownfield-takeover deploy/controlplane-takeover-keystone --all-containers --tail=120 2>&1 || true
+          for ns in brownfield-takeover brownfield-takeover-identity; do
+            echo "=== Events (${ns}, last 40) ==="
+            kubectl get events -n "${ns}" --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+          done
+          kubectl logs -n brownfield-takeover-identity deploy/controlplane-takeover-keystone --all-containers --tail=120 2>&1 || true
           for step in prereq seed channel-check freeze catchup unfreeze channel-remove; do
             echo "=== Job controlplane-takeover-keystone-dbmove-${step} logs ==="
-            kubectl logs -n brownfield-takeover "job/controlplane-takeover-keystone-dbmove-${step}" --tail=60 2>&1 || true
+            kubectl logs -n brownfield-takeover-identity "job/controlplane-takeover-keystone-dbmove-${step}" --tail=60 2>&1 || true
           done
-          echo "=== MariaDB brownfield-takeover/takeover-mariadb and its replication channels ==="
-          kubectl describe mariadb takeover-mariadb -n brownfield-takeover 2>&1 | tail -40 || true
-          ref="$(kubectl get mariadb takeover-mariadb -n brownfield-takeover -o json 2>/dev/null \
+          echo "=== MariaDB brownfield-takeover-identity/takeover-mariadb and its replication channels ==="
+          kubectl describe mariadb takeover-mariadb -n brownfield-takeover-identity 2>&1 | tail -40 || true
+          ref="$(kubectl get mariadb takeover-mariadb -n brownfield-takeover-identity -o json 2>/dev/null \
             | jq -r '.spec.rootPasswordSecretKeyRef // empty | "\(.name) \(.key)"' 2>/dev/null || true)"
           if [ -n "${ref}" ]; then
-            pw="$(kubectl get secret "${ref% *}" -n brownfield-takeover -o json 2>/dev/null \
+            pw="$(kubectl get secret "${ref% *}" -n brownfield-takeover-identity -o json 2>/dev/null \
               | jq -r --arg k "${ref#* }" '.data[$k] // empty | @base64d' 2>/dev/null || true)"
-            kubectl exec -n brownfield-takeover takeover-mariadb-0 -c mariadb -- \
+            kubectl exec -n brownfield-takeover-identity takeover-mariadb-0 -c mariadb -- \
               env MYSQL_PWD="${pw}" mariadb -uroot -h127.0.0.1 --skip-ssl-verify-server-cert -e 'SHOW ALL SLAVES STATUS\G' 2>&1 || true
           fi
           echo "=== takeover-load and dbmove-load logs (last 60) and the EndpointSlices of brownfield-keystone ==="
@@ -2400,9 +2432,11 @@ spec:
             --ignore-not-found --timeout=180s 2>&1 || true
           # The takeover registration removes its rows through the takeover
           # ControlPlane's admin credential, so it goes before the ControlPlane,
-          # and both go before their namespace and the fixture's. A stalled
+          # and both go before their namespaces and the fixture's. A stalled
           # registration has its children released, so brownfield-takeover can
-          # still terminate and the next run finds no ControlPlane there.
+          # still terminate and the next run finds no ControlPlane there. The
+          # ControlPlane's deletion takes brownfield-takeover-identity with it;
+          # the loop below names it for a ControlPlane that did not get there.
           if ! kubectl delete keystoneservice takeover -n brownfield-takeover --ignore-not-found --timeout=180s 2>&1; then
             echo "WARN: the takeover registration's teardown stalled; force-releasing its children"
             for res in roleassignments roles endpoints services users projects domains; do
@@ -2417,6 +2451,6 @@ spec:
           fi
           kubectl delete controlplane controlplane-takeover -n brownfield-takeover \
             --ignore-not-found --timeout=300s 2>&1 || true
-          for ns in brownfield-wrong-password brownfield-stalled brownfield-ambiguous brownfield-takeover brownfield-keystone brownfield-adopted; do
+          for ns in brownfield-wrong-password brownfield-stalled brownfield-ambiguous brownfield-takeover brownfield-takeover-identity brownfield-keystone brownfield-adopted; do
             kubectl delete namespace "${ns}" --ignore-not-found --wait=false 2>&1 || true
           done
