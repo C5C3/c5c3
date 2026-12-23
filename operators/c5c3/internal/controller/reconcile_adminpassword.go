@@ -118,7 +118,11 @@ func adminPasswordExternalSecret(cp *c5c3v1alpha1.ControlPlane) *esov1.ExternalS
 // External and brownfield mode the Secret is the USER's, supplied out-of-band
 // against the ControlPlane they wrote — so it stays in the ControlPlane's own
 // namespace, where they put it. An adopting ControlPlane follows its takeover
-// (managedAdminPassword).
+// (managedAdminPassword). One that places its Keystone elsewhere needs the
+// user's Secret a second time in the Keystone's namespace on its cluster, for
+// the Keystone child and the takeover. This function names the copy at home,
+// and the attach check and the takeover compare the two
+// (adminPasswordCopyProblem).
 func effectiveAdminPasswordSecretNamespace(cp *c5c3v1alpha1.ControlPlane) string {
 	if cp.IsExternalKeystone() {
 		return childNamespace(cp)
@@ -195,9 +199,18 @@ func (r *ControlPlaneReconciler) reconcileAdminPassword(ctx context.Context, cp 
 	// An adopted Keystone whose admin password moved into OpenBao follows the
 	// managed path below, whatever its database mode. A lost
 	// status.adoption.adminPasswordInOpenBao is restored first, so the Keystone
-	// child never falls back to the user's Secret.
-	if err := r.restoreAdminPasswordInOpenBao(ctx, cp); err != nil {
-		return ctrl.Result{}, err
+	// child never falls back to the user's Secret. The objects that prove it are
+	// at the adoption's site, and a cluster that does not resolve leaves the
+	// question open, so the pass stops there.
+	if adminPasswordTakeoverUnrecorded(cp) {
+		site, err := r.adoptionSiteFor(ctx, cp)
+		if err != nil {
+			conditionFailer(cp, conditionTypeAdminPasswordReady)(commonmulticluster.TargetClusterUnavailable, err.Error())
+			return ctrl.Result{RequeueAfter: adminPasswordRequeueAfter}, nil
+		}
+		if err := r.restoreAdminPasswordInOpenBao(ctx, cp, site); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
 	// Brownfield early-exit: the user supplies their own admin-password Secret, so
@@ -339,30 +352,39 @@ func managedAdminPassword(cp *c5c3v1alpha1.ControlPlane) bool {
 	return infra != nil && infra.Database.ClusterRef != nil
 }
 
+// adminPasswordTakeoverUnrecorded reports whether an adopted Keystone in
+// Managed mode takes its admin password into OpenBao and the status does not
+// say that it did: the takeover has not finished, or its record was lost.
+func adminPasswordTakeoverUnrecorded(cp *c5c3v1alpha1.ControlPlane) bool {
+	return cp.IsAdoptingKeystone() && !cp.IsExternalKeystone() && !adoptedAdminPasswordInOpenBao(cp) &&
+		adminPasswordTakeoverSkip(cp) == ""
+}
+
 // restoreAdminPasswordInOpenBao sets status.adoption.adminPasswordInOpenBao
-// again on an adopted Keystone in Managed mode whose status lost it. A
-// finished takeover leaves the ExternalSecret adminPasswordSecretName(cp) in
-// place and the takeover PushSecret deleted; that state is read through the
-// cache, and nothing else creates it. The ExternalSecret need not be Ready:
+// again when the objects at site show that the takeover finished. A finished
+// takeover leaves the ExternalSecret adminPasswordSecretName(cp) in place and
+// the takeover PushSecret deleted; that state is read through the cache. In a
+// namespace the ControlPlane does not own, an ExternalSecret of that name that
+// somebody else created proves nothing, so the flag stays unset. The
+// ExternalSecret need not be Ready:
 // the takeover applies it only after the PushSecret wrote the password to
 // OpenBao, and a sync that fails at the moment of the restore (OpenBao
 // sealed, the store not Ready) must not send the Keystone child back to the
 // user's Secret, whose password may predate a rotation in OpenBao.
-func (r *ControlPlaneReconciler) restoreAdminPasswordInOpenBao(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
-	if !cp.IsAdoptingKeystone() || cp.IsExternalKeystone() || adoptedAdminPasswordInOpenBao(cp) ||
-		adminPasswordTakeoverSkip(cp) != "" {
+func (r *ControlPlaneReconciler) restoreAdminPasswordInOpenBao(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
+	esKey := types.NamespacedName{Namespace: site.namespace, Name: adminPasswordSecretName(cp)}
+	es := &esov1.ExternalSecret{}
+	switch err := site.client.Get(ctx, esKey, es); {
+	case apierrors.IsNotFound(err):
 		return nil
-	}
-	esKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: adminPasswordSecretName(cp)}
-	exists, _, err := secrets.WaitForExternalSecret(ctx, r.Client, esKey)
-	if err != nil {
+	case err != nil:
 		return fmt.Errorf("reading ExternalSecret %s: %w", esKey, err)
 	}
-	if !exists {
+	if declaredAdoptionPlacement(cp) != nil && !isControlPlaneChild(es, cp) {
 		return nil
 	}
-	psKey := types.NamespacedName{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}
-	switch err := r.Get(ctx, psKey, &esov1alpha1.PushSecret{}); {
+	psKey := types.NamespacedName{Namespace: site.namespace, Name: adminTakeoverPushSecretName(cp)}
+	switch err := site.client.Get(ctx, psKey, &esov1alpha1.PushSecret{}); {
 	case err == nil:
 		return nil
 	case !apierrors.IsNotFound(err):

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -27,6 +29,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
+	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
 // placeAdoption places the adopted Keystone of cp in the namespace identity,
@@ -401,6 +404,19 @@ func TestReconcileAdoption_PlacedInputs(t *testing.T) {
 	}
 }
 
+// forbidSecret returns c with every read of the object name refused, the answer
+// of a target cluster whose access grants do not cover it.
+func forbidSecret(c client.Client, name string) client.Client {
+	return interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key.Name == name {
+				return apierrors.NewForbidden(corev1.Resource("secrets"), key.Name, errors.New("denied"))
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+}
+
 // TestReconcileAdoption_PlacedInputReadError pins that a read the target
 // cluster refuses is an error naming the Secret, and that AdoptionReady keeps
 // what it reported before.
@@ -419,14 +435,7 @@ func TestReconcileAdoption_PlacedInputReadError(t *testing.T) {
 			before := *adoptionCondition(t, cp)
 			g.Expect(before.Reason).To(Equal(adoptionReasonAttachCheckInProgress))
 
-			e.resolver.children = interceptor.NewClient(e.target.(client.WithWatch), interceptor.Funcs{
-				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-					if key.Name == secret {
-						return apierrors.NewForbidden(corev1.Resource("secrets"), key.Name, errors.New("denied"))
-					}
-					return c.Get(ctx, key, obj, opts...)
-				},
-			})
+			e.resolver.children = forbidSecret(e.target, secret)
 			_, err := e.r.reconcileAdoption(t.Context(), cp)
 			g.Expect(err).To(MatchError(HavePrefix(want)))
 			g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "the cause stays in the chain")
@@ -594,4 +603,198 @@ func TestReconcileAdoption_PlacedCheckJobs(t *testing.T) {
 		reconcileAdoptionOnce(t, r, cp)
 		g.Expect(getAdoptionJob(t, live, cp, unlabelled.Name).Labels).To(HaveKeyWithValue(adoptionCheckLabel, "true"))
 	})
+}
+
+// placedManagedEnv returns an environment for build's ControlPlane, in Managed
+// mode with its Keystone placed on cluster. rotation is the state of the
+// Keystone child, which stays on the management cluster.
+func placedManagedEnv(t *testing.T, cp *c5c3v1alpha1.ControlPlane, cluster string,
+	rotation keystonev1alpha1.AdoptionKeyRotation, atSite ...client.Object,
+) *placedAdoptionEnv {
+	t.Helper()
+	placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, cluster)
+	e := newPlacedAdoptionEnv(t, cp, atSite...)
+	if err := e.home.Create(t.Context(), adoptedKeystoneChild(cp, rotation)); err != nil {
+		t.Fatalf("creating the Keystone child: %v", err)
+	}
+	return e
+}
+
+// TestReconcileAdoption_PlacedStopCheck pins the stop check at the placement:
+// the Job runs in the Keystone namespace on its cluster, a failure names both,
+// and the release deletes the Job there.
+func TestReconcileAdoption_PlacedStopCheck(t *testing.T) {
+	for name, cluster := range adoptionClusters {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := releasingControlPlane()
+			e := placedManagedEnv(t, cp, cluster, keystonev1alpha1.AdoptionKeyRotationPaused)
+
+			g.Expect(e.passes(t, 1)).To(Equal(adoptionPollInterval))
+			stopCheck := getAdoptionJob(t, e.site(), cp, stopCheckJobName(cp))
+			g.Expect(isControlPlaneChild(stopCheck, cp)).To(BeTrue())
+			g.Expect(stopCheck.OwnerReferences).To(BeEmpty())
+
+			markAdoptionJob(t, e.site(), cp, stopCheckJobName(cp), batchv1.JobFailed, time.Now())
+			e.passes(t, 1)
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Reason).To(Equal(adoptionReasonWaitingToStop))
+			g.Expect(cond.Message).To(ContainSubstring("kubectl logs -n identity job/cp-keystone-stop-check"))
+			if cluster != "" {
+				g.Expect(cond.Message).To(ContainSubstring(`on target cluster "edge"`))
+			}
+
+			child := &keystonev1alpha1.Keystone{}
+			g.Expect(e.home.Get(t.Context(), types.NamespacedName{Namespace: "identity", Name: keystoneName(cp)}, child)).To(Succeed())
+			child.Spec.Adoption.KeyRotation = keystonev1alpha1.AdoptionKeyRotationReleased
+			g.Expect(e.home.Update(t.Context(), child)).To(Succeed())
+			cp.Status.Adoption.AdminPasswordInOpenBao = true
+			g.Expect(e.passes(t, 1)).To(BeZero())
+			g.Expect(adoptionJobExists(t, e.site(), cp, stopCheckJobName(cp))).To(BeFalse())
+		})
+	}
+}
+
+// TestReconcileAdoption_PlacedAdminPasswordTakeover pins the takeover at the
+// placement: it reads and writes in the Keystone namespace on its cluster, it
+// pushes nothing while the user's Secret is unusable there or differs from the
+// copy the ControlPlane reads, it deletes the PushSecret once the value is back,
+// and an ExternalSecret somebody else created there does not finish it.
+func TestReconcileAdoption_PlacedAdminPasswordTakeover(t *testing.T) {
+	for name, cluster := range adoptionClusters {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := takeoverControlPlane()
+			e := placedManagedEnv(t, cp, cluster, keystonev1alpha1.AdoptionKeyRotationReleased)
+
+			waiting := func(subs ...string) {
+				t.Helper()
+				g.Expect(e.passes(t, 1)).To(Equal(adoptionPollInterval))
+				cond := adoptionCondition(t, cp)
+				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(cond.Reason).To(Equal(adoptionReasonTakeoverInProgress))
+				for _, sub := range subs {
+					g.Expect(cond.Message).To(ContainSubstring(sub))
+				}
+				g.Expect(cond.Message).NotTo(Or(ContainSubstring("admin-pw"), ContainSubstring("other-pw")))
+			}
+			waiting("Secret identity/keystone-admin", "does not exist or lacks the key")
+			g.Expect(pushSecretExists(t, e.site(), cp)).To(BeFalse())
+
+			userSecret := adoptionSecret(cp, "keystone-admin", map[string]string{"password": "other-pw"})
+			g.Expect(e.site().Create(t.Context(), userSecret)).To(Succeed())
+			waiting("identity/keystone-admin", "default/keystone-admin", "hold different values")
+			g.Expect(pushSecretExists(t, e.site(), cp)).To(BeFalse(), "a stale copy is never pushed")
+
+			userSecret.Data["password"] = []byte("admin-pw")
+			g.Expect(e.site().Update(t.Context(), userSecret)).To(Succeed())
+			waiting("pushes the admin password to OpenBao at bootstrap/identity/cp-keystone/admin")
+			ps := &esov1alpha1.PushSecret{}
+			g.Expect(e.site().Get(t.Context(), types.NamespacedName{
+				Namespace: "identity", Name: adminTakeoverPushSecretName(cp),
+			}, ps)).To(Succeed())
+			g.Expect(isControlPlaneChild(ps, cp)).To(BeTrue())
+			g.Expect(ps.OwnerReferences).To(BeEmpty())
+			g.Expect(ps.Spec.Selector.Secret.Name).To(Equal("keystone-admin"))
+
+			setPushSecretReady(t, e.site(), cp, corev1.ConditionTrue, "PushSecret synced")
+			waiting("waiting for ExternalSecret cp-keystone-admin-credentials")
+			es := &esov1.ExternalSecret{}
+			g.Expect(e.site().Get(t.Context(), types.NamespacedName{
+				Namespace: "identity", Name: adminPasswordSecretName(cp),
+			}, es)).To(Succeed())
+			es.Status.Conditions = []esov1.ExternalSecretStatusCondition{{Type: esov1.ExternalSecretReady, Status: corev1.ConditionTrue}}
+			g.Expect(e.site().Status().Update(t.Context(), es)).To(Succeed())
+			waiting("to hold the password of Secret keystone-admin")
+
+			g.Expect(e.site().Create(t.Context(),
+				adoptionSecret(cp, adminPasswordSecretName(cp), map[string]string{"password": "admin-pw"}))).To(Succeed())
+			g.Expect(e.passes(t, 1)).To(BeZero())
+			g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
+			g.Expect(pushSecretExists(t, e.site(), cp)).To(BeFalse())
+		})
+	}
+
+	for name, cluster := range adoptionClusters {
+		t.Run("a Ready ExternalSecret of somebody else on the "+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := takeoverControlPlane()
+			e := placedManagedEnv(t, cp, cluster, keystonev1alpha1.AdoptionKeyRotationReleased)
+			g.Expect(e.site().Create(t.Context(),
+				adoptionSecret(cp, "keystone-admin", map[string]string{"password": "admin-pw"}))).To(Succeed())
+			foreign := adminPasswordExternalSecret(cp)
+			g.Expect(e.site().Create(t.Context(), foreign)).To(Succeed())
+			foreign.Status.Conditions = []esov1.ExternalSecretStatusCondition{{Type: esov1.ExternalSecretReady, Status: corev1.ConditionTrue}}
+			g.Expect(e.site().Status().Update(t.Context(), foreign)).To(Succeed())
+
+			g.Expect(e.passes(t, 1)).To(Equal(adoptionPollInterval))
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Reason).To(Equal(adoptionReasonTakeoverInProgress))
+			g.Expect(cond.Message).To(ContainSubstring("ExternalSecret identity/cp-keystone-admin-credentials"))
+			g.Expect(cond.Message).To(ContainSubstring("was not created by this ControlPlane"))
+			g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeFalse())
+			expectPresent(t, e.site(), foreign)
+
+			g.Expect(e.site().Delete(t.Context(), foreign)).To(Succeed())
+			e.passes(t, 1)
+			g.Expect(pushSecretExists(t, e.site(), cp)).To(BeTrue(), "the takeover goes on once the name is free")
+		})
+	}
+
+	t.Run("a read the target cluster refuses", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := takeoverControlPlane()
+		e := placedManagedEnv(t, cp, "edge", keystonev1alpha1.AdoptionKeyRotationReleased)
+		e.resolver.children = forbidSecret(e.target, "keystone-admin")
+
+		_, err := e.r.reconcileAdoption(t.Context(), cp)
+		g.Expect(err).To(MatchError(HavePrefix("reading admin password Secret identity/keystone-admin: ")))
+		g.Expect(apierrors.IsForbidden(err)).To(BeTrue(), "the cause stays in the chain")
+		g.Expect(pushSecretExists(t, e.target, cp)).To(BeFalse())
+	})
+}
+
+// TestReconcileAdoption_PlacedManagedUnresolvedCluster pins a target cluster
+// that does not resolve after the switch: AdoptionReady names the reason, and
+// the pass writes nothing.
+func TestReconcileAdoption_PlacedManagedUnresolvedCluster(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	e := placedManagedEnv(t, cp, "edge", keystonev1alpha1.AdoptionKeyRotationPaused)
+	e.resolver.err = mcruntime.ErrClusterNotFound
+
+	g.Expect(e.passes(t, 1)).To(Equal(namespaceRequeueAfter))
+	cond := adoptionCondition(t, cp)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+	g.Expect(cond.Message).To(ContainSubstring("cluster not found"))
+	for _, c := range []client.Client{e.home, e.target} {
+		g.Expect(adoptionJobExists(t, c, cp, stopCheckJobName(cp))).To(BeFalse())
+	}
+}
+
+// TestReconcileAdoption_PlacedManagedWritesTheRecordBack pins the recovery of a
+// cleared status.adoption: the placement comes back from the spec in the same
+// pass that runs the stop check, also while the cluster does not resolve, and an
+// adoption without a placement gets no record.
+func TestReconcileAdoption_PlacedManagedWritesTheRecordBack(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := releasingControlPlane()
+	e := placedManagedEnv(t, cp, "edge", keystonev1alpha1.AdoptionKeyRotationPaused)
+	want := c5c3v1alpha1.KeystoneAdoptionPlacementStatus{Namespace: "identity", Lifecycle: "Managed", TargetCluster: "edge"}
+
+	e.resolver.err = mcruntime.ErrClusterNotFound
+	e.passes(t, 1)
+	g.Expect(cp.Status.Adoption.Placement).To(HaveValue(Equal(want)))
+
+	cp.Status.Adoption = nil
+	e.resolver.err = nil
+	e.passes(t, 1)
+	g.Expect(cp.Status.Adoption.Placement).To(HaveValue(Equal(want)))
+	g.Expect(adoptionJobExists(t, e.target, cp, stopCheckJobName(cp))).To(BeTrue(), "the record does not hold the pass")
+
+	unplaced := releasingControlPlane()
+	r, _ := newAdoptionTestReconciler(t, adoptedKeystoneChild(unplaced, keystonev1alpha1.AdoptionKeyRotationPaused))
+	reconcileAdoptionOnce(t, r, unplaced)
+	g.Expect(unplaced.Status.Adoption.Placement).To(BeNil())
 }

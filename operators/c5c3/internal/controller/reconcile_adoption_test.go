@@ -1010,7 +1010,7 @@ func takeoverControlPlane() *c5c3v1alpha1.ControlPlane {
 func setPushSecretReady(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, status corev1.ConditionStatus, message string) {
 	t.Helper()
 	ps := &esov1alpha1.PushSecret{}
-	key := types.NamespacedName{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}
+	key := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: adminTakeoverPushSecretName(cp)}
 	if err := c.Get(context.Background(), key, ps); err != nil {
 		t.Fatalf("getting PushSecret: %v", err)
 	}
@@ -1025,7 +1025,7 @@ func setPushSecretReady(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlP
 func pushSecretExists(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) bool {
 	t.Helper()
 	err := c.Get(context.Background(), types.NamespacedName{
-		Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp),
+		Namespace: cp.KeystoneNamespace(), Name: adminTakeoverPushSecretName(cp),
 	}, &esov1alpha1.PushSecret{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		t.Fatalf("getting PushSecret: %v", err)
