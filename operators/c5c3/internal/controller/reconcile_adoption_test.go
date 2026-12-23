@@ -103,7 +103,7 @@ func flipAdoptionToManaged(cp *c5c3v1alpha1.ControlPlane) {
 
 func adoptionSecret(cp *c5c3v1alpha1.ControlPlane, name string, data map[string]string) *corev1.Secret {
 	s := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.Namespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cp.KeystoneNamespace()},
 		Data:       map[string][]byte{},
 	}
 	for k, v := range data {
@@ -125,7 +125,7 @@ func adoptionInputSecrets(cp *c5c3v1alpha1.ControlPlane) []client.Object {
 func getAdoptionJob(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, name string) *batchv1.Job {
 	t.Helper()
 	j := &batchv1.Job{}
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: cp.Namespace, Name: name}, j); err != nil {
+	if err := c.Get(context.Background(), types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: name}, j); err != nil {
 		t.Fatalf("getting Job %s: %v", name, err)
 	}
 	return j
@@ -133,7 +133,7 @@ func getAdoptionJob(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane
 
 func adoptionJobExists(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, name string) bool {
 	t.Helper()
-	err := c.Get(context.Background(), types.NamespacedName{Namespace: cp.Namespace, Name: name}, &batchv1.Job{})
+	err := c.Get(context.Background(), types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: name}, &batchv1.Job{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		t.Fatalf("getting Job %s: %v", name, err)
 	}

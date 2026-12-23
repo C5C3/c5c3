@@ -1444,8 +1444,9 @@ func keystoneServiceToControlPlaneMapper(_ context.Context, obj client.Object) [
 
 // controlPlaneNamespaces returns every namespace the ControlPlane occupies: its
 // own, plus each namespace it places a service in. It is the deduplicated set the
-// per-namespace concerns walk — the tenant stores are provisioned in each, and
-// the store watch matches against it.
+// per-namespace concerns walk, and the store watch matches against it. The
+// tenant stores are provisioned in each, except in the namespace of an
+// External-mode adoption (see prefixServiceNamespaces).
 func controlPlaneNamespaces(cp *c5c3v1alpha1.ControlPlane) []string {
 	namespaces := []string{cp.Namespace}
 	for _, ns := range cp.DedicatedServiceNamespaces() {

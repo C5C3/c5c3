@@ -30,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -152,6 +153,79 @@ func adminTakeoverPushSecretName(cp *c5c3v1alpha1.ControlPlane) string {
 	return keystoneName(cp) + adminTakeoverSuffix
 }
 
+// adoptionSite is where an adoption reads its Secrets and writes its objects:
+// the namespace services.keystone places the Keystone in, reached through the
+// client of the cluster that namespace lives on. cluster names the target
+// cluster and is empty on the management cluster.
+type adoptionSite struct {
+	client    client.Client
+	namespace string
+	cluster   string
+}
+
+// onCluster returns the suffix a message appends to a namespace of the site:
+// empty on the management cluster, and the target cluster's name otherwise.
+func (s adoptionSite) onCluster() string {
+	if s.cluster == "" {
+		return ""
+	}
+	return fmt.Sprintf(" on target cluster %q", s.cluster)
+}
+
+// homeSite is the site of an adoption without a placement: the ControlPlane's
+// namespace on the management cluster.
+func (r *ControlPlaneReconciler) homeSite(cp *c5c3v1alpha1.ControlPlane) adoptionSite {
+	return adoptionSite{client: r.Client, namespace: cp.Namespace}
+}
+
+// adoptionSiteFor resolves the site of cp's adoption. It equals homeSite, with
+// no resolver call, for an adoption without a placement. The error is the
+// resolver's, and each caller reports it under TargetClusterUnavailable on its
+// own condition.
+func (r *ControlPlaneReconciler) adoptionSiteFor(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (adoptionSite, error) {
+	children, err := r.childrenClientFor(ctx, cp, cp.KeystoneNamespace())
+	if err != nil {
+		return adoptionSite{}, err
+	}
+	site := adoptionSite{client: children, namespace: cp.KeystoneNamespace()}
+	if commonmulticluster.IsRemote(children) {
+		site.cluster = cp.KeystoneTargetClusterRef().Name
+	}
+	return site, nil
+}
+
+// adoptionClaim returns the function that makes an object at site a child of
+// cp. An object that exists in a namespace the ControlPlane does not own is
+// refused unless it is cp's child already. claimChildOwnership then picks the
+// mark, and in the ControlPlane's own namespace it refuses an object another
+// controller owns.
+func (r *ControlPlaneReconciler) adoptionClaim(site adoptionSite, cp *c5c3v1alpha1.ControlPlane) func(client.Object) error {
+	return func(obj client.Object) error {
+		if err := refuseForeignAdoption(site.client, cp, obj, r.Scheme); err != nil {
+			return err
+		}
+		return claimChildOwnership(site.client, cp, obj, r.Scheme)
+	}
+}
+
+// declaredAdoptionPlacement returns the placement the spec declares for the
+// adoption, or nil when there is no adoption or its Keystone stays in the
+// ControlPlane's namespace. An empty lifecycle on an object that bypassed
+// defaulting reads as Managed.
+func declaredAdoptionPlacement(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneAdoptionPlacementStatus {
+	if !cp.IsAdoptingKeystone() || cp.KeystoneNamespace() == cp.Namespace {
+		return nil
+	}
+	placement := &c5c3v1alpha1.KeystoneAdoptionPlacementStatus{
+		Namespace: cp.KeystoneNamespace(),
+		Lifecycle: cmp.Or(cp.Spec.Services.Keystone.Namespace.Lifecycle, c5c3v1alpha1.ServiceNamespaceLifecycleManaged),
+	}
+	if ref := cp.KeystoneTargetClusterRef(); ref != nil {
+		placement.TargetCluster = ref.Name
+	}
+	return placement
+}
+
 // reconcileAdoption drives AdoptionReady, the condition of
 // services.keystone.adoption. It is a member of the tail group, so a failing
 // attach check never holds K-ORC or the catalog imports of an External-mode
@@ -161,13 +235,16 @@ func adminTakeoverPushSecretName(cp *c5c3v1alpha1.ControlPlane) string {
 //     then deletes the artifacts an earlier adoption left behind and clears
 //     status.adoption.
 //   - In External mode it runs the attach check (reconcileAttachCheck).
-//   - In Managed mode it deletes the attach-check artifacts and follows the
-//     adopted Keystone child (reconcileAdoptedKeystone).
+//   - In Managed mode it writes a lost status.adoption.placement back from the
+//     spec, deletes the attach-check artifacts and follows the adopted Keystone
+//     child (reconcileAdoptedKeystone).
+//
+// Every object of the adoption lives at its site (adoptionSiteFor).
 func (r *ControlPlaneReconciler) reconcileAdoption(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
 	if !cp.IsAdoptingKeystone() {
 		setAdoptionCondition(cp, metav1.ConditionTrue, adoptionReasonNotAdopting,
 			"services.keystone.adoption is not set; this ControlPlane takes over no existing Keystone")
-		if err := r.deleteAdoptionArtifacts(ctx, cp); err != nil {
+		if err := r.deleteAdoptionArtifacts(ctx, cp, r.homeSite(cp)); err != nil {
 			return ctrl.Result{}, err
 		}
 		cp.Status.Adoption = nil
@@ -176,10 +253,27 @@ func (r *ControlPlaneReconciler) reconcileAdoption(ctx context.Context, cp *c5c3
 	if cp.IsExternalKeystone() {
 		return r.reconcileAttachCheck(ctx, cp)
 	}
-	if err := r.deleteAttachCheckArtifacts(ctx, cp); err != nil {
+
+	// The webhook freezes the placement from the switch on, so the spec still
+	// names where the objects of a lost record are.
+	if placement := declaredAdoptionPlacement(cp); placement != nil && adoptionStatus(cp).Placement == nil {
+		cp.Status.Adoption.Placement = placement
+	}
+	site, err := r.adoptionSiteFor(ctx, cp)
+	if err != nil {
+		return adoptionClusterUnavailable(cp, err), nil
+	}
+	if err := r.deleteAttachCheckArtifacts(ctx, cp, site); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.reconcileAdoptedKeystone(ctx, cp)
+	return r.reconcileAdoptedKeystone(ctx, cp, site)
+}
+
+// adoptionClusterUnavailable reports the resolver's err on AdoptionReady and
+// returns the requeue that retries it.
+func adoptionClusterUnavailable(cp *c5c3v1alpha1.ControlPlane, err error) ctrl.Result {
+	setAdoptionCondition(cp, metav1.ConditionFalse, commonmulticluster.TargetClusterUnavailable, err.Error())
+	return ctrl.Result{RequeueAfter: namespaceRequeueAfter}
 }
 
 // setAdoptionCondition sets AdoptionReady at the ControlPlane's generation.
@@ -218,22 +312,77 @@ func adoptionStatus(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneAdoptio
 //     Secret, the cache servers or the image runs them again.
 //  4. Both complete: True/AttachValidated at the current generation, the gate
 //     the validating webhook reads before it admits the switch to Managed.
+//
+// An adoption with a placement runs all four steps in the namespace and on the
+// cluster the Keystone will run in, so the check proves the network path the
+// Keystone will use. Before them it resolves the cluster, records the placement
+// in status.adoption.placement, in a pass that creates nothing there, and ensures
+// the namespace. Step 1 then also compares the two copies of the admin password
+// Secret, and step 2 refuses a Secret of the derived name that somebody else
+// created (AttachCheckFailed).
 func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
-	if missing, err := r.missingAttachInput(ctx, cp); err != nil {
+	placement := declaredAdoptionPlacement(cp)
+	// Resolved before the placement is recorded: the release of a record needs its
+	// cluster, so a mistyped name must not become one.
+	site, err := r.adoptionSiteFor(ctx, cp)
+	if err != nil {
+		return adoptionClusterUnavailable(cp, err), nil
+	}
+	if placement != nil && adoptionStatus(cp).Placement == nil {
+		// An earlier adoption without a placement checked in the ControlPlane's
+		// namespace, and nothing below looks there again.
+		if err := r.deleteAttachCheckArtifacts(ctx, cp, r.homeSite(cp)); err != nil {
+			return ctrl.Result{}, err
+		}
+		cp.Status.Adoption.Placement = placement
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonAttachCheckInProgress,
+			fmt.Sprintf("Recorded namespace %s of the adopted Keystone; the attach check starts there on the next pass",
+				placement.Namespace))
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+	}
+	if placement != nil {
+		fail := conditionFailer(cp, conditionTypeAdoptionReady)
+		for _, c := range r.clustersFor(site.client) {
+			res, err := r.ensureServiceNamespace(ctx, c, cp, *cp.Spec.Services.Keystone.Namespace, fail)
+			if err != nil || !res.IsZero() {
+				return res, err
+			}
+		}
+	}
+
+	if missing, err := r.missingAttachInput(ctx, cp, site); err != nil {
 		return ctrl.Result{}, err
 	} else if missing != "" {
 		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonAttachInputsMissing, missing)
 		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 	}
 
+	if placement != nil {
+		// The flow below updates an existing Secret without asking whose it is.
+		derived := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Namespace: site.namespace, Name: database.ConnectionSecretName(attachInstanceName(cp)),
+		}}
+		foreign, err := r.preexistingForeign(ctx, site.client, cp, derived)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if foreign {
+			setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonAttachCheckFailed,
+				fmt.Sprintf("Secret %s/%s%s exists and was not created by this ControlPlane; delete it to run the attach check",
+					derived.Namespace, derived.Name, site.onCluster()))
+			return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+		}
+	}
+
 	dbSpec := &cp.Spec.Infrastructure.Database
 	res, _, err := database.ReconcileConnectionSecret(ctx, database.ConnectionSecretFlowParams{
-		Client:        r.Client,
+		Client:        site.client,
 		Scheme:        r.Scheme,
 		Recorder:      r.Recorder,
 		Owner:         cp,
+		Claim:         r.adoptionClaim(site, cp),
 		InstanceName:  attachInstanceName(cp),
-		Namespace:     cp.Namespace,
+		Namespace:     site.namespace,
 		Database:      dbSpec,
 		Conditions:    &cp.Status.Conditions,
 		Generation:    cp.Generation,
@@ -245,8 +394,8 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 	}
 
 	dbSecret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: dbSpec.SecretRef.Name}, dbSecret); err != nil {
-		return ctrl.Result{}, fmt.Errorf("reading database Secret %s/%s: %w", cp.Namespace, dbSpec.SecretRef.Name, err)
+	if err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: dbSpec.SecretRef.Name}, dbSecret); err != nil {
+		return ctrl.Result{}, fmt.Errorf("reading database Secret %s/%s: %w", site.namespace, dbSpec.SecretRef.Name, err)
 	}
 	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
 	inputs := attachCheckInputs(dbSpec, dbSecret.ResourceVersion, cp.Spec.Infrastructure.Cache.Servers, image)
@@ -257,7 +406,7 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 	}
 	var running []string
 	for _, j := range checks {
-		outcome, err := r.runAdoptionCheckJob(ctx, cp, j, inputs, attachCheckRetryDelay)
+		outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, inputs, attachCheckRetryDelay)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -283,35 +432,99 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 	return ctrl.Result{}, nil
 }
 
-// missingAttachInput returns a message naming the first import Secret the
-// attach check cannot find: the Fernet import Secret when it is absent or
-// holds no key, the credential import Secret when it is named and absent. An
-// empty string means both inputs are present. The key format is left to the
-// Keystone child, which validates the imported keys after the switch.
-func (r *ControlPlaneReconciler) missingAttachInput(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (string, error) {
+// missingAttachInput returns a message naming the first Secret the attach
+// check cannot use: the Fernet import Secret when it is absent or holds no key,
+// the credential import Secret when it is named and absent, and for an adoption
+// with a placement the copy of the admin password Secret there
+// (adminPasswordCopyProblem). An empty string means every input is present. The
+// key format is left to the Keystone child, which validates the imported keys
+// after the switch.
+func (r *ControlPlaneReconciler) missingAttachInput(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) (string, error) {
 	a := cp.Spec.Services.Keystone.Adoption
 	fernet := &corev1.Secret{}
-	switch err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: a.FernetKeysSecretRef.Name}, fernet); {
+	switch err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: a.FernetKeysSecretRef.Name}, fernet); {
 	case apierrors.IsNotFound(err):
-		return fmt.Sprintf("Fernet import Secret %s/%s (services.keystone.adoption.fernetKeysSecretRef) does not exist",
-			cp.Namespace, a.FernetKeysSecretRef.Name), nil
+		return fmt.Sprintf("Fernet import Secret %s/%s%s (services.keystone.adoption.fernetKeysSecretRef) does not exist",
+			site.namespace, a.FernetKeysSecretRef.Name, site.onCluster()), nil
 	case err != nil:
-		return "", fmt.Errorf("reading Fernet import Secret %s/%s: %w", cp.Namespace, a.FernetKeysSecretRef.Name, err)
+		return "", fmt.Errorf("reading Fernet import Secret %s/%s: %w", site.namespace, a.FernetKeysSecretRef.Name, err)
 	case len(fernet.Data) == 0:
-		return fmt.Sprintf("Fernet import Secret %s/%s (services.keystone.adoption.fernetKeysSecretRef) holds no key",
-			cp.Namespace, a.FernetKeysSecretRef.Name), nil
+		return fmt.Sprintf("Fernet import Secret %s/%s%s (services.keystone.adoption.fernetKeysSecretRef) holds no key",
+			site.namespace, a.FernetKeysSecretRef.Name, site.onCluster()), nil
 	}
 	if ref := a.CredentialKeysSecretRef; ref != nil {
-		err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: ref.Name}, &corev1.Secret{})
+		err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: ref.Name}, &corev1.Secret{})
 		if apierrors.IsNotFound(err) {
-			return fmt.Sprintf("credential import Secret %s/%s (services.keystone.adoption.credentialKeysSecretRef) "+
-				"does not exist", cp.Namespace, ref.Name), nil
+			return fmt.Sprintf("credential import Secret %s/%s%s (services.keystone.adoption.credentialKeysSecretRef) "+
+				"does not exist", site.namespace, ref.Name, site.onCluster()), nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("reading credential import Secret %s/%s: %w", cp.Namespace, ref.Name, err)
+			return "", fmt.Errorf("reading credential import Secret %s/%s: %w", site.namespace, ref.Name, err)
 		}
 	}
+	if declaredAdoptionPlacement(cp) == nil {
+		return "", nil
+	}
+	return r.adminPasswordCopyProblem(ctx, cp, site)
+}
+
+// adminPasswordCopyProblem returns why the two copies of the admin password
+// Secret of an adoption with a placement cannot be used, or "" when both hold
+// the same password. The ControlPlane reads the copy in its own namespace for
+// K-ORC. The Keystone child and the takeover into OpenBao read the one at site,
+// and nothing carries a password from one cluster to the other. The message
+// names both Secrets and neither password.
+func (r *ControlPlaneReconciler) adminPasswordCopyProblem(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) (string, error) {
+	ref := cp.Spec.KORC.AdminCredential.PasswordSecretRef
+	key := adminPasswordSecretKey(cp)
+	atHome := fmt.Sprintf("Secret %s/%s", cp.Namespace, ref.Name)
+	atSite := fmt.Sprintf("Secret %s/%s%s", site.namespace, ref.Name, site.onCluster())
+
+	sitePassword, ok, err := readAdminPasswordCopy(ctx, site.client, cp, site.namespace)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return fmt.Sprintf("admin password %s (spec.korc.adminCredential.passwordSecretRef) does not exist or lacks the "+
+			"key %q; create it as a copy of %s", atSite, key, atHome), nil
+	}
+	homePassword, ok, err := readAdminPasswordCopy(ctx, r.Client, cp, cp.Namespace)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return fmt.Sprintf("admin password %s (spec.korc.adminCredential.passwordSecretRef) does not exist or lacks the "+
+			"key %q, so %s cannot be compared with it", atHome, key, atSite), nil
+	}
+	if sitePassword != homePassword {
+		return fmt.Sprintf("admin password %s and %s (spec.korc.adminCredential.passwordSecretRef) hold different values "+
+			"under the key %q; set both to the admin password of the existing Keystone", atSite, atHome, key), nil
+	}
 	return "", nil
+}
+
+// adminPasswordSecretKey returns the key the admin password has in the Secret
+// spec.korc.adminCredential.passwordSecretRef names. An empty key on an object
+// that bypassed defaulting reads as the webhook's default.
+func adminPasswordSecretKey(cp *c5c3v1alpha1.ControlPlane) string {
+	return cmp.Or(cp.Spec.KORC.AdminCredential.PasswordSecretRef.Key, c5c3v1alpha1.DefaultAdminPasswordSecretKey)
+}
+
+// readAdminPasswordCopy reads the password key of the Secret
+// spec.korc.adminCredential.passwordSecretRef names in namespace through c. ok
+// is false when the Secret does not exist or lacks the key.
+func readAdminPasswordCopy(ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane, namespace string,
+) (password string, ok bool, err error) {
+	ref := cp.Spec.KORC.AdminCredential.PasswordSecretRef
+	password, err = secrets.GetSecretValue(ctx, c, types.NamespacedName{Namespace: namespace, Name: ref.Name},
+		adminPasswordSecretKey(cp))
+	switch {
+	case apierrors.IsNotFound(err) || errors.Is(err, secrets.ErrKeyNotFound):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("reading admin password Secret %s/%s: %w", namespace, ref.Name, err)
+	}
+	return password, true, nil
 }
 
 // attachCheckInputs returns the re-run key of both attach-check Jobs: a
@@ -342,20 +555,28 @@ type adoptionCheckOutcome struct {
 	requeueAfter time.Duration
 }
 
-// runAdoptionCheckJob runs j under rerunKey through job.RunJobWithRerunKey. A
-// failed Job reports failed with a message naming it and the kubectl command
-// that shows its log; it is deleted once retryDelay has passed since its
-// Failed condition turned True, so the next pass runs the check again without
-// a spec change. Until then the outcome carries the remaining wait.
-func (r *ControlPlaneReconciler) runAdoptionCheckJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, j *batchv1.Job,
-	rerunKey string, retryDelay time.Duration,
+// failedJobMessage names a failed Job at site and the kubectl command that
+// shows its log.
+func failedJobMessage(site adoptionSite, name string) string {
+	return fmt.Sprintf("Job %s failed; inspect it with kubectl logs -n %s job/%s%s",
+		name, site.namespace, name, site.onCluster())
+}
+
+// runAdoptionCheckJob runs j at site under rerunKey through
+// job.RunJobWithRerunKeyFunc. A failed Job reports failed with a message naming
+// it and the kubectl command that shows its log; it is deleted once retryDelay
+// has passed since its Failed condition turned True, so the next pass runs the
+// check again without a spec change. Until then the outcome carries the
+// remaining wait.
+func (r *ControlPlaneReconciler) runAdoptionCheckJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite,
+	j *batchv1.Job, rerunKey string, retryDelay time.Duration,
 ) (adoptionCheckOutcome, error) {
-	done, observed, err := job.RunJobWithRerunKey(ctx, r.Client, r.Scheme, cp, j, rerunKey)
+	done, observed, err := job.RunJobWithRerunKeyFunc(ctx, site.client, j, rerunKey, r.adoptionClaim(site, cp))
 	if err == nil {
 		if observed == nil {
 			// The cache held no Job of this name and this pass created one, or met
 			// AlreadyExists for a Job outside AdoptionCheckJobSelector.
-			if err := r.replaceUnlabelledCheckJob(ctx, cp, j); err != nil {
+			if err := r.replaceUnlabelledCheckJob(ctx, cp, site, j); err != nil {
 				return adoptionCheckOutcome{}, err
 			}
 		}
@@ -364,11 +585,7 @@ func (r *ControlPlaneReconciler) runAdoptionCheckJob(ctx context.Context, cp *c5
 	if !errors.Is(err, job.ErrJobFailed) || observed == nil {
 		return adoptionCheckOutcome{}, fmt.Errorf("running Job %s/%s: %w", j.Namespace, j.Name, err)
 	}
-	outcome := adoptionCheckOutcome{
-		failed: true,
-		message: fmt.Sprintf("Job %s failed; inspect it with kubectl logs -n %s job/%s",
-			j.Name, j.Namespace, j.Name),
-	}
+	outcome := adoptionCheckOutcome{failed: true, message: failedJobMessage(site, j.Name)}
 	failedAt := observed.CreationTimestamp.Time
 	for _, c := range observed.Status.Conditions {
 		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue && !c.LastTransitionTime.IsZero() {
@@ -379,24 +596,25 @@ func (r *ControlPlaneReconciler) runAdoptionCheckJob(ctx context.Context, cp *c5
 		outcome.requeueAfter = wait
 		return outcome, nil
 	}
-	if err := r.Delete(ctx, observed, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+	if err := site.client.Delete(ctx, observed, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
 		return adoptionCheckOutcome{}, fmt.Errorf("deleting failed Job %s/%s: %w", j.Namespace, j.Name, err)
 	}
 	outcome.requeueAfter = adoptionPollInterval
 	return outcome, nil
 }
 
-// replaceUnlabelledCheckJob deletes a Job of j's name that lacks the
-// adoptionCheckLabel and is controlled by cp, for example one whose label was
-// removed by hand. The manager caches Jobs under AdoptionCheckJobSelector
-// only, so r.Client never returns such a Job: RunJobWithRerunKey meets
-// AlreadyExists on every create, and the check would report running forever.
-// Once it is deleted, the next pass creates the labelled Job. A Job of that
-// name that cp does not control is left alone and returned as an error naming
-// it. The read goes to the API server, and only on a pass that created a Job.
-func (r *ControlPlaneReconciler) replaceUnlabelledCheckJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, j *batchv1.Job) error {
+// replaceUnlabelledCheckJob deletes a Job of j's name at site that lacks the
+// adoptionCheckLabel and is a child of cp, for example one whose label was
+// removed by hand. The manager and every target cluster cache Jobs under
+// AdoptionCheckJobSelector only, so site.client never returns such a Job:
+// RunJobWithRerunKeyFunc meets AlreadyExists on every create, and the check
+// would report running forever. Once it is deleted, the next pass creates the
+// labelled Job. A Job of that name that is not cp's child is left alone and
+// returned as an error naming it. The read goes to the API server of the site's
+// cluster, and only on a pass that created a Job.
+func (r *ControlPlaneReconciler) replaceUnlabelledCheckJob(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite, j *batchv1.Job) error {
 	live := &batchv1.Job{}
-	if err := r.apiReader().Get(ctx, client.ObjectKeyFromObject(j), live); err != nil {
+	if err := r.teardownReader(site.client).Get(ctx, client.ObjectKeyFromObject(j), live); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
@@ -405,11 +623,14 @@ func (r *ControlPlaneReconciler) replaceUnlabelledCheckJob(ctx context.Context, 
 	if AdoptionCheckJobSelector().Matches(labels.Set(live.Labels)) {
 		return nil
 	}
-	if !metav1.IsControlledBy(live, cp) {
+	if err := refuseForeignAdoption(site.client, cp, live, r.Scheme); err != nil {
+		return err
+	}
+	if !isControlPlaneChild(live, cp) {
 		return fmt.Errorf("job %s/%s lacks the label %s=true and is not controlled by ControlPlane %s; delete it to run the check",
 			j.Namespace, j.Name, adoptionCheckLabel, cp.Name)
 	}
-	if err := r.Delete(ctx, live, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+	if err := site.client.Delete(ctx, live, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("deleting unlabelled Job %s/%s: %w", j.Namespace, j.Name, err)
 	}
 	return nil
@@ -451,10 +672,10 @@ func stopCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batc
 		}})
 }
 
-// adoptionCheckJob builds a check Job of the adoption in the ControlPlane's
-// namespace: one container in image, pulled with pullPolicy, under the
-// restricted security context, no service account token, and an emptyDir at
-// /tmp as the only writable path and the only volume. The attach and stop
+// adoptionCheckJob builds a check Job of the adoption in the namespace
+// services.keystone places the Keystone in: one container in image, pulled with
+// pullPolicy, under the restricted security context, no service account token,
+// and an emptyDir at /tmp as the only writable path and the only volume. The attach and stop
 // checks run in the Keystone image, the Jobs of a database move in the image
 // of the target MariaDB. It carries adoptionCheckLabel, the label the
 // operator's Job cache selects on, and no TTL; the reconciler deletes it.
@@ -464,7 +685,7 @@ func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name, image string, pullPol
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
-			Namespace: cp.Namespace,
+			Namespace: cp.KeystoneNamespace(),
 			Labels:    map[string]string{adoptionCheckLabel: "true"},
 		},
 		Spec: batchv1.JobSpec{
@@ -501,7 +722,11 @@ func adoptionCheckJob(cp *c5c3v1alpha1.ControlPlane, name, image string, pullPol
 // for Released, the stop check runs (reconcileStopCheck). Once it records
 // status.adoption.existingKeystoneStoppedAt, reconcileKeystone projects
 // Released onto the child.
-func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
+//
+// The child is read with the local client whatever the site: the Keystone CR
+// stays on the management cluster, and the keystone-operator writes its workload
+// to the target cluster.
+func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) (ctrl.Result, error) {
 	child := &keystonev1alpha1.Keystone{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: keystoneName(cp)}, child)
 	if client.IgnoreNotFound(err) != nil {
@@ -528,11 +753,11 @@ func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, c
 					keystoneName(cp)))
 			return ctrl.Result{}, nil
 		}
-		return r.reconcileStopCheck(ctx, cp)
+		return r.reconcileStopCheck(ctx, cp, site)
 	}
 
-	if err := r.deleteControlledArtifacts(ctx, cp,
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: stopCheckJobName(cp)}},
+	if err := r.deleteControlledArtifacts(ctx, cp, site,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: stopCheckJobName(cp)}},
 	); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -585,7 +810,7 @@ func adminTakeoverPushSecret(cp *c5c3v1alpha1.ControlPlane) *esov1alpha1.PushSec
 			},
 			Data: []esov1alpha1.PushSecretData{{
 				Match: esov1alpha1.PushSecretMatch{
-					SecretKey: cmp.Or(ref.Key, "password"),
+					SecretKey: adminPasswordSecretKey(cp),
 					RemoteRef: esov1alpha1.PushSecretRemoteRef{
 						RemoteKey: adminPasswordRemoteKeyFor(cp),
 						Property:  "password",
@@ -670,7 +895,7 @@ func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Cont
 		if err != nil || synced != userPassword {
 			return inProgress(fmt.Sprintf("waiting for Secret %s to hold the password of Secret %s", esKey.Name, ref.Name))
 		}
-		if err := r.deleteControlledArtifacts(ctx, cp, ps); err != nil {
+		if err := r.deleteControlledArtifacts(ctx, cp, r.homeSite(cp), ps); err != nil {
 			return ctrl.Result{}, false, err
 		}
 	}
@@ -697,7 +922,7 @@ func pushSecretMessage(ps *esov1alpha1.PushSecret) string {
 // runs again after stopCheckRetryDelay. A completed check records
 // status.adoption.existingKeystoneStoppedAt, which lets the next pass project
 // Released, and the condition waits until the child carries it.
-func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
+func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) (ctrl.Result, error) {
 	if adoptionStatus(cp).ExistingKeystoneStoppedAt != nil {
 		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingToStop,
 			fmt.Sprintf("The existing Keystone stopped at %s; waiting for the Keystone child %s to carry keyRotation Released",
@@ -708,7 +933,7 @@ func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c
 	backends := cp.Spec.Services.Keystone.Adoption.ExistingBackends
 	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
 	j := stopCheckJob(cp, image)
-	outcome, err := r.runAdoptionCheckJob(ctx, cp, j, checkInputsDigest(strings.Join(backends, ","), image.Reference()),
+	outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, checkInputsDigest(strings.Join(backends, ","), image.Reference()),
 		stopCheckRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -734,42 +959,45 @@ func (r *ControlPlaneReconciler) reconcileStopCheck(ctx context.Context, cp *c5c
 	return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
 }
 
-// deleteAdoptionArtifacts deletes everything an adoption creates beside the
-// Keystone child: the attach-check artifacts, the Jobs of a database move, the
-// stop-check Job and the takeover PushSecret.
-func (r *ControlPlaneReconciler) deleteAdoptionArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
-	if err := r.deleteAttachCheckArtifacts(ctx, cp); err != nil {
+// deleteAdoptionArtifacts deletes everything an adoption creates at site beside
+// the Keystone child: the attach-check artifacts, the Jobs of a database move,
+// the stop-check Job and the takeover PushSecret.
+func (r *ControlPlaneReconciler) deleteAdoptionArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
+	if err := r.deleteAttachCheckArtifacts(ctx, cp, site); err != nil {
 		return err
 	}
-	if err := r.deleteDatabaseMoveJobs(ctx, cp); err != nil {
+	if err := r.deleteDatabaseMoveJobs(ctx, cp, site); err != nil {
 		return err
 	}
-	return r.deleteControlledArtifacts(ctx, cp,
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: stopCheckJobName(cp)}},
-		&esov1alpha1.PushSecret{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: adminTakeoverPushSecretName(cp)}})
+	return r.deleteControlledArtifacts(ctx, cp, site,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: stopCheckJobName(cp)}},
+		&esov1alpha1.PushSecret{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: adminTakeoverPushSecretName(cp)}})
 }
 
 // deleteAttachCheckArtifacts deletes the two attach-check Jobs and the derived
-// connection Secret, each only when it exists and this ControlPlane controls
-// it. The reads go through the cache, so a ControlPlane that never attached
-// costs no API call.
-func (r *ControlPlaneReconciler) deleteAttachCheckArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) error {
-	return r.deleteControlledArtifacts(ctx, cp,
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: attachDBCheckJobName(cp)}},
-		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cp.Namespace, Name: attachCacheCheckJobName(cp)}},
+// connection Secret at site, each only when it exists and is a child of this
+// ControlPlane. The reads go through the cache, so a ControlPlane that never
+// attached costs no API call.
+func (r *ControlPlaneReconciler) deleteAttachCheckArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite) error {
+	return r.deleteControlledArtifacts(ctx, cp, site,
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: attachDBCheckJobName(cp)}},
+		&batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: site.namespace, Name: attachCacheCheckJobName(cp)}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-			Namespace: cp.Namespace,
+			Namespace: site.namespace,
 			Name:      database.ConnectionSecretName(attachInstanceName(cp)),
 		}},
 	)
 }
 
-// deleteControlledArtifacts deletes each of objs that exists and is
-// controlled by cp. Jobs are deleted with background propagation so their
-// Pods go with them.
-func (r *ControlPlaneReconciler) deleteControlledArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, objs ...client.Object) error {
+// deleteControlledArtifacts deletes each of objs that exists on the site's
+// cluster and is a child of cp. Jobs are deleted with background propagation so
+// their Pods go with them.
+func (r *ControlPlaneReconciler) deleteControlledArtifacts(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite, objs ...client.Object) error {
 	for _, obj := range objs {
-		if err := commonreconcile.DeleteOrphanedChild(ctx, r.Client, cp, obj); err != nil {
+		err := commonreconcile.DeleteOrphanedChildFunc(ctx, site.client, obj, func(live client.Object) bool {
+			return isControlPlaneChild(live, cp)
+		})
+		if err != nil {
 			return err
 		}
 	}

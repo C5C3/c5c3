@@ -478,6 +478,19 @@ func crossNamespaceChildPredicate() predicate.Predicate {
 	})
 }
 
+// prefixServiceNamespaces returns the service namespaces the blocking prefix of
+// the chain prepares: every one the ControlPlane declares, and none in External
+// mode. An External-mode ControlPlane deploys no service. The one namespace it
+// can declare belongs to an adoption, and the attach check ensures that one
+// (reconcileAttachCheck), so a namespace it cannot use fails AdoptionReady and
+// never holds K-ORC or the catalog imports.
+func prefixServiceNamespaces(cp *c5c3v1alpha1.ControlPlane) []c5c3v1alpha1.ServiceNamespaceSpec {
+	if cp.IsExternalKeystone() {
+		return nil
+	}
+	return cp.DedicatedServiceNamespaces()
+}
+
 // reconcileNamespaces ensures the namespaces the ControlPlane's services are
 // placed in outside its own, and drives the NamespacesReady condition. It runs
 // FIRST in the pipeline: every later sub-reconciler projects into one of these
@@ -507,18 +520,26 @@ func crossNamespaceChildPredicate() predicate.Predicate {
 // either cluster.
 //
 // A ControlPlane with no assignments (the default) has nothing to ensure and
-// reports True immediately.
+// reports True immediately. So does an External-mode ControlPlane whose adoption
+// declares a namespace (see prefixServiceNamespaces).
 func (r *ControlPlaneReconciler) reconcileNamespaces(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
 	fail := conditionFailer(cp, conditionTypeNamespacesReady)
 
-	assignments := cp.DedicatedServiceNamespaces()
+	assignments := prefixServiceNamespaces(cp)
 	if len(assignments) == 0 {
+		reason, message := "NoDedicatedNamespaces",
+			"no service declares a namespace of its own; every child is placed in the ControlPlane's namespace"
+		if declaredAdoptionPlacement(cp) != nil {
+			reason, message = "EnsuredByAttachCheck",
+				fmt.Sprintf("External keystone mode: the attach check ensures namespace %q of the adopted Keystone and "+
+					"reports it on AdoptionReady", cp.KeystoneNamespace())
+		}
 		conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeNamespacesReady,
 			Status:             metav1.ConditionTrue,
 			ObservedGeneration: cp.Generation,
-			Reason:             "NoDedicatedNamespaces",
-			Message:            "no service declares a namespace of its own; every child is placed in the ControlPlane's namespace",
+			Reason:             reason,
+			Message:            message,
 		})
 		return ctrl.Result{}, nil
 	}
