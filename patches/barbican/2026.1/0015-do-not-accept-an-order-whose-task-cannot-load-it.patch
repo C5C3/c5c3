@@ -1,0 +1,820 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Do not accept an order whose task cannot load it
+
+`OrdersController.on_post` (barbican/api/controllers/orders.py) commits
+the new order, hands it to `TaskClient.process_type_order` and answers
+202. The barbican-operator renders `[queue] enable = false`, so there is
+no worker: `_DirectTaskInvokerClient` (barbican/queue/client.py) runs
+the task in the thread and the session of the request.
+`BaseTask.process` (barbican/tasks/resources.py) loads the order first.
+When that fails, it has no order that `handle_error` could set to
+`ERROR`, and it raises. `process_and_suppress_exceptions` drops the
+exception, the request answers 202, and the order stays `PENDING`
+forever, because nothing processes it again. In the playground a fault
+deleted the Galera primary on 2026-12-23. Barbican committed an order,
+failed to load it 5 s later with MariaDB error 2003 and answered 202.
+The client polled the order 29 times in 58 s and gave up
+(C5C3/cobaltcore#2099).
+
+The patch changes four things:
+
+- `process_and_suppress_exceptions` raises the new `TaskNotStarted` when
+  `process` failed before it had loaded the entity. The exception
+  carries the original one as `cause`. Every later exception is logged
+  and suppressed as before, so that no rollback undoes the `ERROR` that
+  `handle_error` stored. `process` itself raises what it raised before.
+- `TaskClient` gets the attribute `runs_tasks_in_process`, which is true
+  when `queue.get_client()` returns `None`.
+  `_DirectTaskInvokerClient.cast` raises the `cause` of a
+  `TaskNotStarted`, and logs and drops every other exception as before.
+- `on_post` commits before it hands the order over only when a worker
+  takes the task. Without one, the task finds the flushed order in the
+  session of the request, and the request commits the order together
+  with its result. Before it creates the order, such a request commits
+  the row that `get_or_create_project` inserts for a new project. The
+  lock on that row would otherwise block the other first requests of the
+  project until the secret store has answered, and the `read_timeout=10`
+  of the operator's connection string would fail them with a 503.
+- `cleanup_unassociated_projects` (barbican/model/clean.py) selects the
+  projects of a batch `FOR UPDATE SKIP LOCKED`, so a project that a
+  request in flight has locked stays for the next run. It then looks for
+  children again and deletes the childless projects one by one.
+
+`handle_exceptions` and `BarbicanTransactionHook` do the rest. A load
+that raises `DBConnectionError` or `sqlalchemy.exc.OperationalError`
+answers 503 "Order creation failure seen - the service is temporarily
+unavailable, please try again later." (the mapping of patch 0012,
+2026.2: 0011), and any other exception 500 "Order creation failure seen
+- please contact site administrator.". The request is rolled back and
+leaves no row in `orders`, so the client can send it again. An order
+whose processing fails after the load still answers 202 and is `ERROR`.
+A request that loses the database after the load still answers 500, but
+no longer leaves the `PENDING` row of the early commit.
+
+The request does not retry the load. It would hold one of the 8 uWSGI
+threads of a pod for longer than a primary election takes, and patch
+0012 (2026.2: 0011) leaves the retry to the client. The transaction of
+the order now stays open while the secret store creates the key, as the
+one of `POST /v1/secrets` does; `[vault_plugin] timeout` of patch 0013
+(2026.2: 0012) bounds each request to the store.
+
+`QuotaEnforcer.enforce` counts the committed orders of the project
+without a lock. Without a worker it now counts an order only once the
+order is processed, so parallel requests of one project can exceed a
+finite `quota_orders` by up to the number of requests in flight.
+Upstream has the same race for the milliseconds until its commit. The
+default of `quota_orders` is unlimited.
+
+`barbican-manage db clean --clean-unassociated-projects` deletes the
+projects without a committed child. The order of a request in flight is
+not committed, but its foreign key locks the row of the project. A
+delete that waits for this lock deadlocks with the next insert of the
+request, which answers 500 and loses the order, or it fails with MariaDB
+error 1451 once the request commits, and the run with it. `SKIP LOCKED`
+leaves the locked project out. It needs MariaDB 10.6, MySQL 8.0 or
+PostgreSQL 9.5. On its own it is not enough:
+
+- An order can commit between the id query and the lock. Its project is
+  then unlocked, the snapshot of the id query does not show the order,
+  and the delete fails with 1451. The pass ends that transaction before
+  it locks the projects, and runs the id query again under the lock.
+- MariaDB runs a `DELETE` that names a large part of the table as a full
+  scan, and the scan waits for the row that `SKIP LOCKED` left out. With
+  an order in flight, 11.4.13 waited with 15 ids of 40 rows and with 500
+  of 3,000, and 12.3.3 with 39 of 40 and with 500 of 2,000. The pass
+  deletes one project per statement, which stayed on the primary key in
+  tables of 2 to 10,000 rows. The deletion of 5,000 projects takes 1.6 s
+  instead of 0.3 s.
+
+A batch of this pass has at most 500 projects (`_IDS_PER_STATEMENT`),
+also with a larger `--batch-size`. The commit that ends the snapshot
+would otherwise commit the deletes of the 500 projects before, and a
+retry of the batch would not count them. This commit goes through the
+session and not through `repo.commit`, whose calls the upstream tests
+count.
+
+In the moment between the commit of a new project and the insert of its
+first order nothing locks the row. A clean-up that reads, locks and
+deletes the project in this moment fails the insert, and the request
+answers 500. Upstream has the same race for a project that lost all its
+children.
+
+`BaseRepo.create_from` rolls the session back on `DBDuplicateEntry`.
+During the processing this rollback now also discards the uncommitted
+order. `handle_error` saves the order again as `ERROR`, or this save
+fails as well, and the request answers 500 and leaves no row. The rows
+that the processing adds have random UUIDs as primary keys, and the only
+other unique constraint on them, the one of `ContainerSecret`, contains
+two of these UUIDs, so this needs a rare collision.
+
+The patch needs no operator configuration.
+
+With a worker the outcome stays as it is: the client has its 202 before
+the worker loads the order, and an order that cannot be loaded stays
+`PENDING`. `TaskNotStarted` now reaches `transactional`
+(barbican/queue/server.py), which logs "Problem seen processing worker
+task" with the traceback and rolls back. A retry scheduler without a
+queue keeps the retry record of a task that failed to load its order for
+its next period, where it deleted the record. No order type returns a
+follow-on status, so nothing writes such a record.
+
+Tests: no upstream test runs `process_and_suppress_exceptions` on a real
+task, raises inside `_DirectTaskInvokerClient.cast` or fails the load of
+an order through the API, so none moves. The upstream tests of the
+clean-up run on SQLite, which has no row locks. The patch adds:
+
+- tasks/test_resources.py: a load that raises `DBConnectionError` leaves
+  `process_and_suppress_exceptions` as `TaskNotStarted` with that
+  `cause` and the order `PENDING`, and a processing that raises is
+  suppressed and leaves the order `ERROR`,
+- queue/test_client.py: `runs_tasks_in_process` with and without a
+  queue, the `cause` that leaves `process_type_order`, and a
+  `ValueError` that does not,
+- queue/test_server.py: `Tasks.process_type_order` passes
+  `TaskNotStarted` on and schedules no retry, and on the worker side the
+  ID of a missing order raises nothing,
+- api/controllers/test_orders.py: `WhenAnOrderCannotBeLoaded` checks the
+  503 for both database errors, the 500 without the text of the
+  exception, the empty table after each, the next order, the 202 of an
+  order whose processing fails, also when a rollback discards the order
+  during the processing, the 500 and the empty table when the database
+  is lost after the load, and that the project and no order is committed
+  before the task runs. `WhenAnOrderGoesToAWorker` checks that the order
+  is committed before it is cast,
+- cmd/test_db_cleanup.py: the clean-up leaves a locked project and
+  deletes the other one, and its query ends with `FOR UPDATE SKIP
+  LOCKED` on MySQL. It keeps a project whose child is committed after
+  the id query, and no transaction is open before the lock. Each delete
+  names one project, and a retried batch counts every project.
+
+`BarbicanAPIBaseTestCase` never calls `queue.init`, so
+`queue.is_server_side()` is true in its tests, while `main_app` sets it
+to false. `transactional` would then handle `TaskNotStarted` itself, so
+`WhenAnOrderCannotBeLoaded` patches it to false. Without the hunks for
+resources.py, client.py, orders.py and clean.py fourteen of the
+twenty-one new tests fail; the other seven pin behavior that does not
+change.
+
+Proof: test_order_load_failure_answered_patch_applied in
+tests/container-images/verify_barbican.sh sends three `POST /orders` to
+the application of the built image. An order whose load raises
+`DBConnectionError` answers 503 and one whose load raises `ValueError`
+answers 500, each with a JSON body and without a row, and an order
+without a fault answers 202 and is `ACTIVE`.
+
+Applies to barbican 22.0.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/barbican/api/controllers/orders.py b/barbican/api/controllers/orders.py
+index 8604fb41..a6fe5a72 100644
+--- a/barbican/api/controllers/orders.py
++++ b/barbican/api/controllers/orders.py
+@@ -188,13 +188,22 @@ class OrdersController(controllers.ACLMixin):
+             new_order.creator_id = ctxt.user_id
+             request_id = ctxt.request_id
+ 
++        if self.queue.runs_tasks_in_process:
++            # Commit the row of a project that this request created. Its lock
++            # would block the other first requests of the project until the
++            # secret store has answered.
++            repo.commit()
++
+         self.order_repo.create_from(new_order)
+ 
+         # Grab our id before commit due to obj expiration from sqlalchemy
+         order_id = new_order.id
+ 
+-        # Force commit to avoid async issues with the workers
+-        repo.commit()
++        # A worker in another process finds the order only once it is
++        # committed. Without a worker the task runs in the session of this
++        # request, so the order is committed with its result or not at all.
++        if not self.queue.runs_tasks_in_process:
++            repo.commit()
+ 
+         self.queue.process_type_order(order_id=order_id,
+                                       project_id=external_project_id,
+diff --git a/barbican/model/clean.py b/barbican/model/clean.py
+index a8722127..1340fd32 100644
+--- a/barbican/model/clean.py
++++ b/barbican/model/clean.py
+@@ -196,7 +196,11 @@ def cleanup_unassociated_projects(
+     hard-deletes them. Operates in batches so large deployments with many
+     orphaned projects do not exhaust the InnoDB buffer pool.
+ 
+-    :param batch_size: max rows hard-deleted per committed batch.
++    A project that another transaction has locked stays for the next run.
++    The insert of a child row takes this lock until its request commits.
++
++    :param batch_size: max rows hard-deleted per committed batch. A batch
++                       has at most _IDS_PER_STATEMENT rows.
+     :returns: total entries removed from the database.
+     """
+     LOG.debug("Cleaning up unassociated projects")
+@@ -224,11 +228,30 @@ def cleanup_unassociated_projects(
+         return sub_query
+ 
+     def _delete(session, ids):
+-        return session.query(models.Project).filter(
+-            models.Project.id.in_(ids)).delete(synchronize_session=False)
+-
++        # End the snapshot of the id query. The locking read opens no new
++        # one, so the second id query sees every child committed before the
++        # lock, and the lock keeps later children out.
++        session.expunge_all()
++        session.commit()
++        # A delete that waits for a request in flight deadlocks with the next
++        # insert of the request.
++        unlocked = [row[0] for row in session.query(models.Project.id).filter(
++            models.Project.id.in_(ids)).with_for_update(skip_locked=True)]
++        childless = [row[0] for row in _id_query(session).filter(
++            models.Project.id.in_(unlocked))]
++        # One id per statement: MariaDB scans the table for an IN list that
++        # names a large part of it, and the scan waits for the skipped rows.
++        count = 0
++        for project_id in childless:
++            count += session.query(models.Project).filter(
++                models.Project.id == project_id).delete(
++                    synchronize_session=False)
++        return count
++
++    # The commit in _delete must not commit the deletes of an earlier call,
++    # which a retry of the batch would not count, so a batch is one call.
+     total = _run_batches(models.Project.__name__, _id_query, _delete,
+-                         batch_size)
++                         min(batch_size, _IDS_PER_STATEMENT))
+ 
+     LOG.info("Cleaned up %(delete_count)s entries for "
+              "%(project_name)s",
+diff --git a/barbican/queue/client.py b/barbican/queue/client.py
+index 49feec58..4fd041ca 100644
+--- a/barbican/queue/client.py
++++ b/barbican/queue/client.py
+@@ -20,6 +20,7 @@ from barbican.common import utils
+ from barbican import i18n as u
+ from barbican import queue
+ from barbican.queue import server
++from barbican.tasks import resources
+ 
+ LOG = utils.getLogger(__name__)
+ 
+@@ -36,7 +37,9 @@ class TaskClient(object):
+         #   interface (via Oslo's RPC messaging) or else allow for
+         #   synchronously invoking worker processes in support of a
+         #   standalone single-node mode for Barbican.
+-        self._client = queue.get_client() or _DirectTaskInvokerClient()
++        queue_client = queue.get_client()
++        self.runs_tasks_in_process = queue_client is None
++        self._client = queue_client or _DirectTaskInvokerClient()
+ 
+     def process_type_order(self, order_id, project_id, request_id):
+         """Process TypeOrder."""
+@@ -76,6 +79,10 @@ class _DirectTaskInvokerClient(object):
+     def cast(self, context, method_name, **kwargs):
+         try:
+             getattr(self._tasks, method_name)(context, **kwargs)
++        except resources.TaskNotStarted as e:
++            # No entity holds this failure, so the request that invoked the
++            # task has to fail with it.
++            raise e.cause
+         except Exception:
+             LOG.exception(
+                 u._(">>>>> Task exception seen for synchronous task "
+diff --git a/barbican/tasks/resources.py b/barbican/tasks/resources.py
+index 73e27121..b7a94068 100644
+--- a/barbican/tasks/resources.py
++++ b/barbican/tasks/resources.py
+@@ -30,9 +30,25 @@ from barbican.tasks import common
+ LOG = utils.getLogger(__name__)
+ 
+ 
++class TaskNotStarted(Exception):
++    """Raised for a task that failed before it loaded its entity.
++
++    The failure is stored nowhere, because there is no entity to store it on.
++    The attribute 'cause' is the exception that retrieve_entity() raised.
++    """
++    def __init__(self, task_name, cause):
++        super().__init__(
++            u._("Task '{name}' failed before it loaded its entity.").format(
++                name=task_name))
++        self.cause = cause
++
++
+ class BaseTask(object, metaclass=abc.ABCMeta):
+     """Base asynchronous task."""
+ 
++    # True once process() has an entity that handle_error() can mark.
++    _entity_retrieved = False
++
+     @abc.abstractmethod
+     def get_name(self):
+         """Localized task name
+@@ -43,7 +59,11 @@ class BaseTask(object, metaclass=abc.ABCMeta):
+         """
+ 
+     def process_and_suppress_exceptions(self, *args, **kwargs):
+-        """Invokes the process() template method, suppressing all exceptions.
++        """Invokes the process() template method, suppressing its exceptions.
++
++        The one exception that leaves this method is TaskNotStarted. When
++        process() fails to load the entity, handle_error() has marked nothing
++        that a rollback could undo, and only the caller can report the failure.
+ 
+         TODO(john-wood-w) This method suppresses exceptions for flows that
+         do not want to rollback database modifications in reaction to such
+@@ -59,10 +79,13 @@ class BaseTask(object, metaclass=abc.ABCMeta):
+                  processing (such as retrying this or another task) is
+                  required, otherwise a None return indicates that no
+                  follow-on processing is required.
++        :raises TaskNotStarted: if process() could not load the entity.
+         """
+         try:
+             return self.process(*args, **kwargs)
+-        except Exception:
++        except Exception as e:
++            if not self._entity_retrieved:
++                raise TaskNotStarted(self.get_name(), e) from e
+             LOG.exception("Suppressing exception while trying to "
+                           "process task '%s'.", self.get_name())
+ 
+@@ -81,6 +104,7 @@ class BaseTask(object, metaclass=abc.ABCMeta):
+         """
+         name = self.get_name()
+         result = None
++        self._entity_retrieved = False
+ 
+         # Retrieve the target entity (such as an models.Order instance).
+         try:
+@@ -90,6 +114,7 @@ class BaseTask(object, metaclass=abc.ABCMeta):
+             LOG.exception("Could not retrieve information needed to "
+                           "process task '%s'.", name)
+             raise
++        self._entity_retrieved = True
+ 
+         # Process the target entity.
+         try:
+diff --git a/barbican/tests/api/controllers/test_orders.py b/barbican/tests/api/controllers/test_orders.py
+index f948a41f..40f85771 100644
+--- a/barbican/tests/api/controllers/test_orders.py
++++ b/barbican/tests/api/controllers/test_orders.py
+@@ -13,12 +13,16 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ import os
++from unittest import mock
+ import uuid
+ 
+ from barbican.model import models
+ from barbican.model import repositories
+ from barbican.tests import utils
++from oslo_db import exception as db_exc
+ from oslo_utils import uuidutils
++from sqlalchemy import event
++from sqlalchemy import exc as sa_exc
+ 
+ 
+ order_repo = repositories.get_order_repository()
+@@ -266,6 +270,167 @@ class WhenPerformingUnallowedOperations(utils.BarbicanAPIBaseTestCase):
+         self.assertEqual(405, resp.status_int)
+ 
+ 
++class WhenAnOrderCannotBeLoaded(utils.BarbicanAPIBaseTestCase):
++    """Without a worker, an order commits with its result or not at all."""
++
++    def setUp(self):
++        super().setUp()
++        # As main_app() does for the served application. With the default,
++        # True, the task commits, rolls back and clears the session itself.
++        patcher = mock.patch('barbican.queue.is_server_side',
++                             return_value=False)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++
++    def _create_order(self):
++        return create_order(self.app, order_type='key', meta=generic_key_meta,
++                            expect_errors=True)
++
++    def _create_order_whose_load_raises(self, error):
++        with mock.patch.object(repositories.OrderRepo, 'get',
++                               side_effect=error):
++            resp, _ = self._create_order()
++        return resp
++
++    def _assert_failed_without_an_order(self, resp, status, description):
++        self.assertEqual(status, resp.status_int)
++        self.assertEqual('application/json', resp.content_type)
++        self.assertEqual(status, resp.json['code'])
++        self.assertEqual(description, resp.json['description'])
++        orders = repositories.get_session().query(models.Order).all()
++        self.assertEqual([], [order.status for order in orders])
++
++    def test_lost_database_answers_503_and_leaves_no_order(self):
++        resp = self._create_order_whose_load_raises(
++            db_exc.DBConnectionError())
++
++        self._assert_failed_without_an_order(
++            resp, 503, 'Order creation failure seen - the service is '
++                       'temporarily unavailable, please try again later.')
++
++    def test_operational_error_answers_503_and_leaves_no_order(self):
++        resp = self._create_order_whose_load_raises(
++            sa_exc.OperationalError('SELECT', None, Exception('1047')))
++
++        self._assert_failed_without_an_order(
++            resp, 503, 'Order creation failure seen - the service is '
++                       'temporarily unavailable, please try again later.')
++
++    def test_other_error_answers_500_and_leaves_no_order(self):
++        resp = self._create_order_whose_load_raises(ValueError('boom'))
++
++        self._assert_failed_without_an_order(
++            resp, 500, 'Order creation failure seen - please contact site '
++                       'administrator.')
++        self.assertNotIn('boom', resp.text)
++
++    def test_the_next_order_is_processed(self):
++        resp = self._create_order_whose_load_raises(
++            db_exc.DBConnectionError())
++        self.assertEqual(503, resp.status_int)
++
++        resp, order_uuid = self._create_order()
++
++        self.assertEqual(202, resp.status_int)
++        order = order_repo.get(order_uuid, self.project_id)
++        self.assertEqual(models.States.ACTIVE, order.status)
++
++    @mock.patch('barbican.plugin.resources.generate_secret',
++                side_effect=ValueError())
++    def test_failed_processing_answers_202_with_an_order_in_error(
++            self, mock_generate_secret):
++        resp, order_uuid = self._create_order()
++
++        self.assertEqual(202, resp.status_int)
++        order = order_repo.get(order_uuid, self.project_id)
++        self.assertEqual(models.States.ERROR, order.status)
++        self.assertEqual('500', order.error_status_code)
++
++    def test_database_lost_after_the_load_answers_500_without_an_order(self):
++        engine = repositories.get_session().get_bind()
++        lost = []
++
++        def _execute(*args):
++            if lost:
++                raise db_exc.DBConnectionError()
++
++        def _lose_the_database(*args, **kwargs):
++            lost.append(True)
++            raise db_exc.DBConnectionError()
++
++        event.listen(engine, 'before_cursor_execute', _execute)
++        self.addCleanup(event.remove, engine, 'before_cursor_execute',
++                        _execute)
++        with mock.patch('barbican.plugin.resources.generate_secret',
++                        side_effect=_lose_the_database):
++            resp, _ = self._create_order()
++        lost.clear()
++
++        self.assertEqual(500, resp.status_int)
++        orders = repositories.get_session().query(models.Order).all()
++        self.assertEqual([], [order.status for order in orders])
++
++    def test_rollback_during_the_processing_keeps_the_order_in_error(self):
++        def _lose_an_insert(*args, **kwargs):
++            # As BaseRepo.create_from does for a DBDuplicateEntry.
++            repositories.rollback()
++            raise db_exc.DBDuplicateEntry()
++
++        with mock.patch('barbican.plugin.resources.generate_secret',
++                        side_effect=_lose_an_insert):
++            resp, order_uuid = self._create_order()
++
++        self.assertEqual(202, resp.status_int)
++        order = order_repo.get(order_uuid, self.project_id)
++        self.assertEqual(models.States.ERROR, order.status)
++
++    def test_only_the_project_is_committed_before_the_task(self):
++        committed = []
++
++        def _roll_back(*args, **kwargs):
++            # The rows that are left are the ones other requests can see.
++            repositories.rollback()
++            session = repositories.get_session()
++            committed.append((session.query(models.Project).count(),
++                              session.query(models.Order).count()))
++
++        with mock.patch('barbican.queue.server.Tasks.process_type_order',
++                        side_effect=_roll_back):
++            resp, _ = self._create_order()
++
++        self.assertEqual(202, resp.status_int)
++        self.assertEqual([(1, 0)], committed)
++
++
++class WhenAnOrderGoesToAWorker(utils.BarbicanAPIBaseTestCase):
++
++    def setUp(self):
++        # The controllers create their TaskClient with the application.
++        self.queue_client = mock.MagicMock()
++        patcher = mock.patch('barbican.queue.get_client',
++                             return_value=self.queue_client)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++        super().setUp()
++
++    def test_order_is_committed_before_it_is_cast(self):
++        commits = []
++        with mock.patch('barbican.model.repositories.commit',
++                        wraps=repositories.commit) as mock_commit:
++            self.queue_client.cast.side_effect = (
++                lambda *args, **kwargs: commits.append(
++                    mock_commit.call_count))
++            resp, order_uuid = create_order(
++                self.app, order_type='key', meta=generic_key_meta)
++
++        self.assertEqual(202, resp.status_int)
++        self.assertEqual([1], commits)
++        context = self.app.extra_environ['barbican.context']
++        self.queue_client.cast.assert_called_once_with(
++            {}, 'process_type_order', order_id=order_uuid,
++            project_id=self.project_id, request_id=context.request_id)
++
++
+ # ----------------------- Helper Functions ---------------------------
+ def create_order(app, order_type=None, meta=None, expect_errors=False):
+     # TODO(jvrbanac): Once test resources is split out, refactor this
+diff --git a/barbican/tests/cmd/test_db_cleanup.py b/barbican/tests/cmd/test_db_cleanup.py
+index 54a078f5..674615e3 100644
+--- a/barbican/tests/cmd/test_db_cleanup.py
++++ b/barbican/tests/cmd/test_db_cleanup.py
+@@ -18,9 +18,11 @@ from unittest import mock
+ 
+ from oslo_db import exception as db_exc
+ from oslo_utils import timeutils
++from sqlalchemy.dialects import mysql
+ from sqlalchemy.engine import url as sa_url
+ from sqlalchemy import event
+ from sqlalchemy.exc import IntegrityError
++from sqlalchemy import orm as sa_orm
+ 
+ from barbican.model import clean
+ from barbican.model import models
+@@ -665,6 +667,100 @@ class WhenTestingDBCleanUpCommand(utils.RepositoryTestCase):
+                 models.Project.id == pid).count()
+             self.assertEqual(0, count)
+ 
++    def test_cleanup_unassociated_projects_leaves_a_locked_project(self):
++        """A project that a request in flight has locked stays."""
++        locked = _setup_entry('project', external_id="locked project")
++        unlocked = _setup_entry('project', external_id="unlocked project")
++        repos.commit()
++        locked_id, unlocked_id = locked.id, unlocked.id
++        real_with_for_update = sa_orm.Query.with_for_update
++        statements = []
++
++        def with_for_update(query, *args, **kwargs):
++            # SQLite has no row locks, so leave out the row that MySQL skips.
++            query = real_with_for_update(query, *args, **kwargs)
++            statements.append(
++                str(query.statement.compile(dialect=mysql.dialect())))
++            return query.filter(models.Project.id != locked_id)
++
++        with mock.patch.object(sa_orm.Query, 'with_for_update',
++                               autospec=True, side_effect=with_for_update):
++            total = clean.cleanup_unassociated_projects()
++
++        self.assertEqual(1, total)
++        remaining = [row[0] for row in repos.get_session().query(
++            models.Project.id).filter(
++                models.Project.id.in_([locked_id, unlocked_id]))]
++        self.assertEqual([locked_id], remaining)
++        self.assertEqual(1, len(statements))
++        self.assertTrue(statements[0].endswith('FOR UPDATE SKIP LOCKED'),
++                        statements[0])
++
++    def test_cleanup_unassociated_projects_keeps_a_project_with_a_new_child(
++            self):
++        """A child committed after the id query keeps its project."""
++        busy = _setup_entry('project', external_id="busy project")
++        childless = _setup_entry('project', external_id="childless project")
++        repos.commit()
++        busy_id, childless_id = busy.id, childless.id
++        real_with_for_update = sa_orm.Query.with_for_update
++        in_transaction = []
++
++        def with_for_update(query, *args, **kwargs):
++            # On MySQL an open transaction would hide the child.
++            session = repos.get_session()
++            in_transaction.append(session.in_transaction())
++            _setup_entry('order', project=session.get(models.Project,
++                                                      busy_id))
++            repos.commit()
++            return real_with_for_update(query, *args, **kwargs)
++
++        with mock.patch.object(sa_orm.Query, 'with_for_update',
++                               autospec=True, side_effect=with_for_update):
++            total = clean.cleanup_unassociated_projects()
++
++        self.assertEqual(1, total)
++        self.assertEqual([False], in_transaction)
++        remaining = [row[0] for row in repos.get_session().query(
++            models.Project.id).filter(
++                models.Project.id.in_([busy_id, childless_id]))]
++        self.assertEqual([busy_id], remaining)
++
++    def test_cleanup_unassociated_projects_names_one_project_per_delete(self):
++        """MySQL scans the table for a DELETE that names many of its rows."""
++        for i in range(3):
++            _setup_entry('project', external_id="orphan-proj-%d" % i)
++        repos.commit()
++        deletes = []
++
++        def _execute(conn, cursor, statement, parameters, context, many):
++            if statement.startswith('DELETE FROM projects'):
++                deletes.append(len(parameters))
++
++        engine = repos.get_session().get_bind()
++        event.listen(engine, 'before_cursor_execute', _execute)
++        self.addCleanup(event.remove, engine, 'before_cursor_execute',
++                        _execute)
++
++        self.assertEqual(3, clean.cleanup_unassociated_projects())
++        self.assertEqual([1, 1, 1], deletes)
++
++    @mock.patch('time.sleep')
++    def test_cleanup_unassociated_projects_counts_a_retried_batch(
++            self, mock_sleep):
++        """A batch larger than one statement loses no count in a retry."""
++        for i in range(5):
++            _setup_entry('project', external_id="orphan-proj-%d" % i)
++        repos.commit()
++
++        with mock.patch.object(clean, '_IDS_PER_STATEMENT', 2), \
++                mock.patch('barbican.model.clean.repo.commit',
++                           side_effect=_commit_failing_on(
++                               db_exc.DBDeadlock(), {1})):
++            total = clean.cleanup_unassociated_projects(batch_size=5)
++
++        self.assertEqual(5, total)
++
+     def test_batch_size_plumbed_through_clean_command(self):
+         """batch_size passed to cleanup_all must reach cleanup helpers.
+ 
+diff --git a/barbican/tests/queue/test_client.py b/barbican/tests/queue/test_client.py
+index cf0c62c4..1938af2e 100644
+--- a/barbican/tests/queue/test_client.py
++++ b/barbican/tests/queue/test_client.py
+@@ -14,8 +14,11 @@
+ # limitations under the License.
+ from unittest import mock
+ 
++from oslo_db import exception as db_exc
++
+ from barbican import queue
+ from barbican.queue import client
++from barbican.tasks import resources
+ from barbican.tests import utils
+ 
+ 
+@@ -52,6 +55,9 @@ class WhenUsingAsyncTaskClient(utils.BaseTestCase):
+             project_id=self.external_project_id,
+             request_id=self.request_id)
+ 
++    def test_should_not_run_tasks_in_process(self):
++        self.assertIs(False, self.client.runs_tasks_in_process)
++
+ 
+ class WhenCreatingDirectTaskClient(utils.BaseTestCase):
+     """Test using the synchronous task client (i.e. standalone mode)."""
+@@ -66,3 +72,33 @@ class WhenCreatingDirectTaskClient(utils.BaseTestCase):
+     def test_should_use_direct_task_client(self):
+         self.assertIsInstance(self.client._client,
+                               client._DirectTaskInvokerClient)
++
++    def test_should_run_tasks_in_process(self):
++        self.assertIs(True, self.client.runs_tasks_in_process)
++
++    @mock.patch('barbican.queue.server.Tasks.process_type_order')
++    def test_should_raise_the_cause_of_a_task_that_did_not_start(
++            self, mock_process):
++        error = db_exc.DBConnectionError()
++        mock_process.side_effect = resources.TaskNotStarted(
++            'Process TypeOrder', error)
++
++        raised = self.assertRaises(
++            db_exc.DBConnectionError,
++            self.client.process_type_order,
++            self.order_id,
++            self.external_project_id,
++            self.request_id,
++        )
++
++        self.assertIs(error, raised)
++
++    @mock.patch('barbican.queue.server.Tasks.process_type_order',
++                side_effect=ValueError())
++    def test_should_suppress_other_task_exceptions(self, mock_process):
++        self.assertIsNone(self.client.process_type_order(
++            self.order_id, self.external_project_id, self.request_id))
++
++        mock_process.assert_called_once_with(
++            {}, order_id=self.order_id, project_id=self.external_project_id,
++            request_id=self.request_id)
+diff --git a/barbican/tests/queue/test_server.py b/barbican/tests/queue/test_server.py
+index b8035c7c..6d963fce 100644
+--- a/barbican/tests/queue/test_server.py
++++ b/barbican/tests/queue/test_server.py
+@@ -15,12 +15,14 @@
+ import datetime
+ from unittest import mock
+ 
++from oslo_db import exception as db_exc
+ from oslo_utils import timeutils
+ 
+ from barbican.model import models
+ from barbican.model import repositories
+ from barbican.queue import server
+ from barbican.tasks import common
++from barbican.tasks import resources
+ from barbican.tests import database_utils
+ from barbican.tests import utils
+ 
+@@ -292,6 +294,25 @@ class WhenCallingTasksMethod(utils.BaseTestCase):
+                                       self.external_project_id,
+                                       self.request_id)
+ 
++    @mock.patch('barbican.queue.server.schedule_order_retry_tasks')
++    @mock.patch('barbican.tasks.resources.BeginTypeOrder')
++    def test_process_order_raises_when_the_task_did_not_start(
++            self, mock_begin_order, mock_schedule):
++        method = mock_begin_order.return_value.process_and_suppress_exceptions
++        method.side_effect = resources.TaskNotStarted(
++            'Process TypeOrder', db_exc.DBConnectionError())
++
++        self.assertRaises(
++            resources.TaskNotStarted,
++            self.tasks.process_type_order,
++            None,
++            self.order_id,
++            self.external_project_id,
++            self.request_id,
++        )
++
++        mock_schedule.assert_not_called()
++
+ 
+ class WhenUsingTaskServer(database_utils.RepositoryTestCase):
+     """Test using the asynchronous task client.
+@@ -379,3 +400,15 @@ class WhenUsingTaskServer(database_utils.RepositoryTestCase):
+         self.assertEqual(
+             '500',
+             order_result.error_status_code)
++
++    def test_process_type_order_of_a_missing_order_does_not_raise(self):
++        order_id = self.order.id
++        # The task rolls back, which would drop the order setUp() flushed.
++        database_utils.get_session().commit()
++
++        self.server.process_type_order(
++            None, 'missing', self.external_id, self.request_id)
++
++        order_repo = repositories.get_order_repository()
++        order_result = order_repo.get(order_id, self.external_id)
++        self.assertEqual(models.States.PENDING, order_result.status)
+diff --git a/barbican/tests/tasks/test_resources.py b/barbican/tests/tasks/test_resources.py
+index fa17ad49..ff9ea5c1 100644
+--- a/barbican/tests/tasks/test_resources.py
++++ b/barbican/tests/tasks/test_resources.py
+@@ -286,6 +286,29 @@ class WhenBeginningKeyTypeOrder(BaseOrderTestCase):
+         self.project_repo.get.assert_called_once_with(self.project_id)
+         self.order_repo.save.assert_called_once_with(self.order)
+ 
++    def test_should_not_suppress_a_failed_retrieval(self):
++        error = db_exc.DBConnectionError()
++        self.order_repo.get = mock.MagicMock(side_effect=error)
++
++        raised = self.assertRaises(
++            resources.TaskNotStarted,
++            self.resource.process_and_suppress_exceptions,
++            self.order.id,
++            self.external_project_id,
++        )
++
++        self.assertIs(error, raised.cause)
++        self.assertEqual(models.States.PENDING, self.order.status)
++
++    def test_should_suppress_a_failed_processing(self):
++        self.project_repo.get = mock.MagicMock(side_effect=ValueError())
++
++        self.assertIsNone(self.resource.process_and_suppress_exceptions(
++            self.order.id, self.external_project_id))
++
++        self.assertEqual(models.States.ERROR, self.order.status)
++        self.assertEqual(500, self.order.error_status_code)
++
+ 
+ class WhenBeginningAsymmetricTypeOrder(BaseOrderTestCase):
+ 
