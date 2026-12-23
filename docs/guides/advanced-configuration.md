@@ -411,7 +411,8 @@ owner, its impact, and the block that set it.
 
 **Option-catalog** validation runs on every create. Updates rerun it only when a
 catalog input changes: either INI block, `spec.openStackRelease`,
-`services.keystone.image`, or a service is added or removed. A replicas bump
+`services.keystone.image`, the sections `services.neutron.servicePlugins`
+declares, or a service is added or removed. A replicas bump
 alone does not re-run it, so a stored CR whose `extraConfig` went stale-invalid
 against a regenerated catalog is not rejected by an unrelated edit. Each declared INI
 service's merged result is checked against that service's per-release option
@@ -420,16 +421,24 @@ and otherwise uses `spec.openStackRelease`; the other ControlPlane catalogs use
 `spec.openStackRelease`. The standalone service operators run the same option
 check against their own configured image or release. Unknown sections and options
 are rejected; a deprecated-but-accepted option draws a warning naming its
-replacement. Plugin-registered INI sections are rejected as unknown because the
-ControlPlane has no plugins field and does not set `spec.plugins` on a child.
-Configure plugin sections on the service CR directly. Neither family has a CEL or
-CRD-schema backstop; both checks live only in the webhook.
+replacement. Neither family has a CEL or CRD-schema backstop; both checks live
+only in the webhook.
+
+The options of a Neutron service plugin go into `services.neutron.extraConfig`.
+The webhook admits a section the plugin registers when
+`services.neutron.servicePlugins[].configSections` lists it (see
+[NeutronServicePluginSpec](../reference/neutron/neutron-crd.md#neutronservicepluginspec)).
+For the other services the ControlPlane has no plugins field and does not set
+`spec.plugins` on a child, so it rejects their plugin sections as unknown.
+Configure those sections on the service CR directly.
 
 When the c5c3-operator cannot map an image or release to an embedded catalog, it
 skips the option-name check and returns a warning instead of rejecting the CR.
 This can happen with an image without a tag, a tag that does not identify a
 release, or a release missing from the operator build. In those cases admission
-does not verify whether the option or section exists.
+does not verify whether the option or section exists. For Neutron it still
+refuses an option name that does not match `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`, such
+as one with a trailing space.
 
 ::: warning The projected children are operator-owned
 The merged INI result and the Horizon block are re-asserted on the service
@@ -734,7 +743,8 @@ operator selects a catalog from the release or image tag configured on its CR.
 An unknown option or section is rejected at apply time.
 
 Three classes of section or key are exempt from the catalog check. A section
-declared by a `spec.plugins` entry's `configSection` is trusted, because the
+declared by a `spec.plugins` entry's `configSection`, or on a Neutron CR by the
+`configSections` of a `spec.servicePlugins` entry, is trusted, because the
 plugin owns it and its options are not in the base catalog. Every key in the
 operator-ownership registry above is exempt too, since the operator already
 governs those. For Glance, the reserved store sections `os_glance_staging_store`
@@ -745,9 +755,10 @@ embedded catalog, admission skips the option-name check and returns a warning
 instead of rejecting the CR. This can happen with a Keystone image without a
 tag, a tag that does not identify a release, or a release without a catalog in
 the operator build. Admission does not verify that the option exists in these
-cases. A deprecated option that the service still accepts is admitted with a
-warning naming its replacement, such as `[DEFAULT] logfile`, superseded by
-`[DEFAULT] log_file`.
+cases. On a Neutron or NeutronMetadataAgent CR it still refuses an option name
+that does not match `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`. A deprecated option that the
+service still accepts is admitted with a warning naming its replacement, such as
+`[DEFAULT] logfile`, superseded by `[DEFAULT] log_file`.
 
 This check lives only in the webhook. There is no CEL or CRD-schema backstop, so
 a cluster with the validating webhook disabled accepts a misspelled option name

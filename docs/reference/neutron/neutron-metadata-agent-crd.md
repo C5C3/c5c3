@@ -361,6 +361,7 @@ every guard on it is the webhook's alone:
 | `%s is managed via %s and must not be set in extraConfig (%s)` | An override of a `Rejected` owned key. The arguments are the key, the field or computation that owns it, and its impact; the parenthesis is dropped for an entry with no impact text |
 | `no such option in the neutron %s option catalog` | An option name the release catalog does not know. The argument is the catalog's release |
 | `no such section in the neutron %s option catalog` | A section name the release catalog does not know |
+| `an option name that no option catalog checks must match ^[A-Za-z0-9_][A-Za-z0-9_.-]*$: oslo.config strips the name and splits the line at the first '=' or ':', so another spelling can replace an operator-owned key` | An option name of another shape, such as `"ovsdb_connection "` with a trailing space, when no catalog resolves for the release |
 
 Both kinds share one catalog, the flat union of `neutron.conf`, `ml2_conf.ini`
 and `neutron_ovn_metadata_agent.ini` with no per-file provenance. A section that
@@ -379,7 +380,8 @@ spec.extraConfig [%s] %s: deprecated option in neutron %s with no replacement
 ```
 
 The first two are the fail-open paths: an unresolvable release skips the option
-check and raises one warning.
+check and raises one warning. The webhook still refuses an option name that does
+not match `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`.
 
 ### Rejected owned keys
 

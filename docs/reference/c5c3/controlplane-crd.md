@@ -1214,9 +1214,10 @@ policies, autoscaling, and logging stay authoritative.
 
 Four fields have no counterpart on the other services. `ovn` is required, because
 the ML2/OVN mechanism driver writes every network, subnet, and port into an OVN
-Northbound database. `bgp` and `mtu` are the child's own `spec.bgp` and
-`spec.mtu` types, projected unchanged. The RPC worker Deployments the child runs
-beside its API are sized by `spec.sizing.neutron.workers`.
+Northbound database. `bgp`, `mtu` and `servicePlugins` are the types of the
+child's own `spec.bgp`, `spec.mtu` and `spec.servicePlugins`, projected
+unchanged. The RPC worker Deployments the child runs beside its API are sized by
+`spec.sizing.neutron.workers`.
 
 Forbidden entirely when `services.keystone.mode` is `External` (Neutron needs its
 own External-mode design), so, like `ServicePlacementSpec`, none of its fields
@@ -1228,10 +1229,11 @@ carry per-field External-mode forbid-rules.
 | `gateway` | [`*commonv1.GatewaySpec`](#gatewayspec) | No | `nil` | Exposes the projected Neutron API externally via a Gateway API HTTPRoute. When `nil` (the default) no HTTPRoute is projected and the Neutron API is reachable in-cluster only. When a `gateway` is set its `hostname` must be non-empty and a usable DNS name, enforced at admission by the validating webhook (see [Validation Rules](#validation-rules)). |
 | `publicEndpoint` | `string` | No | `""` | Externally routable Neutron endpoint URL (e.g. `https://neutron.127-0-0-1.nip.io:8443`). Used **only** for the K-ORC public network catalog Endpoint, the URL every client resolves to create its networks, subnets, and ports; it is projected into no child CR, so the validating webhook is the only gate on it. When set, it must match `^https?://`, parse to a bare origin with a host (no path, query, or fragment, since the Neutron API is served at the root and clients append the API path to the catalog URL), and be at most 512 characters; a single trailing slash is tolerated. When a `gateway` is configured the scheme must be `https` and the host must equal `gateway.hostname` (the port may differ); see [Validation Rules](#validation-rules). Without a gateway an `http://` value stays admissible for development and raises an admission warning, because every network call carries the caller's scoped Keystone token to this URL. When empty and `gateway` is set, the reconciler derives `https://{gateway.hostname}` (the default-443 form); set it explicitly when the externally reachable port differs (e.g. a kind host-port mapping like `:8443`). |
 | `databaseCredentialsMode` | `string` (`Static` \| `Dynamic`) | No | `""` (inherits `spec.infrastructure.database.credentialsMode`) | Per-service override of the ControlPlane-wide credentials mode for the managed **shared** database, so a staged migration can run Neutron on one mode while another service stays on the other. Empty (the default) **inherits** the shared mode, and is not materialized by the defaulting webhook, so "inherit" stays distinguishable from an explicit override. A `Dynamic` override is **rejected** when Neutron declares a [dedicated](#neutrondedicatedbackingservicesspec) database (dedicated is `Static`-only; set `dedicatedBackingServices.database.credentialsMode` instead, see [Credential modes](#credential-modes)) and when the shared database is **brownfield** (`clusterRef` unset); `Static` is always admitted. |
-| `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for the network service. Merged **key by key** with `spec.globalExtraConfig` (this per-service value winning per key) and the merged result projected onto the Neutron child's `spec.extraConfig`, which carries the `neutron.conf` and `ml2_conf.ini` sections alike. Admission runs shape, operator-owned-key, and option-catalog checks on the merged block; the always-rejected owned keys are the two `[ovn]` connection strings, the six `[ovn]` client-certificate and CA paths, `[DEFAULT] transport_url`, `auth_strategy` and `api_paste_config`, `[database] connection`, `[keystone_authtoken] password`, `[nova] password`, `[securitygroup] enable_security_group`, and the two `[bgp]` VRF ids `main_router_vrf_id` and `chassis_router_vrf_id`, which `bgp` owns. An update that carries `[nova] password` over unchanged is admitted with a warning. See [ExtraConfig admission checks](#extraconfig-admission-checks). |
+| `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for the network service. Merged **key by key** with `spec.globalExtraConfig` (this per-service value winning per key) and the merged result projected onto the Neutron child's `spec.extraConfig`, which carries the `neutron.conf` and `ml2_conf.ini` sections alike. Admission runs shape, operator-owned-key, and option-catalog checks on the merged block; the always-rejected owned keys are the two `[ovn]` connection strings, the six `[ovn]` client-certificate and CA paths, `[DEFAULT] transport_url`, `auth_strategy` and `api_paste_config`, `[database] connection`, `[keystone_authtoken] password`, `[nova] password`, `[securitygroup] enable_security_group`, and the two `[bgp]` VRF ids `main_router_vrf_id` and `chassis_router_vrf_id`, which `bgp` owns. An update that carries `[nova] password` over unchanged is admitted with a warning. A section that a service plugin registers is admitted when `servicePlugins[].configSections` lists it. See [ExtraConfig admission checks](#extraconfig-admission-checks). |
 | `ovn` | [`NeutronOVNSpec`](#neutronovnspec) | Yes | — | Names the OVN control plane the projected Neutron programs. Required: the ML2/OVN mechanism driver has no logical network model to write to without one, so a Neutron with no central to address would park unready for as long as it exists. |
 | `bgp` | [`*NeutronBGPSpec`](../neutron/neutron-crd.md#neutronbgpspec) | No | `nil` (no ovn-bgp plugin) | Attaches the network service to the BGP fabric: projected onto the Neutron child's [`spec.bgp`](../neutron/neutron-crd.md#neutronbgpspec), which switches on the `ovn-bgp` service plugin. Admitted only on `spec.openStackRelease` 2026.2 or later, only with both `mtu` fields, and only with two different VRF ids, the rules the Neutron webhook applies to the child. Removing the block takes `spec.bgp` off the child, whose operator then removes the Northbound rows the plugin created. The `NeutronMetadataAgent` and `OVNChassis` that complete the attachment are not projected. |
 | `mtu` | [`*NeutronMTUSpec`](../neutron/neutron-crd.md#neutronmtuspec) | No | `nil` (neutron's own defaults) | The MTU of the physical networks and of the node network, projected onto the Neutron child's [`spec.mtu`](../neutron/neutron-crd.md#neutronmtuspec), which renders `[DEFAULT] global_physnet_mtu` and `[ml2] path_mtu`. Independent of `bgp`. Removing the block takes `spec.mtu` off the child. |
+| `servicePlugins` | [`[]NeutronServicePluginSpec`](../neutron/neutron-crd.md#neutronservicepluginspec) | No | `nil` (the operator's own plugins alone) | Service plugins neutron loads beside the operator's own, projected with their order onto the Neutron child's [`spec.servicePlugins`](../neutron/neutron-crd.md#neutronservicepluginspec). Each entry holds the `name` of a plugin that `image` carries and the `configSections` it registers; the options of the plugin are set in `extraConfig`, which is no place for a password or a token of the plugin (see [NeutronServicePluginSpec](../neutron/neutron-crd.md#neutronservicepluginspec)). The names `ovn-router`, `ovn-bgp`, `router` and `conntrack_helper` are refused. Removing the list takes it off the child. The Neutron CRD on the cluster has to carry `spec.servicePlugins` before a ControlPlane sets this field, because the API server drops the list from the child otherwise. |
 | `dedicatedBackingServices` | [`*NeutronDedicatedBackingServicesSpec`](#neutrondedicatedbackingservicesspec) | No | `nil` (shares the ControlPlane-wide instances) | Opts Neutron **out** of the shared `spec.infrastructure` instances and gives it a `database` and/or `cache` of its own. Neutron consumes both classes, so it can take either or both dedicated; a declared block must name at least one. |
 | `namespace` | [`*ServiceNamespaceSpec`](#service-namespaces) | No | `nil` (placed in the ControlPlane's namespace) | Places the Neutron service, and the database, cache, secret store, and credential material that follow it, in a namespace of its own. Create-only: the validating webhook freezes the block after creation. See [Service Namespaces](#service-namespaces). |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | No | `nil` (the local cluster the operator runs on) | Places the Neutron service, and the database, cache, secret store, and credential material that follow it, on a registered target cluster. The projected `Neutron` CR stays on the management cluster and carries the ref verbatim. Requires a `namespace` block of its own, plus a `publicEndpoint` or a `gateway` so the network catalog advertises an address other clusters resolve (webhook). Create-only: the validating webhook freezes the ref after creation. See [ControlPlane placement](../target-clusters.md#controlplane-placement). |
@@ -3676,6 +3678,9 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.services.{keystone,horizon,glance,placement,barbican,neutron,cinder,nova}.targetClusterRef.name` | MinLength 1; Pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` — a DNS-1123 subdomain, from the shared `commonv1.TargetClusterRefSpec` markers, so a name no registration Secret could carry is refused before the resolver ever sees it |
 | `spec.services.neutron.bgp.mainRouterVRFID`, `.chassisRouterVRFID` | Minimum 1; Maximum 4294967295; schema defaults `42` and `10` (copied from the Neutron CRD) |
 | `spec.services.neutron.mtu.physicalNetwork`, `.nodeNetwork` | Minimum 68; Maximum 65535 (copied from the Neutron CRD) |
+| `spec.services.neutron.servicePlugins` | MaxItems 32; map list keyed on `name`, so a name appears once (copied from the Neutron CRD) |
+| `spec.services.neutron.servicePlugins[].name` | MaxLength 255; Pattern `^[A-Za-z0-9_][A-Za-z0-9_.-]*$` (copied from the Neutron CRD) |
+| `spec.services.neutron.servicePlugins[].configSections` | MaxItems 32; set list, so a section appears once per entry; items MaxLength 255 and Pattern `^[A-Za-z0-9_][A-Za-z0-9_.:-]*$` (copied from the Neutron CRD) |
 | `spec.korc.adminCredential.applicationCredential.accessRules[].method` | Enum: `CONNECT`, `DELETE`, `GET`, `HEAD`, `OPTIONS`, `PATCH`, `POST`, `PUT`, `TRACE` |
 | `spec.korc.adminCredential.applicationCredential.accessRules[].path` | Pattern `^/` |
 | `spec.korc.adminCredential.bootstrapResources[].kind` | Enum: `Project`, `Role` |
@@ -3856,6 +3861,7 @@ short-circuit on the first error.
 | Neutron BGP release floor | `spec.services.neutron.bgp` | `field.Forbidden` | The block is set while `spec.openStackRelease` is below `2026.2`: "the ovn-bgp service plugin and agent extension exist from OpenStack 2026.2 on; spec.openStackRelease is \<release\>". The Neutron webhook applies the same rule to the projected `spec.bgp` (`neutronv1alpha1.ValidateBGP`). **Webhook-only.** |
 | Neutron BGP needs both MTUs | `spec.services.neutron.mtu.physicalNetwork`, `.nodeNetwork` | `field.Required` | The `bgp` block is set while an `mtu` field is unset: "spec.services.neutron.bgp needs the MTU of the provider network, which the fabric contract fixes" and "spec.services.neutron.bgp needs the MTU of the node network; unset, neutron sizes the Geneve networks from the provider network's MTU". **Webhook-only.** |
 | Neutron BGP VRF ids differ | `spec.services.neutron.bgp.chassisRouterVRFID` | `field.Invalid` | The two ids are equal, compared with the defaults `42` and `10` resolved: "must differ from mainRouterVRFID: one VRF cannot both announce the provider routes and learn the leaf defaults". **Webhook-only.** |
+| Neutron service plugin names | `spec.services.neutron.servicePlugins[].name` | `field.Forbidden` | The name is `ovn-router` ("the operator always loads the OVN router; remove the entry"), `ovn-bgp` ("set spec.services.neutron.bgp to load the ovn-bgp plugin: it needs the VRF ids, and its removal needs the cleanup the operator runs"), `router` ("the plugin takes the place of the OVN router and needs L3 agents, which this deployment does not run") or `conntrack_helper` ("the plugin makes neutron load the router plugin, which takes the place of the OVN router and needs L3 agents, which this deployment does not run"). The Neutron webhook applies the same rule to the projected `spec.servicePlugins` (`neutronv1alpha1.ValidateServicePlugins`). **Webhook-only.** |
 | Projected Neutron name bound | `metadata.name` | `field.Invalid` | The projected child `{controlplane.Name}-neutron` would exceed the 40-character `metadata.name` cap the Neutron CRD enforces, so a 33-character ControlPlane name is rejected ("would be 41 characters") and a 32-character one is accepted. Runs on create and on the update that newly declares `services.neutron`: the ControlPlane name is immutable, so on a routine update the rule could only fire against a CR a pre-upgrade operator already admitted, including the finalizer-removal update that completes its deletion. **Webhook-only.** |
 | Cinder needs the shared bus | `spec.infrastructure.messaging` | `field.Required` | `services.cinder` is set while `spec.infrastructure` carries no `messaging` block: "is required when services.cinder is set: the Cinder CRD requires spec.messaging, and the ControlPlane derives the child's transport URL from the shared bus". Reported by the same `validateMessagingConsumers` as the Neutron rule above, once per declared consumer. **Cross-field, webhook-only.** |
 | Cinder declares a volume backend | `spec.services.cinder.backends` | `field.Required` | No backend is declared. Mirrors the `MinItems=1` marker: a Cinder with no backend accepts a volume request and leaves it in error. |
@@ -4012,7 +4018,8 @@ Two families run, with different gating:
   no update to remove it through. A new or changed value is still rejected.
 - **Option catalog** — on every create, and on update **only when a catalog input
   changed**: either INI block, `spec.openStackRelease`, `services.keystone.image`,
-  or a newly-declared service. So a stored CR whose `extraConfig` went
+  the set of sections `services.neutron.servicePlugins` declares, or a
+  newly-declared service. So a stored CR whose `extraConfig` went
   stale-invalid against a regenerated catalog is not rejected by an unrelated edit
   such as a replicas bump. The merged block of each declared INI service is
   validated against that service's per-release option catalog embedded in the
@@ -4020,17 +4027,30 @@ Two families run, with different gating:
   the image override is set, otherwise `spec.openStackRelease`; Glance's from
   `spec.openStackRelease`). An unknown section or option is rejected with the
   section and key named; a deprecated-but-accepted option is admitted with a
-  warning naming its replacement. Plugin-registered sections are rejected as
-  unknown, because the ControlPlane has no `plugins` field and never sets
-  `spec.plugins` on a child; configure plugin sections on the service CR directly.
+  warning naming its replacement. A section a Neutron service plugin registers is
+  admitted once `services.neutron.servicePlugins[].configSections` lists it.
+  Plugin-registered sections of the other services are rejected as unknown,
+  because the ControlPlane has no `plugins` field and never sets `spec.plugins` on
+  a child; configure those sections on the service CR directly.
   The check **fails open** with exactly one warning per service (and no error)
   when no catalog resolves: an image without a tag, an unparseable tag, or a
-  release the operator build ships no catalog for.
+  release the operator build ships no catalog for. For Neutron the shape check
+  of the option names, described below, still applies.
 
-The network service's catalog is resolved from `spec.openStackRelease` alone and
-exempts no sections: it is the flat union of the `neutron.conf`, `ml2_conf.ini`,
-and `neutron_ovn_metadata_agent.ini` generator files, so it already enumerates
-every section the child configures and the exemptions stay keys-only. Neutron's
+The network service's catalog is resolved from `spec.openStackRelease` alone. It
+is the flat union of the `neutron.conf`, `ml2_conf.ini`, and
+`neutron_ovn_metadata_agent.ini` generator files, so it lists every section
+neutron registers itself. The check skips the sections
+`services.neutron.servicePlugins[].configSections` lists and refuses any other
+unknown one with "no such section in the neutron \<release\> option catalog (a
+section a service plugin registers must be listed in
+spec.services.neutron.servicePlugins[].configSections)". Set the options of a
+plugin in `services.neutron.extraConfig`: `spec.globalExtraConfig` reaches every
+declared INI service, and the check of each other service refuses the section.
+The ownership check covers a declared section too, and an option name there has
+to match `^[A-Za-z0-9_][A-Za-z0-9_.-]*$` in either block. When no catalog
+resolves for Neutron, the option names in every section of both blocks have to
+match it (`neutronv1alpha1.ValidateUncheckedOptionNames`). Neutron's
 always-rejected owned keys are the two `[ovn]` connection strings
 (`ovn_nb_connection`, `ovn_sb_connection`), the six `[ovn]` client-certificate and
 CA paths (`ovn_nb_private_key`, `ovn_nb_certificate`, `ovn_nb_ca_cert` and their
@@ -4048,7 +4068,7 @@ carries them, and an id outside the VRF lists of the `OVNChassis` announces
 nothing.
 
 The block-storage service's catalog is resolved from `spec.openStackRelease` and
-exempts no sections either: it is the flat union of the `cinder.conf` generator
+exempts no sections: it is the flat union of the `cinder.conf` generator
 files, so the exemptions are keys-only. A section named after a declared backend
 is therefore reported as unknown, which is what the Cinder child's own catalog
 check does with it too. Cinder's always-rejected owned keys are
