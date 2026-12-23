@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# services.keystone.targetClusterRef in External mode violates the CEL rule: no
-# Keystone workload is deployed, so there is nothing to place on another cluster.
+# services.keystone.targetClusterRef in External mode violates the CEL rule: without
+# services.keystone.adoption no Keystone workload runs there or ever will.
 # The rest of the CR is the minimal External sketch, so the ref is the only
 # violation.
 apiVersion: c5c3.io/v1alpha1

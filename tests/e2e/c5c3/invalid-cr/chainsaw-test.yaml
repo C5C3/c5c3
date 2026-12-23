@@ -286,13 +286,15 @@ spec:
             (contains($error, 'dedicatedBackingServices.cache.clusterRef.name')): true
             (contains($error, 'Duplicate')): true
     # A namespace assignment in External mode is rejected by the CEL rule: no
-    # Keystone workload is deployed, so there is nothing to place.
+    # adoption is declared, so no Keystone workload runs there or ever will.
     - apply:
         file: 42-namespace-in-external-mode.yaml
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'services.keystone.namespace')): true
+            (contains($error, 'services.keystone.namespace is forbidden when services.keystone.mode is External unless services.keystone.adoption is set')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
     # Two services co-located in one namespace must agree on its lifecycle: they
     # share that namespace's backing services and its tenant store, so one
     # declaration must not have the teardown delete what the other declared
@@ -1111,15 +1113,16 @@ spec:
             ($error != null): true
             (contains($error, 'spec.region')): true
             (contains($error, 'should match')): true
-    # A target cluster on an External-mode keystone is rejected by the CEL rule,
-    # like every other managed-only field: no Keystone workload is deployed, so
-    # there is nothing to place.
+    # A target cluster on an External-mode keystone is rejected by the CEL rule:
+    # no adoption is declared, so no Keystone workload runs there or ever will.
     - apply:
         file: 79-target-cluster-in-external-mode.yaml
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'services.keystone.targetClusterRef is forbidden when services.keystone.mode is External')): true
+            (contains($error, 'services.keystone.targetClusterRef is forbidden when services.keystone.mode is External unless services.keystone.adoption is set')): true
+            (contains($error, 'admission webhook')): false
+            (contains($error, 'vcontrolplane.kb.io')): false
     # An empty targetClusterRef.name is rejected by the shared TargetClusterRefSpec
     # MinLength marker, which answers before the webhook mirror in
     # validation.TargetClusterRef does: a ref that names no cluster resolves nowhere.
@@ -1630,26 +1633,16 @@ spec:
             ($error != null): true
             (contains($error, 'spec.infrastructure.messaging')): true
             (contains($error, 'Keystone consumes no message bus')): true
-  # services.keystone.namespace beside an adoption must be rejected (CEL).
-  - try:
-    - apply:
-        file: 182-adoption-keystone-namespace.yaml
-        expect:
-        - check:
-            ($error != null): true
-            (contains($error, 'an adopted Keystone runs in the namespace and on the cluster of its ControlPlane')): true
-            (contains($error, 'admission webhook')): false
-            (contains($error, 'vcontrolplane.kb.io')): false
-  # services.keystone.targetClusterRef beside an adoption must be rejected (CEL).
+  # services.keystone.targetClusterRef beside an External-mode adoption without a
+  # namespace must be rejected (webhook).
   - try:
     - apply:
         file: 183-adoption-keystone-targetclusterref.yaml
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'an adopted Keystone runs in the namespace and on the cluster of its ControlPlane')): true
-            (contains($error, 'admission webhook')): false
-            (contains($error, 'vcontrolplane.kb.io')): false
+            (contains($error, 'spec.services.keystone.namespace')): true
+            (contains($error, 'is required when targetClusterRef is set')): true
   # services.keystone.dedicatedBackingServices beside an adoption must be
   # rejected (CEL).
   - try:
@@ -1658,7 +1651,7 @@ spec:
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'an adopted Keystone runs in the namespace and on the cluster of its ControlPlane')): true
+            (contains($error, 'services.keystone.dedicatedBackingServices cannot be combined with services.keystone.adoption')): true
             (contains($error, 'admission webhook')): false
             (contains($error, 'vcontrolplane.kb.io')): false
   # adoption.keyRotation Released in External mode must be rejected (CEL).
@@ -2089,6 +2082,14 @@ spec:
     # AdoptionReady never turns True.
     - apply:
         file: 196-transition-base-external-adoption.yaml
+    # A placement added while the mode stays External is rejected (webhook).
+    - apply:
+        file: 182-adoption-keystone-namespace.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.namespace')): true
+            (contains($error, 'the placement of an adopted Keystone is declared together with services.keystone.adoption and cannot change while it is set')): true
     # The switch to Managed with nothing else changed is rejected: no attach
     # check has validated the base's generation (webhook).
     - apply:

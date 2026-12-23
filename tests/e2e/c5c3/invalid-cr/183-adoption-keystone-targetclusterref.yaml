@@ -2,10 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# services.keystone.targetClusterRef beside an adoption violates the CEL rule:
-# the adopted Keystone runs on the ControlPlane's cluster, beside the existing
-# database it took over. The fixture is Managed so this rule is the only one
-# the schema reports.
+# services.keystone.targetClusterRef beside an External-mode adoption without a
+# services.keystone.namespace is rejected by the webhook: the ControlPlane's own
+# namespace stays on the management cluster, so a Keystone on a target cluster
+# needs a namespace of its own.
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
 metadata:
@@ -24,7 +24,9 @@ spec:
       - mc:11211
   services:
     keystone:
-      mode: Managed
+      mode: External
+      external:
+        authURL: https://keystone.example.com/v3
       adoption:
         installedRelease: "2026.1"
         fernetKeysSecretRef:

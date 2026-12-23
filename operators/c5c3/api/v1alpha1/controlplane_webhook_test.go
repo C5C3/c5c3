@@ -3575,8 +3575,8 @@ func TestValidateCreate_RejectsNamespaceLifecycleConflict(t *testing.T) {
 }
 
 // TestValidateCreate_RejectsNamespaceInExternalMode verifies the webhook mirror
-// of the External-mode CEL forbid rule: no Keystone workload is deployed, so
-// there is nothing to place.
+// of the External-mode CEL forbid rule: without services.keystone.adoption no
+// Keystone workload runs or will run, so there is nothing to place.
 func TestValidateCreate_RejectsNamespaceInExternalMode(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}
@@ -3590,8 +3590,8 @@ func TestValidateCreate_RejectsNamespaceInExternalMode(t *testing.T) {
 
 	_, err := w.ValidateCreate(context.Background(), cp)
 	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("services.keystone.namespace"))
-	g.Expect(err.Error()).To(ContainSubstring("there is nothing to place"))
+	g.Expect(err.Error()).To(ContainSubstring("spec.services.keystone.namespace"))
+	g.Expect(err.Error()).To(ContainSubstring(externalNamespaceMessage))
 }
 
 // TestValidateCreate_RejectsNamespaceClaimedByOtherControlPlane pins the
@@ -7779,8 +7779,8 @@ func TestKeystoneCABundleSecretRef(t *testing.T) {
 }
 
 // TestValidateCreate_RejectsTargetClusterRefInExternalMode verifies the webhook
-// mirror of the External-mode CEL forbid rule: no Keystone workload is deployed,
-// so there is nothing to place.
+// mirror of the External-mode CEL forbid rule: without services.keystone.adoption
+// no Keystone workload runs or will run, so there is nothing to place.
 func TestValidateCreate_RejectsTargetClusterRefInExternalMode(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}
@@ -7789,8 +7789,8 @@ func TestValidateCreate_RejectsTargetClusterRefInExternalMode(t *testing.T) {
 
 	_, err := w.ValidateCreate(context.Background(), cp)
 	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("services.keystone.targetClusterRef"))
-	g.Expect(err.Error()).To(ContainSubstring("there is nothing to place"))
+	g.Expect(err.Error()).To(ContainSubstring("spec.services.keystone.targetClusterRef"))
+	g.Expect(err.Error()).To(ContainSubstring(externalTargetClusterMessage))
 	// The placement prerequisites stay out of the External matrix: demanding the
 	// namespace and the publicEndpoint that the same response forbids would leave
 	// the operator no shape to write.

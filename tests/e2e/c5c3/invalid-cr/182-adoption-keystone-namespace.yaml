@@ -2,14 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# services.keystone.namespace beside an adoption violates the CEL rule: the
-# adopted Keystone runs in the ControlPlane's namespace, where the import
-# Secrets and the takeover artifacts live. The fixture is Managed so this rule
-# is the only one the schema reports.
+# UPDATE adding services.keystone.namespace to the accepted base while it stays
+# in External mode is rejected by the webhook: an adoption declares its placement
+# in the update that adds it, and cannot change it afterwards.
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
 metadata:
-  name: cp-adoption-namespace
+  name: cp-transition-j
 spec:
   openStackRelease: "2026.1"
   infrastructure:
@@ -24,7 +23,9 @@ spec:
       - mc:11211
   services:
     keystone:
-      mode: Managed
+      mode: External
+      external:
+        authURL: https://keystone.example.com/v3
       adoption:
         installedRelease: "2026.1"
         fernetKeysSecretRef:

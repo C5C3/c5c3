@@ -132,7 +132,7 @@ func TestIntegration_CRD_CELOnly_CRDsInstalled(t *testing.T) {
 // External mode and only allowed there, and every managed-only knob is
 // forbidden beside it.
 //
-// Rules: controlplane_types.go:411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424
+// Rules: controlplane_types.go:449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459, 460, 461, 462
 func TestIntegration_CRD_CELOnly_ControlPlaneKeystoneExternalMode(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	c, ctx, _ := setupEnvTestNoWebhook(t)
@@ -204,7 +204,7 @@ func TestIntegration_CRD_CELOnly_ControlPlaneKeystoneExternalMode(t *testing.T) 
 		{
 			name:    "namespace",
 			mutate:  func(k *ServiceKeystoneSpec) { k.Namespace = &ServiceNamespaceSpec{Name: "keystone"} },
-			wantSub: "services.keystone.namespace is forbidden when services.keystone.mode is External",
+			wantSub: externalNamespaceMessage,
 		},
 		{
 			name:    "database-credentials-mode",
@@ -221,7 +221,7 @@ func TestIntegration_CRD_CELOnly_ControlPlaneKeystoneExternalMode(t *testing.T) 
 		{
 			name:    "target-cluster-ref",
 			mutate:  func(k *ServiceKeystoneSpec) { k.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge-1"} },
-			wantSub: "services.keystone.targetClusterRef is forbidden when services.keystone.mode is External",
+			wantSub: externalTargetClusterMessage,
 		},
 		{
 			name:    "ca-bundle-secret-ref",
@@ -340,8 +340,9 @@ func TestIntegration_CRD_CELOnly_KeystoneDatabaseMove(t *testing.T) {
 // create (an adoption starts in External mode), so the Managed bases below
 // reach the API server only because no webhook is installed.
 //
-// Rules: controlplane_types.go:294, 469, 470, 471, 472, 473, 474, 475, 476,
-// 477, 478, 479, 480, 481, 958, 959, 960, and the adoption field markers
+// Rules: controlplane_types.go:294, 458, 461, 469, 470, 471, 472, 473, 474,
+// 475, 476, 477, 478, 479, 480, 481, 967, 968, 969, and the adoption field
+// markers
 func TestIntegration_CRD_CELOnly_KeystoneAdoption(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	c, ctx, _ := setupEnvTestNoWebhook(t)
@@ -373,16 +374,62 @@ func TestIntegration_CRD_CELOnly_KeystoneAdoption(t *testing.T) {
 				},
 			},
 			{
-				name:    "namespace",
-				base:    managed,
-				mutate:  func(k *ServiceKeystoneSpec) { k.Namespace = &ServiceNamespaceSpec{Name: "identity"} },
-				wantSub: "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane",
+				name:   "managed-namespace",
+				base:   managed,
+				mutate: func(k *ServiceKeystoneSpec) { k.Namespace = &ServiceNamespaceSpec{Name: "identity"} },
 			},
 			{
-				name:    "target-cluster-ref",
-				base:    managed,
-				mutate:  func(k *ServiceKeystoneSpec) { k.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge-1"} },
-				wantSub: "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane",
+				name:   "managed-target-cluster-ref",
+				base:   managed,
+				mutate: func(k *ServiceKeystoneSpec) { k.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge-1"} },
+			},
+			{
+				name:   "external-namespace",
+				base:   external,
+				mutate: func(k *ServiceKeystoneSpec) { k.Namespace = &ServiceNamespaceSpec{Name: "identity"} },
+			},
+			{
+				name:   "external-target-cluster-ref",
+				base:   external,
+				mutate: func(k *ServiceKeystoneSpec) { k.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge-1"} },
+			},
+			{
+				name: "external-namespace-without-adoption",
+				base: external,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.Adoption = nil
+					k.Namespace = &ServiceNamespaceSpec{Name: "identity"}
+				},
+				wantSub: externalNamespaceMessage,
+			},
+			{
+				name: "external-target-cluster-ref-without-adoption",
+				base: external,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.Adoption = nil
+					k.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge-1"}
+				},
+				wantSub: externalTargetClusterMessage,
+			},
+			{
+				name: "managed-dedicated-backing-services",
+				base: managed,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.DedicatedBackingServices = &KeystoneDedicatedBackingServicesSpec{
+						Cache: &commonv1.CacheSpec{Backend: DefaultCacheBackend, Servers: []string{"mc:11211"}},
+					}
+				},
+				wantSub: adoptionDedicatedBackingServicesMessage,
+			},
+			{
+				name: "external-dedicated-backing-services",
+				base: external,
+				mutate: func(k *ServiceKeystoneSpec) {
+					k.DedicatedBackingServices = &KeystoneDedicatedBackingServicesSpec{
+						Cache: &commonv1.CacheSpec{Backend: DefaultCacheBackend, Servers: []string{"mc:11211"}},
+					}
+				},
+				wantSub: adoptionDedicatedBackingServicesMessage,
 			},
 			{
 				name:    "external-released",

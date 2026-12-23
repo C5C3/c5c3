@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -42,6 +43,16 @@ func adoptingExternalControlPlane(t *testing.T) *ControlPlane {
 	if err := (&ControlPlaneWebhook{}).Default(context.Background(), cp); err != nil {
 		t.Fatalf("defaulting the adopting ControlPlane: %v", err)
 	}
+	return cp
+}
+
+// placedAdoption returns cp with its Keystone placed in the Managed namespace
+// openstack-identity on the target cluster edge.
+func placedAdoption(cp *ControlPlane) *ControlPlane {
+	cp.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{
+		Name: "openstack-identity", Lifecycle: ServiceNamespaceLifecycleManaged,
+	}
+	cp.Spec.Services.Keystone.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge"}
 	return cp
 }
 
@@ -171,18 +182,44 @@ func TestValidateCreate_KeystoneAdoptionRejections(t *testing.T) {
 			wantSub: []string{"spec.infrastructure.database.tls", "the attach check connects with the DSN alone"},
 		},
 		{
-			name: "namespace",
+			name: "namespace without the adoption",
 			mutate: func(cp *ControlPlane) {
+				cp.Spec.Services.Keystone.Adoption = nil
+				cp.Spec.Infrastructure = nil
 				cp.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{Name: "identity"}
 			},
-			wantSub: []string{"spec.services.keystone.namespace", adoptionPlacementMessage},
+			wantSub: []string{"spec.services.keystone.namespace", externalNamespaceMessage},
 		},
 		{
-			name: "targetClusterRef",
+			name: "targetClusterRef without the adoption",
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Services.Keystone.Adoption = nil
+				cp.Spec.Infrastructure = nil
+				cp.Spec.Services.Keystone.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "workload"}
+			},
+			wantSub: []string{"spec.services.keystone.targetClusterRef", externalTargetClusterMessage},
+		},
+		{
+			name: "targetClusterRef without a namespace",
 			mutate: func(cp *ControlPlane) {
 				cp.Spec.Services.Keystone.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "workload"}
 			},
-			wantSub: []string{"spec.services.keystone.targetClusterRef", adoptionPlacementMessage},
+			wantSub: []string{"spec.services.keystone.namespace", "is required when targetClusterRef is set"},
+		},
+		{
+			name: "targetClusterRef with an empty name",
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{Name: "identity"}
+				cp.Spec.Services.Keystone.TargetClusterRef = &commonv1.TargetClusterRefSpec{}
+			},
+			wantSub: []string{"spec.services.keystone.targetClusterRef.name", "target cluster name must be set"},
+		},
+		{
+			name: "namespace that names the ControlPlane's own",
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{Name: cp.Namespace}
+			},
+			wantSub: []string{"spec.services.keystone.namespace.name", "must differ from the ControlPlane's own namespace"},
 		},
 		{
 			name: "dedicatedBackingServices",
@@ -191,7 +228,9 @@ func TestValidateCreate_KeystoneAdoptionRejections(t *testing.T) {
 					Cache: &commonv1.CacheSpec{Servers: []string{"mc:11211"}},
 				}
 			},
-			wantSub: []string{"spec.services.keystone.dedicatedBackingServices", adoptionPlacementMessage},
+			wantSub: []string{
+				"spec.services.keystone.dedicatedBackingServices", adoptionDedicatedBackingServicesMessage,
+			},
 		},
 		{
 			name: "keyRotation Released in External mode",
@@ -295,6 +334,20 @@ func TestValidateCreate_KeystoneAdoptionAccepted(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "a namespace",
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{
+					Name: "openstack-identity", Lifecycle: ServiceNamespaceLifecycleExternal,
+				}
+			},
+		},
+		{
+			// The publication rules stay out of External mode, which forbids
+			// publicEndpoint and gateway.
+			name:   "a namespace on a target cluster",
+			mutate: func(cp *ControlPlane) { placedAdoption(cp) },
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -352,13 +405,27 @@ func TestValidate_ManagedAdoptionRules(t *testing.T) {
 			"must equal services.keystone.adoption.installedRelease \"2026.1\"")))
 	})
 
-	t.Run("placement", func(t *testing.T) {
+	t.Run("dedicated backing services", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := adoptingManagedControlPlane(t)
-		cp.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{Name: "identity", Lifecycle: ServiceNamespaceLifecycleManaged}
+		cp.Spec.Services.Keystone.DedicatedBackingServices = &KeystoneDedicatedBackingServicesSpec{
+			Cache: &commonv1.CacheSpec{Servers: []string{"mc:11211"}},
+		}
 
 		errs := w.validate(cp)
-		g.Expect(errs.ToAggregate()).To(MatchError(ContainSubstring(adoptionPlacementMessage)))
+		g.Expect(errs.ToAggregate()).To(MatchError(ContainSubstring(adoptionDedicatedBackingServicesMessage)))
+	})
+
+	t.Run("placement on a target cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := placedAdoption(adoptingManagedControlPlane(t))
+
+		errs := w.validate(cp)
+		g.Expect(errs.ToAggregate()).To(MatchError(ContainSubstring(
+			"one of publicEndpoint or gateway is required when targetClusterRef is set")))
+
+		cp.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"
+		g.Expect(w.validate(cp)).To(BeEmpty())
 	})
 
 	t.Run("image and a new release after the release of key rotation", func(t *testing.T) {
@@ -385,9 +452,167 @@ func TestValidate_ManagedAdoptionRules(t *testing.T) {
 	})
 }
 
+// TestValidate_AdoptionNamespaceClaims covers the tenant-key invariant for the
+// namespace of an External-mode adoption, on the create and on the update that
+// adds the adoption: it belongs to at most one ControlPlane, and it is not the
+// ControlPlane's own.
+func TestValidate_AdoptionNamespaceClaims(t *testing.T) {
+	other := func(ns string) *ControlPlane {
+		cp := adoptingExternalControlPlane(t)
+		cp.Name = "other"
+		cp.Namespace = ns
+		return cp
+	}
+	claiming := other("other-ns")
+	claiming.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{
+		Name: "openstack-identity", Lifecycle: ServiceNamespaceLifecycleExternal,
+	}
+	plain := externalControlPlane()
+	plain.Name, plain.Namespace = "takeover", "openstack"
+
+	for _, tc := range []struct {
+		name      string
+		namespace string // empty: openstack-identity
+		incumbent *ControlPlane
+		wantSub   string // empty: the object must be admitted
+	}{
+		{
+			name:      "the ControlPlane's own",
+			namespace: "openstack",
+			incumbent: other("other-ns"),
+			wantSub:   "must differ from the ControlPlane's own namespace",
+		},
+		{
+			name:      "another ControlPlane lives in it",
+			incumbent: other("openstack-identity"),
+			wantSub:   `namespace "openstack-identity" is already occupied by ControlPlane "other"`,
+		},
+		{
+			name:      "another adoption claims it",
+			incumbent: claiming,
+			wantSub:   `namespace "openstack-identity" is already occupied by ControlPlane "other"`,
+		},
+		{name: "nobody claims it", incumbent: other("other-ns")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &ControlPlaneWebhook{
+				Client: fake.NewClientBuilder().WithScheme(webhookScheme(t)).WithObjects(tc.incumbent).Build(),
+			}
+			cp := placedAdoption(adoptingExternalControlPlane(t))
+			if tc.namespace != "" {
+				cp.Spec.Services.Keystone.Namespace.Name = tc.namespace
+			}
+			g.Expect(w.Default(context.Background(), plain)).To(Succeed())
+
+			_, createErr := w.ValidateCreate(context.Background(), cp)
+			_, updateErr := w.ValidateUpdate(context.Background(), plain, cp)
+			for _, err := range []error{createErr, updateErr} {
+				if tc.wantSub == "" {
+					g.Expect(err).NotTo(HaveOccurred())
+					continue
+				}
+				g.Expect(err).To(MatchError(And(
+					ContainSubstring("spec.services.keystone.namespace.name"), ContainSubstring(tc.wantSub))))
+			}
+		})
+	}
+}
+
+// TestValidateUpdate_AdoptionPlacementFrozen holds the placement of an
+// External-mode adoption still: every update that keeps the adoption and
+// changes the namespace block or the target cluster is rejected with the
+// message that names the way out.
+func TestValidateUpdate_AdoptionPlacementFrozen(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	const nsPath = "spec.services.keystone.namespace"
+	const refPath = "spec.services.keystone.targetClusterRef"
+	inNamespace := func(cp *ControlPlane) {
+		placedAdoption(cp)
+		cp.Spec.Services.Keystone.TargetClusterRef = nil
+	}
+	onCluster := func(cp *ControlPlane) { placedAdoption(cp) }
+
+	for _, tc := range []struct {
+		name     string
+		before   func(cp *ControlPlane)
+		mutate   func(k *ServiceKeystoneSpec)
+		wantPath string // empty: the update must be admitted
+	}{
+		{
+			name:     "add a namespace",
+			mutate:   func(k *ServiceKeystoneSpec) { k.Namespace = &ServiceNamespaceSpec{Name: "openstack-identity"} },
+			wantPath: nsPath,
+		},
+		{
+			name:     "remove the namespace",
+			before:   inNamespace,
+			mutate:   func(k *ServiceKeystoneSpec) { k.Namespace = nil },
+			wantPath: nsPath,
+		},
+		{
+			name:     "rename the namespace",
+			before:   inNamespace,
+			mutate:   func(k *ServiceKeystoneSpec) { k.Namespace.Name = "identity-2" },
+			wantPath: nsPath + ".name",
+		},
+		{
+			name:     "change the lifecycle",
+			before:   inNamespace,
+			mutate:   func(k *ServiceKeystoneSpec) { k.Namespace.Lifecycle = ServiceNamespaceLifecycleExternal },
+			wantPath: nsPath + ".lifecycle",
+		},
+		{
+			name:     "add a target cluster",
+			before:   inNamespace,
+			mutate:   func(k *ServiceKeystoneSpec) { k.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: "edge"} },
+			wantPath: refPath,
+		},
+		{
+			name:     "remove the target cluster",
+			before:   onCluster,
+			mutate:   func(k *ServiceKeystoneSpec) { k.TargetClusterRef = nil },
+			wantPath: refPath,
+		},
+		{
+			name:     "rename the target cluster",
+			before:   onCluster,
+			mutate:   func(k *ServiceKeystoneSpec) { k.TargetClusterRef.Name = "edge-2" },
+			wantPath: refPath,
+		},
+		{
+			name:   "change the adoption and keep the placement",
+			before: onCluster,
+			mutate: func(k *ServiceKeystoneSpec) { k.Adoption.FernetKeysSecretRef.Name = "kolla-fernet-keys-2" },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := adoptingExternalControlPlane(t)
+			if tc.before != nil {
+				tc.before(old)
+			}
+			newCP := old.DeepCopy()
+			tc.mutate(newCP.Spec.Services.Keystone)
+
+			_, err := w.ValidateUpdate(context.Background(), old, newCP)
+			if tc.wantPath == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(MatchError(And(
+				ContainSubstring(tc.wantPath+": "), ContainSubstring(adoptionPlacementFrozenMessage))))
+			g.Expect(err.Error()).NotTo(ContainSubstring(serviceNamespaceTransitionMessage),
+				"the remedy of a live service does not apply before the switch")
+			g.Expect(err.Error()).NotTo(ContainSubstring("targetClusterRef is immutable"))
+		})
+	}
+}
+
 // TestValidateUpdate_AdoptionOnALiveExternalControlPlane admits adding, changing
 // and removing spec.infrastructure together with the adoption while old and new
-// object stay External: nothing consumes the coordinates yet.
+// object stay External: nothing consumes the coordinates yet. The placement is
+// added and removed in the same updates.
 func TestValidateUpdate_AdoptionOnALiveExternalControlPlane(t *testing.T) {
 	w := &ControlPlaneWebhook{}
 	plain := externalControlPlane()
@@ -408,6 +633,8 @@ func TestValidateUpdate_AdoptionOnALiveExternalControlPlane(t *testing.T) {
 		{"add", plain, adoptingExternalControlPlane(t)},
 		{"change", adoptingExternalControlPlane(t), changed},
 		{"remove", adoptingExternalControlPlane(t), plain},
+		{"add with a placement", plain, placedAdoption(adoptingExternalControlPlane(t))},
+		{"remove with the placement", placedAdoption(adoptingExternalControlPlane(t)), plain},
 	}
 	for _, step := range steps {
 		t.Run(step.name, func(t *testing.T) {
@@ -416,6 +643,16 @@ func TestValidateUpdate_AdoptionOnALiveExternalControlPlane(t *testing.T) {
 			g.Expect(err).NotTo(HaveOccurred())
 		})
 	}
+
+	t.Run("remove and keep the namespace", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		kept := plain.DeepCopy()
+		kept.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{
+			Name: "openstack-identity", Lifecycle: ServiceNamespaceLifecycleManaged,
+		}
+		_, err := w.ValidateUpdate(context.Background(), placedAdoption(adoptingExternalControlPlane(t)), kept)
+		g.Expect(err).To(MatchError(ContainSubstring(externalNamespaceMessage)))
+	})
 }
 
 func TestValidateUpdate_AdoptionFlipRejections(t *testing.T) {
@@ -520,14 +757,148 @@ func TestValidateUpdate_AdoptionFlipRejections(t *testing.T) {
 				"only the first failing gate is reported")
 		})
 	}
+
+	// The placement freezes answer on the fields themselves, so the switch
+	// reports no error on the mode.
+	placement := []struct {
+		name    string
+		mutate  func(k *ServiceKeystoneSpec)
+		wantSub string
+	}{
+		{
+			name:    "renamed namespace",
+			mutate:  func(k *ServiceKeystoneSpec) { k.Namespace.Name = "identity-2" },
+			wantSub: "spec.services.keystone.namespace.name",
+		},
+		{
+			name:    "renamed target cluster",
+			mutate:  func(k *ServiceKeystoneSpec) { k.TargetClusterRef.Name = "edge-2" },
+			wantSub: "spec.services.keystone.targetClusterRef.name",
+		},
+		{
+			name:    "changed lifecycle",
+			mutate:  func(k *ServiceKeystoneSpec) { k.Namespace.Lifecycle = ServiceNamespaceLifecycleExternal },
+			wantSub: "spec.services.keystone.namespace.lifecycle",
+		},
+		{
+			name:    "removed placement",
+			mutate:  func(k *ServiceKeystoneSpec) { k.Namespace, k.TargetClusterRef = nil, nil },
+			wantSub: serviceNamespaceTransitionMessage,
+		},
+		{
+			name:    "neither publicEndpoint nor gateway",
+			mutate:  func(k *ServiceKeystoneSpec) { k.PublicEndpoint = "" },
+			wantSub: "one of publicEndpoint or gateway is required when targetClusterRef is set",
+		},
+	}
+	for _, tc := range placement {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := placedAdoption(validated(t))
+			newCP := flippedToManaged(t, old)
+			newCP.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"
+			tc.mutate(newCP.Spec.Services.Keystone)
+
+			_, err := (&ControlPlaneWebhook{}).ValidateUpdate(context.Background(), old, newCP)
+			g.Expect(err).To(MatchError(ContainSubstring(tc.wantSub)))
+			g.Expect(err.Error()).NotTo(ContainSubstring("spec.services.keystone.mode:"))
+		})
+	}
+
+	// The attach check of an adoption without a placement ran in the
+	// ControlPlane's namespace, so the switch cannot add one.
+	t.Run("added namespace", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		old := validated(t)
+		newCP := flippedToManaged(t, old)
+		newCP.Spec.Services.Keystone.Namespace = &ServiceNamespaceSpec{
+			Name: "openstack-identity", Lifecycle: ServiceNamespaceLifecycleManaged,
+		}
+
+		_, err := (&ControlPlaneWebhook{}).ValidateUpdate(context.Background(), old, newCP)
+		g.Expect(err).To(MatchError(And(
+			ContainSubstring("spec.services.keystone.namespace"),
+			ContainSubstring(serviceNamespaceTransitionMessage),
+		)))
+		g.Expect(err.Error()).NotTo(ContainSubstring("spec.services.keystone.mode:"))
+	})
+}
+
+// TestValidate_WarnsAboutPlaintextAdoptionDatabase pins when admission says
+// that a placed adoption reaches the existing MariaDB without TLS: on create and
+// on update, while a target cluster is named and spec.infrastructure or a
+// database move still points at that database.
+func TestValidate_WarnsAboutPlaintextAdoptionDatabase(t *testing.T) {
+	const want = `spec.services.keystone.targetClusterRef "edge" with services.keystone.adoption`
+	w := &ControlPlaneWebhook{}
+
+	t.Run("on create and on update", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := placedAdoption(adoptingExternalControlPlane(t))
+		warnings, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(warnings).To(ContainElement(And(ContainSubstring(want), ContainSubstring("without TLS"))))
+
+		warnings, err = w.ValidateUpdate(context.Background(), cp, cp.DeepCopy())
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(warnings).To(ContainElement(ContainSubstring(want)))
+	})
+
+	for _, tc := range []struct {
+		name string
+		cp   func(t *testing.T) *ControlPlane
+		warn bool
+	}{
+		{
+			name: "during a database move",
+			cp: func(t *testing.T) *ControlPlane {
+				return placedAdoption(declaredMove(releasedControlPlane(t), KeystoneDatabaseMoveMethodReplication))
+			},
+			warn: true,
+		},
+		{
+			name: "after a database move",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := placedAdoption(declaredMove(releasedControlPlane(t), KeystoneDatabaseMoveMethodReplication))
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+				return cp
+			},
+		},
+		{
+			name: "Managed with database tls",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := placedAdoption(adoptingManagedControlPlane(t))
+				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: commonv1.DefaultDatabaseTLSMode}
+				return cp
+			},
+		},
+		{
+			name: "in a namespace on the management cluster",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := placedAdoption(adoptingExternalControlPlane(t))
+				cp.Spec.Services.Keystone.TargetClusterRef = nil
+				return cp
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			warnings := warnPlaintextAdoptionDatabase(tc.cp(t))
+			if tc.warn {
+				g.Expect(warnings).To(ConsistOf(ContainSubstring(want)))
+			} else {
+				g.Expect(warnings).To(BeEmpty())
+			}
+		})
+	}
 }
 
 func TestValidateUpdate_AdmitsAdoptionFlip(t *testing.T) {
 	w := &ControlPlaneWebhook{}
 	old := func(t *testing.T) *ControlPlane {
 		cp := withAdoptionReady(adoptingExternalControlPlane(t), metav1.ConditionTrue, AdoptionReasonAttachValidated, 3)
-		// The old External object reports the Keystone service; the Keystone
-		// freezes still compare nil with nil at the switch.
+		// The old External object reports the Keystone service, so the Keystone
+		// freezes apply at the switch.
 		cp.Status.Services = []ServiceStatus{{Name: "keystone", Ready: true}}
 		return cp
 	}
@@ -548,6 +919,19 @@ func TestValidateUpdate_AdmitsAdoptionFlip(t *testing.T) {
 		n.Spec.Sizing = &ControlPlaneSizingSpec{Profile: SizingProfileStandard}
 		_, err := w.ValidateUpdate(context.Background(), o, n)
 		g.Expect(err).NotTo(HaveOccurred())
+	})
+
+	t.Run("placed on a target cluster, with the publicEndpoint it needs", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		o := placedAdoption(old(t))
+		n := flippedToManaged(t, o)
+		n.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"
+		_, err := w.ValidateUpdate(context.Background(), o, n)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		n.Spec.Services.Keystone.PublicEndpoint = "http://keystone.example.com/v3"
+		_, err = w.ValidateUpdate(context.Background(), o, n)
+		g.Expect(err).To(MatchError(ContainSubstring("must use scheme https")))
 	})
 }
 
@@ -1470,6 +1854,14 @@ func TestValidateCacheMoveTransition(t *testing.T) {
 	t.Run("after the database move completed", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		old := completedMove(t)
+		_, err := w.ValidateUpdate(context.Background(), old, toClusterRef(old))
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+
+	t.Run("of a placed Keystone", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		old := placedAdoption(completedMove(t))
+		old.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"
 		_, err := w.ValidateUpdate(context.Background(), old, toClusterRef(old))
 		g.Expect(err).NotTo(HaveOccurred())
 	})

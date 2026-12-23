@@ -3224,6 +3224,7 @@ func (w *ControlPlaneWebhook) ValidateCreate(ctx context.Context, obj *ControlPl
 	warnings := insecurePublicEndpointWarnings(obj)
 	warnings = append(warnings, glanceImportFilteringWarnings(obj)...)
 	warnings = append(warnings, warnDevelopmentBarbicanSecretStore(obj)...)
+	warnings = append(warnings, warnPlaintextAdoptionDatabase(obj)...)
 	warnings = append(warnings, sizingInertWarnings(obj)...)
 	warnings = append(warnings, sizingAvailabilityWarnings(field.NewPath("spec", "sizing"), controlPlaneSizingSpec(obj))...)
 
@@ -3296,6 +3297,7 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 	warnings := insecurePublicEndpointWarnings(newObj)
 	warnings = append(warnings, glanceImportFilteringWarnings(newObj)...)
 	warnings = append(warnings, warnDevelopmentBarbicanSecretStore(newObj)...)
+	warnings = append(warnings, warnPlaintextAdoptionDatabase(newObj)...)
 	warnings = append(warnings, warnRemovedCinderBackends(oldObj, newObj)...)
 	warnings = append(warnings, warnBarbicanDBCleanRetention(oldObj, newObj)...)
 	warnings = append(warnings, warnCinderBackupDriverSwitch(oldObj, newObj)...)
@@ -3354,9 +3356,11 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 		allErrs = append(allErrs, validateNovaChildName(newObj)...)
 	}
 
-	// validateServiceNamespacesImmutable prevents the claim set from shrinking.
-	// Only enabling Neutron or moving its reference can newly violate the
-	// namespace rule. reconcileOVN also checks previously admitted references.
+	// validateServiceNamespacesImmutable prevents the claim set of a Managed
+	// ControlPlane from shrinking, and an External-mode one, which can drop the
+	// namespace of an adoption, declares no Neutron. Only enabling Neutron or
+	// moving its reference can newly violate the namespace rule. reconcileOVN
+	// also checks previously admitted references.
 	if oldObj.Spec.Services.Neutron == nil ||
 		oldObj.NeutronOVNCentralNamespace() != newObj.NeutronOVNCentralNamespace() {
 		allErrs = append(allErrs, ValidateNeutronOVNCentralNamespace(newObj)...)
@@ -3371,7 +3375,8 @@ func (w *ControlPlaneWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj
 
 	// The tenant-isolation check is no longer create-only: the declared-before
 	// carve-out in validateServiceNamespacesImmutable admits an update that assigns
-	// a namespace to a service the ControlPlane did not declare before, so an UPDATE
+	// a namespace to a service the ControlPlane did not declare before, and an
+	// External-mode ControlPlane may add an adoption with a namespace, so an UPDATE
 	// can introduce a claim ValidateCreate never saw. Re-run it whenever the claim
 	// set changed — and only then, so an unrelated update neither pays for the
 	// cluster-wide List nor is retroactively rejected by a claim that landed after
@@ -3828,8 +3833,9 @@ func declaredServiceNamespaces(cp *ControlPlane) []serviceNamespaceAssignment {
 //     disagree on whether the operator owns it: one declaration would have the
 //     teardown delete the namespace the other declared untouchable.
 //
-// The cross-field rule that a namespace assignment is forbidden in External mode
-// lives in validateKeystoneMode with the rest of the External-mode matrix.
+// The rules apply to the namespace of an External-mode adoption as well. The
+// cross-field rule that any other namespace assignment is forbidden in External
+// mode lives in validateKeystoneMode with the rest of the External-mode matrix.
 func validateServiceNamespaces(cp *ControlPlane) field.ErrorList {
 	var allErrs field.ErrorList
 
@@ -3959,6 +3965,12 @@ func declaredServiceTargetClusters(cp *ControlPlane) []serviceTargetClusterAssig
 	return out
 }
 
+// placedServiceNamespaceMessage is the message of the rule that a service with a
+// targetClusterRef declares a namespace of its own.
+const placedServiceNamespaceMessage = "is required when targetClusterRef is set: every namespace maps to exactly one " +
+	"cluster, and the ControlPlane's own namespace stays on the local one, so a placed service needs a namespace of " +
+	"its own"
+
 // validateServiceTargetClusters enforces the rules on the per-service
 // target-cluster assignments. It mirrors the name-only shape of the ref as
 // defense-in-depth for callers that bypass CRD schema admission
@@ -4003,22 +4015,29 @@ func declaredServiceTargetClusters(cp *ControlPlane) []serviceTargetClusterAssig
 // edit, so an unresolvable ref surfaces per CR as a condition rather than
 // rejecting a ControlPlane the operator can still converge on later.
 //
-// The cross-field rule that a ref is forbidden in External mode lives in
-// validateKeystoneMode with the rest of the External-mode matrix.
+// In External mode only the ref of an adoption is admitted, and only the name
+// rule and the namespace rule apply to it. The cross-field rule that any other
+// ref is forbidden there lives in validateKeystoneMode with the rest of the
+// External-mode matrix.
 func validateServiceTargetClusters(cp *ControlPlane) field.ErrorList {
-	// External mode deploys nothing to place: validateKeystoneMode forbids the ref
-	// there, along with the namespace and the publicEndpoint this validator would
-	// otherwise demand, and every other service block outright. Running the
-	// prerequisites on top of that matrix would answer a forbidden publicEndpoint
-	// with a requirement for one.
-	if cp.IsExternalKeystone() {
-		return nil
-	}
-
 	var allErrs field.ErrorList
 
 	ksPath := field.NewPath("spec", "services", "keystone")
 	ksRef := cp.KeystoneTargetClusterRef()
+
+	// validateKeystoneMode forbids every other service block in External mode,
+	// and Keystone's publicEndpoint, gateway and caBundleSecretRef with it. The
+	// publication rules below would answer a forbidden publicEndpoint with a
+	// requirement for one, so an adoption meets them in the update that switches
+	// the mode to Managed.
+	if cp.IsExternalKeystone() {
+		allErrs = append(allErrs, validation.TargetClusterRef(ksPath.Child("targetClusterRef"), ksRef)...)
+		if ksRef != nil && cp.IsAdoptingKeystone() && cp.Spec.Services.Keystone.Namespace == nil {
+			allErrs = append(allErrs, field.Required(ksPath.Child("namespace"), placedServiceNamespaceMessage))
+		}
+		return allErrs
+	}
+
 	// placedAwayFromKeystone: a service carries a ref while Keystone does not, so
 	// Keystone's publication is what the placed service has to reach it by.
 	// unsharedWithKeystone: the same question one step wider — a service resolves
@@ -4039,10 +4058,7 @@ func validateServiceTargetClusters(cp *ControlPlane) field.ErrorList {
 
 		if a.ref != nil {
 			if a.ns == nil {
-				allErrs = append(allErrs, field.Required(a.path.Child("namespace"),
-					"is required when targetClusterRef is set: every namespace maps to exactly one cluster, and the "+
-						"ControlPlane's own namespace stays on the local one, so a placed service needs a namespace "+
-						"of its own"))
+				allErrs = append(allErrs, field.Required(a.path.Child("namespace"), placedServiceNamespaceMessage))
 			}
 			if a.catalog && !a.published {
 				allErrs = append(allErrs, field.Required(a.path.Child("publicEndpoint"),
@@ -4593,13 +4609,13 @@ func validateKeystoneMode(cp *ControlPlane) field.ErrorList {
 			allErrs = append(allErrs, field.Forbidden(ksPath.Child("dedicatedBackingServices"),
 				"forbidden when services.keystone.mode is External (no backing services are provisioned at all)"))
 		}
-		if ks.Namespace != nil {
-			allErrs = append(allErrs, field.Forbidden(ksPath.Child("namespace"),
-				"forbidden when services.keystone.mode is External (no Keystone workload is deployed, so there is nothing to place)"))
+		// An adoption places the Keystone it will deploy while the mode is still
+		// External. Without one there is nothing to place.
+		if ks.Namespace != nil && ks.Adoption == nil {
+			allErrs = append(allErrs, field.Forbidden(ksPath.Child("namespace"), externalNamespaceMessage))
 		}
-		if ks.TargetClusterRef != nil {
-			allErrs = append(allErrs, field.Forbidden(ksPath.Child("targetClusterRef"),
-				"forbidden when services.keystone.mode is External (no Keystone workload is deployed, so there is nothing to place)"))
+		if ks.TargetClusterRef != nil && ks.Adoption == nil {
+			allErrs = append(allErrs, field.Forbidden(ksPath.Child("targetClusterRef"), externalTargetClusterMessage))
 		}
 		if ks.CABundleSecretRef != nil {
 			allErrs = append(allErrs, field.Forbidden(ksPath.Child("caBundleSecretRef"),
@@ -4713,9 +4729,51 @@ var adoptionBackendRegexp = regexp.MustCompile(`^[A-Za-z0-9.-]+:[0-9]{1,5}$`)
 // rejects.
 var hostPortMessage = "must be a host:port address (" + adoptionBackendRegexp.String() + ")"
 
-// adoptionPlacementMessage is the message of the rule that keeps an adopted
-// Keystone in the namespace and on the cluster of its ControlPlane.
-const adoptionPlacementMessage = "an adopted Keystone runs in the namespace and on the cluster of its ControlPlane"
+// adoptionDedicatedBackingServicesMessage is the message of the rule that keeps
+// an adopted Keystone on the database and cache spec.infrastructure names.
+const adoptionDedicatedBackingServicesMessage = "services.keystone.dedicatedBackingServices cannot be combined with " +
+	"services.keystone.adoption"
+
+// externalNamespaceMessage and externalTargetClusterMessage are the messages of
+// the CEL rules that admit a placement in External mode only beside an
+// adoption: nothing else runs a workload there.
+const (
+	externalNamespaceMessage = "services.keystone.namespace is forbidden when services.keystone.mode is External " +
+		"unless services.keystone.adoption is set"
+	externalTargetClusterMessage = "services.keystone.targetClusterRef is forbidden when services.keystone.mode is " +
+		"External unless services.keystone.adoption is set"
+)
+
+// adoptionPlacementFrozenMessage is the message every changed placement field of
+// an External-mode adoption reports. The remedy differs from the one a live
+// service gets: nothing runs at the placement yet, so the adoption can be
+// removed and declared again.
+const adoptionPlacementFrozenMessage = "the placement of an adopted Keystone is declared together with " +
+	"services.keystone.adoption and cannot change while it is set; remove services.keystone.adoption and declare it " +
+	"again with the new placement"
+
+// warnPlaintextAdoptionDatabase surfaces that an adoption placed on a target
+// cluster reaches the existing MariaDB without TLS, so its traffic crosses the
+// cluster boundary in cleartext. It applies while spec.infrastructure names that
+// database without tls, which External mode requires, and while a database move
+// is declared: the move Jobs and the replication channel carry no TLS material.
+func warnPlaintextAdoptionDatabase(cp *ControlPlane) admission.Warnings {
+	if !cp.IsAdoptingKeystone() || cp.KeystoneTargetClusterRef() == nil {
+		return nil
+	}
+	infra := cp.Spec.Infrastructure
+	plaintext := infra != nil && infra.Database.ClusterRef == nil && !infra.Database.TLS.IsEnabled()
+	if !plaintext && cp.KeystoneDatabaseMove() == nil {
+		return nil
+	}
+	return admission.Warnings{fmt.Sprintf(
+		"spec.services.keystone.targetClusterRef %q with services.keystone.adoption: the attach check, the adopted "+
+			"Keystone and a database move reach the existing MariaDB from the target cluster without TLS, so the "+
+			"contents of the Keystone database, password hashes included, cross the network in cleartext. Use a "+
+			"trusted or encrypted network between them.",
+		cp.KeystoneTargetClusterRef().Name,
+	)}
+}
 
 // adoptionKeyRotationReleased reports whether a declared adoption has released
 // key rotation. An empty keyRotation on an object that bypassed defaulting
@@ -4748,8 +4806,7 @@ func effectiveAdoptionEndpointType(a *KeystoneAdoptionSpec) ExternalEndpointType
 // spec.infrastructure or spec.openStackRelease, which CEL on
 // ServiceKeystoneSpec cannot read:
 //
-//   - every mode: namespace, targetClusterRef and dedicatedBackingServices are
-//     forbidden with an adoption;
+//   - every mode: dedicatedBackingServices is forbidden with an adoption;
 //   - External mode: keyRotation is Paused, catalogManagement is Imported,
 //     endpointType and identityServiceName equal their external twins,
 //     external.caBundleSecretRef is forbidden, installedRelease equals
@@ -4800,14 +4857,9 @@ func validateKeystoneAdoption(cp *ControlPlane) field.ErrorList {
 			"adoption.keyRotation Released requires at least one adoption.existingBackends entry"))
 	}
 
-	if ks.Namespace != nil {
-		allErrs = append(allErrs, field.Forbidden(ksPath.Child("namespace"), adoptionPlacementMessage))
-	}
-	if ks.TargetClusterRef != nil {
-		allErrs = append(allErrs, field.Forbidden(ksPath.Child("targetClusterRef"), adoptionPlacementMessage))
-	}
 	if ks.DedicatedBackingServices != nil {
-		allErrs = append(allErrs, field.Forbidden(ksPath.Child("dedicatedBackingServices"), adoptionPlacementMessage))
+		allErrs = append(allErrs, field.Forbidden(ksPath.Child("dedicatedBackingServices"),
+			adoptionDedicatedBackingServicesMessage))
 	}
 	if a.DatabaseMove != nil {
 		allErrs = append(allErrs, validateDatabaseMoveStatic(cp, a, aPath.Child("databaseMove"))...)
@@ -5104,6 +5156,7 @@ func validateImmutable(oldObj, newObj *ControlPlane) field.ErrorList {
 	allErrs = append(allErrs, validateDedicatedBackingServicesImmutable(oldObj, newObj)...)
 	allErrs = append(allErrs, validateServiceNamespacesImmutable(oldObj, newObj)...)
 	allErrs = append(allErrs, validateServiceTargetClustersImmutable(oldObj, newObj)...)
+	allErrs = append(allErrs, validateAdoptionPlacementFrozen(oldObj, newObj)...)
 	allErrs = append(allErrs, validateBarbicanSecretStoreImmutable(oldObj, newObj)...)
 	allErrs = append(allErrs, validateCinderBackendTypesImmutable(oldObj, newObj)...)
 
@@ -5137,9 +5190,11 @@ func validateImmutable(oldObj, newObj *ControlPlane) field.ErrorList {
 //     AttachValidated, observed for the old object's generation.
 //
 // The Managed matrix of validateKeystoneMode runs on the new object as on any
-// update. The freezes on Keystone fields compare nil with nil at the switch:
-// the old External object cannot carry them, and the adoption forbids them on
-// the new one.
+// update. The placement freezes apply to the switch as to a live service: the
+// old External object already carries the adoption's namespace and
+// targetClusterRef, so neither can change in this update. The freeze on
+// dedicatedBackingServices compares nil with nil, because External mode and the
+// adoption both forbid the block.
 func validateAdoptionFlip(oldObj, newObj *ControlPlane) *field.Error {
 	modePath := field.NewPath("spec", "services", "keystone", "mode")
 	mode := keystoneModeString(newObj)
@@ -5994,8 +6049,11 @@ func validateServiceNamespacesImmutable(oldObj, newObj *ControlPlane) field.Erro
 		}
 	}
 
+	// A ControlPlane that stays in External mode runs no Keystone, so there is no
+	// live service to move: validateAdoptionPlacementFrozen answers there.
 	freeze(svcPath.Child("keystone", "namespace"),
-		serviceDeclaredBefore(oldObj, oldObj.Spec.Services.Keystone != nil, "keystone"),
+		serviceDeclaredBefore(oldObj, oldObj.Spec.Services.Keystone != nil, "keystone") &&
+			!staysExternalKeystone(oldObj, newObj),
 		keystoneNamespaceBlock(oldObj), keystoneNamespaceBlock(newObj))
 	freeze(svcPath.Child("horizon", "namespace"),
 		serviceDeclaredBefore(oldObj, oldObj.Spec.Services.Horizon != nil, "horizon"),
@@ -6055,8 +6113,10 @@ func validateServiceTargetClustersImmutable(oldObj, newObj *ControlPlane) field.
 		allErrs = append(allErrs, validation.TargetClusterRefImmutable(path, oldRef, newRef)...)
 	}
 
+	// See the Keystone entry of the namespace freeze for the External-mode guard.
 	freeze(svcPath.Child("keystone", "targetClusterRef"),
-		serviceDeclaredBefore(oldObj, oldObj.Spec.Services.Keystone != nil, "keystone"),
+		serviceDeclaredBefore(oldObj, oldObj.Spec.Services.Keystone != nil, "keystone") &&
+			!staysExternalKeystone(oldObj, newObj),
 		oldObj.KeystoneTargetClusterRef(), newObj.KeystoneTargetClusterRef())
 	freeze(svcPath.Child("horizon", "targetClusterRef"),
 		serviceDeclaredBefore(oldObj, oldObj.Spec.Services.Horizon != nil, "horizon"),
@@ -6080,6 +6140,57 @@ func validateServiceTargetClustersImmutable(oldObj, newObj *ControlPlane) field.
 		serviceDeclaredBefore(oldObj, oldObj.Spec.Services.Nova != nil, "nova"),
 		oldObj.NovaTargetClusterRef(), newObj.NovaTargetClusterRef())
 
+	return allErrs
+}
+
+// staysExternalKeystone reports whether an update leaves the ControlPlane in
+// External mode.
+func staysExternalKeystone(oldObj, newObj *ControlPlane) bool {
+	return oldObj.IsExternalKeystone() && newObj.IsExternalKeystone()
+}
+
+// validateAdoptionPlacementFrozen freezes the placement of an External-mode
+// adoption: the presence of services.keystone.namespace, its name, its
+// lifecycle, and services.keystone.targetClusterRef. It applies while the old
+// and the new object both carry services.keystone.adoption. The update that
+// adds the adoption declares the placement with it, and the update that removes
+// the adoption removes the placement too, because validateKeystoneMode admits
+// none without it.
+//
+// The attach check of one placement says nothing about another, and the
+// reconciler leaves a Managed namespace and the check Jobs at the old one. It
+// removes both when the adoption is gone, so a new placement takes a removal
+// and a second declaration.
+//
+// The freeze is webhook-only for the reason validateServiceNamespacesImmutable
+// gives. That function and validateServiceTargetClustersImmutable hold the
+// placement from the switch to Managed on.
+func validateAdoptionPlacementFrozen(oldObj, newObj *ControlPlane) field.ErrorList {
+	if !staysExternalKeystone(oldObj, newObj) || !oldObj.IsAdoptingKeystone() || !newObj.IsAdoptingKeystone() {
+		return nil
+	}
+	ksPath := field.NewPath("spec", "services", "keystone")
+	var allErrs field.ErrorList
+
+	nsPath := ksPath.Child("namespace")
+	oldNS, newNS := keystoneNamespaceBlock(oldObj), keystoneNamespaceBlock(newObj)
+	switch {
+	case (oldNS == nil) != (newNS == nil):
+		allErrs = append(allErrs, field.Invalid(nsPath, newNS, adoptionPlacementFrozenMessage))
+	case oldNS != nil:
+		if oldNS.Name != newNS.Name {
+			allErrs = append(allErrs, field.Invalid(nsPath.Child("name"), newNS.Name, adoptionPlacementFrozenMessage))
+		}
+		if oldNS.Lifecycle != newNS.Lifecycle {
+			allErrs = append(allErrs, field.Invalid(nsPath.Child("lifecycle"), newNS.Lifecycle,
+				adoptionPlacementFrozenMessage))
+		}
+	}
+
+	oldRef, newRef := oldObj.KeystoneTargetClusterRef(), newObj.KeystoneTargetClusterRef()
+	if !sameTargetClusterName(oldRef, newRef) {
+		allErrs = append(allErrs, field.Invalid(ksPath.Child("targetClusterRef"), newRef, adoptionPlacementFrozenMessage))
+	}
 	return allErrs
 }
 
