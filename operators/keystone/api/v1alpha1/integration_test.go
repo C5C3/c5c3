@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -416,6 +417,79 @@ func TestIntegration_CRD_CELOnly_RejectsOutOfEnumTLSMode(t *testing.T) {
 		ContainSubstring("database"),
 		ContainSubstring("mode"),
 	))
+}
+
+// TestIntegration_CRD_ErrorTrackingSchema pins the markers of
+// spec.errorTracking against an envtest API server with NO validating webhook
+// installed, and with them the messages the invalid-cr fixtures 54 to 56
+// expect.
+func TestIntegration_CRD_ErrorTrackingSchema(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for _, tc := range []struct {
+		name     string
+		spec     ErrorTrackingSpec
+		wantSubs []string // the field path and the message; none for an admitted block
+	}{
+		{
+			name: "full-block",
+			spec: ErrorTrackingSpec{
+				DSNSecretRef:  commonv1.SecretRefSpec{Name: "sentry", Key: "url"},
+				Environment:   "prod-eu",
+				IgnoreLoggers: []string{"keystone.common", "oslo_[!m]*.?"},
+			},
+		},
+		{
+			name: "secret-alone",
+			spec: ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry"}},
+		},
+		{
+			name: "environment",
+			spec: ErrorTrackingSpec{
+				DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry"},
+				Environment:  "prod/eu",
+			},
+			wantSubs: []string{"spec.errorTracking.environment", "should match"},
+		},
+		{
+			name: "logger",
+			spec: ErrorTrackingSpec{
+				DSNSecretRef:  commonv1.SecretRefSpec{Name: "sentry"},
+				IgnoreLoggers: []string{"keystone,oslo"},
+			},
+			wantSubs: []string{"spec.errorTracking.ignoreLoggers[0]", "should match"},
+		},
+		{
+			name: "too-many-loggers",
+			spec: ErrorTrackingSpec{
+				DSNSecretRef:  commonv1.SecretRefSpec{Name: "sentry"},
+				IgnoreLoggers: slices.Repeat([]string{"keystone"}, 65),
+			},
+			wantSubs: []string{"spec.errorTracking.ignoreLoggers", "must have at most 64 items"},
+		},
+		{
+			name:     "empty-secret-name",
+			spec:     ErrorTrackingSpec{},
+			wantSubs: []string{"spec.errorTracking.dsnSecretRef.name", "should be at least 1 chars long"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			k := validIntegrationKeystone("errortracking-"+tc.name, "default")
+			k.Spec.ErrorTracking = &tc.spec
+			err := c.Create(ctx, k)
+			if len(tc.wantSubs) == 0 {
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(k.Spec.ErrorTracking).To(HaveValue(Equal(tc.spec)))
+				return
+			}
+			g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected an Invalid status error, got: %v", err)
+			for _, sub := range tc.wantSubs {
+				g.Expect(err.Error()).To(ContainSubstring(sub))
+			}
+		})
+	}
 }
 
 // TestIntegration_CRD_CELOnly_VerticalAutoscaling pins the CEL rules on

@@ -760,6 +760,8 @@ func (w *KeystoneWebhook) validate(ctx context.Context, k *Keystone, extra field
 		}
 	}
 
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), k.Spec.ErrorTracking)...)
+
 	// Defense-in-depth range check on
 	// spec.terminationGracePeriodSeconds alongside the
 	// +kubebuilder:validation:Minimum=10 marker on KeystoneSpec.

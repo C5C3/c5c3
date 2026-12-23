@@ -284,6 +284,13 @@ type KeystoneSpec struct {
 	// +optional
 	Logging *LoggingSpec `json:"logging,omitempty"`
 
+	// ErrorTracking sends the errors of every container that runs spec.image,
+	// the API pods as well as the Jobs and CronJobs, to a Sentry-compatible
+	// backend. When unset, nothing is sent, and the defaulting webhook does not
+	// create the block.
+	// +optional
+	ErrorTracking *ErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// ExtraConfig provides free-form INI sections for configuration
 	// not covered by explicit CRD fields.
 	// +optional
@@ -664,6 +671,10 @@ func ManagedDatabaseRoute(cluster, database string) string {
 // LoggingSpec is aliased to the shared commonv1 definition (see the
 // DeploymentSpec alias block above for the rationale).
 type LoggingSpec = commonv1.LoggingSpec
+
+// ErrorTrackingSpec is aliased to the shared commonv1 definition (see the
+// DeploymentSpec alias block above for the rationale).
+type ErrorTrackingSpec = commonv1.ErrorTrackingSpec
 
 func init() {
 	SchemeBuilder.Register(&Keystone{}, &KeystoneList{})

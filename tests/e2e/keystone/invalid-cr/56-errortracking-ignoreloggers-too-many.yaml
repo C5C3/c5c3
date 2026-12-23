@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: keystone.openstack.c5c3.io/v1alpha1
+kind: Keystone
+metadata:
+  name: invalid-errortracking-ignoreloggers
+spec:
+  deployment:
+    replicas: 3
+  image:
+    repository: ghcr.io/c5c3/keystone
+    tag: "2026.1"
+  database:
+    host: db.example.com
+    port: 3306
+    database: keystone
+    secretRef:
+      name: keystone-db
+  cache:
+    backend: dogpile.cache.pymemcache
+    servers:
+    - "mc:11211"
+  fernet:
+    rotationSchedule: "0 0 * * 0"
+    maxActiveKeys: 3
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+  errorTracking:
+    dsnSecretRef:
+      name: keystone-sentry
+    ignoreLoggers:
+    - keystone.probe1
+    - keystone.probe2
+    - keystone.probe3
+    - keystone.probe4
+    - keystone.probe5
+    - keystone.probe6
+    - keystone.probe7
+    - keystone.probe8
+    - keystone.probe9
+    - keystone.probe10
+    - keystone.probe11
+    - keystone.probe12
+    - keystone.probe13
+    - keystone.probe14
+    - keystone.probe15
+    - keystone.probe16
+    - keystone.probe17
+    - keystone.probe18
+    - keystone.probe19
+    - keystone.probe20
+    - keystone.probe21
+    - keystone.probe22
+    - keystone.probe23
+    - keystone.probe24
+    - keystone.probe25
+    - keystone.probe26
+    - keystone.probe27
+    - keystone.probe28
+    - keystone.probe29
+    - keystone.probe30
+    - keystone.probe31
+    - keystone.probe32
+    - keystone.probe33
+    - keystone.probe34
+    - keystone.probe35
+    - keystone.probe36
+    - keystone.probe37
+    - keystone.probe38
+    - keystone.probe39
+    - keystone.probe40
+    - keystone.probe41
+    - keystone.probe42
+    - keystone.probe43
+    - keystone.probe44
+    - keystone.probe45
+    - keystone.probe46
+    - keystone.probe47
+    - keystone.probe48
+    - keystone.probe49
+    - keystone.probe50
+    - keystone.probe51
+    - keystone.probe52
+    - keystone.probe53
+    - keystone.probe54
+    - keystone.probe55
+    - keystone.probe56
+    - keystone.probe57
+    - keystone.probe58
+    - keystone.probe59
+    - keystone.probe60
+    - keystone.probe61
+    - keystone.probe62
+    - keystone.probe63
+    - keystone.probe64
+    - keystone.probe65

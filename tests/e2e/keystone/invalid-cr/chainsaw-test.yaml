@@ -20,6 +20,7 @@
 # transition rules reject. The adoption fixtures follow the same split:
 # 44-47 are rejected at creation, and 48-adoption-base is admitted under the
 # name "adoption-fields" so that 49 to 51 are rejected as UPDATEs of it.
+# The error-tracking fixtures 54 to 56 are rejected at creation.
 # To prevent scaffold drift across these fixtures
 # (sourcery-ai review #1), they are generated from a single source of truth
 # in `_generate.py`. After editing the canonical scaffold or any per-fixture
@@ -638,3 +639,33 @@ spec:
             ($error != null): true
             (contains($error, 'spec')): true
             (contains($error, 'database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef')): true
+  # spec.errorTracking.environment with a slash must be rejected by the CRD
+  # Pattern marker.
+  - try:
+    - apply:
+        file: 54-errortracking-environment-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.environment')): true
+            (contains($error, 'should match')): true
+  # An entry of spec.errorTracking.ignoreLoggers with a comma must be rejected
+  # by the CRD Pattern marker on the items.
+  - try:
+    - apply:
+        file: 55-errortracking-ignorelogger-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.ignoreLoggers[0]')): true
+            (contains($error, 'should match')): true
+  # 65 entries in spec.errorTracking.ignoreLoggers must be rejected by the CRD
+  # MaxItems marker.
+  - try:
+    - apply:
+        file: 56-errortracking-ignoreloggers-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.ignoreLoggers')): true
+            (contains($error, 'must have at most 64 items')): true
