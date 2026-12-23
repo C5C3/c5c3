@@ -48,9 +48,9 @@ name: Custom image
 # The job loads the image into Docker and then into the kind node with the
 # guide's kind load docker-image. It runs the example's suite. The suites of
 # the keystone rows patch services.keystone.image and patch it away again,
-# and the extra-packages suite does the same with services.neutron.image and
-# extraConfig. The job does not log in to GHCR, because the published images
-# pull anonymously.
+# and the extra-packages suite does the same with image, servicePlugins and
+# extraConfig of services.neutron. The job does not log in to GHCR, because
+# the published images pull anonymously.
 #
 # The bundled ControlPlane declares Keystone and Horizon only. On the
 # neutron row, the step "Add the network service" applies the OVNCentral of

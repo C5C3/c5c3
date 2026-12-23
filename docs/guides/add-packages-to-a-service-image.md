@@ -85,16 +85,17 @@ as in [its step 1](./build-a-custom-service-image.md#_1-fork-and-branch), and
 run every command from the root of the checkout.
 
 [Go back to the published image](#go-back-to-the-published-image) sets
-`image` and `extraConfig` of `services.neutron` back to unset. That deletes
-both fields whole, including values set before step 6. On the devstack,
-neither field is set, and this command prints nothing:
+`image`, `servicePlugins` and `extraConfig` of `services.neutron` back to unset.
+That deletes the three fields whole, including values set before step 6. On the
+devstack, none of them is set, and this command prints nothing:
 
 ```bash
-kubectl get controlplane controlplane -n openstack -o jsonpath='{.spec.services.neutron.image}{.spec.services.neutron.extraConfig}'
+kubectl get controlplane controlplane -n openstack -o jsonpath='{.spec.services.neutron.image}{.spec.services.neutron.servicePlugins}{.spec.services.neutron.extraConfig}'
 ```
 
 When it prints a value, read each field on its own before step 6, with
-`-o jsonpath='{.spec.services.neutron.image}'` and
+`-o jsonpath='{.spec.services.neutron.image}'`,
+`-o jsonpath='{.spec.services.neutron.servicePlugins}'` and
 `-o jsonpath='{.spec.services.neutron.extraConfig}'`, and save each output
 that is not empty. Each prints its field as JSON, the form a merge patch
 takes. After the patch that goes back, set the saved fields again in one
@@ -218,30 +219,24 @@ kubectl patch controlplane controlplane -n openstack --type merge \
   --patch-file tests/e2e-custom-image/extra-packages/00-patch-image.yaml
 ```
 
-The patch sets the image on the ControlPlane and loads the plugin with its
-OVN driver:
+The patch sets the image on the ControlPlane, declares the plugin and selects
+its OVN driver:
 
 <<< ../../tests/e2e-custom-image/extra-packages/00-patch-image.yaml#patch
 
-`service_plugins` replaces the list of the operator, so it names `ovn-router`
-beside `firewall_v2`. `service_provider` picks the OVN driver of the plugin.
-The image and the configuration go in with one patch and go back with one
-patch, because neutron on the published image stops with
+The operator appends `firewall_v2` to its own list of service plugins, so
+neutron loads `ovn-router` and `firewall_v2`. `configSections` admits options in
+the section `[default_fwg_rules]`
+([The declaration of the plugin](#the-declaration-of-the-plugin)), and
+`service_provider` picks the OVN driver. The three fields go in with one patch
+and go back with one patch, because neutron on the published image stops with
 `ImportError: Class not found.` when the configuration names the plugin. The
 tag and the pull policy follow
 [step 9](./build-a-custom-service-image.md#_9-name-and-tag) and
 [step 10](./build-a-custom-service-image.md#_10-load-and-deploy) of the build
 guide.
 
-`kubectl patch` prints a warning before
-`controlplane.c5c3.io/controlplane patched`:
-
-```text
-Warning: [DEFAULT] service_plugins overrides an operator-owned key (managed by spec.bgp) (the list carries the OVN router, and ovn-bgp while spec.bgp is set; dropping one leaves the API serving an extension nothing implements, and adding ovn-bgp by hand runs the plugin without the VRF ids the fabric expects and without the cleanup that follows its removal); the override is honored but reported (set at spec.services.neutron.extraConfig[DEFAULT][service_plugins])
-```
-
-[The warning about service_plugins](#the-warning-about-service-plugins)
-explains it.
+`kubectl patch` prints `controlplane.c5c3.io/controlplane patched`.
 
 ## Verification
 
@@ -317,44 +312,74 @@ from-lport  1001 (inport == @pg_<id> && ip6) drop [tier 0]
 The router port has no workload behind it, so no packet meets these ACLs.
 They show that the plugin, its driver and `ovn-nbctl` run in the image.
 
-## The warning about service_plugins
+## The declaration of the plugin
 
-The neutron-operator owns `[DEFAULT] service_plugins`. It renders
-`ovn-router`, and `ovn-router,ovn-bgp` while `spec.services.neutron.bgp` is
-set ([Rendered defaults](../reference/neutron/neutron-crd.md#rendered-defaults)).
-A value in `extraConfig` replaces the whole list, so it names every plugin of
-the rendered list beside `firewall_v2`: `ovn-router,firewall_v2` here, and
-`ovn-router,ovn-bgp,firewall_v2` with BGP.
-
-The ControlPlane admits the override with the warning of step 6, and the
-Neutron child reports it. Its condition `ExtraConfigHealthy` is `False` with
-reason `OwnedKeysOverridden` for as long as the override is set. The
-condition is no part of `Ready`, so `NeutronReady` stays `True`:
+`servicePlugins` names the plugins that the image carries and that neutron loads
+beside those of the operator
+([NeutronServicePluginSpec](../reference/neutron/neutron-crd.md#neutronservicepluginspec)).
+The neutron-operator renders `ovn-router`, then `ovn-bgp` while
+`spec.services.neutron.bgp` is set, then the declared names. The declaration
+overrides no key of the operator, so the condition `ExtraConfigHealthy` of the
+Neutron child stays `True`:
 
 ```bash
 kubectl get neutron controlplane-neutron -n openstack \
   -o jsonpath='{range .status.conditions[?(@.type=="ExtraConfigHealthy")]}{.status} {.reason}{"\n"}{end}'
 ```
 
-The command prints `False OwnedKeysOverridden`.
+The command prints `True NoOwnedKeysOverridden`.
 
-The options of the plugin keep their defaults. The ControlPlane checks every
-section of `extraConfig` against the option catalog of neutron, which holds
-the sections of neutron alone, and refuses a section of the plugin such as
-`[default_fwg_rules]`:
+The name of a plugin and the options it registers are entry points of its
+package:
+
+```bash
+docker run --rm neutron:2026.1 python -c "
+import importlib.metadata as m
+for e in m.distribution('neutron-fwaas').entry_points:
+    if e.group in ('neutron.service_plugins', 'oslo.config.opts'):
+        print(e.group, e.name)"
+docker run --rm neutron:2026.1 oslo-config-generator --namespace neutron.fwaas | grep '^\['
+```
+
+The first command prints the name to declare, `firewall_v2`, and two namespaces
+of options. `neutron.fwaas` holds those of the plugin, and `firewall.agent` those
+of an L3 agent that this deployment does not run:
 
 ```text
-no such section in the neutron 2026.1 option catalog (plugin-registered sections are not configurable through the ControlPlane)
+neutron.service_plugins firewall_v2
+oslo.config.opts firewall.agent
+oslo.config.opts neutron.fwaas
 ```
+
+The second command prints the sections of the plugin:
+
+```text
+[DEFAULT]
+[default_fwg_rules]
+[quotas]
+[service_providers]
+```
+
+`oslo-config-generator` prints `[DEFAULT]` for every namespace. The ControlPlane
+checks every section and option of `extraConfig` against the option catalog of
+neutron, which holds the options of neutron alone. It knows
+`[service_providers]`, so the driver needs no entry in `configSections`. It lacks
+`[default_fwg_rules]`, the values for the rules of the firewall group `default`,
+so the patch lists that section. `ingress_action: deny` is the default of the
+plugin and changes nothing in this example.
+
+A listed section is not checked at all. Neutron ignores a misspelled option there
+and runs with the default, and no message points to it. List a section only when
+you set an option of the plugin in it. That matters most for `[quotas]`, which
+neutron and the plugin share. The catalog knows the section without the
+`quota_firewall_group` of the plugin, so setting that option takes an entry
+`quotas`, and a misspelled `quota_network` then passes the check too.
 
 With the plugin loaded, neutron turns off its API extension
 `filter-validation`. On the published image, a list call with a filter that
 neutron does not know answers HTTP 400 with
 `['<filter>'] is invalid attribute for filtering`. With the plugin it answers
 with a list.
-
-This guide changes once the ControlPlane has a field for additional service
-plugins.
 
 ## Follow upstream
 
@@ -397,10 +422,10 @@ git apply --check tests/e2e-custom-image/extra-packages/packages.diff
 | `no password on stdin` | The password did not reach the script, mostly because `kubectl exec` ran without `-i`. | Run the pipeline of [Verification](#verification) as printed. |
 | `fwaas-demo already exists; run firewall.py delete first` | A network, router, firewall group, policy or rule named `fwaas-demo` exists in the project `admin`, from an earlier run. | Run `firewall.py delete` as in [Go back to the published image](#go-back-to-the-published-image), then `create` again. |
 | `keystoneauth1.exceptions.http.Unauthorized` | The password is wrong. | Read it from `controlplane-keystone-admin-credentials` as the pipeline does. |
-| `openstack.exceptions.NotFoundException` on a firewall call | The pod runs without the plugin: it runs another image, or `service_plugins` lacks `firewall_v2`. | Pick the pod by its image as in [Verification](#verification), and check the patch of [step 6](#_6-tag-load-and-deploy). |
-| The pods of Neutron stop with `ImportError: Class not found.` | The configuration names the plugin, and the image does not carry it, such as the published image after a patch that removed only `image`. | Set and remove `image` and `extraConfig` in one patch ([Go back to the published image](#go-back-to-the-published-image)). |
+| `openstack.exceptions.NotFoundException` on a firewall call | The pod runs without the plugin: it runs another image, or `servicePlugins` lacks `firewall_v2`. | Pick the pod by its image as in [Verification](#verification), and check the patch of [step 6](#_6-tag-load-and-deploy). |
+| The pods of Neutron stop with `ImportError: Class not found.` | The configuration names the plugin, and the image does not carry it, such as the published image after a patch that removed only `image`. | Set and remove `image`, `servicePlugins` and `extraConfig` in one patch ([Go back to the published image](#go-back-to-the-published-image)). |
 | HTTP 409 with `Firewall group <id> is still active.` | A firewall group is deleted while it applies to ports. | Remove its ports first, as `firewall.py delete` does with `ports=[]`. |
-| The ControlPlane refuses a patch with `no such section in the neutron 2026.1 option catalog (plugin-registered sections are not configurable through the ControlPlane)` | The patch sets an option of the plugin, such as one of `[default_fwg_rules]`. | Leave the options of the plugin at their defaults ([The warning about service_plugins](#the-warning-about-service-plugins)). |
+| The ControlPlane refuses a patch with `no such section in the neutron 2026.1 option catalog (a section a service plugin registers must be listed in spec.services.neutron.servicePlugins[].configSections)` | `extraConfig` sets an option in a section that no entry of `servicePlugins` lists, such as after a patch that removes `servicePlugins` alone. | List the section in `configSections`, or remove its options in the same patch ([The declaration of the plugin](#the-declaration-of-the-plugin)). |
 | The log of `neutron-api` holds a `WARNING stevedore.named` line with `Could not load neutron_fwaas.services.firewall.service_drivers.ovn.firewall_l3_driver.OVNFwaasDriver` when the plugin starts | stevedore looks the driver up as an alias first, and the plugin then loads the class by its path. | Nothing: the plugin runs. |
 | A pod stays in `ErrImagePull` or `ImagePullBackOff` | The image was not loaded into the kind node, or the reference carries no `pullPolicy`. | See [When a step fails](./build-a-custom-service-image.md#when-a-step-fails) of the build guide. |
 
@@ -410,7 +435,7 @@ git apply --check tests/e2e-custom-image/extra-packages/packages.diff
 kubectl get secret controlplane-keystone-admin-credentials -n openstack -o jsonpath='{.data.password}' | base64 -d |
   kubectl exec -i -n openstack "$pod" -c neutron-api -- \
     python -c "$(cat tests/e2e-custom-image/extra-packages/firewall.py)" delete
-kubectl patch controlplane controlplane -n openstack --type merge -p '{"spec":{"services":{"neutron":{"image":null,"extraConfig":null}}}}'
+kubectl patch controlplane controlplane -n openstack --type merge -p '{"spec":{"services":{"neutron":{"image":null,"servicePlugins":null,"extraConfig":null}}}}'
 ```
 
 `firewall.py delete` prints `deleted fwaas-demo`. Before the patch, while the
@@ -420,12 +445,12 @@ traffic of its ports, and without the plugin no API manages them. The group
 `default` that the plugin created in the project `admin` remains. It holds no
 port, so its ACLs match no traffic.
 
-The patch removes the image and the configuration together, and the
+The patch removes the image, the declaration and the options together, and the
 c5c3-operator projects the published image again. Wait as in
 [Verification](#verification), with `ghcr.io/c5c3/neutron:2026.1` in place of
 the changed image, then set the values you saved in
 [Prerequisites](#prerequisites) again, in one merge patch, as
-[When a step fails](#when-a-step-fails) asks for `image` and `extraConfig`.
+[When a step fails](#when-a-step-fails) asks for the three fields.
 The tables of the plugin stay in the database. The db-sync Job of the
 published image migrates over them, and Neutron runs as before. A change that
 alters the tables of neutron itself is another case: see the warning of
@@ -434,8 +459,8 @@ in the build guide.
 
 ## Standalone Neutron, without a ControlPlane
 
-A Neutron CR that you own takes the same values in `spec.image` and
-`spec.extraConfig`:
+A Neutron CR that you own takes the same values in `spec.image`,
+`spec.servicePlugins` and `spec.extraConfig`:
 
 ```yaml
 spec:
@@ -443,9 +468,12 @@ spec:
     repository: localhost/neutron
     tag: "2026.1-fwaas1"
     pullPolicy: IfNotPresent
+  servicePlugins:
+    - name: firewall_v2
+      configSections: [default_fwg_rules]
   extraConfig:
-    DEFAULT:
-      service_plugins: ovn-router,firewall_v2
+    default_fwg_rules:
+      ingress_action: deny
     service_providers:
       service_provider: FIREWALL_V2:ovn:neutron_fwaas.services.firewall.service_drivers.ovn.firewall_l3_driver.OVNFwaasDriver:default
 ```
@@ -464,8 +492,8 @@ image.
   two more changes a branch makes to an image.
 - [Container Images](../reference/ci-cd/container-images.md#extra-packages-yaml):
   `extra-packages.yaml` and the constraint overrides.
-- [Neutron CRD](../reference/neutron/neutron-crd.md): `extraConfig`, the
-  rendered defaults and the conditions of the Neutron child.
+- [Neutron CRD](../reference/neutron/neutron-crd.md): `servicePlugins`,
+  `extraConfig`, the rendered defaults and the conditions of the Neutron child.
 - [Custom Image E2E Tests](../reference/testing/custom-image-e2e-tests.md#the-extra-packages-suite):
   the nightly that builds the image of this guide and runs its suite.
 

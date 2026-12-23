@@ -39,8 +39,8 @@ in the running pod that Keystone prints the message of the patch.
 The row `extra-packages`, the only row on the neutron image, follows
 [Add Packages to an OpenStack Service Image](../../guides/add-packages-to-a-service-image.md):
 it adds the Python package `neutron-fwaas` 24.0.0 and the `ovn` package of
-nixpkgs to the neutron image, loads the Firewall as a Service plugin through
-`extraConfig`, and proves in the running pod that a firewall rule reaches the
+nixpkgs to the neutron image, declares the Firewall as a Service plugin in
+`servicePlugins`, and proves in the running pod that a firewall rule reaches the
 OVN Northbound database as ACLs that `ovn-nbctl` reads back.
 
 The deployment uses the operator charts on `main`, through the
@@ -203,9 +203,10 @@ a second run or on a file that pins the package in any case and at any
 version, and with the errors of `git apply` and
 `apply.sh: packages.diff does not apply to releases/2026.1/extra-packages.yaml and images/neutron/image.nix`
 on files the diff does not fit. `00-patch-image.yaml` holds the region
-`patch`: `services.neutron.image` with the tag `2026.1-fwaas1`, and
-`services.neutron.extraConfig` with `ovn-router,firewall_v2` in
-`[DEFAULT] service_plugins` and the OVN driver of the plugin in
+`patch`: `services.neutron.image` with the tag `2026.1-fwaas1`,
+`services.neutron.servicePlugins` with the plugin `firewall_v2` and its section
+`default_fwg_rules`, and `services.neutron.extraConfig` with
+`ingress_action: deny` in that section and the OVN driver of the plugin in
 `[service_providers]`.
 
 `firewall.py` (region `firewall`) reads the password of `admin` on stdin and
@@ -337,10 +338,10 @@ with `kubectl exec` in the container `neutron-api` of `controlplane-neutron`.
 
 | Step | What it does | Timeout |
 | --- | --- | --- |
-| `devstack` | Fails before anything is patched: with the message of the constraint-override suite without the ControlPlane `controlplane`, with `ERROR: the ControlPlane controlplane has no network service; the extra-packages suite needs the one of the Quick Start (ControlPlane)` without `services.neutron`, and with `ERROR: services.neutron of the ControlPlane controlplane already sets image or extraConfig; the suite would replace and then remove them` when one of the two is set. Then waits for `NeutronReady` with a reason other than `NeutronNotManaged`, the reading the c5c3-operator keeps until it observes the network service | 30 s, then 15 minutes |
+| `devstack` | Fails before anything is patched: with the message of the constraint-override suite without the ControlPlane `controlplane`, with `ERROR: the ControlPlane controlplane has no network service; the extra-packages suite needs the one of the Quick Start (ControlPlane)` without `services.neutron`, and with `ERROR: services.neutron of the ControlPlane controlplane already sets image, servicePlugins or extraConfig; the suite would replace and then remove them` when one of the three is set. Then waits for `NeutronReady` with a reason other than `NeutronNotManaged`, the reading the c5c3-operator keeps until it observes the network service | 30 s, then 15 minutes |
 | `published` | Passes only when `import neutron_fwaas` fails with `No module named 'neutron_fwaas'` and `command -v ovn-nbctl` exits 1 without output. Fails with `ERROR: the running image already carries neutron-fwaas or ovn-nbctl; go back to the published image first` and both outputs otherwise | 2 minutes |
 | `patch-image` | Patches the ControlPlane with `00-patch-image.yaml` | The configuration's |
-| `rollout` | Runs `wait_neutron_rollout localhost/neutron:2026.1-fwaas1 600`, then waits for `NeutronReady` on the ControlPlane and for `ExtraConfigHealthy=False` with reason `OwnedKeysOverridden` on the Neutron `controlplane-neutron`. On a failure it prints the pods of `openstack`, `kubectl describe` of the three Deployments, the last 40 events and the last 40 log lines of the Job `controlplane-neutron-db-sync` | 600 s inside 11 minutes, then 5 minutes for each condition |
+| `rollout` | Runs `wait_neutron_rollout localhost/neutron:2026.1-fwaas1 600`, then waits for `NeutronReady` on the ControlPlane and for `ExtraConfigHealthy=True` with reason `NoOwnedKeysOverridden` on the Neutron `controlplane-neutron`. On a failure it prints the pods of `openstack`, `kubectl describe` of the three Deployments, the last 40 events and the last 40 log lines of the Job `controlplane-neutron-db-sync` | 600 s inside 11 minutes, then 5 minutes for each condition |
 | `packages` | Reads the version of `neutron-fwaas` and imports the OVN driver of the plugin, then runs `ovn-nbctl --version`. Fails with `ERROR: controlplane-neutron carries neutron-fwaas <got>, not 24.0.0` and the stderr of the import, or with `ERROR: ovn-nbctl does not run in controlplane-neutron: <output>` | 2 minutes |
 | `firewall` | Pipes the password of `admin` into `firewall.py create` and requires ` ACTIVE` at the end of its output. Reads `status.northbound.internalDbAddress` of the OVNCentral `controlplane-ovn` and runs `ovn-nbctl acl-list` on the port group with the client certificate of the pod. Requires one ACL line with both `tcp.dst == 22` and `allow`. Fails with `ERROR: the firewall group is not ACTIVE: <output>` or `ERROR: the Northbound database holds no ACL for tcp/22 in <port group>: <output>` | 3 minutes |
 
@@ -361,10 +362,10 @@ an earlier run that left Neutron on the changed image would show, so
 Chainsaw runs the cleanups when the test ends, in reverse step order, whether
 it passed or failed. The cleanup of `firewall` runs `firewall.py delete`
 within 2 minutes, while the plugin still runs. The cleanup of `patch-image`
-then sets `image` and `extraConfig` of `services.neutron` to null in one patch
-and runs `wait_neutron_left localhost/neutron:2026.1-fwaas1 600` within 11
-minutes, because the published image stops with `ImportError: Class not found.`
-on the configuration of the plugin. The group `default` that the plugin created
+then sets `image`, `servicePlugins` and `extraConfig` of `services.neutron` to
+null in one patch and runs `wait_neutron_left localhost/neutron:2026.1-fwaas1 600`
+within 11 minutes, because the published image stops with
+`ImportError: Class not found.` on the declaration of the plugin. The group `default` that the plugin created
 in the project `admin` remains, with its ACLs, which match no traffic. The
 tables of the plugin remain in the database, and the db-sync Job of the
 published image migrates over them.
