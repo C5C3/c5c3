@@ -98,9 +98,11 @@ See [KeystoneIdentityBackend CRD](./identity-backend-crd.md) and the
   followed by a `credential_migrate` step.
 - **In-place key rotation, no rollout.** The operator replaces the data of the
   key Secret and the kubelet projects it into the running pods. The pod
-  template carries no hash of the key Secrets. Its one hash annotation,
-  `keystone.c5c3.io/db-connection-hash`, rolls the Deployment when the database
+  template carries no hash of the key Secrets. It has two hash annotations.
+  `keystone.c5c3.io/db-connection-hash` rolls the Deployment when the database
   connection string changes: a Dynamic credential or a new database route.
+  `keystone.c5c3.io/error-tracking-dsn-hash`, present with `spec.errorTracking`,
+  rolls it when the DSN of the error-tracking backend changes.
 - **OpenBao backup via ESO PushSecret.** Keys are mirrored to OpenBao for
   disaster recovery; staging Secrets are owner-referenced for cache eviction
   on rotation.
