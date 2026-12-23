@@ -16,7 +16,13 @@
 #     imports the SDK turns error tracking off instead of hanging;
 #   - a native thread of a process that eventlet patched and a uWSGI master
 #     send nothing, and the main thread and a uWSGI worker still do;
-#   - an event loses the extra data and the raw arguments of its log call.
+#   - an event loses the extra data and the raw arguments of its log call;
+#   - COBALTCORE_SENTRY_IGNORE_LOGGERS keeps the records of a logger it names,
+#     or matches with a pattern, from being sent and from starting the SDK, and
+#     those of no other logger. Spaces and empty entries in it do not matter,
+#     a malformed pattern does not break logging, and an unhandled exception is
+#     sent whatever it holds;
+#   - a process that ignores no logger does not import fnmatch.
 #
 # The module runs under the host's python3 with a stub package sentry_sdk. Its
 # init appends "init <process id>" to a file, and what it sends is appended as
@@ -412,4 +418,109 @@ EOF
 sentry_sdk imported: False
 handled: in the worker" "$output"
   assert_eq "the worker's error is sent" "in the worker" "$(sent)"
+}
+
+@test "an ignored logger's record reaches its handler, sends nothing, and starts nothing" {
+  export COBALTCORE_SENTRY_IGNORE_LOGGERS=probe.noise
+  run_probe "" <<'EOF'
+logging.getLogger("probe.noise").error("from the ignored logger")
+print("sentry_sdk imported: %s" % ("sentry_sdk" in sys.modules))
+EOF
+  assert_eq "the process exits 0" 0 "$status"
+  assert_eq "the record reaches the handler and the SDK is not imported" \
+    "handled: from the ignored logger
+sentry_sdk imported: False" "$output"
+  assert_eq "init never ran" 0 "$(init_count)"
+  assert_eq "nothing is sent" "" "$(sent)"
+}
+
+@test "the parent and the child of an ignored logger are sent" {
+  export COBALTCORE_SENTRY_IGNORE_LOGGERS=probe.noise
+  run_probe "" <<'EOF'
+LOG.error("from the parent")
+logging.getLogger("probe.noise").error("from the ignored logger")
+logging.getLogger("probe.noise.child").error("from the child")
+EOF
+  assert_eq "the process exits 0" 0 "$status"
+  assert_eq "the records of the two other loggers are sent" "from the child
+from the parent" "$(sent)"
+}
+
+@test "a pattern ignores the children it matches and not their parent" {
+  export COBALTCORE_SENTRY_IGNORE_LOGGERS='probe.glob.*'
+  run_probe "" <<'EOF'
+logging.getLogger("probe.glob.child").error("from the child")
+logging.getLogger("probe.glob").error("from the parent")
+EOF
+  assert_eq "the process exits 0" 0 "$status"
+  assert_eq "the parent's record alone is sent" "from the parent" "$(sent)"
+}
+
+@test "spaces and empty entries in the list of ignored loggers do not matter" {
+  export COBALTCORE_SENTRY_IGNORE_LOGGERS=' probe.noise , ,probe.other,'
+  run_probe "" <<'EOF'
+for name in ("probe.noise", "probe.other", "probe.kept"):
+    logging.getLogger(name).error("from " + name)
+EOF
+  assert_eq "the process exits 0" 0 "$status"
+  assert_eq "the two named loggers are ignored" "from probe.kept" "$(sent)"
+}
+
+@test "an empty and an unset list ignore no logger" {
+  local list
+  for list in empty unset; do
+    : >"$CALLS"
+    export COBALTCORE_SENTRY_IGNORE_LOGGERS=
+    [ "$list" = empty ] || unset COBALTCORE_SENTRY_IGNORE_LOGGERS
+    run_probe "" <<'EOF'
+LOG.error("from a logger")
+logging.getLogger().error("from the root logger")
+EOF
+    assert_eq "$list: the process exits 0" 0 "$status"
+    assert_eq "$list: both records are sent" "from a logger
+from the root logger" "$(sent)"
+  done
+}
+
+@test "a process that ignores no logger does not import fnmatch" {
+  local list
+  for list in '' ' , '; do
+    export COBALTCORE_SENTRY_IGNORE_LOGGERS="$list"
+    run_probe "" <<'EOF'
+print("fnmatch imported: %s" % ("fnmatch" in sys.modules))
+EOF
+    assert_eq "'$list': the process exits 0" 0 "$status"
+    assert_eq "'$list': the module is not imported" "fnmatch imported: False" "$output"
+  done
+}
+
+@test "exceptions are sent while the list ignores every logger" {
+  export COBALTCORE_SENTRY_IGNORE_LOGGERS='*'
+  run_probe "" <<'EOF'
+def fail():
+    raise RuntimeError("in the thread")
+LOG.error("from a logger")
+thread = threading.Thread(target=fail)
+thread.start()
+thread.join()
+raise RuntimeError("unhandled")
+EOF
+  assert_eq "the process exits 1" 1 "$status"
+  assert_eq "the record reaches the handler" "handled: from a logger" "$output"
+  assert_eq "both exceptions are sent and the record is not" "RuntimeError: in the thread
+RuntimeError: unhandled" "$(sent)"
+}
+
+@test "a malformed pattern does not break logging" {
+  local list
+  for list in '[' '[!' '[z-a]'; do
+    : >"$CALLS"
+    export COBALTCORE_SENTRY_IGNORE_LOGGERS="$list"
+    run_probe "" <<'EOF'
+LOG.error("from a logger")
+EOF
+    assert_eq "'$list': the process exits 0" 0 "$status"
+    assert_eq "'$list': the record reaches the handler" "handled: from a logger" "$output"
+    assert_eq "'$list': the record is sent" "from a logger" "$(sent)"
+  done
 }
