@@ -719,9 +719,10 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// itself: the tail runs only once the prefix passed, which provisioned the
 	// target MariaDB and the database credential and holds the child on the
 	// move source. It never replaces its own reason with a waiting reason
-	// either, because CutoverFailed is the record of a stopped cutover; without
+	// either, because CutoverFailed is the record of a stopped cutover, and a
+	// target cluster that does not resolve keeps that reason too; without
 	// services.keystone.adoption.databaseMove and its status it makes no API
-	// call.
+	// call and resolves no cluster.
 	// ServiceAccounts is ungated because it only reads the KeystoneService
 	// children the service legs applied earlier in the same pass, so there is no
 	// projection it could defer. NamespaceAssignments is ungated because no

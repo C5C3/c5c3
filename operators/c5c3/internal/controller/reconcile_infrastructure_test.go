@@ -2230,6 +2230,109 @@ func TestReconcileInfrastructure_PlacedForeignCacheIsAdoptedReadOnly(t *testing.
 	g.Expect(remote.GetOwnerReferences()).To(BeEmpty())
 }
 
+// TestReconcileInfrastructure_PlacedAdoptedCacheMove pins the cache move of an
+// adopted Keystone that is placed: once spec.infrastructure.cache.clusterRef
+// replaces the servers, the Memcached is provisioned in the Keystone namespace
+// on the Keystone's cluster and nowhere else. A Memcached of that name the
+// ControlPlane did not create keeps its replica count. While the cache still
+// names its servers, or the cluster does not resolve, neither cluster gets a
+// Memcached.
+func TestReconcileInfrastructure_PlacedAdoptedCacheMove(t *testing.T) {
+	moved := commonv1.CacheSpec{
+		ClusterRef: &corev1.LocalObjectReference{Name: "openstack-memcached"},
+		Backend:    "dogpile.cache.pymemcache",
+		Replicas:   3,
+	}
+	newEnv := func(t *testing.T, cluster string, cacheSpec commonv1.CacheSpec) *placedAdoptionEnv {
+		t.Helper()
+		s := infraTestScheme(t)
+		cp := adoptedManagedControlPlane()
+		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, cluster)
+		cp.Spec.Infrastructure.Cache = cacheSpec
+		home := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		target := fake.NewClientBuilder().WithScheme(s).Build()
+		resolver := &childrenResolver{children: target}
+		return &placedAdoptionEnv{
+			r:  &ControlPlaneReconciler{Client: home, Scheme: s, Resolver: resolver},
+			cp: cp, home: home, target: target, resolver: resolver,
+		}
+	}
+	expectNoMemcached := func(t *testing.T, c client.Client) {
+		t.Helper()
+		list := &unstructured.UnstructuredList{}
+		list.SetGroupVersionKind(cache.MemcachedGVK)
+		g := NewGomegaWithT(t)
+		g.Expect(c.List(t.Context(), list)).To(Succeed())
+		g.Expect(list.Items).To(BeEmpty())
+	}
+
+	for name, tt := range map[string]struct {
+		cluster string
+		foreign bool
+	}{
+		"management cluster":                     {},
+		"target cluster":                         {cluster: "edge"},
+		"target cluster with a foreign instance": {cluster: "edge", foreign: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			e := newEnv(t, tt.cluster, moved)
+			elsewhere := e.target
+			if tt.cluster != "" {
+				elsewhere = e.home
+			}
+			if tt.foreign {
+				g.Expect(e.site().Create(t.Context(), seedMemcached("identity", nil, ptr.To(int64(1))))).To(Succeed())
+			}
+
+			_, err := e.r.reconcileInfrastructure(t.Context(), e.cp)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			memcached, replicas, _ := getMemcached(g, e.site(), "identity")
+			g.Expect(memcached.GetOwnerReferences()).To(BeEmpty())
+			if tt.foreign {
+				g.Expect(replicas).To(Equal(int64(1)))
+				g.Expect(memcached.GetLabels()).To(BeEmpty())
+			} else {
+				g.Expect(replicas).To(Equal(int64(3)))
+				g.Expect(isControlPlaneChild(memcached, e.cp)).To(BeTrue())
+			}
+			expectNoMemcached(t, elsewhere)
+		})
+	}
+
+	t.Run("cluster that does not resolve", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		e := newEnv(t, "edge", moved)
+		e.resolver.err = mcruntime.ErrClusterNotFound
+
+		res, err := e.r.reconcileInfrastructure(t.Context(), e.cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+		cond := conditions.GetCondition(e.cp.Status.Conditions, conditionTypeInfrastructureReady)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(commonmulticluster.TargetClusterUnavailable))
+		expectNoMemcached(t, e.home)
+		expectNoMemcached(t, e.target)
+	})
+
+	for name, cluster := range adoptionClusters {
+		t.Run("servers before the move/"+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			e := newEnv(t, cluster, commonv1.CacheSpec{
+				Backend: "dogpile.cache.pymemcache", Servers: []string{"memcached.example.com:11211"},
+			})
+
+			_, err := e.r.reconcileInfrastructure(t.Context(), e.cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(conditions.GetCondition(e.cp.Status.Conditions, conditionTypeInfrastructureReady).Status).
+				To(Equal(metav1.ConditionTrue))
+			expectNoMemcached(t, e.home)
+			expectNoMemcached(t, e.target)
+		})
+	}
+}
+
 // TestReconcileInfrastructure_UnresolvableTargetProvisionsNothing covers the
 // cluster that does not resolve. The proof is what did NOT happen at home: the
 // ControlPlane's own database and cache are enumerated before the placed cache, so
