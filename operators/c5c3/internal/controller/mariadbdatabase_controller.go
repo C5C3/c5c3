@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -681,6 +682,56 @@ func databaseChildRequests(c client.Reader) mchandler.TypedEventHandlerFunc[clie
 	}
 }
 
+// databaseCABundleToMariaDBDatabaseRequests maps an event of a CA bundle on
+// clusterName to every order whose delivered Secret carries it: the orders with a
+// Database CR beside the bundle, wherever they live themselves. db reads that
+// cluster. A List failure is logged and maps to nothing.
+func databaseCABundleToMariaDBDatabaseRequests(
+	c client.Reader, clusterName mcruntime.ClusterName, db client.Reader,
+) func(context.Context, client.Object) []mcreconcile.Request {
+	toOrder := orderChildToRequests(mariaDBDatabaseLabelKeys)
+	return func(ctx context.Context, obj client.Object) []mcreconcile.Request {
+		// The items are only read, so the cache's objects are listed without a copy.
+		var planes c5c3v1alpha1.ControlPlaneList
+		if err := c.List(ctx, &planes, client.UnsafeDisableDeepCopy); err != nil {
+			log.FromContext(ctx).Error(err, "listing ControlPlanes for the database CA bundle watch")
+			return nil
+		}
+		if !slices.ContainsFunc(planes.Items, func(cp c5c3v1alpha1.ControlPlane) bool {
+			return clusterNameOf(cp.KeystoneTargetClusterRef()) == string(clusterName) &&
+				cp.KeystoneNamespace() == obj.GetNamespace() &&
+				isDatabaseCABundle(obj.GetName(), effectiveKeystoneDatabase(&cp))
+		}) {
+			return nil
+		}
+		var databases mariadbv1alpha1.DatabaseList
+		if err := db.List(ctx, &databases, client.InNamespace(obj.GetNamespace()), client.UnsafeDisableDeepCopy); err != nil {
+			log.FromContext(ctx).Error(err, "listing Databases for the database CA bundle watch")
+			return nil
+		}
+		var requests []mcreconcile.Request
+		for i := range databases.Items {
+			requests = append(requests, toOrder(ctx, &databases.Items[i])...)
+		}
+		return requests
+	}
+}
+
+// isDatabaseCABundle reports whether the Secret of that name can hold the CA that
+// deliverCredentials reads for db.
+func isDatabaseCABundle(name string, db *commonv1.DatabaseSpec) bool {
+	return db != nil && (strings.HasSuffix(name, database.CABundleSecretSuffix) || name == db.TLS.CABundleSecretName())
+}
+
+// databaseCABundleRequests is the event-handler factory of the CA bundle leg, as
+// databaseChildRequests is of the Database leg.
+func databaseCABundleRequests(c client.Reader) mchandler.TypedEventHandlerFunc[client.Object, mcreconcile.Request] {
+	return func(clusterName mcruntime.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+		return mchandler.TypedEnqueueRequestsFromMapFuncWithClusterPreservation(
+			databaseCABundleToMariaDBDatabaseRequests(c, clusterName, cl.GetClient()))
+	}
+}
+
 // SetupWithManager registers the MariaDBDatabaseReconciler with the
 // multicluster manager.
 func (r *MariaDBDatabaseReconciler) SetupWithManager(mgr mcmanager.Manager) error {
@@ -702,6 +753,9 @@ func (r *MariaDBDatabaseReconciler) SetupWithManager(mgr mcmanager.Manager) erro
 //   - The Database CR, on every cluster that serves the kind: it lives on
 //     Keystone's cluster while its cluster label names the order's. Only one in
 //     Keystone's namespace maps back (databaseToMariaDBDatabaseRequests).
+//   - The CA bundle of the MariaDB in Keystone's namespace, on the same clusters:
+//     every order carries its content, and the server presents a certificate of a
+//     new CA minutes after the bundle got it.
 //   - ControlPlane: the orders on the management cluster that reference it, on
 //     a spec change, a deletion and a flip of DBCredentialsReady.
 func (r *MariaDBDatabaseReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroller.TypedOptions[mcreconcile.Request]) error {
@@ -713,6 +767,7 @@ func (r *MariaDBDatabaseReconciler) setupWithOptions(mgr mcmanager.Manager, opts
 	engageNoProviders := commonmulticluster.EngageNoProviderClusters
 	engageProviders := mcbuilder.WithEngageWithProviderClusters(true)
 	servesKind := mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(mariaDBDatabaseGVK))
+	runsDatabases := mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(mariadbv1alpha1.GroupVersion.WithKind("Database")))
 	children := orderChildRequests(mariaDBDatabaseLabelKeys)
 
 	return mcbuilder.ControllerManagedBy(mgr).
@@ -724,7 +779,8 @@ func (r *MariaDBDatabaseReconciler) setupWithOptions(mgr mcmanager.Manager, opts
 		Watches(&esov1.ExternalSecret{}, children, engageLocal, engageNoProviders).
 		Watches(&esgenv1alpha1.VaultDynamicSecret{}, children, engageLocal, engageNoProviders).
 		Watches(&mariadbv1alpha1.Database{}, databaseChildRequests(local.GetClient()), engageLocal, engageProviders,
-			mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(mariadbv1alpha1.GroupVersion.WithKind("Database")))).
+			runsDatabases).
+		Watches(&corev1.Secret{}, databaseCABundleRequests(local.GetClient()), engageLocal, engageProviders, runsDatabases).
 		Watches(&c5c3v1alpha1.ControlPlane{},
 			commonmulticluster.LocalRequests(controlPlaneToMariaDBDatabasesMapper(local.GetClient())),
 			mcbuilder.WithPredicates(orderControlPlanePredicateFor(conditionTypeDBCredentialsReady)),

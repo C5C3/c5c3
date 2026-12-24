@@ -130,6 +130,47 @@ func managedTLS(tls *commonv1.DatabaseTLSSpec) *commonv1.DatabaseSpec {
 
 func secretRef(name string) *commonv1.SecretRefSpec { return &commonv1.SecretRefSpec{Name: name} }
 
+func TestServerCABundle(t *testing.T) {
+	const mariadbBundle = resolveMariaDB + "-ca-bundle"
+	for _, tc := range []struct {
+		name string
+		db   *commonv1.DatabaseSpec
+		objs []client.Object
+		want string
+	}{
+		{name: "no tls block", db: managedSpec(), objs: []client.Object{mariaDB()}, want: mariadbBundle},
+		{
+			name: "a block that names a CA", db: managedTLS(&commonv1.DatabaseTLSSpec{Mode: "require", CABundleSecretRef: secretRef("own-ca")}),
+			objs: []client.Object{mariaDB()}, want: "own-ca",
+		},
+		{
+			name: "a disabled block", db: managedTLS(&commonv1.DatabaseTLSSpec{Mode: "disabled", CABundleSecretRef: secretRef("own-ca")}),
+			objs: []client.Object{mariaDB()}, want: mariadbBundle,
+		},
+		{name: "a MariaDB without TLS", db: managedSpec(), objs: []client.Object{mariaDB(withTLS(mariadbv1alpha1.TLS{}))}},
+		{
+			name: "a MaxScale in front of the MariaDB", db: managedSpec(),
+			objs: []client.Object{mariaDB(withGalera(true), withMaxScaleRef("")), maxScaleTLS(&mariadbv1alpha1.MaxScaleTLS{Enabled: true})},
+			want: resolveMaxScale + "-ca-bundle",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			c := fake.NewClientBuilder().WithScheme(tlsScheme()).WithObjects(tc.objs...).Build()
+			got, err := ServerCABundle(t.Context(), c, tc.db, resolveNS)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(got).To(Equal(tc.want))
+		})
+	}
+
+	t.Run("no MariaDB", func(t *testing.T) {
+		g := NewWithT(t)
+		c := fake.NewClientBuilder().WithScheme(tlsScheme()).Build()
+		_, err := ServerCABundle(t.Context(), c, managedSpec(), resolveNS)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+}
+
 func TestReconcileTLS(t *testing.T) {
 	const mariadbBundle = resolveMariaDB + "-ca-bundle"
 	resolved := func(mode, ca, client string) *commonv1.DatabaseTLSStatus {
