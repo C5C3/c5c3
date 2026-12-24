@@ -31,13 +31,12 @@ import (
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
 
-// apiDBTLSMountPath and cellDBTLSMountPath are the in-pod directories where the
-// two db-tls Secrets (the client TLS keypairs) are projected; the
-// ssl_ca/ssl_cert/ssl_key DSN parameters of each schema reference files inside
-// their own directory so the keypair bytes never enter the operator process. The
-// file names inside them come from database.TLSFilePaths, so the DSN paths and
+// apiDBTLSMountPath and cellDBTLSMountPath are the in-pod directories of the
+// database TLS files of the two schemas. The ssl_* parameters of each DSN name
+// files inside their own directory, so the key bytes never enter the operator
+// process. The file names inside them come from database.TLSFilePaths, so the DSN paths and
 // the workload mount layout stay in lockstep. The two schemas get separate
-// directories because each carries its own certificate references.
+// directories because each can name its own certificates.
 //
 // They sit beside /etc/nova rather than inside the config mounts under it:
 // novaConfigDir and every role overlay directory are read-only ConfigMap mounts,
@@ -92,7 +91,7 @@ func (r *NovaReconciler) reconcileDBConnectionSecrets(ctx context.Context, child
 		InstanceName:  apiInstanceName(nova),
 		Namespace:     nova.Namespace,
 		Database:      &nova.Spec.APIDatabase,
-		TLS:           database.DeclaredTLS(&nova.Spec.APIDatabase),
+		TLS:           nova.Status.APIDatabaseTLS,
 		TLSMountPath:  apiDBTLSMountPath,
 		Conditions:    &nova.Status.Conditions,
 		Generation:    nova.Generation,
@@ -114,7 +113,7 @@ func (r *NovaReconciler) reconcileDBConnectionSecrets(ctx context.Context, child
 		InstanceName:  nova.Name,
 		Namespace:     nova.Namespace,
 		Database:      &nova.Spec.Database,
-		TLS:           database.DeclaredTLS(&nova.Spec.Database),
+		TLS:           nova.Status.DatabaseTLS,
 		TLSMountPath:  cellDBTLSMountPath,
 		Conditions:    &nova.Status.Conditions,
 		Generation:    nova.Generation,

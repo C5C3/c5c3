@@ -389,21 +389,21 @@ error names its block, `spec.apiDatabase.tls` or `spec.database.tls`.
 [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
 fields.
 
-A Nova admitted before its operator wrote this default keeps the empty modes.
-The reconciler reads an empty mode as disabled, so its pods connect to that
-schema in clear text until the next write of the CR. Every update passes the
-defaulting webhook, which stores `require` and turns TLS on. The workloads that
-connect to the database roll, and their new pods mount both Secrets through the
-`api-db-tls` or `cell-db-tls` volume. A Secret that does not exist holds those
-pods in `ContainerCreating`. A Nova that a ControlPlane manages takes the mode
-without a write by a person: the ControlPlane applies its children on every
-pass, so the first pass after the nova-operator upgrade stores `require`.
-An explicit `mode: disabled` keeps the clear-text connection of its block.
-Written before the upgrade, it survives it; written after the switch, it turns
-TLS off again. For a Nova that a ControlPlane manages, the mode goes into the
-ControlPlane's database block, which the ControlPlane projects onto both blocks
-and every other service that uses it. Downgrading the nova-operator does not
-turn TLS off, because the stored `require` stays.
+Both blocks are optional. Without one, the operator takes the mode
+`verify-full`, the CA bundle and the client certificate issuer of that schema
+from the MariaDB its `clusterRef` names, and it stops at
+`DatabaseTLSReady=False` while that MariaDB serves no TLS.
+[Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the
+rules.
+
+An explicit `mode: disabled` keeps the clear-text connection of its block, and
+is the only way to use a MariaDB without TLS. For a Nova that a ControlPlane
+manages, the mode goes into the ControlPlane's database block, which the
+ControlPlane projects onto both blocks and every other service that uses it.
+
+A Nova admitted before its operator wrote the default keeps the empty modes
+until the next write. The reconciler reads an empty mode as `require` beside a
+`clusterRef` and as `disabled` beside a `host`.
 
 The validating webhook checks `spec.errorTracking` with
 `validation.ErrorTracking`, the twin of the schema markers. It rejects an
@@ -563,7 +563,7 @@ shared directory and, where it owns one, an overlay directory of its own.
 | `/etc/nova/novncproxy.conf.d` | `novncproxy.conf` | The console proxy pods |
 | `/var/lib/nova` | `[DEFAULT] state_path`, an `emptyDir`; the `[oslo_concurrency] lock_path` directory `tmp` lives below it | Every process |
 | `/tmp` | Writable scratch beside the read-only root filesystem | Every process and every Job |
-| `/etc/nova-db-tls/api/`, `/etc/nova-db-tls/cell/` | `ca.crt`, `tls.crt`, `tls.key` of one schema each | Only while that block's `tls` is enabled |
+| `/etc/nova-db-tls/api/`, `/etc/nova-db-tls/cell/` | `ca.crt` of one schema each, and `tls.crt` and `tls.key` when its status names a client certificate | Every pod that reads the schema, unless the mode in `status.apiDatabaseTLS` or `status.databaseTLS` is `disabled` |
 | `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set, every pod that mounts `/etc/nova/nova.conf.d`: the five processes, the migration Jobs, the `discover-hosts` Job and the archive CronJob |
 
 The two db-tls directories sit outside `/etc/nova` rather than under it: the
@@ -724,6 +724,8 @@ services in the same pass, so every Deployment of every service rolls once.
 | --- | --- |
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./nova-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
+| `apiDatabaseTLS` | How the pods connect to the `nova_api` schema, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
+| `databaseTLS` | The same for the cell schema |
 | `endpoint` | The Nova API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after the upgrade completes (or after the first `db-sync` on a fresh install) |
 | `targetRelease` | The release being upgraded to during an active transition. Set when the upgrade initiates, cleared on completion or abort |

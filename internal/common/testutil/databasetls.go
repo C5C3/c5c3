@@ -63,6 +63,10 @@ type DatabaseTLSContract[T client.Object] struct {
 	ConnectionSecret string
 	// CertificateName names the client Certificate of the block.
 	CertificateName string
+	// ReadyReason replaces the reason of a True condition. A CR with several
+	// blocks reports the reason of its first block once all of them are ready, so
+	// the contract of a later block sets it.
+	ReadyReason string
 }
 
 // Run runs the contract as subtests of t.
@@ -342,6 +346,9 @@ func (k DatabaseTLSContract[T]) pass(s *databaseTLSState[T]) (ctrl.Result, error
 }
 
 func (k DatabaseTLSContract[T]) expectReady(g gomega.Gomega, s *databaseTLSState[T], reason string) {
+	if k.ReadyReason != "" {
+		reason = k.ReadyReason
+	}
 	res, err := k.pass(s)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	k.expectCondition(g, s, metav1.ConditionTrue, reason)
@@ -452,6 +459,9 @@ type DatabaseTLSMount struct {
 	EnvVar string
 	// Volume and Path name the volume and its mount.
 	Volume, Path string
+	// Unused names the templates that mount the volume without receiving the
+	// connection string.
+	Unused []string
 }
 
 // DatabaseTLSMountGuard checks the pods of an operator against the TLS that
@@ -544,7 +554,7 @@ func databaseTLSMountProblems(templates map[string]PodTemplate, mount DatabaseTL
 			}
 		}
 		if !carries || !tls.IsEnabled() {
-			if len(volumes) > 0 {
+			if len(volumes) > 0 && (!tls.IsEnabled() || !slices.Contains(mount.Unused, name)) {
 				report("the pod has a %s volume and needs none", mount.Volume)
 			}
 			continue

@@ -32,13 +32,11 @@ const NovaSecretNameIndexKey = "spec.secretRefs.name"
 
 // novaSecretNameExtractor is the controller-runtime IndexerFunc registered under
 // NovaSecretNameIndexKey. It returns the deduplicated, non-empty union of Secret
-// names a Nova CR references: the two database credentials, the TLS material of
-// each schema whose block is enabled, the service-user password, the metadata
-// shared secret, the brownfield transport URL, the broker CA bundle, the trust
-// bundle, the DSN Secret of error tracking, the remote transport URL, and the
-// endpoint CA bundle of the remote contract while its reference is set. A disabled TLS block keeps its references,
-// so they are indexed only while the block is on and the connection actually
-// reads them.
+// names a Nova CR references: the two database credentials, the CA bundle and the
+// client certificate the status names for each schema, the service-user password,
+// the metadata shared secret, the brownfield transport URL, the broker CA bundle,
+// the trust bundle, the DSN Secret of error tracking, the remote transport URL,
+// and the endpoint CA bundle of the remote contract while its reference is set.
 //
 // spec.messaging.secretRef is nil in managed mode, where the transport URL is
 // derived from a RabbitmqCluster instead of read from a Secret, and
@@ -60,10 +58,9 @@ func novaSecretNameExtractor(obj client.Object) []string {
 		nova.Spec.ServiceUser.SecretRef.Name,
 		nova.Spec.Metadata.SharedSecretRef.Name,
 	}
-	for _, db := range []commonv1.DatabaseSpec{nova.Spec.APIDatabase, nova.Spec.Database} {
-		if db.TLS.IsEnabled() {
-			referenced = append(referenced,
-				db.TLS.CABundleSecretName(), db.TLS.ClientCertSecretName())
+	for _, tls := range []*commonv1.DatabaseTLSStatus{nova.Status.APIDatabaseTLS, nova.Status.DatabaseTLS} {
+		if tls != nil {
+			referenced = append(referenced, tls.CABundleSecretName, tls.ClientCertSecretName)
 		}
 	}
 	if nova.Spec.Messaging.SecretRef != nil {

@@ -23,6 +23,7 @@ import (
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/nova/internal/controller"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	vpav1 "k8s.io/autoscaler/vertical-pod-autoscaler/pkg/apis/autoscaling.k8s.io/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -37,6 +38,9 @@ var scheme = bootstrap.NewScheme(
 	// MariaDB types are required so reconcileDatabase can provision and finalize
 	// the Database/User/Grant CRs of both schemas and watch the MariaDB clusters.
 	mariadbv1alpha1.AddToScheme,
+	// cert-manager types are required so reconcileDatabaseTLS can issue the client
+	// certificate of the database connection and watch it.
+	certmanagerv1.AddToScheme,
 	gatewayv1.Install,
 	// VerticalPodAutoscaler types are required so reconcileVPA can apply and
 	// prune the opt-in VPAs and watch them.

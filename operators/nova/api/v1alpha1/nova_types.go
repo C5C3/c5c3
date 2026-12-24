@@ -743,6 +743,16 @@ type NovaStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// APIDatabaseTLS is the TLS the operator resolved for spec.apiDatabase, from
+	// the MariaDB that clusterRef names or from the tls block of a host database.
+	// The connection string and every pod that connects follow it.
+	// +optional
+	APIDatabaseTLS *commonv1.DatabaseTLSStatus `json:"apiDatabaseTLS,omitempty"`
+
+	// DatabaseTLS is the same for spec.database, the database of the cell.
+	// +optional
+	DatabaseTLS *commonv1.DatabaseTLSStatus `json:"databaseTLS,omitempty"`
+
 	// Endpoint is the Nova API endpoint URL clients use.
 	Endpoint string `json:"endpoint,omitempty"`
 

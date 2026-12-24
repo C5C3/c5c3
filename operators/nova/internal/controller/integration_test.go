@@ -368,6 +368,8 @@ func createNovaPrerequisites(t testing.TB, ctx context.Context, c client.Client,
 	})).To(Succeed(), "create the MariaDB cluster CR")
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, mariadbKey, 1)).
 		To(Succeed(), "mark the MariaDB cluster ready")
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns, integrationMariaDBName))).
+		To(Succeed(), "create the MariaDB's CA bundle")
 
 	// The broker publishes its credentials and its endpoint in one Secret, which
 	// is what the managed messaging mode assembles the transport URL from.
@@ -1441,4 +1443,14 @@ func TestIntegrationNovaCompute_ReachesReady(t *testing.T) {
 		g.Eventually(annotation, 10*time.Second, pollInterval).ShouldNot(Or(BeEmpty(), Equal(last)),
 			"rotation %d: the Secret wakes the pool", i)
 	}
+}
+
+func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createNovaPrerequisites(t, ctx, c, ns)
+
+	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, integrationNovaCR("nova", ns, nil), integrationMariaDBName)
 }

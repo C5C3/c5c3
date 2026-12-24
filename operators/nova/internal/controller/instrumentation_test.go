@@ -109,7 +109,7 @@ func TestPipelineStepOrder(t *testing.T) {
 	}
 
 	g.Expect(names).To(Equal([]string{
-		"Secrets", "DBConnectionSecrets", "TransportURLSecret", "Config", "ComputeConfig",
+		"Secrets", "DatabaseTLS", "DBConnectionSecrets", "TransportURLSecret", "Config", "ComputeConfig",
 		"Database", "Conductor", "Scheduler", "Metadata", "ConsoleProxy", "Deployment", "DBArchive",
 		// The trailing empty name is the parallel group, which self-instruments its
 		// members instead of reporting under one of its own.

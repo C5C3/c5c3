@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
@@ -120,7 +121,9 @@ func TestReconcile_EndpointCAWaitRunsLaterSteps(t *testing.T) {
 	r := newNovaTestReconciler(nova, readyClusterSecretStore(openBaoClusterStoreName),
 		novaAPIDBSecret(), novaCellDBSecret(), novaServiceUserSecret("svc-pw"), novaSharedSecret("shared"),
 		novaMessagingCASecret(), brownfieldBusSecret("external-bus", testComputeTransportURL),
-		remoteTransportSecret(testRemoteTransportURL))
+		remoteTransportSecret(testRemoteTransportURL),
+		&mariadbv1alpha1.MariaDB{ObjectMeta: metav1.ObjectMeta{Name: testMariaDBName, Namespace: testNamespace}},
+		testutil.DatabaseTLSCABundle(testNamespace, testMariaDBName))
 
 	_, err := r.Reconcile(context.Background(), novaRequest)
 
@@ -466,6 +469,7 @@ func TestReconcileDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.T) {
 		owned(&gatewayv1.HTTPRoute{}, testNovaName),
 		owned(&gatewayv1.HTTPRoute{}, testNovaName+"-metadata"),
 		owned(&gatewayv1.HTTPRoute{}, testNovaName+"-console"),
+		owned(&certmanagerv1.Certificate{}, testNovaName+"-db-client"),
 		owned(&mariadbv1alpha1.Database{}, testNovaName),
 		owned(&mariadbv1alpha1.User{}, testNovaName),
 		owned(&mariadbv1alpha1.Grant{}, testNovaName),
@@ -594,6 +598,7 @@ func TestSubConditionTypes_PinsTheAggregatedVocabulary(t *testing.T) {
 		"SecretsReady",
 		"ComputeConfigReady",
 		"DatabaseReady",
+		"DatabaseTLSReady",
 		"ConductorReady",
 		"SchedulerReady",
 		"MetadataReady",
