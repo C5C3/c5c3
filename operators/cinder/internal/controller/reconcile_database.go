@@ -322,7 +322,7 @@ func checkImageReleaseMismatch(cinder *cinderv1alpha1.Cinder) (ctrl.Result, bool
 // a different database than the API serves.
 func cinderWorkloadEnv(cinder *cinderv1alpha1.Cinder) []corev1.EnvVar {
 	env := []corev1.EnvVar{
-		database.ConnectionEnvVar(cinder.Name),
+		database.ConnectionEnvVar(cinder.Name, database.DeclaredTLS(&cinder.Spec.Database)),
 		messaging.TransportURLEnvVar(cinder.Name),
 	}
 	if serviceUser := keystoneServiceUser(cinder); serviceUser != nil {

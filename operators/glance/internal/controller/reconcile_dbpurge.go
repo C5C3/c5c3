@@ -279,7 +279,7 @@ func dbPurgeCronJob(glance *glancev1alpha1.Glance, configMapName string) *batchv
 								// Override [database].connection via the oslo.config env-var so
 								// the purge reads the DB URL from the derived Secret instead of
 								// the ConfigMap.
-								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name)}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
+								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name, database.DeclaredTLS(&glance.Spec.Database))}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
 								VolumeMounts: []corev1.VolumeMount{
 									{Name: "config", MountPath: glanceConfigDir, ReadOnly: true},
 								},

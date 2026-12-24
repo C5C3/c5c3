@@ -355,7 +355,7 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 			ImagePullPolicy: glance.Spec.Image.EffectivePullPolicy(),
 			Command:         glanceUWSGICommand(glance.Spec.APIServer),
 			Env: slices.Concat([]corev1.EnvVar{
-				database.ConnectionEnvVar(glance.Name),
+				database.ConnectionEnvVar(glance.Name, database.DeclaredTLS(&glance.Spec.Database)),
 				keystoneauth.PasswordEnvVar(glance.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(glance)),
 			}, database.SocketTimeoutEnvVars(glance.Spec.ExtraConfig, "database"),
 				errortracking.EnvVars(glance.Spec.ErrorTracking)),

@@ -427,7 +427,7 @@ spec:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
             secretKeyRef:
-              key: connection
+              key: connection-mtls
               name: test-keystone-db-connection
         - name: OS_DATABASE__CONNECTION_PARAMETERS
           value: connect_timeout=5&read_timeout=10&write_timeout=10

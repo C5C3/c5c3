@@ -61,6 +61,7 @@ func (r *PlacementReconciler) reconcileDBConnectionSecret(ctx context.Context, c
 		InstanceName:  placement.Name,
 		Namespace:     placement.Namespace,
 		Database:      &placement.Spec.Database,
+		TLS:           database.DeclaredTLS(&placement.Spec.Database),
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &placement.Status.Conditions,
 		Generation:    placement.Generation,

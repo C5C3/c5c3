@@ -7,6 +7,7 @@ package database
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +67,7 @@ func connParams(c client.Client, s *runtime.Scheme, owner client.Object, spec *c
 		InstanceName:  connInstance,
 		Namespace:     connNamespace,
 		Database:      spec,
+		TLS:           DeclaredTLS(spec),
 		TLSMountPath:  connTLSMount,
 		Conditions:    conds,
 		Generation:    1,
@@ -83,24 +85,35 @@ func TestConnectionSecretName(t *testing.T) {
 
 func TestConnectionEnvVar(t *testing.T) {
 	g := NewWithT(t)
-	e := ConnectionEnvVar("keystone")
-	g.Expect(e.Name).To(Equal(ConnectionEnvVarName))
-	g.Expect(e.ValueFrom.SecretKeyRef.Name).To(Equal("keystone-db-connection"))
-	g.Expect(e.ValueFrom.SecretKeyRef.Key).To(Equal(ConnectionSecretKey))
+	for _, tc := range []struct {
+		tls *commonv1.DatabaseTLSStatus
+		key string
+	}{
+		{nil, "connection"},
+		{&commonv1.DatabaseTLSStatus{Mode: "disabled"}, "connection"},
+		{&commonv1.DatabaseTLSStatus{Mode: "verify-full", CABundleSecretName: "ca"}, "connection-tls"},
+		{&commonv1.DatabaseTLSStatus{Mode: "prefer", CABundleSecretName: "ca", ClientCertSecretName: "client"}, "connection-mtls"},
+	} {
+		e := ConnectionEnvVar("keystone", tc.tls)
+		g.Expect(e.Name).To(Equal(ConnectionEnvVarName))
+		g.Expect(e.ValueFrom.SecretKeyRef.Name).To(Equal("keystone-db-connection"))
+		g.Expect(e.ValueFrom.SecretKeyRef.Key).To(Equal(tc.key), "%+v", tc.tls)
+	}
 }
 
 func TestConnectionEnvVarForSection(t *testing.T) {
 	g := NewWithT(t)
 	// Placement keeps its database options in [placement_database], so the
 	// oslo.config override must be named after that section.
-	e := ConnectionEnvVarForSection("placement-sample", "placement_database")
+	tls := &commonv1.DatabaseTLSStatus{Mode: "verify-full", CABundleSecretName: "ca"}
+	e := ConnectionEnvVarForSection("placement-sample", "placement_database", tls)
 	g.Expect(e.Name).To(Equal("OS_PLACEMENT_DATABASE__CONNECTION"))
 	g.Expect(e.ValueFrom.SecretKeyRef.Name).To(Equal("placement-sample-db-connection"))
-	g.Expect(e.ValueFrom.SecretKeyRef.Key).To(Equal(ConnectionSecretKey))
+	g.Expect(e.ValueFrom.SecretKeyRef.Key).To(Equal(ConnectionTLSSecretKey))
 
 	// The legacy helper is exactly the "database"-section specialisation, so
 	// existing callers keep their OS_DATABASE__CONNECTION spelling.
-	g.Expect(ConnectionEnvVar(connInstance)).To(Equal(ConnectionEnvVarForSection(connInstance, "database")))
+	g.Expect(ConnectionEnvVar(connInstance, tls)).To(Equal(ConnectionEnvVarForSection(connInstance, "database", tls)))
 }
 
 func TestSocketTimeoutEnvVars(t *testing.T) {
@@ -337,10 +350,36 @@ func TestApplyKeepaliveSysctls(t *testing.T) {
 
 func TestTLSFilePaths(t *testing.T) {
 	g := NewWithT(t)
-	p := TLSFilePaths("/etc/keystone/db-tls/")
-	g.Expect(p.CA).To(Equal("/etc/keystone/db-tls/ca.crt"))
-	g.Expect(p.Cert).To(Equal("/etc/keystone/db-tls/tls.crt"))
-	g.Expect(p.Key).To(Equal("/etc/keystone/db-tls/tls.key"))
+	g.Expect(TLSFilePaths("/etc/keystone/db-tls/", &commonv1.DatabaseTLSStatus{
+		Mode: "verify-full", CABundleSecretName: "ca", ClientCertSecretName: "client",
+	})).To(Equal(TLSPaths{
+		CA:   "/etc/keystone/db-tls/ca.crt",
+		Cert: "/etc/keystone/db-tls/tls.crt",
+		Key:  "/etc/keystone/db-tls/tls.key",
+	}))
+	g.Expect(TLSFilePaths("/etc/keystone/db-tls/", &commonv1.DatabaseTLSStatus{
+		Mode: "verify-full", CABundleSecretName: "ca",
+	})).To(Equal(TLSPaths{CA: "/etc/keystone/db-tls/ca.crt"}), "no client certificate is mounted")
+}
+
+// A caller that skipped the TLS resolution gets an error, not a connection
+// string without ssl_* parameters.
+func TestReconcileConnectionSecret_refusesUnresolvedTLS(t *testing.T) {
+	g := NewWithT(t)
+	s := connScheme()
+	owner := connOwner()
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner,
+		upstreamSecret(map[string][]byte{"password": []byte("s3cr3t")})).Build()
+	var conds []metav1.Condition
+	p := connParams(c, s, owner, staticDBSpec(), &conds)
+	p.TLS = nil
+
+	_, digest, err := ReconcileConnectionSecret(context.Background(), p)
+	g.Expect(err).To(MatchError(ContainSubstring("database TLS is not resolved")))
+	g.Expect(digest).To(BeEmpty())
+	getErr := c.Get(context.Background(),
+		client.ObjectKey{Namespace: connNamespace, Name: ConnectionSecretName(connInstance)}, &corev1.Secret{})
+	g.Expect(apierrors.IsNotFound(getErr)).To(BeTrue())
 }
 
 // --- waiting gates ---
@@ -536,7 +575,7 @@ func TestReconcileConnectionSecret_tlsParamsUseLiteralSlash(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	derived := &corev1.Secret{}
 	g.Expect(c.Get(context.Background(), client.ObjectKey{Name: "keystone-db-connection", Namespace: connNamespace}, derived)).To(Succeed())
-	conn := string(derived.Data[ConnectionSecretKey])
+	conn := string(derived.Data[ConnectionMTLSSecretKey])
 	// The ssl_ca path keeps its literal "/" (not %2F) so alembic's ConfigParser
 	// never sees "%" interpolation syntax.
 	g.Expect(conn).To(ContainSubstring("ssl_ca=" + connTLSMount + "ca.crt"))
@@ -567,6 +606,63 @@ func TestReconcileConnectionSecret_repairsDrift(t *testing.T) {
 	// Data is replaced wholesale: the extra key is gone and the value refreshed.
 	g.Expect(derived.Data).To(HaveLen(1))
 	g.Expect(string(derived.Data[ConnectionSecretKey])).NotTo(Equal("stale"))
+}
+
+// A Deployment rolls out a new template only after the Secret has changed, and a
+// pod of the old template that starts in between reads the Secret as it is then. A
+// connection string that names a file its template does not mount fails every
+// request of that pod with FileNotFoundError, and a readiness probe that opens a TCP
+// connection does not see it.
+func TestReconcileConnectionSecret_earlierPodsKeepTheirFiles(t *testing.T) {
+	g := NewWithT(t)
+	s := connScheme()
+	owner := connOwner()
+	ctx := context.Background()
+	// The Secret as an operator without derived TLS left it.
+	released := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "keystone-db-connection", Namespace: connNamespace},
+		Data: map[string][]byte{
+			"connection": []byte("mysql+pymysql://keystone:pw1@mariadb.openstack.svc:3306/keystone?charset=utf8"),
+			"extra":      []byte("x"),
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(s).
+		WithObjects(owner, released, upstreamSecret(map[string][]byte{"password": []byte("pw1")})).
+		Build()
+	var conds []metav1.Condition
+	pass := func(tls *commonv1.DatabaseTLSStatus) map[string]string {
+		p := connParams(c, s, owner, staticDBSpec(), &conds)
+		p.TLS = tls
+		_, _, err := ReconcileConnectionSecret(ctx, p)
+		g.Expect(err).NotTo(HaveOccurred())
+		derived := &corev1.Secret{}
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(released), derived)).To(Succeed())
+		got := map[string]string{}
+		for key, value := range derived.Data {
+			got[key] = string(value)
+		}
+		return got
+	}
+	const (
+		plain = "mysql+pymysql://keystone:pw1@mariadb.openstack.svc:3306/keystone?charset=utf8"
+		ca    = "&ssl_ca=" + connTLSMount + "ca.crt"
+		pair  = "&ssl_cert=" + connTLSMount + "tls.crt&ssl_key=" + connTLSMount + "tls.key"
+	)
+
+	verified := &commonv1.DatabaseTLSStatus{Mode: "verify-full", CABundleSecretName: "ca"}
+	g.Expect(pass(verified)).To(Equal(map[string]string{"connection": plain, "connection-tls": plain + ca}))
+
+	issued := &commonv1.DatabaseTLSStatus{Mode: "verify-full", CABundleSecretName: "ca", ClientCertSecretName: "client"}
+	want := map[string]string{"connection": plain, "connection-tls": plain + ca, "connection-mtls": plain + ca + pair}
+	g.Expect(pass(issued)).To(Equal(want))
+
+	// The strings of the earlier templates follow a rotated password and keep
+	// their parameters.
+	g.Expect(c.Update(ctx, upstreamSecret(map[string][]byte{"password": []byte("pw2")}))).To(Succeed())
+	for key, value := range want {
+		want[key] = strings.Replace(value, ":pw1@", ":pw2@", 1)
+	}
+	g.Expect(pass(issued)).To(Equal(want))
 }
 
 func TestReconcileConnectionSecret_digestChangesWithCredentials(t *testing.T) {

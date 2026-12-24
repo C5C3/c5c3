@@ -683,8 +683,8 @@ func TestDBSyncScript_ConnectKwargs(t *testing.T) {
 	requireDBSyncTools(t)
 
 	const password = `p@s:s/w?r#d%! *()'$&+,;=`
-	full := database.TLSFilePaths(dbTLSMountPath)
-	caOnly := database.TLSPaths{CA: full.CA}
+	full := database.TLSFilePaths(dbTLSMountPath, &commonv1.DatabaseTLSStatus{ClientCertSecretName: "client"})
+	caOnly := database.TLSFilePaths(dbTLSMountPath, &commonv1.DatabaseTLSStatus{})
 	sslDict := func(paths database.TLSPaths, checkHostname bool) map[string]any {
 		// ssl.CERT_REQUIRED is 2.
 		dict := map[string]any{"ca": paths.CA, "verify_mode": float64(2), "check_hostname": checkHostname}
@@ -719,7 +719,7 @@ func TestDBSyncScript_ConnectKwargs(t *testing.T) {
 			g := NewGomegaWithT(t)
 			query := url.Values{}
 			query.Set("charset", "utf8")
-			g.Expect(database.AppendTLSParams(&commonv1.DatabaseTLSSpec{Mode: tc.mode}, tc.paths, query)).To(Succeed())
+			g.Expect(database.AppendTLSParams(&commonv1.DatabaseTLSStatus{Mode: tc.mode}, tc.paths, query)).To(Succeed())
 			dsn, _ := database.BuildDSN("keystone", password, "db.invalid:3306", "keystone", query)
 			want := map[string]any{
 				"host": "db.invalid", "port": float64(3306), "user": "keystone", "password": password,

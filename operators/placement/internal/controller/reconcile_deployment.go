@@ -266,7 +266,7 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 				// $OS_PLACEMENT_CONFIG_DIR/placement.conf, so this is what points
 				// placement at the mounted ConfigMap.
 				{Name: "OS_PLACEMENT_CONFIG_DIR", Value: placementConfigMountPath},
-				database.ConnectionEnvVarForSection(placement.Name, "placement_database"),
+				database.ConnectionEnvVarForSection(placement.Name, "placement_database", database.DeclaredTLS(&placement.Spec.Database)),
 				keystoneauth.PasswordEnvVar(placement.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(placement)),
 			}, database.SocketTimeoutEnvVars(placement.Spec.ExtraConfig, "placement_database"),
 				errortracking.EnvVars(placement.Spec.ErrorTracking)),

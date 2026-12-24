@@ -70,6 +70,10 @@ spec:
                       type: string
                     namespace:
                       type: string
+                # tls decides what database.ReconcileTLS resolves for a service.
+                tls:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
                 # affinity and podDisruptionBudget carry the anti-affinity and
                 # budget the ControlPlane projects onto a Galera cluster.
                 affinity:

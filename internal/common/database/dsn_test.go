@@ -80,14 +80,14 @@ func TestSSLParams_RejectsUnknownMode(t *testing.T) {
 func TestAppendTLSParams(t *testing.T) {
 	g := gomega.NewWithT(t)
 
-	// Nil TLS block: plaintext DSN, no-op.
+	// Disabled TLS: clear-text DSN, no-op.
 	query := url.Values{}
 	query.Set("charset", "utf8")
-	g.Expect(AppendTLSParams(nil, testPaths, query)).To(gomega.Succeed())
+	g.Expect(AppendTLSParams(&commonv1.DatabaseTLSStatus{Mode: "disabled"}, testPaths, query)).To(gomega.Succeed())
 	g.Expect(query).To(gomega.HaveLen(1))
 
 	// Enabled mode merges the ssl_* params next to charset.
-	tls := &commonv1.DatabaseTLSSpec{Mode: "require"}
+	tls := &commonv1.DatabaseTLSStatus{Mode: "require"}
 	g.Expect(AppendTLSParams(tls, testPaths, query)).To(gomega.Succeed())
 	g.Expect(query.Get("ssl_ca")).To(gomega.Equal(testPaths.CA))
 	g.Expect(query.Get("charset")).To(gomega.Equal("utf8"))
@@ -118,7 +118,7 @@ func TestBuildDSN_EncodingEdgeCases(t *testing.T) {
 
 	query := url.Values{}
 	query.Set("charset", "utf8")
-	g.Expect(AppendTLSParams(&commonv1.DatabaseTLSSpec{Mode: "require"}, testPaths, query)).To(gomega.Succeed())
+	g.Expect(AppendTLSParams(&commonv1.DatabaseTLSStatus{Mode: "require"}, testPaths, query)).To(gomega.Succeed())
 
 	dsn, _ := BuildDSN("keystone", "p@ss/w:rd", "db:3306", "keystone", query)
 

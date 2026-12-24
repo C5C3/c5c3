@@ -823,7 +823,7 @@ func TestAdoptionCheckJob_Shape(t *testing.T) {
 
 	g.Expect(dbJob.Name).To(Equal("cp-keystone-attach-db-check"))
 	g.Expect(dbJob.Spec.Template.Spec.Containers[0].Command).To(Equal([]string{"keystone-manage", "db_sync", "--check"}))
-	g.Expect(dbJob.Spec.Template.Spec.Containers[0].Env).To(Equal([]corev1.EnvVar{database.ConnectionEnvVar("cp-keystone-attach")}))
+	g.Expect(dbJob.Spec.Template.Spec.Containers[0].Env).To(Equal([]corev1.EnvVar{database.ConnectionEnvVar("cp-keystone-attach", nil)}))
 	g.Expect(dbJob.Spec.Template.Spec.Containers[0].Env[0].ValueFrom.SecretKeyRef.Name).To(Equal("cp-keystone-attach-db-connection"))
 	// Only the database check holds a MariaDB connection, so only its pod
 	// carries the keepalive sysctls.

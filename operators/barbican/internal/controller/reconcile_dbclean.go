@@ -450,7 +450,7 @@ func dbCleanCronJob(barbican *barbicanv1alpha1.Barbican, configSecretName string
 								// Override [database] connection via the oslo.config env-var so
 								// the clean-up reads the DB URL from the derived Secret instead
 								// of the placeholder in the rendered config.
-								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(barbican.Name)}, errortracking.EnvVars(barbican.Spec.ErrorTracking)...),
+								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(barbican.Name, database.DeclaredTLS(&barbican.Spec.Database))}, errortracking.EnvVars(barbican.Spec.ErrorTracking)...),
 								VolumeMounts: []corev1.VolumeMount{
 									{Name: configVolumeName, MountPath: barbicanConfigMountPath, ReadOnly: true},
 								},

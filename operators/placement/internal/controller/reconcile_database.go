@@ -353,7 +353,7 @@ func placementJobSetParams(placement *placementv1alpha1.Placement, configMapName
 		// Override [placement_database] connection via the oslo.config env var so
 		// the Job reads the DB URL from the derived Secret instead of the
 		// placeholder in the rendered config.
-		Env: append([]corev1.EnvVar{database.ConnectionEnvVarForSection(placement.Name, "placement_database")},
+		Env: append([]corev1.EnvVar{database.ConnectionEnvVarForSection(placement.Name, "placement_database", database.DeclaredTLS(&placement.Spec.Database))},
 			errortracking.EnvVars(placement.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,

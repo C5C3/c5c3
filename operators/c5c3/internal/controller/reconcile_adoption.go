@@ -495,6 +495,7 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 		InstanceName:  attachInstanceName(cp),
 		Namespace:     site.namespace,
 		Database:      dbSpec,
+		TLS:           database.DeclaredTLS(dbSpec),
 		Conditions:    &cp.Status.Conditions,
 		Generation:    cp.Generation,
 		ConditionType: conditionTypeAdoptionReady,
@@ -757,7 +758,7 @@ func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *
 	j := adoptionCheckJob(cp, attachDBCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
 		attachCheckBackoffLimit,
 		[]string{"keystone-manage", "db_sync", "--check"},
-		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp))})
+		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp), database.DeclaredTLS(&cp.Spec.Infrastructure.Database))})
 	database.ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
 	return j
 }
