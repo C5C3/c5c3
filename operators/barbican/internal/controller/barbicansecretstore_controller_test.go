@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
@@ -247,6 +248,7 @@ func testScheme() *runtime.Scheme {
 	_ = esov1.SchemeBuilder.AddToScheme(s)
 	_ = gatewayv1.Install(s)
 	_ = mariadbv1alpha1.AddToScheme(s)
+	_ = certmanagerv1.AddToScheme(s)
 	_ = vpav1.AddToScheme(s)
 	return s
 }
@@ -490,6 +492,7 @@ func testBarbican() *barbicanv1alpha1.Barbican {
 			KeystoneEndpoint: "http://keystone.openstack.svc:5000",
 			ServiceUser:      barbicanv1alpha1.ServiceUserSpec{SecretRef: commonv1.SecretRefSpec{Name: "barbican-service-user"}},
 		},
+		Status: barbicanv1alpha1.BarbicanStatus{DatabaseTLS: &commonv1.DatabaseTLSStatus{Mode: "disabled"}},
 	}
 }
 

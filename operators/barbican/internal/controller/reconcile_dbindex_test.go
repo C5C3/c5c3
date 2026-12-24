@@ -58,7 +58,7 @@ func TestDBIndexJob_Shape(t *testing.T) {
 	g.Expect(c.VolumeMounts[0].MountPath).To(Equal("/etc/barbican"))
 }
 
-// TestDBIndexJob_DBTLSVolumeOnlyWhenEnabled pins the db-tls keypair against
+// TestDBIndexJob_DBTLSVolumeOnlyWhenEnabled pins the database TLS files against
 // the DSN: with database TLS the derived URL carries ssl_* paths under
 // dbTLSMountPath, so the Job mounts them; without it there is nothing to mount.
 func TestDBIndexJob_DBTLSVolumeOnlyWhenEnabled(t *testing.T) {
@@ -78,6 +78,7 @@ func TestDBIndexJob_DBTLSVolumeOnlyWhenEnabled(t *testing.T) {
 		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "barbican-db-ca"},
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "barbican-db-client"},
 	}
+	barbican.Status.DatabaseTLS = database.DeclaredTLS(&barbican.Spec.Database)
 	tls := dbIndexJob(barbicanJobSetParams(barbican, dbConfigSecretName))
 	tlsVol, tlsMount := barbicanDBTLSVolumeAndMount(barbican)
 	g.Expect(tls.Spec.Template.Spec.Volumes).To(ContainElement(tlsVol))
