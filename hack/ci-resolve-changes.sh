@@ -358,7 +358,7 @@ e2e_prometheus=$(or_force "$cond")
 #
 # Deliberately FILTER_c5c3 rather than membership of op_changed: a shared Go
 # change puts every operator in that set, and these four jobs are the most
-# expensive in the pipeline (e2e-controlplane alone has a 590-minute wall). A
+# expensive in the pipeline (e2e-controlplane alone has a 450-minute wall). A
 # shared change still runs the c5c3 e2e leg; ci:controlplane or ci:full asks
 # for the full chain.
 cp_common=false
