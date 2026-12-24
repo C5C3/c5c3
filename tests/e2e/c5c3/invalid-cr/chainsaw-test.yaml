@@ -1846,6 +1846,75 @@ spec:
             ($error != null): true
             (contains($error, 'spec.certificateAuthority.additionalTrustBundleSecretRefs[1]')): true
             (contains($error, 'Duplicate value')): true
+  # ── Error tracking (spec.errorTracking and services.keystone.errorTracking) ─
+  # spec.errorTracking.environment outside the environment pattern must be rejected
+  # (schema).
+  - try:
+    - apply:
+        file: 215-errortracking-environment-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.environment')): true
+            (contains($error, 'should match')): true
+  # services.keystone.errorTracking with enabled: false beside a dsnSecretRef must
+  # be rejected (CEL).
+  - try:
+    - apply:
+        file: 216-keystone-errortracking-disabled-with-dsn.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.errorTracking')): true
+            (contains($error, 'dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false')): true
+  # services.keystone.errorTracking in External mode must be rejected (CEL).
+  - try:
+    - apply:
+        file: 217-external-with-keystone-errortracking.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'services.keystone.errorTracking is forbidden when services.keystone.mode is External')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected
+  # (webhook).
+  - try:
+    - apply:
+        file: 218-keystone-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
+  # services.keystone.errorTracking.environment outside the environment pattern must
+  # be rejected (schema).
+  - try:
+    - apply:
+        file: 219-keystone-errortracking-environment-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.errorTracking.environment')): true
+            (contains($error, 'should match')): true
+  # A services.keystone.errorTracking.ignoreLoggers entry outside the items pattern
+  # must be rejected (schema).
+  - try:
+    - apply:
+        file: 220-keystone-errortracking-ignorelogger-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.errorTracking.ignoreLoggers')): true
+            (contains($error, 'should match')): true
+  # A services.keystone.errorTracking.ignoreLoggers list of 65 entries must be
+  # rejected (schema).
+  - try:
+    - apply:
+        file: 221-keystone-errortracking-ignoreloggers-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.errorTracking.ignoreLoggers')): true
+            (contains($error, 'must have at most 64 items')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

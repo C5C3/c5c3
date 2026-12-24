@@ -1,0 +1,119 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Two ignoreLoggers lists of 40 different entries. Each is within its own bound of
+# 64, but the Keystone child would receive the merged list of 80. Rejected by
+# validateErrorTracking (webhook-only).
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-keystone-errortracking-merged
+spec:
+  openStackRelease: "2026.1"
+  errorTracking:
+    dsnSecretRef:
+      name: sentry-dsn
+    ignoreLoggers:
+    - shared0
+    - shared1
+    - shared2
+    - shared3
+    - shared4
+    - shared5
+    - shared6
+    - shared7
+    - shared8
+    - shared9
+    - shared10
+    - shared11
+    - shared12
+    - shared13
+    - shared14
+    - shared15
+    - shared16
+    - shared17
+    - shared18
+    - shared19
+    - shared20
+    - shared21
+    - shared22
+    - shared23
+    - shared24
+    - shared25
+    - shared26
+    - shared27
+    - shared28
+    - shared29
+    - shared30
+    - shared31
+    - shared32
+    - shared33
+    - shared34
+    - shared35
+    - shared36
+    - shared37
+    - shared38
+    - shared39
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+  services:
+    keystone:
+      mode: Managed
+      errorTracking:
+        ignoreLoggers:
+        - identity0
+        - identity1
+        - identity2
+        - identity3
+        - identity4
+        - identity5
+        - identity6
+        - identity7
+        - identity8
+        - identity9
+        - identity10
+        - identity11
+        - identity12
+        - identity13
+        - identity14
+        - identity15
+        - identity16
+        - identity17
+        - identity18
+        - identity19
+        - identity20
+        - identity21
+        - identity22
+        - identity23
+        - identity24
+        - identity25
+        - identity26
+        - identity27
+        - identity28
+        - identity29
+        - identity30
+        - identity31
+        - identity32
+        - identity33
+        - identity34
+        - identity35
+        - identity36
+        - identity37
+        - identity38
+        - identity39
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

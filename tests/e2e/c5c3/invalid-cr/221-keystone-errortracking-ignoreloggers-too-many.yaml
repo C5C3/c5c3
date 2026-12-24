@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A services.keystone.errorTracking.ignoreLoggers list of 65 entries. Rejected by
+# the MaxItems marker on ServiceErrorTrackingSpec (schema).
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-keystone-errortracking-too-many
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+  services:
+    keystone:
+      mode: Managed
+      errorTracking:
+        ignoreLoggers:
+        - identity0
+        - identity1
+        - identity2
+        - identity3
+        - identity4
+        - identity5
+        - identity6
+        - identity7
+        - identity8
+        - identity9
+        - identity10
+        - identity11
+        - identity12
+        - identity13
+        - identity14
+        - identity15
+        - identity16
+        - identity17
+        - identity18
+        - identity19
+        - identity20
+        - identity21
+        - identity22
+        - identity23
+        - identity24
+        - identity25
+        - identity26
+        - identity27
+        - identity28
+        - identity29
+        - identity30
+        - identity31
+        - identity32
+        - identity33
+        - identity34
+        - identity35
+        - identity36
+        - identity37
+        - identity38
+        - identity39
+        - identity40
+        - identity41
+        - identity42
+        - identity43
+        - identity44
+        - identity45
+        - identity46
+        - identity47
+        - identity48
+        - identity49
+        - identity50
+        - identity51
+        - identity52
+        - identity53
+        - identity54
+        - identity55
+        - identity56
+        - identity57
+        - identity58
+        - identity59
+        - identity60
+        - identity61
+        - identity62
+        - identity63
+        - identity64
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password
