@@ -25,8 +25,9 @@ It is the one reconciler in the c5c3-operator with an OpenBao client of its own
 mount as the `c5c3-operator` role with its pod's ServiceAccount token and the
 shared client certificate of the ControlPlane's namespace, writes and deletes
 the order roles, revokes their leases, and revokes its own token after each
-use. Its `c5c3-operator` policy reaches nothing under `database/mariadb/config`,
-so the MariaDB root password stays with the onboarding script. See
+use. Under `database/mariadb/config` its `c5c3-operator` policy grants the CA of a
+connection and no other field, so the server and the MariaDB root password stay
+with the onboarding script. See
 [OpenBao Bootstrap](../infrastructure/openbao-bootstrap.md).
 
 It records no Events, for the reason the

@@ -15,8 +15,9 @@
 #     15-minute tokens.
 #   - order-db-dynamic.hcl must grant exactly one path, the order creds paths of
 #     the caller's own namespace with the dot separators, read-only.
-#   - c5c3-operator.hcl must grant nothing under database/mariadb/config: the
-#     connections and the root password stay with the onboarding script.
+#   - c5c3-operator.hcl must grant read and update under
+#     database/mariadb/config, for the CA alone: the onboarding script creates
+#     the connections and sets their server and root password.
 #   - setup-database-tenant.sh must widen allowed_roles on the Keystone
 #     connection by the order glob of the ControlPlane namespace, and on no
 #     other connection.
@@ -144,9 +145,9 @@ run_auth() {
 }
 
 # ---------------------------------------------------------------------------
-# Test: the operator's policy stays off the engine connections
+# Test: the operator's policy reaches the CA of an engine connection, no more
 # ---------------------------------------------------------------------------
-@test "c5c3-operator.hcl grants the order roles and leases, nothing under config" {
+@test "c5c3-operator.hcl grants the order roles and leases, and the CA of a connection" {
   if [[ ! -f "$OPERATOR_POLICY" ]]; then
     fail "$OPERATOR_POLICY does not exist, so the c5c3-operator role binds a policy that is never written"
   fi
@@ -154,10 +155,24 @@ run_auth() {
   local paths
   paths="$(sed -n 's|^path "\(.*\)" {$|\1|p' "$OPERATOR_POLICY")"
 
-  assert_not_contains "no path under database/mariadb/config" "$paths" "database/mariadb/config"
-  assert_eq "exactly the order roles and the order lease revocation" \
-    "database/mariadb/roles/order.*"$'\n'"sys/leases/revoke-prefix/database/mariadb/creds/order.*" "$paths"
+  assert_eq "the order roles, the order lease revocation and the connections" \
+    "database/mariadb/roles/order.*"$'\n'"sys/leases/revoke-prefix/database/mariadb/creds/order.*"$'\n'"database/mariadb/config/*" \
+    "$paths"
   assert_file_matches "revoke-prefix carries sudo" "$OPERATOR_POLICY" 'capabilities = \["update", "sudo"\]'
+
+  # The block of the connection path, compared as a whole: a connection the
+  # token could create, delete or point at another server would hand out the
+  # MariaDB root password.
+  local connection
+  connection="$(sed -n '/^path "database\/mariadb\/config\/\*" {$/,/^}$/p' "$OPERATOR_POLICY")"
+  assert_eq "read and update on a connection, for the CA alone" \
+    'path "database/mariadb/config/*" {
+  capabilities = ["read", "update"]
+  allowed_parameters = {
+    "tls_ca"            = []
+    "verify_connection" = []
+  }
+}' "$connection"
 }
 
 # ---------------------------------------------------------------------------
