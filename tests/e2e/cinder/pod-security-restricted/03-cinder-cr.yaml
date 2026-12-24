@@ -50,6 +50,10 @@ spec:
     database: cinder_pss
     secretRef:
       name: cinder-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:

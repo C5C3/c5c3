@@ -1,0 +1,96 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The probe pod of the database-tls E2E test. It runs the Keystone image, so a
+# connection goes through the SQLAlchemy and PyMySQL that Keystone uses. The
+# volume db-tls holds the files a pod of keystone-dbtls mounts, at the same
+# path, so the connection URL of that Keystone works here unchanged.
+#
+# /probe/connect.py reads a connection URL from stdin, opens one connection
+# and prints one line:
+#   OPENED cipher=<the session's Ssl_cipher, empty without TLS>
+#   FAILED <the driver's error>
+# It exits 0 in both cases; the suite judges the line. Options:
+#   --host <address>  connect to this address instead of the URL's host
+#   --clear-text      drop every ssl_* parameter of the URL
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keystone-dbtls-probe
+  namespace: openstack
+data:
+  connect.py: |
+    import argparse
+    import sys
+
+    import sqlalchemy
+    from sqlalchemy import exc, pool
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host")
+    parser.add_argument("--clear-text", action="store_true")
+    args = parser.parse_args()
+
+    url = sqlalchemy.make_url(sys.stdin.read().strip())
+    if args.host:
+        url = url.set(host=args.host)
+    if args.clear_text:
+        url = url.set(query={k: v for k, v in url.query.items() if not k.startswith("ssl_")})
+
+    engine = sqlalchemy.create_engine(
+        url, poolclass=pool.NullPool, connect_args={"connect_timeout": 10}
+    )
+    try:
+        with engine.connect() as connection:
+            row = connection.exec_driver_sql("SHOW STATUS LIKE 'Ssl_cipher'").one()
+    except exc.OperationalError as error:
+        print("FAILED", error.orig)
+    else:
+        print(f"OPENED cipher={row[1]}")
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: keystone-dbtls-probe
+  namespace: openstack
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 0
+  containers:
+  - name: probe
+    image: ghcr.io/c5c3/keystone:2026.1
+    imagePullPolicy: IfNotPresent
+    command: ["sleep", "1800"]
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 256Mi
+    volumeMounts:
+    - name: probe
+      mountPath: /probe
+      readOnly: true
+    - name: db-tls
+      mountPath: /etc/keystone/db-tls
+      readOnly: true
+  volumes:
+  - name: probe
+    configMap:
+      name: keystone-dbtls-probe
+  - name: db-tls
+    projected:
+      sources:
+      - secret:
+          name: openstack-db-ca-bundle
+          items:
+          - key: ca.crt
+            path: ca.crt
+      - secret:
+          name: keystone-dbtls-db-client
+          items:
+          - key: tls.crt
+            path: tls.crt
+          - key: tls.key
+            path: tls.key

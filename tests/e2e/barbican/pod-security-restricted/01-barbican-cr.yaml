@@ -43,6 +43,10 @@ spec:
     database: barbican_pss
     secretRef:
       name: barbican-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:

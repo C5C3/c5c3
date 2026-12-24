@@ -62,12 +62,20 @@ spec:
     database: nova_pss_api
     secretRef:
       name: nova-api-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   database:
     host: openstack-db.openstack.svc.cluster.local
     port: 3306
     database: nova_pss
     secretRef:
       name: nova-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     servers:
     - "openstack-memcached.openstack.svc:11211"

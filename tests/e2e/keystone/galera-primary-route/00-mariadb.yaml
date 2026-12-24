@@ -8,7 +8,9 @@
 # this MariaDB alone.
 #
 # No maxScaleRef, so the operator routes through galera-route-db-primary
-# (database.ResolveEndpoint). No TLS, as on openstack-db in the kind overlay.
+# (database.ResolveEndpoint). No spec.tls either: mariadb-operator then serves
+# TLS with certificates from a CA of its own, which it publishes in the Secret
+# galera-route-db-ca-bundle.
 #
 # The sizing follows openstack-db in deploy/overlays/kind/infrastructure/
 # kustomization.yaml: a memory request takes mariadbd out of BestEffort, the
@@ -43,6 +45,3 @@ spec:
       memory: 1Gi
     limits:
       memory: 1Gi
-  tls:
-    enabled: false
-    required: false

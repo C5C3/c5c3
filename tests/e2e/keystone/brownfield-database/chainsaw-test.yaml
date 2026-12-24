@@ -8,6 +8,8 @@
 #     explicit database.host (no clusterRef)
 #   - Derived <name>-db-connection Secret carries a pymysql URL pointing at
 #     the explicit host (since the host no longer appears in the ConfigMap — keystone.conf only holds the placeholder URL)
+#   - The connection verifies the server with the CA Secret the CR names and
+#     presents no client certificate: DatabaseTLSReady=True, ExternallyManaged
 #   - Reconciliation completes to Ready=True via the existing database
 #
 apiVersion: chainsaw.kyverno.io/v1alpha1
@@ -93,6 +95,12 @@ spec:
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
+            (conditions[?type == 'DatabaseTLSReady']):
+            - status: "True"
+              reason: ExternallyManaged
+            databaseTLS:
+              mode: verify-full
+              caBundleSecretName: openstack-db-ca-bundle
     catch:
     - script:
         content: |
@@ -130,7 +138,7 @@ spec:
         content: |
           set -eu
           CONN=$(kubectl get secret -n openstack keystone-brownfield-db-connection \
-            -o jsonpath='{.data.connection}' | base64 -d)
+            -o jsonpath='{.data.connection-tls}' | base64 -d)
           if [ -z "$CONN" ]; then
             echo "ERROR: derived Secret keystone-brownfield-db-connection has no connection data"
             exit 1
@@ -140,3 +148,13 @@ spec:
             exit 1
           fi
           echo "OK: db-connection Secret points at the explicit brownfield host"
+          case "$CONN" in
+            *ssl_cert=*)
+              echo "FAIL: the connection presents a client certificate the CR does not name"
+              exit 1 ;;
+            *"ssl_ca=/etc/keystone/db-tls/ca.crt"*)
+              echo "OK: the connection verifies the server against the mounted CA" ;;
+            *)
+              echo "FAIL: the connection carries no ssl_ca"
+              exit 1 ;;
+          esac

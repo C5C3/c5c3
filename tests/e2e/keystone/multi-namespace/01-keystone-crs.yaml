@@ -37,6 +37,10 @@ spec:
     database: keystone_mns_a
     secretRef:
       name: keystone-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:
@@ -73,6 +77,10 @@ spec:
     database: keystone_mns_b
     secretRef:
       name: keystone-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:
@@ -109,6 +117,10 @@ spec:
     database: keystone_mns_c
     secretRef:
       name: keystone-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:

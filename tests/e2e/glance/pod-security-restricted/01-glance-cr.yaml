@@ -43,6 +43,10 @@ spec:
     database: glance_pss
     secretRef:
       name: glance-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:
