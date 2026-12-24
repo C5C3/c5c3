@@ -108,6 +108,8 @@ func TestSetupWithManager_AllControllersStart(t *testing.T) {
 		"registerController callback must have constructed the BarbicanSecretStore reconciler")
 	g.Expect(barbican.gatewayAPIAvailable).To(BeTrue(),
 		"SetupWithManager must detect the Gateway API HTTPRoute CRD served from fake_crds/gateway-api")
+	g.Expect(barbican.certManagerAvailable).To(BeTrue(),
+		"SetupWithManager must detect the cert-manager CRD served from fake_crds/cert-manager")
 	g.Expect(barbican.vpaAvailable).To(BeTrue(),
 		"SetupWithManager must detect the VerticalPodAutoscaler CRD served from fake_crds/vertical-pod-autoscaler")
 	g.Expect(barbican.memcachedAvailable).To(BeTrue(),

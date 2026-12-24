@@ -4085,6 +4085,27 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              databaseTLS:
+                description: |-
+                  DatabaseTLS is the TLS the operator resolved for spec.database, from the
+                  MariaDB that clusterRef names or from the tls block of a host database.
+                  The connection string and every pod that connects follow it.
+                properties:
+                  caBundleSecretName:
+                    description: CABundleSecretName is the Secret whose ca.crt the
+                      pods mount.
+                    type: string
+                  clientCertSecretName:
+                    description: |-
+                      ClientCertSecretName is the Secret whose tls.crt and tls.key the pods
+                      mount. It is empty when the pods present no client certificate.
+                    type: string
+                  mode:
+                    description: Mode is disabled, prefer, require, verify-ca or verify-full.
+                    type: string
+                required:
+                - mode
+                type: object
               endpoint:
                 description: Endpoint is the Barbican API endpoint URL clients use.
                 type: string

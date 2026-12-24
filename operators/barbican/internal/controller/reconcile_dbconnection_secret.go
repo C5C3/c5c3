@@ -27,10 +27,9 @@ import (
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 )
 
-// dbTLSMountPath is the in-pod directory where the db-tls Secret (the client
-// TLS keypair) is projected; the ssl_ca/ssl_cert/ssl_key DSN parameters
-// reference files inside this directory so the keypair bytes never enter the
-// operator process. The file names inside it come from database.TLSFilePaths, so
+// dbTLSMountPath is the in-pod directory of the database TLS files. The ssl_* DSN
+// parameters name files inside it, so the key bytes never enter the operator
+// process. The file names inside it come from database.TLSFilePaths, so
 // the DSN paths and the workload mount layout stay in lockstep.
 //
 // It sits outside /etc/barbican rather than under it: barbicanConfigDir is
@@ -59,7 +58,7 @@ func (r *BarbicanReconciler) reconcileDBConnectionSecret(ctx context.Context, ch
 		InstanceName:  barbican.Name,
 		Namespace:     barbican.Namespace,
 		Database:      &barbican.Spec.Database,
-		TLS:           database.DeclaredTLS(&barbican.Spec.Database),
+		TLS:           barbican.Status.DatabaseTLS,
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &barbican.Status.Conditions,
 		Generation:    barbican.Generation,

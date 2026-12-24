@@ -900,7 +900,7 @@ func TestReconcileDBClean_IgnoresASupersededJobThatIsAlreadyGone(t *testing.T) {
 }
 
 // The clean-up pod injects the same DSN the API pods use; when database TLS is on
-// that DSN names ssl_ca/ssl_cert/ssl_key paths under the db-tls mount, so a run
+// that DSN names ssl_* paths under the db-tls mount, so a run
 // without the mount fails to open them every single time.
 func TestReconcileDBClean_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	g := NewGomegaWithT(t)
@@ -910,6 +910,7 @@ func TestReconcileDBClean_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "barbican-db-ca"},
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "barbican-db-client"},
 	}
+	barbican.Status.DatabaseTLS = database.DeclaredTLS(&barbican.Spec.Database)
 	r := newBarbicanTestReconciler(barbican)
 
 	_, err := r.reconcileDBClean(context.Background(), r.Client, barbican, dbCleanConfigSecretName)

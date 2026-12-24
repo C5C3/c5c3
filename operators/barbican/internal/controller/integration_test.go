@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	openbaov1alpha1 "github.com/kubebao/openbao-operator/api/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
@@ -134,7 +135,9 @@ func setupEnvTestWithController(
 				// The fake VerticalPodAutoscaler CRD loads into every envtest too,
 				// so the VPA latch is true as it would be at startup.
 				vpaAvailable: true,
-				apiReader:    mgr.GetAPIReader(),
+				// The cert-manager CRDs load into every envtest as well.
+				certManagerAvailable: true,
+				apiReader:            mgr.GetAPIReader(),
 			}
 			for _, opt := range opts {
 				opt(r)
@@ -151,6 +154,7 @@ func setupEnvTestWithController(
 				Owns(&batchv1.Job{}).
 				Owns(&batchv1.CronJob{}).
 				Owns(&gatewayv1.HTTPRoute{}).
+				Owns(&certmanagerv1.Certificate{}).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToBarbicanWithStoresMapper(mgr.GetClient()),
 				)).
@@ -602,4 +606,23 @@ func TestIntegrationBarbicanSecretStore_ManagedCredentialsSecretIsOwned(t *testi
 	g.Expect(owner.UID).To(Equal(persisted.UID))
 	g.Expect(ptr.Deref(owner.BlockOwnerDeletion, false)).To(BeTrue(),
 		"the reference must block deletion so the Secret is collected with its store")
+}
+
+func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t, nil)
+	ns := createTestNamespace(t, ctx, c)
+	createBarbicanPrerequisites(t, ctx, c, ns)
+	g.Expect(c.Create(ctx, &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: ns},
+		Spec:       mariadbv1alpha1.MariaDBSpec{TLS: &mariadbv1alpha1.TLS{Enabled: true}},
+	})).To(Succeed())
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns, "mariadb"))).To(Succeed())
+
+	barbican := integrationBarbicanCR("barbican", ns)
+	barbican.Spec.Database.Host = ""
+	barbican.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, barbican, "mariadb")
 }

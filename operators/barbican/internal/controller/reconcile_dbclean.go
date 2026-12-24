@@ -450,7 +450,7 @@ func dbCleanCronJob(barbican *barbicanv1alpha1.Barbican, configSecretName string
 								// Override [database] connection via the oslo.config env-var so
 								// the clean-up reads the DB URL from the derived Secret instead
 								// of the placeholder in the rendered config.
-								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(barbican.Name, database.DeclaredTLS(&barbican.Spec.Database))}, errortracking.EnvVars(barbican.Spec.ErrorTracking)...),
+								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(barbican.Name, barbican.Status.DatabaseTLS)}, errortracking.EnvVars(barbican.Spec.ErrorTracking)...),
 								VolumeMounts: []corev1.VolumeMount{
 									{Name: configVolumeName, MountPath: barbicanConfigMountPath, ReadOnly: true},
 								},
@@ -468,12 +468,12 @@ func dbCleanCronJob(barbican *barbicanv1alpha1.Barbican, configSecretName string
 		},
 	}
 
-	// Project the db-tls client keypair when database TLS is enabled: the DSN the
-	// clean-up injects then names ssl_ca/ssl_cert/ssl_key paths under
+	// Project the database TLS files when database TLS is enabled: the DSN the
+	// clean-up injects then names ssl_* paths under
 	// dbTLSMountPath, so without the mount barbican-manage fails to open them on
-	// every run. The gate is the same barbicanDBTLSEnabled the Deployment uses, so
+	// every run. The gate is the same status.databaseTLS the Deployment uses, so
 	// both decide identically.
-	if barbicanDBTLSEnabled(barbican) {
+	if barbican.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := barbicanDBTLSVolumeAndMount(barbican)
 		podSpec := &cronJob.Spec.JobTemplate.Spec.Template.Spec
 		podSpec.Volumes = append(podSpec.Volumes, tlsVol)

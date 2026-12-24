@@ -69,7 +69,7 @@ const barbicanHealthcheckPath = "/healthcheck"
 
 // Pod volume names.
 const (
-	// dbTLSVolumeName backs the projected db-tls client keypair volume.
+	// dbTLSVolumeName backs the database TLS files.
 	dbTLSVolumeName = "db-tls"
 	// secretStoreCAVolumeName backs the secret store's CA bundle volume.
 	secretStoreCAVolumeName = "secret-store-ca"
@@ -278,7 +278,7 @@ func barbicanAPIMemory(barbican *barbicanv1alpha1.Barbican) resource.Quantity {
 // buildBarbicanDeployment constructs the desired Barbican API Deployment. The
 // rendered config Secret mounts read-only as the whole barbicanConfigMountPath
 // directory, shadowing the image's own /etc/barbican, and both the secret
-// store's CA bundle and the db-tls client keypair are projected only when their
+// store's CA bundle and the database TLS files are projected only when their
 // inputs exist. The database URL, the service-user password, and the AppRole
 // secret ID are injected via env vars so no credential material beyond the role
 // ID enters the config document. The API container mounts trust, and its hash on
@@ -303,7 +303,7 @@ func buildBarbicanDeployment(
 			ImagePullPolicy: barbican.Spec.Image.EffectivePullPolicy(),
 			Command:         barbicanUWSGICommand(barbican.Spec.APIServer),
 			Env: slices.Concat([]corev1.EnvVar{
-				database.ConnectionEnvVar(barbican.Name, database.DeclaredTLS(&barbican.Spec.Database)),
+				database.ConnectionEnvVar(barbican.Name, barbican.Status.DatabaseTLS),
 				keystoneauth.PasswordEnvVar(barbican.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(barbican)),
 				secretStoreSecretIDEnvVar(projection),
 			}, database.SocketTimeoutEnvVars(barbican.Spec.ExtraConfig, "database"),
@@ -376,10 +376,10 @@ func buildBarbicanDeployment(
 		)
 	}
 
-	// Project the db-tls client keypair into the API pod when database TLS is
-	// enabled; the gate is centralised in barbicanDBTLSEnabled so the deployment
-	// and the db-sync Job builder decide identically.
-	if barbicanDBTLSEnabled(barbican) {
+	// Project the database TLS files into the API pod when database TLS is
+	// enabled; the gate is status.databaseTLS, which the db-sync Job builder reads
+	// too, so both decide identically.
+	if barbican.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := barbicanDBTLSVolumeAndMount(barbican)
 		deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes, tlsVol)
 		deploy.Spec.Template.Spec.Containers[0].VolumeMounts = append(
@@ -488,62 +488,6 @@ func barbicanUWSGICommand(apiServer *barbicanv1alpha1.APIServerSpec) []string {
 		Bind:           fmt.Sprintf(":%d", barbicanAPIPort),
 		Module:         barbicanWSGIModule,
 	})
-}
-
-// barbicanDBTLSEnabled reports whether the Barbican CR requests TLS to the
-// database; the helper centralises the nil/disabled gate so the deployment, the
-// db-sync and db-index Jobs, and the db-clean CronJob builders decide
-// identically.
-func barbicanDBTLSEnabled(barbican *barbicanv1alpha1.Barbican) bool {
-	return barbican.Spec.Database.TLS.IsEnabled()
-}
-
-// barbicanDBTLSVolumeAndMount builds the Volume + VolumeMount pair projecting
-// the client TLS material (ca.crt from caBundleSecretRef; tls.crt + tls.key from
-// clientCertSecretRef) into the Barbican API pod, merged onto dbTLSMountPath via
-// a projected volume so the ssl_ca/ssl_cert/ssl_key DSN paths derived from that
-// mount point stay a single source of truth. Callers must only invoke it when
-// barbicanDBTLSEnabled(barbican) is true. DefaultMode 0o400 lets the openstack
-// UID read the material while group/world have no access.
-func barbicanDBTLSVolumeAndMount(barbican *barbicanv1alpha1.Barbican) (corev1.Volume, corev1.VolumeMount) {
-	tlsSpec := barbican.Spec.Database.TLS
-	volume := corev1.Volume{
-		Name: dbTLSVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				DefaultMode: ptr.To(int32(0o400)),
-				Sources: []corev1.VolumeProjection{
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretName(),
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
-							},
-						},
-					},
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretName(),
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},
-								{Key: database.TLSKeyFileName, Path: database.TLSKeyFileName},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      dbTLSVolumeName,
-		MountPath: dbTLSMountPath,
-		ReadOnly:  true,
-	}
-	return volume, mount
 }
 
 // buildPodDisruptionBudget constructs the desired PDB for the Barbican API
