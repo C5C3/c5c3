@@ -7,6 +7,7 @@ package v1alpha1
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -1967,6 +1969,180 @@ func TestValidateCreate_RejectsManagedOnlyFieldsInExternalMode(t *testing.T) {
 			g.Expect(err.Error()).To(ContainSubstring("External"))
 		})
 	}
+}
+
+// distinctLoggers returns the n logger names "logger<first>" and up, so two
+// ranges overlap where their numbers do.
+func distinctLoggers(first, n int) []string {
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("logger%d", first+i)
+	}
+	return names
+}
+
+// TestValidateCreate_ErrorTracking verifies the webhook's checks of
+// spec.errorTracking and of services.keystone.errorTracking with the schema
+// bypassed. A rejected case lists every error with its path, so a rule that
+// reports twice fails.
+func TestValidateCreate_ErrorTracking(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	dsn := commonv1.SecretRefSpec{Name: "sentry-dsn"}
+
+	const (
+		sharedPath      = "spec.errorTracking"
+		overridePath    = "spec.services.keystone.errorTracking"
+		disabledMessage = "dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false"
+		mergedMessage   = "together with spec.errorTracking.ignoreLoggers the list has more than 64 distinct entries"
+	)
+	type fieldError struct{ path, message string }
+
+	for _, tc := range []struct {
+		name     string
+		base     func() *ControlPlane // nil: validControlPlane
+		shared   *commonv1.ErrorTrackingSpec
+		override *ServiceErrorTrackingSpec
+		want     []fieldError // empty: the ControlPlane must be admitted
+	}{
+		{name: "neither block"},
+		{
+			name:     "both blocks",
+			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, Environment: "prod", IgnoreLoggers: []string{"keystone.*"}},
+			override: &ServiceErrorTrackingSpec{DSNSecretRef: &dsn, Environment: "identity", IgnoreLoggers: []string{"oslo.*"}},
+		},
+		{
+			name:     "override without a DSN and without a shared block",
+			override: &ServiceErrorTrackingSpec{Environment: "identity", IgnoreLoggers: distinctLoggers(0, 64)},
+		},
+		{
+			name:     "disabled override beside a shared block",
+			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn},
+			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false)},
+		},
+		{
+			name:     "40 and 40 ignoreLoggers that share 16 merge to 64",
+			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, IgnoreLoggers: distinctLoggers(0, 40)},
+			override: &ServiceErrorTrackingSpec{IgnoreLoggers: distinctLoggers(24, 40)},
+		},
+		{
+			name:   "shared block in External mode",
+			base:   externalControlPlane,
+			shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn},
+		},
+		{
+			name:   "shared environment with a slash",
+			shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, Environment: "prod/eu"},
+			want:   []fieldError{{sharedPath + ".environment", "without whitespace or '/'"}},
+		},
+		{
+			name:   "shared list of 65",
+			shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, IgnoreLoggers: distinctLoggers(0, 65)},
+			want:   []fieldError{{sharedPath + ".ignoreLoggers", "must have at most 64 items"}},
+		},
+		{
+			name:   "shared entry with a comma",
+			shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, IgnoreLoggers: []string{"keystone", "keystone,oslo"}},
+			want:   []fieldError{{sharedPath + ".ignoreLoggers[1]", "must be 1 to 255 characters"}},
+		},
+		{
+			name:     "override environment with a slash",
+			override: &ServiceErrorTrackingSpec{Environment: "prod/eu"},
+			want:     []fieldError{{overridePath + ".environment", "without whitespace or '/'"}},
+		},
+		{
+			name:     "override list of 65 beside a shared list",
+			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, IgnoreLoggers: distinctLoggers(100, 40)},
+			override: &ServiceErrorTrackingSpec{IgnoreLoggers: distinctLoggers(0, 65)},
+			want:     []fieldError{{overridePath + ".ignoreLoggers", "must have at most 64 items"}},
+		},
+		{
+			name:     "override entry with a comma",
+			override: &ServiceErrorTrackingSpec{IgnoreLoggers: []string{"keystone", "keystone,oslo"}},
+			want:     []fieldError{{overridePath + ".ignoreLoggers[1]", "must be 1 to 255 characters"}},
+		},
+		{
+			name:     "disabled override with a DSN",
+			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), DSNSecretRef: &dsn},
+			want:     []fieldError{{overridePath, disabledMessage}},
+		},
+		{
+			name:     "disabled override with an environment",
+			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), Environment: "identity"},
+			want:     []fieldError{{overridePath, disabledMessage}},
+		},
+		{
+			name:     "disabled override with ignoreLoggers",
+			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), IgnoreLoggers: []string{"keystone"}},
+			want:     []fieldError{{overridePath, disabledMessage}},
+		},
+		{
+			name:     "40 and 40 distinct ignoreLoggers merge to 80",
+			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, IgnoreLoggers: distinctLoggers(0, 40)},
+			override: &ServiceErrorTrackingSpec{IgnoreLoggers: distinctLoggers(40, 40)},
+			want:     []fieldError{{overridePath + ".ignoreLoggers", mergedMessage}},
+		},
+		{
+			name:     "override in External mode",
+			base:     externalControlPlane,
+			override: &ServiceErrorTrackingSpec{Environment: "identity"},
+			want: []fieldError{{
+				overridePath,
+				"forbidden when services.keystone.mode is External (no Keystone workload is deployed, so no process reports errors)",
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := validControlPlane()
+			if tc.base != nil {
+				cp = tc.base()
+			}
+			cp.Spec.ErrorTracking = tc.shared
+			cp.Spec.Services.Keystone.ErrorTracking = tc.override
+
+			_, err := w.ValidateCreate(context.Background(), cp)
+			if len(tc.want) == 0 {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			var status apierrors.APIStatus
+			g.Expect(errors.As(err, &status)).To(BeTrue(), "want an Invalid status error, got %v", err)
+			causes := status.Status().Details.Causes
+			g.Expect(causes).To(HaveLen(len(tc.want)), "got: %v", err)
+			for i, want := range tc.want {
+				g.Expect(causes[i].Field).To(Equal(want.path))
+				g.Expect(causes[i].Message).To(ContainSubstring(want.message))
+			}
+		})
+	}
+}
+
+// TestDefault_ErrorTrackingUntouched verifies the defaulting webhook leaves both
+// error tracking blocks alone: it creates neither, and it writes no key and no
+// enabled into a set one. The key "dsn" is resolved when the DSN is read.
+func TestDefault_ErrorTrackingUntouched(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+
+	t.Run("absent blocks stay absent", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := validControlPlane()
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.ErrorTracking).To(BeNil())
+		g.Expect(cp.Spec.Services.Keystone.ErrorTracking).To(BeNil())
+	})
+
+	t.Run("set blocks stay as written", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := validControlPlane()
+		cp.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}}
+		cp.Spec.Services.Keystone.ErrorTracking = &ServiceErrorTrackingSpec{
+			DSNSecretRef: &commonv1.SecretRefSpec{Name: "identity-dsn"},
+		}
+		want := cp.DeepCopy()
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.ErrorTracking).To(Equal(want.Spec.ErrorTracking))
+		g.Expect(cp.Spec.Services.Keystone.ErrorTracking).To(Equal(want.Spec.Services.Keystone.ErrorTracking))
+	})
 }
 
 // TestValidateCreate_RejectsInfrastructureInExternalMode verifies
