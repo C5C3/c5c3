@@ -10,19 +10,18 @@ unset. Stdlib configparser has no knowledge of oslo.config env overrides,
 so reading the conf file alone would resolve to the placeholder host
 introduced by and fail DNS.
 
-: the DSN may carry ssl_ca/ssl_cert/ssl_key plus
-ssl_verify_cert/ssl_verify_identity as pymysql-style query parameters.
-pymysql.connect() ignores unknown URL query keys, so this script parses
-them out of the query string and rebuilds a pymysql ssl={...} dict. The
-mapping is:
+The DSN may carry ssl_ca, ssl_cert, ssl_key and ssl_check_hostname as query
+parameters. pymysql.connect() ignores unknown URL query keys, so this script
+parses them out of the query string and rebuilds the ssl={...} dict
+SQLAlchemy hands to pymysql:
 
-    ssl_verify_cert=true       -> verify_mode = ssl.CERT_REQUIRED
-    ssl_verify_cert absent     -> verify_mode = ssl.CERT_NONE
-    ssl_verify_identity=true   -> check_hostname = True
-    ssl_verify_identity absent -> check_hostname = False
+    ssl_ca present            -> ca, verify_mode = ssl.CERT_REQUIRED
+    ssl_check_hostname=false  -> check_hostname = False
+    ssl_check_hostname absent -> check_hostname = True
+    ssl_cert, ssl_key present -> cert, key
 
-The ssl= kwarg is only passed when at least one ssl_* parameter was
-present so plaintext DSNs (TLS disabled) keep their pre-existing behavior.
+The ssl= kwarg is only passed when ssl_ca is present, so a DSN without it
+connects in clear text.
 The user, password and database are percent-decoded the way SQLAlchemy
 decodes them.
 
@@ -62,15 +61,13 @@ charset = qs.get("charset", ["utf8"])[0]
 ssl_kwargs: dict = {}
 if "ssl_ca" in qs:
     ssl_kwargs["ca"] = qs["ssl_ca"][0]
-if "ssl_cert" in qs:
-    ssl_kwargs["cert"] = qs["ssl_cert"][0]
-if "ssl_key" in qs:
-    ssl_kwargs["key"] = qs["ssl_key"][0]
-if ssl_kwargs:
-    verify_cert = qs.get("ssl_verify_cert", ["false"])[0].lower() == "true"
-    verify_id = qs.get("ssl_verify_identity", ["false"])[0].lower() == "true"
-    ssl_kwargs["verify_mode"] = ssl.CERT_REQUIRED if verify_cert else ssl.CERT_NONE
-    ssl_kwargs["check_hostname"] = verify_id
+    ssl_kwargs["verify_mode"] = ssl.CERT_REQUIRED
+    ssl_kwargs["check_hostname"] = (
+        qs.get("ssl_check_hostname", ["true"])[0].lower() != "false"
+    )
+    if "ssl_cert" in qs and "ssl_key" in qs:
+        ssl_kwargs["cert"] = qs["ssl_cert"][0]
+        ssl_kwargs["key"] = qs["ssl_key"][0]
 
 connect_kwargs = dict(
     host=url.hostname,

@@ -560,6 +560,30 @@ func TestDBSyncScript_Reset(t *testing.T) {
 			},
 		},
 		{
+			name: "untrusted server certificate fails the attempt",
+			state: dbSyncState{ConnectErrors: [][]any{{
+				2003, "Can't connect to MySQL server on 'db.invalid' ([SSL: CERTIFICATE_VERIFY_FAILED] " +
+					"certificate verify failed: unable to get local issuer certificate (_ssl.c:1032))",
+			}}},
+			check: func(g Gomega, run dbSyncRun) {
+				failedBeforeDBSync(g, run)
+				g.Expect(run.stderr).To(ContainSubstring("CERTIFICATE_VERIFY_FAILED"))
+				g.Expect(run.linesWithPrefix("sleep ")).To(BeEmpty(), "no retry makes the certificate match the CA")
+			},
+		},
+		{
+			name: "failed TLS handshake fails the attempt after a refused connection was retried",
+			state: dbSyncState{ConnectErrors: [][]any{
+				{2003, "Can't connect to MySQL server on 'db.invalid' ([Errno 111] Connection refused)"},
+				{2003, "Can't connect to MySQL server on 'db.invalid' ([SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1032))"},
+			}},
+			check: func(g Gomega, run dbSyncRun) {
+				failedBeforeDBSync(g, run)
+				g.Expect(run.stderr).To(ContainSubstring("WRONG_VERSION_NUMBER"))
+				g.Expect(run.linesWithPrefix("sleep ")).To(Equal([]string{"sleep 5"}), "only the refused connection is retried")
+			},
+		},
+		{
 			name: "drop denied",
 			state: dbSyncState{
 				Tables:     map[string][]string{"application_credential": {}},
@@ -649,21 +673,25 @@ func TestDBSyncScript_Reset(t *testing.T) {
 }
 
 // TestDBSyncScript_ConnectKwargs feeds the DSN database.BuildDSN renders for
-// each database TLS mode to the db-sync and the bootstrap container programs.
-// The password carries every character url.UserPassword percent-encodes and
-// the sub-delims it keeps. Both scripts must hand pymysql the decoded
-// credentials and the same ssl dict, so the two copies of the URL resolution
-// cannot drift; db_sync_reset.py adds its two session settings.
+// each database TLS mode, with and without a client certificate, to the
+// db-sync and the bootstrap container programs. The password carries every
+// character url.UserPassword percent-encodes and the sub-delims it keeps. Both
+// scripts must hand pymysql the decoded credentials and the same ssl dict, so
+// the two copies of the URL resolution cannot drift; db_sync_reset.py adds its
+// two session settings.
 func TestDBSyncScript_ConnectKwargs(t *testing.T) {
 	requireDBSyncTools(t)
 
 	const password = `p@s:s/w?r#d%! *()'$&+,;=`
-	paths := database.TLSFilePaths(dbTLSMountPath)
-	sslDict := func(verifyMode float64, checkHostname bool) map[string]any {
-		return map[string]any{
-			"ca": paths.CA, "cert": paths.Cert, "key": paths.Key,
-			"verify_mode": verifyMode, "check_hostname": checkHostname,
+	full := database.TLSFilePaths(dbTLSMountPath)
+	caOnly := database.TLSPaths{CA: full.CA}
+	sslDict := func(paths database.TLSPaths, checkHostname bool) map[string]any {
+		// ssl.CERT_REQUIRED is 2.
+		dict := map[string]any{"ca": paths.CA, "verify_mode": float64(2), "check_hostname": checkHostname}
+		if paths.Cert != "" {
+			dict["cert"], dict["key"] = paths.Cert, paths.Key
 		}
+		return dict
 	}
 	bootstrapEnv := []string{
 		"BOOTSTRAP_PASSWORD=stub-admin-pw", "BOOTSTRAP_REGION_ID=RegionOne",
@@ -672,22 +700,26 @@ func TestDBSyncScript_ConnectKwargs(t *testing.T) {
 	}
 
 	cases := []struct {
-		mode string
-		ssl  map[string]any
+		name  string
+		mode  string
+		paths database.TLSPaths
+		ssl   map[string]any
 	}{
-		{mode: "disabled"},
-		// ssl.CERT_NONE is 0 and ssl.CERT_REQUIRED is 2.
-		{mode: "require", ssl: sslDict(0, false)},
-		{mode: "verify-ca", ssl: sslDict(2, false)},
-		{mode: "verify-full", ssl: sslDict(2, true)},
+		{name: "disabled", mode: "disabled", paths: full},
+		{name: "prefer", mode: "prefer", paths: full, ssl: sslDict(full, true)},
+		{name: "require", mode: "require", paths: full, ssl: sslDict(full, true)},
+		{name: "verify-ca", mode: "verify-ca", paths: full, ssl: sslDict(full, false)},
+		{name: "verify-full", mode: "verify-full", paths: full, ssl: sslDict(full, true)},
+		{name: "verify-ca without a client certificate", mode: "verify-ca", paths: caOnly, ssl: sslDict(caOnly, false)},
+		{name: "verify-full without a client certificate", mode: "verify-full", paths: caOnly, ssl: sslDict(caOnly, true)},
 	}
 	for _, tc := range cases {
-		t.Run(tc.mode, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			g := NewGomegaWithT(t)
 			query := url.Values{}
 			query.Set("charset", "utf8")
-			g.Expect(database.AppendTLSParams(&commonv1.DatabaseTLSSpec{Mode: tc.mode}, paths, query)).To(Succeed())
+			g.Expect(database.AppendTLSParams(&commonv1.DatabaseTLSSpec{Mode: tc.mode}, tc.paths, query)).To(Succeed())
 			dsn, _ := database.BuildDSN("keystone", password, "db.invalid:3306", "keystone", query)
 			want := map[string]any{
 				"host": "db.invalid", "port": float64(3306), "user": "keystone", "password": password,

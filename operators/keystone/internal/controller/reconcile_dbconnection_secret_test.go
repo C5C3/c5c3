@@ -473,7 +473,7 @@ func TestReconcile_NoPushSecretOrExternalSecretForDBConnection(t *testing.T) {
 // --- task 4.1: DB-TLS DSN parameters ---
 //
 // These tests assert that reconcileDBConnectionSecret appends the pymysql ssl_*
-// query parameters produced by modeToSSLParams to the DSN
+// query parameters produced by database.SSLParams to the DSN
 // when spec.database.tls is enabled, while leaving the pre-existing behaviour
 // (charset=utf8 only) unchanged for the plaintext path. The merged query string
 // is asserted via url.Values rather than substring matching so test stability
@@ -516,21 +516,20 @@ func TestReconcileDBConnectionSecret_TLSDisabled_NoSSLParams(t *testing.T) {
 
 	q := parseDSNQuery(t, string(derived.Data[database.ConnectionSecretKey]))
 	g.Expect(q.Get("charset")).To(Equal("utf8"))
-	for _, key := range []string{"ssl_ca", "ssl_cert", "ssl_key", "ssl_verify_cert", "ssl_verify_identity"} {
+	for _, key := range []string{"ssl_ca", "ssl_cert", "ssl_key", "ssl_check_hostname"} {
 		g.Expect(q.Has(key)).To(BeFalse(), "ssl_* parameter %q must be absent when TLS is disabled", key)
 	}
 }
 
 func TestReconcileDBConnectionSecret_TLSEnabled_AppendsModeSSLParams(t *testing.T) {
 	cases := []struct {
-		mode           string
-		wantVerifyCert bool
-		wantVerifyID   bool
+		mode          string
+		wantChainOnly bool
 	}{
-		{"prefer", false, false},
-		{"require", false, false},
-		{"verify-ca", true, false},
-		{"verify-full", true, true},
+		{"prefer", false},
+		{"require", false},
+		{"verify-ca", true},
+		{"verify-full", false},
 	}
 
 	for _, tc := range cases {
@@ -569,18 +568,14 @@ func TestReconcileDBConnectionSecret_TLSEnabled_AppendsModeSSLParams(t *testing.
 			g.Expect(q.Get("ssl_cert")).To(Equal(wantPaths.Cert))
 			g.Expect(q.Get("ssl_key")).To(Equal(wantPaths.Key))
 
-			if tc.wantVerifyCert {
-				g.Expect(q.Get("ssl_verify_cert")).To(Equal("true"))
+			if tc.wantChainOnly {
+				g.Expect(q.Get("ssl_check_hostname")).To(Equal("false"))
 			} else {
-				g.Expect(q.Has("ssl_verify_cert")).To(BeFalse(),
-					"ssl_verify_cert must be absent for mode %q", tc.mode)
+				g.Expect(q.Has("ssl_check_hostname")).To(BeFalse(),
+					"ssl_check_hostname must be absent for mode %q", tc.mode)
 			}
-			if tc.wantVerifyID {
-				g.Expect(q.Get("ssl_verify_identity")).To(Equal("true"))
-			} else {
-				g.Expect(q.Has("ssl_verify_identity")).To(BeFalse(),
-					"ssl_verify_identity must be absent for mode %q", tc.mode)
-			}
+			g.Expect(q.Has("ssl_verify_cert")).To(BeFalse())
+			g.Expect(q.Has("ssl_verify_identity")).To(BeFalse())
 		})
 	}
 }
@@ -615,7 +610,7 @@ func TestReconcileDBConnectionSecret_TLSDisabledMode_NoSSLParams(t *testing.T) {
 
 	q := parseDSNQuery(t, string(derived.Data[database.ConnectionSecretKey]))
 	g.Expect(q.Get("charset")).To(Equal("utf8"))
-	for _, key := range []string{"ssl_ca", "ssl_cert", "ssl_key", "ssl_verify_cert", "ssl_verify_identity"} {
+	for _, key := range []string{"ssl_ca", "ssl_cert", "ssl_key", "ssl_check_hostname"} {
 		g.Expect(q.Has(key)).To(BeFalse(),
 			"ssl_* parameter %q must be absent when tls.mode is disabled", key)
 	}

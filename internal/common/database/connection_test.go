@@ -540,7 +540,7 @@ func TestReconcileConnectionSecret_tlsParamsUseLiteralSlash(t *testing.T) {
 	// The ssl_ca path keeps its literal "/" (not %2F) so alembic's ConfigParser
 	// never sees "%" interpolation syntax.
 	g.Expect(conn).To(ContainSubstring("ssl_ca=" + connTLSMount + "ca.crt"))
-	g.Expect(conn).To(ContainSubstring("ssl_verify_identity=true"))
+	g.Expect(conn).To(ContainSubstring("ssl_cert=" + connTLSMount + "tls.crt"))
 	g.Expect(conn).NotTo(ContainSubstring("%2F"))
 }
 
