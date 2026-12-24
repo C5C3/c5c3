@@ -474,13 +474,16 @@ One pass, in order:
 7. Runs the tail group through `RunSequentialGroup`, rows 9 to 24. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
-8. Calls `updateStatus()` on every exit path of steps 6 and 7: it recomputes the
+8. Runs `reconcileDatabaseTLS`, row 25, whether steps 6 and 7 converged or not.
+   The shorter requeue wins and errors are joined, as in the tail group.
+9. Calls `updateStatus()` with the outcome of steps 6 to 8: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 24 sub-reconcilers, in call order. The Gate column names the conditions a
+The 25 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
-runs only after the step before it has converged.
+runs only after the step before it has converged. The condition of row 25 is
+the only one the aggregate `Ready` leaves out.
 
 | # | Step | Sets | Gate | Does | Requeue |
 | --- | --- | --- | --- | --- | --- |
@@ -508,6 +511,7 @@ runs only after the step before it has converged.
 | 22 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
 | 23 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
 | 24 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
+| 25 | `reconcileDatabaseTLS` | `DatabaseTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed MariaDB | Writes the CA of a managed MariaDB into the OpenBao engine connections of its `Dynamic` services. `True/NoManagedDatabase` when there is none | 15s while the MariaDB or a connection waits, 10m to read a connection again |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -519,8 +523,8 @@ A service whose block is not set reports its condition `True` with a
 
 The chain runs in **two phases** over the shared scaffolding in
 `internal/common/reconcile` (the same building blocks the keystone controller
-uses). Every step is a `commonreconcile.Step`, and the whole table is driven by
-one `commonreconcile.RunPipeline` call:
+uses), and one step follows both. Every step is a `commonreconcile.Step`, and
+one `commonreconcile.RunPipeline` call drives rows 1 to 24:
 
 **Phase 1 — the blocking prefix.** Sizing → Namespaces → CertificateAuthority →
 Infrastructure → ESOTenantStore → DBCredentials → AdminPassword → Keystone run as
@@ -573,6 +577,13 @@ replaced trust anchor leaves the bundle, up to 24 hours ahead.
 `reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
 that requeues ends the pass there.
 
+**DatabaseTLS, after both phases.** The pipeline and this step are the two
+members of an outer `RunSequentialGroup`, so the step also runs in a pass the
+prefix ended. DBCredentials waits for a credential that OpenBao reads from the
+MariaDB, and a MariaDB that refuses clear text answers OpenBao only once this
+step has written the CA into the connection. Inside the pipeline the two would
+wait for each other.
+
 ```go
 pipeline := []commonreconcile.Step{
     {Name: "Sizing", Fn: func(ctx context.Context) (ctrl.Result, error) {
@@ -600,7 +611,15 @@ pipeline := []commonreconcile.Step{
             })
     }},
 }
-result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument,
+    []commonreconcile.Step{
+        {Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+        }},
+        {Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return r.reconcileDatabaseTLS(ctx, &cp)
+        }},
+    })
 return r.updateStatus(ctx, &cp, statusBefore, result, err)
 ```
 

@@ -20,12 +20,14 @@ client. The generator and the ExternalSecret live in the ControlPlane's
 namespace on the management cluster, and the Database CR beside the MariaDB in
 Keystone's namespace on Keystone's cluster.
 
-It is the one reconciler in the c5c3-operator with an OpenBao client of its own
-(`internal/common/openbao`). It logs in on the `kubernetes/management` auth
-mount as the `c5c3-operator` role with its pod's ServiceAccount token and the
-shared client certificate of the ControlPlane's namespace, writes and deletes
-the order roles, revokes their leases, and revokes its own token after each
-use. Under `database/mariadb/config` its `c5c3-operator` policy grants the CA of a
+It has an OpenBao client of its own (`internal/common/openbao`) and shares the
+login (`OpenBaoLogin`) with the ControlPlane's
+[`reconcileDatabaseTLS`](./controlplane-reconciler.md#reconciledatabasetls). It
+logs in on the `kubernetes/management` auth mount as the `c5c3-operator` role
+with its pod's ServiceAccount token and the shared client certificate of the
+ControlPlane's namespace, writes and deletes the order roles, revokes their
+leases, and revokes its own token after each use. Under
+`database/mariadb/config` its `c5c3-operator` policy grants the CA of a
 connection and no other field, so the server and the MariaDB root password stay
 with the onboarding script. See
 [OpenBao Bootstrap](../infrastructure/openbao-bootstrap.md).
@@ -45,8 +47,8 @@ if err := (&controller.MariaDBDatabaseReconciler{
 ```
 
 `Client` is the management cluster's client and `Resolver` the multicluster
-manager. Two fields stay nil in production and are set by the tests:
-`OpenBaoDial`, which defaults to `openbao.Login`, and `ServiceAccountToken`,
+manager. The two fields of `OpenBao` stay nil in production and are set by the
+tests: `Dial`, which defaults to `openbao.Login`, and `ServiceAccountToken`,
 which defaults to reading
 `/var/run/secrets/kubernetes.io/serviceaccount/token` on every call, because
 the kubelet rotates the projected token in place.

@@ -286,7 +286,7 @@ func mariaDBDatabaseOpenBaoRole(cp *c5c3v1alpha1.ControlPlane, dbName string) op
 func (r *MariaDBDatabaseReconciler) ensureOpenBaoRole(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, certSecret *corev1.Secret, name string, want openbao.DatabaseRole,
 ) error {
-	bao, err := r.loginOpenBao(ctx, cp.Namespace, effectiveControlPlaneStoreRef(cp), certSecret)
+	bao, err := r.OpenBao.login(ctx, r.Client, cp.Namespace, effectiveControlPlaneStoreRef(cp), certSecret)
 	if err != nil {
 		return err
 	}

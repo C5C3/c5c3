@@ -704,6 +704,9 @@ The conditions in call order, with what each waits for on this devstack:
 | `RegistrationTenantStoresReady` | Nothing. Reads `True/NoRegistrationNamespaces` here: no other namespace registers a service against this ControlPlane |
 | `NamespaceAssignmentsReady` | Nothing. Reads `True/NoNamespaceAssignments` here: no namespace is assigned to a service owner |
 
+A twenty-fifth condition, `DatabaseTLSReady`, reports on the TLS of the managed
+MariaDB and does not count into `Ready`.
+
 Each projected service has a `KeystoneService` registration, and its service
 condition waits for that registration's `AccountReady`. Nova's
 `neutron-nova` account is an additional registration.

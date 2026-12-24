@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -39,7 +38,6 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
-	"github.com/c5c3/cobaltcore/internal/common/openbao"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -149,9 +147,6 @@ const (
 	// orderDBDynamicVaultRole is the Kubernetes-auth role the generators log in
 	// with (setup-auth.sh, the order-db role).
 	orderDBDynamicVaultRole = "order-db"
-	// openBaoOperatorAuthRole is the Kubernetes-auth role the operator logs in
-	// with (setup-auth.sh, the c5c3-operator role).
-	openBaoOperatorAuthRole = "c5c3-operator"
 	// dbEngineMount is the mount of the MariaDB database engine
 	// (setup-secret-engines.sh), which the built-in roles share.
 	dbEngineMount = "database/mariadb"
@@ -161,9 +156,6 @@ const (
 	// order-db auth role's 72h tokens are sized for.
 	orderDBCredentialDefaultTTL = 48 * time.Hour
 	orderDBCredentialMaxTTL     = 72 * time.Hour
-	// operatorServiceAccountTokenPath is where the kubelet projects the
-	// operator's own ServiceAccount token.
-	operatorServiceAccountTokenPath = "/var/run/secrets/kubernetes.io/serviceaccount/token" //nolint:gosec // G101 false positive: a file path, not a credential.
 )
 
 // dbEngineCredsPath is the engine path the credentials of role are read from,
@@ -219,12 +211,8 @@ type MariaDBDatabaseReconciler struct {
 	// MariaDB runs on; nil resolves every request to the management cluster.
 	Resolver                commonmulticluster.ClusterResolver
 	MaxConcurrentReconciles int
-	// OpenBaoDial logs in on OpenBao; nil means openbao.Login.
-	OpenBaoDial func(context.Context, openbao.Config) (openbao.Client, error)
-	// ServiceAccountToken returns the token the operator logs in with; nil reads
-	// operatorServiceAccountTokenPath on every call, because the kubelet rotates
-	// the projected token in place.
-	ServiceAccountToken func() (string, error)
+	// OpenBao is how the reconciler logs in on OpenBao; main.go leaves it zero.
+	OpenBao OpenBaoLogin
 }
 
 // RBAC for the MariaDBDatabase kind: the controller reads the orders and
@@ -253,71 +241,6 @@ func (r *MariaDBDatabaseReconciler) Reconcile(ctx context.Context, req mcreconci
 			},
 			updateStatus: r.updateStatus,
 		})
-}
-
-// openBaoDial logs in on OpenBao through OpenBaoDial, or openbao.Login when it
-// is nil.
-func (r *MariaDBDatabaseReconciler) openBaoDial(ctx context.Context, cfg openbao.Config) (openbao.Client, error) {
-	if r.OpenBaoDial != nil {
-		return r.OpenBaoDial(ctx, cfg)
-	}
-	return openbao.Login(ctx, cfg)
-}
-
-// serviceAccountToken returns the operator's ServiceAccount token through
-// ServiceAccountToken, or read from operatorServiceAccountTokenPath when it is
-// nil.
-func (r *MariaDBDatabaseReconciler) serviceAccountToken() (string, error) {
-	if r.ServiceAccountToken != nil {
-		return r.ServiceAccountToken()
-	}
-	token, err := os.ReadFile(operatorServiceAccountTokenPath)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(token)), nil
-}
-
-// loginOpenBao logs the operator in on OpenBao with its own ServiceAccount
-// token and the client keypair certSecret carries. The server and the
-// Kubernetes-auth mount come from storeRef, a namespaced store resolved in
-// namespace, the way the generators' connection does.
-func (r *MariaDBDatabaseReconciler) loginOpenBao(
-	ctx context.Context, namespace string, storeRef commonv1.SecretStoreRefSpec, certSecret *corev1.Secret,
-) (openbao.Client, error) {
-	jwt, err := r.serviceAccountToken()
-	if err != nil {
-		return nil, fmt.Errorf("reading the operator's ServiceAccount token: %w", err)
-	}
-	server, mount := openBaoConnectionFor(ctx, r.Client, namespace, storeRef)
-	return r.openBaoDial(ctx, openbao.Config{
-		Server:          server,
-		KubernetesMount: mount,
-		Role:            openBaoOperatorAuthRole,
-		JWT:             jwt,
-		CACert:          certSecret.Data[database.TLSCAFileName],
-		ClientCert:      certSecret.Data[database.TLSCertFileName],
-		ClientKey:       certSecret.Data[database.TLSKeyFileName],
-	})
-}
-
-// closeOpenBao revokes the session's token. A failure is logged and dropped:
-// the token expires within the c5c3-operator role's 15 minutes anyway.
-func closeOpenBao(ctx context.Context, bao openbao.Client) {
-	if err := bao.Close(ctx); err != nil {
-		log.FromContext(ctx).V(1).Info("revoking the operator's OpenBao token failed", "error", err.Error())
-	}
-}
-
-// openBaoClientCertIssued reports whether the client-certificate Secret carries
-// the keypair and the CA a login needs.
-func openBaoClientCertIssued(secret *corev1.Secret) bool {
-	for _, key := range []string{database.TLSCertFileName, database.TLSKeyFileName, database.TLSCAFileName} {
-		if len(secret.Data[key]) == 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // reconcileNormal runs the gates, then the provision and the delivery.
@@ -657,7 +580,7 @@ func (r *MariaDBDatabaseReconciler) removeOpenBaoRole(
 	if cp != nil {
 		storeRef = effectiveControlPlaneStoreRef(cp)
 	}
-	bao, err := r.loginOpenBao(ctx, childNS, storeRef, certSecret)
+	bao, err := r.OpenBao.login(ctx, r.Client, childNS, storeRef, certSecret)
 	if err != nil {
 		return err
 	}
