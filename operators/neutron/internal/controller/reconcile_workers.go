@@ -74,7 +74,7 @@ func workerDeploymentName(neutron *neutronv1alpha1.Neutron, component string) st
 // handles the port update, and the maintenance worker resyncs them too.
 func neutronWorkloadEnv(neutron *neutronv1alpha1.Neutron) []corev1.EnvVar {
 	env := []corev1.EnvVar{
-		database.ConnectionEnvVar(neutron.Name, database.DeclaredTLS(&neutron.Spec.Database)),
+		database.ConnectionEnvVar(neutron.Name, neutron.Status.DatabaseTLS),
 		messaging.TransportURLEnvVar(neutron.Name),
 	}
 	if nova := neutron.Spec.Nova; nova != nil {

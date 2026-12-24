@@ -6,7 +6,7 @@ quadrant: operator
 # Neutron Reconciler Architecture
 
 The neutron-operator runs two controllers over the shared table-driven pipeline
-(`internal/common/reconcile`): `NeutronReconciler` with sixteen sub-reconcilers
+(`internal/common/reconcile`): `NeutronReconciler` with seventeen sub-reconcilers
 and `NeutronMetadataAgentReconciler` with five. In both, the first step to return
 a non-zero result or an error short-circuits the chain. Pipeline exits,
 target-cluster failures that set conditions, and deletion passes that leave the
@@ -55,7 +55,7 @@ sync CronJob, and the two pipeline vectors carry no CR name.
 
 ### Neutron
 
-![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, OVNEndpoints, NetworkPolicy, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step has one condition type; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests and the trust bundle, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, which NetworkPolicy reads, OVNEndpoints the resolved OVN endpoints, which NetworkPolicy, OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests and the trust bundle, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
+![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, TransportURLSecret, OVNEndpoints, NetworkPolicy, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step has one condition type; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests and the trust bundle, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, which NetworkPolicy reads, OVNEndpoints the resolved OVN endpoints, which NetworkPolicy, OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests and the trust bundle, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -65,6 +65,7 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the External Secrets store the CR selects, then the database and service-user credential Secrets and, while `spec.nova` is set, the Nova notifier Secret, and with [`spec.errorTracking`](#error-tracking) the DSN Secret, and digests the passwords the pods read from their environment; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Materialises the pymysql DSN into the derived `{name}-db-connection` Secret and digests it. Reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Materialises the `rabbit://` URL into `{name}-transport-url`, digests it, and returns the broker port the network policy opens. Reports through `SecretsReady` | `SecretsReady` |
 | OVNEndpoints | Resolves the Northbound and Southbound addresses off the `OVNCentral` named by `spec.ovn.centralRef` | `OVNEndpointsReady` |
@@ -154,11 +155,12 @@ of that kind is `True` for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
 every condition current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation). A `Neutron`
-aggregates twelve, a `NeutronMetadataAgent` four.
+aggregates thirteen, a `NeutronMetadataAgent` four.
 
 | Type | Kind | True reasons | False reasons |
 | --- | --- | --- | --- |
 | `SecretsReady` | `Neutron` | `SecretsAvailable` | `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForNovaNotifierCredentials`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `ConfigError`, `TargetClusterUnavailable`, `WaitingForTrustBundle` |
+| `DatabaseTLSReady` | `Neutron` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
 | `OVNEndpointsReady` | `Neutron` | `OVNEndpointsResolved` | `OVNCentralNotFound`, `OVNCentralReadError`, `OVNEndpointsPending`, `OVNClientSecretPending`, `OVNClientSecretIncomplete`, `OVNClientSecretReadError`, `OVNClientSecretMirrorFailed`, `TargetClusterUnavailable` |
 | `DatabaseReady` | `Neutron` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, `UpgradeTargetChanged`, `ExpandInProgress`, `ExpandFailed`, `MigrateInProgress`, `MigrateFailed`, `ContractInProgress`, `ContractFailed`, `UpgradeRollingUpdate` |
 | `OVNDBSyncReady` | `Neutron` | `OVNDBSyncNotRequired`, `OVNDBSyncScheduled`, `OVNDBSyncSuspended` | `OVNDBSyncJobFailed` |
@@ -197,6 +199,7 @@ same metrics prefix (`instrumentation.go`):
 ```go
 var subReconcilerConditionTypes = map[string]string{
 	"Secrets":            "SecretsReady",
+	"DatabaseTLS":        "DatabaseTLSReady",
 	"DBConnectionSecret": "SecretsReady",
 	"TransportURLSecret": "SecretsReady",
 	"Config":             "SecretsReady",
@@ -219,7 +222,7 @@ var subReconcilerConditionTypes = map[string]string{
 }
 ```
 
-Nineteen keys cover twenty-one sub-reconcilers. `Secrets` and `Config` appear once,
+Twenty keys cover twenty-two sub-reconcilers. `Secrets` and `Config` appear once,
 because both pipelines run a step of that name and both drive `SecretsReady`.
 Four steps share `SecretsReady` and two share `OVNEndpointsReady`: all of them
 produce artefacts the same downstream graph mounts, so collapsing them under one
@@ -294,6 +297,19 @@ then returned: a namespace the target cluster's cache refuses, which every pass
 fails on identically until the registration or the CR moves, and which would
 otherwise live only in the operator's log.
 
+### reconcileDatabaseTLS
+
+**File:** `operators/neutron/internal/controller/reconcile_databasetls.go`
+
+**Purpose:** Resolve the TLS of the database connection through the shared
+`database.ReconcileTLS`, ensure or delete the client Certificate
+`{name}-db-client`, and write the result to `status.databaseTLS`. The connection
+Secret and every pod that reads it follow that status.
+
+**Condition Contract:** `DatabaseTLSReady` with the reasons of the
+[shared table](../keystone/keystone-crd.md#status-condition). Every
+wait requeues after `RequeueSecretPolling`.
+
 ### reconcileDBConnectionSecret
 
 **File:** `operators/neutron/internal/controller/reconcile_dbconnection_secret.go`
@@ -302,10 +318,11 @@ otherwise live only in the operator's log.
 write it to `{name}-db-connection`, through the shared
 `database.ReconcileConnectionSecret`. Every neutron process and every migration
 Job reads it as `OS_DATABASE__CONNECTION`, which is why `[database] connection`
-in the rendered file is a placeholder URL. With `spec.database.tls` enabled the
-DSN carries `ssl_ca`, `ssl_cert` and `ssl_key` paths under
-`/etc/neutron-db-tls/`, the directory the workloads and the Jobs project the
-keypair at, so the key bytes never pass through the operator process. The step
+in the rendered file is a placeholder URL. With a mode other than `disabled` in
+`status.databaseTLS` the DSN carries the `ssl_ca` path under
+`/etc/neutron-db-tls/`, and `ssl_cert` and `ssl_key` when the status names a
+client certificate. The workloads and the Jobs mount the Secrets at that
+directory, so the key bytes never pass through the operator process. The step
 returns the DSN's digest for the rollout annotation.
 
 **Condition Contract:**
@@ -1176,7 +1193,7 @@ A `NeutronMetadataAgent` has a block of its own; see
 
 | Constant | Value | Used by |
 | --- | --- | --- |
-| `RequeueSecretPolling` (`internal/common/reconcile/intervals.go`) | 15s | The secret-store and credential gates on both kinds, the derived DSN and transport-URL waits, every polling arm of the two OVN steps and of the chassis step, and the target-cluster hold on both controllers |
+| `RequeueSecretPolling` (`internal/common/reconcile/intervals.go`) | 15s | The secret-store and credential gates on both kinds, every wait of the DatabaseTLS step, the derived DSN and transport-URL waits, every polling arm of the two OVN steps and of the chassis step, and the target-cluster hold on both controllers |
 | `RequeueDeploymentPolling` (`internal/common/reconcile/intervals.go`) | 10s | Deployment and DaemonSet readiness polling: the API Deployment, the two workers, the metadata-agent DaemonSet, the wait for a Gateway to accept the route, and the BGP cleanup's wait for the plugin-free rollout and for its Job |
 | `RequeueHealthCheck` (`internal/common/healthcheck/healthcheck.go`) | 10s | Every not-ready outcome of the API probe. The probe itself is bounded by a 10s timeout, and a success is reused for 30s from the shared cache; a converged pass requeues when that cache entry expires |
 | `RequeueDatabaseWait` (`requeue_intervals.go`) | 30s | The MariaDB cluster and CR gates, the `WaitingForConfig` gate, the db-sync Job wait, the tag-side image check, and the finalizer hold on the pass that issued a MariaDB Delete |
@@ -1215,10 +1232,11 @@ joins the owned set only when the Gateway API kind is present on the management
 cluster, probed at setup through the RESTMapper. The local VPA `Owns` watch is
 added only when the management-cluster RESTMapper serves that kind, and it
 filters on spec-generation changes; recommender status updates do not wake the
-CR. A probe the API server does not answer (anything but a no-match) fails the
-operator's start after three attempts, so the operator never starts without the
-watch for a kind its cluster serves at that moment. Beyond the owned set it
-watches:
+CR. The client `Certificate` of the database connection joins the owned set when
+the RESTMapper serves the cert-manager kind. A probe the API server does not
+answer (anything but a no-match) fails the operator's start after three
+attempts, so the operator never starts without the watch for a kind its cluster
+serves at that moment. Beyond the owned set it watches:
 
 - **Secrets**, over three watch paths. The CRs that reference the Secret by name,
   resolved through the `spec.secretRefs.name` index; the CRs that own it through
@@ -1231,7 +1249,8 @@ watches:
   owner-reference watch alone would never match them.
 - **MariaDB** clusters named by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for the periodic
-  requeue.
+  requeue. A change of the MariaDB's `spec.tls` runs `DatabaseTLS` again at
+  once.
 - **MaxScale**, named by `spec.maxScaleRef`. The watch filters on generation
   changes because endpoint resolution reads its spec, while status updates do
   not change the selected services.

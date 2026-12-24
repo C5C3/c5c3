@@ -47,6 +47,7 @@ import (
 //nolint:gosec // G101 false positive: "Secrets"/"SecretsReady" are symbolic
 var subReconcilerConditionTypes = map[string]string{
 	"Secrets":            "SecretsReady",
+	"DatabaseTLS":        conditionTypeDatabaseTLSReady,
 	"DBConnectionSecret": "SecretsReady",
 	"TransportURLSecret": "SecretsReady",
 	"Config":             "SecretsReady",

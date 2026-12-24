@@ -581,7 +581,7 @@ func TestNeutronReconcile_BGPCleanupRunsAfterWorkers(t *testing.T) {
 	}
 
 	g.Expect(names).To(Equal([]string{
-		"Secrets", "DBConnectionSecret", "TransportURLSecret", "OVNEndpoints",
+		"Secrets", "DatabaseTLS", "DBConnectionSecret", "TransportURLSecret", "OVNEndpoints",
 		"NetworkPolicy", "OVNClientSecret", "Config", "OVNDBSync", "Database", "Deployment", "Workers",
 		"BGPCleanup", "",
 	}))

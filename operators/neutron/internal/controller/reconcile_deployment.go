@@ -464,10 +464,11 @@ func neutronPodAnnotations(
 // neutronWorkloadVolumes returns the volumes and the matching container mounts
 // every Neutron workload carries: the rendered config, the OVN client identity
 // the mechanism driver presents to both databases, the writable state directory
-// [DEFAULT] state_path names, and the two TLS projections that exist only while
-// their spec block does. The API Deployment, the two worker Deployments, and the
-// ovn-db-sync CronJob share it, so the file layout a pod sees is the layout the
-// rendered config describes, whichever workload reads it.
+// [DEFAULT] state_path names, and the two TLS projections: the database files while
+// status.databaseTLS is enabled, the broker CA bundle while spec.messaging.tls is
+// set. The API Deployment, the two worker Deployments, and the ovn-db-sync CronJob
+// share it, so the file layout a pod sees is the layout the rendered config
+// describes, whichever workload reads it.
 func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName string) ([]corev1.Volume, []corev1.VolumeMount) {
 	configVol, configMount := configVolumeAndMount(configMapName)
 	ovnVol, ovnMount := ovnTLSVolumeAndMount(neutron)
@@ -476,7 +477,7 @@ func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName stri
 	volumes := []corev1.Volume{configVol, ovnVol, stateVol}
 	mounts := []corev1.VolumeMount{configMount, ovnMount, stateMount}
 
-	if neutronDBTLSEnabled(neutron) {
+	if neutron.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := neutronDBTLSVolumeAndMount(neutron)
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)
@@ -560,61 +561,6 @@ func tmpVolumeAndMount() (corev1.Volume, corev1.VolumeMount) {
 	mount := corev1.VolumeMount{
 		Name:      tmpVolumeName,
 		MountPath: tmpMountPath,
-	}
-	return volume, mount
-}
-
-// neutronDBTLSEnabled reports whether the Neutron CR requests TLS to the
-// database; the helper centralises the nil/disabled gate so the workloads and
-// the migration Jobs decide identically.
-func neutronDBTLSEnabled(neutron *neutronv1alpha1.Neutron) bool {
-	return neutron.Spec.Database.TLS.IsEnabled()
-}
-
-// neutronDBTLSVolumeAndMount builds the Volume + VolumeMount pair projecting the
-// client TLS material (ca.crt from caBundleSecretRef; tls.crt + tls.key from
-// clientCertSecretRef) into a Neutron pod, merged onto dbTLSMountPath via a
-// projected volume so the ssl_ca/ssl_cert/ssl_key DSN paths derived from that
-// mount point stay a single source of truth. Callers must only invoke it when
-// neutronDBTLSEnabled(neutron) is true. DefaultMode 0o400 lets the openstack UID
-// read the material while group and world have no access.
-func neutronDBTLSVolumeAndMount(neutron *neutronv1alpha1.Neutron) (corev1.Volume, corev1.VolumeMount) {
-	tlsSpec := neutron.Spec.Database.TLS
-	volume := corev1.Volume{
-		Name: dbTLSVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				DefaultMode: ptr.To(int32(0o400)),
-				Sources: []corev1.VolumeProjection{
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretName(),
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
-							},
-						},
-					},
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretName(),
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},
-								{Key: database.TLSKeyFileName, Path: database.TLSKeyFileName},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      dbTLSVolumeName,
-		MountPath: dbTLSMountPath,
-		ReadOnly:  true,
 	}
 	return volume, mount
 }

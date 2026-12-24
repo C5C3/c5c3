@@ -439,6 +439,7 @@ func TestNeutronWorkloadVolumes(t *testing.T) {
 			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "neutron-db-ca"},
 			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "neutron-db-client"},
 		}
+		neutron.Status.DatabaseTLS = database.DeclaredTLS(&neutron.Spec.Database)
 		volumes, mounts := neutronWorkloadVolumes(neutron, deploymentConfigMapName)
 
 		tlsVol, tlsMount := neutronDBTLSVolumeAndMount(neutron)

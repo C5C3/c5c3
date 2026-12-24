@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -568,7 +569,7 @@ status: {}
 
 // pinNeutronDeploymentDBTLSGolden is the Deployment of a CR that reaches its
 // database over TLS. The projected volume merges the CA bundle and the client
-// keypair onto the one mount point the DSN's ssl_ca/ssl_cert/ssl_key paths are
+// keypair onto the one mount point the DSN's ssl_* paths are
 // derived from.
 const pinNeutronDeploymentDBTLSGolden = `metadata:
   annotations:
@@ -1024,6 +1025,7 @@ func TestPinNeutronDeployment(t *testing.T) {
 					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "neutron-db-ca"},
 					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "neutron-db-client"},
 				}
+				n.Status.DatabaseTLS = database.DeclaredTLS(&n.Spec.Database)
 				return n
 			},
 			golden: pinNeutronDeploymentDBTLSGolden,

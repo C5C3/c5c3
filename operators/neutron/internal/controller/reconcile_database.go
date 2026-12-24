@@ -409,10 +409,11 @@ func withTrustBundle(neutron *neutronv1alpha1.Neutron, settings job.PodSettings)
 
 // neutronJobSetParams derives the shared migration-Job inputs from the Neutron
 // CR: the config mount, the two credential env overrides, the projected TLS
-// material (the OVN client keypair, the database client keypair and the broker
-// CA bundle, the last two while their spec blocks ask for them), the Job pod
-// settings (spec.jobs, with spec.deployment as the fallback, and the trust
-// bundle), and the db-sync command. The steady-state sync flow
+// material (the OVN client keypair, the database TLS files while
+// status.databaseTLS is enabled, and the broker CA bundle while
+// spec.messaging.tls is set), the Job pod settings (spec.jobs, with
+// spec.deployment as the fallback, and the trust bundle), and the db-sync
+// command. The steady-state sync flow
 // (database.ReconcileSyncJobs) and the upgrade-phase builders
 // (upgradeFlowParams.BuildPhaseJob) both consume it; centralising it here lets
 // tests build the identical Job.
@@ -424,12 +425,12 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 	extraVolumes := []corev1.Volume{ovnVol}
 	extraMounts := []corev1.VolumeMount{ovnMount}
 
-	// Project the db-tls client keypair when database TLS is enabled; the gate is
-	// centralised in neutronDBTLSEnabled so the migration Jobs and the workload
+	// Project the database TLS files when database TLS is enabled; the gate is
+	// status.databaseTLS, so the migration Jobs and the workload
 	// builders decide identically. The DSN in the derived <name>-db-connection
-	// Secret carries ssl_ca/ssl_cert/ssl_key paths under dbTLSMountPath, so without
+	// Secret carries ssl_* paths under dbTLSMountPath, so without
 	// the mount neutron-db-manage cannot open them and every migration fails.
-	if neutronDBTLSEnabled(neutron) {
+	if neutron.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := neutronDBTLSVolumeAndMount(neutron)
 		extraVolumes = append(extraVolumes, tlsVol)
 		extraMounts = append(extraMounts, tlsMount)
@@ -460,7 +461,7 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 		// the whole file, and an alembic revision that queues a notification would
 		// otherwise publish to nothing.
 		Env: append([]corev1.EnvVar{
-			database.ConnectionEnvVar(neutron.Name, database.DeclaredTLS(&neutron.Spec.Database)),
+			database.ConnectionEnvVar(neutron.Name, neutron.Status.DatabaseTLS),
 			messaging.TransportURLEnvVar(neutron.Name),
 		}, errortracking.EnvVars(neutron.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,
