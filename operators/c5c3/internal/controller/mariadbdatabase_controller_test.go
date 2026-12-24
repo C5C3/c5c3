@@ -98,6 +98,15 @@ func mdbReadyMariaDB() *mariadbv1alpha1.MariaDB {
 	}
 }
 
+// mdbServerCABundle is the CA bundle the mariadb-operator keeps beside the MariaDB or
+// the MaxScale called instance.
+func mdbServerCABundle(instance string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: instance + "-ca-bundle", Namespace: "default"},
+		Data:       map[string][]byte{"ca.crt": []byte(instance + "-ca")},
+	}
+}
+
 // mdbClientCertSecret is the Secret cert-manager issues for the shared OpenBao
 // client Certificate.
 func mdbClientCertSecret() *corev1.Secret {
@@ -161,6 +170,7 @@ func mdbConverged(order *c5c3v1alpha1.MariaDBDatabase, cluster string) []client.
 		mdbReadyMariaDB(), mdbClientCertSecret(), mdbReadyDatabase(order, cluster),
 		mdbReadyExternalSecret(order, cluster, mdbTestRefresh),
 		mdbMaterialisedSecret(order, cluster, "v-order-app-db-1", "pw-1"),
+		mdbServerCABundle("openstack-db"),
 	}
 }
 
@@ -1016,6 +1026,66 @@ func TestDatabaseToMariaDBDatabaseRequests(t *testing.T) {
 		mapper := databaseToMariaDBDatabaseRequests(c, mcruntime.ClusterName(c5c3v1alpha1.ManagementCluster))
 		g.Expect(mapper(context.Background(), db)).To(BeNil())
 		g.Expect(listed).To(BeFalse(), "a Database without the order labels is no order's, whatever its namespace")
+	})
+}
+
+// TestDatabaseCABundleToMariaDBDatabaseRequests maps the CA bundle beside a MariaDB to
+// the orders on that MariaDB, on whichever cluster they live, and no other Secret of
+// the namespace.
+func TestDatabaseCABundleToMariaDBDatabaseRequests(t *testing.T) {
+	order := mariaDBDatabaseCR()
+	onWorker := mcreconcile.Request{
+		Request:     reconcile.Request{NamespacedName: types.NamespacedName{Namespace: kuTestNamespace, Name: mdbTestName}},
+		ClusterName: kuTestCluster,
+	}
+	atHome := mcreconcile.Request{Request: onWorker.Request}
+	plane := mdbTLSControlPlane()
+	databases := []client.Object{mdbReadyDatabase(order, kuTestCluster), mdbReadyDatabase(order, "")}
+	unordered := mdbReadyDatabase(order, "")
+	unordered.Name, unordered.Labels = "keystone", nil
+	databases = append(databases, unordered)
+
+	for _, tc := range []struct {
+		name    string
+		secret  client.ObjectKey
+		cluster mcruntime.ClusterName
+		want    []mcreconcile.Request
+	}{
+		{
+			name: "the bundle of the mariadb-operator", secret: client.ObjectKey{Namespace: "default", Name: "openstack-db-ca-bundle"},
+			want: []mcreconcile.Request{onWorker, atHome},
+		},
+		{
+			name: "the bundle the database block names", secret: client.ObjectKey{Namespace: "default", Name: "db-ca"},
+			want: []mcreconcile.Request{onWorker, atHome},
+		},
+		{name: "another Secret", secret: client.ObjectKey{Namespace: "default", Name: "db-client"}},
+		{name: "a bundle in another namespace", secret: client.ObjectKey{Namespace: "tenant-a", Name: "openstack-db-ca-bundle"}},
+		{
+			name: "a bundle on another cluster", secret: client.ObjectKey{Namespace: "default", Name: "openstack-db-ca-bundle"},
+			cluster: kuTestCluster,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			mapper := databaseCABundleToMariaDBDatabaseRequests(
+				newMariaDBDatabaseMapperClient(t, nil, plane), tc.cluster, newMariaDBDatabaseMapperClient(t, nil, databases...))
+			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: tc.secret.Name, Namespace: tc.secret.Namespace}}
+			g.Expect(mapper(context.Background(), secret)).To(ConsistOf(tc.want))
+		})
+	}
+
+	t.Run("a failing List maps to nothing", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		failing := newMariaDBDatabaseMapperClient(t, &interceptor.Funcs{
+			List: func(context.Context, client.WithWatch, client.ObjectList, ...client.ListOption) error {
+				return errors.New("cache not synced")
+			},
+		})
+		working := newMariaDBDatabaseMapperClient(t, nil, append(databases, plane)...)
+		bundle := mdbServerCABundle("openstack-db")
+		g.Expect(databaseCABundleToMariaDBDatabaseRequests(failing, "", working)(context.Background(), bundle)).To(BeNil())
+		g.Expect(databaseCABundleToMariaDBDatabaseRequests(working, "", failing)(context.Background(), bundle)).To(BeNil())
 	})
 }
 

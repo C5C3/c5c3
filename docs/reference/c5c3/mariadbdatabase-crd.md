@@ -172,17 +172,19 @@ on a cluster registered under a name longer than 63 characters reports
 | Namespace | the order's own |
 | Cluster | the order's own |
 | Type | `Opaque` |
-| Data keys | `host`, `port`, `database`, `username`, `password` and, when the shared database runs TLS, `ca.crt`; also reported in `status.secretKeys` in that order |
+| Data keys | `host`, `port`, `database`, `username`, `password` and, when the shared database serves TLS, `ca.crt`; also reported in `status.secretKeys` in that order |
 | Ownership | a controller owner reference to the order; the garbage collector reaps the Secret with it |
 | Labels | `c5c3.io/mariadbdatabase-name` and `c5c3.io/mariadbdatabase-namespace` |
 
 `host` and `port` are the address of the [order's cluster](#orders-on-a-target-cluster),
 `port` as a decimal string. `database` is the resolved schema name. `username`
 and `password` are the credential OpenBao issued last; the username starts with
-`v-`. `ca.crt` is the `ca.crt` key of the shared database's
-`tls.caBundleSecretRef` Secret, and is present only while the database's `tls`
-block is enabled. A consumer that verifies the server passes it as the CA
-bundle.
+`v-`. `ca.crt` is the CA bundle that verifies the server, and is present while the
+server serves TLS, which a MariaDB of a ControlPlane does by default. It is the
+`ca.crt` key of `<clusterRef>-ca-bundle` (of `<maxscale>-ca-bundle` when `host` is
+a MaxScale), or of the `tls.caBundleSecretRef` Secret the shared database's block
+names. A MariaDB of a ControlPlane refuses clear text, so a consumer connects with
+TLS and passes `ca.crt` as the CA bundle.
 
 ### Rotation cadence
 
@@ -205,7 +207,7 @@ into environment variables at start has to be restarted within that day.
 The operator applies the Secret with Server-Side Apply and owns its keys. An
 edited key is rewritten and a deleted Secret is written again, both on the
 event the edit raises. A key somebody else adds stays. A `ca.crt` the operator
-wrote is dropped when the database's TLS is turned off. A
+wrote follows its source, and is dropped when the server stops serving TLS. A
 [frozen](#consent) order repairs nothing. A Secret of the same name that the
 order does not own is never taken over: the order reports `DeliveryRefused`
 and leaves it unchanged.
@@ -241,7 +243,7 @@ and leaves it unchanged.
 | `DeliveryReady` | True | `Delivered` | The Secret beside the order carries the current credential. |
 | `DeliveryReady` | False | `WaitingForCredentials` | The database is not provisioned yet, or the delivered Secret does not carry the current credential yet. |
 | `DeliveryReady` | False | `DatabaseNotPublished` | The order lives on a cluster that cannot reach the in-cluster MariaDB Service and the ControlPlane publishes no database endpoint. |
-| `DeliveryReady` | False | `WaitingForCABundle` | The shared database runs TLS and its CA bundle Secret does not carry `ca.crt` yet. |
+| `DeliveryReady` | False | `WaitingForCABundle` | The shared database serves TLS and its CA bundle Secret does not carry `ca.crt` yet. |
 | `DeliveryReady` | False | `DeliveryRefused` | A Secret of the delivered name exists that the order does not own. |
 | `DeliveryReady` | False | `DeliveryError` | A Kubernetes-level failure writing or reading a delivery object, or a `publishedDatabaseEndpoint` that is not `host:port` with a port from 1 to 65535, with the error text. |
 | both | False | `ControlPlaneNotFound` | `spec.controlPlaneRef` does not resolve, for an order on the management cluster. |

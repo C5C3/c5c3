@@ -1833,6 +1833,16 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "publish the database endpoint")
 		nudge("published")
 
+		// envtest runs no mariadb-operator to write the CA bundle. The bundle lies
+		// beside the MariaDB, and its watch brings the order back from the other
+		// cluster, for the first bundle and for a changed one.
+		expectCondition(conditionTypeMariaDBDatabaseDeliveryReady, metav1.ConditionFalse,
+			reasonMariaDBDatabaseWaitingForCABundle, "the order waits for the CA of the MariaDB")
+		bundle := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "openstack-db-ca-bundle", Namespace: mcOrderNamespace},
+			Data:       map[string][]byte{"ca.crt": []byte("first-ca")},
+		}
+		g.Expect(mgmtClient.Create(ctx, bundle)).To(Succeed())
 		g.Eventually(func(ig Gomega) {
 			live := &c5c3v1alpha1.MariaDBDatabase{}
 			ig.Expect(targetClient.Get(ctx, orderKey, live)).To(Succeed())
@@ -1842,9 +1852,16 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			ig.Expect(metav1.IsControlledBy(secret, live)).To(BeTrue(), "the order owns its Secret on the target")
 			ig.Expect(secret.Data).To(Equal(map[string][]byte{
 				"host": []byte("db.example.test"), "port": []byte("3306"), "database": []byte("pieces_db"),
-				"username": []byte("v-test-pieces"), "password": []byte("pw"),
+				"username": []byte("v-test-pieces"), "password": []byte("pw"), "ca.crt": []byte("first-ca"),
 			}))
 		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the credentials are delivered beside the order")
+		bundle.Data["ca.crt"] = []byte("first-ca\nsecond-ca")
+		g.Expect(mgmtClient.Update(ctx, bundle)).To(Succeed())
+		g.Eventually(func(ig Gomega) {
+			secret := &corev1.Secret{}
+			ig.Expect(targetClient.Get(ctx, secretKey, secret)).To(Succeed())
+			ig.Expect(secret.Data).To(HaveKeyWithValue("ca.crt", []byte("first-ca\nsecond-ca")))
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "a changed CA bundle is delivered again")
 		mcExpectAbsent(t, ctx, mgmtClient, secretKey, &corev1.Secret{}, "delivered Secret on the management cluster")
 
 		g.Expect(targetClient.Delete(ctx, order)).To(Succeed())

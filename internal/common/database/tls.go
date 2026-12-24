@@ -66,6 +66,10 @@ const (
 	ReasonDatabaseLookupFailed = "DatabaseLookupFailed"
 )
 
+// CABundleSecretSuffix follows the name of a MariaDB or a MaxScale in the name of the
+// Secret mariadb-operator keeps the CA bundle of the instance in.
+const CABundleSecretSuffix = "-ca-bundle"
+
 // ClientCertificateName returns the name of the client Certificate an operator
 // issues for the instance, and of the Secret cert-manager writes it into.
 func ClientCertificateName(instanceName string) string { return instanceName + "-db-client" }
@@ -284,7 +288,7 @@ func resolveMariaDBTLS(ctx context.Context, p TLSFlowParams, block TLSBlock) tls
 
 	status := &commonv1.DatabaseTLSStatus{
 		Mode:               commonv1.DerivedDatabaseTLSMode,
-		CABundleSecretName: serving.name + "-ca-bundle",
+		CABundleSecretName: serving.caBundleSecretName(db),
 	}
 	if db.TLS != nil {
 		// A block stored before its operator's webhook filled an empty mode
@@ -293,9 +297,6 @@ func resolveMariaDBTLS(ctx context.Context, p TLSFlowParams, block TLSBlock) tls
 		if status.Mode == "" {
 			status.Mode = commonv1.DefaultDatabaseTLSMode
 		}
-	}
-	if name := db.TLS.CABundleSecretName(); name != "" {
-		status.CABundleSecretName = name
 	}
 	awaitCABundle := func() *tlsOutcome {
 		return awaitSecretKeys(ctx, p, ReasonWaitingForCABundle, status.CABundleSecretName, TLSCAFileName)
@@ -364,6 +365,32 @@ type tlsInstance struct {
 	name string
 	// description names the resource and, for a MaxScale, the MariaDB behind it.
 	description string
+}
+
+// caBundleSecretName returns the Secret whose ca.crt verifies the instance for the
+// clients of db: the one an enabled tls block names, and otherwise the one
+// mariadb-operator keeps beside the instance.
+func (i tlsInstance) caBundleSecretName(db *commonv1.DatabaseSpec) string {
+	if name := db.TLS.CABundleSecretName(); name != "" && db.TLS.Mode != commonv1.DisabledDatabaseTLSMode {
+		return name
+	}
+	return i.name + CABundleSecretSuffix
+}
+
+// ServerCABundle returns the name of the Secret whose ca.crt verifies the server a
+// client of db reaches, whether or not db itself turns TLS on. The name is empty when
+// that server serves no TLS. db names a MariaDB, which has to exist in namespace.
+func ServerCABundle(ctx context.Context, c client.Reader, db *commonv1.DatabaseSpec, namespace string) (string, error) {
+	key := client.ObjectKey{Namespace: namespace, Name: db.ClusterRef.Name}
+	mariadb := &mariadbv1alpha1.MariaDB{}
+	if err := c.Get(ctx, key, mariadb); err != nil {
+		return "", fmt.Errorf("getting MariaDB %s: %w", key, err)
+	}
+	serving, servesTLS, err := servingInstance(ctx, c, db, mariadb)
+	if err != nil || !servesTLS {
+		return "", err
+	}
+	return serving.caBundleSecretName(db), nil
 }
 
 // servingInstance returns the resource that terminates the connection of db,
