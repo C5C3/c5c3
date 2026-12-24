@@ -434,9 +434,9 @@ spec:
                 # oslo.config env overrides sourced from derived Secrets and
                 # neither enters the rendered ConfigMap.
                 (containers[0].env[?name == 'OS_API_DATABASE__CONNECTION'].valueFrom.secretKeyRef.name | [0]): nova-basic-api-db-connection
-                (containers[0].env[?name == 'OS_API_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection
+                (containers[0].env[?name == 'OS_API_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection-mtls
                 (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.name | [0]): nova-basic-db-connection
-                (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection
+                (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection-mtls
                 (containers[0].env[?name == 'OS_DEFAULT__TRANSPORT_URL'].valueFrom.secretKeyRef.name | [0]): nova-basic-transport-url
                 (containers[0].env[?name == 'OS_DEFAULT__TRANSPORT_URL'].valueFrom.secretKeyRef.key | [0]): transport_url
           status:

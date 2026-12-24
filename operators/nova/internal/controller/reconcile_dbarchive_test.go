@@ -623,6 +623,8 @@ func TestReconcileDBArchive_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "nova-db-client"},
 		}
 	}
+	nova.Status.APIDatabaseTLS = database.DeclaredTLS(&nova.Spec.APIDatabase)
+	nova.Status.DatabaseTLS = database.DeclaredTLS(&nova.Spec.Database)
 	r := newNovaTestReconciler(nova)
 
 	_, err := r.reconcileDBArchive(context.Background(), r.Client, nova, workloadArtifacts())

@@ -229,6 +229,8 @@ func TestHostDiscoveryJob(t *testing.T) {
 				ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "nova-db-client"},
 			}
 		}
+		nova.Status.APIDatabaseTLS = database.DeclaredTLS(&nova.Spec.APIDatabase)
+		nova.Status.DatabaseTLS = database.DeclaredTLS(&nova.Spec.Database)
 		pod := hostDiscoveryJob(nova, testNovaConfigMap, nova.Spec.Image.Reference()).Spec.Template.Spec
 		g.Expect(pod.Volumes).To(HaveLen(4), "config, tmp and one TLS projection per schema")
 		g.Expect(pod).To(Equal(archivePod(nova)))

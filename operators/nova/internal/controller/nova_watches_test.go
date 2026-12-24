@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -80,6 +81,7 @@ func TestNovaSecretNameExtractor(t *testing.T) {
 	}
 	tlsOn := validNova()
 	tlsOn.Spec.APIDatabase.TLS = tlsRefs.DeepCopy()
+	tlsOn.Status.APIDatabaseTLS = database.DeclaredTLS(&tlsOn.Spec.APIDatabase)
 	g.Expect(novaSecretNameExtractor(tlsOn)).To(ContainElements("db-ca", "db-client"))
 
 	// The cell schema carries its own TLS block, so a rotated cell CA or client
@@ -91,11 +93,13 @@ func TestNovaSecretNameExtractor(t *testing.T) {
 		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cell-db-ca"},
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cell-db-client"},
 	}
+	cellTLSOn.Status.DatabaseTLS = database.DeclaredTLS(&cellTLSOn.Spec.Database)
 	g.Expect(novaSecretNameExtractor(cellTLSOn)).To(ContainElements("cell-db-ca", "cell-db-client"))
 
 	tlsOff := validNova()
 	tlsOff.Spec.APIDatabase.TLS = tlsRefs.DeepCopy()
 	tlsOff.Spec.APIDatabase.TLS.Mode = "disabled"
+	tlsOff.Status.APIDatabaseTLS = database.DeclaredTLS(&tlsOff.Spec.APIDatabase)
 	g.Expect(novaSecretNameExtractor(tlsOff)).NotTo(ContainElement("db-ca"))
 
 	// One Secret carrying two roles is indexed once, or the mapper would enqueue

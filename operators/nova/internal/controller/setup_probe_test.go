@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 )
@@ -27,7 +28,7 @@ func TestSetupWithManager_FailsWhenAProbeGetsNoAnswer(t *testing.T) {
 		{
 			name:   "Nova",
 			setup:  func(mgr mcmanager.Manager) error { return (&NovaReconciler{}).SetupWithManager(mgr) },
-			probed: []schema.GroupVersionKind{httpRouteGVK, deployment.VPAGVK},
+			probed: []schema.GroupVersionKind{httpRouteGVK, deployment.VPAGVK, database.CertificateGVK},
 		},
 		{
 			name:   "NovaCompute",

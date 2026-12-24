@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -150,6 +151,8 @@ func tlsNova() *novav1alpha1.Nova {
 			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 		}
 	}
+	nova.Status.APIDatabaseTLS = database.DeclaredTLS(&nova.Spec.APIDatabase)
+	nova.Status.DatabaseTLS = database.DeclaredTLS(&nova.Spec.Database)
 	return nova
 }
 
@@ -630,7 +633,7 @@ func TestNovaWorkloadVolumes_TLSProjections(t *testing.T) {
 	g.Expect(names).To(Equal([]string{
 		configVolumeName, stateVolumeName, tmpVolumeName,
 		apiDBTLSVolumeName, cellDBTLSVolumeName, rabbitmqCAVolumeName,
-	}), "a process reads both schemas, so both keypairs are projected")
+	}), "a process reads both schemas, so the files of both are projected")
 
 	ca := volumes[len(volumes)-1]
 	g.Expect(ca.Secret.SecretName).To(Equal(testMessagingCASecret))
