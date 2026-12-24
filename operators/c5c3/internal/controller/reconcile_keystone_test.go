@@ -7,6 +7,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -420,6 +421,161 @@ func TestReconcileKeystone_ExtraConfigClearedProjectsNil(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(getProjectedKeystone(t, c, cp).Spec.ExtraConfig).To(BeNil(),
 		"clearing both extraConfig blocks must revert the child")
+}
+
+// TestReconcileKeystone_ProjectsErrorTracking covers the block the Keystone child
+// carries: the user's Secret for a co-located Keystone, the delivered copy for one
+// in a namespace of its own, and no block without a setting.
+func TestReconcileKeystone_ProjectsErrorTracking(t *testing.T) {
+	merged := func(dsn commonv1.SecretRefSpec) *commonv1.ErrorTrackingSpec {
+		return &commonv1.ErrorTrackingSpec{
+			DSNSecretRef: dsn, Environment: "prod", IgnoreLoggers: []string{"oslo.*", "keystone.common"},
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		cp   *c5c3v1alpha1.ControlPlane
+		want *commonv1.ErrorTrackingSpec
+	}{
+		{
+			name: "co-located",
+			cp:   errorTrackingControlPlane(),
+			want: merged(commonv1.SecretRefSpec{Name: "sentry-dsn"}),
+		},
+		{
+			name: "in a namespace of its own",
+			cp:   placeKeystone(errorTrackingControlPlane(), ""),
+			want: merged(commonv1.SecretRefSpec{Name: "cp-keystone-error-tracking", Key: "dsn"}),
+		},
+		{name: "co-located without the blocks", cp: keystoneControlPlane()},
+		{name: "in a namespace of its own without the blocks", cp: placeKeystone(keystoneControlPlane(), "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			r := newErrorTrackingReconciler(t, interceptor.Funcs{}, tc.cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+
+			_, err := r.reconcileKeystone(context.Background(), tc.cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			child := &keystonev1alpha1.Keystone{}
+			g.Expect(r.Get(context.Background(), types.NamespacedName{
+				Name: keystoneName(tc.cp), Namespace: tc.cp.KeystoneNamespace(),
+			}, child)).To(Succeed())
+			g.Expect(child.Spec.ErrorTracking).To(Equal(tc.want))
+		})
+	}
+}
+
+// TestReconcileKeystone_ErrorTrackingClearedProjectsNil proves the field is
+// assigned unconditionally: removing both blocks, or switching error tracking off
+// for Keystone, removes the child's block on the next pass.
+func TestReconcileKeystone_ErrorTrackingClearedProjectsNil(t *testing.T) {
+	for name, clearSetting := range map[string]func(cp *c5c3v1alpha1.ControlPlane){
+		"both blocks removed": func(cp *c5c3v1alpha1.ControlPlane) {
+			cp.Spec.ErrorTracking = nil
+			cp.Spec.Services.Keystone.ErrorTracking = nil
+		},
+		"enabled: false": func(cp *c5c3v1alpha1.ControlPlane) {
+			cp.Spec.Services.Keystone.ErrorTracking = &c5c3v1alpha1.ServiceErrorTrackingSpec{Enabled: ptr.To(false)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := errorTrackingControlPlane()
+			r := newErrorTrackingReconciler(t, interceptor.Funcs{}, cp)
+
+			_, err := r.reconcileKeystone(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getProjectedKeystone(t, r.Client, cp).Spec.ErrorTracking).NotTo(BeNil())
+
+			clearSetting(cp)
+			_, err = r.reconcileKeystone(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getProjectedKeystone(t, r.Client, cp).Spec.ErrorTracking).To(BeNil())
+		})
+	}
+}
+
+// TestReconcileKeystone_WaitsForTheErrorTrackingDSN covers a Keystone in a
+// namespace of its own whose DSN Secret is missing: no child is created, and a
+// child of an earlier pass is not changed.
+func TestReconcileKeystone_WaitsForTheErrorTrackingDSN(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cp := placeKeystone(errorTrackingControlPlane(), "")
+	r := newErrorTrackingReconciler(t, interceptor.Funcs{}, cp)
+	key := types.NamespacedName{Name: keystoneName(cp), Namespace: "identity"}
+
+	res, err := r.reconcileKeystone(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+	expectKeystoneNotReady(t, cp, "WaitingForErrorTrackingDSN")
+	g.Expect(apierrors.IsNotFound(r.Get(ctx, key, &keystonev1alpha1.Keystone{}))).To(BeTrue(),
+		"no child may be written that names a Secret that is not there")
+
+	source := dsnSecret("sentry-dsn", "dsn", sharedDSN)
+	g.Expect(r.Create(ctx, source)).To(Succeed())
+	_, err = r.reconcileKeystone(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	before := &keystonev1alpha1.Keystone{}
+	g.Expect(r.Get(ctx, key, before)).To(Succeed())
+
+	g.Expect(r.Delete(ctx, source)).To(Succeed())
+	cp.Spec.ErrorTracking.Environment = "stage"
+	_, err = r.reconcileKeystone(ctx, cp)
+	g.Expect(err).NotTo(HaveOccurred())
+	expectKeystoneNotReady(t, cp, "WaitingForErrorTrackingDSN")
+	after := &keystonev1alpha1.Keystone{}
+	g.Expect(r.Get(ctx, key, after)).To(Succeed())
+	g.Expect(after).To(Equal(before))
+}
+
+// TestReconcileKeystone_ReturnsErrorTrackingFailures covers a failed write and a
+// failed delete of the DSN copy. Both have to end the pass with their error, so
+// the ControlPlane retries with backoff and no later step runs.
+func TestReconcileKeystone_ReturnsErrorTrackingFailures(t *testing.T) {
+	boom := errors.New("the API server is unavailable")
+
+	t.Run("a failed write of the copy projects no child", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := placeKeystone(errorTrackingControlPlane(), "")
+		r := newErrorTrackingReconciler(t, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetName() == deliveredDSNKey.Name {
+					return boom
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}, cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+
+		_, err := r.reconcileKeystone(context.Background(), cp)
+
+		g.Expect(err).To(MatchError(boom))
+		expectKeystoneNotReady(t, cp, "KeystoneErrorTrackingError")
+		g.Expect(apierrors.IsNotFound(r.Get(context.Background(), types.NamespacedName{
+			Name: keystoneName(cp), Namespace: "identity",
+		}, &keystonev1alpha1.Keystone{}))).To(BeTrue())
+	})
+
+	t.Run("a failed delete of the stale copy takes KeystoneReady back", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := placeKeystone(keystoneControlPlane(), "")
+		ready := &keystonev1alpha1.Keystone{
+			ObjectMeta: metav1.ObjectMeta{Name: keystoneName(cp), Namespace: "identity"},
+			Status: keystonev1alpha1.KeystoneStatus{Conditions: []metav1.Condition{{
+				Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now(),
+			}}},
+		}
+		stampControlPlaneChildLabels(ready, cp)
+		r := newErrorTrackingReconciler(t, interceptor.Funcs{
+			Delete: func(context.Context, client.WithWatch, client.Object, ...client.DeleteOption) error { return boom },
+		}, cp, ready, deliveredDSNSecret(cp))
+
+		_, err := r.reconcileKeystone(context.Background(), cp)
+
+		g.Expect(err).To(MatchError(boom))
+		expectKeystoneNotReady(t, cp, "KeystoneErrorTrackingError")
+	})
 }
 
 func TestReconcileKeystone_ScheduleConversionWeekly(t *testing.T) {

@@ -72,6 +72,24 @@ func keystoneName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + keystoneNameSuffix
 }
 
+// keystoneErrorTrackingTarget names the identity service as a receiver of the
+// error tracking setting: the DSN copy is named after the Keystone child, written
+// in its namespace, and every condition is set on KeystoneReady. The override is
+// nil while spec.services.keystone is unset.
+func keystoneErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Keystone",
+		ChildName:     keystoneName(cp),
+		Namespace:     cp.KeystoneNamespace(),
+		ConditionType: conditionTypeKeystoneReady,
+		OverrideField: "spec.services.keystone.errorTracking",
+	}
+	if ks := cp.Spec.Services.Keystone; ks != nil {
+		t.Override = ks.ErrorTracking
+	}
+	return t
+}
+
 // keystoneImage resolves the Keystone image: spec.services.keystone.image when
 // set, otherwise the release-derived default for spec.openStackRelease. The
 // projection and the adoption's check Jobs run the same image. The pull policy
@@ -202,6 +220,13 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	// Gate on InfrastructureReady.
 	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeKeystoneReady, conditionTypeInfrastructureReady); wait {
 		return res, nil
+	}
+
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, res, halt, err := r.reconcileServiceErrorTracking(ctx, cp, keystoneErrorTrackingTarget(cp))
+	if halt {
+		return res, err
 	}
 
 	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
@@ -357,6 +382,10 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	// ControlPlane block reverts the child rather than pinning the last value.
 	keystone.Spec.ExtraConfig = c5c3v1alpha1.MergedExtraConfig(cp.Spec.GlobalExtraConfig, cp.Spec.Services.Keystone.ExtraConfig)
 
+	// Project the effective error tracking setting under the same revert-on-clear
+	// convention: a nil keeps the applied intent free of spec.errorTracking.
+	keystone.Spec.ErrorTracking = errorTracking
+
 	// Project the ControlPlane's RESOLVED store selection onto the Keystone child:
 	// the ControlPlane's explicit spec.secretStoreRef when set, otherwise the
 	// operator-provisioned per-tenant store the child shares the namespace with.
@@ -389,11 +418,22 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 			"diverged from the frozen Keystone child); reconcile the ControlPlane spec back to the child's values or "+
 			"recreate the Keystone child to recover: %v", err)
 	}
-	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp, projection)
+	res, err = commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp, projection)
 	if err == nil && adoption != nil {
 		mirrorAdoptedKeystoneFailure(cp, keystone)
 	}
-	return res, err
+	if err != nil || !res.IsZero() {
+		return res, err
+	}
+
+	// The apply above removed spec.errorTracking from the child once the setting
+	// is gone, but the pods read the DSN from the copy until the keystone-operator
+	// has reconciled that generation.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, keystoneErrorTrackingTarget(cp),
+		keystone.Spec.ErrorTracking, keystone.Status.ObservedGeneration, keystone.Generation); halt {
+		return reapRes, rerr
+	}
+	return ctrl.Result{}, nil
 }
 
 // liveKeystoneChild reads the Keystone child through the cache for its

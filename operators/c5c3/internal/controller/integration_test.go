@@ -3797,6 +3797,41 @@ func TestIntegration_SuspendedKeystoneChildSurvivesProjection(t *testing.T) {
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
 }
 
+// TestIntegration_HandSetErrorTrackingSurvivesProjection pins that a
+// spec.errorTracking set by hand on a projected child holds while the
+// ControlPlane has neither error tracking block. The projection then omits the
+// field, so its field manager never owns it, and a replica change the
+// ControlPlane projects afterwards does not remove the block.
+func TestIntegration_HandSetErrorTrackingSurvivesProjection(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	cpKey, childKey := suspendTestControlPlane(t, ctx, c, "test-dsn-by-hand-")
+
+	child := &keystonev1alpha1.Keystone{}
+	g.Expect(c.Get(ctx, childKey, child)).To(Succeed(), "get projected Keystone child")
+	g.Expect(child.Spec.Deployment.Replicas).To(Equal(int32(1)))
+	g.Expect(c.Patch(ctx, child, client.RawPatch(types.MergePatchType,
+		[]byte(`{"spec":{"errorTracking":{"dsnSecretRef":{"name":"by-hand"}}}}`)),
+		client.FieldOwner("error-tracking-test"))).To(Succeed(), "set the block on the Keystone child by hand")
+
+	setControlPlaneSpec(t, ctx, c, cpKey, func(cp *c5c3v1alpha1.ControlPlane) {
+		cp.Spec.Sizing = sizingOf(c5c3v1alpha1.SizingSpec{
+			Keystone: &c5c3v1alpha1.KeystoneSizingSpec{API: apiReplicas(2)},
+		})
+	}, "raise the Keystone API replicas on the ControlPlane")
+
+	g.Eventually(func(g Gomega) {
+		live := &keystonev1alpha1.Keystone{}
+		g.Expect(c.Get(ctx, childKey, live)).To(Succeed())
+		g.Expect(live.Spec.Deployment.Replicas).To(Equal(int32(2)), "the replica change must be projected")
+		g.Expect(live.Spec.ErrorTracking).To(Equal(&commonv1.ErrorTrackingSpec{
+			DSNSecretRef: commonv1.SecretRefSpec{Name: "by-hand"},
+		}), "the projection must not remove a block set by hand")
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+}
+
 // TestIntegration_SuspendedControlPlaneStopsProjection pins the ControlPlane's
 // own suspend: while it is set, a sizing change is neither projected into the
 // Keystone child nor acknowledged in status.observedGeneration. Clearing it
