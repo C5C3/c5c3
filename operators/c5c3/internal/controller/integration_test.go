@@ -7802,6 +7802,139 @@ func TestIntegration_DedicatedNamespaces(t *testing.T) {
 		"the Managed service namespace must be deleted with the ControlPlane")
 }
 
+// TestIntegration_ErrorTracking_DedicatedNamespace drives spec.errorTracking for a
+// Keystone in a namespace of its own against a real API server. No child is
+// projected until the DSN Secret exists in the ControlPlane's namespace, a changed
+// DSN reaches the copy without a spec change, and the copy is deleted only after
+// the child reported the generation without the block as observed.
+//
+// envtest runs no keystone-operator, so the test writes the child's status,
+// observedGeneration included, which the reap waits for.
+func TestIntegration_ErrorTracking_DedicatedNamespace(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	// Without a Secret event the next pass is a timed one: infraRequeueAfter (15s)
+	// away while the projection waits, korcRequeueAfter (10s) once Keystone is
+	// Ready. A change that arrives within watchWindow came through the watch.
+	const watchWindow = 5 * time.Second
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-dsn-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create the ControlPlane's namespace")
+	keystoneNS := ns.Name + "-identity"
+
+	cp := integrationManagedControlPlane("cp", ns.Name)
+	cp.Spec.Services.Keystone.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name:      keystoneNS,
+		Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
+	}
+	cp.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}, Environment: "prod",
+	}
+	g.Expect(c.Create(ctx, cp)).To(Succeed(), "create ControlPlane CR with a shared error tracking block")
+	cpKey := types.NamespacedName{Name: cp.Name, Namespace: ns.Name}
+
+	// Drive the pipeline up to the Keystone projection.
+	simulateMariaDBReadyWhenPresent(t, ctx, c, client.ObjectKey{Name: "openstack-db", Namespace: keystoneNS})
+	simulateMemcachedReadyWhenPresent(t, ctx, c, client.ObjectKey{Name: "openstack-memcached", Namespace: keystoneNS})
+	for _, storeNS := range []string{ns.Name, keystoneNS} {
+		g.Eventually(func() error {
+			return c.Get(ctx, client.ObjectKey{Name: esoTenantStoreName, Namespace: storeNS}, &esov1.SecretStore{})
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+		ensureReadySecretStore(t, ctx, c, esoTenantStoreName, storeNS)
+	}
+	dbCredentialKey := client.ObjectKey{Name: dbCredentialSecretName(cp), Namespace: keystoneNS}
+	g.Eventually(func() error {
+		return c.Get(ctx, dbCredentialKey, &esov1.ExternalSecret{})
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	g.Expect(simulators.SimulateExternalSecretSync(ctx, c, dbCredentialKey)).To(Succeed())
+	simulateAdminPasswordExternalSecretSyncWhenPresent(t, ctx, c, cp)
+
+	// --- The DSN Secret is missing: the projection waits. ---
+	g.Eventually(func(gm Gomega) {
+		live := &c5c3v1alpha1.ControlPlane{}
+		gm.Expect(c.Get(ctx, cpKey, live)).To(Succeed())
+		cond := conditions.GetCondition(live.Status.Conditions, conditionTypeKeystoneReady)
+		gm.Expect(cond).NotTo(BeNil())
+		gm.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		gm.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+		gm.Expect(cond.Message).To(Equal("spec.errorTracking.dsnSecretRef: Secret sentry-dsn not found"))
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	childKey := client.ObjectKey{Name: keystoneName(cp), Namespace: keystoneNS}
+	g.Expect(apierrors.IsNotFound(c.Get(ctx, childKey, &keystonev1alpha1.Keystone{}))).To(BeTrue(),
+		"no child may be written that names a Secret that is not there")
+
+	// --- The Secret arrives: the copy exists beside the child, which names it. ---
+	source := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "sentry-dsn", Namespace: ns.Name},
+		Data:       map[string][]byte{"dsn": []byte(sharedDSN)},
+	}
+	g.Expect(c.Create(ctx, source)).To(Succeed(), "create the DSN Secret in the ControlPlane's namespace")
+	child := &keystonev1alpha1.Keystone{}
+	g.Eventually(func() error {
+		return c.Get(ctx, childKey, child)
+	}, watchWindow, itPollInterval).Should(Succeed(),
+		"the Secret watch must project the Keystone child before a timed requeue does")
+	copyKey := client.ObjectKey{Name: "cp-keystone-error-tracking", Namespace: keystoneNS}
+	g.Expect(child.Spec.ErrorTracking).To(Equal(&commonv1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: copyKey.Name, Key: "dsn"}, Environment: "prod",
+	}))
+	delivered := &corev1.Secret{}
+	g.Expect(c.Get(ctx, copyKey, delivered)).To(Succeed(), "the copy must exist before the child names it")
+	g.Expect(delivered.Data).To(Equal(map[string][]byte{"dsn": []byte(sharedDSN)}))
+	g.Expect(delivered.Labels).To(Equal(controlPlaneChildLabels(cp)))
+	g.Expect(delivered.OwnerReferences).To(BeEmpty(), "no owner reference is possible across namespaces")
+
+	reportReady := func() {
+		reportServiceChildReady(t, ctx, c, childKey, "Keystone", &keystonev1alpha1.Keystone{},
+			func(ks *keystonev1alpha1.Keystone) *[]metav1.Condition { return &ks.Status.Conditions },
+			func(ks *keystonev1alpha1.Keystone) {
+				ks.Status.InstalledRelease = ks.Spec.Image.Tag
+				ks.Status.ObservedGeneration = ks.Generation
+			})
+	}
+	reportReady()
+	waitForControlPlaneCondition(t, ctx, c, cpKey, conditionTypeKeystoneReady, metav1.ConditionTrue, itEventuallyTimeout)
+
+	// --- A changed DSN reaches the copy. ---
+	source.Data["dsn"] = []byte(serviceDSN)
+	g.Expect(c.Update(ctx, source)).To(Succeed(), "rotate the DSN")
+	g.Eventually(func(gm Gomega) {
+		gm.Expect(c.Get(ctx, copyKey, delivered)).To(Succeed())
+		gm.Expect(delivered.Data).To(Equal(map[string][]byte{"dsn": []byte(serviceDSN)}))
+	}, watchWindow, itPollInterval).Should(Succeed(),
+		"the Secret watch must deliver the changed DSN before a timed requeue does")
+
+	// --- The block is removed: the child loses its block, and the copy stays until
+	// the child has observed that generation. ---
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, cpKey, live); err != nil {
+			return err
+		}
+		live.Spec.ErrorTracking = nil
+		return c.Update(ctx, live)
+	})).To(Succeed(), "remove spec.errorTracking")
+	g.Eventually(func(gm Gomega) {
+		gm.Expect(c.Get(ctx, childKey, child)).To(Succeed())
+		gm.Expect(child.Spec.ErrorTracking).To(BeNil())
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the child must lose the block")
+	g.Expect(child.Status.ObservedGeneration).To(BeNumerically("<", child.Generation))
+	g.Consistently(func() error {
+		return c.Get(ctx, copyKey, &corev1.Secret{})
+	}, 2*time.Second, itPollInterval).Should(Succeed(),
+		"the pods read the DSN from the copy until the child has converged")
+
+	reportReady()
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, copyKey, &corev1.Secret{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(),
+		"the copy must be deleted once the child has observed the generation without the block")
+}
+
 // TestIntegration_DedicatedNamespaces_RefusesToAdoptForeignNamespace pins the
 // never-adopt guard against a real API server. A Managed lifecycle DELETES its
 // namespace at teardown, so adopting a pre-existing one would destroy every
