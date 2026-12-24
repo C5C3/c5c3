@@ -16,6 +16,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
@@ -661,6 +662,7 @@ func TestPinCinderDeployment(t *testing.T) {
 					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
 					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
+				cinder.Status.DatabaseTLS = database.DeclaredTLS(&cinder.Spec.Database)
 				cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
 					CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
 				}

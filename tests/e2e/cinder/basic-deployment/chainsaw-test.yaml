@@ -182,7 +182,7 @@ spec:
                 # Both credentials travel as oslo.config env overrides sourced
                 # from Secrets, so neither enters the rendered ConfigMap.
                 (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.name | [0]): cinder-basic-db-connection
-                (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection
+                (containers[0].env[?name == 'OS_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection-mtls
                 (containers[0].env[?name == 'OS_DEFAULT__TRANSPORT_URL'].valueFrom.secretKeyRef.name | [0]): cinder-basic-transport-url
                 (containers[0].env[?name == 'OS_DEFAULT__TRANSPORT_URL'].valueFrom.secretKeyRef.key | [0]): transport_url
                 # This CR names no service user, so there is no password to

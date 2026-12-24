@@ -6,6 +6,7 @@
 package testutil
 
 import (
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -30,6 +31,7 @@ var cinder = commonenvtest.Operator{
 		esov1.AddToScheme,
 		gatewayv1.Install,
 		mariadbv1alpha1.AddToScheme,
+		certmanagerv1.AddToScheme,
 		vpav1.AddToScheme,
 	},
 }

@@ -515,6 +515,7 @@ func TestSubConditionTypes_PinsTheAggregatedVocabulary(t *testing.T) {
 		"BackendsReady",
 		"BackupBackendReady",
 		"DatabaseReady",
+		"DatabaseTLSReady",
 		"SchedulerReady",
 		"VolumeServicesReady",
 		"BackupServiceReady",
@@ -657,7 +658,7 @@ func networkPolicyStep(g Gomega, r *CinderReconciler, cinder *cinderv1alpha1.Cin
 		names = append(names, step.Name)
 	}
 	g.Expect(names).WithOffset(1).To(Equal([]string{
-		"Secrets", "DBConnectionSecret", "TransportURLSecret", "Backends", "BackupBackend", "NetworkPolicy",
+		"Secrets", "DatabaseTLS", "DBConnectionSecret", "TransportURLSecret", "Backends", "BackupBackend", "NetworkPolicy",
 		"Config", "Database", "Scheduler", "VolumeServices", "BackupService", "Deployment", "DBPurge", "",
 	}))
 	return steps[slices.Index(names, "NetworkPolicy")]
