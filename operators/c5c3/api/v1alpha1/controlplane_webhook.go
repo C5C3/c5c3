@@ -2182,6 +2182,49 @@ func validateNovaRemoteCompute(cp *ControlPlane) field.ErrorList {
 	return allErrs
 }
 
+// validateErrorTracking checks spec.errorTracking and the override
+// services.keystone.errorTracking. It mirrors the CRD markers on both blocks and
+// the CEL rule on ServiceErrorTrackingSpec, and adds the one rule the schema
+// cannot express: each ignoreLoggers list has its own MaxItems marker, but the
+// child receives the merged list, which its CRD bounds in the same way. That
+// rule stays silent while one list alone is too long, because the check of that
+// list already names it.
+//
+// An empty dsnSecretRef.name is left to the markers on commonv1.SecretRefSpec,
+// as validation.ErrorTracking leaves it.
+func validateErrorTracking(cp *ControlPlane) field.ErrorList {
+	specPath := field.NewPath("spec")
+	shared := cp.Spec.ErrorTracking
+	allErrs := validation.ErrorTracking(specPath.Child("errorTracking"), shared)
+
+	ks := cp.Spec.Services.Keystone
+	if ks == nil || ks.ErrorTracking == nil {
+		return allErrs
+	}
+	override := ks.ErrorTracking
+	path := specPath.Child("services", "keystone", "errorTracking")
+
+	allErrs = append(allErrs, validation.ErrorTracking(path, &commonv1.ErrorTrackingSpec{
+		Environment:   override.Environment,
+		IgnoreLoggers: override.IgnoreLoggers,
+	})...)
+	if override.Enabled != nil && !*override.Enabled &&
+		(override.DSNSecretRef != nil || override.Environment != "" || len(override.IgnoreLoggers) > 0) {
+		allErrs = append(allErrs, field.Forbidden(path,
+			"dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false"))
+	}
+	if shared != nil && len(shared.IgnoreLoggers) <= validation.MaxIgnoreLoggers &&
+		len(override.IgnoreLoggers) <= validation.MaxIgnoreLoggers {
+		if effective := EffectiveErrorTracking(shared, override); effective != nil &&
+			len(effective.IgnoreLoggers) > validation.MaxIgnoreLoggers {
+			allErrs = append(allErrs, field.Invalid(path.Child("ignoreLoggers"), len(effective.IgnoreLoggers),
+				fmt.Sprintf("together with spec.errorTracking.ignoreLoggers the list has more than %d distinct entries",
+					validation.MaxIgnoreLoggers)))
+		}
+	}
+	return allErrs
+}
+
 // validateMessagingConsumers requires spec.infrastructure.messaging once per
 // declared bus-consuming service. The bus is not optional for such a service:
 // its child CRD requires spec.messaging, and the ControlPlane derives the
@@ -3636,6 +3679,7 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 	allErrs = append(allErrs, validateCinder(cp)...)
 	allErrs = append(allErrs, validateNova(cp)...)
 	allErrs = append(allErrs, validateMessagingConsumers(cp)...)
+	allErrs = append(allErrs, validateErrorTracking(cp)...)
 	allErrs = append(allErrs, validateKeystoneMode(cp)...)
 	allErrs = append(allErrs, validateServiceRegistrations(cp)...)
 	allErrs = append(allErrs, validateNamespaceAssignments(cp)...)
@@ -4569,7 +4613,8 @@ func validateServiceCredentialsModeOverrides(cp *ControlPlane) field.ErrorList {
 //     import CR names the mode composes from it; services.keystone.external is
 //     required (with an http(s) authURL and a non-empty caBundleSecretRef.name when
 //     the ref is set); the managed-only Keystone fields (replicas, image,
-//     policyOverrides, rotationInterval, gateway, publicEndpoint) are forbidden;
+//     policyOverrides, rotationInterval, gateway, publicEndpoint, errorTracking)
+//     are forbidden;
 //     spec.infrastructure is admitted only together with services.keystone.adoption
 //     (and the adoption requires it); services.horizon is forbidden (P2 — Horizon
 //     needs its own External-mode design).
@@ -4692,6 +4737,10 @@ func validateKeystoneMode(cp *ControlPlane) field.ErrorList {
 		if ks.ExtraConfig != nil {
 			allErrs = append(allErrs, field.Forbidden(ksPath.Child("extraConfig"),
 				"forbidden when services.keystone.mode is External (no Keystone workload is deployed, so there is no config to render)"))
+		}
+		if ks.ErrorTracking != nil {
+			allErrs = append(allErrs, field.Forbidden(ksPath.Child("errorTracking"),
+				"forbidden when services.keystone.mode is External (no Keystone workload is deployed, so no process reports errors)"))
 		}
 
 		// Cross-field rules CEL cannot express.

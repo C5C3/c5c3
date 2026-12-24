@@ -160,8 +160,8 @@ func Logging(fldPath *field.Path, logging *commonv1.LoggingSpec, configFile stri
 	return errs
 }
 
-// maxIgnoreLoggers is the MaxItems marker on ErrorTrackingSpec.IgnoreLoggers.
-const maxIgnoreLoggers = 64
+// MaxIgnoreLoggers is the MaxItems marker on ErrorTrackingSpec.IgnoreLoggers.
+const MaxIgnoreLoggers = 64
 
 // The Pattern markers on ErrorTrackingSpec.Environment and on the items of
 // ErrorTrackingSpec.IgnoreLoggers.
@@ -186,8 +186,8 @@ func ErrorTracking(fldPath *field.Path, spec *commonv1.ErrorTrackingSpec) field.
 			"must be 1 to 64 characters without whitespace or '/'"))
 	}
 	loggersPath := fldPath.Child("ignoreLoggers")
-	if len(spec.IgnoreLoggers) > maxIgnoreLoggers {
-		errs = append(errs, field.TooMany(loggersPath, len(spec.IgnoreLoggers), maxIgnoreLoggers))
+	if len(spec.IgnoreLoggers) > MaxIgnoreLoggers {
+		errs = append(errs, field.TooMany(loggersPath, len(spec.IgnoreLoggers), MaxIgnoreLoggers))
 	}
 	for i, logger := range spec.IgnoreLoggers {
 		if !ignoreLoggerPattern.MatchString(logger) {
