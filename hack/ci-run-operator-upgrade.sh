@@ -56,6 +56,14 @@ cleanup() {
   helm uninstall "${op}-operator" -n "${op}-system" --wait --timeout 120s
 }
 
+# second_pass — Install the baseline of ${op} again and run a further suite of
+# it, ${suite}-<name>, with a report of its own.
+second_pass() {
+  cleanup "${op}" "${suite}" 1
+  install_baseline "${op}"
+  chainsaw test --config "${config}" --report-name "chainsaw-operator-upgrade-$1-report" "${suite}-$1/"
+}
+
 mkdir -p _output/reports
 failed=0
 tested=""
@@ -79,10 +87,9 @@ for op in ${OPERATORS:?expected selected upgrade suites}; do
   if [[ "${op}" != "${OPERATORS##* }" ]]; then
     cleanup "${op}" "${suite}" "${operator_only}"
   elif [[ "${op}" == keystone && "${POD_KILL_SUITE:-}" == true && "${failed}" == 0 ]]; then
-    cleanup keystone "${suite}" 1
-    install_baseline keystone
-    chainsaw test --config "${config}" --report-name chainsaw-operator-upgrade-pod-kill-report \
-      "${suite}-pod-kill/"
+    second_pass pod-kill
+  elif [[ "${op}" == c5c3 && "${GALERA_SUITE:-}" == true && "${failed}" == 0 ]]; then
+    second_pass galera
   fi
 done
 exit "${failed}"

@@ -12,6 +12,11 @@
 # every operator pod in the middle of the helm upgrade under Chaos Mesh. That
 # adds the Chaos Mesh install, the reinstall and about 12 minutes of suite to
 # the 10 to 12 minutes of the first pass, inside the same 68 minutes.
+#
+# The c5c3 job has a second pass of the same kind: the baseline again, then
+# tests/e2e-operator-upgrade/c5c3-helm-upgrade-galera/, which takes a Galera
+# database of three nodes through every phase of database TLS. Both passes took
+# 28 minutes on a 16-core workstation, 19 of them in the second suite.
 name: E2E Operator Upgrade
 
 "on":
@@ -152,6 +157,7 @@ jobs:
         env:
           OPERATORS: ${{ steps.leg.outputs.operators }}
           POD_KILL_SUITE: ${{ steps.leg.outputs.pod-kill-suite }}
+          GALERA_SUITE: ${{ steps.leg.outputs.galera-suite }}
         run: hack/ci-run-operator-upgrade.sh
       # The runner dumps earlier operators before uninstalling them. Dump the
       # active one here even if its install or cleanup failed.

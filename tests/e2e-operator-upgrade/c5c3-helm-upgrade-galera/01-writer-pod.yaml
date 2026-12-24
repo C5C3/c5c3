@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The client of the c5c3-helm-upgrade-galera suite. It inserts one row a second
+# through the primary Service of the MariaDB and logs one line per attempt:
+#   OK <epoch second the attempt started>
+#   FAIL <epoch second the attempt started> <the client's error>
+#
+# Every connection verifies the server against the CA bundle of the MariaDB,
+# which the pod mounts as a service pod does. The kubelet refreshes the mount,
+# so a certificate of a CA the bundle does not carry in time shows as a FAIL
+# line with a certificate error.
+#
+# The suite replaces @IMAGE@ with the image of the MariaDB and @ROOT_SECRET@ and
+# @ROOT_KEY@ with its rootPasswordSecretKeyRef.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: galera-writer
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 0
+  containers:
+  - name: writer
+    image: "@IMAGE@"
+    imagePullPolicy: IfNotPresent
+    command: ["bash", "-c"]
+    args:
+    - |
+      while true; do
+        at="$(date +%s)"
+        if err="$(timeout 10 mariadb -uroot -hcp-galera-db-primary --connect-timeout=5 \
+          --ssl-ca=/etc/db-ca/ca.crt --ssl-verify-server-cert \
+          -e "INSERT INTO walk.writes (at) VALUES (${at})" 2>&1)"; then
+          echo "OK ${at}"
+        else
+          echo "FAIL ${at} ${err//$'\n'/ }"
+        fi
+        sleep 1
+      done
+    env:
+    - name: MYSQL_PWD
+      valueFrom:
+        secretKeyRef:
+          name: "@ROOT_SECRET@"
+          key: "@ROOT_KEY@"
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
+    volumeMounts:
+    - name: db-ca
+      mountPath: /etc/db-ca
+      readOnly: true
+  volumes:
+  - name: db-ca
+    secret:
+      secretName: cp-galera-db-ca-bundle
+      items:
+      - key: ca.crt
+        path: ca.crt

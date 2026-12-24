@@ -137,6 +137,10 @@ run_block() {
         soft assert_contains "and the workload the harness runs" \
           "$block" "- 'tests/e2e-chaos/lib/workload.py'"
         ;;
+      c5c3)
+        soft assert_contains "tests_operator_upgrade_c5c3 lists the Galera suite of its second pass" \
+          "$block" "- 'tests/e2e-operator-upgrade/c5c3-helm-upgrade-galera/**'"
+        ;;
     esac
   done
 
@@ -238,6 +242,7 @@ ci_all_operators_from_ci_yaml() {
   job="$(workflow_job "$UPGRADE_YAML" upgrade)"
   assert_contains "the leg requests Chaos Mesh" "$job" 'WITH_CHAOS_MESH: ${{ steps.leg.outputs.with-chaos-mesh }}'
   assert_contains "the leg requests the reinstall" "$job" 'POD_KILL_SUITE: ${{ steps.leg.outputs.pod-kill-suite }}'
+  assert_contains "the leg requests the Galera pass" "$job" 'GALERA_SUITE: ${{ steps.leg.outputs.galera-suite }}'
 }
 
 @test "make fetches the baseline and runs the same upgrade as CI" {

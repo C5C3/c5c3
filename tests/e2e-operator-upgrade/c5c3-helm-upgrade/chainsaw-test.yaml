@@ -21,7 +21,11 @@
 #   - InfrastructureReady holds after the new operator processed a new
 #     generation (spec.sizing.keystone.api.replicas 1 -> 2), once the
 #     dedicated MariaDB is Ready again, and the condition carries that
-#     generation.
+#     generation;
+#   - MariaDB/cp-keystone-db moves from the CA the mariadb-operator made for it
+#     to the ControlPlane's CA and stops at the phase WaitingForServices, under
+#     the same UID: no Keystone connects with TLS here, so the server keeps
+#     accepting clear text. ../c5c3-helm-upgrade-galera/ covers the way on.
 #
 # InfrastructureReady stands in for the aggregate Ready: no ControlPlane
 # reaches Ready=True without the sibling controllers this job does not run.
@@ -399,6 +403,74 @@ spec:
           helm history c5c3-operator -n c5c3-system 2>&1 || true
           kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
           kubectl get configmap c5c3-op-upgrade-baseline -n "${NAMESPACE}" -o yaml 2>&1 || true
+  # ── Step 7: the dedicated MariaDB moves to the ControlPlane's CA ───────
+  # The walk started with the first pass of the new operator, so part of it is
+  # behind this step already. Two rolling updates and the five minutes the
+  # operator waits between them remain at most.
+  - name: assert-database-tls
+    try:
+    - script:
+        shell: bash
+        timeout: 20m
+        content: |
+          set -euo pipefail
+          START="$(date +%s)"
+          PHASE=""
+          while [ "${PHASE}" != WaitingForServices ]; do
+            NEXT="$(kubectl get controlplane cp -n "${NAMESPACE}" -o json \
+              | jq -r '[.status.databaseTLS[]? | select(.name == "cp-keystone-db") | "\(.phase) \(.since)"] | first // ""')"
+            if [ -n "${NEXT}" ] && [ "${NEXT%% *}" != "${PHASE}" ]; then
+              PHASE="${NEXT%% *}"
+              echo "mariadb/cp-keystone-db is at ${PHASE} since ${NEXT#* }"
+            fi
+            case "${PHASE}" in
+              "" | TrustRollout | CertificateRollout | WaitingForServices) ;;
+              *) echo "FAIL: mariadb/cp-keystone-db reached ${PHASE} without a Keystone that connects with TLS"; exit 1 ;;
+            esac
+            if [ "$(date +%s)" -ge $(( START + 1080 )) ]; then
+              echo "FAIL: mariadb/cp-keystone-db did not reach WaitingForServices within 1080s (last: '${PHASE}')"
+              kubectl get mariadb cp-keystone-db -n "${NAMESPACE}" -o json | jq -c '.spec.tls, .status.conditions' || true
+              exit 1
+            fi
+            sleep 5
+          done
+          CP="$(kubectl get controlplane cp -n "${NAMESPACE}" -o json)"
+          MESSAGE="$(jq -r '.status.conditions[] | select(.type == "DatabaseTLSReady") | "\(.status) \(.reason) \(.message)"' <<<"${CP}")"
+          echo "DatabaseTLSReady: ${MESSAGE}"
+          case "${MESSAGE}" in
+            "False WaitingForServices "*"/cp-keystone "*) echo "OK: DatabaseTLSReady names the Keystone it waits for" ;;
+            *) echo "FAIL: DatabaseTLSReady does not name the Keystone it waits for"; exit 1 ;;
+          esac
+
+          BASE="$(kubectl get configmap c5c3-op-upgrade-baseline -n "${NAMESPACE}" -o 'jsonpath={.data.uid-mariadb-cp-keystone-db}')"
+          DB="$(kubectl get mariadb cp-keystone-db -n "${NAMESPACE}" -o json)"
+          if [ "$(jq -r .metadata.uid <<<"${DB}")" != "${BASE}" ]; then
+            echo "FAIL: mariadb/cp-keystone-db was re-created on the way to the ControlPlane's CA"; exit 1
+          fi
+          echo "OK: mariadb/cp-keystone-db kept its UID ${BASE}"
+          WANT="$(jq -cS '.status.certificateAuthority.issuerRef as $i
+            | {group: ($i.group // "cert-manager.io"), kind: ($i.kind // "Issuer"), name: $i.name} as $issuer
+            | {name: "cp-keystone-db-ca-trust"} as $trust
+            | {enabled: true, required: false, serverCASecretRef: $trust, clientCASecretRef: $trust,
+               serverCertSecretRef: null, clientCertSecretRef: null,
+               serverCertIssuerRef: $issuer, clientCertIssuerRef: $issuer}' <<<"${CP}")"
+          GOT="$(jq -cS '.spec.tls | {enabled, required: (.required // false), serverCASecretRef, clientCASecretRef,
+            serverCertSecretRef, clientCertSecretRef, serverCertIssuerRef, clientCertIssuerRef}' <<<"${DB}")"
+          if [ "${GOT}" != "${WANT}" ]; then echo "FAIL: spec.tls is ${GOT}, want ${WANT}"; exit 1; fi
+          echo "OK: spec.tls names the issuer of the ControlPlane and still accepts clear text"
+
+          # The ControlPlane's CA alone, so a certificate of the former CA fails.
+          # shellcheck disable=SC2016 # the variables expand in the container
+          kubectl get secret cp-keystone-db-ca-trust -n "${NAMESPACE}" -o json | jq -r '.data["ca.crt"] | @base64d' \
+            | kubectl exec -i -n "${NAMESPACE}" cp-keystone-db-0 -c mariadb -- bash -c '
+                set -eu
+                export MYSQL_PWD="${MARIADB_ROOT_PASSWORD}"
+                ca="$(mktemp)"; trap "rm -f ${ca}" EXIT; cat >"${ca}"
+                mariadb -uroot -hlocalhost --protocol=tcp --ssl-ca="${ca}" --ssl-verify-server-cert -e "SELECT 1" >/dev/null
+                echo "OK: the server certificate verifies against the CA of the ControlPlane"
+                mariadb -uroot -hlocalhost --protocol=tcp --skip-ssl -e "SELECT 1" >/dev/null
+                echo "OK: the server still accepts clear text"'
+    catch: *diagnostics
     finally:
     - script:
         content: |

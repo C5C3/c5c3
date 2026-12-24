@@ -1,0 +1,268 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test: a Galera MariaDB of a released c5c3-operator moves to TLS
+# after a helm upgrade, without an outage of the cluster.
+#
+# The second pass of the c5c3 job of e2e-operator-upgrade. The job runs
+# ../c5c3-helm-upgrade/ first, then uninstalls the operator and installs the
+# released baseline again (its baseline.yaml pins the version). Under that
+# baseline this suite brings a ControlPlane with a three-replica Galera MariaDB
+# to Ready. The released operator writes no spec.tls, so the mariadb-operator
+# runs the instance on certificates of a CA of its own and accepts clear text.
+# After the upgrade to the in-repo chart, CRDs and :dev image the operator
+# takes the instance through TrustRollout, CertificateRollout,
+# EnforcementRollout and StateTransferRollout to Enforced, one rolling update
+# each. StateTransferPreparation comes before the last one and restarts nothing.
+#
+# Claims:
+#   - the MariaDB keeps its UID, and its condition GaleraReady is True at every
+#     poll from the upgrade to the end;
+#   - galera-writer (01-writer-pod.yaml) inserts a row through the primary Service
+#     before the walk, in every one of the four rollouts and after them, never
+#     waits longer than 120 s for a write, and never sees a server certificate
+#     it cannot verify;
+#   - at the end the three nodes form one cluster, serve certificates of the
+#     ControlPlane's CA, refuse clear text and encrypt their state transfers.
+#
+# The walk rests on three properties that only a cluster shows: cert-manager
+# replaces the certificate in the Secret the mariadb-operator filled, a node with
+# a certificate of the new CA joins nodes that trust both CAs, and a running node
+# encrypts a state transfer once the kubelet has refreshed its my.cnf.
+#
+# The job runs no service operator, and the ControlPlane declares no service,
+# so nothing holds the walk before EnforcementRollout (00-controlplane-cr.yaml
+# gives the reason). ../c5c3-helm-upgrade/ covers the hold.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: c5c3-operator-helm-upgrade-galera
+spec:
+  # No fixed spec.namespace: one ControlPlane is permitted per namespace, so
+  # chainsaw runs this Test in its own ephemeral namespace.
+  timeouts:
+    # The teardown removes three Galera pods and their volumes.
+    cleanup: 5m
+  steps:
+  # ── Step 1: a Galera cluster under the RELEASED operator ───────────────
+  - name: deploy-cr-on-released-operator
+    try:
+    - script:
+        # The Ready wait is bounded at 900 s: a Galera cluster starts its nodes
+        # one after another.
+        timeout: 17m
+        shell: bash
+        content: |
+          set -euo pipefail
+          kubectl apply -n "${NAMESPACE}" -f 00-controlplane-cr.yaml
+          kubectl wait mariadb/cp-galera-db -n "${NAMESPACE}" --for=create --timeout=120s
+          kubectl wait mariadb/cp-galera-db -n "${NAMESPACE}" --for=condition=Ready --timeout=900s
+          kubectl get mariadb cp-galera-db -n "${NAMESPACE}" -o json | jq '{uid: .metadata.uid, tls: .spec.tls, galera: .spec.galera.enabled, replicas: .spec.replicas}'
+          TLS="$(kubectl get mariadb cp-galera-db -n "${NAMESPACE}" -o json \
+            | jq -r '.spec.tls | "\(.enabled // "unset") \(.required // false) \(.serverCertIssuerRef.name // "none")"')"
+          case "${TLS}" in
+            "true false none" | "unset false none") echo "OK: the released operator leaves TLS to the mariadb-operator" ;;
+            *) echo "FAIL: the baseline runs with spec.tls '${TLS}'; the walk has nothing to do"; exit 1 ;;
+          esac
+    catch: &diagnostics
+    - script:
+        timeout: 2m
+        content: |
+          kubectl get controlplane cp-galera -n "${NAMESPACE}" -o yaml 2>&1 || true
+          kubectl get mariadb cp-galera-db -n "${NAMESPACE}" -o yaml 2>&1 || true
+          kubectl get pods,certificates,issuers -n "${NAMESPACE}" -o wide 2>&1 || true
+          for i in 0 1 2; do
+            echo "=== cp-galera-db-${i} ==="
+            kubectl logs "cp-galera-db-${i}" -n "${NAMESPACE}" -c mariadb --tail=60 2>&1 || true
+          done
+          echo "=== galera-writer ==="
+          kubectl logs galera-writer -n "${NAMESPACE}" --tail=60 2>&1 || true
+          kubectl logs -n c5c3-system -l app.kubernetes.io/name=c5c3-operator --all-containers --tail=100 2>&1 || true
+          kubectl logs -n mariadb-system -l app.kubernetes.io/name=mariadb-operator --all-containers --tail=100 2>&1 || true
+          helm history c5c3-operator -n c5c3-system 2>&1 || true
+          kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+  # ── Step 2: the writer, and the UID the instance has to keep ───────────
+  - name: start-writer
+    try:
+    - script:
+        shell: bash
+        timeout: 5m
+        content: |
+          set -euo pipefail
+          db() { kubectl get mariadb cp-galera-db -n "${NAMESPACE}" -o "jsonpath=$1"; }
+          kubectl create configmap c5c3-op-upgrade-galera-baseline -n "${NAMESPACE}" \
+            --from-literal="uid=$(db '{.metadata.uid}')" --dry-run=client -o yaml | kubectl apply -f -
+          # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD expands in the container
+          kubectl exec -n "${NAMESPACE}" cp-galera-db-0 -c mariadb -- sh -c \
+            'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -e "
+              CREATE DATABASE walk;
+              CREATE TABLE walk.writes (id INT AUTO_INCREMENT PRIMARY KEY, at BIGINT NOT NULL) ENGINE=InnoDB"'
+          sed -e "s|@IMAGE@|$(db '{.spec.image}')|" \
+            -e "s|@ROOT_SECRET@|$(db '{.spec.rootPasswordSecretKeyRef.name}')|" \
+            -e "s|@ROOT_KEY@|$(db '{.spec.rootPasswordSecretKeyRef.key}')|" 01-writer-pod.yaml \
+            | kubectl apply -n "${NAMESPACE}" -f -
+          deadline=$(( $(date +%s) + 180 ))
+          until grep -q '^OK ' <<<"$(kubectl logs galera-writer -n "${NAMESPACE}" 2>/dev/null)"; do
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "FAIL: the writer inserted no row through the primary Service within 180s"
+              exit 1
+            fi
+            sleep 3
+          done
+          echo "OK: the writer inserts rows through the primary Service"
+    catch: *diagnostics
+  # ── Step 3: helm upgrade to the in-repo chart + CRDs ───────────────────
+  # As step 3 of ../c5c3-helm-upgrade/.
+  - name: helm-upgrade-operator
+    try:
+    - script:
+        shell: bash
+        timeout: 300s
+        content: |
+          set -euo pipefail
+          cd ../../..
+          HELM_UPGRADE=true OPERATOR=c5c3 IMAGE_REPO="${IMAGE_PREFIX:-ghcr.io/c5c3}/c5c3-operator" \
+            IMAGE_TAG=dev NAMESPACE=c5c3-system hack/ci-deploy-operator.sh
+          kubectl -n c5c3-system rollout status deploy/c5c3-operator --timeout=120s
+    catch: *diagnostics
+  # ── Step 4: the walk to Enforced ───────────────────────────────────────
+  - name: walk-to-enforced
+    try:
+    - script:
+        shell: bash
+        # The five minutes the operator waits before it changes a certificate,
+        # the five of StateTransferPreparation, and four rolling updates of three
+        # nodes.
+        timeout: 35m
+        content: |
+          set -euo pipefail
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "${WORK}"' EXIT
+          UID_BEFORE="$(kubectl get configmap c5c3-op-upgrade-galera-baseline -n "${NAMESPACE}" -o jsonpath='{.data.uid}')"
+          WALK_START="$(date +%s)"
+          PHASE=""
+          DEADLINE=$(( WALK_START + 1980 ))
+          # phases holds one line per phase: its name and the second the suite saw
+          # it first.
+          : >"${WORK}/phases"
+          while [ "${PHASE}" != Enforced ]; do
+            read -r UID_NOW GALERA READY <<<"$(kubectl get mariadb cp-galera-db -n "${NAMESPACE}" -o json | jq -r '
+              ([.status.conditions[]? | {(.type): .status}] | add) as $c
+              | "\(.metadata.uid) \($c.GaleraReady // "none") \($c.Ready // "none")"')"
+            if [ "${UID_NOW}" != "${UID_BEFORE}" ]; then
+              echo "FAIL: the MariaDB was re-created (uid ${UID_BEFORE} -> ${UID_NOW})"; exit 1
+            fi
+            if [ "${GALERA}" != True ]; then
+              echo "FAIL: GaleraReady is ${GALERA} at phase '${PHASE}'"; exit 1
+            fi
+            NEXT="$(kubectl get controlplane cp-galera -n "${NAMESPACE}" -o json \
+              | jq -r '[.status.databaseTLS[]? | select(.name == "cp-galera-db") | .phase] | first // ""')"
+            if [ -n "${NEXT}" ] && [ "${NEXT}" != "${PHASE}" ]; then
+              echo "$(date -u +%H:%M:%S) phase ${NEXT} (+$(( $(date +%s) - WALK_START )) s)"
+              echo "${NEXT} $(date +%s)" >>"${WORK}/phases"
+              PHASE="${NEXT}"
+            fi
+            if [ "$(date +%s)" -ge "${DEADLINE}" ]; then
+              echo "FAIL: the MariaDB is at phase '${PHASE}' 1980s after the upgrade (Ready=${READY})"
+              kubectl get controlplane cp-galera -n "${NAMESPACE}" -o json \
+                | jq -r '.status.conditions[]? | "\(.type)=\(.status) \(.reason): \(.message)"'
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "OK: GaleraReady stayed True, and the MariaDB kept its UID ${UID_BEFORE}"
+          ROLLOUTS="TrustRollout CertificateRollout EnforcementRollout StateTransferRollout"
+          SEEN="$(cut -d' ' -f1 "${WORK}/phases" | grep -x -F -f <(tr ' ' '\n' <<<"${ROLLOUTS}") | paste -sd' ' -)"
+          if [ "${SEEN}" != "${ROLLOUTS}" ]; then
+            echo "FAIL: the rollouts came in the order '${SEEN}', want '${ROLLOUTS}'"; exit 1
+          fi
+          echo "OK: the four rollouts came in order"
+
+          # ── The writer ──
+          # Give the writer time for a row after the last rollout.
+          sleep 15
+          kubectl logs galera-writer -n "${NAMESPACE}" >"${WORK}/writer"
+          echo "the errors the writer saw:"
+          sed -n 's/^FAIL [0-9]* //p' "${WORK}/writer" | sort | uniq -c | sort -rn | head -20
+          if grep -q '^FAIL .*certificate' "${WORK}/writer"; then
+            echo "FAIL: the writer met a server certificate it cannot verify"; exit 1
+          fi
+          echo "OK: every server certificate the writer met verified against the CA bundle"
+          awk -v start="${WALK_START}" -v limit=120 '
+            NR == FNR {phase[++n] = $1; from[n] = $2; next}
+            $1 != "OK" {next}
+            {
+              if (last && $2 - last > gap) {gap = $2 - last; at = last}
+              last = $2
+              if ($2 < start) before++
+              for (i = 1; i < n; i++) if ($2 >= from[i] && $2 < from[i + 1]) writes[i]++
+              if ($2 >= from[n]) writes[n]++
+            }
+            END {
+              printf "writes before the walk: %d\n", before
+              bad = !before
+              for (i = 1; i <= n; i++) {
+                printf "writes in %s: %d\n", phase[i], writes[i]
+                if ((phase[i] ~ /Rollout$/ || phase[i] == "Enforced") && !writes[i]) bad = 1
+              }
+              printf "longest wait for a write: %d s, from +%d s\n", gap, at - start
+              exit (bad || gap > limit)
+            }' "${WORK}/phases" "${WORK}/writer" \
+            || { echo "FAIL: a phase saw no write, or a write waited longer than 120 s"; exit 1; }
+          echo "OK: the writer inserted rows before, during and after every rollout"
+    catch: *diagnostics
+  # ── Step 5: the end state ──────────────────────────────────────────────
+  - name: assert-enforced
+    try:
+    - script:
+        shell: bash
+        timeout: 3m
+        content: |
+          set -euo pipefail
+          CP="$(kubectl get controlplane cp-galera -n "${NAMESPACE}" -o json)"
+          REASON="$(jq -r '.status.conditions[] | select(.type == "DatabaseTLSReady") | "\(.status)/\(.reason)"' <<<"${CP}")"
+          if [ "${REASON}" != True/Enforced ]; then echo "FAIL: DatabaseTLSReady is ${REASON}, want True/Enforced"; exit 1; fi
+          WANT="$(jq -cS '.status.certificateAuthority.issuerRef as $i
+            | {group: ($i.group // "cert-manager.io"), kind: ($i.kind // "Issuer"), name: $i.name} as $issuer
+            | {name: "cp-galera-db-ca-trust"} as $trust
+            | {enabled: true, required: true, galeraSSTEnabled: true, serverCASecretRef: $trust, clientCASecretRef: $trust,
+               serverCertIssuerRef: $issuer, clientCertIssuerRef: $issuer}' <<<"${CP}")"
+          GOT="$(kubectl get mariadb cp-galera-db -n "${NAMESPACE}" -o json | jq -cS '.spec.tls
+            | {enabled, required, galeraSSTEnabled, serverCASecretRef, clientCASecretRef, serverCertIssuerRef, clientCertIssuerRef}')"
+          if [ "${GOT}" != "${WANT}" ]; then echo "FAIL: spec.tls is ${GOT}, want ${WANT}"; exit 1; fi
+          echo "OK: spec.tls names the issuer of the ControlPlane, refuses clear text and encrypts state transfers"
+
+          # The ControlPlane's CA alone, so a certificate of the former CA fails.
+          CA="$(kubectl get secret cp-galera-db-ca-trust -n "${NAMESPACE}" -o json | jq -r '.data["ca.crt"] | @base64d')"
+          for i in 0 1 2; do
+            # shellcheck disable=SC2016 # the variables expand in the container
+            OUT="$(kubectl exec -i -n "${NAMESPACE}" "cp-galera-db-${i}" -c mariadb -- bash -c '
+              set -eu
+              export MYSQL_PWD="${MARIADB_ROOT_PASSWORD}"
+              ca="$(mktemp)"; trap "rm -f ${ca}" EXIT; cat >"${ca}"
+              mariadb -uroot -hlocalhost --protocol=tcp --ssl-ca="${ca}" --ssl-verify-server-cert -N -B -e "
+                SELECT CONCAT_WS(\" \",
+                  (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = \"wsrep_cluster_size\"),
+                  (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = \"wsrep_cluster_status\"),
+                  (SELECT COUNT(*) > 0 FROM walk.writes))"
+              if out="$(mariadb -uroot -hlocalhost --protocol=tcp --skip-ssl -e "SELECT 1" 2>&1)"; then
+                echo "clear text accepted"
+              else
+                echo "${out}"
+              fi
+              cat /etc/mysql/mariadb.conf.d/*.cnf | sed -n "/^\[sst\]/,/^\[/p" | grep -E "^encrypt" || echo "no encrypt option under [sst]"
+              ' <<<"${CA}" 2>&1)" || { echo "FAIL: cp-galera-db-${i} printed: ${OUT}"; exit 1; }
+            echo "cp-galera-db-${i}: ${OUT}"
+            if ! grep -qx '3 Primary 1' <<<"${OUT}"; then
+              echo "FAIL: cp-galera-db-${i} is not in a primary cluster of three with the writer's rows"; exit 1
+            fi
+            if ! grep -qF 'ERROR 3159 (08004)' <<<"${OUT}"; then
+              echo "FAIL: cp-galera-db-${i} does not refuse a connection without TLS"; exit 1
+            fi
+            if ! grep -qE '^encrypt ?= ?3$' <<<"${OUT}"; then
+              echo "FAIL: the state transfer of cp-galera-db-${i} is not encrypted"; exit 1
+            fi
+          done
+          echo "OK: three nodes in one cluster, with certificates of the ControlPlane's CA and without clear text"
+    catch: *diagnostics
