@@ -11,10 +11,12 @@
 # RunPipeline and RunSequentialGroup run them. Three lists restate that order:
 #   - the step table under `## Reconciliation Flow` in
 #     docs/reference/c5c3/controlplane-reconciler.md, one row per call, its
-#     Sets column naming the condition a step owns or `none`
+#     Sets column naming the condition a step owns or `none`. A condition
+#     outside the aggregate carries the suffix ", not in `Ready`"
 #   - the "In call order the condition types are" sentence in
 #     docs/reference/c5c3/controlplane-crd.md
-#   - the condition table of Step 6 in docs/quick-start-controlplane.md
+#   - the condition table of Step 6 in docs/quick-start-controlplane.md, which
+#     lists the conditions of the aggregate alone
 # check_call_order compares the table's Step column with the calls, then the
 # sentence and the Step 6 table with the table's Sets column. It prints the
 # first entry where each list parts from the one it is compared with, and
@@ -78,7 +80,7 @@ first_difference() {
 # only line.
 check_call_order() {
   local controller="$1" reconciler="$2" crd="$3" quick_start="$4"
-  local calls steps sets
+  local calls steps sets outside=',notinReady'
 
   calls="$(reconcile_calls "$controller")"
   if [[ -z "$calls" ]]; then
@@ -93,8 +95,8 @@ check_call_order() {
   sets="$(step_table "$reconciler" 4 | grep -vx 'none')"
 
   first_difference "step table row" "$calls" "$steps"
-  first_difference "condition sentence entry" "$sets" "$(condition_sentence "$crd")"
-  first_difference "Step 6 table row" "$sets" \
+  first_difference "condition sentence entry" "${sets//"$outside"/}" "$(condition_sentence "$crd")"
+  first_difference "Step 6 table row" "$(grep -v "$outside\$" <<<"$sets")" \
     "$(step6_chain "$quick_start" | awk -F ' → ' '{ for (i = 1; i <= NF; i++) print $i }')"
 }
 
@@ -107,8 +109,9 @@ setup() {
 }
 
 # build_fixture: write a consistent tree and print its root. The controller
-# stub calls reconcileDelete, which is no sub-reconciler, and four steps;
-# reconcileRefresh sets no condition. The step table is followed by a heading
+# stub calls reconcileDelete, which is no sub-reconciler, and five steps;
+# reconcileRefresh sets no condition, and the one of reconcileOutside is not in
+# the aggregate. The step table is followed by a heading
 # and a numbered row of another table, the sentence by a paragraph that names
 # another condition, and the Step 6 table by the next step.
 build_fixture() {
@@ -134,6 +137,9 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		func() (ctrl.Result, error) {
 			return r.reconcileGamma(ctx, &cp)
 		},
+		func() (ctrl.Result, error) {
+			return r.reconcileOutside(ctx, &cp)
+		},
 	}
 }
 EOF
@@ -146,14 +152,15 @@ EOF
 | 2 | `reconcileBeta` | `BetaReady` | `AlphaReady` | b | 5s |
 | 3 | `reconcileRefresh` | none | `BetaReady` | c | none |
 | 4 | `reconcileGamma` | `GammaReady` | nothing | d | 10s |
+| 5 | `reconcileOutside` | `OutsideReady`, not in `Ready` | nothing | e | none |
 
 ### Execution Model
 
 | 1 | `reconcileOther` | `OtherReady` | x | y | z |
 EOF
   cat >"$root/crd.md" <<'EOF'
-In call order the condition types are `AlphaReady`, `BetaReady` and
-`GammaReady`.
+In call order the condition types are `AlphaReady`, `BetaReady`, `GammaReady`
+and `OutsideReady`.
 
 `OtherReady` stands in the next paragraph.
 EOF
@@ -230,6 +237,23 @@ check_fixture() {
   root="$(build_fixture)"
   rewrite "$root/quick-start.md" '/^| `BetaReady` |/d'
   assert_eq "no BetaReady row" "Step 6 table row 2: GammaReady, want BetaReady" \
+    "$(check_fixture "$root")"
+}
+
+@test "a condition outside the aggregate is reported when the sentence leaves it out" {
+  local root
+  root="$(build_fixture)"
+  rewrite "$root/crd.md" 's/^and `OutsideReady`\.$/and more./'
+  assert_eq "no OutsideReady" "condition sentence entry 4: nothing, want OutsideReady" \
+    "$(check_fixture "$root")"
+}
+
+@test "a condition outside the aggregate is reported when the Step 6 table lists it" {
+  local root
+  root="$(build_fixture)"
+  rewrite "$root/quick-start.md" 's/^\(| `Gamma\)\(Ready` | Nothing |\)$/\1\2\
+| `Outside\2/'
+  assert_eq "an OutsideReady row" "Step 6 table row 4: OutsideReady, want nothing" \
     "$(check_fixture "$root")"
 }
 

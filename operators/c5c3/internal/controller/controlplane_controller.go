@@ -149,7 +149,11 @@ const (
 	// c5c3v1alpha1.ConditionTypeDatabaseMoveReady;
 	// TestConditionTypeDatabaseMoveReady_MatchesAPI pins the two to one value.
 	conditionTypeDatabaseMoveReady = "DatabaseMoveReady"
-	conditionTypeReady             = "Ready"
+	// conditionTypeDatabaseTLSReady reports the TLS state of the MariaDBs the
+	// services of the ControlPlane connect to. It is not in subConditionTypes: a
+	// database that waits for a human keeps serving, so it does not hold Ready.
+	conditionTypeDatabaseTLSReady = "DatabaseTLSReady"
+	conditionTypeReady            = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -231,9 +235,16 @@ type ControlPlaneReconciler struct {
 	MaxConcurrentReconciles int
 
 	// Now is the clock the Keystone database move reads for the times it
-	// records and the bucket of its channel check, and the clock a replaced
-	// trust anchor retires by; nil means time.Now.
+	// records and the bucket of its channel check, the clock a replaced trust
+	// anchor retires by, and the clock of the database TLS step; nil means
+	// time.Now.
 	Now func() time.Time
+
+	// OpenBao is how the database TLS step logs in on OpenBao; main.go leaves it
+	// zero.
+	OpenBao OpenBaoLogin
+	// engineConnections spares a converged ControlPlane the OpenBao call.
+	engineConnections engineConnectionLog
 
 	// SystemTrustBundlePath is the PEM file with the public roots the trust bundle
 	// of every ControlPlane starts with. main.go sets it from the SSL_CERT_FILE of
@@ -762,6 +773,8 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// produces, because the tenant-store trio depends on cert-manager and OpenBao
 	// alone.
 	//
+	// DatabaseTLS follows both phases, outside the pipeline: see its call below.
+	//
 	// Either phase's outcome funnels through updateStatus, so conditions and
 	// the requeue/error are persisted by construction on every exit path. Every
 	// named step is routed through instrumenter.Instrument so that duration
@@ -951,7 +964,18 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 	}
 
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+	// DatabaseTLS runs on every pass, also on one the pipeline ended early. A
+	// member of the tail group would never run on a new ControlPlane whose OpenBao
+	// connection lacks the CA of its MariaDB: DBCredentials, in the prefix, waits
+	// for the credential that only a connection with the CA can issue.
+	result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument, []commonreconcile.Step{
+		{Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+		}},
+		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileDatabaseTLS(ctx, &cp)
+		}},
+	})
 	return r.updateStatus(ctx, &cp, statusBefore, result, err)
 }
 

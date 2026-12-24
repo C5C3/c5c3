@@ -4914,12 +4914,14 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-four sub-reconcilers, one condition
-type each. An aggregate `Ready` condition comes on top. The condition-type
-constants in `controlplane_controller.go` (`subConditionTypes`) are the single
-source of truth; call sites reference the constants rather than inline literals.
+The ControlPlane status is driven by twenty-five sub-reconcilers, one condition
+type each. An aggregate `Ready` condition over twenty-four of them comes on top:
+[`DatabaseTLSReady`](#databasetlsready) does not count into it. The
+condition-type constants in `controlplane_controller.go` (`subConditionTypes`
+for the aggregate) are the single source of truth; call sites reference the
+constants rather than inline literals.
 
-The sub-reconcilers run in two phases. The first eight are a blocking prefix: a
+The sub-reconcilers of the aggregate run in two phases. The first eight are a blocking prefix: a
 step that has not converged requeues and ends the pass. The other sixteen run
 as one group on every pass, and none of them stops another. Ten steps gate
 **explicitly** on an earlier condition being `True` (`reconcileKeystone` on
@@ -4948,7 +4950,8 @@ In call order the condition types are `SizingReady`, `NamespacesReady`,
 `DatabaseMoveReady`, `HorizonReady`, `KORCReady`, `AdminCredentialReady`,
 `CatalogReady`, `GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`,
 `NeutronReady`, `CinderReady`, `NovaReady`, `ServiceAccountsReady`,
-`RegistrationTenantStoresReady` and `NamespaceAssignmentsReady`.
+`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady` and
+`DatabaseTLSReady`.
 
 `SizingReady` runs first because every later stage projects its children from
 the resolved sizing: a `SizingProfile` that cannot be read stops the pass before
@@ -5579,6 +5582,20 @@ names the Jobs and the requeue intervals.
 | `False` | `SwitchingKeystone` | `switchedAt` is set, and the Keystone child is not `Ready` on the target yet. |
 | `True` | `Completed` | `completedAt` is set. The block can be removed. |
 | `False` | `RemovingReplication` | The block was removed before the switch, and the channel is removed from the target once no seed runs. |
+
+### DatabaseTLSReady
+
+Set by `reconcileDatabaseTLS` on every pass, also when the blocking prefix ended
+it. The aggregate `Ready` does not include this condition.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NoManagedDatabase` | No database block names a `clusterRef`, or Keystone runs in `External` mode without a managed adoption database. |
+| `True` | `EngineConnectionsVerified` | Every OpenBao engine connection on the managed MariaDBs verifies its server against the MariaDB's CA. |
+| `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
+| `False` | `WaitingForDatabase` | A managed MariaDB does not exist or is not `Ready` yet. |
+| `False` | `WaitingForEngineConnection` | A connection is missing, OpenBao denied the operator access, or OpenBao cannot connect to the MariaDB with the CA. The message names the script to run or quotes OpenBao. |
+| `False` | `DatabaseTLSError` | A Kubernetes or OpenBao request failed. The pass returns the error. |
 
 ### Ready (aggregate)
 

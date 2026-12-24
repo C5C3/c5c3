@@ -325,12 +325,14 @@ func newMDBHarness(t *testing.T, cluster string, mgmtFuncs, orderFuncs *intercep
 		mgmtFuncs, orderFuncs, objs, func(mgmt client.Client, resolver commonmulticluster.ClusterResolver) orderReconciler {
 			return &MariaDBDatabaseReconciler{
 				Client: mgmt, Scheme: mgmt.Scheme(), Resolver: resolver,
-				OpenBaoDial: h.bao.dial,
-				ServiceAccountToken: func() (string, error) {
-					if h.tokenErr != nil {
-						return "", h.tokenErr
-					}
-					return "operator-jwt", nil
+				OpenBao: OpenBaoLogin{
+					Dial: h.bao.dial,
+					ServiceAccountToken: func() (string, error) {
+						if h.tokenErr != nil {
+							return "", h.tokenErr
+						}
+						return "operator-jwt", nil
+					},
 				},
 			}
 		})

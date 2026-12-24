@@ -306,11 +306,13 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 				return err
 			}
 			if err := (&MariaDBDatabaseReconciler{
-				Client:              mgr.GetClient(),
-				Scheme:              mgr.GetScheme(),
-				Resolver:            mcMgr,
-				OpenBaoDial:         mcBao.dial,
-				ServiceAccountToken: func() (string, error) { return "operator-jwt", nil },
+				Client:   mgr.GetClient(),
+				Scheme:   mgr.GetScheme(),
+				Resolver: mcMgr,
+				OpenBao: OpenBaoLogin{
+					Dial:                mcBao.dial,
+					ServiceAccountToken: func() (string, error) { return "operator-jwt", nil },
+				},
 			}).setupWithOptions(mcMgr, opts); err != nil {
 				return err
 			}
