@@ -6,7 +6,7 @@
 # ControlPlane path, K-ORC, the ten operators, then the eleven suites under
 # tests/e2e/c5c3/ one chainsaw invocation after the other, the full chain
 # first. The images of both releases are loaded for the full chain's release
-# upgrade. The 590-minute wall and the suite budgets are explained in the
+# upgrade. The 450-minute wall and the suite budgets are explained in the
 # e2e-controlplane section of docs/reference/ci-cd/ci-workflow.md, and
 # tests/unit/ci/e2e_controlplane_suite_budget.bats holds every suite's
 # ceiling under it.
@@ -49,7 +49,7 @@ jobs:
     runs-on: self-hosted
     # Allow for setup, serial suites and a stalled suite's catch and cleanup.
     # See the e2e-controlplane section of docs/reference/ci-cd/ci-workflow.md.
-    timeout-minutes: 590
+    timeout-minutes: 450
     continue-on-error: false
     # Match the kind devstack footprint for the node budget check.
     env:

@@ -2104,15 +2104,16 @@ prerequisites are missing. See the
 [suite inventory](../testing/controlplane-e2e-tests.md#test-suite-inventory)
 for what each suite verifies.
 
-The 590-minute job timeout leaves room for setup, serial suites and a stalled
+The 450-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 190 for the full-chain ceiling, 243 for other passing suites and up
-to 110 for one other stalled suite, 588 in total. Of the 243, the
-certificate-authority suite takes 8: a run on a 16-core workstation passed in 4,
-and no CI run has measured it yet. Recheck these estimates against CI runs when
-changing the suite list or timeouts. The suite budget test checks that
-catch and finally scripts pin their timeouts and each suite's ceiling fits
-within the job timeout.
+for setup, 190 for the full-chain ceiling, 75 for the other passing suites and up
+to 110 for one other stalled suite, 420 in total. Two CI runs in December 2026
+spent 28 minutes on setup and 65 on the ten other suites, before the suites
+verified database TLS. With those checks, the ten suites took 63 minutes on a
+16-core workstation and the full chain, which had no Link 7f yet, 17. Recheck
+these estimates against CI runs when changing the suite list or timeouts. The
+suite budget test checks that catch and finally scripts pin their timeouts and
+each suite's ceiling fits within the job timeout.
 
 The `e2e-controlplane-junit-report` artifact contains the suite results.
 `rbac-usage-e2e-controlplane` covers the ControlPlane reconciler against live
