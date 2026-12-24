@@ -9,6 +9,7 @@ import (
 	"context"
 	"slices"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -111,6 +112,7 @@ func registerPlacementIndexes(ctx context.Context, indexer client.FieldIndexer) 
 var subConditionTypes = []string{
 	"SecretsReady",
 	"DatabaseReady",
+	conditionTypeDatabaseTLSReady,
 	"DeploymentReady",
 	"PlacementAPIReady",
 	"HPAReady",
@@ -238,6 +240,13 @@ type PlacementReconciler struct {
 	// name until a Memcached publishes a list.
 	memcachedAvailable bool
 
+	// certManagerAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the cert-manager
+	// Certificate kind. It gates the local Certificate watch, and it tells
+	// reconcileDatabaseTLS whether a client certificate can exist there. Only a
+	// MariaDB that names a client issuer needs one.
+	certManagerAvailable bool
+
 	// healthProbeCache memoizes the last successful Placement API probe per CR
 	// (shared TTL probe cache) so a steady-state reconcile does not fire a
 	// synchronous HTTP GET on every pass. The cache's internal mutex guards
@@ -267,6 +276,7 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	database.CertificateGVK,
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
 	mariadbv1alpha1.GroupVersion.WithKind("Grant"),
@@ -294,6 +304,11 @@ var PlacementRemoteChildKinds = []schema.GroupVersionKind{
 // Required to read status.serverList of the Memcached spec.cache.clusterRef
 // names (an uncached Get) and to re-render placement.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
+// Required so the operator can issue the client Certificate Placement presents to a
+// MariaDB that names a client issuer, and delete it when the connection no
+// longer needs it.
+// Unexercised by the e2e suites; used by operators/placement/internal/controller/reconcile_databasetls.go:28 (reconcileDatabaseTLS) to update and delete certificates.
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // The database and service-user credentials Secrets are ESO-managed; the
 // operator only reads the ExternalSecrets to attribute a not-synced Secret in
 // SecretsReady messages.
@@ -403,6 +418,14 @@ func (r *PlacementReconciler) pipelineSteps(children client.Client, placement *p
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, authtokenDigest, trust, err = r.reconcileSecrets(ctx, children, placement)
 			return res, err
+		}},
+		// reconcileDatabaseTLS resolves how Placement connects to its database into
+		// status.databaseTLS and issues the client certificate. It runs after
+		// Secrets and before DBConnectionSecret, the first step that renders from
+		// that status; a database that is not ready for the connection stops the
+		// pipeline here.
+		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileDatabaseTLS(ctx, children, placement)
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
 		// <placement.Name>-db-connection Secret. It runs after Secrets (upstream
@@ -559,6 +582,19 @@ func (r *PlacementReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		setupLog.Info("Memcached CRD not installed; Memcached watch disabled, managed caches render the Service name")
 	}
 
+	// Detect cert-manager: the operator issues a certificate only for a MariaDB
+	// that names a client issuer, so it must run on clusters without it, where an
+	// unconditional watch would fail the controller at Start.
+	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
+	if err != nil {
+		return err
+	}
+	if r.certManagerAvailable {
+		setupLog.Info("cert-manager detected; enabling the Certificate watch")
+	} else {
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate can be issued")
+	}
+
 	// Register the Placement field indexer before Watches so
 	// secretToPlacementMapper can rely on it for its MatchingFields lookup. The
 	// index goes on the LOCAL field indexer, not mgr's: with a provider
@@ -608,6 +644,10 @@ func (r *PlacementReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.certManagerAvailable {
+		b = b.Owns(&certmanagerv1.Certificate{}, engageLocal, engageNoProviders)
 	}
 
 	b = vpawatch.WatchLocal(b, r.vpaAvailable)

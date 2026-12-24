@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
@@ -96,6 +97,8 @@ func setupEnvTestWithController(t testing.TB, opts ...func(*PlacementReconciler)
 				// The fake VerticalPodAutoscaler CRD loads into every envtest too,
 				// so the VPA latch is true as it would be at startup.
 				vpaAvailable: true,
+				// The cert-manager CRDs load into every envtest as well.
+				certManagerAvailable: true,
 			}
 			for _, opt := range opts {
 				opt(r)
@@ -112,6 +115,7 @@ func setupEnvTestWithController(t testing.TB, opts ...func(*PlacementReconciler)
 				Owns(&networkingv1.NetworkPolicy{}).
 				Owns(&batchv1.Job{}).
 				Owns(&gatewayv1.HTTPRoute{}).
+				Owns(&certmanagerv1.Certificate{}).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToPlacementMapper(mgr.GetClient()),
 				)).
@@ -371,4 +375,23 @@ func TestIntegrationPlacement_ReachesReadyAndReprobes(t *testing.T) {
 		g.Expect(c.Get(ctx, key, &got)).To(Succeed())
 		return got.Status.Conditions
 	}, conditionTypePlacementAPIReady, pollInterval)
+}
+
+func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createPlacementPrerequisites(t, ctx, c, ns)
+	g.Expect(c.Create(ctx, &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: ns},
+		Spec:       mariadbv1alpha1.MariaDBSpec{TLS: &mariadbv1alpha1.TLS{Enabled: true}},
+	})).To(Succeed())
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns, "mariadb"))).To(Succeed())
+
+	placement := integrationPlacement("placement", ns)
+	placement.Spec.Database.Host = ""
+	placement.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, placement, "mariadb")
 }

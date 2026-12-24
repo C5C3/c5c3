@@ -145,7 +145,7 @@ spec:
                 # env overrides sourced from Secrets, so no credential material
                 # enters the rendered ConfigMap.
                 (containers[0].env[?name == 'OS_PLACEMENT_DATABASE__CONNECTION'].valueFrom.secretKeyRef.name | [0]): placement-basic-db-connection
-                (containers[0].env[?name == 'OS_PLACEMENT_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection
+                (containers[0].env[?name == 'OS_PLACEMENT_DATABASE__CONNECTION'].valueFrom.secretKeyRef.key | [0]): connection-mtls
                 (containers[0].env[?name == 'OS_KEYSTONE_AUTHTOKEN__PASSWORD'].valueFrom.secretKeyRef.name | [0]): keystone-admin
                 (containers[0].env[?name == 'OS_KEYSTONE_AUTHTOKEN__PASSWORD'].valueFrom.secretKeyRef.key | [0]): password
           status:

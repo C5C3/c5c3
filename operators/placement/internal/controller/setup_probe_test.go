@@ -9,6 +9,7 @@ import (
 
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 )
@@ -20,5 +21,5 @@ import (
 func TestSetupWithManager_FailsWhenAProbeGetsNoAnswer(t *testing.T) {
 	mctestutil.AssertSetupFailsOnUnprobeableKinds(t, testScheme(), func(mgr mcmanager.Manager) error {
 		return (&PlacementReconciler{}).SetupWithManager(mgr)
-	}, httpRouteGVK, deployment.VPAGVK)
+	}, httpRouteGVK, deployment.VPAGVK, database.CertificateGVK)
 }
