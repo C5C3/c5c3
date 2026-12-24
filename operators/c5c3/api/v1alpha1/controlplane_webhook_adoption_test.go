@@ -104,6 +104,14 @@ func TestDefault_AdoptionInExternalMode(t *testing.T) {
 	g.Expect(infra.Database.Replicas).NotTo(BeZero(), "the database sizing the Managed branch writes is written here too")
 	g.Expect(infra.Database.StorageSize).NotTo(BeEmpty())
 
+	t.Run("a tls block gets the default mode", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptingExternalControlPlane(t)
+		cp.Spec.Infrastructure.Database.TLS = databaseTLS("")
+		g.Expect((&ControlPlaneWebhook{}).Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.Database.TLS).To(Equal(databaseTLS(commonv1.DefaultDatabaseTLSMode)))
+	})
+
 	t.Run("an empty block gets no clusterRef either", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := externalControlPlane()
@@ -118,12 +126,18 @@ func TestDefault_AdoptionInExternalMode(t *testing.T) {
 // equality gate rests on: the Managed defaulting adds nothing to the blocks the
 // External defaulting stored.
 func TestDefault_ManagedIsAFixedPointOfTheExternalAdoption(t *testing.T) {
-	g := NewGomegaWithT(t)
-	old := adoptingExternalControlPlane(t)
-	flipped := flippedToManaged(t, old)
+	for name, tls := range map[string]*commonv1.DatabaseTLSSpec{"no tls": nil, "tls without a mode": databaseTLS("")} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := adoptingExternalControlPlane(t)
+			old.Spec.Infrastructure.Database.TLS = tls
+			g.Expect((&ControlPlaneWebhook{}).Default(context.Background(), old)).To(Succeed())
+			flipped := flippedToManaged(t, old)
 
-	g.Expect(flipped.Spec.Infrastructure).To(Equal(old.Spec.Infrastructure))
-	g.Expect(flipped.Spec.Services.Keystone.Adoption).To(Equal(old.Spec.Services.Keystone.Adoption))
+			g.Expect(flipped.Spec.Infrastructure).To(Equal(old.Spec.Infrastructure))
+			g.Expect(flipped.Spec.Services.Keystone.Adoption).To(Equal(old.Spec.Services.Keystone.Adoption))
+		})
+	}
 }
 
 // TestDefault_DatabaseMoveSourceTLSMode verifies that the tls block of a move
@@ -196,11 +210,11 @@ func TestValidateCreate_KeystoneAdoptionRejections(t *testing.T) {
 			wantSub: []string{"spec.infrastructure.messaging", "Keystone consumes no message bus"},
 		},
 		{
-			name: "database tls",
+			name: "database tls without a CA",
 			mutate: func(cp *ControlPlane) {
 				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
 			},
-			wantSub: []string{"spec.infrastructure.database.tls", "the attach check connects with the DSN alone"},
+			wantSub: []string{"spec.infrastructure.database.tls.caBundleSecretRef.name", "Required value"},
 		},
 		{
 			name: "namespace without the adoption",
@@ -331,6 +345,18 @@ func TestValidateCreate_KeystoneAdoptionAccepted(t *testing.T) {
 		mutate func(cp *ControlPlane)
 	}{
 		{name: "both endpoint types at their default", mutate: func(*ControlPlane) {}},
+		{
+			name: "database tls with a CA",
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
+					Mode: "verify-full", CABundleSecretRef: &commonv1.SecretRefSpec{Name: "db-ca"},
+				}
+			},
+		},
+		{
+			name:   "database tls with a CA and a client certificate",
+			mutate: func(cp *ControlPlane) { cp.Spec.Infrastructure.Database.TLS = databaseTLS("require") },
+		},
 		{
 			name: "matching internal endpoint types",
 			mutate: func(cp *ControlPlane) {
@@ -469,7 +495,7 @@ func TestValidate_ManagedAdoptionRules(t *testing.T) {
 			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 		}
 
-		g.Expect(w.validate(cp)).To(BeEmpty(), "the attach-check restriction applies to External mode only")
+		g.Expect(w.validate(cp)).To(BeEmpty(), "an adopting ControlPlane may declare database TLS in Managed mode")
 	})
 }
 
@@ -886,6 +912,14 @@ func TestValidate_WarnsAboutPlaintextAdoptionDatabase(t *testing.T) {
 			},
 		},
 		{
+			name: "External with database tls",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := placedAdoption(adoptingExternalControlPlane(t))
+				cp.Spec.Infrastructure.Database.TLS = databaseTLS("verify-full")
+				return cp
+			},
+		},
+		{
 			name: "Managed with database tls",
 			cp: func(t *testing.T) *ControlPlane {
 				cp := placedAdoption(adoptingManagedControlPlane(t))
@@ -927,6 +961,15 @@ func TestValidateUpdate_AdmitsAdoptionFlip(t *testing.T) {
 	t.Run("plain", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		o := old(t)
+		_, err := w.ValidateUpdate(context.Background(), o, flippedToManaged(t, o))
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+
+	t.Run("with database tls that names no mode", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		o := old(t)
+		o.Spec.Infrastructure.Database.TLS = databaseTLS("")
+		g.Expect(w.Default(context.Background(), o)).To(Succeed())
 		_, err := w.ValidateUpdate(context.Background(), o, flippedToManaged(t, o))
 		g.Expect(err).NotTo(HaveOccurred())
 	})

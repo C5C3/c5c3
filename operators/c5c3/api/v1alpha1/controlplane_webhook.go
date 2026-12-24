@@ -3095,6 +3095,7 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 			if infra.Database.SecretRef.Name == "" {
 				infra.Database.SecretRef.Name = DefaultDatabaseSecretName
 			}
+			infra.Database.TLS.Default()
 			if infra.Cache.Backend == "" {
 				infra.Cache.Backend = DefaultCacheBackend
 			}
@@ -4920,8 +4921,8 @@ const adoptionPlacementFrozenMessage = "the placement of an adopted Keystone is 
 // warnPlaintextAdoptionDatabase surfaces that an adoption placed on a target
 // cluster reaches the existing MariaDB without TLS, so its traffic crosses the
 // cluster boundary in cleartext. It applies while spec.infrastructure names that
-// database without tls, which External mode requires, and while a database move
-// is declared: the move Jobs and the replication channel carry no TLS material.
+// database without tls, and while a database move is declared: the move Jobs and
+// the replication channel carry no TLS material.
 func warnPlaintextAdoptionDatabase(cp *ControlPlane) admission.Warnings {
 	if !cp.IsAdoptingKeystone() || cp.KeystoneTargetClusterRef() == nil {
 		return nil
@@ -5087,11 +5088,6 @@ func validateKeystoneAdoption(cp *ControlPlane) field.ErrorList {
 	if infra.Database.ClusterRef != nil {
 		allErrs = append(allErrs, field.Forbidden(infraPath.Child("database", "clusterRef"),
 			"forbidden"+whileAttachedExternal+": the existing Keystone's database is brownfield"))
-	}
-	if infra.Database.TLS != nil {
-		allErrs = append(allErrs, field.Forbidden(infraPath.Child("database", "tls"),
-			"spec.infrastructure.database.tls is not supported"+whileAttachedExternal+
-				": the attach check connects with the DSN alone and mounts no TLS material"))
 	}
 	if len(infra.Cache.Servers) == 0 {
 		allErrs = append(allErrs, field.Required(infraPath.Child("cache", "servers"),

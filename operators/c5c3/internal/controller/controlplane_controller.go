@@ -1361,8 +1361,8 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 		}
 	}
 	// The Secrets an adoption reads: both import Secrets, whose arrival
-	// completes the attach check's inputs, the database Secret, whose change
-	// runs the check again, and on both sides of the admin password takeover
+	// completes the attach check's inputs, the database Secret and the TLS Secrets
+	// beside it, whose change runs the check again, and on both sides of the admin password takeover
 	// the user's Secret and the operator's.
 	if ks := cp.Spec.Services.Keystone; ks != nil && ks.Adoption != nil {
 		adoptionNames := []string{
@@ -1374,7 +1374,8 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 			adoptionNames = append(adoptionNames, ref.Name)
 		}
 		if infra := cp.Spec.Infrastructure; infra != nil {
-			adoptionNames = append(adoptionNames, infra.Database.SecretRef.Name)
+			adoptionNames = append(adoptionNames, infra.Database.SecretRef.Name,
+				infra.Database.TLS.CABundleSecretName(), infra.Database.TLS.ClientCertSecretName())
 		}
 		for _, name := range adoptionNames {
 			if name != "" && !slices.Contains(names, name) {

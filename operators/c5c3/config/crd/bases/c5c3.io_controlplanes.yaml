@@ -14328,8 +14328,8 @@ spec:
                   attachCheckedInputs:
                     description: |-
                       AttachCheckedInputs is the digest of the inputs the last successful
-                      attach check ran with: the database spec, the resourceVersion of the
-                      database Secret, the cache servers and the Keystone image.
+                      attach check ran with: the database spec, the resourceVersions of the
+                      Secrets it names, the cache servers and the Keystone image.
                     maxLength: 64
                     type: string
                   databaseMove:

@@ -794,8 +794,8 @@ reported on [`AdoptionReady`](#adoptionready):
 
 1. **Attach.** An External-mode ControlPlane gains `services.keystone.adoption`
    and `spec.infrastructure`, which names the existing database (`host`, no
-   `clusterRef`, no `tls`) and cache (`servers`, no `clusterRef`) and no
-   `messaging`. Both can be added, changed and removed together while the mode
+   `clusterRef`, and `tls` when the database serves TLS) and cache (`servers`, no
+   `clusterRef`) and no `messaging`. Both can be added, changed and removed together while the mode
    stays External. The attach check runs two Jobs in the Keystone image of
    `spec.openStackRelease`: `keystone-manage db_sync --check` against the
    database, and a memcached `version` request to every cache server.
@@ -893,9 +893,10 @@ in it. With `External` you create the namespace yourself, and
 External a problem with the namespace or the cluster shows on `AdoptionReady`
 alone, so K-ORC and the catalog imports keep working.
 
-**The network path is not encrypted.** The attach check and a database move
-reach the existing MariaDB without TLS, and so does the adopted Keystone while
-`spec.infrastructure.database.tls` is unset. On a target cluster this traffic
+**The network path can be unencrypted.** The attach check and the adopted
+Keystone connect with TLS when `spec.infrastructure.database.tls` is enabled, and
+in clear text without it. A database move reaches the existing MariaDB without
+TLS. On a target cluster this traffic
 crosses the cluster boundary, and it carries the contents of the Keystone
 database, password hashes included. Use a trusted or encrypted network between
 the target cluster and MariaDB. Admission answers such a placement with a
@@ -1109,7 +1110,6 @@ GRANT REPLICATION SLAVE, BINLOG MONITOR, CONNECTION ADMIN, PROCESS ON *.* TO 'c5
 | `services.keystone.dedicatedBackingServices` | Forbidden (CEL + webhook) | The adopted Keystone uses the existing database and cache that `spec.infrastructure` names, and the database move reads and writes the same block. |
 | `services.keystone.publicEndpoint`, `gateway` | Forbidden in External mode (CEL + webhook) | No Keystone workload is published before the switch to Managed. A Keystone placed on a target cluster gets one of them in the update that switches the mode. |
 | `services.keystone.external.caBundleSecretRef` | Forbidden (CEL + webhook) | After the switch to Managed the K-ORC credentials carry no CA bundle for the catalog's identity endpoint, so an existing Keystone published behind a private CA would lose its trust anchor at the switch. |
-| `spec.infrastructure.database.tls` | Forbidden in External mode (webhook) | The attach check connects with the DSN alone and mounts no TLS material, so it cannot validate a database that requires TLS. |
 | `spec.infrastructure.database.clusterRef`, `cache.clusterRef` | Forbidden in External mode (webhook) | The existing Keystone's database and cache are brownfield; a `clusterRef` would provision a new, empty instance. |
 | `spec.infrastructure.messaging` | Forbidden in External mode (webhook) | Keystone consumes no message bus. |
 | `services.keystone.image` | Forbidden while `keyRotation` is `Paused` (CEL + webhook) | The adopted Keystone runs the image of `installedRelease` until the release; an upgrade waits until the existing Keystone has stopped. |
@@ -3708,7 +3708,7 @@ import is reported as `resolved: false` rather than omitted.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `placement` | [`*KeystoneAdoptionPlacementStatus`](#keystoneadoptionplacementstatus) | No | Where the adoption created its objects. Unset means the ControlPlane's namespace. |
-| `attachCheckedInputs` | `string` | No | The SHA-256 digest of the inputs the last successful attach check ran with: the database spec, the `resourceVersion` of the database Secret, the cache servers and the Keystone image. MaxLength 64. |
+| `attachCheckedInputs` | `string` | No | The SHA-256 digest of the inputs the last successful attach check ran with: the database spec, the `resourceVersion` of each Secret it names, the cache servers and the Keystone image. MaxLength 64. |
 | `keyRotation` | `string` (`Paused` \| `Released`) | No | Mirrors `spec.adoption.keyRotation` of the Keystone child. |
 | `existingKeystoneStoppedAt` | `*metav1.Time` | No | The time the stop check found every `existingBackends` entry silent. The Keystone child is released only after it is set. |
 | `adminPasswordInOpenBao` | `bool` | No | The admin password moved into OpenBao: the operator's `{name}-keystone-admin-credentials` Secret, synced from OpenBao, replaced the user's Secret as the source for K-ORC and the Keystone child. |
@@ -4316,7 +4316,7 @@ which CEL on the Keystone block cannot read. The suffix `{attached}` stands for
 | Adoption starts in External mode | `spec.services.keystone.adoption` | `field.Forbidden` | **Create only.** The adoption is set on a ControlPlane created outside External mode: "an adoption starts in External mode; create the ControlPlane with services.keystone.mode External and switch to Managed once AdoptionReady is True with reason AttachValidated". **Webhook-only.** |
 | Installed release equals the release | `spec.services.keystone.adoption.installedRelease` | `field.Invalid` | In External mode, `installedRelease` differs from `spec.openStackRelease`: "must equal spec.openStackRelease \"{release}\" when services.keystone.mode is External". **Webhook-only.** |
 | Release frozen while Paused | `spec.openStackRelease` | `field.Invalid` | Outside External mode with `keyRotation` `Paused`, the release differs from `installedRelease`: "must equal services.keystone.adoption.installedRelease \"{release}\" while services.keystone.adoption.keyRotation is Paused". **Webhook-only.** |
-| Existing database | `spec.infrastructure.database.host`, `.clusterRef`, `.tls` | `field.Required` / `field.Forbidden` | In External mode: `host` empty ("is required{attached}: it names the existing Keystone's database"), `clusterRef` set ("forbidden{attached}: the existing Keystone's database is brownfield"), or `tls` set ("spec.infrastructure.database.tls is not supported{attached}: the attach check connects with the DSN alone and mounts no TLS material"). **Webhook-only.** |
+| Existing database | `spec.infrastructure.database.host`, `.clusterRef` | `field.Required` / `field.Forbidden` | In External mode: `host` empty ("is required{attached}: it names the existing Keystone's database"), or `clusterRef` set ("forbidden{attached}: the existing Keystone's database is brownfield"). **Webhook-only.** |
 | Existing cache | `spec.infrastructure.cache.servers`, `.clusterRef` | `field.Required` / `field.Forbidden` | In External mode: no `servers` ("is required{attached}: it names the existing Keystone's cache"), or `clusterRef` set ("forbidden{attached}: the existing Keystone's cache is brownfield"). **Webhook-only.** |
 | No message bus | `spec.infrastructure.messaging` | `field.Forbidden` | In External mode the block is set: "forbidden{attached}: Keystone consumes no message bus". **Webhook-only.** |
 | Field shapes | `spec.services.keystone.adoption.{installedRelease,fernetKeysSecretRef.name,credentialKeysSecretRef.name,existingBackends,identityServiceName}` | `field.Invalid` / `field.Required` / `field.TooMany` | Defense-in-depth twins of the markers: the release pattern, a non-empty Fernet import name and, when the ref is set, credential import name, at most 16 `host:port` backends, and no comma in `identityServiceName`. |
@@ -4721,9 +4721,9 @@ with an empty mode), then branches on the mode:
   external block's own `endpointType` (→ `public`) and `caBundleSecretRef.key`
   (→ `ca.crt`, when the ref is set). The `spec.infrastructure` block of an
   adoption takes the mode-neutral leaves (`database.database`,
-  `database.secretRef.name`, `cache.backend`) and the resolved database sizing,
-  never a `clusterRef`, so the Managed defaulting adds nothing to it at the
-  switch to Managed.
+  `database.secretRef.name`, `cache.backend`), the resolved database sizing, and
+  the default mode of a `database.tls` block, never a `clusterRef`, so the
+  Managed defaulting adds nothing to it at the switch to Managed.
 - In **both** modes an `adoption` block takes `keyRotation` → `Paused`,
   `catalogManagement` → `Imported` and `endpointType` → `public`, and a
   `certificateAuthority` block takes `issuerRef.kind` → `ClusterIssuer` and the
@@ -4793,7 +4793,7 @@ markers' documented values where a marker also exists.
 | `spec.infrastructure.cache.clusterRef.name` | `len(servers) == 0` (managed mode) | `"openstack-memcached"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.database.replicas`, and the same field of every dedicated database | `== 0`, non-External mode or an adoption's block | the resolved sizing's `database.replicas` (`3` under `Standard`) | Webhook-only |
 | `spec.infrastructure.database.storageSize`, and the same field of every dedicated database | `== ""`, non-External mode or an adoption's block | the resolved sizing's `database.storageSize` (`100Gi` under `Standard`) | Webhook-only |
-| `spec.infrastructure.database.tls.mode`, and the same field of every dedicated database | `tls` present, `mode == ""`, non-External mode | `"require"` (`commonv1.DefaultDatabaseTLSMode`) | Webhook-only |
+| `spec.infrastructure.database.tls.mode`, and the same field of every dedicated database | `tls` present, `mode == ""` | `"require"` (`commonv1.DefaultDatabaseTLSMode`) | Webhook-only |
 | `spec.infrastructure.messaging.clusterRef.name` | messaging block present, `secretRef == nil` (managed mode) | `"openstack-rabbitmq"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.messaging.secretRef.key` | messaging block present, `secretRef` set, `key == ""` | `"transport_url"` | Webhook-only |
 | `spec.infrastructure.messaging.tls.caBundleSecretRef.key` | messaging block present, `tls` set, `key == ""` | `"ca.crt"` | Webhook-only |
@@ -5547,6 +5547,7 @@ the Jobs and the requeue intervals.
 | `False` | `TargetClusterUnavailable` | The target cluster of a placed adoption, or of a recorded placement that is being released, does not resolve. The operator writes nothing there and keeps `status.adoption`. In External mode a declared placement is recorded only once its cluster resolves. |
 | `False` | `AttachInputsMissing` | External mode: the Fernet import Secret does not exist or holds no key, or a named credential import Secret does not exist. For a placed adoption also a copy of the admin password Secret that is absent or lacks its key, or two copies that differ. The message names the Secrets and no password. |
 | `False` | `WaitingForDBCredentials` | External mode: the database Secret of `spec.infrastructure.database.secretRef` does not exist. |
+| `False` | `WaitingForCABundle` | External mode: a Secret that `spec.infrastructure.database.tls` names does not exist or lacks a key, `ca.crt` for the CA. No check runs until it is there. |
 | `False` | `AttachCheckInProgress` | External mode: an attach-check Job runs, or the placement was recorded on this pass and the check starts on the next one. |
 | `False` | `AttachCheckFailed` | External mode: an attach-check Job failed. The message names it and the `kubectl logs` command that shows why; the check runs again 5 minutes after the failure, or at once when an input changes. For a placed adoption also a Secret with the name of the derived connection Secret that the operator did not create. |
 | `True` | `AttachValidated` | External mode: the database is reachable with the credentials and at the schema head of `spec.openStackRelease`, and every cache server answers. The switch to Managed is admitted for this generation. |

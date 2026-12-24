@@ -370,7 +370,7 @@ func TestReconcileAdoption_AttachCheckInProgress(t *testing.T) {
 
 	dbSecret := &corev1.Secret{}
 	g.Expect(c.Get(context.Background(), types.NamespacedName{Namespace: cp.Namespace, Name: "kolla-database"}, dbSecret)).To(Succeed())
-	wantKey := attachCheckInputs(&cp.Spec.Infrastructure.Database, dbSecret.ResourceVersion,
+	wantKey := attachCheckInputs(&cp.Spec.Infrastructure.Database, []string{dbSecret.ResourceVersion},
 		cp.Spec.Infrastructure.Cache.Servers, withControlPlanePullPolicy(cp, keystoneImage(cp)))
 	for _, name := range []string{attachDBCheckJobName(cp), attachCacheCheckJobName(cp)} {
 		j := getAdoptionJob(t, c, cp, name)
@@ -536,13 +536,28 @@ func TestReconcileAdoption_AttachValidated(t *testing.T) {
 }
 
 // TestReconcileAdoption_RerunsOnInputChange pins the re-run key: a changed
-// database host, changed cache servers or a rewritten database Secret
+// database host, changed cache servers or a rewritten Secret of the database
 // replaces both completed Jobs and reports AttachCheckInProgress again.
 func TestReconcileAdoption_RerunsOnInputChange(t *testing.T) {
+	rewrite := func(secret, key string) func(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+		return func(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
+			s := &corev1.Secret{}
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: cp.Namespace, Name: secret}, s); err != nil {
+				t.Fatalf("getting Secret %s: %v", secret, err)
+			}
+			s.Data[key] = []byte("rotated")
+			if err := c.Update(context.Background(), s); err != nil {
+				t.Fatalf("updating Secret %s: %v", secret, err)
+			}
+		}
+	}
 	for _, tt := range []struct {
 		name   string
 		change func(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane)
 	}{
+		{name: "database Secret", change: rewrite("kolla-database", "password")},
+		{name: "CA of the database", change: rewrite("kolla-ca", "ca.crt")},
+		{name: "client certificate", change: rewrite("kolla-client", "tls.crt")},
 		{
 			name: "database host",
 			change: func(_ *testing.T, _ client.Client, cp *c5c3v1alpha1.ControlPlane) {
@@ -557,25 +572,11 @@ func TestReconcileAdoption_RerunsOnInputChange(t *testing.T) {
 				cp.Generation++
 			},
 		},
-		{
-			name: "database Secret",
-			change: func(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane) {
-				s := &corev1.Secret{}
-				key := types.NamespacedName{Namespace: cp.Namespace, Name: "kolla-database"}
-				if err := c.Get(context.Background(), key, s); err != nil {
-					t.Fatalf("getting the database Secret: %v", err)
-				}
-				s.Data["password"] = []byte("rotated-password")
-				if err := c.Update(context.Background(), s); err != nil {
-					t.Fatalf("updating the database Secret: %v", err)
-				}
-			},
-		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			cp := adoptionExternalControlPlane()
-			r, c := validatedAttach(t, cp)
+			cp, tlsSecrets := adoptionTLSControlPlane()
+			r, c := validatedAttach(t, cp, tlsSecrets...)
 			before := cp.Status.Adoption.AttachCheckedInputs
 
 			tt.change(t, c, cp)
@@ -592,22 +593,139 @@ func TestReconcileAdoption_RerunsOnInputChange(t *testing.T) {
 	}
 }
 
+// adoptionTLSControlPlane is adoptionExternalControlPlane with an existing database
+// that serves TLS, and tlsSecrets are the Secrets its tls block names.
+func adoptionTLSControlPlane() (cp *c5c3v1alpha1.ControlPlane, tlsSecrets []client.Object) {
+	cp = adoptionExternalControlPlane()
+	cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
+		Mode:                "verify-full",
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "kolla-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "kolla-client"},
+	}
+	return cp, []client.Object{
+		adoptionSecret(cp, "kolla-ca", map[string]string{"ca.crt": "ca"}),
+		adoptionSecret(cp, "kolla-client", map[string]string{"tls.crt": "crt", "tls.key": "key"}),
+	}
+}
+
+// TestReconcileAdoption_AttachChecksOverTLS pins the database check against a server
+// with TLS: a connection string that verifies it, and a pod that can read the files.
+func TestReconcileAdoption_AttachChecksOverTLS(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp, tlsSecrets := adoptionTLSControlPlane()
+	r, c := newAdoptionTestReconciler(t, append(adoptionInputSecrets(cp), tlsSecrets...)...)
+
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+
+	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonAttachCheckInProgress))
+	derived := &corev1.Secret{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{
+		Namespace: cp.Namespace, Name: "cp-keystone-attach-db-connection",
+	}, derived)).To(Succeed())
+	dsn := string(derived.Data[database.ConnectionMTLSSecretKey])
+	g.Expect(dsn).To(And(
+		ContainSubstring("ssl_ca=/etc/c5c3/db-tls/ca.crt"),
+		ContainSubstring("ssl_cert=/etc/c5c3/db-tls/tls.crt"),
+		ContainSubstring("ssl_key=/etc/c5c3/db-tls/tls.key"),
+	))
+
+	pod := getAdoptionJob(t, c, cp, attachDBCheckJobName(cp)).Spec.Template.Spec
+	tls := &commonv1.DatabaseTLSStatus{
+		Mode: "verify-full", CABundleSecretName: "kolla-ca", ClientCertSecretName: "kolla-client",
+	}
+	volume, mount := database.TLSVolumeAndMount("db-tls", "/etc/c5c3/db-tls/", tls)
+	g.Expect(pod.Containers[0].Env).To(Equal([]corev1.EnvVar{database.ConnectionEnvVar("cp-keystone-attach", tls)}))
+	g.Expect(pod.Volumes).To(ContainElement(volume))
+	g.Expect(pod.Containers[0].VolumeMounts).To(ContainElement(mount))
+	g.Expect(pod.SecurityContext.FSGroup).To(HaveValue(Equal(deployment.OpenStackUID)))
+	g.Expect(pod.SecurityContext.Sysctls).To(Equal(database.KeepaliveSysctls()))
+	g.Expect(getAdoptionJob(t, c, cp, attachCacheCheckJobName(cp)).Spec.Template.Spec.Volumes).To(HaveLen(1))
+
+	t.Run("with a CA alone", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp, tlsSecrets := adoptionTLSControlPlane()
+		cp.Spec.Infrastructure.Database.TLS.ClientCertSecretRef = nil
+		r, c := newAdoptionTestReconciler(t, append(adoptionInputSecrets(cp), tlsSecrets[0])...)
+		reconcileAdoptionOnce(t, r, cp)
+		g.Expect(adoptionCondition(t, cp).Reason).To(Equal(adoptionReasonAttachCheckInProgress))
+		sources := getAdoptionJob(t, c, cp, attachDBCheckJobName(cp)).Spec.Template.Spec.Volumes[1].Projected.Sources
+		g.Expect(sources).To(HaveLen(1))
+		g.Expect(sources[0].Secret.Name).To(Equal("kolla-ca"))
+	})
+}
+
+// TestReconcileAdoption_WaitsForTheDatabaseTLSSecrets pins that no Job starts whose pod
+// could not mount the TLS files.
+func TestReconcileAdoption_WaitsForTheDatabaseTLSSecrets(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(cp *c5c3v1alpha1.ControlPlane, ca, clientCert *corev1.Secret) []client.Object
+		want   string
+	}{
+		{
+			name: "no CA Secret",
+			mutate: func(_ *c5c3v1alpha1.ControlPlane, _, clientCert *corev1.Secret) []client.Object {
+				return []client.Object{clientCert}
+			},
+			want: "Secret default/kolla-ca (spec.infrastructure.database.tls) does not exist",
+		},
+		{
+			name: "a CA Secret without ca.crt",
+			mutate: func(_ *c5c3v1alpha1.ControlPlane, ca, clientCert *corev1.Secret) []client.Object {
+				ca.Data = map[string][]byte{"ca.crt": nil}
+				return []client.Object{ca, clientCert}
+			},
+			want: `Secret default/kolla-ca (spec.infrastructure.database.tls) lacks the key "ca.crt"`,
+		},
+		{
+			name:   "no client certificate Secret",
+			mutate: func(_ *c5c3v1alpha1.ControlPlane, ca, _ *corev1.Secret) []client.Object { return []client.Object{ca} },
+			want:   "Secret default/kolla-client (spec.infrastructure.database.tls) does not exist",
+		},
+		{
+			name: "no CA named, on an object that bypassed admission",
+			mutate: func(cp *c5c3v1alpha1.ControlPlane, _, _ *corev1.Secret) []client.Object {
+				cp.Spec.Infrastructure.Database.TLS.CABundleSecretRef = nil
+				return nil
+			},
+			want: "spec.infrastructure.database.tls.caBundleSecretRef names no Secret with the CA of the database",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp, tlsSecrets := adoptionTLSControlPlane()
+			extra := tt.mutate(cp, tlsSecrets[0].(*corev1.Secret), tlsSecrets[1].(*corev1.Secret))
+			r, c := newAdoptionTestReconciler(t, append(adoptionInputSecrets(cp), extra...)...)
+
+			g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval))
+
+			cond := adoptionCondition(t, cp)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal(adoptionReasonWaitingForCABundle))
+			g.Expect(cond.Message).To(Equal(tt.want))
+			g.Expect(adoptionJobExists(t, c, cp, attachDBCheckJobName(cp))).To(BeFalse())
+			g.Expect(adoptionJobExists(t, c, cp, attachCacheCheckJobName(cp))).To(BeFalse())
+		})
+	}
+}
+
 // TestAttachCheckInputs pins the digest: equal inputs give equal keys, and
-// each of the four parts changes it.
+// each part changes it.
 func TestAttachCheckInputs(t *testing.T) {
 	g := NewGomegaWithT(t)
 	db := &commonv1.DatabaseSpec{Host: "mariadb.brownfield.svc", Database: "keystone", SecretRef: commonv1.SecretRefSpec{Name: "db"}}
 	servers := []string{"memcached:11211"}
 	image := commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone", Tag: "2026.1"}
-	base := attachCheckInputs(db, "7", servers, image)
-	g.Expect(attachCheckInputs(db.DeepCopy(), "7", []string{"memcached:11211"}, image)).To(Equal(base))
+	base := attachCheckInputs(db, []string{"7"}, servers, image)
+	g.Expect(attachCheckInputs(db.DeepCopy(), []string{"7"}, []string{"memcached:11211"}, image)).To(Equal(base))
 
 	otherDB := db.DeepCopy()
 	otherDB.Port = 3307
-	g.Expect(attachCheckInputs(otherDB, "7", servers, image)).NotTo(Equal(base))
-	g.Expect(attachCheckInputs(db, "8", servers, image)).NotTo(Equal(base))
-	g.Expect(attachCheckInputs(db, "7", []string{"memcached:11212"}, image)).NotTo(Equal(base))
-	g.Expect(attachCheckInputs(db, "7", servers, commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone", Tag: "2026.2"})).
+	g.Expect(attachCheckInputs(otherDB, []string{"7"}, servers, image)).NotTo(Equal(base))
+	g.Expect(attachCheckInputs(db, []string{"8"}, servers, image)).NotTo(Equal(base))
+	g.Expect(attachCheckInputs(db, []string{"7", "1"}, servers, image)).NotTo(Equal(base))
+	g.Expect(attachCheckInputs(db, []string{"7"}, []string{"memcached:11212"}, image)).NotTo(Equal(base))
+	g.Expect(attachCheckInputs(db, []string{"7"}, servers, commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone", Tag: "2026.2"})).
 		NotTo(Equal(base))
 }
 
@@ -798,7 +916,7 @@ func TestAdoptionCheckJob_Shape(t *testing.T) {
 	cp := adoptionExternalControlPlane()
 	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
 
-	dbJob := attachDBCheckJob(cp, image)
+	dbJob := attachDBCheckJob(cp, image, database.DeclaredTLS(&cp.Spec.Infrastructure.Database))
 	cacheJob := attachCacheCheckJob(cp, image)
 	for _, j := range []*batchv1.Job{dbJob, cacheJob} {
 		g.Expect(j.Namespace).To(Equal(cp.Namespace))
@@ -849,7 +967,7 @@ func TestKeystoneImage(t *testing.T) {
 	override := commonv1.ImageSpec{Repository: "registry.example.com/keystone", Tag: "2026.1-patched"}
 	cp.Spec.Services.Keystone.Image = &override
 	g.Expect(keystoneImage(cp)).To(Equal(override))
-	g.Expect(attachDBCheckJob(cp, keystoneImage(cp)).Spec.Template.Spec.Containers[0].Image).
+	g.Expect(attachDBCheckJob(cp, keystoneImage(cp), nil).Spec.Template.Spec.Containers[0].Image).
 		To(Equal("registry.example.com/keystone:2026.1-patched"))
 }
 

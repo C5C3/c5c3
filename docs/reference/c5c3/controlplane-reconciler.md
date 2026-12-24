@@ -2088,7 +2088,9 @@ In External mode:
    and the takeover read the copy beside the Keystone. A missing copy, or two
    that hold different values, reports `AttachInputsMissing` too. The message
    names both Secrets and neither password.
-2. `database.ReconcileConnectionSecret` derives the connection Secret of
+2. With an enabled `spec.infrastructure.database.tls`, the Secrets it names must
+   exist and hold `ca.crt`, and `tls.crt` and `tls.key` for a client certificate
+   (`WaitingForCABundle`). `database.ReconcileConnectionSecret` then derives the connection Secret of
    instance `{name}-keystone-attach` from `spec.infrastructure.database`, an
    instance name the Keystone child never uses. A missing database Secret
    reports `WaitingForDBCredentials`. At a placement a Secret of the derived name
@@ -2096,12 +2098,15 @@ In External mode:
    its data.
 3. `{name}-keystone-attach-db-check` runs `keystone-manage db_sync --check`,
    which exits 0 only for a reachable database that accepts the credentials
-   and sits at the schema head of the image's release.
+   and sits at the schema head of the image's release. With an enabled `tls`
+   block its pod mounts the CA and the client key pair at `/etc/c5c3/db-tls/`, so
+   a server whose certificate the CA does not verify fails the Job with
+   `CERTIFICATE_VERIFY_FAILED` in its log.
    `{name}-keystone-attach-cache-check` asks every cache server for its
    memcached version. Both have `backoffLimit` 2 and share one rerun key, a
-   SHA-256 digest over the database spec, the `resourceVersion` of the
-   database Secret, the cache servers and the image, so a changed host, a
-   rotated database password or a moved cache server runs both again.
+   SHA-256 digest over the database spec, the `resourceVersion` of each Secret
+   it names, the cache servers and the image, so a changed host, a rotated
+   database password, another CA or a moved cache server runs both again.
 4. Both complete: `status.adoption.attachCheckedInputs` records the digest and
    the condition turns `True/AttachValidated` at `cp.Generation`. The
    validating webhook admits the switch to Managed only for that reason at the
@@ -2157,6 +2162,7 @@ reads the Keystone child and mirrors its `spec.adoption.keyRotation` into
 | `False` | `NamespaceNotFound`, `NamespaceNotOwned`, `NamespaceTerminating`, `NamespaceError` | The messages of [reconcileNamespaces](#reconcilenamespaces) for the Keystone namespace of a placed adoption | 15s |
 | `False` | `AttachInputsMissing` | Names the import Secret that does not exist or holds no key, or both copies of the admin password Secret of a placed adoption | 10s |
 | `False` | `WaitingForDBCredentials` | The database Secret of `spec.infrastructure.database.secretRef` does not exist | 10s |
+| `False` | `WaitingForCABundle` | "Secret {ns}/{name} (spec.infrastructure.database.tls) does not exist", or "lacks the key {key}" | 10s |
 | `False` | `AttachCheckInProgress` | "Attach check Job(s) {names} running", or "Recorded namespace {ns} of the adopted Keystone; the attach check starts there on the next pass" | 10s |
 | `False` | `AttachCheckFailed` | "Job {name} failed; inspect it with kubectl logs -n {ns} job/{name}", followed by "on target cluster {cluster}" when the Job runs there; or the foreign Secret at a placement | the rest of 5m, then the Job is deleted and the check runs again |
 | `True` | `AttachValidated` | "The database {host} and the cache servers {servers} of the existing Keystone are reachable, and the database is at the schema head of {release}; switch services.keystone.mode to Managed to take it over" | — |
