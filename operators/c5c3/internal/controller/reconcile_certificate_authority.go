@@ -40,6 +40,7 @@ const (
 	certificateNameAnnotation = "cert-manager.io/certificate-name"
 	issuerNameAnnotation      = "cert-manager.io/issuer-name"
 	issuerKindAnnotation      = "cert-manager.io/issuer-kind"
+	issuerGroupAnnotation     = "cert-manager.io/issuer-group"
 	// issuedCAKey is the key of an issued Secret that holds the CA certificate of
 	// the issuer.
 	issuedCAKey = "ca.crt"

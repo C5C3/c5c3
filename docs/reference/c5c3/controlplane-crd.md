@@ -5040,6 +5040,8 @@ Set by `reconcileInfrastructure`.
 | --- | --- | --- |
 | `True` | `InfrastructureReady` | All managed backing services are ensured and report Ready (or the control plane uses only brownfield infra, so there is nothing to provision). |
 | `False` | `WaitingForDatabase` | Managed MariaDB is ensured but not yet Ready. |
+| `False` | `WaitingForCertificateAuthority` | The managed MariaDB does not exist, and the ControlPlane has no CA certificates to create it with. |
+| `False` | `DatabaseIssuerNotRoot` | The managed MariaDB is a Galera cluster that does not exist yet, and `spec.certificateAuthority.issuerRef` names an issuer that signs with an intermediate CA. Galera rejects such certificates, so the operator does not create the cluster. |
 | `False` | `WaitingForCache` | Managed Memcached is ensured but not yet Ready. |
 | `False` | `MariaDBError` | Error create-or-updating the MariaDB child. |
 | `False` | `MemcachedError` | Error create-or-updating the Memcached child. |
@@ -5590,12 +5592,26 @@ it. The aggregate `Ready` does not include this condition.
 
 | Status | Reason | When |
 | --- | --- | --- |
-| `True` | `NoManagedDatabase` | No database block names a `clusterRef`, or Keystone runs in `External` mode without a managed adoption database. |
-| `True` | `EngineConnectionsVerified` | Every OpenBao engine connection on the managed MariaDBs verifies its server against the MariaDB's CA. |
-| `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
-| `False` | `WaitingForDatabase` | A managed MariaDB does not exist or is not `Ready` yet. |
+| `True` | `NoManagedDatabase` | The ControlPlane owns no MariaDB: no database block names a `clusterRef`, Keystone runs in `External` mode, or every MariaDB it names belongs to somebody else (phase `Adopted`). |
+| `True` | `Enforced` | Every MariaDB the ControlPlane owns is in phase `Enforced` or `Disabled`. |
+| `False` | `TrustRollout` | The MariaDB gets the CA certificates of the ControlPlane beside its own. The phase ends five minutes after every pod has loaded them. It also waits for a CA Secret that the `tls` block of the database names and that lacks them. |
+| `False` | `CertificateRollout` | The MariaDB requests its certificates from the ControlPlane's issuer, and its pods load them. |
+| `False` | `WaitingForServices` | A service of the ControlPlane does not connect with TLS yet, or is not `Ready`. The message names it. |
 | `False` | `WaitingForEngineConnection` | A connection is missing, OpenBao denied the operator access, or OpenBao cannot connect to the MariaDB with the CA. The message names the script to run or quotes OpenBao. |
+| `False` | `WaitingForOrderRelease` | `MariaDBDatabase` orders exist on the MariaDB, and `spec.infrastructure.databaseClearText` is `WaitForOrders`. |
+| `False` | `EnforcementRollout` | The MariaDB turns to `required: true`, and its pods load the setting. |
+| `False` | `StateTransferRollout` | The Galera cluster turns to encrypted state transfers. |
+| `False` | `IssuerNotRoot` | The issuer signs with an intermediate CA, whose certificates Galera rejects. The MariaDB keeps the certificates it has. |
+| `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
+| `False` | `WaitingForDatabase` | A managed MariaDB does not exist yet. |
+| `False` | `TargetClusterUnavailable` | The operator has no client for the cluster the MariaDB runs on. |
 | `False` | `DatabaseTLSError` | A Kubernetes or OpenBao request failed. The pass returns the error. |
+
+The reason comes from the first MariaDB that is not where it should be, and the
+message lists every MariaDB with its phase. A rollout that has not finished after
+30 minutes adds a sentence with the time it started. A MariaDB with
+`spec.updateStrategy.type: Never` that somebody else set stays in its phase, and
+the message names the field.
 
 ### Ready (aggregate)
 

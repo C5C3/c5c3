@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -25,8 +24,14 @@ import (
 )
 
 // engineConnectionRecheck is how long a connection that carries the CA of its
-// MariaDB is not read again while that CA stays the same.
+// MariaDB is not read again while that CA stays the same. A failed check stands for
+// databaseGateRequeueAfter.
 const engineConnectionRecheck = 10 * time.Minute
+
+// engineConnectionWriteTimeout bounds one write of a CA. OpenBao connects to the MariaDB
+// during the write, and a pass writes to one MariaDB after the other. The writes of a pass
+// have to end well before databaseGateRequeueAfter, the time the first failure stands for.
+const engineConnectionWriteTimeout = 5 * time.Second
 
 // The OpenBao bootstrap scripts the messages of an engine connection name.
 const (
@@ -35,51 +40,71 @@ const (
 	openBaoDatabaseTenantScript = "deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh"
 )
 
-// engineConnectionLog remembers which engine connections carry the CA of their
-// MariaDB, so a converged ControlPlane reads each at most once per
-// engineConnectionRecheck. It lives in memory: a restart costs one read more.
+// errEngineConnectionWrite marks a failed write of a CA. OpenBao connects to the MariaDB
+// during the write, so the cause may be that MariaDB alone.
+var errEngineConnectionWrite = errors.New("writing the CA")
+
+// engineConnectionLog remembers what the last check of every engine connection found,
+// so the passes over a ControlPlane call OpenBao at most once per interval of the
+// check. It lives in memory: a restart costs one check more.
 type engineConnectionLog struct {
-	mu       sync.Mutex
-	verified map[engineConnectionKey]engineConnectionCheck
+	mu     sync.Mutex
+	checks map[engineConnectionKey]engineConnectionCheck
 }
 
+// engineConnectionKey names a connection, a MariaDB, or with neither of them the
+// session of the ControlPlane with OpenBao. All connections of a ControlPlane share its
+// session.
 type engineConnectionKey struct {
 	controlPlane types.UID
+	mariadb      types.NamespacedName
 	connection   string
 }
 
+// engineConnectionCheck is the outcome of one check. Without a problem and an error
+// the connection carried ca.
 type engineConnectionCheck struct {
-	ca string
-	at time.Time
+	ca      string
+	at      time.Time
+	problem string
+	err     error
 }
 
-// recheckIn returns the time from now until the connection has to be read again,
-// and zero when that is due: it was not read within engineConnectionRecheck, or
-// carried another CA then.
-func (l *engineConnectionLog) recheckIn(key engineConnectionKey, ca string, now time.Time) time.Duration {
+// interval is how long the outcome stands.
+func (c engineConnectionCheck) interval() time.Duration {
+	if c.problem != "" || c.err != nil {
+		return databaseGateRequeueAfter
+	}
+	return engineConnectionRecheck
+}
+
+// recall returns the last check and the time from now until the next one, which is
+// zero when that is due: there is no check, its interval has passed, or it was made
+// with another CA.
+func (l *engineConnectionLog) recall(key engineConnectionKey, ca string, now time.Time) (engineConnectionCheck, time.Duration) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	check, found := l.verified[key]
+	check, found := l.checks[key]
 	if !found || check.ca != ca {
-		return 0
+		return engineConnectionCheck{}, 0
 	}
-	return max(0, engineConnectionRecheck-now.Sub(check.at))
+	return check, max(0, check.interval()-now.Sub(check.at))
 }
 
-// record notes that the connection carries ca at now, and drops the entries that
-// are due anyway, those of deleted ControlPlanes among them.
-func (l *engineConnectionLog) record(key engineConnectionKey, ca string, now time.Time) {
+// record notes the outcome of a check, and drops the entries that are due anyway,
+// those of deleted ControlPlanes among them.
+func (l *engineConnectionLog) record(key engineConnectionKey, check engineConnectionCheck) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.verified == nil {
-		l.verified = map[engineConnectionKey]engineConnectionCheck{}
+	if l.checks == nil {
+		l.checks = map[engineConnectionKey]engineConnectionCheck{}
 	}
-	for other, check := range l.verified {
-		if now.Sub(check.at) >= engineConnectionRecheck {
-			delete(l.verified, other)
+	for other, old := range l.checks {
+		if check.at.Sub(old.at) >= old.interval() {
+			delete(l.checks, other)
 		}
 	}
-	l.verified[key] = engineConnectionCheck{ca: ca, at: now}
+	l.checks[key] = check
 }
 
 // engineConnections is what the OpenBao database engine needs before a MariaDB
@@ -88,8 +113,8 @@ type engineConnections struct {
 	// problem says why a connection does not carry the CA of the MariaDB yet. It is
 	// empty when all of them do, and when the engine has no connection to it.
 	problem string
-	// recheckIn is the time until a connection without a problem has to be read
-	// again. It is zero without a connection.
+	// recheckIn is the time until a connection has to be checked again. It is zero
+	// without a connection.
 	recheckIn time.Duration
 }
 
@@ -107,7 +132,10 @@ func engineConnectionProblem(format string, args ...any) engineConnections {
 // of one that exists, and nothing else.
 //
 // An error means that OpenBao or the API server did not answer. Everything a human
-// or a later pass has to resolve is a problem.
+// or a later pass has to resolve is a problem. Until the next check is due, a pass
+// reports the outcome of the last one. A login and a read that failed stand for every
+// instance of cp, and a write without an answer for every connection of the instance, so
+// no pass waits for the timeout once per connection.
 func (r *ControlPlaneReconciler) reconcileEngineConnections(
 	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane,
 	instance *databaseInstance, mariadb *mariadbv1alpha1.MariaDB,
@@ -128,20 +156,32 @@ func (r *ControlPlaneReconciler) reconcileEngineConnections(
 	}
 
 	now := orderClockNow(r.Now)
-	recheckIn := engineConnectionRecheck
-	var due []string
-	for _, target := range targets {
-		connection := target.engineConnection()
-		if in := r.engineConnections.recheckIn(engineConnectionKey{cp.UID, connection}, string(ca), now); in > 0 {
-			recheckIn = min(recheckIn, in)
+	report := engineConnections{recheckIn: engineConnectionRecheck}
+	problems := make([]string, len(targets))
+	var due []int
+	for i, target := range targets {
+		key := engineConnectionKey{controlPlane: cp.UID, connection: target.engineConnection()}
+		check, in := r.engineConnections.recall(key, string(ca), now)
+		if in == 0 {
+			due = append(due, i)
 			continue
 		}
-		due = append(due, connection)
+		problems[i] = check.problem
+		report.recheckIn = min(report.recheckIn, in)
 	}
 	if len(due) == 0 {
-		return engineConnections{recheckIn: recheckIn}, nil
+		report.problem = joinNonEmpty("; ", problems...)
+		return report, nil
 	}
 
+	sessionKey := engineConnectionKey{controlPlane: cp.UID}
+	if failed, in := r.engineConnections.recall(sessionKey, "", now); in > 0 {
+		return engineConnections{problem: failed.problem, recheckIn: in}, failed.err
+	}
+	instanceKey := engineConnectionKey{controlPlane: cp.UID, mariadb: instance.NamespacedName}
+	if failed, in := r.engineConnections.recall(instanceKey, string(ca), now); in > 0 {
+		return engineConnections{recheckIn: in}, failed.err
+	}
 	certificate, err := r.issuedClientCertificate(ctx, c, targets)
 	if err != nil {
 		return engineConnections{}, err
@@ -153,29 +193,39 @@ func (r *ControlPlaneReconciler) reconcileEngineConnections(
 	bao, err := r.OpenBao.login(ctx, r.Client, cp.Namespace, effectiveControlPlaneStoreRef(cp), certificate)
 	switch {
 	case openbao.IsPermissionDenied(err):
-		return engineConnectionProblem("OpenBao refuses the login of the operator; run %s: %v", openBaoAuthScript, err), nil
+		refused := engineConnectionProblem("OpenBao refuses the login of the operator; run %s: %v", openBaoAuthScript, err)
+		r.engineConnections.record(sessionKey, engineConnectionCheck{at: now, problem: refused.problem})
+		return refused, nil
 	case err != nil:
-		return engineConnections{}, fmt.Errorf("logging in on OpenBao: %w", err)
+		err = fmt.Errorf("logging in on OpenBao: %w", err)
+		r.engineConnections.record(sessionKey, engineConnectionCheck{at: now, err: err})
+		return engineConnections{}, err
 	}
 	defer closeOpenBao(ctx, bao)
 
-	var problems []string
-	for _, connection := range due {
+	for _, i := range due {
+		connection := targets[i].engineConnection()
 		problem, err := ensureEngineConnectionCA(ctx, bao, connection, string(ca))
-		if err != nil {
+		switch {
+		case errors.Is(err, errEngineConnectionWrite):
+			r.engineConnections.record(instanceKey, engineConnectionCheck{ca: string(ca), at: now, err: err})
+			return engineConnections{}, err
+		case err != nil:
+			r.engineConnections.record(sessionKey, engineConnectionCheck{at: now, err: err})
 			return engineConnections{}, err
 		}
-		if problem != "" {
-			problems = append(problems, problem)
-			continue
-		}
-		r.engineConnections.record(engineConnectionKey{cp.UID, connection}, string(ca), now)
+		check := engineConnectionCheck{ca: string(ca), at: now, problem: problem}
+		r.engineConnections.record(engineConnectionKey{controlPlane: cp.UID, connection: connection}, check)
+		problems[i] = problem
+		report.recheckIn = min(report.recheckIn, check.interval())
 	}
-	return engineConnections{problem: strings.Join(problems, "; "), recheckIn: recheckIn}, nil
+	report.problem = joinNonEmpty("; ", problems...)
+	return report, nil
 }
 
 // ensureEngineConnectionCA writes ca into the connection when it carries another
-// one, and returns what keeps it from doing so.
+// one, and returns what keeps it from doing so. The error of a write is an
+// errEngineConnectionWrite.
 func ensureEngineConnectionCA(ctx context.Context, bao openbao.Client, connection, ca string) (string, error) {
 	name := dbEngineMount + "/config/" + connection
 	live, found, err := bao.ReadDatabaseConnection(ctx, dbEngineMount, connection)
@@ -186,7 +236,11 @@ func ensureEngineConnectionCA(ctx context.Context, bao openbao.Client, connectio
 		if live.CACert == ca {
 			return "", nil
 		}
-		err = bao.WriteDatabaseConnectionCA(ctx, dbEngineMount, connection, ca)
+		writeCtx, cancel := context.WithTimeout(ctx, engineConnectionWriteTimeout)
+		defer cancel()
+		if err = bao.WriteDatabaseConnectionCA(writeCtx, dbEngineMount, connection, ca); err != nil {
+			err = fmt.Errorf("%w: %w", errEngineConnectionWrite, err)
+		}
 	}
 
 	var answer *openbao.APIError

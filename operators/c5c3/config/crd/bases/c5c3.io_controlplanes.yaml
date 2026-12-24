@@ -14679,8 +14679,9 @@ spec:
                       description: |-
                         Phase is the step the MariaDB is at: TrustRollout, CertificateRollout,
                         WaitingForServices, WaitingForEngineConnection, WaitingForOrderRelease,
-                        EnforcementRollout, StateTransferRollout, Enforced, Disabled, Adopted or
-                        IssuerNotRoot. Later versions may add phases.
+                        EnforcementRollout, StateTransferPreparation, StateTransferRollout,
+                        Enforced, Disabled, Adopted or IssuerNotRoot. Later versions may add
+                        phases.
                       type: string
                     since:
                       description: |-

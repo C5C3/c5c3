@@ -6,6 +6,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -69,12 +70,10 @@ func childNamespace(cp *c5c3v1alpha1.ControlPlane) string {
 // count of the sizing (spec.galera.replicaThreads, which mariadb-operator
 // renders as wsrep_slave_threads), resolved on every pass and never stored in
 // the declared instance, because mariadb-operator accepts a change of it on a
-// live cluster. TLS / issuerRefs are deliberately NOT set here: the
-// baseline wires those from cluster-specific ClusterIssuers that are an
-// infrastructure concern outside the aggregate's knowledge, and the keystone
-// DB-client baseline reads TLS from the projected database spec (the effective
-// instance's .TLS) rather than from the MariaDB CR. The minimal spec keeps the CR admissible while leaving
-// site-specific hardening to the platform team.
+// live cluster. spec.tls is set on fresh create only: certificates of the
+// ControlPlane's CA and no clear text (prepareMariaDBTLS). On an existing
+// instance reconcileDatabaseTLS is its only writer, because a running database
+// reaches that state in several rollouts.
 const (
 	// infraMariaDBStorageSizeDefault is the zero-value fallback applied when
 	// spec.infrastructure.database.storageSize is unset ("") and the sizing names
@@ -232,6 +231,12 @@ func (r *ControlPlaneReconciler) reconcileInfrastructure(ctx context.Context, cp
 	var notReady *infraInstance
 	for _, inst := range instances {
 		ready, err := inst.ensure(ctx, children[inst.namespace])
+		var wait *certificateAuthorityWait
+		if errors.As(err, &wait) {
+			conditionFailer(cp, conditionTypeInfrastructureReady)(wait.reason, fmt.Sprintf("%s %q in namespace %q (%s) is not created: %s",
+				inst.kind, inst.name, inst.namespace, inst.declaredAt, wait.message))
+			return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
+		}
 		if err != nil {
 			conditions.SetCondition(&cp.Status.Conditions, metav1.Condition{
 				Type:               conditionTypeInfrastructureReady,
@@ -681,6 +686,11 @@ func novaCacheDeclaredAt(cp *c5c3v1alpha1.ControlPlane) string {
 // spec.myCnf still carries them gets the sizing-only value back, or none, and
 // the mariadb-operator rolls it once.
 //
+// An instance it creates serves certificates of the ControlPlane's CA and refuses
+// clear text, unless db turns the encryption off (prepareMariaDBTLS). While that
+// cannot be prepared it creates nothing and returns a *certificateAuthorityWait.
+// spec.tls of an existing instance is left to reconcileDatabaseTLS.
+//
 // Every MariaDB it owns also carries the restricted security contexts of
 // applyMariaDBSecurity, so its pods are admitted in a namespace that enforces
 // the restricted Pod Security profile.
@@ -766,6 +776,11 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 		applyMariaDBPod(mariadb, pod)
 		applyMariaDBSecurity(mariadb, galeraEnabled)
 		applyMariaDBAvailability(mariadb, av)
+		tls, terr := r.prepareMariaDBTLS(ctx, c, cp, mariadb, db)
+		if terr != nil {
+			return false, terr
+		}
+		mariadb.Spec.TLS = tls
 		if serr := claimChildOwnership(c, cp, mariadb, r.Scheme); serr != nil {
 			return false, fmt.Errorf("claiming ownership of MariaDB %q: %w", key.Name, serr)
 		}
@@ -803,6 +818,13 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 		// Ownership is isControlPlaneChild, not IsControlledBy: a child in a service
 		// namespace carries the ownership labels instead of an owner reference.
 		if isControlPlaneChild(mariadb, cp) {
+			// The section the DatabaseTLS step added stays, also when the options of
+			// a former move target go. Without it the pods would restart once more,
+			// and databasePodsHeld would take the step's Never for an administrator's.
+			if encryptsStateTransfers(mariadb.Spec.MyCnf) &&
+				(myCnf != nil || myCnfCarriesMoveLines(mariadb.Spec.MyCnf)) {
+				myCnf = encryptStateTransfers(myCnf)
+			}
 			currentGalera := mariadb.Spec.Galera != nil && mariadb.Spec.Galera.Enabled
 			if mariadb.Spec.Replicas != replicas || currentGalera != galeraEnabled ||
 				!mariaDBApplierThreadsMatch(mariadb, galeraEnabled, threads) ||
