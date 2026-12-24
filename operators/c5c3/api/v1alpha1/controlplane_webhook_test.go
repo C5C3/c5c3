@@ -885,6 +885,50 @@ func TestValidateCreate_AcceptsDatabaseTLSWithoutReferences(t *testing.T) {
 	}
 }
 
+// TestControlPlane_DatabaseClearText pins the default of
+// spec.infrastructure.databaseClearText and the webhook twin of its enum, in
+// both keystone modes.
+func TestControlPlane_DatabaseClearText(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+
+	t.Run("an absent value becomes WaitForOrders", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := &ControlPlane{Spec: ControlPlaneSpec{OpenStackRelease: "2026.1"}}
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.DatabaseClearText).To(Equal(DatabaseClearTextPolicyWaitForOrders))
+
+		external := adoptingExternalControlPlane(t)
+		g.Expect(external.Spec.Infrastructure.DatabaseClearText).To(Equal(DatabaseClearTextPolicyWaitForOrders))
+	})
+
+	t.Run("an explicit value stays", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedControlPlane()
+		cp.Spec.Infrastructure.DatabaseClearText = DatabaseClearTextPolicyRefuse
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.DatabaseClearText).To(Equal(DatabaseClearTextPolicyRefuse))
+	})
+
+	for _, value := range []DatabaseClearTextPolicy{"", DatabaseClearTextPolicyWaitForOrders, DatabaseClearTextPolicyRefuse} {
+		t.Run(fmt.Sprintf("%q is admitted", value), func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := managedControlPlane()
+			cp.Spec.Infrastructure.DatabaseClearText = value
+			_, err := w.ValidateCreate(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+
+	t.Run("another value is rejected", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedControlPlane()
+		cp.Spec.Infrastructure.DatabaseClearText = "Never"
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(MatchError(ContainSubstring(
+			`spec.infrastructure.databaseClearText: Unsupported value: "Never"`)))
+	})
+}
+
 func TestValidateCreate_RejectsCacheBothSet(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}

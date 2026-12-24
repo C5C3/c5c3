@@ -126,6 +126,27 @@ func TestDefault_ManagedIsAFixedPointOfTheExternalAdoption(t *testing.T) {
 	g.Expect(flipped.Spec.Services.Keystone.Adoption).To(Equal(old.Spec.Services.Keystone.Adoption))
 }
 
+// TestDefault_DatabaseMoveSourceTLSMode verifies that the tls block of a move
+// source takes the default mode a database block takes, and that an absent one
+// stays absent.
+func TestDefault_DatabaseMoveSourceTLSMode(t *testing.T) {
+	for name, tc := range map[string]struct{ tls, want *commonv1.DatabaseTLSSpec }{
+		"without a mode": {tls: databaseTLS(""), want: databaseTLS(commonv1.DefaultDatabaseTLSMode)},
+		"disabled":       {tls: databaseTLS("disabled"), want: databaseTLS("disabled")},
+		"absent":         {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := adoptingManagedControlPlane(t)
+			cp.Spec.Services.Keystone.Adoption.DatabaseMove = &KeystoneDatabaseMoveSpec{
+				Source: KeystoneDatabaseMoveSourceSpec{TLS: tc.tls},
+			}
+			g.Expect((&ControlPlaneWebhook{}).Default(context.Background(), cp)).To(Succeed())
+			g.Expect(cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS).To(Equal(tc.want))
+		})
+	}
+}
+
 func TestValidateCreate_KeystoneAdoptionRejections(t *testing.T) {
 	backends := func(n int) []string {
 		out := make([]string, n)

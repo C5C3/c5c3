@@ -516,6 +516,22 @@ spec:
                         mode)
                       rule: '!has(self.credentialsMode) || self.credentialsMode !=
                         ''Dynamic'' || has(self.clusterRef)'
+                  databaseClearText:
+                    default: WaitForOrders
+                    description: |-
+                      DatabaseClearText decides when a managed MariaDB that an earlier version
+                      of the operator created starts to refuse clear-text connections. The
+                      operator first moves the MariaDB to certificates of the ControlPlane's CA,
+                      then waits until every service and OpenBao connect with TLS. WaitForOrders
+                      also waits until no MariaDBDatabase order is left on the MariaDB, because
+                      the operator cannot tell whether the consumers of an order use TLS. Set
+                      Refuse once they do. A MariaDB created by this version refuses clear text
+                      from the start, whatever the value. The switch that turns encryption off is
+                      tls.mode disabled on the database block.
+                    enum:
+                    - WaitForOrders
+                    - Refuse
+                    type: string
                   messaging:
                     description: |-
                       Messaging declares the shared RabbitMQ message bus. It is opt-in: the
@@ -4485,6 +4501,77 @@ spec:
                                         type: string
                                     required:
                                     - name
+                                    type: object
+                                  tls:
+                                    description: |-
+                                      TLS repeats the former spec.infrastructure.database.tls. Without it, or
+                                      with mode disabled, the move Jobs connect to the source in clear text. With
+                                      any other mode caBundleSecretRef is required, and the Jobs and the
+                                      replication channel verify the certificate of the source, its host name
+                                      included. The Jobs present the certificate of clientCertSecretRef, the
+                                      channel presents none. The Secrets are read beside the one of secretRef.
+                                    properties:
+                                      caBundleSecretRef:
+                                        description: |-
+                                          CABundleSecretRef references the K8s Secret whose ca.crt holds the server
+                                          CA bundle the client trusts when verifying the database endpoint. An
+                                          enabled block on a Host database requires it. On a ClusterRef database it
+                                          replaces the CA bundle mariadb-operator publishes for the instance.
+                                        properties:
+                                          key:
+                                            type: string
+                                          name:
+                                            description: |-
+                                              Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                              subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                              fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                              database.secretRef / messaging / TLS cert refs and the c5c3
+                                              passwordSecretRef — so an empty name no longer slips through "required".
+                                            minLength: 1
+                                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                            type: string
+                                        required:
+                                        - name
+                                        type: object
+                                      clientCertSecretRef:
+                                        description: |-
+                                          ClientCertSecretRef references the K8s Secret whose tls.crt and tls.key
+                                          hold the client keypair presented to the database. Without it, a Host
+                                          database gets no client certificate, and a ClusterRef database gets one
+                                          issued by the client issuer the MariaDB names, if it names one.
+                                        properties:
+                                          key:
+                                            type: string
+                                          name:
+                                            description: |-
+                                              Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                              subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                              fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                              database.secretRef / messaging / TLS cert refs and the c5c3
+                                              passwordSecretRef — so an empty name no longer slips through "required".
+                                            minLength: 1
+                                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                            type: string
+                                        required:
+                                        - name
+                                        type: object
+                                      mode:
+                                        description: |-
+                                          Mode selects the TLS verification of the connection:
+                                            - disabled:    TLS is off. The certificate references are ignored.
+                                            - prefer, require, verify-full: encrypt, and verify that the server
+                                                           certificate chains to the CA bundle and carries the
+                                                           host name the client connects to.
+                                            - verify-ca:   encrypt, and verify the certificate chain only.
+                                          PyMySQL verifies the chain and the host name as soon as it has a CA, so
+                                          the four enabled modes differ in the host name check alone.
+                                        enum:
+                                        - disabled
+                                        - prefer
+                                        - require
+                                        - verify-ca
+                                        - verify-full
+                                        type: string
                                     type: object
                                 required:
                                 - adminSecretRef
@@ -14575,6 +14662,53 @@ spec:
                 type: array
                 x-kubernetes-list-map-keys:
                 - type
+                x-kubernetes-list-type: map
+              databaseTLS:
+                description: |-
+                  DatabaseTLS reports how far each managed MariaDB of the ControlPlane has
+                  come on the way to certificates of the ControlPlane's CA and to refusing
+                  clear text, one entry per MariaDB. It is empty without a managed database.
+                items:
+                  description: DatabaseInstanceTLSStatus reports the TLS state of
+                    one managed MariaDB.
+                  properties:
+                    name:
+                      description: Name is the name of the MariaDB.
+                      type: string
+                    namespace:
+                      description: Namespace is the namespace of the MariaDB.
+                      type: string
+                    phase:
+                      description: |-
+                        Phase is the step the MariaDB is at: TrustRollout, CertificateRollout,
+                        WaitingForServices, WaitingForEngineConnection, WaitingForOrderRelease,
+                        EnforcementRollout, StateTransferRollout, Enforced, Disabled, Adopted or
+                        IssuerNotRoot. Later versions may add phases.
+                      type: string
+                    since:
+                      description: |-
+                        Since is the time the MariaDB entered the phase. In a rollout phase it moves
+                        on while spec.updateStrategy.type Never of the MariaDB keeps the rollout
+                        from starting.
+                      format: date-time
+                      type: string
+                    trustedSince:
+                      description: |-
+                        TrustedSince is the time from which every pod of the MariaDB trusted the
+                        ControlPlane's CA. It is set in TrustRollout only, which ends five minutes
+                        later, when the services read the new trust bundle too.
+                      format: date-time
+                      type: string
+                  required:
+                  - name
+                  - namespace
+                  - phase
+                  - since
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - namespace
+                - name
                 x-kubernetes-list-type: map
               namespaceAssignments:
                 description: |-

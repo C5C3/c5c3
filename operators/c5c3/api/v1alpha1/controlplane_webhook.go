@@ -2883,6 +2883,14 @@ func defaultDatabaseLeaves(db *commonv1.DatabaseSpec, clusterRefName string) {
 	db.TLS.Default()
 }
 
+// defaultDatabaseClearText fills an empty databaseClearText, mirroring the
+// +kubebuilder:default marker for callers that bypass CRD schema admission.
+func defaultDatabaseClearText(infra *InfrastructureSpec) {
+	if infra.DatabaseClearText == "" {
+		infra.DatabaseClearText = DatabaseClearTextPolicyWaitForOrders
+	}
+}
+
 // defaultCacheLeaves materializes the well-known leaves of a CacheSpec — the
 // oslo.cache backend and, in MANAGED mode only, the clusterRef naming the
 // Memcached CR — with the same brownfield-preserving discipline as
@@ -3041,6 +3049,9 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 		if ks.Adoption.EndpointType == "" {
 			ks.Adoption.EndpointType = DefaultExternalEndpointType
 		}
+		if ks.Adoption.DatabaseMove != nil {
+			ks.Adoption.DatabaseMove.Source.TLS.Default()
+		}
 	}
 
 	// The certificateAuthority block takes its defaults in both modes: it is
@@ -3087,6 +3098,7 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 			if infra.Cache.Backend == "" {
 				infra.Cache.Backend = DefaultCacheBackend
 			}
+			defaultDatabaseClearText(infra)
 			if err := w.defaultDatabaseSizing(ctx, obj); err != nil {
 				return err
 			}
@@ -3114,6 +3126,7 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 			obj.Spec.Infrastructure = &InfrastructureSpec{}
 		}
 		defaultDatabaseLeaves(&obj.Spec.Infrastructure.Database, DefaultDatabaseClusterRefName)
+		defaultDatabaseClearText(obj.Spec.Infrastructure)
 		defaultCacheLeaves(&obj.Spec.Infrastructure.Cache, DefaultCacheClusterRefName)
 
 		// Messaging is opt-in: the block is never materialized, only its leaves
@@ -3521,9 +3534,20 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 		db := infra.Database
 		allErrs = append(allErrs, validation.DatabaseXOR(specPath.Child("infrastructure", "database"), &db)...)
 		allErrs = append(allErrs, validation.DynamicCredentialsRequireClusterRef(specPath.Child("infrastructure", "database"), &db)...)
-		// The twin of the schema rules on a present tls block: the mode enum and
-		// both certificate reference names while TLS is enabled.
+		// The twin of the schema rules on a present tls block, and the CA name an
+		// enabled block of a host database needs.
 		allErrs = append(allErrs, validation.DatabaseTLS(specPath.Child("infrastructure", "database"), &db)...)
+
+		// Mirrors the +kubebuilder:validation:Enum marker on
+		// DatabaseClearTextPolicy; empty is what an object without the schema
+		// default carries.
+		switch infra.DatabaseClearText {
+		case "", DatabaseClearTextPolicyWaitForOrders, DatabaseClearTextPolicyRefuse:
+		default:
+			allErrs = append(allErrs, field.NotSupported(specPath.Child("infrastructure", "databaseClearText"),
+				infra.DatabaseClearText,
+				[]DatabaseClearTextPolicy{DatabaseClearTextPolicyWaitForOrders, DatabaseClearTextPolicyRefuse}))
+		}
 
 		allErrs = append(allErrs, validateDatabaseReplicas(specPath.Child("infrastructure", "database"), &db)...)
 

@@ -1846,6 +1846,25 @@ spec:
             ($error != null): true
             (contains($error, 'spec.certificateAuthority.additionalTrustBundleSecretRefs[1]')): true
             (contains($error, 'Duplicate value')): true
+  # A databaseClearText outside the enum must be rejected (schema enum).
+  - try:
+    - apply:
+        file: 229-database-clear-text-unknown.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseClearText')): true
+            (contains($error, 'Unsupported value')): true
+  # An enabled tls block on a host database without a CA must be rejected
+  # (webhook).
+  - try:
+    - apply:
+        file: 230-database-tls-host-without-ca.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.database.tls.caBundleSecretRef.name')): true
+            (contains($error, 'must be set when spec.infrastructure.database.tls is enabled on a host database')): true
   # ── Error tracking (spec.errorTracking and services.keystone.errorTracking) ─
   # spec.errorTracking.environment outside the environment pattern must be rejected
   # (schema).

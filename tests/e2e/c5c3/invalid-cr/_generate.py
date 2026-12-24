@@ -4215,6 +4215,30 @@ FIXTURES: tuple[Fixture, ...] = (
             "      key: ca.crt\n"
         ),
     ),
+    Fixture(
+        filename="229-database-clear-text-unknown.yaml",
+        comment=(
+            "infrastructure.databaseClearText must be WaitForOrders or Refuse, so the enum of\n"
+            "the schema rejects any other value."
+        ),
+        name="cp-database-clear-text-unknown",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA + "    databaseClearText: Never\n",
+    ),
+    Fixture(
+        filename="230-database-tls-host-without-ca.yaml",
+        comment=(
+            "An enabled tls block on a host database must name the CA the server certificate\n"
+            "is verified against: the operator derives one only from a MariaDB CR. The webhook\n"
+            "answers, because the schema leaves caBundleSecretRef optional."
+        ),
+        name="cp-database-tls-without-ca",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA.replace(
+            "        name: db-creds\n",
+            "        name: db-creds\n      tls:\n        mode: verify-full\n",
+        ),
+    ),
     # --- transition wave K: the declare of a database move
     #     (Test: c5c3-invalid-cr-database-move) ---
     Fixture(
