@@ -21,9 +21,9 @@ A downstream patch changes the upstream source **before** it is installed
 into the service image. It is the last resort: a fix in the operator, a
 config option, or a newer upstream tag is always preferable, because every
 patch has to be carried through every Renovate tag bump until upstream ships
-it. The repository carries one hundred today
+it. The repository carries 102 today
 (barbican 0001–0015 for 2026.1 and 0001–0014 for 2026.2,
-cinder 0001–0010 for 2026.1 and 0001–0009 for 2026.2,
+cinder 0001–0011 for 2026.1 and 0001–0010 for 2026.2,
 neutron 0001 for 2026.1 and 0001–0004 for 2026.2,
 nova 0001–0007 for 2026.1 and 0001–0006 for 2026.2,
 glance 0001, horizon 0001–0004 and keystone 0001–0012 per release);
@@ -141,7 +141,7 @@ needs no assertion.
 ### 5. Document it
 
 Add a **Source patch:** paragraph to the service's section of
-`docs/reference/ci-cd/container-images.md` (cinder has ten): the path, its
+`docs/reference/ci-cd/container-images.md` (cinder has eleven): the path, its
 twins, what upstream does, why CobaltCore OpenStack cannot live with it, what
 the patch changes, which upstream tests moved (or why none), the
 `verify_<svc>.sh` assertion, and the upstream status. When the patch creates a

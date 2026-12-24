@@ -1,0 +1,367 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Leave live creates alone when a scheduler starts
+
+A create holds a row in the workers table that names the service working on
+it. `CleanableManager.init_host` (cinder/manager.py) takes every row of its
+own service id for the work of its dead predecessor, and the scheduler's
+`_do_cleanup` sets a volume in `creating` to `error`. That is wrong for two
+kinds of rows:
+
+- Schedulers that share `[DEFAULT] host` share the service id. The
+  cinder-operator gives every scheduler pod the same host, so a pod that
+  starts sets the volumes a running peer is scheduling to `error`.
+- The row stays with the scheduler after the cast to cinder-volume, until
+  cinder-volume claims it. A volume that only waits in the queue is set to
+  `error` too, and a single scheduler that restarts is enough for that.
+
+The create message is not withdrawn. cinder-volume builds the volume anyway,
+or fails the claim with `CleanableInUse` when the clean-up runs at the same
+moment. A client that deletes the volume it sees in `error` can get a 202
+and keep the volume, because the create still runs.
+
+The e2e-chaos upgrade leg found it (cinder-upgrade-broker-pod-kill, run
+51413787087, and the nightly run 46345795124): the scheduler and
+cinder-volume restart together after the contract phase, and the clean-up of
+the new scheduler took a volume whose create the API had accepted 136 ms and
+119 ms earlier. On a rig with the 29.3.0 image, six scheduler starts under
+load set 31 of 248 new volumes to `error` while cinder-volume kept running.
+
+The patch changes both sides. `schedule_create_volume` hands the row back
+right before the cast: it sets service_id to NULL, the state the API creates
+the row in, and cinder-volume claims it from there. `init_host` of the
+scheduler only notes the time, and a periodic task cleans up the rows that
+are older than the start and still there after
+scheduler_driver_init_wait_time plus 60 seconds. A create may wait that
+option's time in `_wait_for_scheduler` with its row claimed. The volumes of
+a scheduler that died still end in `error`, two to three minutes after the
+next start with the default options instead of at once.
+
+Not covered: a create whose message is lost after the row went back stays in
+`creating`, because no service owns the row. The same holds upstream for a
+create lost between the API and the scheduler (Launchpad bug 2077172).
+
+Tests: no upstream test pins the clean-up at the scheduler's start or the
+owner of the row at the cast. The patch adds four tests to
+cinder/tests/unit/scheduler/test_scheduler.py and three to
+test_filter_scheduler.py. Five of the seven fail without it; the other two
+guard the row of another service and the cast without a row.
+
+Proof: tests/container-images/verify_cinder.sh asserts in the built image
+that the row goes back before the cast, that the start cleans up nothing,
+and that the periodic task cleans up once the delay is over.
+
+Applies to cinder 29.3.0 (2026.2).
+
+Upstream status: not yet proposed.
+
+diff --git a/cinder/scheduler/filter_scheduler.py b/cinder/scheduler/filter_scheduler.py
+index 6b2f1a3..cbbcb85 100644
+--- a/cinder/scheduler/filter_scheduler.py
++++ b/cinder/scheduler/filter_scheduler.py
+@@ -27,6 +27,7 @@ from oslo_log import log as logging
+ from oslo_serialization import jsonutils
+ 
+ from cinder import context
++from cinder.db import api as db
+ from cinder import exception
+ from cinder.i18n import _
+ from cinder import objects
+@@ -34,6 +35,7 @@ from cinder.scheduler import driver
+ from cinder.scheduler.host_manager import BackendState
+ from cinder.scheduler import scheduler_options
+ from cinder.scheduler.weights import WeighedHost
++from cinder import service
+ from cinder.volume import volume_utils
+ 
+ CONF = cfg.CONF
+@@ -91,6 +93,24 @@ class FilterScheduler(driver.Scheduler):
+ 
+         self.volume_rpcapi.create_group(context, updated_group)
+ 
++    @staticmethod
++    def _release_worker(context: context.RequestContext,
++                        volume_id: str) -> None:
++        """Hand back the worker entry of a volume that has a backend.
++
++        From the cast on, the create is the volume service's work. An entry
++        that stays with the scheduler until the volume service claims it looks
++        like the work of a dead scheduler to the clean-up of the next one that
++        starts, which would set a volume that only waits in the queue to error.
++        Without a service, the entry is as the API created it.
++        """
++        filters = {'resource_type': 'Volume', 'resource_id': volume_id,
++                   'service_id': service.Service.service_id}
++        try:
++            db.worker_update(context, None, filters=filters, service_id=None)
++        except exception.WorkerNotFound:
++            LOG.debug('No worker entry to hand back for volume %s.', volume_id)
++
+     def schedule_create_volume(self,
+                                context: context.RequestContext,
+                                request_spec: dict,
+@@ -116,6 +136,7 @@ class FilterScheduler(driver.Scheduler):
+         # context is not serializable
+         filter_properties.pop('context', None)
+ 
++        self._release_worker(context, volume_id)
+         self.volume_rpcapi.create_volume(context, updated_volume, request_spec,
+                                          filter_properties,
+                                          allow_reschedule=True)
+diff --git a/cinder/scheduler/manager.py b/cinder/scheduler/manager.py
+index 55d7fba..e9600e2 100644
+--- a/cinder/scheduler/manager.py
++++ b/cinder/scheduler/manager.py
+@@ -71,6 +71,10 @@ QUOTAS = quota.QUOTAS
+ 
+ LOG = logging.getLogger(__name__)
+ 
++# Seconds a create may take beyond scheduler_driver_init_wait_time, before the
++# clean-up after a start takes its worker entry for the work of a dead process.
++LEFTOVER_WORK_GRACE = 60
++
+ 
+ def append_operation_type(name=None):
+     def _decorator(schedule_function):
+@@ -103,6 +107,7 @@ class SchedulerManager(manager.CleanableManager, manager.Manager):
+         self.driver = importutils.import_object(scheduler_driver)
+         super(SchedulerManager, self).__init__(*args, **kwargs)
+         self._startup_delay = True
++        self._leftover_work_until = None
+         self.backup_api = backup_rpcapi.BackupAPI()
+         self.volume_api = volume_rpcapi.VolumeAPI()
+         self.sch_api = scheduler_rpcapi.SchedulerAPI()
+@@ -110,6 +115,26 @@ class SchedulerManager(manager.CleanableManager, manager.Manager):
+         self.rpc_api_version = versionutils.convert_version_to_int(
+             self.RPC_API_VERSION)
+ 
++    def init_host(self, service_id, added_to_cluster=None, **kwargs):
++        # Schedulers are peers that may share a host, and with it the service
++        # id, so an entry found now can be the work of a peer that runs. Only
++        # note the time here: _clean_leftover_work cleans up what is older and
++        # still there once every live peer must be done with it.
++        self.service_id = service_id
++        self._leftover_work_until = timeutils.utcnow()
++
++    @periodic_task.periodic_task
++    def _clean_leftover_work(self, context):
++        until = self._leftover_work_until
++        # A create waits in _wait_for_scheduler with its entry claimed.
++        delay = CONF.scheduler_driver_init_wait_time + LEFTOVER_WORK_GRACE
++        if until is None or not timeutils.is_older_than(until, delay):
++            return
++        self.do_cleanup(context, objects.CleanupRequest(
++            service_id=self.service_id, until=until))
++        # Last, so a clean-up that lost the database runs again.
++        self._leftover_work_until = None
++
+     def init_host_with_rpc(self):
+         ctxt = context.get_admin_context()
+         self.request_service_capabilities(ctxt)
+diff --git a/cinder/tests/unit/scheduler/test_filter_scheduler.py b/cinder/tests/unit/scheduler/test_filter_scheduler.py
+index b30a9b2..772870c 100644
+--- a/cinder/tests/unit/scheduler/test_filter_scheduler.py
++++ b/cinder/tests/unit/scheduler/test_filter_scheduler.py
+@@ -19,13 +19,17 @@ from unittest import mock
+ import ddt
+ 
+ from cinder import context
++from cinder.db import api as db
+ from cinder import exception
+ from cinder import objects
+ from cinder.scheduler import filter_scheduler
+ from cinder.scheduler import host_manager
++from cinder import service
+ from cinder.tests.unit import fake_constants as fake
+ from cinder.tests.unit.scheduler import fakes
+ from cinder.tests.unit.scheduler import test_scheduler
++from cinder.tests.unit import test
++from cinder.tests.unit import utils as tests_utils
+ from cinder.volume import volume_utils
+ 
+ 
+@@ -555,3 +559,70 @@ class FilterSchedulerTestCase(test_scheduler.SchedulerTestCase):
+         self.assertRaises(exception.NoValidBackend, sched.find_retype_backend,
+                           ctx, request_spec, filter_properties={},
+                           migration_policy='on-demand')
++
++
++class FilterSchedulerReleaseWorkerTestCase(test.TestCase):
++    """Test case for the worker entry of a volume that has a backend."""
++
++    MOCK_WORKER = False
++
++    def setUp(self):
++        super(FilterSchedulerReleaseWorkerTestCase, self).setUp()
++        self.flags(scheduler_host_manager='cinder.tests.unit.scheduler.fakes.'
++                   'FakeHostManager')
++        self.driver = filter_scheduler.FilterScheduler()
++        self.context = context.get_admin_context()
++        self.scheduler_id = self._create_service('cinder-scheduler')
++        self.volume_service_id = self._create_service('cinder-volume')
++        self.volume = tests_utils.create_volume(self.context,
++                                                status='creating', host=None)
++        db.worker_create(self.context, status='creating',
++                         resource_type='Volume', resource_id=self.volume.id,
++                         service_id=self.scheduler_id)
++
++    def _create_service(self, binary):
++        return db.service_create(self.context, {'host': 'host1',
++                                                'binary': binary,
++                                                'topic': binary})['id']
++
++    def _schedule(self, service_id):
++        backend = mock.Mock()
++        backend.obj.host = 'host1@lvm#pool'
++        backend.obj.cluster_name = None
++        backend.obj.service = {'availability_zone': 'nova'}
++        owners = []
++
++        def cast(*args, **kwargs):
++            owners.append(self._owner())
++
++        with mock.patch.object(self.driver, '_schedule',
++                               return_value=backend), \
++                mock.patch.object(self.driver, 'volume_rpcapi') as rpcapi, \
++                mock.patch.object(service.Service, 'service_id', service_id):
++            rpcapi.create_volume.side_effect = cast
++            self.driver.schedule_create_volume(
++                self.context, {'volume_id': self.volume.id}, {})
++        self.assertEqual(1, len(owners))
++        return owners[0]
++
++    def _owner(self):
++        return db.worker_get(self.context,
++                             resource_id=self.volume.id).service_id
++
++    def test_worker_is_released_before_the_cast(self):
++        self.assertIsNone(self._schedule(self.scheduler_id))
++
++        volume = objects.Volume.get_by_id(self.context, self.volume.id)
++        with mock.patch.object(service.Service, 'service_id',
++                               self.volume_service_id):
++            volume.set_worker()
++        self.assertEqual(self.volume_service_id, self._owner())
++
++    def test_worker_of_another_service_is_left_alone(self):
++        self.assertEqual(self.scheduler_id,
++                         self._schedule(self.volume_service_id))
++
++    def test_missing_worker_does_not_stop_the_cast(self):
++        db.worker_destroy(self.context, resource_id=self.volume.id)
++        with mock.patch.object(self, '_owner', return_value=None):
++            self.assertIsNone(self._schedule(self.scheduler_id))
+diff --git a/cinder/tests/unit/scheduler/test_scheduler.py b/cinder/tests/unit/scheduler/test_scheduler.py
+index 27968e3..3e2e1aa 100644
+--- a/cinder/tests/unit/scheduler/test_scheduler.py
++++ b/cinder/tests/unit/scheduler/test_scheduler.py
+@@ -18,13 +18,16 @@
+ import collections
+ import copy
+ from datetime import datetime
++from datetime import timedelta
+ from unittest import mock
+ 
+ import ddt
+ from oslo_config import cfg
++from oslo_utils import timeutils
+ 
+ from cinder.common import constants
+ from cinder import context
++from cinder.db import api as db
+ from cinder import exception
+ from cinder.message import message_field
+ from cinder import objects
+@@ -667,6 +670,91 @@ class SchedulerManagerTestCase(test.TestCase):
+         self.assertEqual('test_az', az)
+ 
+ 
++class SchedulerLeftoverWorkTestCase(test.TestCase):
++    """Test case for the clean-up after a scheduler start."""
++
++    MOCK_WORKER = False
++
++    class LostDatabase(Exception):
++        pass
++
++    def setUp(self):
++        super(SchedulerLeftoverWorkTestCase, self).setUp()
++        self.flags(scheduler_driver='cinder.scheduler.driver.Scheduler',
++                   scheduler_host_manager='cinder.tests.unit.scheduler.fakes.'
++                   'FakeHostManager')
++        self.manager = manager.SchedulerManager()
++        self.context = context.get_admin_context()
++        self.service_id = db.service_create(
++            self.context, {'host': 'scheduler',
++                           'binary': constants.SCHEDULER_BINARY,
++                           'topic': constants.SCHEDULER_TOPIC})['id']
++
++    def _create_volume(self):
++        vol = tests_utils.create_volume(self.context, status='creating',
++                                        host=None)
++        db.worker_create(self.context, status='creating',
++                         resource_type='Volume', resource_id=vol.id,
++                         service_id=self.service_id)
++        return vol
++
++    def _run_periodic_task(self, after):
++        now = timeutils.utcnow() + timedelta(seconds=after)
++        with mock.patch.object(timeutils, 'utcnow', return_value=now):
++            self.manager._clean_leftover_work(self.context)
++
++    def _assert_volume(self, vol, status, has_worker):
++        vol.refresh()
++        self.assertEqual(status, vol.status)
++        workers = db.worker_get_all(self.context, resource_id=vol.id)
++        self.assertEqual(has_worker, bool(workers))
++
++    def test_init_host_leaves_the_work_of_a_peer(self):
++        vol = self._create_volume()
++
++        self.manager.init_host(service_id=self.service_id)
++        self._assert_volume(vol, 'creating', True)
++
++        # A peer may hold the create for scheduler_driver_init_wait_time.
++        self._run_periodic_task(CONF.scheduler_driver_init_wait_time + 1)
++        self._assert_volume(vol, 'creating', True)
++
++    def test_leftover_work_is_cleaned_once(self):
++        vol = self._create_volume()
++        self.manager.init_host(service_id=self.service_id)
++        with mock.patch.object(timeutils, 'utcnow',
++                               return_value=timeutils.utcnow() +
++                               timedelta(seconds=1)):
++            later = self._create_volume()
++
++        delay = (CONF.scheduler_driver_init_wait_time +
++                 manager.LEFTOVER_WORK_GRACE)
++        self._run_periodic_task(delay + 10)
++        self._assert_volume(vol, 'error', False)
++        self._assert_volume(later, 'creating', True)
++
++        self._run_periodic_task(10 * delay)
++        self._assert_volume(later, 'creating', True)
++
++    def test_failed_clean_up_runs_again(self):
++        vol = self._create_volume()
++        self.manager.init_host(service_id=self.service_id)
++
++        with mock.patch.object(self.manager, 'do_cleanup',
++                               side_effect=self.LostDatabase):
++            self.assertRaises(self.LostDatabase,
++                              self._run_periodic_task, 3600)
++        self._assert_volume(vol, 'creating', True)
++
++        self._run_periodic_task(3660)
++        self._assert_volume(vol, 'error', False)
++
++    def test_no_clean_up_before_init_host(self):
++        vol = self._create_volume()
++        self._run_periodic_task(3600)
++        self._assert_volume(vol, 'creating', True)
++
++
+ class SchedulerTestCase(test.TestCase):
+     """Test case for base scheduler driver class."""
+ 

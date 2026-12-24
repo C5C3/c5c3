@@ -446,7 +446,14 @@ host = cinder-scheduler
 
 Every scheduler pod renders the same identity however many replicas run.
 Schedulers are peers that hold no state, so a per-pod identity would fill the
-service registry with entries no volume is keyed by.
+service registry with entries no volume is keyed by. Upstream Cinder takes the
+unfinished creates of its own identity for leftovers when it starts and sets
+their volumes to `error`. With a shared identity that hits the creates of a
+running peer, so the image carries source patch
+`leave-live-creates-alone-when-a-scheduler-starts` (see
+[Container images](../ci-cd/container-images.md)). With the patch, a volume whose
+scheduler died reaches `error` two to three minutes after the next scheduler
+start.
 
 ## Config directories and mounts
 
