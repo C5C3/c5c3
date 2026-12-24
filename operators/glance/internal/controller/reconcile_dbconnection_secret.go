@@ -26,10 +26,9 @@ import (
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
 
-// dbTLSMountPath is the in-pod directory where the db-tls Secret (the client
-// TLS keypair) is projected; the ssl_ca/ssl_cert/ssl_key DSN parameters
-// reference files inside this directory so the keypair bytes never enter the
-// operator process. The file names inside it come from database.TLSFilePaths, so
+// dbTLSMountPath is the in-pod directory of the database TLS files. The ssl_* DSN
+// parameters name files inside it, so the key bytes never enter the operator
+// process. The file names inside it come from database.TLSFilePaths, so
 // the DSN paths and the workload mount layout (built by the deployment step in
 // the next commit) stay in lockstep.
 const dbTLSMountPath = "/etc/glance/db-tls/"
@@ -54,7 +53,7 @@ func (r *GlanceReconciler) reconcileDBConnectionSecret(ctx context.Context, chil
 		InstanceName:  glance.Name,
 		Namespace:     glance.Namespace,
 		Database:      &glance.Spec.Database,
-		TLS:           database.DeclaredTLS(&glance.Spec.Database),
+		TLS:           glance.Status.DatabaseTLS,
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &glance.Status.Conditions,
 		Generation:    glance.Generation,

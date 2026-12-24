@@ -36,6 +36,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
@@ -243,6 +244,7 @@ func TestIntegrationGlance_ManagedDatabaseIdlePass(t *testing.T) {
 	mariadb := &mariadbv1alpha1.MariaDB{ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: ns}}
 	g.Expect(c.Create(ctx, mariadb)).To(Succeed())
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, client.ObjectKeyFromObject(mariadb), 1)).To(Succeed())
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns, mariadb.Name))).To(Succeed())
 	g.Expect(c.Create(ctx, integrationS3CredentialsSecret("store", ns))).To(Succeed())
 	g.Expect(c.Create(ctx, integrationBackend("store", ns, "glance", true))).To(Succeed())
 	glance := integrationGlance("glance", ns)

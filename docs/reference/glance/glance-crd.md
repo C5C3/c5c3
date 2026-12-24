@@ -430,7 +430,7 @@ The CronJob renders as:
 | Container command | `glance-manage --config-dir /etc/glance/glance-api.conf.d/ db purge --age_in_days <retentionDays> --max_rows 1000`, with ` && glance-manage --config-dir /etc/glance/glance-api.conf.d/ db purge_images_table --age_in_days <retentionDays> --max_rows 1000` appended when `purgeImagesTable` is true |
 | Container securityContext | `RestrictedSecurityContext()` (PSS Restricted) |
 | Pod `fsGroup` | `42424`, the openstack GID, so that the container can read the db-tls files projected at mode `0400` |
-| Container volumes | The rendered config ConfigMap, plus the db-tls keypair when `spec.database.tls` is enabled |
+| Container volumes | The rendered config ConfigMap, plus the db-tls files when the database connection uses TLS |
 | `ownerReferences` | Points to the Glance CR (controller: true) |
 
 `db purge` sweeps the tasks table and the image child tables in one pass but
@@ -959,21 +959,20 @@ enabled, it rejects a reference without a name, and a `host` database without
 [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
 fields.
 
-A Glance admitted before its operator wrote this default keeps the empty mode.
-The reconciler reads an empty mode as disabled, so its pods connect to the
-database in clear text until the next write of the CR. Every update passes the
-defaulting webhook, which stores `require` and turns TLS on. The workloads that connect to
-the database roll, and their new pods mount both Secrets through the `db-tls`
-volume. A Secret that does not exist holds those pods in `ContainerCreating`.
-A Glance that a ControlPlane manages takes the mode without a write by a person:
-the ControlPlane applies its children on every pass, so the first pass after
-the glance-operator upgrade stores `require`.
-An explicit `mode: disabled` keeps the clear-text connection. Written before
-the upgrade, it survives it; written after the switch, it turns TLS off again.
-For a Glance that a ControlPlane manages, the mode goes into the ControlPlane's
-database block, which the ControlPlane projects onto every service that uses
-it. Downgrading the glance-operator does not turn TLS off, because the stored
-`require` stays.
+The block is optional beside a `clusterRef`. Without it, the operator takes the
+mode `verify-full`, the CA bundle and the client certificate issuer from the
+MariaDB, and it stops at `DatabaseTLSReady=False` while that MariaDB serves no
+TLS. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the
+rules.
+
+An explicit `mode: disabled` keeps the clear-text connection, and is the only
+way to use a MariaDB without TLS. For a Glance that a ControlPlane manages, the
+mode goes into the ControlPlane's database block, which the ControlPlane
+projects onto every service that uses it.
+
+A Glance admitted before its operator wrote the default keeps the empty mode
+until the next write. The reconciler reads an empty mode as `require` beside a
+`clusterRef` and as `disabled` beside a `host`.
 
 The validating webhook checks `spec.errorTracking` with
 `validation.ErrorTracking`, the twin of the schema markers. It rejects an
@@ -1030,6 +1029,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | --- | --- |
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./glance-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
+| `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
 | `endpoint` | The Glance API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after the upgrade completes (or after the first `db sync` on a fresh install) |
 | `targetRelease` | The `spec.openStackRelease` being upgraded to during an active release transition. Set when the upgrade initiates, cleared on completion or abort; empty in steady state |

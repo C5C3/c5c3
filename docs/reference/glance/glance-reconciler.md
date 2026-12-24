@@ -6,7 +6,7 @@ quadrant: operator
 # Glance Reconciler Architecture
 
 The Glance controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with twelve sub-reconcilers. Every step is
+(`internal/common/reconcile`) with thirteen sub-reconcilers. Every step is
 instrumented under the `glance_operator` metrics prefix. The first step to
 return a non-zero result or an error short-circuits the chain. The shared status
 skeleton persists conditions and the requeue on every exit path.
@@ -29,7 +29,7 @@ collectors cover the recurring purge (`glance_operator_db_purge_total`,
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Glance operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, Backends, Config, Database, NetworkPolicy, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and DBPurge. NetworkPolicy opens the new S3 ports before the rollout. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, Backends the backend projection, which Config reads, and Config the name of the ConfigMap, which Database reads. Deployment reads the two digests and the trust bundle and sets status.endpoint. Backends never ends the pass. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-glance-pipeline.svg)
+![The sub-reconciler pipeline of the Glance operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, Backends, Config, Database, NetworkPolicy, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and DBPurge. NetworkPolicy opens the new S3 ports before the rollout. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, Backends the backend projection, which Config reads, and Config the name of the ConfigMap, which Database reads. Deployment reads the two digests and the trust bundle and sets status.endpoint. Backends never ends the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-glance-pipeline.svg)
 
 The figure uses the same pipeline pattern as the Keystone operator: sequential
 steps stop at the first requeue or error, then the parallel group runs all its
@@ -39,6 +39,7 @@ for the shared behavior.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Backends | Aggregates the attached, credential-ready `GlanceBackend`s into the content-hashed backends Secret. Waiting states never short-circuit the pipeline (first-install proceeds; a backend status flip re-enqueues via the watch) | `BackendsReady` |
 | Config | Renders `glance-api.conf` / `glance-api-paste.ini` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap. With `spec.imageCache` set it adds the three `[DEFAULT]` `image_cache_*` keys (the cache directory, the `sqlite` driver, and a pruner threshold at 80% of the volume bound) and injects the `cache` paste filter directly before the root app. An invalid projection keeps the live Deployment's last-good names instead of re-rendering. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
@@ -58,12 +59,13 @@ condition set small.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) when all ten
+The aggregate `Ready` condition is `True` (reason `AllReady`) when all eleven
 sub-conditions are `True`; otherwise it is `False` (`NotAllReady`).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `ConfigError`, `WaitingForTrustBundle` |
+| `DatabaseTLSReady` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
 | `BackendsReady` | `AllBackendsProjected` | `WaitingForBackends`, `NoDefaultBackend` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `DBSyncFailed`, `DBSyncInProgress`, `WaitingForBackends`, `ImageReleaseMismatch`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment`, `ProgressDeadlineExceeded`, `WaitingForBackends` |
@@ -192,18 +194,20 @@ ready, it advances the phase to `Contracting` and requeues so the contract Job
 runs. See the [Glance Upgrade Flow](./glance-upgrade-flow.md) for the phase
 table, condition reasons, events, and abort semantics.
 
-**The database TLS files.** While `spec.database.tls` is enabled, the connection
-string names a CA bundle, a client certificate and a key under
-`/etc/glance/db-tls/`. The `{name}-db-sync` Job and the three phase Jobs mount
-the db-tls keypair read-only at that path, as the API pods do. The files are
-projected at mode 0400, and the Job pods run with `fsGroup: 42424`, the openstack
-GID, so that `glance-manage` can read them. `job.RunJob` re-runs a finished Job
-when the hash of its pod template changes, so every `Glance` runs its idempotent
+**The database TLS files.** While `status.databaseTLS.mode` is not `disabled`,
+the connection string names a CA bundle under `/etc/glance/db-tls/`, and a client
+certificate with its key when the status names one. The `{name}-db-sync` Job and
+the three phase Jobs mount the files read-only at that path, as the API pods do.
+The files are projected at mode 0400, and the Job pods run with `fsGroup: 42424`,
+the openstack GID, so that `glance-manage` can read them. `job.RunJob` re-runs a
+finished Job when the hash of its pod template changes, so every `Glance` runs its idempotent
 `{name}-db-sync` once more after the operator upgrade that adds the `fsGroup`,
 with or without database TLS. `DatabaseReady` is `False` with reason
-`DBSyncInProgress` during that run, and the API pods keep serving. The step does
-not gate on the two Secrets: while one of them is missing, the Job pod waits in
-`ContainerCreating`, as the API pods do.
+`DBSyncInProgress` during that run, and the API pods keep serving. The
+`DatabaseTLS` step ends the pass while the CA bundle or an issued client
+certificate is missing. It does not check a client certificate Secret that the
+block names itself; without that Secret the Job pod waits in
+`ContainerCreating`.
 
 ### Connection cap
 
@@ -338,7 +342,7 @@ pass stops at the gate.
 | Interval | Used by |
 | --- | --- |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling and the wait for the trust bundle (Secrets, DBConnectionSecret; the GlanceBackend controller's credential/projection backstop) |
+| 15s | ESO secret-gate polling and the wait for the trust bundle (Secrets, DBConnectionSecret; the GlanceBackend controller's credential/projection backstop), and every wait of DatabaseTLS |
 | 30s | MariaDB / db-sync / ready-default-backend database wait |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
@@ -399,8 +403,9 @@ fails the operator's start after three attempts, so the operator never starts
 without the watch for a kind its cluster serves at that moment. That setup
 probe answers for CRs without a
 `spec.targetClusterRef`; a CR that names a target cluster has the kind probed
-against that cluster's RESTMapper on every pass. Beyond the owned set it
-watches:
+against that cluster's RESTMapper on every pass. The client `Certificate` of the
+database connection joins the owned set under the same probe, for the
+cert-manager CRD. Beyond the owned set it watches:
 
 - **Secrets**, mapped to the Glance CRs that reference them directly (via the
   `spec.serviceUser.secretRef.name` / `spec.database.secretRef.name` /
@@ -413,7 +418,8 @@ watches:
   predicate. A backend's `CredentialsReady` change wakes the aggregation.
 - **MariaDB** clusters referenced by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for a periodic
-  requeue.
+  requeue. A change of the MariaDB's `spec.tls` runs `DatabaseTLS` again at
+  once.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`
   a Glance can select, so a store-backend outage reflects in `SecretsReady`.
   The operator does not register the cluster-scoped `ClusterSecretStore` watch

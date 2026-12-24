@@ -761,6 +761,7 @@ func TestGlanceJobSetParams_DBTLS(t *testing.T) {
 			g := NewGomegaWithT(t)
 			glance := testGlance()
 			glance.Spec.Database.TLS = tc.tls
+			glance.Status.DatabaseTLS = database.DeclaredTLS(&glance.Spec.Database)
 
 			params := glanceJobSetParams(glance, dbPurgeConfigMapName)
 
@@ -776,76 +777,36 @@ func TestGlanceJobSetParams_DBTLS(t *testing.T) {
 	}
 }
 
-// TestGlanceWorkloads_MountTheDBTLSMaterial guards the db-tls keypair. While
-// database TLS is enabled, the connection string every Glance pod receives names
-// files under /etc/glance/db-tls/, so each pod carries exactly one db-tls volume,
-// its container mounts it read-only there, and the pod runs with the openstack
-// fsGroup the files projected at mode 0400 need. Without a tls block no pod
-// carries it. The phase Jobs come from BuildPhaseJob, so a phase Job added later
-// changes the count here and has to carry the mount.
+// TestGlanceWorkloads_MountTheDBTLSMaterial guards the database TLS files of
+// every pod, with the Jobs of an upgrade from BuildPhaseJob, so a phase Job
+// added later has to carry them too. The Job and CronJob pods carry the
+// keepalive sysctls beside the fsGroup, the API pods do not.
 func TestGlanceWorkloads_MountTheDBTLSMaterial(t *testing.T) {
-	podSpecs := func(o *glancev1alpha1.Glance) map[string]corev1.PodSpec {
-		specs := map[string]corev1.PodSpec{
-			"api":      buildGlanceDeployment(o, testArtifacts(), "", "", nil).Spec.Template.Spec,
-			"db-sync":  database.SyncJob(glanceJobSetParams(o, dbPurgeConfigMapName)).Spec.Template.Spec,
-			"db-purge": dbPurgeCronJob(o, dbPurgeConfigMapName).Spec.JobTemplate.Spec.Template.Spec,
-		}
-		flow := (&GlanceReconciler{}).upgradeFlowParams(context.Background(), nil, o, dbPurgeConfigMapName)
-		for _, phase := range []commonv1.UpgradePhase{
-			commonv1.UpgradePhaseExpanding, commonv1.UpgradePhaseMigrating,
-			commonv1.UpgradePhaseRollingUpdate, commonv1.UpgradePhaseContracting,
-		} {
-			if phaseJob := flow.BuildPhaseJob(phase); phaseJob != nil {
-				spec := phaseJob.Spec.Template.Spec
-				specs[spec.Containers[0].Name] = spec
+	testutil.DatabaseTLSMountGuard(t,
+		testutil.DatabaseTLSMount{EnvVar: database.ConnectionEnvVarName, Volume: "db-tls", Path: "/etc/glance/db-tls/"},
+		func(tls *commonv1.DatabaseTLSStatus) map[string]testutil.PodTemplate {
+			glance := testGlance()
+			glance.Status.DatabaseTLS = tls
+			templates := glancePodTemplates(glance, nil)
+			flow := (&GlanceReconciler{}).upgradeFlowParams(context.Background(), nil, glance, dbPurgeConfigMapName)
+			for _, phase := range []commonv1.UpgradePhase{
+				commonv1.UpgradePhaseExpanding, commonv1.UpgradePhaseMigrating,
+				commonv1.UpgradePhaseRollingUpdate, commonv1.UpgradePhaseContracting,
+			} {
+				if job := flow.BuildPhaseJob(phase); job != nil {
+					templates[job.Spec.Template.Spec.Containers[0].Name] = testutil.PodTemplate{PodTemplateSpec: job.Spec.Template}
+				}
 			}
-		}
-		return specs
-	}
-	volumesNamed := func(spec corev1.PodSpec, name string) int {
-		n := 0
-		for _, v := range spec.Volumes {
-			if v.Name == name {
-				n++
+			for name, template := range templates {
+				want := &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}
+				if name != "api" {
+					want.Sysctls = database.KeepaliveSysctls()
+				}
+				NewGomegaWithT(t).Expect(template.Spec.SecurityContext).To(Equal(want), name)
 			}
-		}
-		return n
-	}
-
-	t.Run("mode verify-full", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-		o := testGlance()
-		o.Spec.Database.TLS = dbTLSSpec("verify-full")
-
-		checked := 0
-		for name, spec := range podSpecs(o) {
-			checked++
-			g.Expect(volumesNamed(spec, "db-tls")).To(Equal(1), name)
-			g.Expect(spec.Containers).To(HaveLen(1), name)
-			g.Expect(spec.Containers[0].VolumeMounts).To(ContainElement(corev1.VolumeMount{
-				Name: "db-tls", MountPath: "/etc/glance/db-tls/", ReadOnly: true,
-			}), name)
-			// The Job and CronJob pods carry the keepalive sysctls beside the fsGroup,
-			// the API pods do not.
-			wantContext := &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}
-			if name != "api" {
-				wantContext.Sysctls = database.KeepaliveSysctls()
-			}
-			g.Expect(spec.SecurityContext).To(Equal(wantContext), name)
-		}
-		g.Expect(checked).To(Equal(6), "api, db-sync, db-expand, db-migrate, db-contract and db-purge")
-	})
-
-	t.Run("no tls block", func(t *testing.T) {
-		g := NewGomegaWithT(t)
-
-		specs := podSpecs(testGlance())
-		g.Expect(specs).To(HaveLen(6))
-		for name, spec := range specs {
-			g.Expect(volumesNamed(spec, "db-tls")).To(BeZero(), name)
-			g.Expect(spec.Containers[0].VolumeMounts).NotTo(ContainElement(HaveField("Name", "db-tls")), name)
-		}
-	})
+			return templates
+		},
+		"api", "db-sync", "db-expand", "db-migrate", "db-contract", "db-purge")
 }
 
 // TestReconcileDatabase_SyncJobProjectsDBTLSMaterial pins that the db-sync Job
@@ -856,6 +817,7 @@ func TestReconcileDatabase_SyncJobProjectsDBTLSMaterial(t *testing.T) {
 	g := NewGomegaWithT(t)
 	glance := testGlance()
 	glance.Spec.Database.TLS = dbTLSSpec("verify-full")
+	glance.Status.DatabaseTLS = database.DeclaredTLS(&glance.Spec.Database)
 	r := newGlanceTestReconciler(glance)
 
 	_, err := r.reconcileDatabase(context.Background(), r.Client, glance, "test-glance-config-abc")
