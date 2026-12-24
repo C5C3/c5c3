@@ -179,6 +179,16 @@ type ControlPlaneSpec struct {
 	// +optional
 	GlobalExtraConfig map[string]map[string]string `json:"globalExtraConfig,omitempty"`
 
+	// ErrorTracking sends the errors of the Keystone service to a
+	// Sentry-compatible backend. It is the shared setting, and
+	// services.keystone.errorTracking overrides it field by field. No other
+	// service takes it. The Secret dsnSecretRef names is read in the
+	// ControlPlane's own namespace on the management cluster, wherever Keystone
+	// runs. When nil, Keystone gets a setting only if its override names a DSN
+	// Secret. Legal but inert in External mode, as globalExtraConfig is.
+	// +optional
+	ErrorTracking *commonv1.ErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// KORC configures the K-ORC (OpenStack Resource Controller) integration used
 	// to bootstrap and rotate the admin application credential and any declared
 	// bootstrap resources. Optional in the schema: the defaulting webhook
@@ -493,6 +503,7 @@ type ServicesSpec struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || has(self.adoption) || !has(self.namespace)",message="services.keystone.namespace is forbidden when services.keystone.mode is External unless services.keystone.adoption is set"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.databaseCredentialsMode)",message="services.keystone.databaseCredentialsMode is forbidden when services.keystone.mode is External"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.extraConfig)",message="services.keystone.extraConfig is forbidden when services.keystone.mode is External"
+// +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.errorTracking)",message="services.keystone.errorTracking is forbidden when services.keystone.mode is External"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || has(self.adoption) || !has(self.targetClusterRef)",message="services.keystone.targetClusterRef is forbidden when services.keystone.mode is External unless services.keystone.adoption is set"
 // +kubebuilder:validation:XValidation:rule="!(has(self.mode) && self.mode == 'External') || !has(self.caBundleSecretRef)",message="services.keystone.caBundleSecretRef is forbidden when services.keystone.mode is External"
 //
@@ -551,6 +562,13 @@ type ServiceKeystoneSpec struct {
 	// enforced): no Keystone workload is deployed, so there is no config to render.
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
+
+	// ErrorTracking overrides spec.errorTracking for the Keystone service, field
+	// by field, and the merged result is projected onto the Keystone child's
+	// spec.errorTracking. Forbidden in External mode (CEL + webhook enforced): no
+	// Keystone workload is deployed, so no process reports errors.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
 
 	// RotationInterval optionally overrides the Fernet key rotation interval the
 	// reconciler derives for the projected Keystone CR. When nil the reconciler
@@ -718,6 +736,51 @@ type ServiceKeystoneSpec struct {
 	// cluster. dedicatedBackingServices is forbidden with adoption.
 	// +optional
 	Adoption *KeystoneAdoptionSpec `json:"adoption,omitempty"`
+}
+
+// ServiceErrorTrackingSpec overrides spec.errorTracking for one service. The two
+// blocks are merged field by field (EffectiveErrorTracking). An override that
+// leaves no DSN, because neither block names a Secret, is admitted and has no
+// effect.
+//
+// The markers on Environment and IgnoreLoggers are a copy of the ones on
+// commonv1.ErrorTrackingSpec: that type requires dsnSecretRef, which is optional
+// here, so it cannot be embedded.
+//
+// The rule rejects a setting beside the switch that discards it. Without it,
+// enabled: false would silently drop the DSN Secret a user names in the same
+// block.
+// +kubebuilder:validation:XValidation:rule="!has(self.enabled) || self.enabled || (!has(self.dsnSecretRef) && !has(self.environment) && !has(self.ignoreLoggers))",message="dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false"
+type ServiceErrorTrackingSpec struct {
+	// Enabled switches error tracking off for the service when false, whatever
+	// spec.errorTracking says. When nil or true the merge of the two blocks
+	// decides: true alone names no DSN and so switches nothing on.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// DSNSecretRef names the Secret that holds the DSN of this service, in the
+	// ControlPlane's own namespace on the management cluster. When set it
+	// replaces the whole reference of spec.errorTracking: the shared key is not
+	// inherited, and an empty key is read as "dsn". When nil the service uses the
+	// shared reference.
+	// +optional
+	DSNSecretRef *commonv1.SecretRefSpec `json:"dsnSecretRef,omitempty"`
+
+	// Environment is the environment of every event of this service: 1 to 64
+	// characters without whitespace and "/". When set it replaces the
+	// environment of spec.errorTracking; when empty the service inherits it.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^[^\s/]{1,64}$`
+	Environment string `json:"environment,omitempty"`
+
+	// IgnoreLoggers lists logger names or fnmatch patterns whose records are not
+	// sent, beside the entries of spec.errorTracking. The lists are united: the
+	// service adds entries and cannot remove a shared one. The united list holds
+	// at most 64 entries, which the validating webhook enforces.
+	// +optional
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_.*?\[\]!-]{1,255}$`
+	IgnoreLoggers []string `json:"ignoreLoggers,omitempty"`
 }
 
 // ServiceNamespaceLifecycle selects who owns the lifecycle of a service's

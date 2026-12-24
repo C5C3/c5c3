@@ -121,6 +121,55 @@ spec:
                     - name
                     type: object
                 type: object
+              errorTracking:
+                description: |-
+                  ErrorTracking sends the errors of the Keystone service to a
+                  Sentry-compatible backend. It is the shared setting, and
+                  services.keystone.errorTracking overrides it field by field. No other
+                  service takes it. The Secret dsnSecretRef names is read in the
+                  ControlPlane's own namespace on the management cluster, wherever Keystone
+                  runs. When nil, Keystone gets a setting only if its override names a DSN
+                  Secret. Legal but inert in External mode, as globalExtraConfig is.
+                properties:
+                  dsnSecretRef:
+                    description: DSNSecretRef names the Secret that holds the DSN.
+                      Key defaults to "dsn".
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        description: |-
+                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                          database.secretRef / messaging / TLS cert refs and the c5c3
+                          passwordSecretRef — so an empty name no longer slips through "required".
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  environment:
+                    description: |-
+                      Environment is the environment of every event: 1 to 64 characters without
+                      whitespace and "/". When omitted, the SDK sends its default, "production".
+                    pattern: ^[^\s/]{1,64}$
+                    type: string
+                  ignoreLoggers:
+                    description: |-
+                      IgnoreLoggers lists logger names whose records of level ERROR and above
+                      are not sent. An entry is a name or an fnmatch pattern and is matched
+                      against the full logger name, case included: "keystone.common" covers
+                      that logger alone, "keystone.common.*" covers its children.
+                    items:
+                      pattern: ^[A-Za-z0-9_.*?\[\]!-]{1,255}$
+                      type: string
+                    maxItems: 64
+                    type: array
+                required:
+                - dsnSecretRef
+                type: object
               globalExtraConfig:
                 additionalProperties:
                   additionalProperties:
@@ -4617,6 +4666,66 @@ spec:
                         - message: dedicatedBackingServices must declare at least
                             one backing-service class (database, cache)
                           rule: has(self.database) || has(self.cache)
+                      errorTracking:
+                        description: |-
+                          ErrorTracking overrides spec.errorTracking for the Keystone service, field
+                          by field, and the merged result is projected onto the Keystone child's
+                          spec.errorTracking. Forbidden in External mode (CEL + webhook enforced): no
+                          Keystone workload is deployed, so no process reports errors.
+                        properties:
+                          dsnSecretRef:
+                            description: |-
+                              DSNSecretRef names the Secret that holds the DSN of this service, in the
+                              ControlPlane's own namespace on the management cluster. When set it
+                              replaces the whole reference of spec.errorTracking: the shared key is not
+                              inherited, and an empty key is read as "dsn". When nil the service uses the
+                              shared reference.
+                            properties:
+                              key:
+                                type: string
+                              name:
+                                description: |-
+                                  Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                                  subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                                  fixes every consumer at once — a service operator adminPasswordSecretRef /
+                                  database.secretRef / messaging / TLS cert refs and the c5c3
+                                  passwordSecretRef — so an empty name no longer slips through "required".
+                                minLength: 1
+                                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          enabled:
+                            description: |-
+                              Enabled switches error tracking off for the service when false, whatever
+                              spec.errorTracking says. When nil or true the merge of the two blocks
+                              decides: true alone names no DSN and so switches nothing on.
+                            type: boolean
+                          environment:
+                            description: |-
+                              Environment is the environment of every event of this service: 1 to 64
+                              characters without whitespace and "/". When set it replaces the
+                              environment of spec.errorTracking; when empty the service inherits it.
+                            pattern: ^[^\s/]{1,64}$
+                            type: string
+                          ignoreLoggers:
+                            description: |-
+                              IgnoreLoggers lists logger names or fnmatch patterns whose records are not
+                              sent, beside the entries of spec.errorTracking. The lists are united: the
+                              service adds entries and cannot remove a shared one. The united list holds
+                              at most 64 entries, which the validating webhook enforces.
+                            items:
+                              pattern: ^[A-Za-z0-9_.*?\[\]!-]{1,255}$
+                              type: string
+                            maxItems: 64
+                            type: array
+                        type: object
+                        x-kubernetes-validations:
+                        - message: dsnSecretRef, environment and ignoreLoggers must
+                            not be set when errorTracking.enabled is false
+                          rule: '!has(self.enabled) || self.enabled || (!has(self.dsnSecretRef)
+                            && !has(self.environment) && !has(self.ignoreLoggers))'
                       external:
                         description: |-
                           External carries the connection parameters for an externally-operated
@@ -5115,6 +5224,9 @@ spec:
                     - message: services.keystone.extraConfig is forbidden when services.keystone.mode
                         is External
                       rule: '!(has(self.mode) && self.mode == ''External'') || !has(self.extraConfig)'
+                    - message: services.keystone.errorTracking is forbidden when services.keystone.mode
+                        is External
+                      rule: '!(has(self.mode) && self.mode == ''External'') || !has(self.errorTracking)'
                     - message: services.keystone.targetClusterRef is forbidden when
                         services.keystone.mode is External unless services.keystone.adoption
                         is set
