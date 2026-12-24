@@ -1943,9 +1943,11 @@ reads the Keystone child and mirrors its `spec.adoption.keyRotation` into
      `deletionPolicy: None`;
    - once it is Ready the ExternalSecret is applied, and once the Secret it
      syncs holds the user's password the PushSecret is deleted and
-     `status.adoption.adminPasswordInOpenBao` is set. The PushSecret is never
-     created while the ExternalSecret exists, so a later change in OpenBao is
-     not overwritten;
+     `status.adoption.adminPasswordInOpenBao` is set. The pass that sets it
+     requeues after `adoptionPollInterval`, and in the next one
+     `reconcileKeystone` points the child at the operator's Secret. The
+     PushSecret is never created while the ExternalSecret exists, so a later
+     change in OpenBao is not overwritten;
    - for a placed adoption an ExternalSecret of that name without the marks of
      this ControlPlane stops the takeover, and the message asks to delete it.
 5. The condition turns `True/KeyRotationReleased`. When the admin identity is
@@ -1966,7 +1968,7 @@ reads the Keystone child and mirrors its `spec.adoption.keyRotation` into
 | `True` | `KeyRotationPaused` | "The adopted Keystone {name} serves with the imported keys frozen; set services.keystone.adoption.keyRotation to Released once the existing Keystone no longer serves" | — |
 | `False` | `WaitingForExistingKeystoneToStop` | The stop check is running, failed (naming the backends that accept connections and the Job), or passed and the child does not carry `Released` yet | 10s; 30s after a failed check |
 | `False` | `AdminPasswordTakeoverInProgress` | Names the missing user Secret, the two copies that differ, the PushSecret and its Ready message, the ExternalSecret it waits for, or the foreign ExternalSecret at a placement | 10s |
-| `True` | `KeyRotationReleased` | "The adopted Keystone {name} rotates its keys and reads its admin password from OpenBao at {path}", or the skip message for another admin identity | — |
+| `True` | `KeyRotationReleased` | "The adopted Keystone {name} rotates its keys and reads its admin password from OpenBao at {path}", or the skip message for another admin identity | 10s once, from the pass that sets `status.adoption.adminPasswordInOpenBao` |
 
 **Recovery from a lost status.** Every stage is derived from the cluster: the
 child's `spec.adoption.keyRotation` records the release, which cannot be

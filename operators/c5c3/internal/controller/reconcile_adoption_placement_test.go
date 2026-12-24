@@ -711,7 +711,8 @@ func TestReconcileAdoption_PlacedAdminPasswordTakeover(t *testing.T) {
 
 			g.Expect(e.site().Create(t.Context(),
 				adoptionSecret(cp, adminPasswordSecretName(cp), map[string]string{"password": "admin-pw"}))).To(Succeed())
-			g.Expect(e.passes(t, 1)).To(BeZero())
+			g.Expect(e.passes(t, 1)).To(Equal(adoptionPollInterval),
+				"the pass that sets the flag asks for the one that moves the child to the operator's Secret")
 			g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
 			g.Expect(pushSecretExists(t, e.site(), cp)).To(BeFalse())
 		})

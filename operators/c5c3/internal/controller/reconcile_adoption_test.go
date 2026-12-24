@@ -1087,7 +1087,8 @@ func TestReconcileAdoption_AdminPasswordTakeover(t *testing.T) {
 
 	synced.Data["password"] = []byte("kolla-admin-password")
 	g.Expect(c.Update(context.Background(), synced)).To(Succeed())
-	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval),
+		"the pass that sets the flag asks for the one that moves the child to the operator's Secret")
 	cond = adoptionCondition(t, cp)
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(cond.Reason).To(Equal(c5c3v1alpha1.AdoptionReasonKeyRotationReleased))
@@ -1146,7 +1147,8 @@ func TestReconcileAdoption_NoPushSecretOnceTheExternalSecretExists(t *testing.T)
 	g.Expect(c.Get(context.Background(), client.ObjectKeyFromObject(es), es)).To(Succeed())
 	es.Status.Conditions = []esov1.ExternalSecretStatusCondition{{Type: esov1.ExternalSecretReady, Status: corev1.ConditionTrue}}
 	g.Expect(c.Status().Update(context.Background(), es)).To(Succeed())
-	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(BeZero())
+	g.Expect(reconcileAdoptionOnce(t, r, cp)).To(Equal(adoptionPollInterval),
+		"the pass that restores the flag asks for the one that moves the child to the operator's Secret")
 	g.Expect(adoptionCondition(t, cp).Reason).To(Equal(c5c3v1alpha1.AdoptionReasonKeyRotationReleased))
 	g.Expect(cp.Status.Adoption.AdminPasswordInOpenBao).To(BeTrue())
 	g.Expect(pushSecretExists(t, c, cp)).To(BeFalse())

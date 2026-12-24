@@ -878,13 +878,14 @@ func (r *ControlPlaneReconciler) reconcileAdoptedKeystone(ctx context.Context, c
 				keystoneName(cp), cp.Spec.KORC.AdminCredential.PasswordSecretRef.Name, skip))
 		return ctrl.Result{}, nil
 	}
-	if res, done, err := r.reconcileAdminPasswordTakeover(ctx, cp, site); err != nil || !done {
+	res, done, err := r.reconcileAdminPasswordTakeover(ctx, cp, site)
+	if err != nil || !done {
 		return res, err
 	}
 	setAdoptionCondition(cp, metav1.ConditionTrue, c5c3v1alpha1.AdoptionReasonKeyRotationReleased,
 		fmt.Sprintf("The adopted Keystone %s rotates its keys and reads its admin password from OpenBao at %s",
 			keystoneName(cp), adminPasswordRemoteKeyFor(cp)))
-	return ctrl.Result{}, nil
+	return res, nil
 }
 
 // adminPasswordTakeoverSkip returns why the admin password of an adopted
@@ -949,9 +950,10 @@ func adminTakeoverPushSecret(cp *c5c3v1alpha1.ControlPlane) *esov1alpha1.PushSec
 //     placement an ExternalSecret that somebody else created proves no push, and
 //     the takeover waits until it is deleted.
 //  2. Once the ExternalSecret is Ready and its Secret holds the user's
-//     password, the PushSecret is deleted and the flag is set.
-//     reconcileAdminPassword then follows the OpenBao path and the Keystone
-//     child reads the operator's Secret.
+//     password, the PushSecret is deleted and the flag is set. The pass that
+//     sets it requeues after adoptionPollInterval: in the next one
+//     reconcileAdminPassword follows the OpenBao path and the Keystone child
+//     reads the operator's Secret.
 //
 // All four objects live at site, beside the Keystone.
 func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, site adoptionSite,
@@ -1038,7 +1040,12 @@ func (r *ControlPlaneReconciler) reconcileAdminPasswordTakeover(ctx context.Cont
 		}
 	}
 	cp.Status.Adoption.AdminPasswordInOpenBao = true
-	return ctrl.Result{}, true, nil
+	// reconcileKeystone ran before this step and projected the user's Secret
+	// once more. Only the next pass points the child at the operator's Secret,
+	// and no event announces it: the status write that sets the flag does not
+	// wake the ControlPlane, and neither does the delete of a takeover
+	// PushSecret in a service namespace on the management cluster.
+	return ctrl.Result{RequeueAfter: adoptionPollInterval}, true, nil
 }
 
 // pushSecretMessage returns the message of ps's Ready condition, or a note
