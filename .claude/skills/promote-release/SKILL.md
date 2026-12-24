@@ -22,11 +22,12 @@ gh workflow run ci.yaml --repo C5C3/c5c3 --ref release/0.1 \
 
 The series may contain later commits. CI checks the RC belongs to the series,
 checks out its exact commit and verifies it is the highest RC for the stable
-version. It verifies the asset digests, checksums, lock and signed component
-pins before tagging that commit as stable.
+version. It verifies the asset digests, checksums, lock, signed component
+pins and the Cosign signature on `sboms.tar.gz` at that commit. An unsigned
+candidate requires a new signed RC and another validation run.
 
 After publication, confirm the stable tag resolves to the approved commit
-and the GitHub Release links to the tested RC. Compare the six asset names
+and the GitHub Release links to the tested RC. Compare all asset names
 and digests, for example with `RC_TAG` and `STABLE_TAG` set:
 
 ```bash
@@ -37,8 +38,8 @@ diff -u "$RC_TAG.assets" "$STABLE_TAG.assets"
 ```
 
 Expect `components.lock.json`, `release-manifest.json`, `install.yaml`,
-`COMPONENTS.md`, `RELEASE_NOTES.md`, and `SHA256SUMS` from the RC,
-each with the same digest. Each selected component retains its
-version, digest and original source revision. For an interrupted upload,
+`COMPONENTS.md`, `RELEASE_NOTES.md`, `SHA256SUMS`, `sboms.tar.gz` and
+`sboms.tar.gz.sigstore.json` from the RC, each with the same digest.
+Each component keeps its version, digest and source revision. For an interrupted upload,
 rerun the failed jobs of the original run to reuse its saved plan. Return
 the stable release URL together with the verified RC tag and SHA.

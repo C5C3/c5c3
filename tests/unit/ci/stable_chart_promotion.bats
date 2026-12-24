@@ -88,6 +88,27 @@ PY
     "$(yq -r '.jobs.github-release.needs | join(",")' "$CI_YAML")"
 }
 
+@test "candidates verify Syft before scanning and reuse signed SBOMs on retry" {
+  python3 - "$CI_YAML" <<'PY'
+import json, subprocess, sys
+steps = json.loads(subprocess.check_output(["yq", "-o=json", ".jobs.github-release.steps", sys.argv[1]]))
+restore = next(s for s in steps if s.get("with", {}).get("pattern") == "candidate-sboms")
+syft = next(s for s in steps if s.get("id") == "syft")
+prepare = next(s for s in steps if "ci-distribution-assets.py" in s.get("run", ""))
+save = next(s for s in steps if s.get("with", {}).get("name") == "candidate-sboms")
+publish = next(s for s in steps if "publish.mjs" in s.get("run", ""))
+assert steps.index(restore) < steps.index(syft) < steps.index(prepare) < steps.index(save) < steps.index(publish)
+assert restore["if"] == "inputs.distribution == 'candidate' && github.run_attempt > 1"
+assert restore["with"]["path"] == "assets" and restore["with"]["merge-multiple"]
+assert restore["with"]["digest-mismatch"] == "error"
+assert syft["if"] == "inputs.distribution == 'candidate' && hashFiles('assets/sboms.tar.gz') == ''"
+assert syft["run"].index("sha256sum --check --strict") < syft["run"].index("tar -xzf syft.tar.gz")
+assert save["if"] == "steps.syft.outcome == 'success'"
+assert save["with"]["path"].splitlines() == ["assets/sboms.tar.gz", "assets/sboms.tar.gz.sigstore.json"]
+assert publish["run"].index("test -s assets/sboms.tar.gz.sigstore.json") < publish["run"].index("publish.mjs")
+PY
+}
+
 @test "operator images use the full SHA tag and publish latest on the default branch" {
   assert_eq "operator image tags" $'type=sha,format=long\ntype=raw,value=latest,enable={{is_default_branch}}' \
     "$(yq -r '.jobs.merge-operator-images.steps[] | select(.id == "meta") | .with.tags' "$CI_YAML")"
