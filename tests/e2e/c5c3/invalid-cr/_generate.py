@@ -54,6 +54,7 @@ LICENSE_HEADER = """\
 #   {region}              the spec.region line (indent 2) or ""
 #   {region_description}  the spec.regionDescription line (indent 2) or ""
 #   {global_extra_config} the spec.globalExtraConfig block (indent 2) or ""
+#   {error_tracking}      the spec.errorTracking block (indent 2) or ""
 #   {infrastructure}      the whole spec.infrastructure block (indent 2) or ""
 #   {keystone}            the spec.services.keystone body (indent 6) or "" for nil
 #   {horizon}             the spec.services.horizon entry (indent 4) or ""
@@ -102,7 +103,7 @@ metadata:
   name: {name}
 spec:
   openStackRelease: "{release}"
-{image_pull_policy}{region}{region_description}{global_extra_config}{infrastructure}  services:
+{image_pull_policy}{region}{region_description}{global_extra_config}{error_tracking}{infrastructure}  services:
     keystone:
 {keystone}{horizon}{glance}{placement}{barbican}{neutron}{cinder}{nova}{sizing}{certificate_authority}{namespace_assignments}  korc:
     adminCredential:
@@ -135,6 +136,10 @@ MANAGED_INFRA = (
     "      servers:\n"
     "      - mc:11211\n"
 )
+
+# A valid spec.errorTracking block (indent 2, trailing newline), with the one
+# required field. The errorTracking fixtures append the field they mutate.
+VALID_ERROR_TRACKING = "  errorTracking:\n    dsnSecretRef:\n      name: sentry-dsn\n"
 
 # MANAGED_INFRA plus a brownfield messaging block (indent 2, trailing newline).
 # The transition-wave-G base declares the bus brownfield so the persisting base
@@ -430,6 +435,8 @@ class Fixture:
     region_description: str = ""
     # The spec.globalExtraConfig block (indent 2, trailing newline) or "".
     global_extra_config: str = ""
+    # The spec.errorTracking block (indent 2, trailing newline) or "".
+    error_tracking: str = ""
     # The spec.korc.serviceRegistrations block (indent 4, trailing newline) or "".
     service_registrations: str = ""
     # The spec.namespaceAssignments block (indent 2, trailing newline) or "".
@@ -445,6 +452,7 @@ class Fixture:
             region=self.region,
             region_description=self.region_description,
             global_extra_config=self.global_extra_config,
+            error_tracking=self.error_tracking,
             infrastructure=self.infrastructure,
             keystone=self.keystone,
             horizon=self.horizon,
@@ -4258,6 +4266,109 @@ FIXTURES: tuple[Fixture, ...] = (
             + "      servicePlugins:\n"
             + "      - name: ovn-bgp\n"
         ),
+    ),
+    # --- error tracking (spec.errorTracking and the services.keystone override) ---
+    Fixture(
+        filename="215-errortracking-environment-invalid.yaml",
+        comment=(
+            "spec.errorTracking.environment with a slash. Rejected by the CRD pattern on the\n"
+            "embedded commonv1.ErrorTrackingSpec (schema)."
+        ),
+        name="cp-errortracking-environment",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        error_tracking=VALID_ERROR_TRACKING + "    environment: prod/eu\n",
+    ),
+    Fixture(
+        filename="216-keystone-errortracking-disabled-with-dsn.yaml",
+        comment=(
+            "services.keystone.errorTracking with enabled: false beside a dsnSecretRef, which\n"
+            "the switch would discard. Rejected by the CEL rule on ServiceErrorTrackingSpec."
+        ),
+        name="cp-keystone-errortracking-disabled",
+        keystone=(
+            "      mode: Managed\n"
+            "      errorTracking:\n"
+            "        enabled: false\n"
+            "        dsnSecretRef:\n"
+            "          name: identity-dsn\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="217-external-with-keystone-errortracking.yaml",
+        comment=(
+            "services.keystone.errorTracking in External mode, where no Keystone workload\n"
+            "reports errors. Rejected by the CEL rule on ServiceKeystoneSpec."
+        ),
+        name="cp-external-keystone-errortracking",
+        keystone=VALID_EXTERNAL_KEYSTONE + "      errorTracking:\n        environment: identity\n",
+    ),
+    Fixture(
+        filename="218-keystone-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Keystone child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-keystone-errortracking-merged",
+        keystone=(
+            "      mode: Managed\n"
+            "      errorTracking:\n"
+            "        ignoreLoggers:\n"
+            + "".join(f"        - identity{i}\n" for i in range(40))
+        ),
+        infrastructure=MANAGED_INFRA,
+        error_tracking=(
+            VALID_ERROR_TRACKING
+            + "    ignoreLoggers:\n"
+            + "".join(f"    - shared{i}\n" for i in range(40))
+        ),
+    ),
+    Fixture(
+        filename="219-keystone-errortracking-environment-invalid.yaml",
+        comment=(
+            "services.keystone.errorTracking.environment with a slash. Rejected by the CRD\n"
+            "pattern on ServiceErrorTrackingSpec (schema)."
+        ),
+        name="cp-keystone-errortracking-environment",
+        keystone=(
+            "      mode: Managed\n"
+            "      errorTracking:\n"
+            "        environment: prod/eu\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="220-keystone-errortracking-ignorelogger-invalid.yaml",
+        comment=(
+            "A services.keystone.errorTracking.ignoreLoggers entry with a comma, the separator\n"
+            "of the environment variable the entries reach the container in. Rejected by the\n"
+            "CRD items pattern on ServiceErrorTrackingSpec (schema)."
+        ),
+        name="cp-keystone-errortracking-logger",
+        keystone=(
+            "      mode: Managed\n"
+            "      errorTracking:\n"
+            "        ignoreLoggers:\n"
+            "        - keystone,oslo\n"
+        ),
+        infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="221-keystone-errortracking-ignoreloggers-too-many.yaml",
+        comment=(
+            "A services.keystone.errorTracking.ignoreLoggers list of 65 entries. Rejected by\n"
+            "the MaxItems marker on ServiceErrorTrackingSpec (schema)."
+        ),
+        name="cp-keystone-errortracking-too-many",
+        keystone=(
+            "      mode: Managed\n"
+            "      errorTracking:\n"
+            "        ignoreLoggers:\n"
+            + "".join(f"        - identity{i}\n" for i in range(65))
+        ),
+        infrastructure=MANAGED_INFRA,
     ),
 )
 
