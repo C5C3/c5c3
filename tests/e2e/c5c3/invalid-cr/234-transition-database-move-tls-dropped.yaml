@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# UPDATE declaring a database move without source.tls from a database with tls
+# enabled is rejected by the webhook: the move would read the database in clear
+# text.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-transition-l
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      clusterRef:
+        name: takeover-mariadb
+      host: null
+      tls: null
+      database: openstack
+      secretRef:
+        name: db-creds
+      replicas: 1
+      storageSize: 512Mi
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+  services:
+    keystone:
+      mode: Managed
+      external: null
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        databaseMove:
+          method: Replication
+          source:
+            host: db.example.com
+            secretRef:
+              name: db-creds
+            adminSecretRef:
+              name: db-admin
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

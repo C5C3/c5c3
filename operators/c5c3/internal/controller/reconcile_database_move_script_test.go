@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	builderpki "github.com/mariadb-operator/mariadb-operator/v26/pkg/builder/pki"
 	. "github.com/onsi/gomega"
 )
 
@@ -230,7 +231,19 @@ func moveScriptEnv(method string) map[string]string {
 		"TARGET_HOST":           "takeover-mariadb-0.takeover-mariadb-internal.default.svc",
 		"TARGET_REPLICAS":       "3",
 		"TARGET_ROOT_PASSWORD":  moveRootPassword,
+		"TARGET_CA":             databaseMoveTargetTLSMountPath + "ca.crt",
 	}
+}
+
+// withSourceTLS adds the TLS files of the source to env: the CA, and the client
+// key pair with clientCert.
+func withSourceTLS(env map[string]string, clientCert bool) map[string]string {
+	env["SOURCE_CA"] = databaseMoveSourceTLSMountPath + "ca.crt"
+	if clientCert {
+		env["SOURCE_CERT"] = databaseMoveSourceTLSMountPath + "tls.crt"
+		env["SOURCE_KEY"] = databaseMoveSourceTLSMountPath + "tls.key"
+	}
+	return env
 }
 
 // healthyMoveSource returns the fixtures of a source node that passes every
@@ -318,14 +331,25 @@ func runMoveScript(t *testing.T, script string, env map[string]string, fixtures 
 			g.Expect(f[0]).To(HaveSuffix(".takeover-mariadb-internal.default.svc"), "root is used on the target only")
 		}
 	}
-	// Every client of the source turns TLS off, every client of the target
-	// keeps it on without the fingerprint check.
+	// Every client verifies its server when the run has a CA for it, and turns TLS
+	// off otherwise.
+	sourceFlags, targetFlags := "--skip-ssl -h ", "--skip-ssl -h "
+	if env["TARGET_CA"] != "" {
+		targetFlags = "--ssl-ca=/etc/c5c3/target-db-tls/ca.crt --ssl-verify-server-cert -h "
+	}
+	if env["SOURCE_CA"] != "" {
+		sourceFlags = "--ssl-ca=/etc/c5c3/source-db-tls/ca.crt --ssl-verify-server-cert -h "
+	}
+	if env["SOURCE_CERT"] != "" {
+		sourceFlags = "--ssl-ca=/etc/c5c3/source-db-tls/ca.crt --ssl-verify-server-cert " +
+			"--ssl-cert=/etc/c5c3/source-db-tls/tls.crt --ssl-key=/etc/c5c3/source-db-tls/tls.key -h "
+	}
 	for line := range strings.Lines(res.argv) {
 		switch {
 		case strings.Contains(line, "-h db"):
-			g.Expect(line).To(HavePrefix("--skip-ssl -h "), "a source client without --skip-ssl: %s", line)
+			g.Expect(line).To(HavePrefix(sourceFlags), "a client of the source: %s", line)
 		case strings.Contains(line, "-h takeover-mariadb"):
-			g.Expect(line).To(HavePrefix("--skip-ssl-verify-server-cert -h "), line)
+			g.Expect(line).To(HavePrefix(targetFlags), "a client of the target: %s", line)
 		default:
 			t.Fatalf("a client of an unknown host: %s", line)
 		}
@@ -344,17 +368,58 @@ func failLines(output string) []string {
 	return lines
 }
 
+// moveScripts holds every script of a move by its step.
+var moveScripts = map[string]string{
+	databaseMoveStepPrereq:        databaseMovePrereqScript,
+	databaseMoveStepSeed:          databaseMoveSeedScript,
+	databaseMoveStepChannelCheck:  databaseMoveChannelCheckScript,
+	databaseMoveStepFreeze:        databaseMoveFreezeScript,
+	databaseMoveStepCatchup:       databaseMoveCatchupScript,
+	databaseMoveStepUnfreeze:      databaseMoveUnfreezeScript,
+	databaseMoveStepChannelRemove: databaseMoveChannelRemoveScript,
+}
+
+// TestDatabaseMoveScripts_VerifyTheServers runs every script against a source
+// without TLS, one with a CA and one that also asks for a client certificate.
+// runMoveScript checks the TLS flags of each client the script starts. No client
+// carries a flag that turns the verification of a server with TLS off.
+func TestDatabaseMoveScripts_VerifyTheServers(t *testing.T) {
+	g := NewGomegaWithT(t)
+	g.Expect(moveScripts).To(HaveLen(len(databaseMoveSteps)))
+	fixtures := map[string]map[string]string{
+		"db.brownfield": healthyMoveSource(),
+		"takeover-mariadb-0.takeover-mariadb-internal.default.svc": {"gtid-wait": "0\n"},
+	}
+	fixtures["db.brownfield"]["keystone-write.fail"] = "ERROR 1142 (42000): DELETE command denied\n"
+	fixtures["db.brownfield"]["processlist"] = "7\tSleep\t0\n"
+	fixtures["db.brownfield"]["processlist.stays"] = ""
+	for name, env := range map[string]func() map[string]string{
+		"clear text":             func() map[string]string { return moveScriptEnv("Replication") },
+		"CA":                     func() map[string]string { return withSourceTLS(moveScriptEnv("Replication"), false) },
+		"CA and client key pair": func() map[string]string { return withSourceTLS(moveScriptEnv("Replication"), true) },
+	} {
+		for step, script := range moveScripts {
+			t.Run(name+"/"+step, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				channel := moveChannelRow
+				if step == databaseMoveStepSeed {
+					channel = ""
+				}
+				run := runMoveScript(t, script, env(), fixtures, channel)
+				g.Expect(run.exit).To(BeZero(), run.output)
+				g.Expect(run.argv).NotTo(BeEmpty())
+				g.Expect(run.argv).NotTo(ContainSubstring("--skip-ssl-verify-server-cert"))
+			})
+		}
+	}
+}
+
 // TestDatabaseMoveScripts_Parse runs bash -n over every script of a move.
 func TestDatabaseMoveScripts_Parse(t *testing.T) {
 	if _, err := exec.LookPath(moveScriptBash); err != nil {
 		t.Skipf("%s is unavailable: %v", moveScriptBash, err)
 	}
-	for name, script := range map[string]string{
-		"prereq": databaseMovePrereqScript, "seed": databaseMoveSeedScript,
-		"channel-check": databaseMoveChannelCheckScript, "freeze": databaseMoveFreezeScript,
-		"catchup": databaseMoveCatchupScript, "unfreeze": databaseMoveUnfreezeScript,
-		"channel-remove": databaseMoveChannelRemoveScript,
-	} {
+	for name, script := range moveScripts {
 		cmd := exec.CommandContext(t.Context(), moveScriptBash, "-n")
 		cmd.Stdin = strings.NewReader(databaseMoveScriptPrelude + script)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -600,6 +665,22 @@ func TestDatabaseMoveSeedScript(t *testing.T) {
 			`master_port=3307, master_user='c5c3_move', master_password='adm''in\\pa$s"x', ` +
 			"master_use_gtid=slave_pos, master_ssl=0;\n" +
 			"SET GLOBAL `keystone-move`.replicate_do_db='keystone';\nSTART SLAVE 'keystone-move';\n"))
+	})
+	t.Run("Replication from a source with TLS", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		run := runMoveScript(t, databaseMoveSeedScript, withSourceTLS(moveScriptEnv("Replication"), true), nil, "")
+		g.Expect(run.exit).To(BeZero(), run.output)
+		g.Expect(run.stdin).To(ContainSubstring("master_use_gtid=slave_pos, master_ssl=1, "+
+			"master_ssl_ca='"+builderpki.CACertPath+"', master_ssl_verify_server_cert=1;\n"),
+			"the channel reads the bundle where the mariadb-operator mounts it")
+		g.Expect(run.stdin).NotTo(ContainSubstring("master_ssl_cert="), "the channel presents no client certificate")
+		g.Expect(run.stdin).NotTo(ContainSubstring("master_ssl=0"))
+	})
+	t.Run("Replication into a target without TLS", func(t *testing.T) {
+		env := moveScriptEnv("Replication")
+		delete(env, "TARGET_CA")
+		run := runMoveScript(t, databaseMoveSeedScript, env, nil, "")
+		NewWithT(t).Expect(run.exit).To(BeZero(), run.output)
 	})
 	t.Run("DumpRestore", func(t *testing.T) {
 		g := NewGomegaWithT(t)

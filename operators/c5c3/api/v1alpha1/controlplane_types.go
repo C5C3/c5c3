@@ -4221,6 +4221,7 @@ const ConditionTypeDatabaseMoveReady = "DatabaseMoveReady"
 const (
 	DatabaseMoveReasonNotMoving                    = "NotMoving"
 	DatabaseMoveReasonSourceSecretMissing          = "SourceSecretMissing"
+	DatabaseMoveReasonWaitingForCABundle           = "WaitingForCABundle"
 	DatabaseMoveReasonWaitingForTargetDatabase     = "WaitingForTargetDatabase"
 	DatabaseMoveReasonPrerequisitesCheckInProgress = "PrerequisitesCheckInProgress"
 	DatabaseMoveReasonPrerequisitesCheckFailed     = "PrerequisitesCheckFailed"

@@ -50,7 +50,7 @@ func placedMovingControlPlane(method c5c3v1alpha1.KeystoneDatabaseMoveMethod, cl
 
 // placedMoveSourceObjects are the objects a placed move reads at its site.
 func placedMoveSourceObjects(cp *c5c3v1alpha1.ControlPlane) []client.Object {
-	return append(moveSourceSecrets(cp), moveTarget(cp, "mariadb:12.3.3"))
+	return append(moveSourceSecrets(cp), moveTarget(cp, "mariadb:12.3.3"), moveTargetBundle(cp, "ca of the target"))
 }
 
 // TestReconcileDatabaseMove_PlacedInputs pins where a placed move reads: both

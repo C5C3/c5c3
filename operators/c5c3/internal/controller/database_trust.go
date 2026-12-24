@@ -111,14 +111,19 @@ func trustAnchorCertificates(
 }
 
 // ensureDatabaseTrust writes the anchors into the trust Secret of the instance, on
-// the cluster c writes to. It holds neither the public roots nor the additional
-// bundles, because the mariadb-operator accepts client certificates of every CA in
-// it. The label makes the mariadb-operator pick up a changed Secret.
+// the cluster c writes to, and beside them the CA certificates of the source of a
+// declared move into it. The Secret holds neither the public roots nor the
+// additional bundles, because the mariadb-operator accepts client certificates of
+// every CA in it. The label makes the mariadb-operator pick up a changed Secret.
 func (r *ControlPlaneReconciler) ensureDatabaseTrust(
 	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane,
 	instance types.NamespacedName, anchors databaseTrustAnchors,
 ) error {
-	sorted := slices.SortedFunc(slices.Values(anchors), compareByFingerprint)
+	source, err := databaseMoveSourceCAs(ctx, c, cp, instance)
+	if err != nil {
+		return err
+	}
+	sorted := slices.SortedFunc(slices.Values(slices.Concat(anchors, source)), compareByFingerprint)
 	data := encodeCertificates(slices.CompactFunc(sorted, (*x509.Certificate).Equal))
 	name := databaseTrustSecretName(instance.Name)
 	if err := r.ensureOwnedSecret(ctx, c, cp, name, instance.Namespace, func(secret *corev1.Secret) error {

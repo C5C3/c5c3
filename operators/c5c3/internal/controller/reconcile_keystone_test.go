@@ -1662,6 +1662,15 @@ func databaseMoveControlPlane() *c5c3v1alpha1.ControlPlane {
 	return cp
 }
 
+// moveSourceTLS is the tls block of a source that asks for a client certificate.
+func moveSourceTLS() *commonv1.DatabaseTLSSpec {
+	return &commonv1.DatabaseTLSSpec{
+		Mode:                "verify-full",
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "kolla-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "kolla-db-client"},
+	}
+}
+
 // TestKeystoneChildDatabase pins the projection hold of a database move: the
 // child stays on the move source until switchedAt is set or the live child
 // already carries clusterRef, and every other ControlPlane gets
@@ -1672,6 +1681,13 @@ func TestKeystoneChildDatabase(t *testing.T) {
 		Port:      3307,
 		Database:  "keystone",
 		SecretRef: commonv1.SecretRefSpec{Name: "kolla-database"},
+	}
+	sourceWithTLS := source.DeepCopy()
+	sourceWithTLS.TLS = moveSourceTLS()
+	fromTLS := func() *c5c3v1alpha1.ControlPlane {
+		cp := databaseMoveControlPlane()
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = moveSourceTLS()
+		return cp
 	}
 	onClusterRef := func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
 		k := adoptedKeystoneChild(cp, keystonev1alpha1.AdoptionKeyRotationReleased)
@@ -1690,12 +1706,12 @@ func TestKeystoneChildDatabase(t *testing.T) {
 		name       string
 		cp         func() *c5c3v1alpha1.ControlPlane
 		live       func(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone
-		wantSource bool
+		wantSource *commonv1.DatabaseSpec
 	}{
 		{name: "no adoption", cp: keystoneControlPlane},
 		{name: "adoption without a move", cp: adoptedManagedControlPlane},
-		{name: "declared move without a child", cp: databaseMoveControlPlane, wantSource: true},
-		{name: "declared move with the child on the source", cp: databaseMoveControlPlane, live: onHost, wantSource: true},
+		{name: "declared move without a child", cp: databaseMoveControlPlane, wantSource: source},
+		{name: "declared move with the child on the source", cp: databaseMoveControlPlane, live: onHost, wantSource: source},
 		{name: "declared move before the switch", cp: func() *c5c3v1alpha1.ControlPlane {
 			cp := databaseMoveControlPlane()
 			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{
@@ -1704,7 +1720,8 @@ func TestKeystoneChildDatabase(t *testing.T) {
 				},
 			}
 			return cp
-		}, live: onHost, wantSource: true},
+		}, live: onHost, wantSource: source},
+		{name: "declared move from a TLS source", cp: fromTLS, live: onHost, wantSource: sourceWithTLS},
 		{name: "declared move after the switch", cp: func() *c5c3v1alpha1.ControlPlane {
 			cp := databaseMoveControlPlane()
 			cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{
@@ -1724,8 +1741,8 @@ func TestKeystoneChildDatabase(t *testing.T) {
 				live = tc.live(cp)
 			}
 			got := keystoneChildDatabase(cp, live)
-			if tc.wantSource {
-				g.Expect(got).To(Equal(source))
+			if tc.wantSource != nil {
+				g.Expect(got).To(Equal(tc.wantSource))
 				return
 			}
 			g.Expect(got).To(BeIdenticalTo(effectiveKeystoneDatabase(cp)))
@@ -1734,7 +1751,7 @@ func TestKeystoneChildDatabase(t *testing.T) {
 }
 
 // TestReconcileKeystone_DatabaseMoveHoldsTheSource pins the projection of a
-// declared database move: the child keeps the source host and the user's
+// declared database move: the child keeps the source host, its TLS and the user's
 // database Secret until the move switched, and takes clusterRef, the operator's
 // database credential and the credentials mode in the pass after. A failed read
 // of the live child stops the pass with a wrapped error.
@@ -1751,8 +1768,11 @@ func TestReconcileKeystone_DatabaseMoveHoldsTheSource(t *testing.T) {
 
 	t.Run("declared and not switched", func(t *testing.T) {
 		g := NewGomegaWithT(t)
-		k := run(t, g, databaseMoveControlPlane())
+		cp := databaseMoveControlPlane()
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = moveSourceTLS()
+		k := run(t, g, cp)
 		g.Expect(k.Spec.Database.ClusterRef).To(BeNil())
+		g.Expect(k.Spec.Database.TLS).To(Equal(moveSourceTLS()), "the running Keystone keeps its TLS during the move")
 		g.Expect(k.Spec.Database.Host).To(Equal("mariadb.brownfield.svc"))
 		g.Expect(k.Spec.Database.Port).To(Equal(int32(3307)))
 		g.Expect(k.Spec.Database.SecretRef).To(Equal(commonv1.SecretRefSpec{Name: "kolla-database"}))
@@ -1767,7 +1787,9 @@ func TestReconcileKeystone_DatabaseMoveHoldsTheSource(t *testing.T) {
 				TargetCluster: "takeover-mariadb", SwitchedAt: &metav1.Time{Time: time.Now()},
 			},
 		}
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = moveSourceTLS()
 		k := run(t, g, cp)
+		g.Expect(k.Spec.Database.TLS).To(BeNil(), "the TLS of the source stays with the source")
 		g.Expect(k.Spec.Database.Host).To(BeEmpty())
 		g.Expect(k.Spec.Database.ClusterRef).To(Equal(&corev1.LocalObjectReference{Name: "takeover-mariadb"}))
 		g.Expect(k.Spec.Database.SecretRef).To(Equal(commonv1.SecretRefSpec{Name: dbCredentialSecretName(cp), Key: "password"}))

@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
@@ -53,6 +55,55 @@ func TestReconcileDatabaseTLS_MaintainsTheTrustSecret(t *testing.T) {
 	h.replace(certifyByIssuer(t, h.cp, next)...)
 	h.pass()
 	g.Expect(decodeCertificates(trust().Data["ca.crt"])).To(ConsistOf(next.cert), "a CA leaves with its overlap")
+}
+
+// TestReconcileDatabaseTLS_TrustsTheSourceOfAMove pins that the instance a move goes
+// into trusts the CA of a source with TLS for as long as the move is declared, and
+// that an instance created for the move trusts it from its creation.
+func TestReconcileDatabaseTLS_TrustsTheSourceOfAMove(t *testing.T) {
+	h := newDatabaseTLSHarness(t, engineTestConnections...)
+	source := newTestCA(t, "kolla")
+	expectTrust := func(because string, want ...*x509.Certificate) {
+		t.Helper()
+		g := NewWithT(t)
+		content, err := readSecretKey(t.Context(), h, client.ObjectKey{Namespace: "openstack", Name: "openstack-db-ca-trust"}, "ca.crt")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(decodeCertificates(content)).To(ConsistOf(want), because)
+	}
+	declare := func(tls *commonv1.DatabaseTLSSpec) {
+		h.cp.Spec.Services.Keystone.Adoption = &c5c3v1alpha1.KeystoneAdoptionSpec{
+			DatabaseMove: &c5c3v1alpha1.KeystoneDatabaseMoveSpec{Source: c5c3v1alpha1.KeystoneDatabaseMoveSourceSpec{TLS: tls}},
+		}
+	}
+
+	declare(moveSourceTLS())
+	h.pass()
+	expectTrust("the Secret of the source does not exist yet", h.ca.cert)
+
+	NewWithT(t).Expect(h.Create(t.Context(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "kolla-db-ca", Namespace: "openstack"},
+		Data:       map[string][]byte{"ca.crt": source.certPEM},
+	})).To(Succeed())
+	h.pass()
+	expectTrust("the target verifies the source", h.ca.cert, source.cert)
+
+	declare(nil)
+	h.pass()
+	expectTrust("a source without TLS has no CA", h.ca.cert)
+
+	declare(moveSourceTLS())
+	_, err := h.prepareMariaDBTLS(t.Context(), h.Client, h.cp, h.mariaDB(), &h.cp.Spec.Infrastructure.Database)
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	expectTrust("the target trusts the source from its creation", h.ca.cert, source.cert)
+
+	h.cp.Spec.Services.Keystone.Adoption = nil
+	h.pass()
+	expectTrust("the move is over", h.ca.cert)
+
+	declare(moveSourceTLS())
+	others, err := databaseMoveSourceCAs(t.Context(), h.Client, h.cp, client.ObjectKey{Namespace: "openstack", Name: "nova-db"})
+	NewWithT(t).Expect(err).NotTo(HaveOccurred())
+	NewWithT(t).Expect(others).To(BeEmpty(), "no other instance trusts the source")
 }
 
 // TestReconcileDatabaseTLS_RefusesAForeignTrustSecret pins that a Secret of another
