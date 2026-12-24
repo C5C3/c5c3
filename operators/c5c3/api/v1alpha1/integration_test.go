@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -132,7 +133,7 @@ func TestIntegration_CRD_CELOnly_CRDsInstalled(t *testing.T) {
 // External mode and only allowed there, and every managed-only knob is
 // forbidden beside it.
 //
-// Rules: controlplane_types.go:449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459, 460, 461, 462
+// Rules: controlplane_types.go:459, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473
 func TestIntegration_CRD_CELOnly_ControlPlaneKeystoneExternalMode(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	c, ctx, _ := setupEnvTestNoWebhook(t)
@@ -217,6 +218,20 @@ func TestIntegration_CRD_CELOnly_ControlPlaneKeystoneExternalMode(t *testing.T) 
 				k.ExtraConfig = map[string]map[string]string{"DEFAULT": {"debug": "true"}}
 			},
 			wantSub: "services.keystone.extraConfig is forbidden when services.keystone.mode is External",
+		},
+		{
+			name:    "error-tracking",
+			mutate:  func(k *ServiceKeystoneSpec) { k.ErrorTracking = &ServiceErrorTrackingSpec{Environment: "prod"} },
+			wantSub: "services.keystone.errorTracking is forbidden when services.keystone.mode is External",
+		},
+		{
+			name: "shared-error-tracking",
+			base: func() *ControlPlane {
+				cp := externalControlPlane()
+				cp.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}}
+				return cp
+			},
+			mutate: func(*ServiceKeystoneSpec) {},
 		},
 		{
 			name:    "target-cluster-ref",
@@ -340,8 +355,8 @@ func TestIntegration_CRD_CELOnly_KeystoneDatabaseMove(t *testing.T) {
 // create (an adoption starts in External mode), so the Managed bases below
 // reach the API server only because no webhook is installed.
 //
-// Rules: controlplane_types.go:294, 458, 461, 469, 470, 471, 472, 473, 474,
-// 475, 476, 477, 478, 479, 480, 481, 967, 968, 969, and the adoption field
+// Rules: controlplane_types.go:304, 468, 472, 480, 481, 482, 483, 484, 485,
+// 486, 487, 488, 489, 490, 491, 492, 1030, 1031, 1032, and the adoption field
 // markers
 func TestIntegration_CRD_CELOnly_KeystoneAdoption(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
@@ -1073,6 +1088,96 @@ func TestIntegration_CRD_CELOnly_ControlPlaneCertificateAuthority(t *testing.T) 
 		g.Expect(c.Create(ctx, cp)).To(Succeed())
 		g.Expect(cp.Spec.CertificateAuthority.IssuerRef.Kind).To(Equal("ClusterIssuer"))
 	})
+}
+
+// TestIntegration_CRD_CELOnly_ControlPlaneErrorTracking pins the schema of
+// spec.errorTracking and of the keystone override: enabled: false stands alone,
+// and both blocks bound their environment and their ignoreLoggers.
+//
+// Rules: the CEL rule on ServiceErrorTrackingSpec, and the field markers of
+// ServiceErrorTrackingSpec and of commonv1.ErrorTrackingSpec
+func TestIntegration_CRD_CELOnly_ControlPlaneErrorTracking(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	const disabledMessage = "dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false"
+	dsn := commonv1.SecretRefSpec{Name: "sentry-dsn"}
+	loggers := func(n int) []string { return slices.Repeat([]string{"keystone"}, n) }
+	for _, tc := range []struct {
+		name     string
+		shared   *commonv1.ErrorTrackingSpec
+		override *ServiceErrorTrackingSpec
+		wantSubs []string // empty: the object must be admitted
+	}{
+		{
+			name:   "both-blocks",
+			shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, Environment: "prod", IgnoreLoggers: loggers(64)},
+			override: &ServiceErrorTrackingSpec{
+				Enabled: ptr.To(true), DSNSecretRef: &dsn, Environment: "identity", IgnoreLoggers: loggers(64),
+			},
+		},
+		{name: "shared-alone", shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn}},
+		{name: "empty-override", override: &ServiceErrorTrackingSpec{}},
+		{name: "disabled-alone", override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false)}},
+		{
+			name:     "disabled-with-dsn",
+			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), DSNSecretRef: &dsn},
+			wantSubs: []string{disabledMessage},
+		},
+		{
+			name:     "disabled-with-environment",
+			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), Environment: "prod"},
+			wantSubs: []string{disabledMessage},
+		},
+		{
+			name:     "disabled-with-ignore-loggers",
+			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), IgnoreLoggers: []string{"keystone"}},
+			wantSubs: []string{disabledMessage},
+		},
+		{
+			name:     "shared-environment-with-slash",
+			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, Environment: "prod/eu"},
+			wantSubs: []string{"spec.errorTracking.environment", "should match"},
+		},
+		{
+			name:     "override-environment-with-slash",
+			override: &ServiceErrorTrackingSpec{Environment: "prod/eu"},
+			wantSubs: []string{"spec.services.keystone.errorTracking.environment", "should match"},
+		},
+		{
+			name:     "shared-too-many-ignore-loggers",
+			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, IgnoreLoggers: loggers(65)},
+			wantSubs: []string{"spec.errorTracking.ignoreLoggers", "must have at most 64 items"},
+		},
+		{
+			name:     "override-too-many-ignore-loggers",
+			override: &ServiceErrorTrackingSpec{IgnoreLoggers: loggers(65)},
+			wantSubs: []string{"spec.services.keystone.errorTracking.ignoreLoggers", "must have at most 64 items"},
+		},
+		{
+			name:     "override-ignore-logger-with-comma",
+			override: &ServiceErrorTrackingSpec{IgnoreLoggers: []string{"keystone,oslo"}},
+			wantSubs: []string{"spec.services.keystone.errorTracking.ignoreLoggers", "should match"},
+		},
+		{
+			name:     "shared-without-dsn-name",
+			shared:   &commonv1.ErrorTrackingSpec{Environment: "prod"},
+			wantSubs: []string{"spec.errorTracking.dsnSecretRef.name"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := stamp(validControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-errortracking-"))
+			cp.Spec.ErrorTracking = tc.shared
+			cp.Spec.Services.Keystone.ErrorTracking = tc.override
+			err := c.Create(ctx, cp)
+			if len(tc.wantSubs) == 0 {
+				expectAdmission(t, err, "")
+			}
+			for _, sub := range tc.wantSubs {
+				expectAdmission(t, err, sub)
+			}
+		})
+	}
 }
 
 // TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU pins the markers the
