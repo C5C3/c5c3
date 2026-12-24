@@ -697,8 +697,8 @@ func TestBuildServiceRemoveJob_MountsTheDatabaseTLSKeypair(t *testing.T) {
 
 	cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	withTLS := buildServiceRemoveJob(cinder, "nfs", workloadArtifacts())
 	g.Expect(withTLS.Spec.Template.Spec.Volumes).To(HaveLen(2))
@@ -741,8 +741,8 @@ func TestBuildServiceRemoveJob_SetsTheKeepaliveSysctls(t *testing.T) {
 	withTLS := workloadCinder()
 	withTLS.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 
 	for _, tc := range []struct {

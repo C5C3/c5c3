@@ -894,8 +894,8 @@ func TestPinBarbicanDeployment(t *testing.T) {
 				b := testBarbican()
 				b.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 					Mode:                "verify-ca",
-					CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-					ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
 				return b
 			},

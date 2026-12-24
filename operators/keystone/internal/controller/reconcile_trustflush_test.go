@@ -173,8 +173,8 @@ func TestReconcileTrustFlush_FollowsDatabaseTLS(t *testing.T) {
 	// Pass 2: database TLS switched on; the existing CronJob gains the files.
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 	spec = reconcileAndGet()
 	vol := findVolumeByName(spec.Volumes, "db-tls")
@@ -448,8 +448,8 @@ func TestTrustFlushCronJob_ActiveJobDoesNotBlockLaterFirings(t *testing.T) {
 		{name: "without database TLS"},
 		{name: "with database TLS", tls: &commonv1.DatabaseTLSSpec{
 			Mode:                "require",
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

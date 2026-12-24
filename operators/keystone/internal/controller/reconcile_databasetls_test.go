@@ -49,8 +49,8 @@ func dbTLSManagedKeystone(mode string) *keystonev1alpha1.Keystone {
 	ks.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "openstack-db"}
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                mode,
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 	return ks
 }
@@ -267,8 +267,8 @@ func TestReconcileDatabaseTLS_BrownfieldExternallyManaged(t *testing.T) {
 	ks.Spec.Database.Port = 3306
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "external-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "external-db-client"},
 	}
 	r := dbTLSReconciler(s, ks)
 
@@ -330,8 +330,8 @@ func TestReconcileDatabaseTLS_BrownfieldDeletesManagedCertificate(t *testing.T) 
 	ks.Spec.Database.Port = 3306
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "external-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "external-db-client"},
 	}
 
 	existing := &certmanagerv1.Certificate{
@@ -443,8 +443,8 @@ func TestReconcileDatabaseTLS_BrownfieldDeletesThroughRemoteChildrenDespiteTheLa
 	ks.Spec.Database.Port = 3306
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "external-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "external-db-client"},
 	}
 	r := dbTLSReconciler(s, ks)
 	r.certManagerAvailable = false

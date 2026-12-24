@@ -907,8 +907,8 @@ func TestReconcileDBClean_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	barbican := dbCleanBarbican()
 	barbican.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "barbican-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "barbican-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "barbican-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "barbican-db-client"},
 	}
 	r := newBarbicanTestReconciler(barbican)
 

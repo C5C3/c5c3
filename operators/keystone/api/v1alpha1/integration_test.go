@@ -311,10 +311,9 @@ func TestIntegration_CRD_CELOnly_RejectsPolicyRuleEmptyValue(t *testing.T) {
 }
 
 // TestIntegration_CRD_CELRejectsInvalidTLS verifies the CEL rule on
-// spec.database: when database.tls.enabled is true, both caBundleSecretRef.name
-// and clientCertSecretRef.name must be non-empty. The base CR uses brownfield
-// Host mode (no clusterRef), so the clusterRef/host XOR rule stays satisfied
-// and only the new TLS contract rule fires. Acceptance via IsInvalid or
+// spec.database: an enabled tls block on a host database must name a CA bundle.
+// The base CR uses brownfield Host mode (no clusterRef), so the clusterRef/host
+// XOR rule stays satisfied and only the TLS rule fires. Acceptance via IsInvalid or
 // IsForbidden covers both the CRD x-kubernetes-validations path and the
 // defense-in-depth validating webhook.
 //
@@ -331,15 +330,15 @@ func TestIntegration_CRD_CELRejectsInvalidTLS(t *testing.T) {
 	g.Expect(c.Create(ctx, ns)).To(Succeed())
 
 	k := validIntegrationKeystone("db-tls-incomplete", ns.Name)
-	// tls.enabled=true but both Secret references are left empty, which the
-	// CEL rule rejects.
+	// An enabled block without a CA bundle reference, which the CEL rule
+	// rejects.
 	k.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode: "verify-full",
 	}
 
 	err := c.Create(ctx, k)
 	g.Expect(err).To(HaveOccurred(),
-		"database.tls.enabled=true without caBundleSecretRef/clientCertSecretRef should be rejected")
+		"an enabled database.tls on a host database without caBundleSecretRef should be rejected")
 	g.Expect(apierrors.IsInvalid(err) || apierrors.IsForbidden(err)).To(BeTrue(),
 		fmt.Sprintf("expected Invalid or Forbidden status error, got: %v", err))
 	g.Expect(err.Error()).To(ContainSubstring("database"))
@@ -354,32 +353,84 @@ func setupEnvTestNoWebhook(t testing.TB) (client.Client, context.Context, contex
 	return testutil.SetupKeystoneEnvTestNoWebhook(t, AddToScheme)
 }
 
-// TestIntegration_CRD_CELOnly_RejectsInvalidTLS pins the CEL rule on
-// spec.database (caBundle + clientCert refs required when tls.enabled=true)
-// against an envtest API server with NO validating webhook installed. If the
-// CEL rule is ever removed from the CRD schema, this test fails immediately —
-// the webhook-enabled flavour above would silently keep passing because the
-// webhook's defense-in-depth check would still reject the CR.
-func TestIntegration_CRD_CELOnly_RejectsInvalidTLS(t *testing.T) {
+// TestIntegration_CRD_CELOnly_DatabaseTLSReferences pins the CEL rule on
+// spec.database against an envtest API server with NO validating webhook
+// installed: an enabled tls block needs a CA bundle reference on a host database
+// and none on a clusterRef database, and it never needs a client certificate.
+// The webhook-enabled flavour above would keep passing without the rule, because
+// the webhook repeats the check.
+func TestIntegration_CRD_CELOnly_DatabaseTLSReferences(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
-	g := NewGomegaWithT(t)
-
 	c, ctx, _ := setupEnvTestNoWebhook(t)
 
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-celonly-dbtls-"}}
+	const missingCA = "on a host database, database.tls.caBundleSecretRef.name must be set"
+	ca := &commonv1.SecretRefSpec{Name: "db-ca"}
+	for _, tc := range []struct {
+		name    string
+		managed bool
+		tls     commonv1.DatabaseTLSSpec
+		wantSub string // empty: the CR must be admitted
+	}{
+		{name: "host-mode-only", tls: commonv1.DatabaseTLSSpec{Mode: "verify-full"}, wantSub: missingCA},
+		{
+			name:    "host-client-cert-only",
+			tls:     commonv1.DatabaseTLSSpec{Mode: "require", ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"}},
+			wantSub: missingCA,
+		},
+		{name: "host-ca", tls: commonv1.DatabaseTLSSpec{Mode: "verify-full", CABundleSecretRef: ca}},
+		{name: "host-disabled", tls: commonv1.DatabaseTLSSpec{Mode: "disabled"}},
+		{name: "host-no-mode", tls: commonv1.DatabaseTLSSpec{}},
+		{name: "managed-mode-only", managed: true, tls: commonv1.DatabaseTLSSpec{Mode: "verify-full"}},
+		{name: "managed-ca", managed: true, tls: commonv1.DatabaseTLSSpec{Mode: "verify-ca", CABundleSecretRef: ca}},
+		{
+			name: "managed-empty-ca-name", managed: true,
+			tls:     commonv1.DatabaseTLSSpec{Mode: "require", CABundleSecretRef: &commonv1.SecretRefSpec{}},
+			wantSub: "spec.database.tls.caBundleSecretRef.name",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-celonly-dbtls-"}}
+			g.Expect(c.Create(ctx, ns)).To(Succeed())
+			k := validIntegrationKeystone(tc.name, ns.Name)
+			if tc.managed {
+				k.Spec.Database.Host, k.Spec.Database.Port = "", 0
+				k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+			}
+			k.Spec.Database.TLS = &tc.tls
+
+			err := c.Create(ctx, k)
+			if tc.wantSub == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got: %v", err)
+			g.Expect(err.Error()).To(ContainSubstring(tc.wantSub))
+		})
+	}
+}
+
+// TestIntegration_WebhookAdmitsDatabaseTLSReferences proves that the defaulting
+// and the validating webhook admit a tls block that carries a mode alone, and
+// one that carries a mode and the CA bundle reference, on a clusterRef database.
+func TestIntegration_WebhookAdmitsDatabaseTLSReferences(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTest(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-dbtls-refs-"}}
 	g.Expect(c.Create(ctx, ns)).To(Succeed())
 
-	k := validIntegrationKeystone("db-tls-incomplete-celonly", ns.Name)
-	k.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
-		Mode: "verify-full",
+	for name, tls := range map[string]*commonv1.DatabaseTLSSpec{
+		"mode-only":   {Mode: "verify-full"},
+		"mode-and-ca": {Mode: "verify-ca", CABundleSecretRef: &commonv1.SecretRefSpec{Name: "db-ca"}},
+	} {
+		k := validIntegrationKeystone(name, ns.Name)
+		k.Spec.Database.Host, k.Spec.Database.Port = "", 0
+		k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+		k.Spec.Database.TLS = tls.DeepCopy()
+		g.Expect(c.Create(ctx, k)).To(Succeed(), name)
+		g.Expect(k.Spec.Database.TLS).To(Equal(tls), name)
 	}
-
-	err := c.Create(ctx, k)
-	g.Expect(err).To(HaveOccurred(),
-		"CRD CEL rule alone must reject database.tls.enabled=true without secret refs")
-	g.Expect(apierrors.IsInvalid(err) || apierrors.IsForbidden(err)).To(BeTrue(),
-		fmt.Sprintf("expected Invalid or Forbidden status error, got: %v", err))
-	g.Expect(err.Error()).To(ContainSubstring("database"))
 }
 
 // TestIntegration_CRD_CELOnly_RejectsOutOfEnumTLSMode pins the
@@ -404,8 +455,8 @@ func TestIntegration_CRD_CELOnly_RejectsOutOfEnumTLSMode(t *testing.T) {
 	// must reject it without any webhook in the picture.
 	k.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "encrypt-all-the-things",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 
 	err := c.Create(ctx, k)

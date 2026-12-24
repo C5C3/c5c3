@@ -1200,6 +1200,36 @@ func TestIntegration_CRD_CELOnly_ControlPlaneErrorTracking(t *testing.T) {
 	}
 }
 
+// TestIntegration_CRD_CELOnly_ControlPlaneDatabaseTLS pins that the schema
+// admits a tls block of the shared database with a mode alone and with a mode
+// and the CA bundle, and rejects a reference without a name.
+func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseTLS(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for _, tc := range []struct {
+		name    string
+		tls     *commonv1.DatabaseTLSSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{name: "mode-only", tls: &commonv1.DatabaseTLSSpec{Mode: "verify-full"}},
+		{name: "mode-and-ca", tls: &commonv1.DatabaseTLSSpec{
+			Mode: "verify-ca", CABundleSecretRef: &commonv1.SecretRefSpec{Name: "db-ca"},
+		}},
+		{
+			name:    "empty-ca-name",
+			tls:     &commonv1.DatabaseTLSSpec{Mode: "require", CABundleSecretRef: &commonv1.SecretRefSpec{}},
+			wantSub: "spec.infrastructure.database.tls.caBundleSecretRef.name",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-db-tls-"))
+			cp.Spec.Infrastructure.Database.TLS = tc.tls
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+		})
+	}
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU pins the markers the
 // ControlPlane's schema copies from the Neutron bgp and mtu types: the VRF-id
 // defaults 42 and 10, and the id and MTU bounds of the child's schema. Without

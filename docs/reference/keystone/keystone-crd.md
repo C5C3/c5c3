@@ -282,7 +282,7 @@ validating webhook is unavailable.
 | --- | --- | --- |
 | `spec.database` | `has(self.clusterRef) != has(self.host)` | "exactly one of clusterRef or host must be set" |
 | `spec.database` | `!has(self.credentialsMode) \|\| self.credentialsMode != 'Dynamic' \|\| has(self.clusterRef)` | "credentialsMode Dynamic requires clusterRef (managed mode)" |
-| `spec.database` | `!has(self.tls) \|\| self.tls.mode == '' \|\| self.tls.mode == 'disabled' \|\| (self.tls.caBundleSecretRef.name != '' && self.tls.clientCertSecretRef.name != '')` | "when database.tls is enabled (mode is neither empty nor 'disabled'), both database.tls.caBundleSecretRef.name and database.tls.clientCertSecretRef.name must be set" |
+| `spec.database` | `!has(self.tls) \|\| !has(self.tls.mode) \|\| self.tls.mode == 'disabled' \|\| has(self.clusterRef) \|\| (has(self.tls.caBundleSecretRef) && self.tls.caBundleSecretRef.name != '')` | "when database.tls is enabled (mode is neither empty nor 'disabled') on a host database, database.tls.caBundleSecretRef.name must be set" |
 | `spec.database` | `self.database == oldSelf.database` (UPDATE only) | "database name is immutable" |
 | `spec.database.tls.mode` | Enum: `disabled`, `prefer`, `require`, `verify-ca`, `verify-full` | — |
 | `spec.bootstrap.adminUser` | `self == oldSelf` (UPDATE only) | "bootstrap.adminUser is immutable" |
@@ -2046,9 +2046,10 @@ when `mode` is neither empty nor `"disabled"`. The defaulting webhook of each of
 these operators calls `(*DatabaseTLSSpec).Default()`, which writes
 `commonv1.DefaultDatabaseTLSMode` (`"require"`) into a present `tls` block with
 an empty `mode` and never creates the block. The validating webhook of each
-calls `validation.DatabaseTLS`, which checks `mode` against the enum and, while
-TLS is enabled, requires both reference names. The `"disabled"` value turns TLS
-off while keeping the certificate references in the spec.
+calls `validation.DatabaseTLS`, which checks `mode` against the enum. While TLS
+is enabled, it requires `caBundleSecretRef` on a `host` database and a name in
+every reference that is present. The `"disabled"` value turns TLS off while
+keeping the certificate references in the spec.
 
 A resource admitted before its operator wrote this default keeps an empty
 `mode`. The reconcilers read an empty `mode` as disabled, so the resource keeps
@@ -2064,8 +2065,8 @@ leaves the stored `require` as written, and the reconcilers read it as enabled.
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `mode` | `string` | No | `"require"` (`commonv1.DefaultDatabaseTLSMode`, written by the defaulting webhook when `tls` is non-nil and `mode` is empty) | Verification strength applied to the connection. Enum: `disabled`, `prefer`, `require`, `verify-ca`, `verify-full`. `disabled` turns TLS off (certificate references are ignored); `prefer`/`require` encrypt the connection only (no peer verification); `verify-ca` additionally verifies the server certificate chain against the trusted CA bundle; `verify-full` additionally verifies that the server hostname matches the certificate identity. When TLS is enabled the operator appends the `ssl_*` DSN parameters and mounts the certificate material into every workload that opens a connection. The keystone-operator also provisions the client certificate (`<name>-db-client`). |
-| `caBundleSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes | — | Secret holding the server CA bundle the client trusts when verifying the database endpoint. The schema requires the property, and `MinLength=1` on its `name` rejects an empty name. `validation.DatabaseTLS` repeats the name check in every embedding operator's webhook while TLS is enabled (`mode` is neither empty nor `"disabled"`), and Keystone's CRD also carries a CEL rule on `spec.database` for it. |
-| `clientCertSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes | — | Secret holding the client keypair presented to the database for mutual TLS. For Keystone in managed mode (`database.clusterRef` set) the operator provisions a cert-manager `Certificate` into a Secret named `<name>-db-client`; in brownfield mode (`database.host` set) and for every other operator the keypair must be supplied out-of-band. The schema and `validation.DatabaseTLS` check its `name` the same way as for `caBundleSecretRef`. |
+| `caBundleSecretRef` | [`*SecretRefSpec`](#secretrefspec) | With an enabled `mode` on a `host` database | — | Secret holding the server CA bundle the client trusts when verifying the database endpoint, under `ca.crt`. `MinLength=1` on its `name` rejects an empty name. `validation.DatabaseTLS` checks the reference in every embedding operator's webhook, and Keystone's CRD also carries a CEL rule on `spec.database` for it. |
+| `clientCertSecretRef` | [`*SecretRefSpec`](#secretrefspec) | No | — | Secret holding the client keypair presented to the database for mutual TLS. Without it the pods present no client certificate. For Keystone in managed mode (`database.clusterRef` set) the operator provisions a cert-manager `Certificate` into a Secret named `<name>-db-client`; in brownfield mode (`database.host` set) and for every other operator the keypair must be supplied out-of-band. When it is present, its `name` cannot be empty. |
 
 #### Mode → connect-args mapping {#mode-connect-args-mapping}
 
@@ -2417,8 +2418,8 @@ single `apierrors.NewInvalid` error. It does **not** short-circuit on the first 
 | Cache mutual exclusivity | `spec.cache` | `field.Invalid` | Both `clusterRef` and `servers` set, or neither. Defense-in-depth alongside the CEL XValidation rule. |
 | Database mutual exclusivity | `spec.database` | `field.Invalid` | Both `clusterRef` and `host` set, or neither. Defense-in-depth alongside the CEL XValidation rule. |
 | Database TLS mode out-of-enum | `spec.database.tls.mode` | `field.NotSupported` | `tls.mode` is non-empty but not one of `disabled`/`prefer`/`require`/`verify-ca`/`verify-full`, checked by the shared `validation.DatabaseTLS`. Defense-in-depth alongside the `+kubebuilder:validation:Enum` marker. Empty `mode` is tolerated because `Default()` writes `"require"` before validation in the normal admission path. |
-| Database TLS caBundleSecretRef required | `spec.database.tls.caBundleSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) but `caBundleSecretRef.name` is empty, checked by `validation.DatabaseTLS` with the detail `must be set when spec.database.tls is enabled`. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. |
-| Database TLS clientCertSecretRef required | `spec.database.tls.clientCertSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) but `clientCertSecretRef.name` is empty, checked by `validation.DatabaseTLS` with the detail `must be set when spec.database.tls is enabled`. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. |
+| Database TLS caBundleSecretRef required | `spec.database.tls.caBundleSecretRef.name` | `field.Required` | TLS is enabled (`mode` is neither empty nor `"disabled"`) on a `host` database without a CA bundle name, checked by `validation.DatabaseTLS` with the detail `must be set when spec.database.tls is enabled on a host database`. Defense-in-depth alongside the CEL XValidation rule on `spec.database`. A `clusterRef` database needs no reference. |
+| Database TLS reference without a name | `spec.database.tls.{caBundleSecretRef,clientCertSecretRef}.name` | `field.Required` | TLS is enabled and the reference is present with an empty `name`, checked by `validation.DatabaseTLS` with the detail `must be set when the reference is present`. Defense-in-depth alongside `MinLength=1` on the name. |
 | Fernet maxActiveKeys minimum | `spec.fernet.maxActiveKeys` | `field.Invalid` | `maxActiveKeys < 3`. Defense-in-depth alongside the `+kubebuilder:validation:Minimum=3` marker. |
 | Fernet schedule required | `spec.fernet.rotationSchedule` | `field.Required` | Empty after admission (bypass paths). |
 | Fernet cron expression | `spec.fernet.rotationSchedule` | `field.Invalid` | `cron.ParseStandard()` fails. Error message includes the parse failure details. |
@@ -2679,6 +2680,7 @@ is pinned by a Chainsaw step.
 | `errortracking-environment-invalid-rejected` | `54-errortracking-environment-invalid.yaml` | `spec.errorTracking.environment` Pattern | Error containing "spec.errorTracking.environment" and "should match" |
 | `errortracking-ignorelogger-invalid-rejected` | `55-errortracking-ignorelogger-invalid.yaml` | `spec.errorTracking.ignoreLoggers` items Pattern | Error containing "spec.errorTracking.ignoreLoggers[0]" and "should match" |
 | `errortracking-ignoreloggers-too-many-rejected` | `56-errortracking-ignoreloggers-too-many.yaml` | `spec.errorTracking.ignoreLoggers` MaxItems=64 | Error containing "spec.errorTracking.ignoreLoggers" and "must have at most 64 items" |
+| `database-tls-without-ca-rejected` | `57-database-tls-without-ca.yaml` | `spec.database` CEL rule on an enabled TLS block | Error containing "spec.database" and "database.tls.caBundleSecretRef.name must be set" |
 
 Steps `14`-`17` reuse the `immutable-fields` name from `13-immutable-base.yaml`,
 so each is applied as an UPDATE of the base CR and is rejected by the
@@ -2745,7 +2747,7 @@ After editing the scaffold or any per-fixture override, regenerate via
 `python3 tests/e2e/keystone/invalid-cr/_generate.py`. The
 `verify-invalid-cr-fixtures` CI job (and the matching
 `make verify-invalid-cr-fixtures` Makefile target) runs `_generate.py --check`
-in drift mode and the `test_generate.py` unit suite (`len(FIXTURES) == 60` plus
+in drift mode and the `test_generate.py` unit suite (`len(FIXTURES) == 61` plus
 a cross-reference assertion that every `Fixture.filename` appears as a
 `file:` step in `chainsaw-test.yaml`), so a hand-edit to any generated fixture
 — or a rename/removal that desynchs `FIXTURES` from `chainsaw-test.yaml` —

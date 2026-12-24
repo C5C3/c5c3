@@ -75,8 +75,8 @@ func TestNovaSecretNameExtractor(t *testing.T) {
 	// event on one of them changes nothing the connection reads.
 	tlsRefs := commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	tlsOn := validNova()
 	tlsOn.Spec.APIDatabase.TLS = tlsRefs.DeepCopy()
@@ -88,8 +88,8 @@ func TestNovaSecretNameExtractor(t *testing.T) {
 	cellTLSOn := validNova()
 	cellTLSOn.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "cell-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "cell-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cell-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cell-db-client"},
 	}
 	g.Expect(novaSecretNameExtractor(cellTLSOn)).To(ContainElements("cell-db-ca", "cell-db-client"))
 

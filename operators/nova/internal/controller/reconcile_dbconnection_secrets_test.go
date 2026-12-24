@@ -173,13 +173,13 @@ func TestReconcileDBConnectionSecrets_TLSMountPathsDiffer(t *testing.T) {
 	nova := validNova()
 	nova.Spec.APIDatabase.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "nova-api-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "nova-api-db-cert"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "nova-api-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "nova-api-db-cert"},
 	}
 	nova.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "nova-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "nova-db-cert"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "nova-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "nova-db-cert"},
 	}
 	r := newNovaTestReconciler(nova, novaAPIDBSecret(), novaCellDBSecret())
 

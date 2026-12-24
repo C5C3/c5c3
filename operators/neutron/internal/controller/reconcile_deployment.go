@@ -589,7 +589,7 @@ func neutronDBTLSVolumeAndMount(neutron *neutronv1alpha1.Neutron) (corev1.Volume
 					{
 						Secret: &corev1.SecretProjection{
 							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretRef.Name,
+								Name: tlsSpec.CABundleSecretName(),
 							},
 							Items: []corev1.KeyToPath{
 								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
@@ -599,7 +599,7 @@ func neutronDBTLSVolumeAndMount(neutron *neutronv1alpha1.Neutron) (corev1.Volume
 					{
 						Secret: &corev1.SecretProjection{
 							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretRef.Name,
+								Name: tlsSpec.ClientCertSecretName(),
 							},
 							Items: []corev1.KeyToPath{
 								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},

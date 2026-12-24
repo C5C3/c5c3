@@ -518,8 +518,8 @@ func TestReconcileDBPurge_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	cinder := validCinder()
 	cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "cinder-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "cinder-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cinder-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cinder-db-client"},
 	}
 	r := newCinderTestReconciler(cinder)
 

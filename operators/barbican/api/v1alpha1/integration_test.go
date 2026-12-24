@@ -386,6 +386,47 @@ func TestIntegration_SecretStoreFinalizerRemovalAfterReplacement(t *testing.T) {
 	g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &BarbicanSecretStore{}))).To(BeTrue())
 }
 
+// TestIntegration_DatabaseTLSReferencesOptional proves that the CRD schema on
+// its own, and the schema together with the webhooks, admit a database tls block
+// that carries a mode alone and one that carries a mode and the CA bundle
+// reference.
+func TestIntegration_DatabaseTLSReferencesOptional(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+
+	for _, env := range []struct {
+		name  string
+		setup func(testing.TB) (client.Client, context.Context, context.CancelFunc)
+	}{
+		{name: "crd-only", setup: setupEnvTestNoWebhook},
+		{name: "webhook", setup: setupEnvTest},
+	} {
+		t.Run(env.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			c, ctx, _ := env.setup(t)
+			ns := newNamespace(t, ctx, c, "database-tls-refs-")
+
+			for _, tc := range []struct {
+				name string
+				tls  *commonv1.DatabaseTLSSpec
+			}{
+				{name: "mode-only", tls: &commonv1.DatabaseTLSSpec{Mode: "verify-full"}},
+				{name: "mode-and-ca", tls: &commonv1.DatabaseTLSSpec{
+					Mode:              "verify-ca",
+					CABundleSecretRef: &commonv1.SecretRefSpec{Name: "db-ca"},
+				}},
+			} {
+				obj := integrationBarbican(tc.name, ns)
+				obj.Spec.Database.TLS = tc.tls
+				g.Expect(c.Create(ctx, obj)).To(Succeed(), tc.name)
+
+				got := &Barbican{}
+				g.Expect(c.Get(ctx, types.NamespacedName{Name: tc.name, Namespace: ns}, got)).To(Succeed())
+				g.Expect(got.Spec.Database.TLS).To(Equal(tc.tls), tc.name)
+			}
+		})
+	}
+}
+
 // TestIntegration_WebhookDefaultsDatabaseTLSMode proves the mutating webhook
 // fills the empty mode of a present spec.database.tls block with
 // commonv1.DefaultDatabaseTLSMode, keeps an explicit mode, and never creates
@@ -400,8 +441,8 @@ func TestIntegration_WebhookDefaultsDatabaseTLSMode(t *testing.T) {
 	tls := func(mode string) *commonv1.DatabaseTLSSpec {
 		return &commonv1.DatabaseTLSSpec{
 			Mode:                mode,
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 		}
 	}
 	for _, tc := range []struct {

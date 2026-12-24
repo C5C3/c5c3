@@ -399,7 +399,7 @@ func cinderDBTLSVolumeAndMount(cinder *cinderv1alpha1.Cinder) (corev1.Volume, co
 					{
 						Secret: &corev1.SecretProjection{
 							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretRef.Name,
+								Name: tlsSpec.CABundleSecretName(),
 							},
 							Items: []corev1.KeyToPath{
 								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
@@ -409,7 +409,7 @@ func cinderDBTLSVolumeAndMount(cinder *cinderv1alpha1.Cinder) (corev1.Volume, co
 					{
 						Secret: &corev1.SecretProjection{
 							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretRef.Name,
+								Name: tlsSpec.ClientCertSecretName(),
 							},
 							Items: []corev1.KeyToPath{
 								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},

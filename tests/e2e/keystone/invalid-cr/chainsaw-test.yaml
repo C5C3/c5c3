@@ -669,3 +669,13 @@ spec:
             ($error != null): true
             (contains($error, 'spec.errorTracking.ignoreLoggers')): true
             (contains($error, 'must have at most 64 items')): true
+  # An enabled database TLS block on a host database without a CA bundle must be
+  # rejected by the CEL rule on spec.database.
+  - try:
+    - apply:
+        file: 57-database-tls-without-ca.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.database')): true
+            (contains($error, 'database.tls.caBundleSecretRef.name must be set')): true

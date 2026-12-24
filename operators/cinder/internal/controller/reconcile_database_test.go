@@ -440,8 +440,8 @@ func TestCinderJobSetParams_DatabaseTLS(t *testing.T) {
 	cinder := validCinder()
 	cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 
 	params := cinderJobSetParams(cinder, testConfigMapName)

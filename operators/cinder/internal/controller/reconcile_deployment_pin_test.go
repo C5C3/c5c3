@@ -658,8 +658,8 @@ func TestPinCinderDeployment(t *testing.T) {
 				cinder := workloadCinder()
 				cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 					Mode:                "verify-full",
-					CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-					ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
 				cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
 					CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},

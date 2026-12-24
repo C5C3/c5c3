@@ -282,8 +282,9 @@ block with `require`, `commonv1.DefaultDatabaseTLSMode`. It never adds the
 block, and an explicit mode stays as written. The validating webhook checks the
 block with `validation.DatabaseTLS`, the twin of the schema's `Enum` marker on
 `mode` and of `MinLength=1` on the two Secret names. It rejects a mode outside
-`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`, and, while TLS is
-enabled, an empty `caBundleSecretRef.name` or `clientCertSecretRef.name`.
+`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`. While TLS is
+enabled, it rejects a reference without a name, and a `host` database without
+`caBundleSecretRef`. With a `clusterRef`, both references are optional.
 [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
 fields.
 

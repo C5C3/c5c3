@@ -119,11 +119,11 @@ func TestImageSpec_EffectivePullPolicy(t *testing.T) {
 func TestDatabaseTLSSpec_DeepCopy(t *testing.T) {
 	original := &DatabaseTLSSpec{
 		Mode: "verify-full",
-		CABundleSecretRef: SecretRefSpec{
+		CABundleSecretRef: &SecretRefSpec{
 			Name: "db-ca-bundle",
 			Key:  "ca.crt",
 		},
-		ClientCertSecretRef: SecretRefSpec{
+		ClientCertSecretRef: &SecretRefSpec{
 			Name: "keystone-db-client",
 			Key:  "tls.crt",
 		},
@@ -134,7 +134,7 @@ func TestDatabaseTLSSpec_DeepCopy(t *testing.T) {
 	if clone == original {
 		t.Fatal("DeepCopy did not allocate a new *DatabaseTLSSpec")
 	}
-	if *clone != *original {
+	if !reflect.DeepEqual(clone, original) {
 		t.Errorf("DeepCopy produced an unequal value: got %+v, want %+v", *clone, *original)
 	}
 
@@ -151,6 +151,60 @@ func TestDatabaseTLSSpec_DeepCopy(t *testing.T) {
 	var nilTLS *DatabaseTLSSpec
 	if nilTLS.DeepCopy() != nil {
 		t.Errorf("DeepCopy of a nil *DatabaseTLSSpec must return nil")
+	}
+}
+
+// TestDatabaseTLSSpec_SecretNames backs the two nil-safe accessors: an absent
+// block and an absent reference yield an empty name.
+func TestDatabaseTLSSpec_SecretNames(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		tls            *DatabaseTLSSpec
+		wantCA, wantCC string
+	}{
+		{name: "nil receiver"},
+		{name: "no references", tls: &DatabaseTLSSpec{Mode: "require"}},
+		{
+			name:   "CA bundle alone",
+			tls:    &DatabaseTLSSpec{CABundleSecretRef: &SecretRefSpec{Name: "db-ca"}},
+			wantCA: "db-ca",
+		},
+		{
+			name: "both references",
+			tls: &DatabaseTLSSpec{
+				CABundleSecretRef:   &SecretRefSpec{Name: "db-ca"},
+				ClientCertSecretRef: &SecretRefSpec{Name: "db-client"},
+			},
+			wantCA: "db-ca", wantCC: "db-client",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.tls.CABundleSecretName(); got != tc.wantCA {
+				t.Errorf("CABundleSecretName() = %q, want %q", got, tc.wantCA)
+			}
+			if got := tc.tls.ClientCertSecretName(); got != tc.wantCC {
+				t.Errorf("ClientCertSecretName() = %q, want %q", got, tc.wantCC)
+			}
+		})
+	}
+}
+
+// TestDatabaseTLSStatus_IsEnabled backs the predicate the pod builders read: a
+// status nobody has written and mode "disabled" are clear text.
+func TestDatabaseTLSStatus_IsEnabled(t *testing.T) {
+	var unresolved *DatabaseTLSStatus
+	if unresolved.IsEnabled() {
+		t.Errorf("a nil *DatabaseTLSStatus must not be enabled")
+	}
+	for mode, want := range map[string]bool{
+		"": false, "disabled": false, "prefer": true, "require": true, "verify-ca": true, "verify-full": true,
+	} {
+		if got := (&DatabaseTLSStatus{Mode: mode}).IsEnabled(); got != want {
+			t.Errorf("IsEnabled() for mode %q = %v, want %v", mode, got, want)
+		}
+	}
+	if DerivedDatabaseTLSMode != "verify-full" {
+		t.Errorf("DerivedDatabaseTLSMode = %q, want %q", DerivedDatabaseTLSMode, "verify-full")
 	}
 }
 
@@ -196,8 +250,8 @@ func TestDatabaseTLSSpec_Default(t *testing.T) {
 
 	t.Run("empty mode becomes require", func(t *testing.T) {
 		tls := &DatabaseTLSSpec{
-			CABundleSecretRef:   SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
-			ClientCertSecretRef: SecretRefSpec{Name: "db-client"},
+			CABundleSecretRef:   &SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
+			ClientCertSecretRef: &SecretRefSpec{Name: "db-client"},
 		}
 		want := *tls
 		want.Mode = "require"
@@ -243,8 +297,8 @@ func TestDatabaseSpec_TLSField_OptionalPointer(t *testing.T) {
 		SecretRef: SecretRefSpec{Name: "keystone-db", Key: "password"},
 		TLS: &DatabaseTLSSpec{
 			Mode:                "verify-ca",
-			CABundleSecretRef:   SecretRefSpec{Name: "db-ca-bundle", Key: "ca.crt"},
-			ClientCertSecretRef: SecretRefSpec{Name: "keystone-db-client", Key: "tls.crt"},
+			CABundleSecretRef:   &SecretRefSpec{Name: "db-ca-bundle", Key: "ca.crt"},
+			ClientCertSecretRef: &SecretRefSpec{Name: "keystone-db-client", Key: "tls.crt"},
 		},
 	}
 	cloneWith := withTLS.DeepCopy()
@@ -254,7 +308,7 @@ func TestDatabaseSpec_TLSField_OptionalPointer(t *testing.T) {
 	if cloneWith.TLS == withTLS.TLS {
 		t.Errorf("DeepCopy did not allocate a new *DatabaseTLSSpec for DatabaseSpec.TLS")
 	}
-	if *cloneWith.TLS != *withTLS.TLS {
+	if !reflect.DeepEqual(cloneWith.TLS, withTLS.TLS) {
 		t.Errorf("DeepCopy produced an unequal TLS value: got %+v, want %+v", *cloneWith.TLS, *withTLS.TLS)
 	}
 

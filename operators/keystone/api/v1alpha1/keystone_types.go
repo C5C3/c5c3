@@ -107,9 +107,10 @@ type KeystoneSpec struct {
 
 	// Database defines the MariaDB connection parameters.
 	// Supports managed (clusterRef) and brownfield (host/port) modes.
-	// TLS/mTLS is opt-in via database.tls when enabled, both the
-	// CA bundle and client keypair Secret references must be supplied so the
-	// reconciler can establish a verified, mutually-authenticated connection.
+	// A managed database is reached over TLS with the mode, CA bundle and client
+	// certificate the operator derives from the MariaDB, unless database.tls
+	// says otherwise. A brownfield database is reached in clear text unless
+	// database.tls is enabled, which requires a CA bundle reference.
 	//
 	// DECISION no CEL rule is added for tls.mode — the out-of-enum
 	// case is already rejected by the leaf +kubebuilder:validation:Enum marker
@@ -131,7 +132,7 @@ type KeystoneSpec struct {
 	// unavailable (#466). The connection mode (managed clusterRef vs brownfield
 	// host) is frozen by a rule on KeystoneSpec, because the one admitted
 	// change depends on spec.adoption.
-	// +kubebuilder:validation:XValidation:rule="!has(self.tls) || self.tls.mode == '' || self.tls.mode == 'disabled' || (self.tls.caBundleSecretRef.name != '' && self.tls.clientCertSecretRef.name != '')",message="when database.tls is enabled (mode is neither empty nor 'disabled'), both database.tls.caBundleSecretRef.name and database.tls.clientCertSecretRef.name must be set"
+	// +kubebuilder:validation:XValidation:rule="!has(self.tls) || !has(self.tls.mode) || self.tls.mode == 'disabled' || has(self.clusterRef) || (has(self.tls.caBundleSecretRef) && self.tls.caBundleSecretRef.name != '')",message="when database.tls is enabled (mode is neither empty nor 'disabled') on a host database, database.tls.caBundleSecretRef.name must be set"
 	// +kubebuilder:validation:XValidation:rule="self.database == oldSelf.database",message="database name is immutable"
 	Database commonv1.DatabaseSpec `json:"database"`
 

@@ -1070,8 +1070,8 @@ func TestPinKeystoneDeployment(t *testing.T) {
 				ks := testKeystone()
 				ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 					Mode:                "verify-ca",
-					CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-					ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
 				return ks
 			},

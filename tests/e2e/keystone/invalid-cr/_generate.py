@@ -115,6 +115,16 @@ DATABASE_CLUSTERREF_ONLY = """\
       name: keystone-db
 """
 
+# Brownfield host mode with database TLS enabled and no CA bundle to verify the
+# server against.
+DATABASE_HOST_TLS_WITHOUT_CA = (
+    DATABASE_HOST_ONLY
+    + """\
+    tls:
+      mode: verify-full
+"""
+)
+
 # Managed clusterRef mode written as a JSON merge patch of a brownfield base:
 # the explicit nulls delete spec.database.host and spec.database.port, which an
 # omitted key would keep. Used by the admitted move of the adopted base (52).
@@ -1209,6 +1219,16 @@ FIXTURES: list[Fixture] = [
 # 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
 # ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
 # "must have at most 64 items".""",
+    ),
+    Fixture(
+        filename="57-database-tls-without-ca.yaml",
+        name="invalid-database-tls-without-ca",
+        database=DATABASE_HOST_TLS_WITHOUT_CA,
+        comment="""\
+# spec.database.host with tls.mode verify-full and no tls.caBundleSecretRef.
+# Nothing in the cluster says which CA signed an external server's certificate.
+# The CEL rule on spec.database answers before the validating webhook with
+# "database.tls.caBundleSecretRef.name must be set".""",
     ),
 ]
 

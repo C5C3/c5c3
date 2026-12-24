@@ -541,8 +541,8 @@ func TestReconcileDBConnectionSecret_TLSEnabled_AppendsModeSSLParams(t *testing.
 			ks := configTestKeystone()
 			ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 				Mode:                tc.mode,
-				CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca-bundle"},
-				ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+				CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca-bundle"},
+				ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 			}
 			upstream := dbCredentialsSecret("default", "keystone-db-credentials", "ks_user", "ks_pass")
 			r := newConfigTestReconciler(s, ks, upstream)
@@ -593,8 +593,8 @@ func TestReconcileDBConnectionSecret_TLSDisabledMode_NoSSLParams(t *testing.T) {
 	ks := configTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "disabled",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca-bundle"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca-bundle"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 	upstream := dbCredentialsSecret("default", "keystone-db-credentials", "ks_user", "ks_pass")
 	r := newConfigTestReconciler(s, ks, upstream)
@@ -629,8 +629,8 @@ func TestReconcileDBConnectionSecret_TLSEnabled_NoPercentEncodedSlashes(t *testi
 	ks := configTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca-bundle"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca-bundle"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 	upstream := dbCredentialsSecret("default", "keystone-db-credentials", "ks_user", "ks_pass")
 	r := newConfigTestReconciler(s, ks, upstream)
