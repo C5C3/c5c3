@@ -230,6 +230,7 @@ status:
 | `sizing` | [`*ControlPlaneSizingSpec`](#sizingspec) | No | `nil` (the `Standard` profile) | Sizes and places every component the ControlPlane creates: the service API, worker, and Job pods, the Keystone federation proxy, and the managed backing services. A built-in profile (`Minimal` or `Standard`), overlaid by a referenced cluster-scoped [`SizingProfile`](#sizingprofile), overlaid by the values set here. Unset resolves to `Standard`, which projects the same children as before the field existed. **Forbidden in External mode** (webhook). See [SizingSpec](#sizingspec). |
 | `globalPolicyOverrides` | [`*commonv1.PolicySpec`](../keystone/keystone-crd.md#policyspec) | No | `nil` | oslo.policy overrides applied across every service in the control plane. Per-service overrides (e.g. `services.keystone.policyOverrides`) take precedence over these global rules when both are set. |
 | `globalExtraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections (`section` → `key` → `value`) applied to every declared INI-configured service: Keystone, Glance, Placement, Barbican, Neutron, Cinder, and Nova. Merged **key by key** with each service's own `extraConfig`: sections are unioned, the per-service value wins per key, and a global key with no per-service counterpart stays effective, before the merged result is projected onto that service's child. **Never** applies to Horizon, which renders flat Django settings rather than INI. Legal but **inert** in External mode, the same posture as `globalPolicyOverrides`. Admission validates the merged result per declared INI service against that service's option catalog and operator-owned-key registry; see [ExtraConfig admission checks](#extraconfig-admission-checks). |
+| `errorTracking` | [`*commonv1.ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | No | `nil` | Sends the errors of the Keystone processes to a Sentry-compatible backend, merged with the override `services.keystone.errorTracking`. No other service takes this setting. The DSN Secret that `dsnSecretRef` names is read in the ControlPlane's own namespace on the management cluster. Legal but **inert** in External mode, where no Keystone workload runs. See [ServiceErrorTrackingSpec](#serviceerrortrackingspec). |
 | `secretStoreRef` | [`*commonv1.SecretStoreRefSpec`](#secretstorerefspec) | No | `nil` (the operator-provisioned `SecretStore` `openbao-tenant-store`) | Selects the External Secrets store the control plane routes its ExternalSecrets and backup PushSecrets through, and is **projected onto the Keystone, Horizon, Glance, Placement, Neutron, Cinder, Nova and Barbican children** — so operators normally set the store here rather than on the individual service CRs. **Mutable:** switching stores is supported — the operator moves the fernet/credential key material in place, never re-creating it. When omitted, the c5c3-operator provisions the namespaced `SecretStore` `openbao-tenant-store` in the ControlPlane namespace and routes the control plane through it. Set the field only to use a store you manage yourself: `{kind: SecretStore, name: <store>}`, resolved in the ControlPlane's own namespace; the shared `openbao-cluster-store` lacks the per-ControlPlane grants and is not an option. See [SecretStoreRefSpec](#secretstorerefspec). |
 | `certificateAuthority` | [`*CertificateAuthoritySpec`](#certificateauthorityspec) | No | `nil` (an internal CA) | Selects the cert-manager issuer the ControlPlane requests certificates from, and lists further CA certificates its services trust. Without the block the operator creates a CA of the ControlPlane's own. Either way it writes a trust bundle into every namespace the ControlPlane occupies, and every container of the eight service children reads it. **Mutable.** Admitted in External mode, where it has no effect: no workload of the ControlPlane would read a bundle. See [CertificateAuthoritySpec](#certificateauthorityspec). |
 | `korc` | [`KORCSpec`](#korcspec) | No | defaulted | K-ORC integration used to bootstrap and rotate the admin application credential and any declared bootstrap resources. Optional — the defaulting webhook fills `adminCredential` (cloudCredentialsRef, passwordSecretRef, applicationCredential restriction/rotation) from well-known defaults when omitted. |
@@ -572,8 +573,8 @@ managed-vs-brownfield split of the infrastructure specs at the service level:
 | `mode: External` | Service-less: identity is managed against a pre-existing, externally-operated Keystone at [`external.authURL`](#externalkeystonespec) and no Keystone workload is deployed. |
 
 In **External** mode every managed-only field below (`image`,
-`policyOverrides`, `extraConfig`, `rotationInterval`, `gateway`,
-`publicEndpoint`) is **forbidden**, as is `spec.sizing`, and the typed
+`policyOverrides`, `extraConfig`, `errorTracking`, `rotationInterval`,
+`gateway`, `publicEndpoint`) is **forbidden**, as is `spec.sizing`, and the typed
 [`external`](#externalkeystonespec) block is **required**. An External-mode
 ControlPlane that declares [`adoption`](#keystoneadoptionspec) also carries
 `spec.infrastructure` and can switch to `Managed` once the attach check passed;
@@ -590,6 +591,7 @@ validating webhook is bypassed) and mirrored by the validating webhook; see
 | `image` | [`*commonv1.ImageSpec`](../keystone/keystone-crd.md#imagespec) | No | `nil` | Overrides the Keystone container image. When `nil`, the reconciler derives the image as `ghcr.io/c5c3/keystone:{spec.openStackRelease}`. When set, the whole image reference is used verbatim, except that an empty `pullPolicy` takes `spec.imagePullPolicy`. |
 | `policyOverrides` | [`*commonv1.PolicySpec`](../keystone/keystone-crd.md#policyspec) | No | `nil` | Per-service oslo.policy overrides for Keystone. When set, these take precedence over `spec.globalPolicyOverrides` for the Keystone service. |
 | `extraConfig` | `map[string]map[string]string` | No | `nil` | Free-form INI sections for the Keystone service. Merged **key by key** with `spec.globalExtraConfig` (this per-service value winning per key) and the merged result projected onto the Keystone child's `spec.extraConfig`. **Forbidden in External mode** (CEL + webhook, message `services.keystone.extraConfig is forbidden when services.keystone.mode is External`): no Keystone workload is deployed, so there is no config to render. Admission runs shape, operator-owned-key, and option-catalog checks on the merged block — see [ExtraConfig admission checks](#extraconfig-admission-checks). |
+| `errorTracking` | [`*ServiceErrorTrackingSpec`](#serviceerrortrackingspec) | No | `nil` (inherits `spec.errorTracking`) | Overrides `spec.errorTracking` for Keystone, field by field, or switches error tracking off for Keystone. The reconciler projects the merged block onto the Keystone child's `spec.errorTracking`. **Forbidden in External mode** (CEL + webhook, message `services.keystone.errorTracking is forbidden when services.keystone.mode is External`). |
 | `rotationInterval` | `*metav1.Duration` | No | `nil` | Overrides the Fernet / credential-key rotation interval the reconciler derives for the projected Keystone CR. When `nil`, the reconciler derives a default schedule. When set, the duration is converted to a cron expression and applied to both `fernet.rotationSchedule` and `credentialKeys.rotationSchedule` on the projected Keystone CR. An unconvertible interval (not a positive whole number of days) is **rejected at admission** by the validating webhook; if the webhook is bypassed, the reconciler surfaces `KeystoneReady=False` with reason `InvalidRotationInterval` and returns the error so the reconcile chain stops and requeues with backoff. |
 | `gateway` | [`*commonv1.GatewaySpec`](#gatewayspec) | No | `nil` | Exposes the projected Keystone API externally via a Gateway API HTTPRoute. When `nil`, no HTTPRoute is projected and the Keystone API is reachable in-cluster only (its ClusterIP Service). When set, the reconciler projects it onto the Keystone CR's `spec.gateway`, so the Keystone operator attaches an HTTPRoute to the referenced Gateway. When a `gateway` is set its `hostname` must be non-empty — enforced at admission by the validating webhook (see [Validation Rules](#validation-rules)). |
 | `publicEndpoint` | `string` | No | `""` | Externally routable Keystone identity endpoint URL (e.g. `https://keystone.example.com/v3`). Projected into the Keystone bootstrap (`--bootstrap-public-url`) and used for the K-ORC identity catalog Endpoint, so external clients resolve the same URL Keystone advertises. When set, it must be an HTTP(S) URL (`+kubebuilder:validation:Pattern=^https?://`), so a malformed endpoint fails at admission rather than wedging the projected Keystone CR. When empty and `gateway` is set, the reconciler derives `https://{gateway.hostname}/v3` (the default-443 form); set it explicitly when the externally reachable port differs (e.g. a kind host-port mapping like `:8443`). |
@@ -601,6 +603,124 @@ validating webhook is bypassed) and mirrored by the validating webhook; see
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | No | `nil` (the local cluster the operator runs on) | Places the Keystone service, and the backing services, secret store, and credential material that follow it, on a registered target cluster. The projected `Keystone` CR stays on the management cluster and carries the ref verbatim, so the keystone operator is what writes the workload to the target. Requires a `namespace` block of its own, plus a `publicEndpoint` or a `gateway` so the identity catalog advertises an address other clusters resolve (webhook). Create-only: the validating webhook freezes the ref after creation. In External mode it is admitted only together with `adoption` (CEL + webhook), and the `publicEndpoint` or `gateway` then comes with the switch to Managed; see [Placing an adopted Keystone](#placing-an-adopted-keystone). See [ControlPlane placement](../target-clusters.md#controlplane-placement). |
 | `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the container's system trust store) | The private CA bundle the operator verifies a **placed** Keystone's `publicEndpoint` with. K-ORC stays on the management cluster and dials that endpoint over `https` on every mint and re-mint, so a target published with a cert-manager-issued private CA needs its anchor here — the bundle is read from the ControlPlane's **own** namespace and projected verbatim as the inline `cacert` key into both K-ORC credentials Secrets, exactly as `external.caBundleSecretRef` is. `key` defaults to `ca.crt` (webhook-only). It reaches K-ORC and nothing else, so it is forbidden while any declared service does **not** share Keystone's target cluster: such a service dials the same endpoint through `[keystone_authtoken]`, which carries no option for a trust anchor. Placing Keystone away from a service therefore requires a publicly trusted certificate on its endpoint. Also forbidden without `targetClusterRef` (a co-located Keystone is reached over its in-cluster Service URL, which performs no TLS handshake for a bundle to verify) and forbidden in External mode (CEL + webhook), where `external.caBundleSecretRef` is the field. |
 | `adoption` | [`*KeystoneAdoptionSpec`](#keystoneadoptionspec) | No | `nil` | Takes over the existing Keystone this ControlPlane uses in External mode, on the same resource. Added in External mode together with `spec.infrastructure`; the switch of `mode` to `Managed` is admitted only while `AdoptionReady` is `True` with reason `AttachValidated` for the current generation. A ControlPlane cannot be created in Managed mode with it, and once the mode is `Managed` it can be neither added nor removed. `namespace` and `targetClusterRef` may be declared with it and place the adopted Keystone; `dedicatedBackingServices` is forbidden with it (CEL + webhook). Its `databaseMove` block later moves the adopted Keystone's database into a managed MariaDB; see [The database move](#the-database-move). |
+
+### ServiceErrorTrackingSpec
+
+`services.keystone.errorTracking` overrides `spec.errorTracking` for Keystone.
+Neither block is required, and both can be added, changed and removed at any
+time. [ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec)
+describes what the Keystone containers send.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `enabled` | `*bool` | No | `nil` | `false` switches error tracking off for Keystone, whatever `spec.errorTracking` says. With `nil` or `true` the merge of the two blocks decides. `true` alone names no DSN, so it switches nothing on. |
+| `dsnSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the shared reference) | The Secret that holds the DSN for Keystone, in the ControlPlane's own namespace on the management cluster. It replaces the shared reference as a whole. An empty `key` means `dsn`. |
+| `environment` | `string` | No | `""` (the shared environment) | The environment of every event Keystone sends: 1 to 64 characters without whitespace and `/`. |
+| `ignoreLoggers` | `[]string` | No | `nil` | Logger names or patterns whose records Keystone does not send, beside the shared entries. The two lists together hold at most 64 entries of 1 to 255 characters. |
+
+The reconciler and the validating webhook merge the two blocks with one function
+(`EffectiveErrorTracking`), which returns the block the Keystone child gets:
+
+| `spec.errorTracking` | `services.keystone.errorTracking` | Block of the Keystone child |
+| --- | --- | --- |
+| any | `enabled: false` | none |
+| unset | unset, or without `dsnSecretRef` | none |
+| set | unset | `spec.errorTracking` |
+| any | set, and at least one block names a DSN Secret | the merge described below |
+
+- `dsnSecretRef` comes from the override when it is set there, name and key
+  together. An override that leaves `key` empty reads `dsn`, even if the shared
+  reference sets another key.
+- `environment` comes from the override when it is not empty.
+- `ignoreLoggers` holds the shared entries, followed by the entries of the
+  override that are not among them. An override adds entries and cannot remove a
+  shared one.
+
+An override is admitted while no block names a DSN Secret. It has no effect until
+one does.
+
+In this example Keystone sends to a backend project of its own and ignores two
+loggers. Its events carry the shared environment:
+
+```yaml
+spec:
+  errorTracking:
+    dsnSecretRef:
+      name: error-tracking
+    environment: production
+    ignoreLoggers:
+      - oslo.messaging._drivers.impl_rabbit
+  services:
+    keystone:
+      errorTracking:
+        dsnSecretRef:
+          name: keystone-error-tracking
+          key: token
+        ignoreLoggers:
+          - keystonemiddleware.*
+```
+
+#### The DSN Secret
+
+Create every DSN Secret in the ControlPlane's own namespace on the management
+cluster, wherever Keystone runs. A Keystone in that namespace names your Secret,
+and the keystone-operator reads it there. While the Secret is missing, the
+Keystone child waits for it and the ControlPlane reports `KeystoneReady=False`
+with the reason `WaitingForKeystone`.
+
+A Keystone in a [namespace of its own](#service-namespaces) or on a target
+cluster cannot read that Secret. For it the c5c3-operator writes the DSN to the
+Secret `{controlplane.Name}-keystone-error-tracking`, key `dsn`, in the Keystone
+namespace on the cluster Keystone runs on, and the child names this copy. Until
+your Secret and its key exist, no Keystone child is created or changed, and
+`KeystoneReady` is `False` with the reason `WaitingForErrorTrackingDSN`. If you
+delete your Secret later, the copy stays and the pods keep their DSN.
+
+A changed DSN reaches the pods without a manual step. The c5c3-operator updates
+the copy, if there is one, and the keystone-operator then rolls the API pods.
+
+#### Switching error tracking off
+
+With `enabled: false`, or once both blocks are gone, the c5c3-operator removes
+the block it projected from the Keystone child. It deletes the copy after the
+keystone-operator has reconciled the child without the block. A
+`spec.errorTracking` that somebody set by hand on the child, while the
+ControlPlane projected none, stays in place.
+
+Remove such a hand-set block before you set either block on the ControlPlane. The
+child is in the Keystone namespace on the management cluster:
+
+```bash
+kubectl patch keystone <controlplane-name>-keystone -n <keystone-namespace> \
+  --type=json -p '[{"op":"remove","path":"/spec/errorTracking"}]'
+```
+
+If you leave it in place, part of it stays on the child when the ControlPlane
+drops its block: every field that has the same value in both blocks, and every
+field that only the hand-set block carries. The outcome depends on the name of the
+DSN Secret in the block the ControlPlane projected. For a Keystone outside the
+ControlPlane's namespace that is the name of the copy.
+
+- If the hand-set block has the same name, the name stays and Keystone keeps
+  sending events.
+- If the hand-set block has another name, the name goes and the API server rejects
+  the child, because `dsnSecretRef.name` is required. This happens even if the two
+  blocks have no value in common. `KeystoneReady` is then `False` with the reason
+  `KeystoneProjectionRejected`, and no change reaches the child. The one exception
+  is a hand-set block that was applied server-side and of which no field stays: it
+  goes completely.
+
+The same command recovers the child in both cases. The message of the condition
+also suggests recreating the Keystone child. Do not do that here, because it
+deletes the credential keys.
+
+#### Required keystone-operator chart
+
+Set the blocks only once the installed keystone-operator chart carries
+`spec.errorTracking`. The c5c3-operator applies the Keystone child server-side,
+and the API server refuses an apply that names a field the installed CRD does not
+declare. With an older chart, `KeystoneReady` stays `False` until that chart is
+upgraded.
 
 ## KeystoneAdoptionSpec
 
@@ -3714,6 +3834,7 @@ source of truth.
 | `CacheSpec` | `infrastructure.cache` | [Keystone CRD → CacheSpec](../keystone/keystone-crd.md#cachespec) |
 | `MessagingSpec` | `infrastructure.messaging` | [MessagingSpec](#messagingspec) (on this page: the ControlPlane is the first CRD to embed it) |
 | `SecretRefSpec` | `korc.adminCredential.passwordSecretRef` | [Keystone CRD → SecretRefSpec](../keystone/keystone-crd.md#secretrefspec) |
+| `ErrorTrackingSpec` | `errorTracking` | [Keystone CRD → ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) |
 | `SecretStoreRefSpec` | `secretStoreRef` (projected onto the Keystone, Horizon, Glance, Placement, Barbican, Neutron, Cinder, and Nova children) | [Keystone CRD → SecretStoreRefSpec](../keystone/keystone-crd.md#secretstorerefspec) |
 | `IssuerRefSpec` | `certificateAuthority.issuerRef` | [CertificateAuthoritySpec](#certificateauthorityspec) (on this page: the ControlPlane is the first CRD to embed it) |
 | `PolicySpec` | `globalPolicyOverrides`, `services.keystone.policyOverrides` | [Keystone CRD → PolicySpec](../keystone/keystone-crd.md#policyspec) |
@@ -3824,6 +3945,11 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.certificateAuthority.issuerRef.kind` | Enum: `Issuer`, `ClusterIssuer`; schema default `ClusterIssuer` (shared `IssuerRefSpec` markers) |
 | `spec.certificateAuthority.additionalTrustBundleSecretRefs` | `listType=atomic`; MaxItems 8. No schema rule refuses a repeated entry; the webhook does |
 | `spec.certificateAuthority.additionalTrustBundleSecretRefs[].name` | Required; MinLength 1 (shared `SecretRefSpec` marker) |
+| `spec.errorTracking.dsnSecretRef` | Required; `name` MinLength 1 (shared `SecretRefSpec` marker) |
+| `spec.services.keystone.errorTracking.dsnSecretRef.name` | MinLength 1 (shared `SecretRefSpec` marker) |
+| `spec.errorTracking.environment`, `spec.services.keystone.errorTracking.environment` | Pattern `^[^\s/]{1,64}$` |
+| `spec.errorTracking.ignoreLoggers`, `spec.services.keystone.errorTracking.ignoreLoggers` | MaxItems 64; items Pattern `^[A-Za-z0-9_.*?\[\]!-]{1,255}$` |
+| `spec.services.keystone.errorTracking` (CEL) | `!has(self.enabled) \|\| self.enabled \|\| (!has(self.dsnSecretRef) && !has(self.environment) && !has(self.ignoreLoggers))` → "dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false" |
 | `spec.services.keystone.publicEndpoint` | Pattern `^https?://`; MaxLength 512 (the Horizon child's bound on `websso.keystoneURL`, which this value is projected onto) |
 | `spec.services.horizon.publicEndpoint` | Pattern `^https?://`; MaxLength 499 (the Keystone child's 512-character bound on `trustedDashboards[]` minus `/auth/websso/`) |
 | `spec.services.horizon.multiDomain.enabled`, `.domainDropdown` | Boolean, schema default `false` |
@@ -3902,7 +4028,7 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.globalPolicyOverrides`, `spec.services.keystone.policyOverrides` (CEL) | `!has(self.rules) \|\| self.rules.all(k, size(self.rules[k]) > 0)` → "policy rule value must not be empty" |
 | `spec.services.keystone` (CEL) | `mode == 'External'` ⇒ `has(self.external)` → "external is required when services.keystone.mode is External" |
 | `spec.services.keystone` (CEL) | `has(self.external)` ⇒ `mode == 'External'` → "external may only be set when services.keystone.mode is External" |
-| `spec.services.keystone` (CEL) | `mode == 'External'` ⇒ each managed-only field (`image`, `policyOverrides`, `extraConfig`, `rotationInterval`, `gateway`, `publicEndpoint`, `federationProxyImage`, `databaseCredentialsMode`, `dedicatedBackingServices`, `caBundleSecretRef`) absent → "services.keystone.\<field\> is forbidden when services.keystone.mode is External" (one rule per field) |
+| `spec.services.keystone` (CEL) | `mode == 'External'` ⇒ each managed-only field (`image`, `policyOverrides`, `extraConfig`, `errorTracking`, `rotationInterval`, `gateway`, `publicEndpoint`, `federationProxyImage`, `databaseCredentialsMode`, `dedicatedBackingServices`, `caBundleSecretRef`) absent → "services.keystone.\<field\> is forbidden when services.keystone.mode is External" (one rule per field) |
 | `spec.services.keystone` (CEL) | `mode == 'External'` without `adoption` ⇒ `namespace` and `targetClusterRef` absent → "services.keystone.\<field\> is forbidden when services.keystone.mode is External unless services.keystone.adoption is set" (one rule per field) |
 | `spec.services.glance.databaseCredentialsMode` | Enum: `Static`, `Dynamic` |
 | `spec.services.glance.gateway.hostname` | MinLength 1 (shared `GatewaySpec` marker) |
@@ -3995,7 +4121,12 @@ short-circuit on the first error.
 | External block required | `spec.services.keystone.external` | `field.Required` | `mode: External` but `external` unset. Defense-in-depth mirror of the CEL rule. |
 | External authURL required/URL | `spec.services.keystone.external.authURL` | `field.Required` / `field.Invalid` | In External mode, `authURL` empty (Required), or not matching `^https?://[^\s/]+` / failing a full `net/url` parse / exceeding 2048 characters (Invalid). Mirrors the CRD required/pattern/maxLength markers. |
 | External caBundle name required | `spec.services.keystone.external.caBundleSecretRef.name` | `field.Required` | `caBundleSecretRef` set with an empty `name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
-| Managed-only field forbidden in External mode | `spec.services.keystone.{image,policyOverrides,extraConfig,rotationInterval,gateway,publicEndpoint,federationProxyImage}` | `field.Forbidden` | The field is set while `mode: External`. Defense-in-depth mirror of the per-field CEL rules. |
+| Managed-only field forbidden in External mode | `spec.services.keystone.{image,policyOverrides,extraConfig,errorTracking,rotationInterval,gateway,publicEndpoint,federationProxyImage}` | `field.Forbidden` | The field is set while `mode: External`. Defense-in-depth mirror of the per-field CEL rules. |
+| Error tracking environment | `spec.errorTracking.environment`, `spec.services.keystone.errorTracking.environment` | `field.Invalid` | A non-empty value with whitespace or `/`, or with more than 64 characters (`must be 1 to 64 characters without whitespace or '/'`). Checked by the shared `validation.ErrorTracking`, the twin of the CRD pattern. |
+| Error tracking logger count | `spec.errorTracking.ignoreLoggers`, `spec.services.keystone.errorTracking.ignoreLoggers` | `field.TooMany` | A list has more than 64 entries. Twin of the CRD MaxItems marker. |
+| Error tracking logger entry | `spec.errorTracking.ignoreLoggers[i]`, `spec.services.keystone.errorTracking.ignoreLoggers[i]` | `field.Invalid` | An entry does not match `^[A-Za-z0-9_.*?\[\]!-]{1,255}$`. Twin of the CRD item pattern. |
+| Error tracking switched off beside a setting | `spec.services.keystone.errorTracking` | `field.Forbidden` | `enabled: false` is set beside `dsnSecretRef`, `environment` or `ignoreLoggers`. Message: `dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false`. Mirrors the CEL rule. |
+| Error tracking merged logger count | `spec.services.keystone.errorTracking.ignoreLoggers` | `field.Invalid` | Each list has at most 64 entries, but the merged list the Keystone child gets has more. Message: `together with spec.errorTracking.ignoreLoggers the list has more than 64 distinct entries`. **Webhook-only.** |
 | Keystone credentials-mode override forbidden in External mode | `spec.services.keystone.databaseCredentialsMode` | `field.Forbidden` | The per-service override is set while `mode: External` — no managed database is provisioned, so there is no credentials mode to override. Defense-in-depth mirror of the per-field CEL rule. |
 | Dynamic credentials-mode override on a dedicated database | `spec.services.{keystone,glance,placement,barbican,neutron,cinder,nova}.databaseCredentialsMode` | `field.Forbidden` | The override is `Dynamic` while that service declares a dedicated database: the override retargets the shared database the service does not use, and a dedicated database is `Static`-only (set `dedicatedBackingServices.database.credentialsMode` instead). `Static` stays admitted. **Cross-field, webhook-only.** |
 | Dynamic credentials-mode override on a brownfield shared database | `spec.services.{keystone,glance,placement,barbican,neutron,cinder,nova}.databaseCredentialsMode` | `field.Forbidden` | The override is `Dynamic` while the shared database is brownfield (`clusterRef` unset): the dynamic engine issues per-tenant DB users only against a cluster the operator provisions. **Cross-field, webhook-only.** |
@@ -4568,6 +4699,10 @@ with an empty mode), then branches on the mode:
   brownfield discriminator (`database.host` / `cache.servers`) is unset, so the
   database/cache XOR validation still passes for a brownfield CR.
 
+The webhook touches neither `spec.errorTracking` nor
+`services.keystone.errorTracking`. The operators read an empty `dsnSecretRef.key`
+as `dsn`, and the stored resource keeps it empty.
+
 **Database sizing is resolved at admission.** Outside External mode the webhook
 resolves the ControlPlane's [sizing](#sizingspec), reading the `SizingProfile`
 `spec.sizing.profileRef` names through `Client`, and writes the resolved
@@ -4932,6 +5067,9 @@ Set by `reconcileKeystone` (gated on `InfrastructureReady`).
 | `False` | `WaitingForInfrastructure` | `InfrastructureReady` is not `True`; Keystone projection deferred. |
 | `False` | `WaitingForKeystone` | The Keystone CR is ensured but not yet Ready. |
 | `False` | `KeyImportPending` \| `KeyImportInvalid` \| `AdoptedSchemaMismatch` \| `AdoptedReleaseMismatch` \| `WaitingForAdminCredentials` \| `AdminSecretInvalid` \| `AdminPasswordJobFailed` | An adopted Keystone child refuses the existing installation or cannot apply its admin password: an import Secret is missing or fails validation, the database is not at the schema heads of the image, the image names another release, the admin password Secret lacks a usable `password` key, or the admin password Job failed. The first such child condition replaces `WaitingForKeystone`, with the message `the adopted Keystone "{name}" reports {type}=False: {message}`. |
+| `False` | `WaitingForErrorTrackingDSN` | Keystone runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Keystone child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
+| `False` | `KeystoneErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-keystone-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
+| `False` | `TargetClusterUnavailable` | The target cluster of a placed Keystone does not resolve, so the copy of the DSN can be neither written nor deleted there. Requeue 15s. |
 | `False` | `InvalidRotationInterval` | `services.keystone.rotationInterval` could not be converted to a cron schedule. |
 | `False` | `KeystoneProjectionRejected` | The Keystone API server rejected the projected spec (HTTP 422) — almost always a now-immutable db/bootstrap field that diverged from the frozen Keystone child. Reconcile the ControlPlane spec back to the child's values, or recreate the child, to recover. Distinct from `KeystoneError` so the wedge is diagnosable from the condition. |
 | `False` | `KeystoneError` | Error create-or-updating the Keystone CR. |
@@ -5500,6 +5638,14 @@ against the ControlPlane they wrote, so it stays in the ControlPlane's own
 namespace where they put it. An adoption that
 [places its Keystone](#placing-an-adopted-keystone) needs a second copy in the
 Keystone namespace.
+
+The [error tracking](#serviceerrortrackingspec) DSN Secret is the user's too and
+stays in the ControlPlane's own namespace. For a Keystone in another namespace or
+on a target cluster the c5c3-operator writes a copy beside the Keystone child,
+named `{controlplane.Name}-keystone-error-tracking`. The copy carries the
+ControlPlane's ownership labels and goes straight from Secret to Secret, without
+OpenBao. The c5c3-operator deletes it once error tracking is off for Keystone, or
+with the ControlPlane.
 
 A namespace the control plane does **not** occupy gets a trio too when it is
 allowlisted for service registrations and hosts at least one `KeystoneService`,

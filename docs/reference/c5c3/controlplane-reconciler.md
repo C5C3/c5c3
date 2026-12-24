@@ -245,7 +245,7 @@ namespace-scoped List, mirroring the keystone operator's
 | Aspect | Value |
 | --- | --- |
 | Index key | `ControlPlaneSecretNameIndexKey = "spec.korc.adminCredential.passwordSecretRef.name"` (exported package-level constant in `operators/c5c3/internal/controller/controlplane_controller.go`) |
-| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set its `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, and the Secrets `spec.certificateAuthority.additionalTrustBundleSecretRefs` names, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
+| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set its `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, the error tracking DSN Secret of a Managed Keystone outside the ControlPlane's namespace (`errorTrackingSource`; for a co-located Keystone the keystone-operator watches that Secret), and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, and the Secrets `spec.certificateAuthority.additionalTrustBundleSecretRefs` names, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
 | Registration site | `SetupWithManager` → `registerControlPlaneSecretNameIndex(ctx, local.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. It goes on the **local** field indexer rather than the multicluster manager's: with a provider configured, that one registers its indexes against the target clusters, which hold no `ControlPlane` CR, and applying it while engaging a cluster would fail that engagement. Every request the legs emit is pinned to the management cluster, so a remote event still resolves its CR through this index. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToControlPlaneMapper(local.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{ControlPlaneSecretNameIndexKey: secret.Name}`. On List error the error is logged via `log.FromContext` and the mapper returns `nil` per the `handler.MapFunc` contract (it must not return errors). |
 | Result | Each matching ControlPlane in the Secret's namespace is enqueued as a `reconcile.Request`; an event matching no ControlPlane returns `nil`. |
@@ -1867,10 +1867,10 @@ websso choices immediately, without waiting for a periodic resync. The Keystone
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_keystone.go` |
+| File | `reconcile_keystone.go`, `reconcile_error_tracking.go` |
 | Condition | `KeystoneReady` |
 | Gate | `InfrastructureReady == True` |
-| Projects / Owns | one `Keystone` child named `{controlplane.Name}-keystone` (`keystoneNameSuffix`) in `cp.KeystoneNamespace()` |
+| Projects / Owns | one `Keystone` child named `{controlplane.Name}-keystone` (`keystoneNameSuffix`) in `cp.KeystoneNamespace()`; beside it, only while error tracking is on and Keystone runs outside the ControlPlane's namespace, a `{controlplane.Name}-keystone-error-tracking` Secret (key `dsn`) with a copy of the DSN |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated; `infraRequeueAfter` = **15s** while the child is not Ready |
 
 `reconcileKeystone` projects `spec.services.keystone` into an owned `Keystone`
@@ -1921,6 +1921,19 @@ the ControlPlane provisioned:
 - **Policy:** `policy.MergePolicies(cp.Spec.GlobalPolicyOverrides, cp.Spec.Services.Keystone.PolicyOverrides)`
   (the shared `internal/common/policy` helper) merges the global base with
   per-service overrides (per-service wins on conflict).
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.keystone.errorTracking`, and `keystone.Spec.ErrorTracking` gets
+  the result on every pass. A nil result removes the block from the child. For a
+  Keystone outside the ControlPlane's namespace, `reconcileServiceErrorTracking`
+  first copies the DSN from the Secret in the ControlPlane's namespace to
+  `{controlplane.Name}-keystone-error-tracking` beside the child, and the block
+  names the copy. A missing Secret or key ends the pass before the child is
+  projected, so no child names a Secret that does not exist. Once the setting is
+  gone, `reapServiceErrorTracking` deletes the copy after the child reports the
+  generation without the block as observed, because the pods read the DSN from
+  the copy until then. It leaves a Secret of that name alone that this
+  ControlPlane did not write. See
+  [ServiceErrorTrackingSpec](./controlplane-crd.md#serviceerrortrackingspec).
 - **Rotation:** when `spec.services.keystone.rotationInterval` is set,
   `intervalToCron` converts it to a cron schedule applied to **both**
   `Fernet.RotationSchedule` and `CredentialKeys.RotationSchedule`. Only `168h`
@@ -1973,6 +1986,9 @@ path, because the child's credential/fernet keys are irreplaceable.
 | External keystone mode | True | `ExternallyManaged` | identity is managed against `external.authURL`; no child is projected and none is deleted |
 | `InfrastructureReady` not True | False | `WaitingForInfrastructure` | requeue 5s; no Keystone CR is created while infra is unready |
 | Invalid `rotationInterval` | False | `InvalidRotationInterval` | **returns the error** so the reconcile chain stops at Keystone and the manager requeues with backoff (the validating webhook already rejects unrepresentable intervals at admission, so this is defense-in-depth) |
+| the DSN Secret of a Keystone outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Keystone CR is created or changed, and an earlier copy stays |
+| the target cluster of that Keystone does not resolve while the copy is written or deleted | False | `TargetClusterUnavailable` | requeue 15s |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `KeystoneErrorTrackingError` | returns the error |
 | Keystone create/update fails | False | `KeystoneError` | returns the error |
 | Keystone child not yet Ready | False | `WaitingForKeystone` | requeue 15s |
 | Adopted Keystone child refuses the existing installation or cannot apply its admin password | False | `KeyImportPending`, `KeyImportInvalid`, `AdoptedSchemaMismatch`, `AdoptedReleaseMismatch`, `WaitingForAdminCredentials`, `AdminSecretInvalid`, `AdminPasswordJobFailed` | requeue 15s; the first child condition that is `False` for one of these reasons replaces `WaitingForKeystone`, with the message `the adopted Keystone "{name}" reports {type}=False: {message}` (`mirrorAdoptedKeystoneFailure`) |
@@ -4935,8 +4951,8 @@ projected. On deletion it:
    deleted on both clusters, since `reconcileNamespaces` created it on both. An **`External`** namespace survives,
    so its residue (the check Jobs, the move Jobs, the derived connection Secret and
    the takeover PushSecret of an adoption, backing services, credential material,
-   tenant-store trio last) is swept by name, each
-   object ownership-checked so a same-named object belonging to somebody else in
+   the error tracking DSN copy beside a Keystone, tenant-store trio last) is swept
+   by name, each object ownership-checked so a same-named object belonging to somebody else in
    that shared namespace is left alone. On a placed namespace both run against
    that cluster's client. Whatever the lifecycle, the Issuer
    `{controlplane}-internal-ca` and the copy of the CA key pair of the same name
@@ -5589,7 +5605,8 @@ cross-namespace teardown assertions.
 | `certificate_authority_integration_test.go` | envtest: the internal CA, the bundle and the projected `trustBundleSecretRef` against the real CRD schemas; the watch that restores a deleted Issuer and the timer that retires an anchor |
 | `reconcile_dbcredentials_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_adminpassword_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
-| `reconcile_keystone_test.go` | Keystone projection, infra gate, image/rotation/policy projection, condition contract, `ObservedGeneration` |
+| `reconcile_keystone_test.go` | Keystone projection, infra gate, image/rotation/policy/error-tracking projection, condition contract, `ObservedGeneration` |
+| `reconcile_error_tracking_test.go` | The DSN delivery: no read without a setting, the user's Secret for a co-located Keystone, the copy in a service namespace and on a target, a changed DSN, the wait for a missing Secret or key, the read and write errors, a foreign Secret of the copy's name, and the reap |
 | `reconcile_adoption_test.go` | `reconcileAdoption`: `NotAdopting` and the artifact cleanup, the attach inputs, both attach-check Jobs and their rerun key, the failed-Job retry, `AttachValidated`, the Managed-mode waits, the stop check, the admin password takeover and its recovery from a lost status |
 | `reconcile_adoption_placement_test.go` | The [adoption site](#where-the-adoption-runs) in a service namespace and on a target cluster: the recorded placement before the first object, the namespace under both lifecycles, the attach inputs and the two copies of the admin password, a foreign Secret or Job, the marks of every object, an unresolved cluster, the stop check and the takeover there, a lost record, and the release of a placement that left the spec |
 | `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a running catch-up ended at `Hold`, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
@@ -5670,6 +5687,8 @@ operators/c5c3/
     │   ├── reconcile_adminpassword.go          reconcileAdminPassword (per-CP admin-password ExternalSecret),
     │   │                                        effectiveAdminPasswordSecretRef
     │   ├── reconcile_keystone.go               reconcileKeystone projection
+    │   ├── reconcile_error_tracking.go         The error tracking DSN copy beside a service
+    │   │                                        child, and its reap
     │   ├── reconcile_adoption.go               reconcileAdoption (attach check, stop check,
     │   │                                        admin password takeover)
     │   ├── reconcile_database_move.go          reconcileDatabaseMove (move Jobs and their scripts)
@@ -5746,6 +5765,7 @@ operators/c5c3/
     │   ├── reconcile_dbcredentials_test.go     DBCredentials tests
     │   ├── reconcile_adminpassword_test.go     AdminPassword tests
     │   ├── reconcile_keystone_test.go          Keystone projection tests
+    │   ├── reconcile_error_tracking_test.go    Error tracking DSN delivery tests
     │   ├── reconcile_adoption_test.go          Adoption tests
     │   ├── reconcile_adoption_placement_test.go Placed adoption tests
     │   ├── reconcile_database_move_test.go     Database move tests
