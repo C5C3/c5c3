@@ -6,7 +6,7 @@ quadrant: operator
 # Cinder Reconciler Architecture
 
 The Cinder controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with thirteen sequential sub-reconcilers and a
+(`internal/common/reconcile`) with fourteen sequential sub-reconcilers and a
 parallel group of four. Every step is instrumented under the `cinder_operator`
 metrics prefix. A sequential step that returns a non-zero result or an error
 stops the pipeline; all members of the parallel group run before its combined
@@ -37,7 +37,7 @@ writer of its own CR's status and creates nothing.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Cinder operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DBConnectionSecret, TransportURLSecret, Backends, BackupBackend, NetworkPolicy, Config, Database, Scheduler, VolumeServices, BackupService, Deployment, DBPurge, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady. The three Secret steps hand on their digests, the trust bundle and the broker egress port, Backends the backends and the NFS share hosts, BackupBackend the backup backend, and Config the name of the ConfigMap. NetworkPolicy reads the egress port and both backend projections, Database reads the ConfigMap name and the backend count, the four workload steps read the digests and the trust bundle, Deployment sets status.endpoint, and DBPurge reads the ConfigMap name. Backends and BackupBackend never end the pass. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-cinder-pipeline.svg)
+![The sub-reconciler pipeline of the Cinder operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, TransportURLSecret, Backends, BackupBackend, NetworkPolicy, Config, Database, Scheduler, VolumeServices, BackupService, Deployment, DBPurge, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady. The three Secret steps hand on their digests, the trust bundle and the broker egress port, Backends the backends and the NFS share hosts, BackupBackend the backup backend, and Config the name of the ConfigMap. NetworkPolicy reads the egress port and both backend projections, Database reads the ConfigMap name and the backend count, the four workload steps read the digests and the trust bundle, Deployment sets status.endpoint, and DBPurge reads the ConfigMap name. Backends and BackupBackend never end the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-cinder-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -47,6 +47,7 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password and the DSN for the rollout annotations; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Materializes the `rabbit://` URL into the derived `{name}-transport-url` Secret, digests it, and resolves the broker port the NetworkPolicy step opens; reports through `SecretsReady` | `SecretsReady` |
 | Backends | Renders every attached, credential-ready `CinderBackend` into its own content-hashed Secret and sweeps the base names nothing projects anymore. Waiting states never short-circuit the pipeline: with no backends, this step returns zero so later steps run; the `VolumeServices` step reports `VolumeServicesReady=False` with reason `NoBackends`. A backend's status flip re-enqueues through the watch | `BackendsReady` |
@@ -82,10 +83,10 @@ the conditions back before the status write.
 
 ## Conditions
 
-The aggregate `Ready` is True (reason `AllReady`) when all fourteen
+The aggregate `Ready` is True (reason `AllReady`) when all fifteen
 sub-conditions are True for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
-all fourteen conditions current and true gives `ReconcileError`; see
+all fifteen conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation). `ExtraConfigHealthy`
 is outside the aggregate: it reports on an overlay the user owns
 and must not depool a Cinder whose API serves fine.
@@ -93,6 +94,7 @@ and must not depool a Cinder whose API serves fine.
 | Type | True reasons | False reasons |
 | --- | --- | --- |
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `ConfigError`, `WaitingForTrustBundle` |
+| `DatabaseTLSReady` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
 | `BackendsReady` | `AllBackendsProjected`, `NoBackends` | `WaitingForBackends` |
 | `BackupBackendReady` | `BackupBackendProjected`, `NoBackupBackend` | `WaitingForBackupBackend`, `MultipleBackupBackends` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `ImageReleaseMismatch`, `DBSyncFailed`, `DBSyncInProgress`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
@@ -433,7 +435,7 @@ applied; the next pass stops at the gate.
 | --- | --- | --- |
 | 1s | `RequeueNextPass` | After a finalizer add, and after the `RollingUpdate` to `Contracting` flip |
 | 10s | `RequeueDeploymentPolling` | Deployment readiness polling, the rollout wait of every workload step, and each stage of a detach |
-| 15s | `RequeueSecretPolling` | The secret-store and credential gates, the derived-Secret steps, an unresolvable target cluster, and the satellite controllers' projection backstop |
+| 15s | `RequeueSecretPolling` | The secret-store and credential gates, every wait of the DatabaseTLS step, the derived-Secret steps, an unresolvable target cluster, and the satellite controllers' projection backstop |
 | 30s | `RequeueDatabaseWait` | The MariaDB gate, the db-sync wait, the config wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s | `RequeueUpgradeWait` | The expand, migrate and contract phase Jobs |
 | 10s / 30s TTL | health-check retry, probe cache | A failed `/healthcheck` probe retries; a passing one is reused within the TTL, and a converged pass requeues when that entry expires |
@@ -452,7 +454,9 @@ fails the operator's start after three attempts, so the operator never starts
 without the watch for a kind its cluster serves at that moment. A CR that
 names a target cluster has the kind probed against that
 cluster's RESTMapper on every pass, and the same children are watched once more
-on the clusters a CR can project onto, using ownership labels.
+on the clusters a CR can project onto, using ownership labels. The client
+`Certificate` of the database connection joins the set under the same probe, for
+the cert-manager CRD.
 
 Beyond the owned set it watches:
 
@@ -474,7 +478,8 @@ Beyond the owned set it watches:
   request.
 - MariaDB clusters referenced by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for a periodic
-  requeue.
+  requeue. A change of the MariaDB's `spec.tls` runs `DatabaseTLS` again at
+  once.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`
   a Cinder can select, so a store-backend outage reflects in `SecretsReady`.
   The `ClusterSecretStore` watch is not registered when the operator runs with

@@ -454,10 +454,10 @@ func cinderRPCPodAnnotations(cinder *cinderv1alpha1.Cinder, digests workloadDige
 // cinderWorkloadVolumes returns the volumes and the matching container mounts
 // every Cinder workload carries: the rendered config, the writable state
 // directory [DEFAULT] state_path names, a writable /tmp, and the two TLS
-// projections that exist only while their spec block does. The API, the
-// scheduler, the volume services and the backup service share it, so the file
-// layout a pod sees is the layout the rendered config describes, whichever
-// workload reads it.
+// projections: the database files while status.databaseTLS is enabled, the broker
+// CA bundle while spec.messaging.tls is set. The API, the scheduler, the volume
+// services and the backup service share it, so the file layout a pod sees is the
+// layout the rendered config describes, whichever workload reads it.
 func cinderWorkloadVolumes(cinder *cinderv1alpha1.Cinder, art configArtifacts) ([]corev1.Volume, []corev1.VolumeMount) {
 	configVol, configMount := configVolumeAndMount(art)
 
@@ -485,8 +485,8 @@ func cinderWorkloadVolumes(cinder *cinderv1alpha1.Cinder, art configArtifacts) (
 }
 
 // cinderTLSVolumesAndMounts returns the TLS projections every pod that mounts
-// the rendered config carries, in this order: the db-tls client keypair while
-// spec.database.tls is enabled, whose files the DSN names as
+// the rendered config carries, in this order: the database TLS files while
+// status.databaseTLS is enabled, whose files the DSN names as
 // ssl_ca/ssl_cert/ssl_key, and the broker CA bundle while spec.messaging.tls is
 // set, which [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
 // migration Jobs, the service-remove Job and the db-purge CronJob all take
@@ -494,7 +494,7 @@ func cinderWorkloadVolumes(cinder *cinderv1alpha1.Cinder, art configArtifacts) (
 func cinderTLSVolumesAndMounts(cinder *cinderv1alpha1.Cinder) ([]corev1.Volume, []corev1.VolumeMount) {
 	var volumes []corev1.Volume
 	var mounts []corev1.VolumeMount
-	if cinder.Spec.Database.TLS.IsEnabled() {
+	if cinder.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := cinderDBTLSVolumeAndMount(cinder)
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)

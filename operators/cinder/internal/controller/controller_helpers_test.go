@@ -7,6 +7,7 @@ package controller
 import (
 	"testing"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -59,6 +60,7 @@ func testScheme() *runtime.Scheme {
 	_ = esov1.SchemeBuilder.AddToScheme(s)
 	_ = gatewayv1.Install(s)
 	_ = mariadbv1alpha1.AddToScheme(s)
+	_ = certmanagerv1.AddToScheme(s)
 	_ = vpav1.AddToScheme(s)
 	return s
 }
@@ -137,6 +139,7 @@ func validCinder() *cinderv1alpha1.Cinder {
 			},
 			Logging: &cinderv1alpha1.LoggingSpec{Format: "text", Level: "INFO", Debug: ptr.To(false)},
 		},
+		Status: cinderv1alpha1.CinderStatus{DatabaseTLS: &commonv1.DatabaseTLSStatus{Mode: "disabled"}},
 	}
 }
 
