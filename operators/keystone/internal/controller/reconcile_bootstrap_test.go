@@ -840,11 +840,9 @@ func TestBuildBootstrapJob_DBTLSEnabled_BrownfieldUsesUserSuppliedSecretNames(t 
 }
 
 // TestBuildBootstrapJob_PreInsertScript_ParsesSSLDSNParams backs task
-// 4.3: the inline python3 pre-insert script extracts the pymysql
-// ssl_ca/ssl_cert/ssl_key + ssl_verify_cert/ssl_verify_identity query keys out
-// of the DSN, maps them onto a pymysql ssl={...} dict (ca/cert/key plus
-// verify_mode and check_hostname), and only passes the ssl kwarg when at
-// least one ssl_* parameter is present.
+// 4.3: the inline python3 pre-insert script extracts the ssl_* query keys out
+// of the DSN and maps them onto a pymysql ssl={...} dict.
+// TestDBSyncScript_ConnectKwargs runs the script and pins the dict.
 func TestBuildBootstrapJob_PreInsertScript_ParsesSSLDSNParams(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := bootstrapKeystone()

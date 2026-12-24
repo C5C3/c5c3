@@ -2070,23 +2070,28 @@ leaves the stored `require` as written, and the reconcilers read it as enabled.
 #### Mode → connect-args mapping {#mode-connect-args-mapping}
 
 The reconciler's `reconcile_dbconnection_secret.go` appends `ssl_*` query parameters
-to the database DSN according to `mode`. The mapping is implemented by
-`modeToSSLParams` in `operators/keystone/internal/controller/dbtls_mode.go`.
+to the database DSN according to `mode`. The mapping is
+`database.SSLParams` in `internal/common/database/dsn.go`.
 The on-pod paths come from the read-only volume `db-tls`
 mounted at `/etc/keystone/db-tls/`:
 
-| `mode` | `ssl_ca` | `ssl_cert` | `ssl_key` | `ssl_verify_cert` | `ssl_verify_identity` |
-| --- | --- | --- | --- | --- | --- |
-| `prefer` | `/etc/keystone/db-tls/ca.crt` | `/etc/keystone/db-tls/tls.crt` | `/etc/keystone/db-tls/tls.key` | — | — |
-| `require` | `/etc/keystone/db-tls/ca.crt` | `/etc/keystone/db-tls/tls.crt` | `/etc/keystone/db-tls/tls.key` | — | — |
-| `verify-ca` | `/etc/keystone/db-tls/ca.crt` | `/etc/keystone/db-tls/tls.crt` | `/etc/keystone/db-tls/tls.key` | `true` | — |
-| `verify-full` | `/etc/keystone/db-tls/ca.crt` | `/etc/keystone/db-tls/tls.crt` | `/etc/keystone/db-tls/tls.key` | `true` | `true` |
+| `mode` | `ssl_ca` | `ssl_cert`, `ssl_key` | `ssl_check_hostname` | PyMySQL verifies |
+| --- | --- | --- | --- | --- |
+| `prefer`, `require`, `verify-full` | `/etc/keystone/db-tls/ca.crt` | `/etc/keystone/db-tls/tls.crt`, `/etc/keystone/db-tls/tls.key` | — | Certificate chain and host name |
+| `verify-ca` | `/etc/keystone/db-tls/ca.crt` | `/etc/keystone/db-tls/tls.crt`, `/etc/keystone/db-tls/tls.key` | `false` | Certificate chain |
 
-Parameters are emitted via `url.Values.Encode()`, which sorts keys lexically — so
-the resulting query string is deterministic across reconciles regardless of the
-insertion order shown in this table. Any other `mode` value is rejected by
-`modeToSSLParams` (and earlier by the CRD enum and validating webhook) before the
-DSN is assembled, so a partially-formed DSN can never reach a workload.
+`ssl_ca` alone selects the verification, because PyMySQL requires a trusted
+certificate with a matching host name as soon as it has a CA. `ssl_cert` and
+`ssl_key` are absent when the pod presents no client certificate. The operator
+never renders `ssl_verify_cert` or `ssl_verify_identity`: SQLAlchemy passes both
+to PyMySQL as top-level keywords, and PyMySQL then drops the CA and the client
+key pair.
+
+Parameters are emitted via `url.Values.Encode()`, which sorts keys lexically, so
+the query string is the same on every reconcile. `database.SSLParams` rejects any
+other `mode` value (and the CRD enum and the validating webhook reject it
+earlier) before the DSN is assembled, so a partially-formed DSN can never reach a
+workload.
 
 #### Status condition
 

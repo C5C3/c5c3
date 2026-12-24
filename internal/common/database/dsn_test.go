@@ -20,25 +20,49 @@ var testPaths = TLSPaths{
 	Key:  "/etc/keystone/db-tls/tls.key",
 }
 
+// TestSSLParams pins the parameters of every mode, with and without a client
+// certificate. ssl_verify_cert and ssl_verify_identity never appear: PyMySQL
+// drops the CA when SQLAlchemy hands it either one.
 func TestSSLParams(t *testing.T) {
-	g := gomega.NewWithT(t)
+	caOnly := TLSPaths{CA: testPaths.CA}
+	withCert := func(extra url.Values) url.Values {
+		want := url.Values{
+			"ssl_ca":   {testPaths.CA},
+			"ssl_cert": {testPaths.Cert},
+			"ssl_key":  {testPaths.Key},
+		}
+		for key, values := range extra {
+			want[key] = values
+		}
+		return want
+	}
+	chainOnly := url.Values{"ssl_check_hostname": {"false"}}
 
-	params, err := SSLParams("require", testPaths)
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(params.Get("ssl_ca")).To(gomega.Equal(testPaths.CA))
-	g.Expect(params.Get("ssl_cert")).To(gomega.Equal(testPaths.Cert))
-	g.Expect(params.Get("ssl_key")).To(gomega.Equal(testPaths.Key))
-	g.Expect(params).NotTo(gomega.HaveKey("ssl_verify_cert"))
-
-	params, err = SSLParams("verify-ca", testPaths)
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(params.Get("ssl_verify_cert")).To(gomega.Equal("true"))
-	g.Expect(params).NotTo(gomega.HaveKey("ssl_verify_identity"))
-
-	params, err = SSLParams("verify-full", testPaths)
-	g.Expect(err).NotTo(gomega.HaveOccurred())
-	g.Expect(params.Get("ssl_verify_cert")).To(gomega.Equal("true"))
-	g.Expect(params.Get("ssl_verify_identity")).To(gomega.Equal("true"))
+	for _, tc := range []struct {
+		name  string
+		mode  string
+		paths TLSPaths
+		want  url.Values
+	}{
+		{"prefer", "prefer", testPaths, withCert(nil)},
+		{"require", "require", testPaths, withCert(nil)},
+		{"verify-full", "verify-full", testPaths, withCert(nil)},
+		{"verify-ca checks the chain only", "verify-ca", testPaths, withCert(chainOnly)},
+		{"verify-full without a client certificate", "verify-full", caOnly, url.Values{"ssl_ca": {testPaths.CA}}},
+		{
+			"verify-ca without a client certificate", "verify-ca", caOnly,
+			url.Values{"ssl_ca": {testPaths.CA}, "ssl_check_hostname": {"false"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			params, err := SSLParams(tc.mode, tc.paths)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			g.Expect(params).To(gomega.Equal(tc.want))
+			g.Expect(params).NotTo(gomega.HaveKey("ssl_verify_cert"))
+			g.Expect(params).NotTo(gomega.HaveKey("ssl_verify_identity"))
+		})
+	}
 }
 
 // An unknown mode — including the empty string — must error rather than
@@ -46,9 +70,10 @@ func TestSSLParams(t *testing.T) {
 func TestSSLParams_RejectsUnknownMode(t *testing.T) {
 	g := gomega.NewWithT(t)
 
-	for _, mode := range []string{"", "disabled", "bogus"} {
-		_, err := SSLParams(mode, testPaths)
-		g.Expect(err).To(gomega.HaveOccurred(), "mode %q must be rejected", mode)
+	for _, mode := range []string{"", "disabled", "bogus", "VERIFY-FULL"} {
+		params, err := SSLParams(mode, testPaths)
+		g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("unknown database TLS mode")), "mode %q must be rejected", mode)
+		g.Expect(params).To(gomega.BeNil())
 	}
 }
 
