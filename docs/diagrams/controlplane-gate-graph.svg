@@ -1,9 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1190" viewBox="0 0 1808 1190" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="ControlPlane gate graph">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1246" viewBox="0 0 1808 1246" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="ControlPlane gate graph">
 <title>ControlPlane gate graph</title>
-<rect width="1808" height="1190" fill="#F6F5F1"/>
+<rect width="1808" height="1246" fill="#F6F5F1"/>
 <rect x="40" y="40" width="640" height="880" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="59" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Blocking prefix</text>
-<text x="59" y="117.2" font-size="20" font-weight="400" fill="#55606E">one step after another: a step that requeues or fails ends the pass</text>
+<text x="59" y="117.2" font-size="20" font-weight="400" fill="#55606E">one step after another: a step that requeues or fails ends</text>
+<text x="59" y="143.2" font-size="20" font-weight="400" fill="#55606E">the prefix and skips the tail group</text>
 <rect x="64" y="160" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="229" y="196.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">SizingReady</text>
 <rect x="64" y="246" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
@@ -114,7 +115,13 @@
 <polyline points="229,920 229,1000 719.5,1000" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="730,1000 715,1007.2 715,992.8" fill="#3A4452"/>
 <text x="300" y="985.2" font-size="20" font-weight="400" fill="#2B3440">the prefix passed</text>
-<text x="40" y="1091.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane name. {svc}: glance, placement, barbican, neutron, cinder or nova. {central}: the OVNCentral that spec.services.neutron.ovn.centralRef names.</text>
-<text x="40" y="1117.2" font-size="20" font-weight="400" fill="#55606E">A service block that is not set reports its condition True with a NotManaged reason, and AdoptionReady without services.keystone.adoption True with NotAdopting.</text>
-<text x="40" y="1143.2" font-size="20" font-weight="400" fill="#55606E">DatabaseMoveReady without services.keystone.adoption.databaseMove reports True with NotMoving.</text>
+<rect x="64" y="1040" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="229" y="1076.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseTLSReady</text>
+<text x="410" y="1063.2" font-size="20" font-weight="400" fill="#55606E">runs on every pass, after both groups</text>
+<text x="410" y="1089.2" font-size="20" font-weight="400" fill="#55606E">does not count into Ready</text>
+<polyline points="64,360 52,360 52,1018 104,1018 104,1029.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="104,1040 96.8,1025 111.2,1025" fill="#3A4452"/>
+<text x="40" y="1147.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane name. {svc}: glance, placement, barbican, neutron, cinder or nova. {central}: the OVNCentral that spec.services.neutron.ovn.centralRef names.</text>
+<text x="40" y="1173.2" font-size="20" font-weight="400" fill="#55606E">A service block that is not set reports its condition True with a NotManaged reason, and AdoptionReady without services.keystone.adoption True with NotAdopting.</text>
+<text x="40" y="1199.2" font-size="20" font-weight="400" fill="#55606E">DatabaseMoveReady without services.keystone.adoption.databaseMove reports True with NotMoving.</text>
 </svg>

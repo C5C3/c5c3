@@ -32,6 +32,11 @@
 <text x="450" y="132.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">trust bundle</text>
 <text x="554" y="119.2" font-size="20" font-weight="400" fill="#55606E">spec.trustBundleSecretRef</text>
 <text x="554" y="145.2" font-size="20" font-weight="400" fill="#55606E">mounted by the Deployment and by every Job and CronJob</text>
+<path d="M1180 100 H1435 L1451 116 V148 H1180 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
+<polyline points="1435,100 1435,116 1451,116" fill="none" stroke="#B0387F" stroke-width="2"/>
+<text x="1315.5" y="132.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{mariadb}-ca-bundle</text>
+<text x="1465" y="119.2" font-size="20" font-weight="400" fill="#55606E">mounted wherever</text>
+<text x="1465" y="145.2" font-size="20" font-weight="400" fill="#55606E">the database URL is read</text>
 <path d="M360 176 H567 L583 192 V224 H360 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="567,176 567,192 583,192" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="471.5" y="208.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">admin password</text>
@@ -51,7 +56,7 @@
 <text x="571.5" y="284.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">ClusterSecretStore or SecretStore</text>
 <text x="797" y="284.2" font-size="20" font-weight="400" fill="#55606E">spec.secretStoreRef</text>
 <rect x="1060" y="252" width="463" height="48" rx="20" fill="#2B3440"/>
-<text x="1291.5" y="284.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">ClusterIssuer openstack-db-ca-issuer</text>
+<text x="1291.5" y="284.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">client issuer of the MariaDB</text>
 <rect x="375" y="328" width="134" height="48" rx="20" fill="#2B3440"/>
 <text x="442" y="360.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">Gateway</text>
 <text x="523" y="347.2" font-size="20" font-weight="400" fill="#55606E">spec.gateway.</text>
@@ -104,8 +109,8 @@
 <path d="M1092 882 H1326 L1342 898 V930 H1092 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1326,882 1326,898 1342,898" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1217" y="914.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-db-client</text>
-<text x="1092" y="959.2" font-size="20" font-weight="400" fill="#55606E">spec.database.tls on</text>
-<text x="1092" y="985.2" font-size="20" font-weight="400" fill="#55606E">a managed database</text>
+<text x="1092" y="959.2" font-size="20" font-weight="400" fill="#55606E">when the MariaDB</text>
+<text x="1092" y="985.2" font-size="20" font-weight="400" fill="#55606E">names a client issuer</text>
 <rect x="702" y="1028" width="484" height="48" rx="20" fill="#2B3440"/>
 <text x="944" y="1060.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">PushSecret {name}-fernet-keys-backup</text>
 <rect x="702" y="1088" width="530" height="48" rx="20" fill="#2B3440"/>

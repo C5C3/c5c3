@@ -335,6 +335,7 @@ RBAC markers on the two reconcilers generate the required ClusterRole. The
 | `generators.external-secrets.io` | `vaultdynamicsecrets`, `passwords` | get, list, watch, create, update, patch, delete |
 | `core` | `secrets` | get, list, watch, create, update, patch, delete |
 | `core` | `events` | create, patch |
+| `core` | `pods` | list |
 | `batch` | `jobs` | get, list, watch, create, delete |
 
 The `sizingprofiles` grant serves the `Sizing` step's read of the referenced
@@ -350,6 +351,10 @@ The `batch/jobs` grant serves `reconcileAdoption`: it runs the check Jobs of
 `services.keystone.adoption` in the Keystone namespace and deletes a failed one
 before it runs the check again. On a target cluster the registered kubeconfig
 grants the same verbs. A ControlPlane without an adoption never creates a Job.
+
+The `pods` grant serves [`reconcileDatabaseTLS`](#reconciledatabasetls), which reads
+from the annotations of a MariaDB's pods whether they have loaded a new CA bundle.
+It lists them in the phase `TrustRollout` only, past the cache.
 
 The `issuers` and `clusterissuers` grants serve `reconcileCertificateAuthority`:
 it creates the Issuers of the internal CA, deletes them once
@@ -414,7 +419,7 @@ validating webhook reads it as the gate of the switch to Managed (see
 `DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
 [reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady belongs to neither group: its step runs on every pass after both groups, waits for CertificateAuthorityReady, and does not count into Ready.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -1431,7 +1436,9 @@ describes for the sizing overlay.
 `mariaDBMyCnf` as `[mariadb]` followed by `max_connections=<n>`. It writes that
 string into `spec.myCnf` of a MariaDB it creates, and in the owned re-assert it
 treats any other `spec.myCnf` as drift and replaces it, so a `myCnf` written by
-hand on an owned MariaDB does not survive a sizing with a limit. A resolved
+hand on an owned MariaDB does not survive a sizing with a limit. The `[sst]`
+section that [`reconcileDatabaseTLS`](#reconciledatabasetls) added to a Galera
+cluster stays. A resolved
 sizing without a limit, `Minimal` for one, leaves `spec.myCnf` as it is, unless
 it carries the options of a former move target (below).
 `spec.myCnfConfigMapKeyRef`, which the mariadb-operator fills in, is never
@@ -1465,7 +1472,8 @@ channel without it; the channel check starts it again with the filter. For
 options. The same line marks a former target: once the block is gone,
 an owned MariaDB whose `spec.myCnf` still carries it gets the sizing-only value
 back, or no `spec.myCnf` and no `spec.myCnfConfigMapKeyRef` to the ConfigMap the
-mariadb-operator rendered it into, and the mariadb-operator rolls it once.
+mariadb-operator rendered it into, and the mariadb-operator rolls it once. The
+`[sst]` section of [reconcileDatabaseTLS](#reconciledatabasetls) stays.
 
 **The message bus stays home.** `addMessaging` is called once, at
 `childNamespace(cp)` with the declared-at path `spec.infrastructure.messaging`,
@@ -1527,6 +1535,33 @@ and the finalizer-driven teardown deletes it (see
 form (`isControlPlaneChild`). A CR under that name that carries neither is
 **adopted read-only**: never reshaped, never GC-claimed.
 
+**Database TLS.** `ensureMariaDB` creates a MariaDB with TLS from the first
+start. It writes the CA certificates of the ControlPlane into the Secret
+`{mariadb}-ca-trust` and names that Secret and the ControlPlane's issuer in
+`spec.tls`:
+
+| Field of `spec.tls` | Value |
+| --- | --- |
+| `enabled` | `true` |
+| `required` | `true`; `false` when the database block says `tls.mode: disabled` |
+| `serverCASecretRef`, `clientCASecretRef` | `{mariadb}-ca-trust` |
+| `serverCertIssuerRef`, `clientCertIssuerRef` | the issuer in `status.certificateAuthority.issuerRef` |
+| `galeraSSTEnabled` | `true` on a Galera cluster, unset otherwise |
+
+The Secret holds the CA certificates that `status.certificateAuthority.anchors`
+lists and, while a move into this MariaDB is declared, the CA of its source. The
+public roots and the additional bundles stay out of it, because the MariaDB accepts
+client certificates of every CA in it. An existing MariaDB keeps its `spec.tls` in
+this step; [`reconcileDatabaseTLS`](#reconciledatabasetls) changes it.
+
+The mariadb-operator requests the server certificate with the common name
+`{mariadb}.{namespace}.svc.cluster.local`, and cert-manager refuses one of more than
+64 bytes. When the names of the MariaDB and its namespace have more than 45
+characters together, the c5c3-operator therefore creates the Certificate
+`{mariadb}-server-cert` itself, before the MariaDB. It requests the same DNS names
+and takes the first one that fits as the common name. `spec.tls` of such a MariaDB
+names the Secret in `serverCertSecretRef` and leaves `serverCertIssuerRef` unset.
+
 `ensureRabbitMQ` is the twin of `ensureMemcached`: read-modify-write on an
 `*unstructured.Unstructured` carrying `rabbitmqClusterGVK`. On
 `NotFound` it creates the CR with `spec.replicas` and a controller owner
@@ -1567,7 +1602,7 @@ cluster's.
 
 Image, resources, persistence, and `spec.tls` stay at the
 RabbitMQ Cluster Operator's defaults, or at whatever the platform set on the
-adopted CR, the posture `ensureMariaDB` takes on TLS and issuer refs. A bypassed
+adopted CR. A bypassed
 `replicas: 0` is floored to `infraRabbitMQReplicasDefault` (3) so the broker
 never comes up with no pods.
 
@@ -1595,6 +1630,8 @@ pointer.
 | MariaDB create/update fails | False | `MariaDBError` | returns the error (controller-runtime backoff) |
 | Memcached create/update fails | False | `MemcachedError` | returns the error |
 | MariaDB not yet Ready | False | `WaitingForDatabase` | requeue 15s |
+| MariaDB does not exist, no CA certificates to create it with | False | `WaitingForCertificateAuthority` | requeue 15s |
+| Galera MariaDB does not exist, the issuer is an intermediate CA | False | `DatabaseIssuerNotRoot` | requeue 15s; the message names the issuer |
 | Memcached not yet Ready | False | `WaitingForCache` | requeue 15s |
 | Managed-bus PodDisruptionBudget get, claim, create, update or delete fails | False | `RabbitMQError` | returns the error (`getting`, `claiming ownership of`, `creating`, `updating` or `deleting PodDisruptionBudget "<name>"`); the next pass retries |
 | RabbitmqCluster create/update fails | False | `RabbitMQError` | returns the error; a cluster that does not serve `rabbitmqclusters.rabbitmq.com` lands here with the `RESTMapper`'s `no matches for kind` |
@@ -4684,6 +4721,112 @@ A False condition turns the aggregate `Ready` False, also when the cluster only
 serves tenants. See
 [NamespaceAssignmentsReady](./controlplane-crd.md#namespaceassignmentsready).
 
+### reconcileDatabaseTLS
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_database_tls.go`, `database_tls_gate.go`, `database_trust.go`, `database_server_certificate.go`, `database_engine_connections.go`, `database_instances.go`, `openbao_login.go` |
+| Condition | `DatabaseTLSReady` ([every reason](./controlplane-crd.md#databasetlsready)), not in the aggregate `Ready` |
+| Gate | `CertificateAuthorityReady` at the current generation |
+| Projects / Owns | The Secret `{mariadb}-ca-trust` beside each owned MariaDB, the Certificate `{mariadb}-server-cert` of one with a long name, `spec.tls` of that MariaDB, and `tls_ca` of its connections in the OpenBao database engine. It writes `status.databaseTLS` |
+| Requeue | **15s** in a rollout, **1m** while a service, a connection or a release is missing, **10m** to read a connection again |
+
+The step runs for the shared MariaDB and for every dedicated one, in the
+namespace and on the cluster of each. It moves an owned MariaDB towards
+`Enforced`, the state in which `ensureMariaDB` creates a new one: certificates of
+the ControlPlane's CA, and no clear text. A MariaDB that the ControlPlane does not
+own reports `Adopted`, and the step never writes it.
+
+| Phase | The step waits for | Then it writes |
+| --- | --- | --- |
+| `TrustRollout` | Every pod has loaded a CA bundle with all CA certificates of the ControlPlane, and five minutes have passed since | both certificate issuers |
+| `CertificateRollout` | The Secrets of both certificates name the ControlPlane's issuer, the certificates verify against its CA, and the pods have loaded them | nothing |
+| `WaitingForServices` | Every service on the MariaDB is `Ready`, reports `DatabaseTLSReady` at its current generation and connects with TLS | nothing |
+| `WaitingForEngineConnection` | Every OpenBao connection to the MariaDB carries its CA | nothing |
+| `WaitingForOrderRelease` | No `MariaDBDatabase` order is left, or `spec.infrastructure.databaseClearText` is `Refuse` | `required: true` |
+| `EnforcementRollout` | The pods have loaded the setting | on a Galera cluster, an `[sst]` section in `spec.myCnf` and `updateStrategy.type: Never` |
+| `StateTransferPreparation` | Five minutes have passed | `galeraSSTEnabled: true` and `updateStrategy.type: ReplicasFirstPrimaryLast` |
+| `StateTransferRollout` | The pods have loaded the setting | nothing |
+| `Enforced` | Nothing | |
+| `Disabled` | Nothing; the database block says `tls.mode: disabled` | `required: false` on entry |
+| `IssuerNotRoot` | An issuer that is a root CA, on a Galera cluster | |
+
+A phase follows from the live `spec.tls` and from what it waits for. The recorded
+status only dates it and tells which rollout runs, so a restart of the operator
+costs a wait and no step. One pass changes `spec.tls` at most once, and only while
+the MariaDB is `Ready` and the mariadb-operator reports no update of its pods. The
+target of a [database move](#reconciledatabasemove) is also left alone
+between the freeze of the source and the switch of the Keystone, its trust Secret
+included. The MariaDB keeps its UID, its pods' volumes and its Service.
+
+An `updateStrategy.type: Never` that the step did not set belongs to an
+administrator. The mariadb-operator then brings no change to the pods, so the step
+writes nothing and no rollout ends until the type is another one.
+
+**Why the certificates wait for the trust.** A Galera node that restarts with a
+certificate of a new CA cannot join nodes that do not trust that CA. The first
+change therefore adds the CA to the bundle and pins the certificates the MariaDB
+has. In a second rolling restart, the MariaDB changes to certificates of that CA.
+The step compares the annotation `k8s.mariadb.com/ca` of each pod with the bundle,
+which is what its `list` on pods is for. The five minutes afterwards
+(`databaseTrustSettle`) let the kubelet refresh the bundle in the service pods.
+When somebody turned TLS off on the MariaDB, no client depends on a former
+certificate. The step then turns TLS on and names the issuer in one change, and the
+MariaDB enters at `CertificateRollout`.
+
+Two clients may verify the MariaDB with another copy of the CA, so `TrustRollout`
+waits for them too. The services verify the MariaDB with the Secret that
+`caBundleSecretRef` of the database block names, and the five minutes start once
+it holds the CA certificates of the ControlPlane. OpenBao logs in over TLS on a
+MariaDB that refuses clear text. Its certificate changes once every OpenBao
+connection carries the new CA. A server certificate that has expired, or whose CA
+has expired, changes without that wait, because OpenBao refuses it with every CA.
+
+**The Secrets of the certificates.** cert-manager writes the new certificates into
+the Secrets the mariadb-operator filled, `{mariadb}-server-cert` and
+`{mariadb}-client-cert`. It keeps a certificate whose Secret names no issuer, so the
+step first names the MariaDB as the issuer in the three `cert-manager.io/issuer-*`
+annotations. cert-manager then replaces the certificate, because its issuer is
+another one. For a MariaDB with a long name the step requests the server certificate
+itself, as [`ensureMariaDB`](#reconcileinfrastructure) does for a new one. It changes
+the issuer in that Certificate when it reaches `CertificateRollout`.
+
+**The state transfers of Galera.** A node reads `galeraSSTEnabled` from its next
+restart on. After that it expects its data encrypted, and a donor that has not
+restarted yet sends clear text, so the node could not rejoin. The step therefore
+gives the running nodes the same settings first, in `spec.myCnf`. The kubelet
+refreshes that file in the pods, a donor reads it again for every transfer, and
+`updateStrategy.type: Never` keeps the change from restarting them. A pod mounts
+the file only when it started with one, so `EnforcementRollout` creates it where
+the sizing sets nothing. The section stays in `spec.myCnf` afterwards.
+
+**The end of a rollout.** The mariadb-operator reports a rolling update only after
+it has read the change. A rollout therefore counts as finished once an update that
+ended after the change is reported, or once two minutes (`databaseRolloutDwell`)
+have passed without one. A rollout older than 30 minutes adds a sentence to the
+message, in `StateTransferRollout` with the way out for a node that cannot rejoin
+([A Galera node does not rejoin](../../guides/keystone/enable-keystone-database-tls.md#a-galera-node-does-not-rejoin-in-statetransferrollout)).
+
+**A change of the CA.** When `CertificateAuthorityReady` reports a new CA
+certificate, the trust Secret grows by it. With a new issuer the MariaDB goes
+through `TrustRollout` and `CertificateRollout` again, and it refuses clear text
+all the time. A CA that is replaced under the same issuer name follows the renewal
+of the certificates, which cert-manager times.
+
+**The OpenBao connections.** For every service with `credentialsMode: Dynamic`, the
+step reads the connection `database/mariadb/config/{role}-{namespace}`
+and writes the content of `{mariadb}-ca-bundle` into `tls_ca` when it differs. It
+logs in as `c5c3-operator` with the client certificate of the service's generator.
+OpenBao connects to the MariaDB with the new CA before it stores it, so a CA that
+does not verify the server changes nothing. A connection that carries the CA is
+read again after ten minutes. A check that failed is made again after one minute.
+Until then the passes report what it found. A login or a read that failed holds the
+connections of every MariaDB of the ControlPlane. A write that got no answer within
+five seconds (`engineConnectionWriteTimeout`) holds those of its MariaDB alone,
+because OpenBao may not have reached that one. The step does all this for an adopted
+MariaDB that serves TLS too. The connections themselves come from
+[`setup-database-tenant.sh`](../infrastructure/openbao-bootstrap.md#setup-database-tenant-sh).
+
 ### CredentialRotation reconciler
 
 | Aspect | Value |
@@ -5707,6 +5850,12 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `sizing_projection_test.go` | The shared projection helpers: spread completion against the child's selector, the placement fallback, the replica default, uWSGI, Jobs, and the Glance `apiServer` block |
 | `reconcile_infrastructure_test.go` | Managed/brownfield MariaDB + Memcached, unstructured readiness, condition contract, `ObservedGeneration`, the backing-service sizing of `ensureMariaDB` / `ensureMemcached` / `ensureRabbitMQ` |
 | `infra_availability_test.go` | `resolveBackingAvailability`, and the anti-affinity and budget of `ensureMariaDB`, `ensureMemcached` and `ensureRabbitMQ`: create, owned convergence, adoption, the malformed live field, and the wrapped budget errors |
+| `reconcile_database_tls_test.go` | `reconcileDatabaseTLS`: every phase and its waits, one change per pass, a conflicting write, a lost status, the rollout that is not visible, the stall sentence, `Disabled` and the way back, a changed issuer, adopted and missing instances |
+| `reconcile_database_tls_integration_test.go` | On envtest: the walk of an existing MariaDB from the first change to `Enforced`, and the `spec.tls` of a new one with a short and with a long name |
+| `database_tls_gate_test.go` | What holds a MariaDB back from refusing clear text: each service, a missing or old status, the engine connections, the orders on both clusters and their release |
+| `database_trust_test.go` | The trust anchors, the trust Secret with the CA of a move source, the intermediate issuer, and the `spec.tls` of a new MariaDB |
+| `database_server_certificate_test.go` | The server certificate of a MariaDB with a long name: the limit of the common name, the Certificate, the walk of an existing MariaDB, a changed issuer |
+| `database_engine_connections_test.go` | The CA in the engine connections: a write only on a difference, the ten-minute recheck, a missing connection, a denied policy, an OpenBao that does not answer |
 | `trust_bundle_test.go` | The composed bundle: order, deduplication, stable bytes, the size cap, the system roots with an unreadable block; the anchors: retired, current again, dropped after 24 hours or once expired; their Secret, their status and the requeue for the next retirement |
 | `trust_bundle_fuzz_test.go` | `FuzzDecodeCertificates`: arbitrary input of an additional bundle never panics, and what it accepts is certificates alone |
 | `reconcile_certificate_authority_test.go` | `reconcileCertificateAuthority`: the internal CA, the probe of a named issuer, both switches, a renewed CA, the additional bundles, every reason of the condition, the last bundle kept on every wait, External mode; `distributeTrustBundle` for a dedicated and a placed namespace, the named issuer without a copy, foreign objects refused, and a second pass without a write |
@@ -5783,6 +5932,15 @@ operators/c5c3/
     │   │                                        issuer, distribution of the trust bundle)
     │   ├── trust_bundle.go                     The composed bundle and its anchors, the names of
     │   │                                        the trust Secrets, trustBundleSecretRef
+    │   ├── database_instances.go               The managed MariaDBs and the services on each
+    │   ├── database_trust.go                   The trust Secret of a MariaDB and its spec.tls
+    │   ├── database_server_certificate.go      The server certificate of a MariaDB with a
+    │   │                                        long name
+    │   ├── reconcile_database_tls.go           reconcileDatabaseTLS (the phases of an owned
+    │   │                                        MariaDB)
+    │   ├── database_tls_gate.go                What has to use TLS before clear text is refused
+    │   ├── database_engine_connections.go      The CA in the OpenBao engine connections
+    │   ├── openbao_login.go                    The login of the operator on OpenBao
     │   ├── reconcile_infrastructure.go         reconcileInfrastructure (MariaDB + Memcached),
     │   │                                        childNamespace, memcachedGVK
     │   ├── infra_availability.go               backing-service anti-affinity and budget,
@@ -5863,6 +6021,12 @@ operators/c5c3/
     │   ├── instrumentation_test.go             Metrics instrumentation + drift guards
     │   ├── korc_cloudsyaml_test.go             clouds.yaml builder tests
     │   ├── korc_unlatch_test.go                transport-error unlatch tests
+    │   ├── reconcile_database_tls_test.go      Phase tests of an owned MariaDB
+    │   ├── reconcile_database_tls_integration_test.go envtest walk to Enforced
+    │   ├── database_tls_gate_test.go           Gate tests
+    │   ├── database_trust_test.go              Trust Secret and spec.tls tests
+    │   ├── database_server_certificate_test.go Server certificate tests
+    │   ├── database_engine_connections_test.go Engine connection tests
     │   ├── reconcile_certificate_authority_test.go Certificate authority tests
     │   ├── trust_bundle_test.go                Trust bundle and anchor tests
     │   ├── certificate_authority_integration_test.go Certificate authority envtest (tag: integration)

@@ -1107,6 +1107,9 @@ What a placed service takes with it, and what stays behind:
 | The per-generation service-account password Secrets the K-ORC `User` CRs reference | The management cluster |
 | The tenant-store trio of the ControlPlane's own namespace | The management cluster |
 | `MariaDB` and `Memcached` | The service's cluster |
+| The CA certificates of a `MariaDB`, `<mariadb>-ca-trust` | The service's cluster, beside the `MariaDB` |
+| The server `Certificate` of a `MariaDB` with a long name, `<mariadb>-server-cert` | The service's cluster, beside the `MariaDB` |
+| The client `Certificate` of a service for its database, `<service resource>-db-client` | The service's cluster |
 | The ESO tenant-store trio: `ServiceAccount`, `Certificate`, `SecretStore` | The service's cluster |
 | The database-credential quartet: `ServiceAccount`, `Certificate`, `VaultDynamicSecret`, `ExternalSecret` | The service's cluster |
 | The admin-password `ExternalSecret` | The service's cluster |
@@ -1313,8 +1316,8 @@ All later steps of the ControlPlane wait for this condition; see
 ## Per-cluster capabilities
 
 Three of the kinds these operators project are optional: the Gateway API
-`HTTPRoute`, the cert-manager `Certificate` Keystone issues for a managed
-database client keypair, and the `autoscaling.k8s.io/v1`
+`HTTPRoute`, the cert-manager `Certificate` a service operator requests for the
+client key pair of a managed database, and the `autoscaling.k8s.io/v1`
 `VerticalPodAutoscaler` of a workload that opts into vertical autoscaling.
 Whether a kind can be written is a property of the
 cluster the children land on, so that is the cluster asked. A CR without
@@ -1331,9 +1334,9 @@ that does not serve `HTTPRoute` holds `HTTPRouteReady=False` with reason
 CRD. An opt-in `verticalAutoscaling` block against a cluster that does not
 serve the VPA holds `VPAReady=False` with reason `VPANotInstalled`, naming the
 workloads that opt in; nothing is listed or deleted there, and the other
-conditions still converge. Keystone's Certificate delete, the one that runs when
-database TLS is switched off or pointed at a brownfield database, is skipped on
-a target without cert-manager, where no Certificate can exist. A probe that fails
+conditions still converge. The delete of that database Certificate, which runs when
+the TLS of the connection is switched off or the block names other files, is skipped
+on a target without cert-manager, where no Certificate can exist. A probe that fails
 instead of answering is its own outcome: a target API server that is
 unreachable, or throttling the discovery request, sets the sub-reconciler's own
 condition (`HTTPRouteReady`, `DatabaseTLSReady` or `VPAReady`) to `False` with reason

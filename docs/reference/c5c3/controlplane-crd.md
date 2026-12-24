@@ -294,6 +294,7 @@ notes](#infrastructurespec) below.
 | `database` | [`commonv1.DatabaseSpec`](../keystone/keystone-crd.md#databasespec) | No | managed `clusterRef: openstack-db`, `database: keystone`, `secretRef.name: keystone-db` | MariaDB connection parameters shared by the control plane. Supports managed (`clusterRef`) and brownfield (`host`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook — see [Validation Rules](#validation-rules)). Optional because the defaulting webhook materializes a managed-mode block when omitted. **`database.secretRef` ownership:** in managed mode this reference is **operator-owned** — `reconcileDBCredentials` materialises a per-ControlPlane DB-credential Secret and the reconciler overrides the projected Keystone CR's `spec.database.secretRef` to point at it, so the `keystone-db` default `secretRef.name` is only a managed-mode convenience name (it is **not** what Keystone consumes and no longer resolves to a cluster Secret). A **brownfield** ControlPlane (`database.host` set, no `clusterRef`) **MUST supply** its own `database.secretRef` Secret out-of-band — the operator projects no ExternalSecret in brownfield mode. See [managed-mode provisioning](#infrastructurespec) below. |
 | `cache` | [`commonv1.CacheSpec`](../keystone/keystone-crd.md#cachespec) | No | managed `clusterRef: openstack-memcached`, `backend: dogpile.cache.pymemcache` | Memcached configuration shared by the control plane. Supports managed (`clusterRef`) and brownfield (`servers`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook). Optional because the defaulting webhook materializes a managed-mode block when omitted. |
 | `messaging` | [`*commonv1.MessagingSpec`](#messagingspec) | No | `nil` (the defaulting webhook never materializes the block) | The shared RabbitMQ message bus. **Opt-in**: a ControlPlane that omits the block provisions no broker, and the webhook invents nothing for it, unlike `database` and `cache`. In managed mode (`clusterRef`) the reconciler provisions **one** `RabbitmqCluster` in the ControlPlane's own namespace whether or not a service consumes it: a bus is shared across services by nature, so declaring it is what asks for it. Brownfield mode (`secretRef`) attaches to an existing broker and provisions nothing. Adding the block to a live ControlPlane is allowed; removing it is rejected in **both** modes. See [MessagingSpec](#messagingspec). |
+| `databaseClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed MariaDB that an earlier version of the operator created starts to refuse clear text. The operator first moves it to certificates of the ControlPlane's CA and waits until every service and OpenBao connect with TLS. `WaitForOrders` then also waits until no [`MariaDBDatabase`](./mariadbdatabase-crd.md) order is left on the MariaDB, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait. Setting the field back does not make a MariaDB accept clear text again. A MariaDB that this version creates refuses clear text from the start, whatever the value. `database.tls.mode: disabled` turns the encryption off instead. See [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls). |
 | `publishedDatabaseEndpoint` | `string` | No | `""` | The `host:port` a consumer on another cluster than the MariaDB's reaches the shared database at (`MaxLength=262`, and a pattern that admits a host of `[a-zA-Z0-9._-]` characters or a bracketed IPv6 literal, a colon, and a port from 1 to 65535 without a leading zero). The operator publishes nothing itself: the platform operator exposes the port by their own means, for example a LoadBalancer Service or a TCPRoute. Only [`MariaDBDatabase`](./mariadbdatabase-crd.md#orders-on-a-target-cluster) orders read it: an order on a cluster other than Keystone's receives this address, and without it reports `DatabaseNotPublished`. Under `tls.mode: verify-full` the MariaDB server certificate must carry the host as a subject alternative name. No webhook rule applies. |
 | `publishedMessagingEndpoint` | `string` | No | `""` | The AMQP address, `host:port`, a consumer on another cluster than the broker's reaches the managed bus at (`MaxLength=262`, pattern `^([a-zA-Z0-9._-]+\|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`, an IPv6 host in brackets). The operator publishes nothing itself: the platform operator exposes the broker port by their own means and records the address here. [RabbitMQVhost](./rabbitmqvhost-crd.md#orders-on-a-target-cluster) orders on a target cluster alone read it; without it they report `MessagingNotPublished`. No webhook rule. |
 
@@ -896,10 +897,10 @@ alone, so K-ORC and the catalog imports keep working.
 
 **The network path can be unencrypted.** The attach check and the adopted
 Keystone connect with TLS when `spec.infrastructure.database.tls` is enabled, and
-in clear text without it. A database move reaches the existing MariaDB without
-TLS. On a target cluster this traffic
-crosses the cluster boundary, and it carries the contents of the Keystone
-database, password hashes included. Use a trusted or encrypted network between
+in clear text without it. A database move reads the existing MariaDB over TLS when
+`databaseMove.source.tls` is enabled, and in clear text without it. On a target
+cluster this traffic crosses the cluster boundary, and it carries the contents of
+the Keystone database, password hashes included. Use a trusted or encrypted network between
 the target cluster and MariaDB. Admission answers such a placement with a
 warning.
 
@@ -3653,6 +3654,7 @@ the kind/name and applies it.
 | `catalog` | [`*CatalogStatus`](#catalogstatus) | Observed state of the catalog imports of an External-mode or adopting ControlPlane, and the snapshot an adopting one promotes from. Nil in Managed mode without an adoption, where the control plane creates the catalog entries rather than importing them. See [CatalogStatus](#catalogstatus). |
 | `adoption` | [`*KeystoneAdoptionStatus`](#keystoneadoptionstatus) | Progress of `services.keystone.adoption`. Nil without an adoption block. |
 | `certificateAuthority` | [`*CertificateAuthorityStatus`](#certificateauthoritystatus) | The issuer in use, the Secret of the trust bundle, and the CA certificates of the issuer the bundle holds. Nil in External mode. A pass that waits or fails keeps the values of the last good one. |
+| `databaseTLS` | [`[]DatabaseInstanceTLSStatus`](#databaseinstancetlsstatus) | The TLS state of each managed MariaDB, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. See [DatabaseTLSReady](#databasetlsready). |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
 
 > **`updatePhase` vs the Keystone CRD's `upgradePhase`.** These field names are
@@ -3789,6 +3791,15 @@ it after a return to the source and after the block is removed.
 | `subject` | `string` | The distinguished name of the certificate. |
 | `notAfter` | `metav1.Time` | When the certificate expires. |
 | `retiresAt` | `*metav1.Time` | When the certificate leaves the bundle. Set only on an anchor the issuer no longer uses. |
+
+### DatabaseInstanceTLSStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `namespace`, `name` | `string` | The MariaDB. |
+| `phase` | `string` | `TrustRollout`, `CertificateRollout`, `WaitingForServices`, `WaitingForEngineConnection`, `WaitingForOrderRelease`, `EnforcementRollout`, `StateTransferPreparation`, `StateTransferRollout`, `Enforced`, `Disabled`, `Adopted` or `IssuerNotRoot`. The schema has no enum, because later versions may add phases. [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls) describes each. |
+| `since` | `metav1.Time` | When the MariaDB entered the phase. In a rollout phase it moves on while `spec.updateStrategy.type: Never` of the MariaDB keeps the rollout from starting. |
+| `trustedSince` | `*metav1.Time` | From when on every pod of the MariaDB trusted the CA certificates of the ControlPlane. Set in `TrustRollout` only, which ends five minutes later. |
 
 ### NamespaceAssignmentStatus
 
@@ -3929,14 +3940,19 @@ source of truth.
 > [Validation Rules](#validation-rules)). The reconciler projects the shared
 > block, or a service's dedicated block, verbatim onto every service child:
 > Keystone, Glance, Placement, Barbican, Neutron, Cinder, and both Nova blocks.
-> TLS behavior is therefore governed by the
-> [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) on each child,
-> not re-implemented in the aggregate. The ControlPlane applies every child on
+> The operator of each child reads the TLS of a managed database from its MariaDB,
+> as [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes, so
+> a `clusterRef` block needs no `tls`. The ControlPlane writes `spec.tls` of every
+> MariaDB it owns
+> ([reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls)). A
+> `tls` block here overrides the clients, and only `mode: disabled` also reaches
+> the MariaDB. The ControlPlane applies every child on
 > each pass, and the child's own defaulting webhook runs on that apply. A child
 > of a ControlPlane stored with a `tls` block and no `mode` therefore takes
 > `require` at the first pass after its operator's upgrade, without a write to
-> the ControlPlane. The ControlPlane keeps the empty mode, and reads it as
-> disabled, until its own next write. An explicit `mode: disabled` in a
+> the ControlPlane. The ControlPlane keeps the empty mode until its own next write.
+> Until then it reads it as `require` beside a `clusterRef` and as `disabled`
+> beside a `host`. An explicit `mode: disabled` in a
 > ControlPlane block reaches every child that block feeds: written before the
 > service operators' upgrade, it keeps them in clear text, and written after
 > it, it turns TLS off again. On the shared block it also turns TLS off for the
@@ -4079,6 +4095,7 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.korc.adminCredential.applicationCredential.rotation.mode` | Enum: `PasswordDriven`, `Scheduled`, `Manual` |
 | `spec.infrastructure.database.replicas` | Minimum: 1, no schema default (the defaulting webhook fills it from the sizing). The webhook additionally rejects exactly `2` (Galera quorum — see below). |
 | `spec.infrastructure.database.storageSize` | Pattern `^[0-9]+(Mi\|Gi\|Ti)$`, no schema default (the defaulting webhook fills it from the sizing) |
+| `spec.infrastructure.databaseClearText` | Enum: `WaitForOrders`, `Refuse`; schema default `WaitForOrders` |
 | `spec.infrastructure.cache.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
 | `spec.infrastructure.messaging.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
 | `spec.sizing` (CEL) | `!(has(self.profile) && has(self.profileRef))` → "profile and profileRef are mutually exclusive" |
@@ -4976,7 +4993,7 @@ for [`AdoptionReady`](#adoptionready) or
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady belongs to neither group: its step runs on every pass after both groups, waits for CertificateAuthorityReady, and does not count into Ready.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `CertificateAuthorityReady`, `InfrastructureReady`, `ESOTenantStoreReady`,
@@ -5636,6 +5653,7 @@ it. The aggregate `Ready` does not include this condition.
 | `False` | `WaitingForEngineConnection` | A connection is missing, OpenBao denied the operator access, or OpenBao cannot connect to the MariaDB with the CA. The message names the script to run or quotes OpenBao. |
 | `False` | `WaitingForOrderRelease` | `MariaDBDatabase` orders exist on the MariaDB, and `spec.infrastructure.databaseClearText` is `WaitForOrders`. |
 | `False` | `EnforcementRollout` | The MariaDB turns to `required: true`, and its pods load the setting. |
+| `False` | `StateTransferPreparation` | The running nodes of the Galera cluster read the settings of encrypted state transfers. The phase lasts five minutes. |
 | `False` | `StateTransferRollout` | The Galera cluster turns to encrypted state transfers. |
 | `False` | `IssuerNotRoot` | The issuer signs with an intermediate CA, whose certificates Galera rejects. The MariaDB keeps the certificates it has. |
 | `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
