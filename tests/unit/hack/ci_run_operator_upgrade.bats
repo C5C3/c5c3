@@ -98,6 +98,31 @@ run_dump() {
   assert_eq "no second reinstall" 3 "$(stub_calls | grep -c 'keystone-pin charts/keystone')"
 }
 
+@test "the ControlPlane reinstalls its pin for the Galera pass only after success" {
+  unset GITHUB_ENV
+  export GALERA_SUITE=true
+  run_job c5c3
+  assert_success
+  assert_eq "two installs" 2 "$(stub_calls | grep -c 'c5c3-pin charts/c5c3')"
+  assert_eq "cleanup before reinstall" "deploy chainsaw dump kubectl kubectl helm deploy chainsaw" \
+    "$(suite_calls | cut -d' ' -f1 | xargs)"
+  assert_contains "second report" "$(stub_calls chainsaw)" "chainsaw-operator-upgrade-galera-report tests/e2e-operator-upgrade/c5c3-helm-upgrade-galera/"
+  stub_on chainsaw 'test *' --rc 1
+  run_job c5c3
+  assert_failure
+  assert_eq "no second reinstall" 3 "$(stub_calls | grep -c 'c5c3-pin charts/c5c3')"
+}
+
+@test "only the ControlPlane has a Galera pass, and only with the flag" {
+  unset GITHUB_ENV
+  run_job c5c3
+  assert_success
+  export GALERA_SUITE=true
+  run_job keystone
+  assert_success
+  assert_not_contains "no Galera pass" "$(stub_calls chainsaw)" "-galera/"
+}
+
 @test "a test failure survives a successful cleanup and later suite" {
   stub_on chainsaw 'test *placement-helm-upgrade/' --rc 1
   run_job "placement barbican"
