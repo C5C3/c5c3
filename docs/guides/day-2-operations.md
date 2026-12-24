@@ -219,6 +219,63 @@ restored release. Plan cut-overs around a maintenance window and a tested backup
 
 ---
 
+## Operator upgrade: database TLS
+
+The service operators connect to the MariaDB with TLS, and the c5c3-operator moves
+the MariaDB it owns to the CA of the ControlPlane. The operator upgrade that
+brings this changes a running control plane as follows:
+
+- Apply the OpenBao policies of the new version before the upgrade. The
+  c5c3-operator needs them to write the CA into the database engine.
+- Every service rolls once, because its connection string and its volumes change.
+- A service on a MariaDB with `spec.tls.enabled: false` stops at
+  `DatabaseTLSReady=False` with reason `DatabaseServesNoTLS`, and its pods keep
+  their connection. Turn TLS on in that MariaDB, or set `tls.mode: disabled` in
+  the database block after the upgrade.
+- An owned MariaDB restarts up to four times, a Galera cluster one member at a
+  time. While it does, `InfrastructureReady` and `Ready` of the ControlPlane are
+  `False` for a time.
+- The MariaDB refuses clear text at the end. While `MariaDBDatabase` orders exist
+  on it, that waits until you set `spec.infrastructure.databaseClearText` to
+  `Refuse`.
+
+[Manage Database TLS](./keystone/enable-keystone-database-tls.md#_2-move-an-existing-controlplane)
+has the commands and the phases.
+
+### Downgrade
+
+Turn the encryption off before you install the older charts. The older service
+operators connect in clear text, and the older c5c3-operator does not change
+`spec.tls` of an existing MariaDB. No test suite covers this order, so try it on a
+control plane you can lose.
+
+1. Set `tls.mode: disabled` in `spec.infrastructure.database` and in every
+   dedicated database block. If you want to install the older CRDs too, also name
+   `caBundleSecretRef` and `clientCertSecretRef` in each of these blocks: the
+   older schema requires both, and the older operators ignore them in this mode.
+2. Wait until every owned MariaDB is `Ready` in phase `Disabled` and its
+   `spec.tls.required` is `false`:
+
+   ```bash
+   kubectl get controlplane controlplane -n openstack -o json | jq .status.databaseTLS
+   kubectl get mariadb -A -o custom-columns=\
+   'NAMESPACE:.metadata.namespace,NAME:.metadata.name,REQUIRED:.spec.tls.required,READY:.status.conditions[?(@.type=="Ready")].status'
+   ```
+
+3. Downgrade the service operators and the c5c3-operator together.
+
+If the older charts already run, their services fail with MariaDB error 3159. Let
+each MariaDB accept clear text by hand. The patch also ends an update strategy of
+`Never`, which an interrupted `StateTransferPreparation` leaves on a Galera
+cluster:
+
+```bash
+kubectl patch mariadb <name> -n <namespace> --type merge -p \
+  '{"spec":{"tls":{"required":false},"updateStrategy":{"type":"ReplicasFirstPrimaryLast"}}}'
+```
+
+---
+
 ## Operator upgrade: uWSGI thread default
 
 The service operators render four uWSGI threads per process for every API front
