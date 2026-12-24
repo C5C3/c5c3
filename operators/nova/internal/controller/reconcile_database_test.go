@@ -881,13 +881,13 @@ func TestNovaJobSetParams_DatabaseTLS(t *testing.T) {
 	nova := validNova()
 	nova.Spec.APIDatabase.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "api-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "api-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "api-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "api-db-client"},
 	}
 	nova.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "cell-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "cell-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cell-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cell-db-client"},
 	}
 
 	params := novaJobSetParams(nova, testConfigMapName)
@@ -958,13 +958,13 @@ func TestNovaJobSetParams_DatabaseTLSPerBlock(t *testing.T) {
 			nova := validNova()
 			nova.Spec.APIDatabase.TLS = &commonv1.DatabaseTLSSpec{
 				Mode:                tc.apiMode,
-				CABundleSecretRef:   commonv1.SecretRefSpec{Name: "api-db-ca"},
-				ClientCertSecretRef: commonv1.SecretRefSpec{Name: "api-db-client"},
+				CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "api-db-ca"},
+				ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "api-db-client"},
 			}
 			nova.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 				Mode:                tc.cellMode,
-				CABundleSecretRef:   commonv1.SecretRefSpec{Name: "cell-db-ca"},
-				ClientCertSecretRef: commonv1.SecretRefSpec{Name: "cell-db-client"},
+				CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cell-db-ca"},
+				ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cell-db-client"},
 			}
 
 			params := novaJobSetParams(nova, testConfigMapName)

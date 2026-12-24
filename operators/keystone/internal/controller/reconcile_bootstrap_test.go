@@ -767,8 +767,8 @@ func TestBuildBootstrapJob_DBTLSDisabledExplicit_NoDBTLSVolume(t *testing.T) {
 	ks := bootstrapKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "disabled",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 
 	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
@@ -789,8 +789,8 @@ func TestBuildBootstrapJob_DBTLSEnabled_MountsClientSecret(t *testing.T) {
 	ks := bootstrapKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 
 	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
@@ -824,8 +824,8 @@ func TestBuildBootstrapJob_DBTLSEnabled_BrownfieldUsesUserSuppliedSecretNames(t 
 	ks.Spec.Database.Port = 3306
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
 	}
 
 	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
@@ -1436,8 +1436,8 @@ func TestBuildAdminPasswordJob_Shape(t *testing.T) {
 		ks := releasedAdoptedKeystone()
 		ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 			Mode:                "verify-full",
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 		}
 		j := buildAdminPasswordJob(ks, "keystone-config-abc123", "test-keystone-domains", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
 		mounts := j.Spec.Template.Spec.Containers[0].VolumeMounts

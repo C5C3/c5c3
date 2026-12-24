@@ -63,7 +63,7 @@ func novaSecretNameExtractor(obj client.Object) []string {
 	for _, db := range []commonv1.DatabaseSpec{nova.Spec.APIDatabase, nova.Spec.Database} {
 		if db.TLS.IsEnabled() {
 			referenced = append(referenced,
-				db.TLS.CABundleSecretRef.Name, db.TLS.ClientCertSecretRef.Name)
+				db.TLS.CABundleSecretName(), db.TLS.ClientCertSecretName())
 		}
 	}
 	if nova.Spec.Messaging.SecretRef != nil {

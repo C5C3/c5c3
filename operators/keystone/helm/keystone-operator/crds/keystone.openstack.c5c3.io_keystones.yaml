@@ -517,9 +517,10 @@ spec:
                 description: |-
                   Database defines the MariaDB connection parameters.
                   Supports managed (clusterRef) and brownfield (host/port) modes.
-                  TLS/mTLS is opt-in via database.tls when enabled, both the
-                  CA bundle and client keypair Secret references must be supplied so the
-                  reconciler can establish a verified, mutually-authenticated connection.
+                  A managed database is reached over TLS with the mode, CA bundle and client
+                  certificate the operator derives from the MariaDB, unless database.tls
+                  says otherwise. A brownfield database is reached in clear text unless
+                  database.tls is enabled, which requires a CA bundle reference.
 
                   DECISION no CEL rule is added for tls.mode — the out-of-enum
                   case is already rejected by the leaf +kubebuilder:validation:Enum marker
@@ -648,14 +649,17 @@ spec:
                     type: string
                   tls:
                     description: |-
-                      TLS optionally enables TLS/mTLS for the database connection. The pointer keeps the field opt-in and non-mutating: a nil
-                      TLS means plaintext TCP, preserving the pre-existing behavior for all
-                      existing DatabaseSpec consumers.
+                      TLS configures TLS for the database connection. With ClusterRef a nil TLS
+                      means that the service operator derives mode, CA bundle and client
+                      certificate from the referenced MariaDB, and clear text takes
+                      tls.mode: disabled. With Host a nil TLS means clear text.
                     properties:
                       caBundleSecretRef:
                         description: |-
-                          CABundleSecretRef references the K8s Secret holding the server CA
-                          bundle the client trusts when verifying the database endpoint.
+                          CABundleSecretRef references the K8s Secret whose ca.crt holds the server
+                          CA bundle the client trusts when verifying the database endpoint. An
+                          enabled block on a Host database requires it. On a ClusterRef database it
+                          replaces the CA bundle mariadb-operator publishes for the instance.
                         properties:
                           key:
                             type: string
@@ -674,8 +678,10 @@ spec:
                         type: object
                       clientCertSecretRef:
                         description: |-
-                          ClientCertSecretRef references the K8s Secret holding the client
-                          keypair presented to the database for mutual TLS.
+                          ClientCertSecretRef references the K8s Secret whose tls.crt and tls.key
+                          hold the client keypair presented to the database. Without it, a Host
+                          database gets no client certificate, and a ClusterRef database gets one
+                          issued by the client issuer the MariaDB names, if it names one.
                         properties:
                           key:
                             type: string
@@ -694,14 +700,14 @@ spec:
                         type: object
                       mode:
                         description: |-
-                          Mode selects the TLS verification strength applied to the connection:
-                            - disabled:       TLS is off; certificate references are ignored.
-                            - prefer/require: encrypt the connection only (no peer verification).
-                            - verify-ca:      additionally verify the server certificate chain
-                                               against the trusted CA bundle.
-                            - verify-full:    additionally verify the server certificate chain
-                                               and that the server hostname matches the
-                                               certificate identity.
+                          Mode selects the TLS verification of the connection:
+                            - disabled:    TLS is off. The certificate references are ignored.
+                            - prefer, require, verify-full: encrypt, and verify that the server
+                                           certificate chains to the CA bundle and carries the
+                                           host name the client connects to.
+                            - verify-ca:   encrypt, and verify the certificate chain only.
+                          PyMySQL verifies the chain and the host name as soon as it has a CA, so
+                          the four enabled modes differ in the host name check alone.
                         enum:
                         - disabled
                         - prefer
@@ -709,9 +715,6 @@ spec:
                         - verify-ca
                         - verify-full
                         type: string
-                    required:
-                    - caBundleSecretRef
-                    - clientCertSecretRef
                     type: object
                 required:
                 - database
@@ -719,11 +722,11 @@ spec:
                 type: object
                 x-kubernetes-validations:
                 - message: when database.tls is enabled (mode is neither empty nor
-                    'disabled'), both database.tls.caBundleSecretRef.name and database.tls.clientCertSecretRef.name
+                    'disabled') on a host database, database.tls.caBundleSecretRef.name
                     must be set
-                  rule: '!has(self.tls) || self.tls.mode == '''' || self.tls.mode
-                    == ''disabled'' || (self.tls.caBundleSecretRef.name != '''' &&
-                    self.tls.clientCertSecretRef.name != '''')'
+                  rule: '!has(self.tls) || !has(self.tls.mode) || self.tls.mode ==
+                    ''disabled'' || has(self.clusterRef) || (has(self.tls.caBundleSecretRef)
+                    && self.tls.caBundleSecretRef.name != '''')'
                 - message: database name is immutable
                   rule: self.database == oldSelf.database
                 - message: exactly one of clusterRef or host must be set

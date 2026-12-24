@@ -75,8 +75,8 @@ func TestDBIndexJob_DBTLSVolumeOnlyWhenEnabled(t *testing.T) {
 	barbican := testBarbican()
 	barbican.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "barbican-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "barbican-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "barbican-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "barbican-db-client"},
 	}
 	tls := dbIndexJob(barbicanJobSetParams(barbican, dbConfigSecretName))
 	tlsVol, tlsMount := barbicanDBTLSVolumeAndMount(barbican)

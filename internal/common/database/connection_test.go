@@ -525,8 +525,8 @@ func TestReconcileConnectionSecret_tlsParamsUseLiteralSlash(t *testing.T) {
 	spec := staticDBSpec()
 	spec.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	c := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(owner, upstreamSecret(map[string][]byte{"password": []byte("pw")})).

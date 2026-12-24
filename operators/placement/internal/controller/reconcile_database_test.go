@@ -192,8 +192,8 @@ func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
 	placement := testPlacement()
 	placement.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "placement-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "placement-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "placement-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "placement-db-client"},
 	}
 	r := newPlacementTestReconciler(placement)
 

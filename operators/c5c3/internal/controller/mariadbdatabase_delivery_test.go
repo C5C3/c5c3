@@ -47,8 +47,8 @@ func mdbTLSControlPlane() *c5c3v1alpha1.ControlPlane {
 	cp := mdbControlPlane("")
 	cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "require",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	return cp
 }

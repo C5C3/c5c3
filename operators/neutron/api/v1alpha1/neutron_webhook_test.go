@@ -629,20 +629,29 @@ func TestNeutronValidateCreate_RejectionTable(t *testing.T) {
 			wantSub: `spec.database.tls.mode: Unsupported value: "bogus"`,
 		},
 		{
-			name: "database tls enabled without a CA bundle name rejected",
+			name: "database tls with an empty CA bundle name rejected",
 			mutate: func(o *Neutron) {
 				o.Spec.Database.TLS = validDatabaseTLS("require")
 				o.Spec.Database.TLS.CABundleSecretRef.Name = ""
 			},
-			wantSub: "spec.database.tls.caBundleSecretRef.name: Required value: must be set when spec.database.tls is enabled",
+			wantSub: "spec.database.tls.caBundleSecretRef.name: Required value: must be set when the reference is present",
 		},
 		{
-			name: "database tls enabled without a client certificate name rejected",
+			name: "database tls with an empty client certificate name rejected",
 			mutate: func(o *Neutron) {
 				o.Spec.Database.TLS = validDatabaseTLS("require")
 				o.Spec.Database.TLS.ClientCertSecretRef.Name = ""
 			},
-			wantSub: "spec.database.tls.clientCertSecretRef.name: Required value: must be set when spec.database.tls is enabled",
+			wantSub: "spec.database.tls.clientCertSecretRef.name: Required value: must be set when the reference is present",
+		},
+		{
+			name: "database tls enabled on a host database without a CA bundle rejected",
+			mutate: func(o *Neutron) {
+				o.Spec.Database.ClusterRef = nil
+				o.Spec.Database.Host = "db.example.com"
+				o.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
+			},
+			wantSub: "spec.database.tls.caBundleSecretRef.name: Required value: must be set when spec.database.tls is enabled on a host database",
 		},
 	}
 
@@ -665,8 +674,8 @@ func TestNeutronValidateCreate_RejectionTable(t *testing.T) {
 func validDatabaseTLS(mode string) *commonv1.DatabaseTLSSpec {
 	return &commonv1.DatabaseTLSSpec{
 		Mode:                mode,
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 }
 

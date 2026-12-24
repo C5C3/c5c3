@@ -4848,8 +4848,8 @@ func TestIntegration_DatabaseTLS_CertificateLifecycle(t *testing.T) {
 	ks := integrationManagedKeystone("test-keystone", ns.Name)
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "openstack-db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "openstack-db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 	g.Expect(c.Create(ctx, ks)).To(Succeed(), "create TLS-enabled Keystone CR")
 	key := types.NamespacedName{Namespace: ns.Name, Name: "test-keystone"}

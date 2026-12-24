@@ -736,8 +736,8 @@ func TestReconcileDatabase_SyncJobCommandAndEnv(t *testing.T) {
 func dbTLSSpec(mode string) *commonv1.DatabaseTLSSpec {
 	return &commonv1.DatabaseTLSSpec{
 		Mode:                mode,
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "glance-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "glance-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "glance-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "glance-db-client"},
 	}
 }
 

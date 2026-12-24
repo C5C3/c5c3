@@ -146,8 +146,8 @@ func tlsNova() *novav1alpha1.Nova {
 	for _, db := range []*commonv1.DatabaseSpec{&nova.Spec.APIDatabase, &nova.Spec.Database} {
 		db.TLS = &commonv1.DatabaseTLSSpec{
 			Mode:                "verify-full",
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 		}
 	}
 	return nova

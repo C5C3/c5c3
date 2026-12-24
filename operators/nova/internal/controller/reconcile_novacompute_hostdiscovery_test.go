@@ -225,8 +225,8 @@ func TestHostDiscoveryJob(t *testing.T) {
 		for _, db := range []*commonv1.DatabaseSpec{&nova.Spec.APIDatabase, &nova.Spec.Database} {
 			db.TLS = &commonv1.DatabaseTLSSpec{
 				Mode:                "verify-full",
-				CABundleSecretRef:   commonv1.SecretRefSpec{Name: "nova-db-ca"},
-				ClientCertSecretRef: commonv1.SecretRefSpec{Name: "nova-db-client"},
+				CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "nova-db-ca"},
+				ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "nova-db-client"},
 			}
 		}
 		pod := hostDiscoveryJob(nova, testNovaConfigMap, nova.Spec.Image.Reference()).Spec.Template.Spec

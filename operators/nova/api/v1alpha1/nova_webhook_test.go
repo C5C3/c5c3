@@ -921,40 +921,60 @@ func TestNovaValidateCreate_RejectionTable(t *testing.T) {
 			wantSub:  `Unsupported value: "bogus"`,
 		},
 		{
-			name: "apiDatabase tls enabled without a CA bundle name rejected",
+			name: "apiDatabase tls with an empty CA bundle name rejected",
 			mutate: func(o *Nova) {
 				o.Spec.APIDatabase.TLS = validDatabaseTLS("require")
 				o.Spec.APIDatabase.TLS.CABundleSecretRef.Name = ""
 			},
 			wantPath: "spec.apiDatabase.tls.caBundleSecretRef.name",
-			wantSub:  "must be set when spec.apiDatabase.tls is enabled",
+			wantSub:  "must be set when the reference is present",
 		},
 		{
-			name: "apiDatabase tls enabled without a client certificate name rejected",
+			name: "apiDatabase tls with an empty client certificate name rejected",
 			mutate: func(o *Nova) {
 				o.Spec.APIDatabase.TLS = validDatabaseTLS("require")
 				o.Spec.APIDatabase.TLS.ClientCertSecretRef.Name = ""
 			},
 			wantPath: "spec.apiDatabase.tls.clientCertSecretRef.name",
-			wantSub:  "must be set when spec.apiDatabase.tls is enabled",
+			wantSub:  "must be set when the reference is present",
 		},
 		{
-			name: "database tls enabled without a CA bundle name rejected",
+			name: "database tls with an empty CA bundle name rejected",
 			mutate: func(o *Nova) {
 				o.Spec.Database.TLS = validDatabaseTLS("require")
 				o.Spec.Database.TLS.CABundleSecretRef.Name = ""
 			},
 			wantPath: "spec.database.tls.caBundleSecretRef.name",
-			wantSub:  "must be set when spec.database.tls is enabled",
+			wantSub:  "must be set when the reference is present",
 		},
 		{
-			name: "database tls enabled without a client certificate name rejected",
+			name: "database tls with an empty client certificate name rejected",
 			mutate: func(o *Nova) {
 				o.Spec.Database.TLS = validDatabaseTLS("require")
 				o.Spec.Database.TLS.ClientCertSecretRef.Name = ""
 			},
 			wantPath: "spec.database.tls.clientCertSecretRef.name",
-			wantSub:  "must be set when spec.database.tls is enabled",
+			wantSub:  "must be set when the reference is present",
+		},
+		{
+			name: "apiDatabase tls enabled on a host database without a CA bundle rejected",
+			mutate: func(o *Nova) {
+				o.Spec.APIDatabase.ClusterRef = nil
+				o.Spec.APIDatabase.Host = "db.example.com"
+				o.Spec.APIDatabase.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
+			},
+			wantPath: "spec.apiDatabase.tls.caBundleSecretRef.name",
+			wantSub:  "must be set when spec.apiDatabase.tls is enabled on a host database",
+		},
+		{
+			name: "database tls enabled on a host database without a CA bundle rejected",
+			mutate: func(o *Nova) {
+				o.Spec.Database.ClusterRef = nil
+				o.Spec.Database.Host = "db.example.com"
+				o.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
+			},
+			wantPath: "spec.database.tls.caBundleSecretRef.name",
+			wantSub:  "must be set when spec.database.tls is enabled on a host database",
 		},
 	}
 
@@ -978,8 +998,8 @@ func TestNovaValidateCreate_RejectionTable(t *testing.T) {
 func validDatabaseTLS(mode string) *commonv1.DatabaseTLSSpec {
 	return &commonv1.DatabaseTLSSpec{
 		Mode:                mode,
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca", Key: "ca.crt"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 }
 

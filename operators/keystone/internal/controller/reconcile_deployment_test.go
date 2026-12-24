@@ -2542,8 +2542,8 @@ func TestBuildKeystoneDeployment_DBTLSVolumeAndMount_WhenEnabled(t *testing.T) {
 	ks := deployTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 
 	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil, nil)
@@ -2597,8 +2597,8 @@ func TestBuildKeystoneDeployment_DBTLSVolume_UsesUserSuppliedSecretNames(t *test
 	ks := deployTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
 	}
 
 	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil, nil)
@@ -2643,8 +2643,8 @@ func TestBuildKeystoneDeployment_DBTLSVolumeAbsent_WhenDisabled(t *testing.T) {
 	ks := deployTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "disabled",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
 
 	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil, nil)
@@ -3191,8 +3191,8 @@ func TestKeystoneWorkloads_MountTheDBTLSMaterial(t *testing.T) {
 	tlsSpec := func(mode string) *commonv1.DatabaseTLSSpec {
 		return &commonv1.DatabaseTLSSpec{
 			Mode:                mode,
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 		}
 	}
 

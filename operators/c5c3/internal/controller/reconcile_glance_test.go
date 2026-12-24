@@ -1155,8 +1155,8 @@ func TestReconcileGlance_DatabaseBrownfieldLeavesCredentialsModeUntouched(t *tes
 // shared one.
 func TestReconcileGlance_ProjectsDatabaseTLSVerbatim(t *testing.T) {
 	sharedTLS := &commonv1.DatabaseTLSSpec{
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 
 	t.Run("shared block without a mode", func(t *testing.T) {
@@ -1173,8 +1173,8 @@ func TestReconcileGlance_ProjectsDatabaseTLSVerbatim(t *testing.T) {
 	t.Run("dedicated block wins over the shared one", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		dedicatedTLS := &commonv1.DatabaseTLSSpec{
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "glance-db-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "glance-db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "glance-db-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "glance-db-client"},
 		}
 		cp := glanceControlPlane()
 		cp.Spec.Infrastructure.Database.TLS = sharedTLS.DeepCopy()

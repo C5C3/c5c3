@@ -194,9 +194,10 @@ type DatabaseSpec struct {
 	Database string `json:"database"`
 	// SecretRef references the K8s Secret with credentials.
 	SecretRef SecretRefSpec `json:"secretRef"`
-	// TLS optionally enables TLS/mTLS for the database connection. The pointer keeps the field opt-in and non-mutating: a nil
-	// TLS means plaintext TCP, preserving the pre-existing behavior for all
-	// existing DatabaseSpec consumers.
+	// TLS configures TLS for the database connection. With ClusterRef a nil TLS
+	// means that the service operator derives mode, CA bundle and client
+	// certificate from the referenced MariaDB, and clear text takes
+	// tls.mode: disabled. With Host a nil TLS means clear text.
 	// +optional
 	TLS *DatabaseTLSSpec `json:"tls,omitempty"`
 	// Replicas is the number of managed MariaDB replicas provisioned in
@@ -230,50 +231,84 @@ type DatabaseSpec struct {
 	StorageSize string `json:"storageSize,omitempty"`
 }
 
-// DatabaseTLSSpec configures opt-in TLS (and mutual TLS) for a database
-// connection. It is referenced as an optional pointer from
-// DatabaseSpec so the canonical shape can be reused by sibling operators.
+// DatabaseTLSSpec configures TLS (and mutual TLS) for a database connection. It
+// is an optional pointer of DatabaseSpec, so every operator that embeds
+// DatabaseSpec shares this shape.
 //
-// The single Mode enum is the on/off discriminator: a present tls block means
-// "on", and TLS is enabled exactly when mode is neither empty nor "disabled".
-// The defaulting webhook of every operator that embeds DatabaseSpec (Keystone,
-// Glance, Placement, Barbican, Neutron, Cinder, Nova and the ControlPlane)
-// calls Default, which fills an empty mode with DefaultDatabaseTLSMode. The
-// "disabled" value lets an operator keep the certificate references while
-// turning verification off, without deleting the block.
+// Mode turns TLS on or off for a Host database: it is on when mode is neither
+// empty nor "disabled". For a ClusterRef database only "disabled" turns TLS off:
+// the service operator reads an empty mode as DefaultDatabaseTLSMode and an
+// absent block as DerivedDatabaseTLSMode. The defaulting webhook of every
+// operator that embeds DatabaseSpec (Keystone, Glance, Placement, Barbican,
+// Neutron, Cinder, Nova and the ControlPlane) calls Default, which fills an
+// empty mode with DefaultDatabaseTLSMode. The "disabled" value keeps the
+// certificate references.
+//
+// Both references are optional. On a ClusterRef database the service operator
+// takes what the block leaves out from the MariaDB. On a Host database an
+// enabled block has to name the CA bundle.
 type DatabaseTLSSpec struct {
-	// Mode selects the TLS verification strength applied to the connection:
-	//   - disabled:       TLS is off; certificate references are ignored.
-	//   - prefer/require: encrypt the connection only (no peer verification).
-	//   - verify-ca:      additionally verify the server certificate chain
-	//                      against the trusted CA bundle.
-	//   - verify-full:    additionally verify the server certificate chain
-	//                      and that the server hostname matches the
-	//                      certificate identity.
+	// Mode selects the TLS verification of the connection:
+	//   - disabled:    TLS is off. The certificate references are ignored.
+	//   - prefer, require, verify-full: encrypt, and verify that the server
+	//                  certificate chains to the CA bundle and carries the
+	//                  host name the client connects to.
+	//   - verify-ca:   encrypt, and verify the certificate chain only.
+	// PyMySQL verifies the chain and the host name as soon as it has a CA, so
+	// the four enabled modes differ in the host name check alone.
 	// +kubebuilder:validation:Enum=disabled;prefer;require;verify-ca;verify-full
 	// +optional
 	Mode string `json:"mode,omitempty"`
-	// CABundleSecretRef references the K8s Secret holding the server CA
-	// bundle the client trusts when verifying the database endpoint.
-	CABundleSecretRef SecretRefSpec `json:"caBundleSecretRef"`
-	// ClientCertSecretRef references the K8s Secret holding the client
-	// keypair presented to the database for mutual TLS.
-	ClientCertSecretRef SecretRefSpec `json:"clientCertSecretRef"`
+	// CABundleSecretRef references the K8s Secret whose ca.crt holds the server
+	// CA bundle the client trusts when verifying the database endpoint. An
+	// enabled block on a Host database requires it. On a ClusterRef database it
+	// replaces the CA bundle mariadb-operator publishes for the instance.
+	// +optional
+	CABundleSecretRef *SecretRefSpec `json:"caBundleSecretRef,omitempty"`
+	// ClientCertSecretRef references the K8s Secret whose tls.crt and tls.key
+	// hold the client keypair presented to the database. Without it, a Host
+	// database gets no client certificate, and a ClusterRef database gets one
+	// issued by the client issuer the MariaDB names, if it names one.
+	// +optional
+	ClientCertSecretRef *SecretRefSpec `json:"clientCertSecretRef,omitempty"`
 }
 
-// IsEnabled reports whether the database TLS block requests an encrypted
-// connection. A nil receiver (no tls block) is disabled; a present block is
-// enabled unless its mode is empty or "disabled". The defaulting webhooks fill
-// an empty mode with DefaultDatabaseTLSMode on every write, so an empty mode
-// reaches a reconciler only on a resource stored before its operator's webhook
-// called Default; that resource stays disabled until its next write.
-func (t *DatabaseTLSSpec) IsEnabled() bool {
-	return t != nil && t.Mode != "" && t.Mode != "disabled"
+// CABundleSecretName returns the name of the CA bundle Secret the block names,
+// or "" for a nil receiver or an absent reference.
+func (t *DatabaseTLSSpec) CABundleSecretName() string {
+	if t == nil || t.CABundleSecretRef == nil {
+		return ""
+	}
+	return t.CABundleSecretRef.Name
 }
+
+// ClientCertSecretName returns the name of the client keypair Secret the block
+// names, or "" for a nil receiver or an absent reference.
+func (t *DatabaseTLSSpec) ClientCertSecretName() string {
+	if t == nil || t.ClientCertSecretRef == nil {
+		return ""
+	}
+	return t.ClientCertSecretRef.Name
+}
+
+// IsEnabled reports whether the block itself requests an encrypted connection. A
+// nil receiver, an empty mode and "disabled" report false. The answer does not say
+// whether a ClusterRef database is reached with TLS: DatabaseTLSStatus.IsEnabled
+// does.
+func (t *DatabaseTLSSpec) IsEnabled() bool {
+	return t != nil && t.Mode != "" && t.Mode != DisabledDatabaseTLSMode
+}
+
+// DisabledDatabaseTLSMode is the mode that asks for a clear-text connection.
+const DisabledDatabaseTLSMode = "disabled"
 
 // DefaultDatabaseTLSMode is the mode a defaulting webhook writes into a
 // present tls block whose mode is empty.
 const DefaultDatabaseTLSMode = "require"
+
+// DerivedDatabaseTLSMode is the mode a service operator uses for a ClusterRef
+// database without a tls block, when the MariaDB serves TLS.
+const DerivedDatabaseTLSMode = "verify-full"
 
 // Default fills an empty Mode with DefaultDatabaseTLSMode. A nil receiver is
 // a no-op, so a webhook calls it on an absent block without a guard. It never
@@ -283,6 +318,26 @@ func (t *DatabaseTLSSpec) Default() {
 		return
 	}
 	t.Mode = DefaultDatabaseTLSMode
+}
+
+// DatabaseTLSStatus is the transport a service operator resolved for one
+// database block. Every pod that opens a database connection is built from it.
+type DatabaseTLSStatus struct {
+	// Mode is disabled, prefer, require, verify-ca or verify-full.
+	Mode string `json:"mode"`
+	// CABundleSecretName is the Secret whose ca.crt the pods mount.
+	// +optional
+	CABundleSecretName string `json:"caBundleSecretName,omitempty"`
+	// ClientCertSecretName is the Secret whose tls.crt and tls.key the pods
+	// mount. It is empty when the pods present no client certificate.
+	// +optional
+	ClientCertSecretName string `json:"clientCertSecretName,omitempty"`
+}
+
+// IsEnabled reports whether the resolved connection is encrypted. A nil
+// receiver, which is a block no operator has resolved yet, is not.
+func (s *DatabaseTLSStatus) IsEnabled() bool {
+	return s != nil && s.Mode != "" && s.Mode != DisabledDatabaseTLSMode
 }
 
 // UpgradePhase represents the current phase of a database upgrade.

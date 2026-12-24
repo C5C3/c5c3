@@ -77,7 +77,7 @@ func (r *MariaDBDatabaseReconciler) deliverCredentials(
 
 	var caBundle []byte
 	if db.TLS.IsEnabled() {
-		caKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: db.TLS.CABundleSecretRef.Name}
+		caKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: db.TLS.CABundleSecretName()}
 		caSecret := &corev1.Secret{}
 		if err := dbClient.Get(ctx, caKey, caSecret); client.IgnoreNotFound(err) != nil {
 			fail(reasonMariaDBDatabaseDeliveryError, err.Error())

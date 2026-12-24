@@ -366,8 +366,8 @@ func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
 	neutron := validNeutron()
 	neutron.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "neutron-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "neutron-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "neutron-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "neutron-db-client"},
 	}
 	r := newNeutronTestReconciler(neutron)
 

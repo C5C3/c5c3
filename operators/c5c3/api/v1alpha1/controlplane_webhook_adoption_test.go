@@ -444,8 +444,8 @@ func TestValidate_ManagedAdoptionRules(t *testing.T) {
 		cp := adoptingManagedControlPlane(t)
 		cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
 			Mode:                "require",
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 		}
 
 		g.Expect(w.validate(cp)).To(BeEmpty(), "the attach-check restriction applies to External mode only")
@@ -1089,8 +1089,8 @@ func releasedControlPlane(t *testing.T) *ControlPlane {
 // stored before its webhook filled the mode: both references and no mode.
 func storedTLSWithoutMode() *commonv1.DatabaseTLSSpec {
 	return &commonv1.DatabaseTLSSpec{
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 }
 

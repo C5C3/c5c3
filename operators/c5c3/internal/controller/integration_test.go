@@ -8590,8 +8590,8 @@ func TestIntegration_DatabaseTLS_Defaulting(t *testing.T) {
 
 	cp := integrationManagedControlPlane("cp", ns.Name)
 	cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	g.Expect(c.Create(ctx, cp)).To(Succeed(), "a tls block without a mode must be admitted")
 
@@ -8600,8 +8600,8 @@ func TestIntegration_DatabaseTLS_Defaulting(t *testing.T) {
 		To(Succeed(), "re-fetch the defaulted ControlPlane")
 	g.Expect(defaulted.Spec.Infrastructure.Database.TLS).To(Equal(&commonv1.DatabaseTLSSpec{
 		Mode:                commonv1.DefaultDatabaseTLSMode,
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}), "the defaulting webhook must store mode require and keep both references")
 }
 

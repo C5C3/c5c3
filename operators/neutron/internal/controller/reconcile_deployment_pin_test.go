@@ -1021,8 +1021,8 @@ func TestPinNeutronDeployment(t *testing.T) {
 				n := validNeutron()
 				n.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 					Mode:                "verify-full",
-					CABundleSecretRef:   commonv1.SecretRefSpec{Name: "neutron-db-ca"},
-					ClientCertSecretRef: commonv1.SecretRefSpec{Name: "neutron-db-client"},
+					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "neutron-db-ca"},
+					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "neutron-db-client"},
 				}
 				return n
 			},

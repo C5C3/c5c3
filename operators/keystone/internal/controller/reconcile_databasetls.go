@@ -94,7 +94,7 @@ func (r *KeystoneReconciler) reconcileDatabaseTLS(ctx context.Context, children 
 	// Surface a clear DatabaseTLSReady=False condition and stop the chain here,
 	// so the flip degrades to a diagnosable status rather than a pod that will
 	// not start.
-	if tlsSpec.CABundleSecretRef.Name == "" || tlsSpec.ClientCertSecretRef.Name == "" {
+	if tlsSpec.CABundleSecretName() == "" || tlsSpec.ClientCertSecretName() == "" {
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 			Type:               conditionTypeDatabaseTLSReady,
 			Status:             metav1.ConditionFalse,
@@ -127,7 +127,7 @@ func (r *KeystoneReconciler) reconcileDatabaseTLS(ctx context.Context, children 
 			Reason:             reasonExternallyManaged,
 			Message: fmt.Sprintf(
 				"Database TLS uses externally managed client certificate Secret %q (brownfield database)",
-				tlsSpec.ClientCertSecretRef.Name,
+				tlsSpec.ClientCertSecretName(),
 			),
 		})
 		return ctrl.Result{}, nil
@@ -320,7 +320,7 @@ func dbTLSVolumeAndMount(keystone *keystonev1alpha1.Keystone) (corev1.Volume, co
 					{
 						Secret: &corev1.SecretProjection{
 							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretRef.Name,
+								Name: tlsSpec.CABundleSecretName(),
 							},
 							Items: []corev1.KeyToPath{
 								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
@@ -330,7 +330,7 @@ func dbTLSVolumeAndMount(keystone *keystonev1alpha1.Keystone) (corev1.Volume, co
 					{
 						Secret: &corev1.SecretProjection{
 							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretRef.Name,
+								Name: tlsSpec.ClientCertSecretName(),
 							},
 							Items: []corev1.KeyToPath{
 								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},
