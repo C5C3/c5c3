@@ -714,6 +714,103 @@ if get.call_count != 2 or create.call_count != 1:
   assert_eq "a lost database read is retried before the worker entry" "0" "$exit_code"
 }
 
+test_scheduler_start_patch_applied() {
+  echo "Test: a scheduler that starts leaves live creates alone"
+  # Proves both build paths applied
+  # patches/cinder/<release>/00NN-leave-live-creates-alone-when-a-scheduler-starts.patch.
+  # All scheduler pods share [DEFAULT] host, and with it the service id. An
+  # unpatched scheduler cleans up every worker entry of that id when it starts,
+  # which sets the volumes of a running peer, and those still queued for
+  # cinder-volume, to error. The first check drives schedule_create_volume and
+  # wants the entry handed back before the cast. The second wants no clean-up
+  # from init_host, none from the periodic task while a peer may still hold a
+  # create, and one that stops at the start time after that. The database, the
+  # RPC API and the clock are mocked, and stderr is echoed on failure so the
+  # reason is named.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -W ignore -c \
+    'import sys
+from unittest import mock
+
+from cinder import objects
+objects.register_all()
+from cinder.scheduler import filter_scheduler
+from cinder import service
+
+calls = mock.Mock()
+driver = filter_scheduler.FilterScheduler.__new__(
+    filter_scheduler.FilterScheduler)
+driver.volume_rpcapi = calls.rpcapi
+with mock.patch.object(driver, "_schedule"), \
+        mock.patch.object(driver, "_post_select_populate_filter_properties"), \
+        mock.patch.object(filter_scheduler.driver, "volume_update_db"), \
+        mock.patch.object(filter_scheduler.db, "worker_update",
+                          calls.worker_update), \
+        mock.patch.object(service.Service, "service_id", 7):
+    driver.schedule_create_volume(mock.sentinel.context,
+                                  {"volume_id": "volume-1"}, {})
+names = [call[0] for call in calls.mock_calls]
+if names != ["worker_update", "rpcapi.create_volume"]:
+    sys.exit("calls were %s, want the entry handed back, then the cast" % names)
+kwargs = calls.worker_update.call_args.kwargs
+if kwargs["service_id"] is not None or kwargs["filters"] != {
+        "resource_type": "Volume", "resource_id": "volume-1", "service_id": 7}:
+    sys.exit("worker_update got %s" % kwargs)' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "the scheduler hands the worker entry back before the cast" "0" "$exit_code"
+
+  exit_code=0
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -W ignore -c \
+    'import datetime
+import sys
+from unittest import mock
+
+from oslo_utils import timeutils
+
+from cinder import objects
+objects.register_all()
+from cinder.scheduler import manager
+
+scheduler = manager.SchedulerManager.__new__(manager.SchedulerManager)
+start = datetime.datetime(2026, 1, 1)
+
+
+def at(seconds):
+    return mock.patch.object(
+        timeutils, "utcnow",
+        return_value=start + datetime.timedelta(seconds=seconds))
+
+
+with mock.patch.object(manager.SchedulerManager, "do_cleanup") as cleanup:
+    with at(0):
+        scheduler.init_host(service_id=7)
+    if cleanup.called:
+        sys.exit("init_host cleaned up the entries of its service id")
+    with at(61):
+        scheduler._clean_leftover_work(mock.sentinel.context)
+    if cleanup.called:
+        sys.exit("the clean-up ran while a peer may still hold a create")
+    for seconds in (180, 240):
+        with at(seconds):
+            scheduler._clean_leftover_work(mock.sentinel.context)
+if cleanup.call_count != 1:
+    sys.exit("the clean-up ran %d times, want 1" % cleanup.call_count)
+request = cleanup.call_args.args[1]
+if request.service_id != 7 or request.until.replace(tzinfo=None) != start:
+    sys.exit("the clean-up request was %s" % request)
+tasks = [name for name, _ in manager.SchedulerManager._periodic_tasks]
+if "_clean_leftover_work" not in tasks:
+    sys.exit("the clean-up is no periodic task: %s" % tasks)' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "the clean-up after a start waits for the live peers" "0" "$exit_code"
+}
+
 test_quota_project_lookup_bounded() {
   echo "Test: the quota project lookup's Keystone session is bounded"
   # Proves both build paths applied
@@ -974,6 +1071,8 @@ echo ""
 test_lost_database_create_patch_applied
 echo ""
 test_lost_database_worker_patch_applied
+echo ""
+test_scheduler_start_patch_applied
 echo ""
 test_quota_project_lookup_bounded
 echo ""

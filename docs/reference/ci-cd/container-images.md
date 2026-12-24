@@ -2681,6 +2681,35 @@ in the built image. It is its own copy, so a change to the unit test has to be
 made there as well. The patches need no operator configuration. Upstream status:
 not yet proposed.
 
+`patches/cinder/2026.1/0011-leave-live-creates-alone-when-a-scheduler-starts.patch`
+and its 2026.2 twin
+`patches/cinder/2026.2/0010-leave-live-creates-alone-when-a-scheduler-starts.patch`
+keep a starting cinder-scheduler from setting volumes to `error` that another
+process still works on. A create holds a row in the workers table that names the
+service working on it, and upstream's `init_host` takes every row of its own
+service id for the work of its dead predecessor. The cinder-operator gives all
+scheduler pods one `[DEFAULT] host`, and with it one service id, so a starting
+pod cleaned up the creates of a running peer. The row also stayed with the
+scheduler until cinder-volume claimed it, so a volume waiting in the queue was
+set to `error` even with a single scheduler. The create still ran, and a client
+that deleted the volume in between could get a 202 and keep the volume. The
+`e2e-chaos` upgrade leg found it: the scheduler and the volume services restart
+together after the contract phase. On a rig with the 29.3.0 image, six scheduler
+starts under load set 31 of 248 new volumes to `error`. The patch hands the row
+back right before the cast to cinder-volume. At a start, the scheduler only
+notes the time, and a periodic task cleans up the rows that are older than the
+start and still there after `scheduler_driver_init_wait_time` plus 60 seconds,
+the time a peer may hold a create. The volumes of a scheduler that died
+therefore reach `error` two to three minutes after the next start. A create
+whose message is lost after the row went back stays in `creating`, as upstream
+leaves one that is lost between the API and the scheduler. No upstream test pins
+either behaviour. The patch adds four tests to
+`cinder/tests/unit/scheduler/test_scheduler.py` and three to
+`cinder/tests/unit/scheduler/test_filter_scheduler.py`.
+`test_scheduler_start_patch_applied` in `verify_cinder.sh` drives both halves in
+the built image. The patches need no operator configuration. Upstream status:
+not yet proposed.
+
 **Readiness probe:** `images/cinder/cinder-amqp-ready` is the exec readiness
 probe of the cinder-scheduler, cinder-volume and cinder-backup processes
 (decision D2 of issue #979). None of the three serves an HTTP port, so
@@ -2747,7 +2776,7 @@ the first run of the 29.0.0 suite counted 19,003 tests with no failure (18,984
 passed, 19 skipped).
 
 **Image contract check:** `tests/container-images/verify_cinder.sh` is the
-hard gate. Its 24 test functions cover `cinder-manage --version` and
+hard gate. Its 25 test functions cover `cinder-manage --version` and
 `cinder-status --help`, the importability of `cinder` and of `cinder.wsgi.wsgi`
 together with the driver and backend libraries (`os_brick`, castellan's
 Barbican key manager, `boto3`, `tooz`, `taskflow`, `oslo_privsep`), the four
