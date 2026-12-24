@@ -16,6 +16,7 @@ import (
 	"time"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -642,4 +643,23 @@ func TestIntegrationGlance_UpgradeCycle_ExpandMigrateContract(t *testing.T) {
 	// no further Deployment simulation is required for the aggregate to converge.
 	waitForGlanceCondition(t, ctx, c, glanceKey, "DatabaseReady", metav1.ConditionTrue, eventuallyLongTimeout)
 	waitForGlanceCondition(t, ctx, c, glanceKey, "Ready", metav1.ConditionTrue, eventuallyLongTimeout)
+}
+
+func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t, true)
+	ns := createTestNamespace(t, ctx, c)
+	createGlancePrerequisites(t, ctx, c, ns)
+	g.Expect(c.Create(ctx, &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: ns},
+		Spec:       mariadbv1alpha1.MariaDBSpec{TLS: &mariadbv1alpha1.TLS{Enabled: true}},
+	})).To(Succeed())
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns, "mariadb"))).To(Succeed())
+
+	glance := integrationGlance("glance", ns)
+	glance.Spec.Database.Host = ""
+	glance.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, glance, "mariadb")
 }

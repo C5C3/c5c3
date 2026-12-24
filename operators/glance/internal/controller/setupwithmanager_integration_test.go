@@ -29,6 +29,8 @@ func TestSetupWithManager_AllControllersStart(t *testing.T) {
 	c, ctx, _ := setupEnvTestWithController(t, false, func(r *GlanceReconciler) { glance = r })
 	g.Expect(glance.gatewayAPIAvailable).To(BeTrue(),
 		"SetupWithManager must detect the Gateway API HTTPRoute CRD served from fake_crds/gateway-api")
+	g.Expect(glance.certManagerAvailable).To(BeTrue(),
+		"SetupWithManager must detect the cert-manager CRD served from fake_crds/cert-manager")
 	g.Expect(glance.vpaAvailable).To(BeTrue(),
 		"SetupWithManager must detect the VerticalPodAutoscaler CRD served from fake_crds/vertical-pod-autoscaler")
 	g.Expect(glance.memcachedAvailable).To(BeTrue(),

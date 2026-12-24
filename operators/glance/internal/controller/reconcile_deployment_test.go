@@ -378,6 +378,7 @@ func TestBuildGlanceDeployment_DBTLSVolumeWhenEnabled(t *testing.T) {
 
 	glance := deployGlance("2026.1")
 	glance.Spec.Database.TLS = dbTLSSpec("verify-full")
+	glance.Status.DatabaseTLS = database.DeclaredTLS(&glance.Spec.Database)
 	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil)
 
 	var found bool

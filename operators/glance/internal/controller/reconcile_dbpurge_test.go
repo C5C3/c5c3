@@ -400,12 +400,13 @@ func TestReconcileDBPurge_AppliesForAnOverlongGlanceName(t *testing.T) {
 }
 
 // The purge pod injects the same DSN the API pods use; when database TLS is on
-// that DSN names ssl_ca/ssl_cert/ssl_key paths under the db-tls mount, so a
+// that DSN names ssl_* paths under the db-tls mount, so a
 // purge without the mount fails to open them on every single run.
 func TestReconcileDBPurge_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	g := NewGomegaWithT(t)
 	glance := testGlance()
 	glance.Spec.Database.TLS = dbTLSSpec("verify-full")
+	glance.Status.DatabaseTLS = database.DeclaredTLS(&glance.Spec.Database)
 	r := newGlanceTestReconciler(glance)
 
 	_, err := r.reconcileDBPurge(context.Background(), r.Client, glance, dbPurgeConfigMapName)
