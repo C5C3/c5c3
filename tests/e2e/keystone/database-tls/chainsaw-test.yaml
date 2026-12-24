@@ -2,252 +2,232 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Chainsaw E2E test for Keystone <-> MariaDB/MaxScale TLS/mTLS.
-# Verifies the full TLS path end-to-end on a live cluster:
-#   - Managed-mode Keystone CR with spec.database.tls.enabled=true, mode=verify-full
-#     reconciles to Ready=True (AllReady) AND DatabaseTLSReady=True with
-#     reason=CertificateIssued (operator-issued client cert via openstack-db-ca-issuer).
-#   - From an existing keystone-dbtls Deployment pod, MariaDB reports a non-empty
-#     Ssl_cipher in SHOW STATUS — proving the live connection is encrypted.
-#   - A plaintext connection (no ssl_*) is rejected by MariaDB/MaxScale when
-#     deploy/bases/infrastructure/mariadb.yaml sets spec.tls.required=true.
-#   - A manual Job from each of the two CronJobs that open a database
-#     connection, keystone-dbtls-trust-flush and keystone-dbtls-credential-rotate,
-#     completes over TLS, and the rotation logs that it updated the staging
-#     Secret. The Fernet rotation CronJob is left out: it opens no database
-#     connection. Both Jobs are owned by their CronJob, so deleting the Keystone
-#     CR in the cleanup removes them.
+# Chainsaw E2E test for the TLS of Keystone's database connection.
 #
-# Scope gating — runtime presence check (+ the chaos-mesh-health pattern):
+# openstack-db serves TLS with certificates from openstack-db-ca-issuer and
+# refuses clear text (deploy/bases/infrastructure/mariadb.yaml). The suite
+# shows, on a live cluster:
+#   - a Keystone without a spec.database.tls block takes everything from the
+#     MariaDB: DatabaseTLSReady=True with CertificateIssued, the resolved mode,
+#     CA and client certificate in status.databaseTLS, and a connection URL
+#     that names the three mounted files;
+#   - the URL the operator renders for each of the modes prefer, require,
+#     verify-ca and verify-full opens an encrypted connection to the MariaDB's
+#     Service. On the IP address of the MariaDB pod, which the server
+#     certificate does not carry, verify-full fails with
+#     CERTIFICATE_VERIFY_FAILED and verify-ca connects;
+#   - the server refuses the same login without TLS;
+#   - a manual Job from each of the two CronJobs that open a database
+#     connection, keystone-dbtls-trust-flush and
+#     keystone-dbtls-credential-rotate, completes over TLS. The Fernet rotation
+#     opens none and is left out;
+#   - a Keystone on a MariaDB without TLS stops at DatabaseServesNoTLS with no
+#     connection Secret, and connects in clear text once the CR says
+#     tls.mode: disabled.
 #
-# Production (deploy/bases/infrastructure/mariadb.yaml) enables TLS via
-# serverCertIssuerRef/clientCertIssuerRef on a full Galera+MaxScale cluster.
-# The devstack base (deploy/bases/devstack/infrastructure/kustomization.yaml)
-# patches spec.tls.enabled=false. Setting spec.tls on openstack-db (enabled,
-# required, and serverCertIssuerRef and clientCertIssuerRef naming
-# openstack-db-ca-issuer) is enough on the single-node kind shape; Galera and
-# MaxScale are not needed. On such a cluster db_sync still fails in mode
-# verify-full with CERTIFICATE_VERIFY_FAILED, a client-side defect: for
-# verify-ca and verify-full the DSN builder (internal/common/database/dsn.go)
-# adds ssl_verify_cert, and SQLAlchemy with pymysql then drops ssl_ca, so the
-# server certificate is checked against the system trust store.
-#
-# To stay default-safe under any overlay we consolidate the entire flow into a
-# single script step with a precondition guard at the top: if MariaDB
-# openstack-db has spec.tls.enabled != true we exit 0 with a SKIP log line so
-# the test passes without spuriously failing. The full assertions exercise on
-# any cluster that does enable TLS on openstack-db (the production overlay, or
-# a kind overlay with the spec.tls patch removed). The pattern mirrors
-# tests/e2e/infrastructure/chaos-mesh-health/chainsaw-test.yaml, which
-# documents why chainsaw declarative `assert:` blocks can't be used here:
-# chainsaw has no step-level skip — they would time out and fail even if an
-# earlier guard exited 0. Consolidating into one `script` keeps the SKIP
-# short-circuit default-safe.
-#
+# The connections are opened in the pod keystone-dbtls-probe, which runs the
+# Keystone image and mounts the files a pod of keystone-dbtls mounts. The URL
+# carries the password, so it reaches the pod over stdin and is never printed.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: keystone-database-tls
 spec:
   namespace: openstack
-  # Single 10m timeout budget covers: precondition probe (<1s), CR apply (~1s),
-  # kubectl wait for Ready (≤5m allowance for db_sync), Ssl_cipher probe (~5s),
-  # plaintext-rejection probe (~5s), and the two manual CronJob Jobs (≤2m wait
-  # each). Above the longest realistic worst case so chainsaw does not kill the
-  # script mid-execution and obscure a per-step failure with a generic timeout.
   timeouts:
-    exec: 10m
+    assert: 5m
   steps:
-  - name: dbtls-flow
-    # Cleanup runs regardless of try outcome (including the SKIP exit 0 path),
-    # so the Keystone CR is always removed on a TLS-enabled cluster and the
-    # no-op on a TLS-disabled cluster is harmless (kubectl delete --ignore-
-    # not-found semantics via chainsaw's `delete:` operator).
-    cleanup:
-    - delete:
-        ref:
+  # ── Step 1: TLS derived from the MariaDB ───────────────────────────────
+  - name: derived-from-the-mariadb
+    try:
+    - apply:
+        file: 00-keystone-cr.yaml
+    - assert:
+        resource:
           apiVersion: keystone.openstack.c5c3.io/v1alpha1
           kind: Keystone
-          name: keystone-dbtls
-          namespace: openstack
+          metadata:
+            name: keystone-dbtls
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+            (conditions[?type == 'DatabaseTLSReady']):
+            - status: "True"
+              reason: CertificateIssued
+            databaseTLS:
+              mode: verify-full
+              caBundleSecretName: openstack-db-ca-bundle
+              clientCertSecretName: keystone-dbtls-db-client
+    - assert:
+        resource:
+          apiVersion: cert-manager.io/v1
+          kind: Certificate
+          metadata:
+            name: keystone-dbtls-db-client
+            namespace: openstack
+          spec:
+            issuerRef:
+              group: cert-manager.io
+              kind: ClusterIssuer
+              name: openstack-db-ca-issuer
+    catch: &diagnostics
+    - script:
+        content: |
+          echo "=== Keystone CRs ==="
+          kubectl get keystone keystone-dbtls keystone-dbtls-clear -n openstack -o yaml 2>&1 || true
+          echo "=== MariaDB spec.tls and conditions ==="
+          kubectl get mariadb openstack-db keystone-dbtls-clear-db -n openstack \
+            -o custom-columns='NAME:.metadata.name,TLS:.spec.tls,CONDITIONS:.status.conditions' 2>&1 || true
+          echo "=== Client Certificate ==="
+          kubectl get certificate keystone-dbtls-db-client -n openstack -o yaml 2>&1 || true
+          echo "=== Keys of the Secrets ==="
+          for secret in openstack-db-ca-bundle keystone-dbtls-db-client keystone-dbtls-db-connection keystone-dbtls-clear-db-connection; do
+            echo "--- ${secret} ---"
+            kubectl get secret "${secret}" -n openstack \
+              -o go-template='{{range $k, $_ := .data}}{{$k}}{{"\n"}}{{end}}' 2>&1 || true
+          done
+          echo "=== keystone-operator logs ==="
+          kubectl logs -n keystone-system -l app.kubernetes.io/name=keystone-operator --all-containers --tail=200 2>&1 || true
+          echo "=== openstack-db logs ==="
+          kubectl logs -n openstack openstack-db-0 -c mariadb --tail=120 2>&1 || true
+          echo "=== Pods and Jobs of the suite ==="
+          for pod in $(kubectl get pods -n openstack -o name 2>/dev/null | grep keystone-dbtls); do
+            echo "--- ${pod} ---"
+            kubectl logs -n openstack "${pod}" --all-containers --tail=120 2>&1 || true
+          done
+          echo "=== Events (last 40) ==="
+          kubectl get events -n openstack --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+  # ── Step 2: The connection URL names the mounted files ─────────────────
+  - name: connection-names-the-files
     try:
     - script:
-        timeout: 10m
+        timeout: 60s
+        shell: bash
+        content: |
+          set -euo pipefail
+          DSN="$(kubectl get secret keystone-dbtls-db-connection -n openstack \
+            -o jsonpath='{.data.connection-mtls}' | base64 -d)"
+          # The part behind the question mark carries no credentials.
+          QUERY="${DSN#*\?}"
+          echo "parameters: ${QUERY}"
+          for param in ssl_ca=/etc/keystone/db-tls/ca.crt \
+            ssl_cert=/etc/keystone/db-tls/tls.crt ssl_key=/etc/keystone/db-tls/tls.key; do
+            if ! grep -qF "${param}" <<<"${QUERY}"; then
+              echo "FAIL: the connection URL carries no ${param}"
+              exit 1
+            fi
+          done
+          # Either of them makes PyMySQL drop the CA.
+          if grep -qE 'ssl_verify_(cert|identity)' <<<"${QUERY}"; then
+            echo "FAIL: the connection URL carries an ssl_verify_* parameter"
+            exit 1
+          fi
+          echo "OK: the connection URL names the CA and the client key pair"
+    catch: *diagnostics
+  # ── Step 3: One connection per mode, and none in clear text ────────────
+  - name: probe-pod
+    try:
+    - apply:
+        file: 01-probe-pod.yaml
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: keystone-dbtls-probe
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    catch: *diagnostics
+  - name: one-connection-per-mode
+    try:
+    - script:
+        timeout: 8m
         shell: bash
         content: |
           set -euo pipefail
 
-          # ── Precondition guard (kind/production split) ──────────
-          # spec.tls.enabled on the shared MariaDB CR is the authoritative
-          # signal that this cluster terminates TLS against the
-          # openstack-db-ca-issuer. Absent or false means the assertions below
-          # cannot succeed regardless of operator/cert-manager state.
-          TLS_ENABLED=$(kubectl get mariadb openstack-db -n openstack \
-            -o jsonpath='{.spec.tls.enabled}' 2>/dev/null || true)
-          if [ "${TLS_ENABLED}" != "true" ]; then
-            echo "SKIP: MariaDB openstack-db has spec.tls.enabled != true (got '${TLS_ENABLED}')."
-            echo "      Production (deploy/bases/infrastructure/mariadb.yaml) enables TLS;"
-            echo "      the devstack base (deploy/bases/devstack/infrastructure/kustomization.yaml)"
-            echo "      disables it. Set spec.tls on openstack-db (enabled, required, both issuer"
-            echo "      refs naming openstack-db-ca-issuer) to exercise the full path here;"
-            echo "      Galera and MaxScale are not needed. See the header for the db_sync"
-            echo "      defect of mode verify-full."
-            exit 0
-          fi
-          echo "OK: MariaDB spec.tls.enabled=true — running chainsaw assertions"
+          # probe [<option>...] opens one connection with the URL on stdin and
+          # prints the line of /probe/connect.py.
+          probe() {
+            kubectl exec -i -n openstack keystone-dbtls-probe -- python3 /probe/connect.py "$@"
+          }
 
-          # ── Step 1: Apply the Keystone CR (managed-mode, verify-full) ─────
-          kubectl apply -f 00-keystone-cr.yaml
+          dsn() {
+            kubectl get secret keystone-dbtls-db-connection -n openstack \
+              -o jsonpath='{.data.connection-mtls}' | base64 -d
+          }
 
-          # ── Step 2: Wait for Ready=True, then assert specific reasons ────
-          # kubectl wait gives us the same retry+timeout semantics as
-          # chainsaw declarative `assert:`. The follow-up jsonpath checks
-          # pin the exact reason vocabulary (DatabaseTLSReady=CertificateIssued,
-          # Ready=AllReady) so a transient/looser Ready=True still fails fast.
-          echo "Waiting for Keystone keystone-dbtls to reach Ready=True (timeout 5m)..."
-          kubectl wait keystone/keystone-dbtls -n openstack \
-            --for=condition=Ready --timeout=5m
-
-          DBTLS_STATUS=$(kubectl get keystone keystone-dbtls -n openstack \
-            -o jsonpath="{.status.conditions[?(@.type=='DatabaseTLSReady')].status}")
-          DBTLS_REASON=$(kubectl get keystone keystone-dbtls -n openstack \
-            -o jsonpath="{.status.conditions[?(@.type=='DatabaseTLSReady')].reason}")
-          if [ "${DBTLS_STATUS}" != "True" ] || [ "${DBTLS_REASON}" != "CertificateIssued" ]; then
-            echo "FAIL: DatabaseTLSReady=${DBTLS_STATUS}/${DBTLS_REASON} (want True/CertificateIssued)"
-            exit 1
-          fi
-          READY_REASON=$(kubectl get keystone keystone-dbtls -n openstack \
-            -o jsonpath="{.status.conditions[?(@.type=='Ready')].reason}")
-          if [ "${READY_REASON}" != "AllReady" ]; then
-            echo "FAIL: Ready.reason=${READY_REASON} (want AllReady)"
-            exit 1
-          fi
-          echo "OK: DatabaseTLSReady=True/CertificateIssued, Ready=True/AllReady"
-
-          # ── Step 3: Assert non-empty Ssl_cipher (live encrypted connection) ─
-          # The probe runs inside a running keystone-dbtls pod so it can reuse
-          # the db-tls Secret mounted at /etc/keystone/db-tls/ and the fully-
-          # formed OS_DATABASE__CONNECTION DSN — the same code path the running
-          # API uses. We use pymysql directly (not sqlalchemy) because pymysql
-          # is the canonical MySQL/MariaDB driver pinned by openstack/requirements
-          # and reconcile_bootstrap.go's pre-insert script, so its presence is a
-          # known invariant of the keystone image; sqlalchemy is a transitive
-          # dependency whose importability under the runtime venv layout is not
-          # part of the contract. The DSN scheme is rewritten from
-          # mysql+pymysql:// to a pymysql URL the same way the bootstrap script does.
-          POD=$(kubectl get pods -n openstack \
-            -l app.kubernetes.io/instance=keystone-dbtls,app.kubernetes.io/name=keystone \
-            -o jsonpath='{.items[0].metadata.name}')
-          if [ -z "${POD}" ]; then
-            echo "FAIL: no running keystone-dbtls pod found"
-            exit 1
-          fi
-          CIPHER=$(kubectl exec -n openstack "${POD}" -c keystone -- python3 -c '
-          import os, ssl, pymysql
-          from urllib.parse import urlparse, parse_qs
-          url = urlparse(os.environ["OS_DATABASE__CONNECTION"])
-          qs = parse_qs(url.query)
-          ssl_kwargs = {}
-          if "ssl_ca" in qs:
-              ssl_kwargs["ca"] = qs["ssl_ca"][0]
-          if "ssl_cert" in qs:
-              ssl_kwargs["cert"] = qs["ssl_cert"][0]
-          if "ssl_key" in qs:
-              ssl_kwargs["key"] = qs["ssl_key"][0]
-          if ssl_kwargs:
-              verify_cert = qs.get("ssl_verify_cert", ["false"])[0].lower() == "true"
-              verify_id = qs.get("ssl_verify_identity", ["false"])[0].lower() == "true"
-              ssl_kwargs["verify_mode"] = ssl.CERT_REQUIRED if verify_cert else ssl.CERT_NONE
-              ssl_kwargs["check_hostname"] = verify_id
-          connect_kwargs = dict(host=url.hostname, port=url.port or 3306,
-              user=url.username, password=url.password,
-              database=url.path.lstrip("/"))
-          if ssl_kwargs:
-              connect_kwargs["ssl"] = ssl_kwargs
-          conn = pymysql.connect(**connect_kwargs)
-          try:
-              with conn.cursor() as cur:
-                  cur.execute("SHOW STATUS LIKE %s", ("Ssl_cipher",))
-                  row = cur.fetchone()
-                  print(row[1] if row else "")
-          finally:
-              conn.close()
-          ' 2>&1)
-          echo "Ssl_cipher reported by MariaDB: [${CIPHER}]"
-          if [ -z "${CIPHER}" ]; then
-            echo "FAIL: Ssl_cipher is empty — the live connection is NOT encrypted"
-            exit 1
-          fi
-          echo "OK: Live database connection is encrypted (Ssl_cipher=${CIPHER})"
-
-          # ── Step 4: Assert plaintext rejected (only when tls.required=true) ─
-          # MariaDB spec.tls.required=true (deploy/bases/infrastructure/ mariadb.yaml) forces the server to reject any connection
-          # that does not negotiate TLS. We connect from inside the keystone
-          # container using pymysql.connect() WITHOUT the ssl={} kwarg; the
-          # connection MUST fail.
-          #
-          # The required=true precondition is independent of TLS being enabled
-          # at all: a future overlay could enable TLS without requiring it (so
-          # plaintext clients still work alongside TLS ones). In that case the
-          # plaintext probe would succeed and the assertion is meaningless, so
-          # we skip it explicitly rather than spuriously failing.
-          #
-          # DECISION: credentials intentionally omitted — under
-          # spec.tls.required=true MariaDB rejects the handshake BEFORE
-          # authentication, so the probe does not need valid credentials. Using
-          # a fixed placeholder user keeps the probe independent of the
-          # keystone-db Secret shape (which differs between managed and
-          # brownfield modes) and removes a fragile cross-dependency. A
-          # PLAINTEXT_ACCEPTED would still indicate failure regardless of auth
-          # result, because the server accepted the un-encrypted transport.
-          TLS_REQUIRED=$(kubectl get mariadb openstack-db -n openstack \
-            -o jsonpath='{.spec.tls.required}' 2>/dev/null || true)
-          if [ "${TLS_REQUIRED}" != "true" ]; then
-            echo "SKIP-step-4: MariaDB spec.tls.required != true (got '${TLS_REQUIRED}');"
-            echo "             plaintext-rejection assertion is meaningful only when the server"
-            echo "             enforces TLS at the transport layer."
-          else
-            set +e
-            OUT=$(kubectl exec -n openstack "${POD}" -c keystone -- python3 -c '
-          import sys, pymysql
-          try:
-              conn = pymysql.connect(
-                  host="openstack-db.openstack.svc",
-                  port=3306,
-                  user="plaintext-probe",
-                  password="plaintext-probe",
-                  database="keystone_dbtls",
-                  connect_timeout=10,
-              )
-              # If we got here, the server accepted a plaintext connection
-              # — independent of auth result, this means tls.required is not
-              # being enforced at the transport layer.
-              print("PLAINTEXT_ACCEPTED")
-              conn.close()
-              sys.exit(0)
-          except Exception as exc:
-              print("PLAINTEXT_REJECTED: " + type(exc).__name__ + ": " + str(exc))
-              sys.exit(0)
-          ' 2>&1)
-            set -e
-            echo "${OUT}"
-            if printf "%s" "${OUT}" | grep -q "PLAINTEXT_ACCEPTED"; then
-              echo "FAIL: server accepted a plaintext connection — spec.tls.required is not being enforced"
+          # expect <description> <pattern> <line>
+          expect() {
+            # shellcheck disable=SC2053 # the second argument is a pattern
+            if [[ "$3" != $2 ]]; then
+              echo "FAIL: $1: want '$2', got '$3'"
               exit 1
             fi
-            if ! printf "%s" "${OUT}" | grep -q "PLAINTEXT_REJECTED"; then
-              echo "FAIL: unexpected output from plaintext probe (neither accepted nor rejected marker present)"
-              exit 1
-            fi
-            echo "OK: plaintext connection was rejected by MariaDB/MaxScale"
-          fi
+            echo "OK: $1: $3"
+          }
 
-          # ── Step 5: Run both database-bound CronJobs once over TLS ──
-          # trust_flush and the credential rotation's credential_migrate open
-          # a database connection with the DSN's ssl_* files, so each Job
-          # completes only when its pod mounts /etc/keystone/db-tls/ and can
-          # read the client key. The step runs after the probes, so an API
-          # rollout the rotation may trigger does not disturb Steps 3 and 4.
+          # wait_for_mode <mode> waits for a pass over the live generation that
+          # resolved <mode>. That pass wrote the connection Secret as well.
+          wait_for_mode() {
+            local deadline got
+            deadline=$(($(date +%s) + 120))
+            while true; do
+              got="$(kubectl get keystone keystone-dbtls -n openstack \
+                -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.databaseTLS.mode}')"
+              if [[ "${got}" =~ ^([0-9]+)\ ([0-9]+)\ (.*)$ ]] &&
+                [ "${BASH_REMATCH[1]}" = "${BASH_REMATCH[2]}" ] && [ "${BASH_REMATCH[3]}" = "$1" ]; then
+                return
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: keystone-dbtls did not resolve mode $1 within 120s (generation, observed, mode: ${got})"
+                exit 1
+              fi
+              sleep 2
+            done
+          }
+
+          POD_IP="$(kubectl get pod openstack-db-0 -n openstack -o jsonpath='{.status.podIP}')"
+
+          for mode in prefer require verify-ca verify-full; do
+            kubectl patch keystone keystone-dbtls -n openstack --type merge \
+              -p "{\"spec\":{\"database\":{\"tls\":{\"mode\":\"${mode}\"}}}}"
+            wait_for_mode "${mode}"
+            DSN="$(dsn)"
+            expect "mode ${mode} connects to the Service" "OPENED cipher=?*" "$(probe <<<"${DSN}")"
+            case "${mode}" in
+              verify-ca)
+                expect "mode ${mode} accepts the pod IP" "OPENED cipher=?*" \
+                  "$(probe --host "${POD_IP}" <<<"${DSN}")"
+                ;;
+              verify-full)
+                expect "mode ${mode} refuses the pod IP" "FAILED *CERTIFICATE_VERIFY_FAILED*" \
+                  "$(probe --host "${POD_IP}" <<<"${DSN}")"
+                ;;
+            esac
+          done
+
+          expect "the server refuses clear text" "FAILED *3159*insecure transport are prohibited*" \
+            "$(dsn | probe --clear-text)"
+
+          kubectl patch keystone keystone-dbtls -n openstack --type json \
+            -p '[{"op":"remove","path":"/spec/database/tls"}]'
+          wait_for_mode verify-full
+          kubectl wait keystone/keystone-dbtls -n openstack --for=condition=Ready --timeout=180s
+    catch: *diagnostics
+  # ── Step 4: Both CronJobs with a database connection, once over TLS ────
+  # The CronJobs own the Jobs, so deleting the Keystone removes them.
+  - name: cronjobs-over-tls
+    try:
+    - script:
+        timeout: 5m
+        shell: bash
+        content: |
+          set -euo pipefail
           kubectl create job keystone-dbtls-manual-trust-flush \
             --from=cronjob/keystone-dbtls-trust-flush -n openstack
           kubectl wait --for=condition=complete \
@@ -266,57 +246,88 @@ spec:
             exit 1
           fi
           echo "OK: manual credential rotation Job updated the staging Secret"
-
-          echo "OK: full TLS/mTLS flow verified"
-    catch:
+    catch: *diagnostics
+  # ── Step 5: A MariaDB without TLS ──────────────────────────────────────
+  # Its PVC and its generated root password Secret outlive the MariaDB, so the
+  # cleanup script removes them. It runs after chainsaw deleted the MariaDB.
+  - name: mariadb-without-tls
+    cleanup:
     - script:
+        timeout: 2m
         content: |
-          echo "=== Keystone CR (yaml) ==="
-          kubectl get keystone keystone-dbtls -n openstack -o yaml 2>&1 || true
-          echo "=== Keystone Certificate (cert-manager) ==="
-          kubectl get certificate keystone-dbtls-db-client -n openstack -o yaml 2>&1 || true
-          echo "=== Keystone db-client Secret keys ==="
-          kubectl get secret keystone-dbtls-db-client -n openstack \
-            -o go-template='{{range $k, $_ := .data}}{{$k}}{{"\n"}}{{end}}' 2>&1 || true
-          echo "=== Keystone db-connection Secret keys ==="
-          kubectl get secret keystone-dbtls-db-connection -n openstack \
-            -o go-template='{{range $k, $_ := .data}}{{$k}}{{"\n"}}{{end}}' 2>&1 || true
-          # The keystone-operator's namespace differs between deployment paths:
-          # under Flux (deploy/bases/operators/releases/keystone-operator.yaml) it
-          # lives in openstack, but the CI E2E suite installs it via
-          # hack/ci-deploy-operator.sh's `helm install` with no -n flag, so the
-          # pod lands in default (cf. tests/e2e-chaos/operator-pod-kill/
-          # chainsaw-test.yaml which selects `-n default`). Dump both namespaces
-          # so the diagnostic works regardless of which path provisioned the
-          # operator.
-          for ns in default openstack; do
-            echo "=== keystone-operator logs in ns=${ns} (current) ==="
-            kubectl logs -n "${ns}" -l app.kubernetes.io/name=keystone-operator \
-              --all-containers --tail=200 2>&1 || true
-            echo "=== keystone-operator logs in ns=${ns} (--previous) ==="
-            kubectl logs -n "${ns}" -l app.kubernetes.io/name=keystone-operator \
-              --all-containers --tail=200 --previous 2>&1 || true
-          done
-          echo "=== MariaDB / MaxScale logs (openstack ns) ==="
-          for pod in $(kubectl get pods -n openstack -l app.kubernetes.io/name=mariadb -o name 2>/dev/null); do
-            echo "--- ${pod} ---"
-            kubectl logs -n openstack "${pod}" --all-containers --tail=120 2>&1 || true
-          done
-          for pod in $(kubectl get pods -n openstack -l app.kubernetes.io/name=maxscale -o name 2>/dev/null); do
-            echo "--- ${pod} ---"
-            kubectl logs -n openstack "${pod}" --all-containers --tail=120 2>&1 || true
-          done
-          echo "=== Keystone pod logs (current + previous) ==="
-          for pod in $(kubectl get pods -n openstack -l app.kubernetes.io/instance=keystone-dbtls -o name 2>/dev/null); do
-            echo "--- ${pod} (current) ---"
-            kubectl logs -n openstack "${pod}" --all-containers --tail=120 2>&1 || true
-            echo "--- ${pod} (--previous) ---"
-            kubectl logs -n openstack "${pod}" --all-containers --tail=120 --previous 2>&1 || true
-          done
-          echo "=== Failed Job logs ==="
-          for job in $(kubectl get jobs -n openstack -o name 2>/dev/null | grep keystone-dbtls); do
-            echo "--- ${job} ---"
-            kubectl logs -n openstack "${job}" --all-containers --tail=120 2>&1 || true
-          done
-          echo "=== Events (last 40) ==="
-          kubectl get events -n openstack --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+          kubectl delete pvc storage-keystone-dbtls-clear-db-0 -n openstack --ignore-not-found
+          kubectl delete secret keystone-dbtls-clear-db-root -n openstack --ignore-not-found
+    try:
+    - apply:
+        file: 02-clear-text-mariadb.yaml
+    - assert:
+        resource:
+          apiVersion: k8s.mariadb.com/v1alpha1
+          kind: MariaDB
+          metadata:
+            name: keystone-dbtls-clear-db
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    catch: *diagnostics
+  - name: keystone-without-tls
+    try:
+    - apply:
+        file: 03-clear-text-keystone-cr.yaml
+    - assert:
+        resource:
+          apiVersion: keystone.openstack.c5c3.io/v1alpha1
+          kind: Keystone
+          metadata:
+            name: keystone-dbtls-clear
+            namespace: openstack
+          status:
+            (conditions[?type == 'DatabaseTLSReady']):
+            - status: "False"
+              reason: DatabaseServesNoTLS
+    - error:
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: keystone-dbtls-clear-db-connection
+            namespace: openstack
+    - script:
+        timeout: 60s
+        content: |
+          kubectl patch keystone keystone-dbtls-clear -n openstack --type merge \
+            -p '{"spec":{"database":{"tls":{"mode":"disabled"}}}}'
+    - assert:
+        resource:
+          apiVersion: keystone.openstack.c5c3.io/v1alpha1
+          kind: Keystone
+          metadata:
+            name: keystone-dbtls-clear
+            namespace: openstack
+          status:
+            (conditions[?type == 'DatabaseTLSReady']):
+            - status: "True"
+              reason: NotRequired
+            (conditions[?type == 'DatabaseReady']):
+            - status: "True"
+            databaseTLS:
+              mode: disabled
+    - script:
+        timeout: 60s
+        shell: bash
+        content: |
+          set -euo pipefail
+          DSN="$(kubectl get secret keystone-dbtls-clear-db-connection -n openstack \
+            -o jsonpath='{.data.connection}' | base64 -d)"
+          case "${DSN}" in
+            *ssl_*)
+              echo "FAIL: the connection URL of a clear-text database carries ssl_ parameters"
+              exit 1 ;;
+            *"@keystone-dbtls-clear-db.openstack.svc:3306/"*)
+              echo "OK: keystone-dbtls-clear connects to its MariaDB without ssl_ parameters" ;;
+            *)
+              echo "FAIL: the connection URL does not name keystone-dbtls-clear-db.openstack.svc:3306"
+              exit 1 ;;
+          esac
+    catch: *diagnostics

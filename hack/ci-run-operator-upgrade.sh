@@ -16,6 +16,28 @@ install_baseline() {
     hack/ci-deploy-operator.sh
 }
 
+# accept_clear_text — Let openstack-db accept clients without TLS. A released
+# operator from before the TLS default connects in clear text and could not
+# finish its db-sync against a server that requires TLS. The server keeps
+# serving TLS, so the operator a suite upgrades to connects with TLS. The
+# Service stays reachable while the old pod runs, so the change counts once
+# the server itself reports it.
+accept_clear_text() {
+  local deadline
+  deadline=$(( $(date +%s) + 300 ))
+  kubectl patch mariadb openstack-db -n openstack --type merge -p '{"spec":{"tls":{"required":false}}}'
+  # shellcheck disable=SC2016 # $MARIADB_ROOT_PASSWORD expands in the container
+  until [[ "$(kubectl exec -n openstack openstack-db-0 -c mariadb -- sh -c \
+    'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb -uroot -N -e "SELECT @@require_secure_transport"')" == 0 ]]; do
+    if (( $(date +%s) >= deadline )); then
+      echo "::error::openstack-db still requires TLS 300s after spec.tls.required was turned off" >&2
+      return 1
+    fi
+    sleep 5
+  done
+  kubectl wait mariadb/openstack-db -n openstack --for=condition=Ready --timeout=300s
+}
+
 # Keep the controller alive for finalizers. Garbage collection of the
 # workloads and OVN volume claims can outlive the CR.
 cleanup() {
@@ -38,6 +60,7 @@ mkdir -p _output/reports
 failed=0
 tested=""
 config=tests/e2e-operator-upgrade/chainsaw-config.yaml
+accept_clear_text
 for op in ${OPERATORS:?expected selected upgrade suites}; do
   echo "UPGRADE_OPERATOR=${op}" >>"${GITHUB_ENV:-/dev/null}"
   install_baseline "${op}"

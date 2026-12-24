@@ -22,7 +22,15 @@ setup() {
   ln -s "$STUB_DIR"/bin/ci-*.sh hack/
   stub_on chainsaw 'test *'
   stub_on kubectl 'wait --for=delete *'
+  stub_on kubectl 'patch mariadb openstack-db -n openstack *'
+  stub_on kubectl 'exec -n openstack openstack-db-0 -c mariadb -- *' --out 0
+  stub_on kubectl 'wait mariadb/openstack-db -n openstack --for=condition=Ready *'
   stub_on helm 'uninstall *'
+}
+
+# After accept_clear_text, the calls that belong to the suites.
+suite_calls() {
+  stub_calls | awk 'seen { print } /^kubectl wait mariadb/ { seen = 1 }'
 }
 
 run_job() {
@@ -41,13 +49,37 @@ run_dump() {
   run_job "glance cinder"
   assert_success
   assert_eq "order of operations" "deploy chainsaw dump kubectl kubectl kubectl helm deploy chainsaw" \
-    "$(stub_calls | cut -d' ' -f1 | xargs)"
+    "$(suite_calls | cut -d' ' -f1 | xargs)"
   local op
   for op in glance cinder; do
     assert_contains "$op pin" "$(stub_calls)" "deploy $op $op-system ghcr.io/c5c3/$op-operator $op-pin charts/$op"
     assert_contains "$op report" "$(stub_calls chainsaw)" "chainsaw-$op-operator-upgrade-report tests/e2e-operator-upgrade/$op-helm-upgrade/"
   done
   assert_eq "only Glance uninstalled" "uninstall glance-operator -n glance-system --wait --timeout 120s" "$(stub_calls helm)"
+}
+
+@test "openstack-db accepts clear text before the first released operator is installed" {
+  stub_on kubectl 'exec -n openstack openstack-db-0 -c mariadb -- *' --out 1 --times 2
+  stub_on sleep '*'
+  run_job "glance placement"
+  assert_success
+  assert_eq "it waits for the server to report the change, then installs" \
+    "patch exec exec exec wait deploy" \
+    "$(stub_calls | grep -v '^sleep' | sed -E 's/^kubectl //' | cut -d' ' -f1 | head -6 | xargs)"
+  assert_contains "it turns the requirement off and keeps TLS on" "$(stub_calls kubectl)" \
+    'patch mariadb openstack-db -n openstack --type merge -p {"spec":{"tls":{"required":false}}}'
+  assert_contains "it asks the server" "$(stub_calls kubectl)" "SELECT @@require_secure_transport"
+  assert_eq "it does so once per job" 1 "$(stub_calls kubectl | grep -c '^patch mariadb')"
+}
+
+@test "a server that keeps requiring TLS stops the job before an install" {
+  stub_on kubectl 'exec -n openstack openstack-db-0 -c mariadb -- *' --out 1
+  stub_on sleep '*'
+  stub_clock 100
+  run_job keystone
+  assert_failure
+  assert_contains "it names the database" "$output" "::error::openstack-db still requires TLS"
+  assert_not_contains "no install" "$(stub_calls)" "deploy "
 }
 
 @test "Keystone reinstalls its pin for the second pass only after success" {
@@ -57,7 +89,7 @@ run_dump() {
   assert_success
   assert_eq "two installs" 2 "$(stub_calls | grep -c 'keystone-pin charts/keystone')"
   assert_eq "cleanup before reinstall" "deploy chainsaw dump kubectl kubectl helm deploy chainsaw" \
-    "$(stub_calls | cut -d' ' -f1 | xargs)"
+    "$(suite_calls | cut -d' ' -f1 | xargs)"
   assert_contains "wait for Keystone" "$(stub_calls kubectl)" "app.kubernetes.io/instance=keystone-op-upgrade"
   assert_contains "second report" "$(stub_calls chainsaw)" "chainsaw-operator-upgrade-pod-kill-report tests/e2e-operator-upgrade/keystone-helm-upgrade-pod-kill/"
   stub_on chainsaw 'test *' --rc 1

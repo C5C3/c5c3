@@ -44,6 +44,10 @@ spec:
     database: keystone_pss_restricted
     secretRef:
       name: keystone-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:

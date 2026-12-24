@@ -26,6 +26,10 @@ spec:
     database: keystone_brownfield
     secretRef:
       name: keystone-db
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: openstack-db-ca-bundle
   cache:
     backend: dogpile.cache.pymemcache
     servers:

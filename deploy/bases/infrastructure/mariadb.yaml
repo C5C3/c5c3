@@ -10,14 +10,16 @@
 # Verified against the mariadb-operator v26.10.2 Go types
 # (github.com/mariadb-operator/mariadb-operator/v26, k8s.mariadb.com/v1alpha1:
 # TLS.ServerCertIssuerRef, TLS.ClientCertIssuerRef in
-# api/v1alpha1/mariadb_types.go). The operator auto-derives the
-# server/client CA bundles from the referenced issuer, which:
-#   (a) avoids the cross-namespace problem of mirroring the CA bundle Secret
-#       from the cert-manager clusterResourceNamespace (where the CA keypair
-#       lives, see db-ca-issuer.yaml) into the openstack namespace.
-#   (b) keeps the trust root unified with the Keystone DB-client cert that
-#       the Keystone operator issues from the same ClusterIssuer
-#       (operators/keystone/internal/controller/reconcile_databasetls.go).
+# api/v1alpha1/mariadb_types.go). The operator takes the CAs from the issued
+# certificates and publishes them in the Secret openstack-db-ca-bundle, so the
+# CA keypair Secret stays in the cert-manager clusterResourceNamespace (see
+# db-ca-issuer.yaml).
+#
+# The service operators read the spec.tls of this CR
+# (internal/common/database/tls.go). Each verifies the server against
+# openstack-db-ca-bundle and has a client certificate issued by the issuer
+# clientCertIssuerRef names, so renaming the issuer here needs no change in
+# them.
 #
 # MaxScale is a CR of its own, openstack-db-maxscale below. mariadb-operator
 # 25.10.3 removed the embedded spec.maxScale of the MariaDB CR; up to then
@@ -70,9 +72,11 @@ spec:
     type: ClusterIP
   secondaryService:
     type: ClusterIP
-  # TLS to the database. Galera inter-node traffic and the Keystone client
-  # sit inside the OpenStack DB trust domain rooted at the
+  # TLS to the database. Galera inter-node traffic and the clients of the
+  # OpenStack services sit inside the OpenStack DB trust domain rooted at the
   # "openstack-db-ca-issuer" ClusterIssuer defined in db-ca-issuer.yaml.
+  # `required` makes the server refuse a client that connects without TLS. It
+  # asks for no client certificate.
   # The MaxScale listener and admin API join it through
   # listenerCertIssuerRef / adminCertIssuerRef of the MaxScale CR below.
   tls:
