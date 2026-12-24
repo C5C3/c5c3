@@ -48,12 +48,12 @@ uncommented() {
 # Tests
 # ---------------------------------------------------------------------------
 
-@test "only the development and candidate publishers receive signing tokens" {
+@test "only the development, component and distribution publishers can request signing tokens" {
   local workflow component_workflow
   component_workflow="$(called_workflow candidate-components)"
   local query='.jobs | to_entries | .[] | select(.value.permissions."id-token" != null) | [.key, .value.permissions."id-token"] | @tsv'
-  assert_eq "only the development signer and the candidate caller can request tokens" \
-    $'candidate-components\twrite\nmerge-operator-images\twrite' "$(yq -r "$query" "$CI_YAML" | sort)"
+  assert_eq "restrict signing to component, SBOM and development image publishers" \
+    $'candidate-components\twrite\ngithub-release\twrite\nmerge-operator-images\twrite' "$(yq -r "$query" "$CI_YAML" | sort)"
   assert_eq "only the publish job in the called workflow can request a token" \
     $'publish\twrite' "$(yq -r "$query" "$component_workflow")"
   for workflow in "$CI_YAML" "$component_workflow"; do

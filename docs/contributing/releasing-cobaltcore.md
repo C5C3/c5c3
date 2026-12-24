@@ -44,8 +44,11 @@ maintainer cuts a candidate. New components start at `0.1.0` by default.
    controller images for the ten operators. Later candidates publish new
    component versions as needed and reuse the digests of the others.
 4. Download the candidate assets into an empty directory. Run
-   `sha256sum -c SHA256SUMS`, follow the prerequisites in `COMPONENTS.md`,
-   and test installation and upgrade with that candidate's `install.yaml`.
+   `sha256sum -c SHA256SUMS`, then [verify the Cosign signature](../reference/ci-cd/ci-workflow.md#github-release)
+   on `sboms.tar.gz` with `sboms.tar.gz.sigstore.json`.
+   The `sboms` index in `release-manifest.json` lists each CycloneDX file
+   in the archive and its image digest. Follow the prerequisites
+   in `COMPONENTS.md` and test installation and upgrade with that candidate's `install.yaml`.
    Record the RC tag, source commit, and test results.
 
 For a validation failure, merge the correction on `main` and backport the
@@ -55,6 +58,9 @@ For an interrupted upload, rerun the failed jobs of the original Actions run
 to reuse its saved plan.
 
 ## Promote the tested candidate
+
+Promotion requires a signed SBOM archive. If the candidate predates signing,
+cut and validate a new RC before promotion.
 
 When the highest RC for the target version passes validation, select
 `stable` on the same release branch and enter the tested tag in
@@ -70,7 +76,7 @@ landed on the branch. If a newer RC exists for that version, test it
 and dispatch with its tag.
 
 The stable GitHub Release, initially `v0.1.0`, links to the approved RC and
-reuses all six files byte for byte. The component versions and digests stay
+reuses all candidate assets byte for byte. The component versions and digests stay
 the same. [Bundle contents and promotion checks](../reference/ci-cd/ci-workflow.md#github-release)
 
 The repository also provides skills for cutting, backporting, and promoting
