@@ -177,7 +177,7 @@ func TestReconcileDatabase_SyncJobCommandAndEnv(t *testing.T) {
 
 // TestReconcileDatabase_SyncJobProjectsDBTLSKeypair pins the db-sync Job against
 // the DSN the same CR derives: with database TLS enabled, the
-// <name>-db-connection Secret carries ssl_ca/ssl_cert/ssl_key paths under
+// <name>-db-connection Secret carries ssl_* paths under
 // dbTLSMountPath, so a Job pod without that mount cannot open them and
 // placement-manage fails every migration until the backoff limit is burned.
 func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
@@ -195,6 +195,7 @@ func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
 		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "placement-db-ca"},
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "placement-db-client"},
 	}
+	placement.Status.DatabaseTLS = database.DeclaredTLS(&placement.Spec.Database)
 	r := newPlacementTestReconciler(placement)
 
 	_, err := r.reconcileDatabase(context.Background(), r.Client, placement, dbConfigMapName)

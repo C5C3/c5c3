@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -56,7 +55,7 @@ const (
 	// configVolumeName backs the rendered config ConfigMap, mounted read-only as
 	// the whole /etc/placement directory.
 	configVolumeName = "config"
-	// dbTLSVolumeName backs the projected db-tls client keypair volume.
+	// dbTLSVolumeName backs the database TLS files.
 	dbTLSVolumeName = "db-tls"
 )
 
@@ -241,7 +240,7 @@ func placementAPIMemory(placement *placementv1alpha1.Placement) resource.Quantit
 // buildPlacementDeployment constructs the desired Placement API Deployment. The
 // rendered config ConfigMap mounts read-only as the whole
 // placementConfigMountPath directory, shadowing the image's own /etc/placement,
-// and the db-tls client keypair is projected only when database TLS is enabled.
+// and the database TLS files are projected only when database TLS is enabled.
 // The database URL and the service-user password are injected via env vars so no
 // credential material enters the ConfigMap. The API container mounts trust, and
 // its hash on the pod template restarts the pods when the bundle changes.
@@ -266,7 +265,7 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 				// $OS_PLACEMENT_CONFIG_DIR/placement.conf, so this is what points
 				// placement at the mounted ConfigMap.
 				{Name: "OS_PLACEMENT_CONFIG_DIR", Value: placementConfigMountPath},
-				database.ConnectionEnvVarForSection(placement.Name, "placement_database", database.DeclaredTLS(&placement.Spec.Database)),
+				database.ConnectionEnvVarForSection(placement.Name, "placement_database", placement.Status.DatabaseTLS),
 				keystoneauth.PasswordEnvVar(placement.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(placement)),
 			}, database.SocketTimeoutEnvVars(placement.Spec.ExtraConfig, "placement_database"),
 				errortracking.EnvVars(placement.Spec.ErrorTracking)),
@@ -330,10 +329,10 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 		}},
 	})
 
-	// Project the db-tls client keypair into the API pod when database TLS is
-	// enabled; the gate is centralised in placementDBTLSEnabled so the deployment
-	// and the db-sync Job builder decide identically.
-	if placementDBTLSEnabled(placement) {
+	// Project the database TLS files into the API pod when database TLS is
+	// enabled; the gate is status.databaseTLS, which the db-sync Job builder reads
+	// too, so both decide identically.
+	if placement.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := placementDBTLSVolumeAndMount(placement)
 		deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes, tlsVol)
 		deploy.Spec.Template.Spec.Containers[0].VolumeMounts = append(
@@ -400,61 +399,6 @@ func placementUWSGICommand(apiServer *placementv1alpha1.APIServerSpec) []string 
 		Bind:           fmt.Sprintf(":%d", placementAPIPort),
 		WSGIFilePath:   placementWSGIScriptPath,
 	})
-}
-
-// placementDBTLSEnabled reports whether the Placement CR requests TLS to the
-// database; the helper centralises the nil/disabled gate so the deployment and
-// db-sync Job builders decide identically.
-func placementDBTLSEnabled(placement *placementv1alpha1.Placement) bool {
-	return placement.Spec.Database.TLS.IsEnabled()
-}
-
-// placementDBTLSVolumeAndMount builds the Volume + VolumeMount pair projecting
-// the client TLS material (ca.crt from caBundleSecretRef; tls.crt + tls.key from
-// clientCertSecretRef) into the Placement API pod, merged onto dbTLSMountPath
-// via a projected volume so the ssl_ca/ssl_cert/ssl_key DSN paths derived from
-// that mount point stay a single source of truth. Callers must only invoke it
-// when placementDBTLSEnabled(placement) is true. DefaultMode 0o400 lets the
-// openstack UID read the material while group/world have no access.
-func placementDBTLSVolumeAndMount(placement *placementv1alpha1.Placement) (corev1.Volume, corev1.VolumeMount) {
-	tlsSpec := placement.Spec.Database.TLS
-	volume := corev1.Volume{
-		Name: dbTLSVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				DefaultMode: ptr.To(int32(0o400)),
-				Sources: []corev1.VolumeProjection{
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretName(),
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
-							},
-						},
-					},
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretName(),
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},
-								{Key: database.TLSKeyFileName, Path: database.TLSKeyFileName},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      dbTLSVolumeName,
-		MountPath: dbTLSMountPath,
-		ReadOnly:  true,
-	}
-	return volume, mount
 }
 
 // buildPodDisruptionBudget constructs the desired PDB for the Placement API

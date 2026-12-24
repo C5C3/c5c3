@@ -6,7 +6,7 @@ quadrant: operator
 # Placement Reconciler Architecture
 
 The Placement controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with ten sub-reconcilers. Every step is
+(`internal/common/reconcile`) with eleven sub-reconcilers. Every step is
 instrumented under the `placement_operator` metrics prefix, and the first step to
 return a non-zero result or an error short-circuits the chain. Conditions and the
 requeue are persisted on every exit path through the shared status skeleton,
@@ -32,7 +32,7 @@ that CR's finalizer completes.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, DBConnectionSecret, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name, the two digests and the trust bundle and sets status.endpoint. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
+![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, DatabaseTLS, DBConnectionSecret, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name, the two digests and the trust bundle and sets status.endpoint. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -43,6 +43,7 @@ describes that pattern in full.
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS/database/Keystone/cache egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, and promotes `installedRelease` | `DatabaseReady` |
@@ -68,15 +69,16 @@ autoscaling still resolves the aggregate through the `NotRequired` reasons.
 
 ## Conditions
 
-The aggregate `Ready` condition is `True` (reason `AllReady`) when all eight
+The aggregate `Ready` condition is `True` (reason `AllReady`) when all nine
 sub-conditions are `True` for the current generation and the pass succeeds. A
 missing, stale or unready condition gives `NotAllReady`, and a failed pass with
-all eight conditions current and true gives `ReconcileError`; see
+all nine conditions current and true gives `ReconcileError`; see
 [Ready aggregation](../operator-contracts.md#ready-aggregation).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
 | `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `ConfigError`, `WaitingForTrustBundle` |
+| `DatabaseTLSReady` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
 | `PlacementAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
@@ -307,7 +309,7 @@ next pass stops at the gate.
 | Interval | Used by |
 | --- | --- |
 | 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret) and the wait for the trust bundle |
+| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, and every wait of DatabaseTLS |
 | 30s | MariaDB and db-sync database wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s TTL | Health-probe cache (a passing `/` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
@@ -370,9 +372,10 @@ attempts, so the operator never starts without the watch for a kind its
 cluster serves at that moment. That setup probe answers for CRs
 without a `spec.targetClusterRef`; a CR that names a target cluster has the
 kind probed against that cluster's RESTMapper on every pass, so the verdict
-follows the cluster that receives its children. The CR's own
-status-only updates are filtered out, so a status write does not re-wake the
-controller.
+follows the cluster that receives its children. The client `Certificate` of the
+database connection joins the `Owns` set under the same probe, for the
+cert-manager CRD. The CR's own status-only updates are filtered out, so a status
+write does not re-wake the controller.
 
 Beyond the owned set it watches:
 
@@ -394,7 +397,8 @@ Beyond the owned set it watches:
   when it comes from the cluster the Placement projects onto.
 - **MariaDB** clusters referenced by `spec.database.clusterRef`, so an upstream
   database outage reflects in `DatabaseReady` without waiting for the periodic
-  requeue.
+  requeue. A change of the MariaDB's `spec.tls` runs `DatabaseTLS` again at
+  once.
 - Both the cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore` a
   Placement can select, so a store-backend outage reflects in `SecretsReady` as
   soon as ESO flips the store's Ready condition. A Placement that omits

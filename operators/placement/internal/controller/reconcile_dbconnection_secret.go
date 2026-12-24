@@ -27,10 +27,9 @@ import (
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 )
 
-// dbTLSMountPath is the in-pod directory where the db-tls Secret (the client
-// TLS keypair) is projected; the ssl_ca/ssl_cert/ssl_key DSN parameters
-// reference files inside this directory so the keypair bytes never enter the
-// operator process. The file names inside it come from database.TLSFilePaths, so
+// dbTLSMountPath is the in-pod directory of the database TLS files. The ssl_* DSN
+// parameters name files inside it, so the key bytes never enter the operator
+// process. The file names inside it come from database.TLSFilePaths, so
 // the DSN paths and the workload mount layout stay in lockstep.
 //
 // It sits outside /etc/placement rather than under it, unlike the keystone and
@@ -61,7 +60,7 @@ func (r *PlacementReconciler) reconcileDBConnectionSecret(ctx context.Context, c
 		InstanceName:  placement.Name,
 		Namespace:     placement.Namespace,
 		Database:      &placement.Spec.Database,
-		TLS:           database.DeclaredTLS(&placement.Spec.Database),
+		TLS:           placement.Status.DatabaseTLS,
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &placement.Status.Conditions,
 		Generation:    placement.Generation,

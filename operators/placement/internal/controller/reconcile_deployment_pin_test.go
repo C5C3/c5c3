@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 )
@@ -717,6 +718,7 @@ func TestPinPlacementDeployment(t *testing.T) {
 					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
 					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
+				p.Status.DatabaseTLS = database.DeclaredTLS(&p.Spec.Database)
 				return p
 			},
 			golden: pinPlacementDeploymentDBTLSGolden,
