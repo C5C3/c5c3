@@ -320,6 +320,35 @@ func TestIsCertificateReady_true(t *testing.T) {
 	g.Expect(isCertificateReady(cert)).To(BeTrue())
 }
 
+// After a change of the spec, cert-manager's last verdict is about the
+// certificate the old spec asked for.
+func TestIsCertificateReady_generation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		observed int64
+		want     bool
+	}{
+		{"condition of the current generation", 3, true},
+		{"condition of an older generation", 2, false},
+		{"condition without a generation", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cert := &certmanagerv1.Certificate{
+				ObjectMeta: metav1.ObjectMeta{Generation: 3},
+				Status: certmanagerv1.CertificateStatus{
+					Conditions: []certmanagerv1.CertificateCondition{{
+						Type:               certmanagerv1.CertificateConditionReady,
+						Status:             cmmeta.ConditionTrue,
+						ObservedGeneration: tc.observed,
+					}},
+				},
+			}
+			g.Expect(isCertificateReady(cert)).To(Equal(tc.want))
+		})
+	}
+}
+
 func TestIsCertificateReady_false_noConditions(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cert := &certmanagerv1.Certificate{}

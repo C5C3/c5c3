@@ -59,6 +59,7 @@ func (r *NeutronReconciler) reconcileDBConnectionSecret(ctx context.Context, chi
 		InstanceName:  neutron.Name,
 		Namespace:     neutron.Namespace,
 		Database:      &neutron.Spec.Database,
+		TLS:           database.DeclaredTLS(&neutron.Spec.Database),
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &neutron.Status.Conditions,
 		Generation:    neutron.Generation,

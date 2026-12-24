@@ -303,7 +303,7 @@ func buildBarbicanDeployment(
 			ImagePullPolicy: barbican.Spec.Image.EffectivePullPolicy(),
 			Command:         barbicanUWSGICommand(barbican.Spec.APIServer),
 			Env: slices.Concat([]corev1.EnvVar{
-				database.ConnectionEnvVar(barbican.Name),
+				database.ConnectionEnvVar(barbican.Name, database.DeclaredTLS(&barbican.Spec.Database)),
 				keystoneauth.PasswordEnvVar(barbican.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(barbican)),
 				secretStoreSecretIDEnvVar(projection),
 			}, database.SocketTimeoutEnvVars(barbican.Spec.ExtraConfig, "database"),

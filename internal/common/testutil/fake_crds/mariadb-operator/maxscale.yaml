@@ -5,7 +5,7 @@
 # Minimal fake CRD for MariaDB Operator's MaxScale resource.
 # Used by envtest only — NOT a production-grade schema. It carries the spec
 # fields database.ResolveEndpoint reads to decide whether a MaxScale routes
-# every statement to the primary.
+# every statement to the primary, and the tls block database.ReconcileTLS reads.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -38,6 +38,9 @@ spec:
                       type: string
                     namespace:
                       type: string
+                tls:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
                 services:
                   type: array
                   items:

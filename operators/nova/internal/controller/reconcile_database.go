@@ -559,10 +559,10 @@ func novaWorkloadEnv(nova *novav1alpha1.Nova, role workloadRole) []corev1.EnvVar
 
 	env := []corev1.EnvVar{
 		messaging.TransportURLEnvVar(nova.Name),
-		database.ConnectionEnvVar(nova.Name),
+		database.ConnectionEnvVar(nova.Name, database.DeclaredTLS(&nova.Spec.Database)),
 	}
 	if role != roleConsoleProxy {
-		env = append(env, database.ConnectionEnvVarForSection(apiInstanceName(nova), apiDatabaseSection))
+		env = append(env, database.ConnectionEnvVarForSection(apiInstanceName(nova), apiDatabaseSection, database.DeclaredTLS(&nova.Spec.APIDatabase)))
 	}
 	env = append(env,
 		keystoneauth.PasswordEnvVar(secretName, key),

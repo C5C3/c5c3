@@ -21,16 +21,16 @@ import (
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
-// derivedDSN reads the connection URL out of a derived <instance>-db-connection
-// Secret, failing the test when the Secret is not there.
-func derivedDSN(t *testing.T, r *NovaReconciler, instanceName string) string {
+// derivedDSN reads the connection URL for pods built from tls out of a derived
+// <instance>-db-connection Secret, failing the test when the Secret is not there.
+func derivedDSN(t *testing.T, r *NovaReconciler, instanceName string, tls *commonv1.DatabaseTLSStatus) string {
 	t.Helper()
 	g := NewGomegaWithT(t)
 	var derived corev1.Secret
 	key := client.ObjectKey{Namespace: testNamespace, Name: database.ConnectionSecretName(instanceName)}
 	g.Expect(r.Get(context.Background(), key, &derived)).To(Succeed())
-	g.Expect(derived.Data).To(HaveKey(database.ConnectionSecretKey))
-	return string(derived.Data[database.ConnectionSecretKey])
+	g.Expect(derived.Data).To(HaveKey(database.ConnectionKey(tls)))
+	return string(derived.Data[database.ConnectionKey(tls)])
 }
 
 // TestReconcileDBConnectionSecrets_DerivesBothSecretsAndDistinctDigests covers
@@ -47,8 +47,8 @@ func TestReconcileDBConnectionSecrets_DerivesBothSecretsAndDistinctDigests(t *te
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 
-	apiDSN := derivedDSN(t, r, apiInstanceName(nova))
-	cellDSN := derivedDSN(t, r, nova.Name)
+	apiDSN := derivedDSN(t, r, apiInstanceName(nova), database.DeclaredTLS(&nova.Spec.APIDatabase))
+	cellDSN := derivedDSN(t, r, nova.Name, database.DeclaredTLS(&nova.Spec.Database))
 	g.Expect(apiDSN).To(ContainSubstring("/nova_api?"))
 	g.Expect(cellDSN).To(ContainSubstring("/nova?"))
 
@@ -188,15 +188,15 @@ func TestReconcileDBConnectionSecrets_TLSMountPathsDiffer(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 
-	apiPaths := database.TLSFilePaths(apiDBTLSMountPath)
-	cellPaths := database.TLSFilePaths(cellDBTLSMountPath)
+	apiPaths := database.TLSFilePaths(apiDBTLSMountPath, database.DeclaredTLS(&nova.Spec.APIDatabase))
+	cellPaths := database.TLSFilePaths(cellDBTLSMountPath, database.DeclaredTLS(&nova.Spec.Database))
 
-	apiDSN := derivedDSN(t, r, apiInstanceName(nova))
+	apiDSN := derivedDSN(t, r, apiInstanceName(nova), database.DeclaredTLS(&nova.Spec.APIDatabase))
 	g.Expect(apiDSN).To(ContainSubstring("ssl_ca=" + apiPaths.CA))
 	g.Expect(apiDSN).To(ContainSubstring("ssl_key=" + apiPaths.Key))
 	g.Expect(apiDSN).NotTo(ContainSubstring(cellDBTLSMountPath))
 
-	cellDSN := derivedDSN(t, r, nova.Name)
+	cellDSN := derivedDSN(t, r, nova.Name, database.DeclaredTLS(&nova.Spec.Database))
 	g.Expect(cellDSN).To(ContainSubstring("ssl_ca=" + cellPaths.CA))
 	g.Expect(cellDSN).To(ContainSubstring("ssl_key=" + cellPaths.Key))
 	g.Expect(cellDSN).NotTo(ContainSubstring(apiDBTLSMountPath))

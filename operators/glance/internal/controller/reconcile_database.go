@@ -287,7 +287,7 @@ func glanceJobSetParams(glance *glancev1alpha1.Glance, configMapName string) dat
 		ConfigMountPath: glanceConfigDir,
 		// Override [database].connection via the oslo.config env-var so db-sync
 		// reads the DB URL from the derived Secret instead of the ConfigMap.
-		Env:               append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name)}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
+		Env:               append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name, database.DeclaredTLS(&glance.Spec.Database))}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,
 		Pod:               glanceJobPod(glance),

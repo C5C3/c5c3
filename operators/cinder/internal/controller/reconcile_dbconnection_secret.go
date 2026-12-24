@@ -59,6 +59,7 @@ func (r *CinderReconciler) reconcileDBConnectionSecret(ctx context.Context, chil
 		InstanceName:  cinder.Name,
 		Namespace:     cinder.Namespace,
 		Database:      &cinder.Spec.Database,
+		TLS:           database.DeclaredTLS(&cinder.Spec.Database),
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &cinder.Status.Conditions,
 		Generation:    cinder.Generation,

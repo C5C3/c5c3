@@ -460,7 +460,7 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 		// the whole file, and an alembic revision that queues a notification would
 		// otherwise publish to nothing.
 		Env: append([]corev1.EnvVar{
-			database.ConnectionEnvVar(neutron.Name),
+			database.ConnectionEnvVar(neutron.Name, database.DeclaredTLS(&neutron.Spec.Database)),
 			messaging.TransportURLEnvVar(neutron.Name),
 		}, errortracking.EnvVars(neutron.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,

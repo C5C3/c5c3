@@ -59,6 +59,7 @@ func (r *KeystoneReconciler) reconcileDBConnectionSecret(ctx context.Context, ch
 		InstanceName:  keystone.Name,
 		Namespace:     keystone.Namespace,
 		Database:      &keystone.Spec.Database,
+		TLS:           database.DeclaredTLS(&keystone.Spec.Database),
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &keystone.Status.Conditions,
 		Generation:    keystone.Generation,

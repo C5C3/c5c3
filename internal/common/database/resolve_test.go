@@ -11,6 +11,7 @@ import (
 
 	. "github.com/onsi/gomega"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -52,6 +53,10 @@ func (g *getCounter) funcs() interceptor.Funcs {
 			case *mariadbv1alpha1.MaxScale:
 				g.maxscale++
 				kind = "MaxScale"
+			case *certmanagerv1.Certificate:
+				kind = "Certificate"
+			case *corev1.Secret:
+				kind = "Secret"
 			}
 			if err, ok := g.fail[kind]; ok {
 				return err

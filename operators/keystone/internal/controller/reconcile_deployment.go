@@ -37,7 +37,7 @@ import (
 // Every pod-spec builder that needs database access uses this helper to avoid
 // string duplication; it delegates to the shared database.ConnectionEnvVar.
 func buildDBConnectionEnvVar(keystone *keystonev1alpha1.Keystone) corev1.EnvVar {
-	return database.ConnectionEnvVar(keystone.Name)
+	return database.ConnectionEnvVar(keystone.Name, database.DeclaredTLS(&keystone.Spec.Database))
 }
 
 // errorTrackingEnv returns the error tracking variables of a container that

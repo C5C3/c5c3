@@ -257,7 +257,7 @@ spec:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
             secretKeyRef:
-              key: connection
+              key: connection-mtls
               name: nova-db-connection
         - name: OS_KEYSTONE_AUTHTOKEN__PASSWORD
           valueFrom:

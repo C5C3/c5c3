@@ -556,14 +556,14 @@ func TestReconcileDBConnectionSecret_TLSEnabled_AppendsModeSSLParams(t *testing.
 				Name:      derivedDBConnectionSecretName(ks.Name),
 			}, derived)).To(Succeed())
 
-			q := parseDSNQuery(t, string(derived.Data[database.ConnectionSecretKey]))
+			q := parseDSNQuery(t, string(derived.Data[database.ConnectionMTLSSecretKey]))
 
 			// charset=utf8 (the pre- parameter) must survive the merge.
 			g.Expect(q.Get("charset")).To(Equal("utf8"))
 
 			// The ssl_ca/ssl_cert/ssl_key triple is present for every mode and
 			// must match the canonical /etc/keystone/db-tls/ mount layout.
-			wantPaths := database.TLSFilePaths(dbTLSMountPath)
+			wantPaths := database.TLSFilePaths(dbTLSMountPath, database.DeclaredTLS(&ks.Spec.Database))
 			g.Expect(q.Get("ssl_ca")).To(Equal(wantPaths.CA))
 			g.Expect(q.Get("ssl_cert")).To(Equal(wantPaths.Cert))
 			g.Expect(q.Get("ssl_key")).To(Equal(wantPaths.Key))
@@ -644,7 +644,7 @@ func TestReconcileDBConnectionSecret_TLSEnabled_NoPercentEncodedSlashes(t *testi
 		Name:      derivedDBConnectionSecretName(ks.Name),
 	}, derived)).To(Succeed())
 
-	connStr := string(derived.Data[database.ConnectionSecretKey])
+	connStr := string(derived.Data[database.ConnectionMTLSSecretKey])
 	g.Expect(connStr).NotTo(ContainSubstring("%2F"),
 		"DSN must not contain percent-encoded slashes — they trip Python configparser interpolation in keystone-manage db_sync")
 	g.Expect(connStr).NotTo(ContainSubstring("%2f"),

@@ -63,13 +63,10 @@ func SSLParams(mode string, paths TLSPaths) (url.Values, error) {
 	return params, nil
 }
 
-// AppendTLSParams merges the pymysql ssl_* DSN parameters into query when the
-// given database TLS block is enabled. It is a no-op when TLS is nil, its
-// mode is empty, or its mode is "disabled" (DatabaseTLSSpec.IsEnabled),
-// preserving the plaintext DSN. The mode is validated by SSLParams; an
-// unknown mode (which the webhooks + CRD enum reject earlier) is surfaced as
-// an error rather than silently producing a partial DSN.
-func AppendTLSParams(tls *commonv1.DatabaseTLSSpec, paths TLSPaths, query url.Values) error {
+// AppendTLSParams merges the ssl_* DSN parameters into query when tls is
+// enabled, and leaves query unchanged otherwise. An unknown mode, which the
+// CRD enum and the webhooks reject earlier, is an error.
+func AppendTLSParams(tls *commonv1.DatabaseTLSStatus, paths TLSPaths, query url.Values) error {
 	if !tls.IsEnabled() {
 		return nil
 	}

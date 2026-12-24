@@ -648,7 +648,7 @@ spec:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
             secretKeyRef:
-              key: connection
+              key: connection-mtls
               name: neutron-db-connection
         - name: OS_DEFAULT__TRANSPORT_URL
           valueFrom:

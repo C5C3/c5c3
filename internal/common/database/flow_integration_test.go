@@ -317,7 +317,7 @@ func TestIntegration_ReconcileConnectionSecret(t *testing.T) {
 	res, digest, err := ReconcileConnectionSecret(ctx, ConnectionSecretFlowParams{
 		Client: c, Scheme: scheme, Owner: owner,
 		InstanceName: "keystone", Namespace: ns.Name,
-		Database: spec, TLSMountPath: "/etc/keystone/db-tls/",
+		Database: spec, TLS: DeclaredTLS(spec), TLSMountPath: "/etc/keystone/db-tls/",
 		Conditions: &conds, Generation: 1, ConditionType: "SecretsReady",
 		RequeueAfter: time.Second,
 	})
@@ -361,7 +361,7 @@ func TestIntegration_ReconcileConnectionSecret_routeFollowsSpec(t *testing.T) {
 			_, digest, err := ReconcileConnectionSecret(ctx, ConnectionSecretFlowParams{
 				Client: c, Scheme: scheme, Owner: owner,
 				InstanceName: "keystone", Namespace: namespace,
-				Database: spec, TLSMountPath: "/etc/keystone/db-tls/",
+				Database: spec, TLS: DeclaredTLS(spec), TLSMountPath: "/etc/keystone/db-tls/",
 				Conditions: &conds, Generation: 1, ConditionType: "SecretsReady",
 				RequeueAfter: time.Second,
 			})

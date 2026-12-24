@@ -54,6 +54,7 @@ func (r *GlanceReconciler) reconcileDBConnectionSecret(ctx context.Context, chil
 		InstanceName:  glance.Name,
 		Namespace:     glance.Namespace,
 		Database:      &glance.Spec.Database,
+		TLS:           database.DeclaredTLS(&glance.Spec.Database),
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &glance.Status.Conditions,
 		Generation:    glance.Generation,

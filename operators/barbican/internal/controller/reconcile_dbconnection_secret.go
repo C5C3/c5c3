@@ -59,6 +59,7 @@ func (r *BarbicanReconciler) reconcileDBConnectionSecret(ctx context.Context, ch
 		InstanceName:  barbican.Name,
 		Namespace:     barbican.Namespace,
 		Database:      &barbican.Spec.Database,
+		TLS:           database.DeclaredTLS(&barbican.Spec.Database),
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &barbican.Status.Conditions,
 		Generation:    barbican.Generation,
