@@ -48,6 +48,7 @@ import (
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	commonconditions "github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/job"
@@ -2325,7 +2326,7 @@ func TestIsGatewayAPIAvailable_CRDMissing_ReturnsFalse(t *testing.T) {
 
 func TestIsCertManagerAvailable_NilMapper_ReturnsError(t *testing.T) {
 	g := NewGomegaWithT(t)
-	ok, err := gateway.IsGVKAvailable(nil, certificateGVK)
+	ok, err := gateway.IsGVKAvailable(nil, database.CertificateGVK)
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(ok).To(BeFalse())
 }
@@ -2333,7 +2334,7 @@ func TestIsCertManagerAvailable_NilMapper_ReturnsError(t *testing.T) {
 func TestIsCertManagerAvailable_CRDPresent_ReturnsTrue(t *testing.T) {
 	g := NewGomegaWithT(t)
 	m := &fakeRESTMapper{available: map[string]bool{"Certificate.cert-manager.io": true}}
-	ok, err := gateway.IsGVKAvailable(m, certificateGVK)
+	ok, err := gateway.IsGVKAvailable(m, database.CertificateGVK)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(ok).To(BeTrue())
 }
@@ -2341,7 +2342,7 @@ func TestIsCertManagerAvailable_CRDPresent_ReturnsTrue(t *testing.T) {
 func TestIsCertManagerAvailable_CRDMissing_ReturnsFalse(t *testing.T) {
 	g := NewGomegaWithT(t)
 	m := &fakeRESTMapper{available: map[string]bool{}}
-	ok, err := gateway.IsGVKAvailable(m, certificateGVK)
+	ok, err := gateway.IsGVKAvailable(m, database.CertificateGVK)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(ok).To(BeFalse())
 }

@@ -133,10 +133,10 @@ See the [Key Rotation Guide](../../guides/keystone/keystone-key-rotation.md).
 - **oslo.config env-var overrides.** Database credentials and other runtime
   values are injected via `OS_<GROUP>__<OPTION>` env vars. Credential rotation
   therefore does not require a ConfigMap re-render.
-- **Optional database TLS.** `spec.database.tls` enables encrypted MariaDB
-  connections up to `verify-full`, with a cert-manager-issued client
-  certificate in managed mode and a dedicated `DatabaseTLSReady`
-  sub-condition. See the
+- **Database TLS.** Keystone connects with `verify-full` to every MariaDB it
+  names by `clusterRef`, with the CA and the client issuer of that MariaDB.
+  `spec.database.tls` overrides the connection, and `DatabaseTLSReady` reports
+  it. See the
   [Database TLS guide](../../guides/keystone/enable-keystone-database-tls.md).
 
 ## Networking and Exposure
