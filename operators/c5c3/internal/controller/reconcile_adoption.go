@@ -819,15 +819,21 @@ func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec, t
 		attachCheckBackoffLimit,
 		[]string{"keystone-manage", "db_sync", "--check"},
 		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp), tls)})
-	pod := &j.Spec.Template.Spec
-	if tls.IsEnabled() {
-		volume, mount := database.TLSVolumeAndMount(adoptionDBTLSVolume, adoptionDBTLSMountPath, tls)
-		pod.Volumes = append(pod.Volumes, volume)
-		pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, mount)
-		pod.SecurityContext = &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}
-	}
-	database.ApplyKeepaliveSysctls(pod)
+	mountDatabaseTLS(&j.Spec.Template.Spec, adoptionDBTLSVolume, adoptionDBTLSMountPath, tls)
+	database.ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
 	return j
+}
+
+// mountDatabaseTLS mounts the files of an enabled tls at path into the container of an
+// adoption check pod, readable for its user.
+func mountDatabaseTLS(pod *corev1.PodSpec, volumeName, path string, tls *commonv1.DatabaseTLSStatus) {
+	if !tls.IsEnabled() {
+		return
+	}
+	volume, mount := database.TLSVolumeAndMount(volumeName, path, tls)
+	pod.Volumes = append(pod.Volumes, volume)
+	pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, mount)
+	pod.SecurityContext = &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}
 }
 
 // attachCacheCheckJob builds <cp>-keystone-attach-cache-check, which runs

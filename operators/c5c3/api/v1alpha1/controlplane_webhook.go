@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -4921,15 +4922,18 @@ const adoptionPlacementFrozenMessage = "the placement of an adopted Keystone is 
 // warnPlaintextAdoptionDatabase surfaces that an adoption placed on a target
 // cluster reaches the existing MariaDB without TLS, so its traffic crosses the
 // cluster boundary in cleartext. It applies while spec.infrastructure names that
-// database without tls, and while a database move is declared: the move Jobs and
-// the replication channel carry no TLS material.
+// database without tls, and while a database move from it is declared without
+// source.tls.
 func warnPlaintextAdoptionDatabase(cp *ControlPlane) admission.Warnings {
 	if !cp.IsAdoptingKeystone() || cp.KeystoneTargetClusterRef() == nil {
 		return nil
 	}
 	infra := cp.Spec.Infrastructure
 	plaintext := infra != nil && infra.Database.ClusterRef == nil && !infra.Database.TLS.IsEnabled()
-	if !plaintext && cp.KeystoneDatabaseMove() == nil {
+	if move := cp.KeystoneDatabaseMove(); move != nil && !move.Source.TLS.IsEnabled() {
+		plaintext = true
+	}
+	if !plaintext {
 		return nil
 	}
 	return admission.Warnings{fmt.Sprintf(
@@ -5112,9 +5116,10 @@ const maxDatabaseMoveSourceNodes = 16
 // the rules of a single object: the move runs on a Managed adoption whose key
 // rotation is Released, into the managed database
 // spec.infrastructure.database.clusterRef names; the source names a host and
-// both Secrets, and lists at most 16 host:port nodes. Only Keystone's data
-// moves, so no other declared service may resolve to the shared database: its
-// block would be repointed at an empty one.
+// both Secrets, lists at most 16 host:port nodes, and names a CA bundle in an
+// enabled tls block. Only Keystone's data moves, so no other declared service
+// may resolve to the shared database: its block would be repointed at an empty
+// one.
 func validateDatabaseMoveStatic(cp *ControlPlane, a *KeystoneAdoptionSpec, mvPath *field.Path) field.ErrorList {
 	mv := a.DatabaseMove
 	var allErrs field.ErrorList
@@ -5153,6 +5158,8 @@ func validateDatabaseMoveStatic(cp *ControlPlane, a *KeystoneAdoptionSpec, mvPat
 			allErrs = append(allErrs, field.Invalid(srcPath.Child("nodes").Index(i), node, hostPortMessage))
 		}
 	}
+	allErrs = append(allErrs, validation.DatabaseTLS(srcPath,
+		&commonv1.DatabaseSpec{Host: mv.Source.Host, TLS: mv.Source.TLS})...)
 
 	servicesPath := field.NewPath("spec", "services")
 	for _, svc := range []struct {
@@ -5495,13 +5502,13 @@ func keyRotationReleasedMessage(what string, generation int64) string {
 //
 //   - the declare, host to clusterRef with the block added: the old object is
 //     a Managed adoption whose AdoptionReady is True/KeyRotationReleased at its
-//     generation, its database carries no enabled tls (a tls block stored
-//     without a mode counts as enabled), the block's
-//     source.host, source.port and source.secretRef equal the old database,
-//     the database name stays, and nothing else changes;
+//     generation, the block's source.host, source.port, source.secretRef and
+//     source.tls equal the old database (a tls block stored without a mode
+//     counts as enabled, and a disabled one equals none), the database name
+//     stays, and nothing else changes;
 //   - the revert, clusterRef back to host with the block removed: the new
-//     host, port and secretRef equal the old source, the old cutover is Hold,
-//     the database name stays, and either the old object carries no
+//     host, port, secretRef and tls equal the old source, the old cutover is
+//     Hold, the database name stays, and either the old object carries no
 //     status.adoption.databaseMove or its DatabaseMoveReady reports the old
 //     generation and neither sourceFrozenAt nor switchedAt is set.
 //
@@ -5555,6 +5562,15 @@ func validateDatabaseMoveTransition(oldObj, newObj *ControlPlane) (field.ErrorLi
 	return allErrs, false
 }
 
+// sameDatabaseTLS reports whether both blocks connect a client the same way. An
+// absent block and a disabled one both mean clear text.
+func sameDatabaseTLS(a, b *commonv1.DatabaseTLSSpec) bool {
+	if !a.IsEnabled() && !b.IsEnabled() {
+		return true
+	}
+	return equality.Semantic.DeepEqual(a, b)
+}
+
 // withDatabaseTLSDefaults returns a deep copy of cp in which every
 // database block carries the tls mode Default writes. A ControlPlane stored
 // before its webhook filled the mode differs from its defaulted update in
@@ -5593,11 +5609,6 @@ func validateDatabaseMoveDeclare(oldObj, newObj *ControlPlane) field.ErrorList {
 		allErrs = append(allErrs, field.Invalid(dbPath.Child("clusterRef"), newDB.ClusterRef.Name,
 			keyRotationReleasedMessage("declaring a database move", oldObj.Generation)))
 	}
-	if oldDB.TLS != nil && oldDB.TLS.IsEnabled() {
-		allErrs = append(allErrs, field.Forbidden(dbPath.Child("tls"),
-			"a database move is not supported from a database with spec.infrastructure.database.tls enabled: "+
-				"the move Jobs and the replication channel carry no TLS material"))
-	}
 	if src.Host != oldDB.Host {
 		allErrs = append(allErrs, field.Invalid(srcPath.Child("host"), src.Host,
 			fmt.Sprintf("must equal the former spec.infrastructure.database.host %q", oldDB.Host)))
@@ -5609,6 +5620,16 @@ func validateDatabaseMoveDeclare(oldObj, newObj *ControlPlane) field.ErrorList {
 	if src.SecretRef != oldDB.SecretRef {
 		allErrs = append(allErrs, field.Invalid(srcPath.Child("secretRef"), src.SecretRef,
 			fmt.Sprintf("must equal the former spec.infrastructure.database.secretRef %q", oldDB.SecretRef.Name)))
+	}
+	switch {
+	case sameDatabaseTLS(src.TLS, oldDB.TLS):
+	case oldDB.TLS.IsEnabled():
+		allErrs = append(allErrs, field.Invalid(srcPath.Child("tls"),
+			ptr.Deref(src.TLS, commonv1.DatabaseTLSSpec{}).Mode,
+			"must repeat the former spec.infrastructure.database.tls unchanged"))
+	default:
+		allErrs = append(allErrs, field.Forbidden(srcPath.Child("tls"),
+			"must not be enabled: the former spec.infrastructure.database had no tls enabled"))
 	}
 	if oldDB.Database != newDB.Database {
 		allErrs = append(allErrs, field.Invalid(dbPath.Child("database"), newDB.Database, "database name is immutable"))
@@ -5644,6 +5665,11 @@ func validateDatabaseMoveRevert(oldObj, newObj *ControlPlane) field.ErrorList {
 		allErrs = append(allErrs, field.Invalid(dbPath.Child("secretRef"), newDB.SecretRef,
 			fmt.Sprintf("must equal services.keystone.adoption.databaseMove.source.secretRef %q to revert the move",
 				mv.Source.SecretRef.Name)))
+	}
+	if !sameDatabaseTLS(newDB.TLS, mv.Source.TLS) {
+		allErrs = append(allErrs, field.Invalid(dbPath.Child("tls"),
+			ptr.Deref(newDB.TLS, commonv1.DatabaseTLSSpec{}).Mode,
+			"must equal services.keystone.adoption.databaseMove.source.tls to revert the move"))
 	}
 	if oldDB.Database != newDB.Database {
 		allErrs = append(allErrs, field.Invalid(dbPath.Child("database"), newDB.Database, "database name is immutable"))

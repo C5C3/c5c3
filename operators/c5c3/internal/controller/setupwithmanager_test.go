@@ -299,8 +299,9 @@ func TestControlPlaneSecretNameExtractor_HypervisorOperatorCredentials(t *testin
 
 // TestControlPlaneSecretNameExtractor_AdoptionInputs indexes the Secrets an
 // adoption reads, so a Secret that arrives or changes wakes the ControlPlane:
-// both import Secrets, the database Secret with its TLS Secrets, and the user's and
-// the operator's admin password Secrets of the takeover, deduplicated.
+// both import Secrets, the database Secret with its TLS Secrets, those of the source
+// of a database move, and the user's and the operator's admin password Secrets of the
+// takeover, deduplicated.
 func TestControlPlaneSecretNameExtractor_AdoptionInputs(t *testing.T) {
 	g := NewGomegaWithT(t)
 
@@ -314,6 +315,12 @@ func TestControlPlaneSecretNameExtractor_AdoptionInputs(t *testing.T) {
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "kolla-client"},
 	}
 	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ContainElements("kolla-ca", "kolla-client"))
+
+	cp.Spec.Services.Keystone.Adoption.DatabaseMove = &c5c3v1alpha1.KeystoneDatabaseMoveSpec{
+		Source: c5c3v1alpha1.KeystoneDatabaseMoveSourceSpec{TLS: moveSourceTLS()},
+	}
+	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ContainElements("kolla-db-ca", "kolla-db-client"))
+	cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
 
 	cp.Spec.Infrastructure.Database.TLS = nil
 	cp.Spec.Services.Keystone.Adoption.CredentialKeysSecretRef = nil
