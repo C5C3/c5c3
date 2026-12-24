@@ -66,8 +66,9 @@
 #                         placed in the service namespace
 #                         brownfield-takeover-identity, which the operator
 #                         creates. The attach check runs there: it waits for its
-#                         Secrets, and a failure holds the switch to Managed at
-#                         admission. The adopted child serves with the fixture's
+#                         Secrets, verifies the fixture's MariaDB over TLS, and a
+#                         failure holds the switch to Managed at admission. The
+#                         adopted child serves with the fixture's
 #                         keys and catalog, the release waits until the
 #                         fixture's Keystone stops, the admin password moves
 #                         into OpenBao, and the catalog promotion keeps every id
@@ -83,7 +84,8 @@
 #                         keystone. A Replication move first fails its
 #                         prerequisites check on the two missing Galera options
 #                         and passes once the fixture's mariadbd restarted with
-#                         them. The cutover leaves the fixture's keystone
+#                         them. The move Jobs and the replication channel verify
+#                         both servers. The cutover leaves the fixture's keystone
 #                         account SELECT only, the tables of both databases
 #                         match, every acknowledged write is a row on the
 #                         target, and writes were refused for at most 300 s.
@@ -1644,6 +1646,12 @@ spec:
           child_rotation() {
             kubectl get keystone "${TK_CHILD}" -n "${TK_KS_NS}" -o jsonpath='{.spec.adoption.keyRotation}' 2>/dev/null || true
           }
+          # child_database_tls prints the mode and the CA Secret the Keystone
+          # child of ${TK} connects to its database with.
+          child_database_tls() {
+            kubectl get keystone "${TK_CHILD}" -n "${TK_KS_NS}" -o json \
+              | jq -r '.status.databaseTLS | "\(.mode) \(.caBundleSecretName)"'
+          }
           # sync_takeover_slices points the EndpointSlices keystone-takeover
           # and keystone-internal-takeover in ${FIX_NS} at the Ready pods of
           # the managed Keystone. The EndpointSlice controller leaves a slice
@@ -1750,11 +1758,35 @@ spec:
           wait_load_ready takeover-load password appcred validate
           echo "OK: 11a recorded the baseline of ${TK}, and the load is READY on password, appcred and validate"
 
+          # wait_attach_log waits until the log of a pod of the attach check's
+          # database Job holds <text>. The operator replaces the Job when one of
+          # its Secrets changes, so the log of the last run may still be read.
+          wait_attach_log() { # <text> <timeout>
+            local deadline log
+            deadline=$(( $(date +%s) + $2 ))
+            until log="$(kubectl logs -n "${TK_KS_NS}" -l "job-name=${TK_CHILD}-attach-db-check" --tail=-1 2>&1)" \
+                && grep -qF "$1" <<<"${log}"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                printf '%s\n' "${log}" | tail -n 40
+                echo "ERROR: the attach check of the database did not log '$1' within ${2}s"; return 1
+              fi
+              sleep 5
+            done
+            echo "OK: the attach check of the database logs '$1'"
+          }
+          # write_db_ca writes the CA the attach check verifies the fixture's
+          # MariaDB against.
+          write_db_ca() { # <file>
+            kubectl create secret generic takeover-db-ca -n "${TK_KS_NS}" --from-file="ca.crt=$1" \
+              --dry-run=client -o yaml | kubectl apply -f -
+          }
+
           # 11b: the operator creates the service namespace, and the attach
-          # check waits for the Secrets it reads there. It then fails on a
-          # wrong database password, and the switch to Managed is rejected
-          # until a repaired check passes. The tail of the ControlPlane keeps
-          # K-ORC and the imports Ready.
+          # check waits for the Secrets it reads there, the CA of the database
+          # last. It then fails on a CA the MariaDB's certificate does not
+          # verify against, and with the right one on a wrong database password.
+          # The switch to Managed is rejected until a repaired check passes. The
+          # tail of the ControlPlane keeps K-ORC and the imports Ready.
           kubectl apply -f 13-controlplane-takeover-attach.yaml
           wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady False 300 AttachInputsMissing
           assert_contains "the AttachInputsMissing message" "$(cp_message "${TK}" "${TK_NS}" AdoptionReady)" \
@@ -1770,6 +1802,17 @@ spec:
           copy_fixture_fernet_keys "${WORK}/fernet-takeover"
           kubectl create secret generic kolla-fernet-keys -n "${TK_KS_NS}" --from-file="${WORK}/fernet-takeover" \
             --dry-run=client -o yaml | kubectl apply -f -
+          wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady False 300 WaitingForCABundle
+          assert_contains "the WaitingForCABundle message" "$(cp_message "${TK}" "${TK_NS}" AdoptionReady)" \
+            "${TK_KS_NS}/takeover-db-ca"
+          assert_empty "the Jobs in ${TK_KS_NS} while the CA Secret is missing" "$(kubectl get jobs -n "${TK_KS_NS}" -o name)"
+          # The CA of the Kubernetes API server signed nothing of the fixture.
+          kubectl get configmap kube-root-ca.crt -n "${TK_KS_NS}" -o json | jq -r '.data["ca.crt"]' >"${WORK}/foreign-ca.crt"
+          write_db_ca "${WORK}/foreign-ca.crt"
+          wait_attach_log CERTIFICATE_VERIFY_FAILED 300
+          kubectl get secret mariadb-fixture-tls -n "${FIX_NS}" -o json | jq -r '.data["ca.crt"] | @base64d' >"${WORK}/fixture-ca.crt"
+          write_db_ca "${WORK}/fixture-ca.crt"
+          wait_attach_log "Access denied for user 'keystone'" 300
           wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady False 600 AttachCheckFailed
           assert_contains "the AttachCheckFailed message" "$(cp_message "${TK}" "${TK_NS}" AdoptionReady)" \
             "${TK_CHILD}-attach-db-check"
@@ -1794,6 +1837,7 @@ spec:
           AD_NS="${TK_KS_NS}" wait_keystone_cond "${TK_CHILD}" Ready True - 900
           assert_eq "the BootstrapReady reason of ${TK_CHILD}" "BootstrapSkipped" \
             "$(AD_NS="${TK_KS_NS}" keystone_cond "${TK_CHILD}" BootstrapReady reason)"
+          assert_eq "${TK_CHILD} verifies the fixture's MariaDB" "verify-full takeover-db-ca" "$(child_database_tls)"
           wait_cp_cond_reason "${TK}" "${TK_NS}" AdoptionReady True 300 KeyRotationPaused
           wait_cp_cond_reason "${TK}" "${TK_NS}" CatalogReady True 300 CatalogImported
           wait_cp_true "${TK}" "${TK_NS}" Ready 600
@@ -1996,16 +2040,19 @@ spec:
           # ${MOVE_TARGET} and prints the rows tab-separated, without a
           # header. The root password comes from the Secret the MariaDB CR
           # names in spec.rootPasswordSecretKeyRef, the one
-          # setup-database-tenant.sh reads. A failed exec prints an ERROR line
-          # naming the statement and returns 1.
-          target_sql() { # <statement>
+          # setup-database-tenant.sh reads. The server refuses clear text, so
+          # the client verifies it against the CA bundle in the pod. A failed
+          # exec prints an ERROR line naming the statement and returns 1.
+          # Further arguments go to the client as they are.
+          target_sql() { # <statement> [<client option>...]
             local ref pw
             ref="$(kubectl get mariadb "${MOVE_TARGET}" -n "${TK_KS_NS}" -o json \
               | jq -r '.spec.rootPasswordSecretKeyRef | "\(.name) \(.key)"')" || return 1
             pw="$(kubectl get secret "${ref% *}" -n "${TK_KS_NS}" -o json \
               | jq -r --arg k "${ref#* }" '.data[$k] | @base64d')" || return 1
             kubectl exec -n "${TK_KS_NS}" "${MOVE_TARGET}-0" -c mariadb -- \
-              env MYSQL_PWD="${pw}" mariadb -uroot -h127.0.0.1 --skip-ssl-verify-server-cert -N -B -e "$1" \
+              env MYSQL_PWD="${pw}" mariadb -uroot -hlocalhost --protocol=tcp --ssl-ca=/etc/pki/ca.crt \
+              --ssl-verify-server-cert -N -B "${@:2}" -e "$1" \
               || { echo "ERROR: the managed MariaDB ${MOVE_TARGET} did not answer: $1" >&2; return 1; }
           }
           # move_status prints a jq filter over status.adoption.databaseMove
@@ -2020,14 +2067,16 @@ spec:
               | jq -r '"\(.spec.database.host // "-") \(.spec.database.clusterRef.name // "-")"'
           }
           # declare_move prints the merge patch that declares the move from
-          # <source host>.
+          # <source host>. The tls block goes to the source with the host: the
+          # managed MariaDB publishes its own CA.
           declare_move() { # <source host>
             jq -cn --arg host "$1" --arg method "${MOVE_METHOD}" --arg target "${MOVE_TARGET}" '{spec: {
-              infrastructure: {database: {host: null, port: null, clusterRef: {name: $target},
+              infrastructure: {database: {host: null, port: null, tls: null, clusterRef: {name: $target},
                 replicas: 1, storageSize: "512Mi"}},
               services: {keystone: {adoption: {databaseMove: {method: $method, cutover: "Hold",
                 source: {host: $host, port: 3306, secretRef: {name: "takeover-db"},
-                  adminSecretRef: {name: "takeover-db-admin"}}}}}}}}'
+                  adminSecretRef: {name: "takeover-db-admin"},
+                  tls: {mode: "verify-full", caBundleSecretRef: {name: "takeover-db-ca"}}}}}}}}}'
           }
 
           # 12a: the API server rejects a mode change of the database without
@@ -2154,6 +2203,14 @@ spec:
           # the fixture's database.
           wait_cp_cond_at_generation "${TK}" "${TK_NS}" DatabaseMoveReady True 900 ReadyForCutover
           assert_eq "the database of ${TK_CHILD} before the cutover" "${FIX_DB_HOST} -" "$(child_database)"
+          assert_eq "${TK_CHILD} still verifies the fixture's MariaDB" "verify-full takeover-db-ca" "$(child_database_tls)"
+          if [ "${MOVE_METHOD}" = Replication ]; then
+            assert_eq "the replication channel verifies the fixture's MariaDB" "Yes Yes /etc/pki/ca.crt" \
+              "$(target_sql 'SHOW ALL SLAVES STATUS\G' --column-names | awk -F': ' '
+                {sub(/^ +/, "", $1)} $1 == "Master_SSL_Allowed" {a = $2}
+                $1 == "Master_SSL_Verify_Server_Cert" {v = $2} $1 == "Master_SSL_CA_File" {f = $2}
+                END {print a, v, f}')"
+          fi
           assert_eq "status.adoption.databaseMove.targetCluster" "${MOVE_TARGET}" "$(move_status '.targetCluster // ""')"
           if [ "${MOVE_METHOD}" = Replication ]; then
             assert_eq "status.adoption.databaseMove.seededAt is set" "yes" "$(move_status 'if .seededAt then "yes" else "no" end')"
@@ -2178,6 +2235,7 @@ spec:
             assert_eq "sourceFrozenAt <= seededAt <= switchedAt < completedAt" "yes" "${order_ok}"
           fi
           assert_eq "the database of ${TK_CHILD} after the cutover" "- ${MOVE_TARGET}" "$(child_database)"
+          assert_eq "${TK_CHILD} verifies the managed MariaDB" "verify-full ${MOVE_TARGET}-ca-bundle" "$(child_database_tls)"
           grants="$(fixture_sql "SHOW GRANTS FOR 'keystone'@'%'")" || exit 1
           assert_eq "the grants of keystone@% on the keystone database of the fixture" \
             'GRANT SELECT ON `keystone`.* TO `keystone`@`%`' "$(grep -F 'ON `keystone`.*' <<<"${grants}" || true)"
@@ -2356,7 +2414,8 @@ spec:
             pw="$(kubectl get secret "${ref% *}" -n brownfield-takeover-identity -o json 2>/dev/null \
               | jq -r --arg k "${ref#* }" '.data[$k] // empty | @base64d' 2>/dev/null || true)"
             kubectl exec -n brownfield-takeover-identity takeover-mariadb-0 -c mariadb -- \
-              env MYSQL_PWD="${pw}" mariadb -uroot -h127.0.0.1 --skip-ssl-verify-server-cert -e 'SHOW ALL SLAVES STATUS\G' 2>&1 || true
+              env MYSQL_PWD="${pw}" mariadb -uroot -hlocalhost --protocol=tcp --ssl-ca=/etc/pki/ca.crt \
+              --ssl-verify-server-cert -e 'SHOW ALL SLAVES STATUS\G' 2>&1 || true
           fi
           echo "=== takeover-load and dbmove-load logs (last 60) and the EndpointSlices of brownfield-keystone ==="
           kubectl logs takeover-load -n brownfield-keystone --tail=60 2>&1 || true

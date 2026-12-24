@@ -18,10 +18,11 @@
 # there; korc.adminCredential reads the copy beside this ControlPlane.
 #
 # The suite creates the three Secrets once the operator created the namespace.
-# takeover-db starts with a wrong password, so the attach check fails; then
-# the suite writes the fixture's keystone password and the check passes. The
-# fixture serves plain TCP, so neither a CA bundle nor database.tls is set.
-# Key rotation starts Paused and the catalog Imported.
+# database.tls names a fourth, takeover-db-ca, with the CA of the fixture's
+# MariaDB. It starts with another CA and takeover-db with a wrong password, so
+# the attach check fails on the certificate first and on the login second. Then
+# the suite writes the fixture's keystone password and the check passes. Key
+# rotation starts Paused and the catalog Imported.
 ---
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
@@ -37,6 +38,10 @@ spec:
       database: keystone
       secretRef:
         name: takeover-db
+      tls:
+        mode: verify-full
+        caBundleSecretRef:
+          name: takeover-db-ca
     cache:
       backend: dogpile.cache.pymemcache
       servers:

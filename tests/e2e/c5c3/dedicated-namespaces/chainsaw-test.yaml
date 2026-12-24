@@ -40,7 +40,12 @@
 # is a tenant key admission reserves to one ControlPlane. Chainsaw's ephemeral
 # per-test namespace gives the suite an identity of its own; the SERVICE
 # namespaces are derived from it (@NAMESPACE@-identity / -dashboard / -image /
-# -placement) so they are fresh and collision-free too.
+# -placement-with-a-long-name) so they are fresh and collision-free too.
+#
+# The Placement namespace is long in every run, whatever name Chainsaw draws. The full
+# DNS name of its MariaDB then exceeds the 64 bytes cert-manager accepts as a common
+# name, and the c5c3-operator requests the server certificate in place of the
+# mariadb-operator.
 #
 # ── Presence guard + single consolidated script ──────────────────────────────
 # Mirrors the sibling c5c3 suites: the c5c3-operator + MariaDB/Memcached operator
@@ -95,9 +100,10 @@ spec:
           KEYSTONE_NS="${NAMESPACE}-identity"
           HORIZON_NS="${NAMESPACE}-dashboard"
           GLANCE_NS="${NAMESPACE}-image"
-          PLACEMENT_NS="${NAMESPACE}-placement"
+          PLACEMENT_NS="${NAMESPACE}-placement-with-a-long-name"
           SHARED_DB=openstack-db
           SHARED_CACHE=openstack-memcached
+          SERVER_CERT="${SHARED_DB}-server-cert"
           TENANT_STORE=openbao-tenant-store
           TRUST_BUNDLE="${CP_NAME}-trust-bundle"
           INTERNAL_CA="${CP_NAME}-internal-ca"
@@ -419,6 +425,21 @@ spec:
           done
           echo "OK: every dedicated namespace holds the trust bundle, the CA key pair and a Ready Issuer."
 
+          # ── The server certificate of a MariaDB with a long name ───────────
+          # InfrastructureReady above proves that the MariaDB runs with it. The
+          # ControlPlane's labels prove who requested it: the mariadb-operator sets none.
+          db_host="${SHARED_DB}.${PLACEMENT_NS}.svc.cluster.local"
+          if [ "${#db_host}" -le 64 ]; then
+            echo "ERROR: ${db_host} has ${#db_host} bytes, so this run does not test a long name"
+            exit 1
+          fi
+          assert_cp_labelled certificates.cert-manager.io "${SERVER_CERT}" "${PLACEMENT_NS}"
+          assert_eq "the MariaDB in ${PLACEMENT_NS} serves the certificate of the ControlPlane" "${SERVER_CERT}" \
+            "$(kubectl get mariadb "${SHARED_DB}" -n "${PLACEMENT_NS}" -o 'jsonpath={.spec.tls.serverCertSecretRef.name}')"
+          assert_eq "the certificate covers the full DNS name of the MariaDB" "${db_host}" \
+            "$(kubectl get certificates.cert-manager.io "${SERVER_CERT}" -n "${PLACEMENT_NS}" \
+              -o 'jsonpath={.spec.dnsNames}' | jq -r --arg host "${db_host}" '.[] | select(. == $host)')"
+
           # ── Deletion: the cross-namespace children are torn down by hand and
           #    the namespaces follow their lifecycle ───────────────────────────
           kubectl delete controlplane "${CP_NAME}" -n "${CP_NS}" --wait=true --timeout=300s
@@ -500,7 +521,7 @@ spec:
           KEYSTONE_NS="${NAMESPACE}-identity"
           HORIZON_NS="${NAMESPACE}-dashboard"
           GLANCE_NS="${NAMESPACE}-image"
-          PLACEMENT_NS="${NAMESPACE}-placement"
+          PLACEMENT_NS="${NAMESPACE}-placement-with-a-long-name"
           echo "=== ControlPlane spec + status.conditions ==="
           kubectl get controlplane cp -n "${NAMESPACE}" -o yaml 2>&1 || true
           echo "=== Namespaces ==="

@@ -1961,11 +1961,14 @@ spec:
 
           # login_probe <user> <pass> → exits 0 iff the credential authenticates
           # against the tenant MariaDB. Uses the keystone image's pymysql (already
-          # a dependency; no extra image to load) from a throwaway pod.
+          # a dependency; no extra image to load) from a throwaway pod. The
+          # MariaDB refuses clear text, so the probe verifies the server against
+          # the CA bundle of the instance.
+          DB_CA="$(kubectl get secret openstack-db-ca-bundle -n "${CP_NS}" -o 'jsonpath={.data.ca\.crt}' | base64 -d)"
           login_probe() {
             kubectl run "mariadb-login-$(date +%s%N)" --image=ghcr.io/c5c3/keystone:2026.1 \
-              --rm -i --restart=Never -n "${CP_NS}" --command -- \
-              python3 -c "import pymysql; pymysql.connect(host='openstack-db.${CP_NS}.svc', port=3306, user='$1', password='$2', connect_timeout=10).close()"
+              --env "DB_CA=${DB_CA}" --rm -i --restart=Never -n "${CP_NS}" --command -- \
+              python3 -c "import os, ssl, pymysql; pymysql.connect(host='openstack-db.${CP_NS}.svc', port=3306, user='$1', password='$2', ssl=ssl.create_default_context(cadata=os.environ['DB_CA']), connect_timeout=10).close()"
           }
 
           # AC 3: an issued credential authenticates, then is rejected after revoke.

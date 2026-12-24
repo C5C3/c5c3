@@ -24,6 +24,10 @@ spec:
       database: keystone
       secretRef:
         name: takeover-db
+      tls:
+        mode: verify-full
+        caBundleSecretRef:
+          name: takeover-db-ca
     cache:
       backend: dogpile.cache.pymemcache
       servers:

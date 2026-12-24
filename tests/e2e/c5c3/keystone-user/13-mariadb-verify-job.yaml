@@ -10,9 +10,9 @@
 # The image is the Keystone image, which ships pymysql. It is pinned to the tag
 # the e2e-controlplane job loads into kind, with IfNotPresent so it uses that
 # copy rather than pulling from GHCR. The Secret is mounted as well, so the Job
-# connects over TLS with the delivered ca.crt when the plane's database runs
-# TLS. The test script applies the Job, waits for it, and deletes it again
-# before the next run.
+# verifies the server with the delivered ca.crt; the plane's database refuses a
+# connection without TLS. The test script applies the Job, waits for it, and
+# deletes it again before the next run.
 #
 # The orders guide (docs/guides/order-resources-from-a-controlplane.md) imports the
 # region below.
@@ -48,14 +48,13 @@ spec:
           import os
           import pymysql
 
-          ca = "/etc/db-credentials/ca.crt"
           conn = pymysql.connect(
               host=os.environ["DB_HOST"],
               port=int(os.environ["DB_PORT"]),
               user=os.environ["DB_USER"],
               password=os.environ["DB_PASSWORD"],
               database=os.environ["DB_NAME"],
-              ssl={"ca": ca} if os.path.exists(ca) else None,
+              ssl={"ca": "/etc/db-credentials/ca.crt"},
               connect_timeout=10,
           )
           with conn.cursor() as cur:

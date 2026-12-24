@@ -140,9 +140,9 @@ adoption_first_pass() {
 }
 
 # takeover_shape <file> — the database, the cache, the admin identity, the
-# adoption and the service namespace of the takeover ControlPlane in <file>,
-# and "none none none" for its CA bundles and database TLS when it sets none
-# of them. A Keystone without a namespace block shows "none none".
+# adoption, the service namespace, the CA bundles and the mode and CA of the
+# database TLS of the takeover ControlPlane in <file>, with "none" for each it
+# leaves out. A Keystone without a namespace block shows "none none".
 takeover_shape() {
   doc ControlPlane controlplane-takeover "$1" | yq -N '[
       .spec.infrastructure.database.host + ":" + (.spec.infrastructure.database.port | tostring),
@@ -157,7 +157,8 @@ takeover_shape() {
       (.spec.services.keystone.namespace.name // "none"), (.spec.services.keystone.namespace.lifecycle // "none"),
       (.spec.services.keystone.caBundleSecretRef.name // "none"),
       (.spec.services.keystone.external.caBundleSecretRef.name // "none"),
-      (.spec.infrastructure.database.tls // "none")
+      (.spec.infrastructure.database.tls.mode // "none"),
+      (.spec.infrastructure.database.tls.caBundleSecretRef.name // "none")
     ] | join(" ")'
 }
 
@@ -357,7 +358,7 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
 
 @test "the takeover ControlPlanes name the fixture's database, cache and admin, place the Keystone, and the flip changes only the mode" {
   local want file
-  want="$(service_address mariadb) keystone takeover-db dogpile.cache.pymemcache $(service_address memcached) takeover-admin-password admin admin Default 2026.1 kolla-fernet-keys none Paused Imported brownfield-takeover-identity Managed none none none"
+  want="$(service_address mariadb) keystone takeover-db dogpile.cache.pymemcache $(service_address memcached) takeover-admin-password admin admin Default 2026.1 kolla-fernet-keys none Paused Imported brownfield-takeover-identity Managed none none verify-full takeover-db-ca"
   for file in "$TAKEOVER_ATTACH" "$TAKEOVER_MANAGED"; do
     soft assert_eq "$(basename "$file"): database, cache, admin, adoption, service namespace, CA bundles and database TLS" \
       "$want" "$(takeover_shape "$file")"
@@ -376,7 +377,7 @@ binlog_format=ROW" "$(grep -xE 'log_bin=mysql-bin|binlog_format=ROW' <<<"$cnf")"
   yq '.spec.services.keystone.adoption.keyRotation = "Released" | .spec.services.keystone.external.caBundleSecretRef.name = "keystone-ca"' \
     "$TAKEOVER_ATTACH" >"$copy"
   soft assert_eq "a copy of the attach that starts Released with a CA bundle shows both" \
-    "${want/Paused Imported brownfield-takeover-identity Managed none none none/Released Imported brownfield-takeover-identity Managed none keystone-ca none}" \
+    "${want/Paused Imported brownfield-takeover-identity Managed none none/Released Imported brownfield-takeover-identity Managed none keystone-ca}" \
     "$(takeover_shape "$copy")"
   soft assert_eq "a copy of the attach that changes the adoption fails the comparison" "differ" \
     "$([ "$(flip_rest "$copy")" = "$(flip_rest "$TAKEOVER_MANAGED")" ] && echo equal || echo differ)"
