@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	"github.com/mariadb-operator/mariadb-operator/v26/pkg/environment"
 	. "github.com/onsi/gomega"
@@ -58,6 +59,13 @@ func infraTestScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
+// infraClientBuilder gives cp a ready certificate authority, without which no MariaDB
+// is created, and returns a builder of a client that holds its trust anchors.
+func infraClientBuilder(t *testing.T, s *runtime.Scheme, cp *c5c3v1alpha1.ControlPlane) *fake.ClientBuilder {
+	t.Helper()
+	return fake.NewClientBuilder().WithScheme(s).WithObjects(certify(cp, newTestCA(t, "controlplane")))
+}
+
 // managedInfraControlPlane builds a ControlPlane whose database and cache are in
 // managed mode (ClusterRef set).
 func managedInfraControlPlane() *c5c3v1alpha1.ControlPlane {
@@ -92,7 +100,7 @@ func TestReconcileInfrastructure_ManagedProjectsChildren(t *testing.T) {
 
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -139,7 +147,7 @@ func TestReconcileInfrastructure_ManagedRequeuesWhileNotReady(t *testing.T) {
 
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	res, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -178,7 +186,7 @@ func TestReconcileInfrastructure_ManagedReadyWhenChildrenReady(t *testing.T) {
 		map[string]interface{}{"type": "Ready", "status": "True"},
 	}, "status", "conditions")
 
-	c := fake.NewClientBuilder().WithScheme(s).
+	c := infraClientBuilder(t, s, cp).
 		WithObjects(cp, readyMariaDB, readyMemcached).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -223,7 +231,7 @@ func TestReconcileInfrastructure_ManagedAdoptsExistingWithoutMutating(t *testing
 	existingMemcached.SetNamespace(childNamespace(cp))
 	_ = unstructured.SetNestedField(existingMemcached.Object, int64(1), "spec", "replicas")
 
-	c := fake.NewClientBuilder().WithScheme(s).
+	c := infraClientBuilder(t, s, cp).
 		WithObjects(cp, existingMariaDB, existingMemcached).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -282,7 +290,7 @@ func TestEnsureMariaDB_OwnedReconcilesReplicas(t *testing.T) {
 	// Mark the MariaDB as owned by this ControlPlane (controller owner reference).
 	g.Expect(controllerutil.SetControllerReference(cp, ownedMariaDB, s)).To(Succeed())
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, ownedMariaDB).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, ownedMariaDB).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
@@ -327,7 +335,7 @@ func TestEnsureMariaDB_OwnedReconcilesGaleraState(t *testing.T) {
 	// Mark the MariaDB as owned by this ControlPlane (controller owner reference).
 	g.Expect(controllerutil.SetControllerReference(cp, ownedMariaDB, s)).To(Succeed())
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, ownedMariaDB).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, ownedMariaDB).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
@@ -369,7 +377,7 @@ func TestEnsureMariaDB_ReplicasFromSpec(t *testing.T) {
 			s := infraTestScheme(t)
 			cp := managedInfraControlPlane()
 			cp.Spec.Infrastructure.Database.Replicas = tc.specReplicas
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
@@ -412,7 +420,7 @@ func TestEnsureMariaDB_StorageSizeFromSpec(t *testing.T) {
 			s := infraTestScheme(t)
 			cp := managedInfraControlPlane()
 			cp.Spec.Infrastructure.Database.StorageSize = tc.specStorage
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.KeystoneNamespace(), false)
@@ -447,7 +455,7 @@ func TestEnsureMemcached_OwnedReconcilesReplicas(t *testing.T) {
 	_ = unstructured.SetNestedField(ownedMemcached.Object, int64(1), "spec", "replicas") // drifted
 	g.Expect(controllerutil.SetControllerReference(cp, ownedMemcached, s)).To(Succeed())
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, ownedMemcached).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, ownedMemcached).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.ensureMemcached(context.Background(), c, cp, &cp.Spec.Infrastructure.Cache, nil, cp.KeystoneNamespace())
@@ -486,7 +494,7 @@ func TestReconcileInfrastructure_BrownfieldSkipsChildren(t *testing.T) {
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	res, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -537,7 +545,7 @@ func TestReconcileInfrastructure_ExternalModeReportsExternallyManaged(t *testing
 
 	s := infraTestScheme(t)
 	cp := externalInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	res, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -573,7 +581,7 @@ func TestReconcileInfrastructure_NilInfrastructureNonExternalFailsClosed(t *test
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
 	cp.Spec.Infrastructure = nil
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	res, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -655,7 +663,7 @@ func TestReconcileInfrastructure_DedicatedProjectsChildren(t *testing.T) {
 
 	s := infraTestScheme(t)
 	cp := dedicatedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -724,7 +732,7 @@ func TestReconcileInfrastructure_SizingApplierThreadsReachEveryGaleraChild(t *te
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -760,7 +768,7 @@ func TestReconcileInfrastructure_CacheAvailabilityFollowsEachInstanceCount(t *te
 		Profile:    c5c3v1alpha1.SizingProfileMinimal,
 		SizingSpec: c5c3v1alpha1.SizingSpec{Cache: &c5c3v1alpha1.CacheSizingSpec{Replicas: ptr.To[int32](3)}},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -805,7 +813,7 @@ func TestReconcileInfrastructure_SkipsSharedInstancesNoServiceResolvesTo(t *test
 
 	s := infraTestScheme(t)
 	cp := dedicatedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -842,7 +850,7 @@ func TestReconcileInfrastructure_PartialOptOutKeepsConsumedSharedCache(t *testin
 	cp.Spec.Services.Keystone.DedicatedBackingServices.Cache = nil
 	cp.Spec.Services.Horizon = nil
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -879,7 +887,7 @@ func TestManagedInfraInstances_DeduplicatesOnChildIdentity(t *testing.T) {
 	cp.Spec.Services.Keystone.DedicatedBackingServices.Cache.ClusterRef.Name = "openstack-memcached"
 	cp.Spec.Services.Horizon.DedicatedBackingServices = nil
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -918,7 +926,7 @@ func TestReconcileInfrastructure_DedicatedNotReadyGatesCollectively(t *testing.T
 	s := infraTestScheme(t)
 	cp := dedicatedInfraControlPlane()
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(
+	c := infraClientBuilder(t, s, cp).WithObjects(
 		cp,
 		readyMemcached("cp-keystone-cache", childNamespace(cp)),
 		readyMemcached("cp-horizon-cache", childNamespace(cp)),
@@ -964,7 +972,7 @@ func TestReconcileInfrastructure_DedicatedAdoptsExistingWithoutMutating(t *testi
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, existing).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, existing).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -1009,7 +1017,7 @@ func TestReconcileInfrastructure_DedicatedBrownfieldProvisionsNothing(t *testing
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -1068,7 +1076,7 @@ func TestManagedInfraInstances_FollowTheServiceNamespace(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := splitNamespaceControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1093,7 +1101,7 @@ func TestManagedInfraInstances_ColocatedServicesShare(t *testing.T) {
 	s := infraTestScheme(t)
 	cp := splitNamespaceControlPlane()
 	cp.Spec.Services.Horizon.Namespace.Name = "identity"
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1114,7 +1122,7 @@ func TestManagedInfraInstances_UnassignedIsUnchanged(t *testing.T) {
 		Keystone: &c5c3v1alpha1.ServiceKeystoneSpec{},
 		Horizon:  &c5c3v1alpha1.ServiceHorizonSpec{},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1132,7 +1140,7 @@ func TestReconcileInfrastructure_CrossNamespaceChildrenAreLabelledNotOwned(t *te
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := splitNamespaceControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -1166,7 +1174,7 @@ func TestEnsureMariaDB_RefusesToReshapeAForeignInstance(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "openstack-db", Namespace: "identity"},
 		Spec:       mariadbv1alpha1.MariaDBSpec{Replicas: 1},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, foreign).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, "identity", false)
@@ -1258,7 +1266,7 @@ func TestEnsureMemcached_CrossNamespaceOwnedReconcilesReplicas(t *testing.T) {
 			cp := splitNamespaceControlPlane() // Cache.Replicas = 3
 
 			seed := seedMemcached("identity", controlPlaneChildLabels(cp), tc.replicas)
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			_, err := r.ensureMemcached(ctx, c, cp, &cp.Spec.Infrastructure.Cache, nil, "identity")
@@ -1288,7 +1296,7 @@ func TestEnsureMemcached_OwnedAtDeclaredCountWritesNothing(t *testing.T) {
 	seed := seedMemcached("identity", controlPlaneChildLabels(cp), ptr.To(int64(3)))
 	g.Expect(unstructured.SetNestedMap(seed.Object, wantMemcachedSecurity(), "spec", "security")).To(Succeed())
 	g.Expect(unstructured.SetNestedMap(seed.Object, wantMemcachedHA("soft", 1), "spec", "highAvailability")).To(Succeed())
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).
 		WithInterceptorFuncs(memcachedUpdateInterceptor(&updates, nil)).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -1327,7 +1335,7 @@ func TestEnsureMemcached_RefusesToReshapeAForeignInstance(t *testing.T) {
 			cp := splitNamespaceControlPlane()
 
 			seed := seedMemcached("identity", tc.labels, ptr.To(int64(1)))
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			_, err := r.ensureMemcached(ctx, c, cp, &cp.Spec.Infrastructure.Cache, nil, "identity")
@@ -1358,7 +1366,7 @@ func TestEnsureMemcached_LabelOwnedInOwnNamespaceReconcilesReplicas(t *testing.T
 	cp := splitNamespaceControlPlane() // Cache.Replicas = 3
 
 	seed := seedMemcached(cp.Namespace, controlPlaneChildLabels(cp), ptr.To(int64(1)))
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.ensureMemcached(context.Background(), c, cp, &cp.Spec.Infrastructure.Cache, nil, cp.Namespace)
@@ -1385,7 +1393,7 @@ func TestEnsureMemcached_OwnedWriteErrorsAreWrapped(t *testing.T) {
 
 		updates := 0
 		seed := seedMemcached("identity", controlPlaneChildLabels(cp), ptr.To(int64(1)))
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).
 			WithInterceptorFuncs(memcachedUpdateInterceptor(&updates, sentinel)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -1405,7 +1413,7 @@ func TestEnsureMemcached_OwnedWriteErrorsAreWrapped(t *testing.T) {
 		updates := 0
 		seed := seedMemcached("identity", controlPlaneChildLabels(cp), nil)
 		g.Expect(unstructured.SetNestedField(seed.Object, "three", "spec", "replicas")).To(Succeed())
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).
 			WithInterceptorFuncs(memcachedUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -1424,7 +1432,7 @@ func TestEnsureMemcached_OwnedWriteErrorsAreWrapped(t *testing.T) {
 		updates := 0
 		seed := seedMemcached("identity", controlPlaneChildLabels(cp), ptr.To(int64(3)))
 		g.Expect(unstructured.SetNestedField(seed.Object, "x", "spec", "security")).To(Succeed())
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).
 			WithInterceptorFuncs(memcachedUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -1450,7 +1458,7 @@ func TestReconcileInfrastructure_CrossNamespaceCacheUpdateErrorSurfacesMemcached
 
 	updates := 0
 	seed := seedMemcached("identity", controlPlaneChildLabels(cp), ptr.To(int64(1)))
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).
 		WithInterceptorFuncs(memcachedUpdateInterceptor(&updates, sentinel)).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -1486,7 +1494,7 @@ func TestManagedInfraInstances_UndeclaredHorizonHasNoCache(t *testing.T) {
 		},
 		// Horizon deliberately unset.
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1513,7 +1521,7 @@ func TestManagedInfraInstances_GlanceEnumeratedOnlyWhenDeclared(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	// Without services.glance: only Keystone's shared database and cache.
@@ -1542,7 +1550,7 @@ func TestManagedInfraInstances_GlanceDedicatedNamespaceMaterializesInstances(t *
 			Namespace: &c5c3v1alpha1.ServiceNamespaceSpec{Name: "images"},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1579,7 +1587,7 @@ func TestManagedInfraInstances_GlanceDedicatedBackingServices(t *testing.T) {
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1609,7 +1617,7 @@ func TestManagedInfraInstances_PlacementEnumeratedOnlyWhenDeclared(t *testing.T)
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	// Without services.placement: only Keystone's shared database and cache.
@@ -1638,7 +1646,7 @@ func TestManagedInfraInstances_PlacementDedicatedNamespaceMaterializesInstances(
 			Namespace: &c5c3v1alpha1.ServiceNamespaceSpec{Name: "compute"},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1675,7 +1683,7 @@ func TestManagedInfraInstances_PlacementDedicatedBackingServices(t *testing.T) {
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1705,7 +1713,7 @@ func TestManagedInfraInstances_BarbicanEnumeratedOnlyWhenDeclared(t *testing.T) 
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	// Without services.barbican: only Keystone's shared database and cache.
@@ -1758,7 +1766,7 @@ func TestManagedInfraInstances_BarbicanDedicatedBackingServices(t *testing.T) {
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1810,7 +1818,7 @@ func TestManagedInfraInstances_NeutronEnumeratedOnlyWhenDeclared(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	// Without services.neutron: only Keystone's shared database and cache.
@@ -1855,7 +1863,7 @@ func TestManagedInfraInstances_NeutronDedicatedBackingServices(t *testing.T) {
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1889,7 +1897,7 @@ func TestManagedInfraInstances_CinderEnumeratedOnlyWhenDeclared(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	// Without services.cinder: only Keystone's shared database and cache.
@@ -1939,7 +1947,7 @@ func TestManagedInfraInstances_CinderDedicatedBackingServices(t *testing.T) {
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -1993,7 +2001,7 @@ func TestManagedInfraInstances_NovaEnumeratedOnlyWhenDeclared(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := infraTestScheme(t)
 	cp := managedInfraControlPlane()
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 	shared := []string{"MariaDB/default/openstack-db", "Memcached/default/openstack-memcached"}
 
@@ -2050,7 +2058,7 @@ func TestManagedInfraInstances_NovaDedicatedBackingServices(t *testing.T) {
 				Replicas:        1,
 			},
 		})
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -2075,7 +2083,7 @@ func TestManagedInfraInstances_NovaDedicatedBackingServices(t *testing.T) {
 				Replicas:   1,
 			},
 		})
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		instances := r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{})
@@ -2128,7 +2136,7 @@ func TestReconcileInfrastructure_PlacedBackingServicesLandOnTheTarget(t *testing
 	target := fake.NewClientBuilder().WithScheme(s).Build()
 	resolver := &childrenResolver{children: target}
 	r := &ControlPlaneReconciler{
-		Client:   fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build(),
+		Client:   infraClientBuilder(t, s, cp).WithObjects(cp).Build(),
 		Scheme:   s,
 		Resolver: resolver,
 	}
@@ -2179,7 +2187,7 @@ func TestReconcileInfrastructure_PlacedCacheReplicasReprojectOnTheTarget(t *test
 	target := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(seedMemcached("dashboard", remoteChildLabels(cp), ptr.To(int64(1)))).Build()
 	r := &ControlPlaneReconciler{
-		Client:   fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build(),
+		Client:   infraClientBuilder(t, s, cp).WithObjects(cp).Build(),
 		Scheme:   s,
 		Resolver: &childrenResolver{children: target},
 	}
@@ -2215,7 +2223,7 @@ func TestReconcileInfrastructure_PlacedForeignCacheIsAdoptedReadOnly(t *testing.
 	target := fake.NewClientBuilder().WithScheme(s).
 		WithObjects(seedMemcached("dashboard", nil, ptr.To(int64(1)))).Build()
 	r := &ControlPlaneReconciler{
-		Client:   fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build(),
+		Client:   infraClientBuilder(t, s, cp).WithObjects(cp).Build(),
 		Scheme:   s,
 		Resolver: &childrenResolver{children: target},
 	}
@@ -2249,7 +2257,7 @@ func TestReconcileInfrastructure_PlacedAdoptedCacheMove(t *testing.T) {
 		cp := adoptedManagedControlPlane()
 		placeAdoption(cp, c5c3v1alpha1.ServiceNamespaceLifecycleManaged, cluster)
 		cp.Spec.Infrastructure.Cache = cacheSpec
-		home := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		home := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		target := fake.NewClientBuilder().WithScheme(s).Build()
 		resolver := &childrenResolver{children: target}
 		return &placedAdoptionEnv{
@@ -2346,7 +2354,7 @@ func TestReconcileInfrastructure_UnresolvableTargetProvisionsNothing(t *testing.
 
 	target := fake.NewClientBuilder().WithScheme(s).Build()
 	r := &ControlPlaneReconciler{
-		Client:   fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build(),
+		Client:   infraClientBuilder(t, s, cp).WithObjects(cp).Build(),
 		Scheme:   s,
 		Resolver: &childrenResolver{children: target, err: mcruntime.ErrClusterNotFound},
 	}
@@ -2447,7 +2455,7 @@ func TestManagedInfraInstances_MessagingNilAndBrownfieldProvisionNothing(t *test
 			s := infraTestScheme(t)
 			cp := managedMessagingControlPlane()
 			cp.Spec.Infrastructure.Messaging = tc.messaging
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			g.Expect(rabbitmqInstances(r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{}))).To(BeEmpty(),
@@ -2468,7 +2476,7 @@ func TestManagedInfraInstances_MessagingEnumeratedAtHome(t *testing.T) {
 		s := infraTestScheme(t)
 		cp := managedMessagingControlPlane()
 		cp.Spec.Services = c5c3v1alpha1.ServicesSpec{}
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		buses := rabbitmqInstances(r.managedInfraInstances(cp, c5c3v1alpha1.SizingSpec{}))
@@ -2486,7 +2494,7 @@ func TestManagedInfraInstances_MessagingEnumeratedAtHome(t *testing.T) {
 			ClusterRef: &corev1.LocalObjectReference{Name: "openstack-rabbitmq"},
 			Replicas:   1,
 		}
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		type placement struct{ kind, name, namespace string }
@@ -2528,7 +2536,7 @@ func TestEnsureRabbitMQ_CreatesOwnedClusterFromSpec(t *testing.T) {
 			s := infraTestScheme(t)
 			cp := managedMessagingControlPlane()
 			cp.Spec.Infrastructure.Messaging.Replicas = tc.replicas
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			ready, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
@@ -2575,7 +2583,7 @@ func TestEnsureRabbitMQ_OwnedReconcilesReplicasAndSizing(t *testing.T) {
 	g.Expect(unstructured.SetNestedField(owned.Object, "t", "spec", "tls", "secretName")).To(Succeed())
 	g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, owned).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	_, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
@@ -2622,7 +2630,7 @@ func TestEnsureRabbitMQ_OwnedScaleDownRecreates(t *testing.T) {
 	g.Expect(unstructured.SetNestedField(owned.Object, int64(3), "spec", "replicas")).To(Succeed())
 	g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, owned).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	ready, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
@@ -2682,7 +2690,7 @@ func TestEnsureRabbitMQ_OwnedScaleDownRefusedWithoutOptIn(t *testing.T) {
 			g.Expect(unstructured.SetNestedField(owned.Object, int64(5), "spec", "replicas")).To(Succeed())
 			g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
 
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, owned).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			ready, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
@@ -2729,7 +2737,7 @@ func TestEnsureRabbitMQ_TerminatingChildIsNotReady(t *testing.T) {
 	terminating.SetDeletionTimestamp(&deletedAt)
 	g.Expect(controllerutil.SetControllerReference(cp, terminating, s)).To(Succeed())
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, terminating).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, terminating).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	ready, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
@@ -2753,7 +2761,7 @@ func TestEnsureRabbitMQ_AdoptsForeignReadOnly(t *testing.T) {
 	})
 	g.Expect(unstructured.SetNestedField(foreign.Object, int64(5), "spec", "replicas")).To(Succeed())
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, foreign).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 	ready, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
@@ -2800,7 +2808,7 @@ func TestEnsureRabbitMQ_AdoptsLabelledForeignReadOnly(t *testing.T) {
 			foreign.SetLabels(controlPlaneChildLabels(cp))
 			g.Expect(unstructured.SetNestedField(foreign.Object, tc.replicas, "spec", "replicas")).To(Succeed())
 
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp, foreign).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			ready, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
@@ -2849,7 +2857,7 @@ func TestEnsureRabbitMQ_GetErrorIsWrapped(t *testing.T) {
 	cp := managedMessagingControlPlane()
 	sentinel := errors.New("no matches for kind \"RabbitmqCluster\"")
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).
 		WithInterceptorFuncs(failingRabbitmqGet(sentinel)).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -2873,7 +2881,7 @@ func TestReconcileInfrastructure_MessagingGetErrorSurfacesRabbitMQError(t *testi
 	cp := managedMessagingControlPlane()
 	sentinel := errors.New("boom")
 
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+	c := infraClientBuilder(t, s, cp).WithObjects(cp).
 		WithInterceptorFuncs(failingRabbitmqGet(sentinel)).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -2924,7 +2932,7 @@ func TestReconcileInfrastructure_MessagingReadinessOnAllReplicasReady(t *testing
 			bus := rabbitmqWithConditions("openstack-rabbitmq", cp.Namespace, tc.conds)
 			g.Expect(controllerutil.SetControllerReference(cp, bus, s)).To(Succeed())
 
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, bus).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp, bus).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			res, err := r.reconcileInfrastructure(ctx, cp)
@@ -3033,7 +3041,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedInfraControlPlane() // replicas and storageSize unset
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database,
@@ -3053,7 +3061,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedInfraControlPlane()
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
@@ -3073,7 +3081,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		cp := managedInfraControlPlane()
 		cp.Spec.Infrastructure.Database.Replicas = 3
 		cp.Spec.Infrastructure.Database.StorageSize = "10Gi"
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database,
@@ -3109,7 +3117,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		cp := managedInfraControlPlane()
 		cp.Spec.Infrastructure.Database.Replicas = 1
 		updates := 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seedOwned(g, s, cp)).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, seedOwned(g, s, cp)).
 			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		sizing := databaseSizing(minimalWithPlacement())
@@ -3143,7 +3151,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		foreign := seedOwned(g, s, cp)
 		foreign.OwnerReferences = nil
 		updates := 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, foreign).
 			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -3161,7 +3169,7 @@ func TestEnsureMariaDB_Sizing(t *testing.T) {
 		cp.Spec.Infrastructure.Database.Replicas = 1
 		sentinel := errors.New("update rejected")
 		updates := 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seedOwned(g, s, cp)).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, seedOwned(g, s, cp)).
 			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, sentinel)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -3249,13 +3257,155 @@ func newEnsureMariaDBPass(
 		objs = append(objs, seed)
 	}
 	updates := 0
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+	c := infraClientBuilder(t, s, cp).WithObjects(objs...).
 		WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, updateErr)).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 	pass := func() (bool, error) {
 		return r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, sizing, cp.Namespace, false)
 	}
 	return r, c, cp, &updates, pass
+}
+
+// TestEnsureMariaDB_CreatesInTheFinalTLSState pins spec.tls of a new instance and
+// that its trust Secret exists before it.
+func TestEnsureMariaDB_CreatesInTheFinalTLSState(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		replicas int32
+		mode     string
+		want     func(*mariadbv1alpha1.TLS)
+	}{
+		{name: "Galera", replicas: 3, want: func(tls *mariadbv1alpha1.TLS) { tls.GaleraSSTEnabled = ptr.To(true) }},
+		{name: "single instance", replicas: 1, want: func(*mariadbv1alpha1.TLS) {}},
+		{
+			name: "encryption turned off", replicas: 1, mode: "disabled",
+			want: func(tls *mariadbv1alpha1.TLS) { tls.Required = ptr.To(false) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := infraTestScheme(t)
+			cp := managedInfraControlPlane()
+			cp.Spec.Infrastructure.Database.Replicas = tc.replicas
+			if tc.mode != "" {
+				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: tc.mode}
+			}
+			ca, retired := newTestCA(t, "current"), newTestCA(t, "retired")
+			var trustAtCreation *corev1.Secret
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, certify(cp, ca, retired)).
+				WithInterceptorFuncs(interceptor.Funcs{Create: func(
+					ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption,
+				) error {
+					if _, isMariaDB := obj.(*mariadbv1alpha1.MariaDB); isMariaDB {
+						trustAtCreation = &corev1.Secret{}
+						g.Expect(c.Get(ctx, client.ObjectKey{Namespace: "default", Name: "openstack-db-ca-trust"}, trustAtCreation)).To(Succeed())
+					}
+					return c.Create(ctx, obj, opts...)
+				}}).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+			_, err := r.reconcileInfrastructure(t.Context(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			issuer := &cmmeta.IssuerReference{Group: "cert-manager.io", Kind: "Issuer", Name: internalCAName(cp)}
+			trust := &mariadbv1alpha1.LocalObjectReference{Name: "openstack-db-ca-trust"}
+			want := &mariadbv1alpha1.TLS{
+				Enabled: true, Required: ptr.To(true),
+				ServerCASecretRef: trust, ClientCASecretRef: trust, ServerCertIssuerRef: issuer, ClientCertIssuerRef: issuer,
+			}
+			tc.want(want)
+			g.Expect(getMariaDB(g, c, "default").Spec.TLS).To(Equal(want))
+			g.Expect(trustAtCreation).NotTo(BeNil())
+			g.Expect(trustAtCreation.Labels).To(HaveKeyWithValue("k8s.mariadb.com/watch", ""))
+			g.Expect(trustAtCreation.Data).To(HaveLen(1))
+			g.Expect(decodeCertificates(trustAtCreation.Data["ca.crt"])).To(ConsistOf(ca.cert, retired.cert))
+		})
+	}
+}
+
+// TestEnsureMariaDB_LeavesTheTLSOfAnExistingInstance pins that a pass that corrects
+// other drift on an owned instance keeps its spec.tls, which reconcileDatabaseTLS
+// changes in steps.
+func TestEnsureMariaDB_LeavesTheTLSOfAnExistingInstance(t *testing.T) {
+	g := NewGomegaWithT(t)
+	seed := ownedGaleraMariaDB("img:1")
+	seed.Spec.TLS = &mariadbv1alpha1.TLS{Enabled: true}
+	_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, nil, seed, nil)
+	_, err := pass()
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(*updates).To(Equal(1), "the test needs a pass that writes")
+	g.Expect(getMariaDB(g, c, cp.Namespace).Spec.TLS).To(Equal(&mariadbv1alpha1.TLS{Enabled: true}))
+}
+
+// TestReconcileInfrastructure_CreatesNoMariaDBWithoutACA covers the certificate
+// authorities under which no instance can start.
+func TestReconcileInfrastructure_CreatesNoMariaDBWithoutACA(t *testing.T) {
+	root := newTestCA(t, "root")
+	for _, tc := range []struct {
+		name       string
+		replicas   int32
+		setup      func(cp *c5c3v1alpha1.ControlPlane) []client.Object
+		wantReason string
+	}{
+		{
+			name: "certificate authority of another generation", replicas: 1,
+			setup: func(cp *c5c3v1alpha1.ControlPlane) []client.Object {
+				anchors := certify(cp, root)
+				cp.Generation++
+				return []client.Object{anchors}
+			},
+			wantReason: conditionReasonWaitingForCertificateAuthority,
+		},
+		{
+			name: "trust anchors not recorded", replicas: 1,
+			setup: func(cp *c5c3v1alpha1.ControlPlane) []client.Object {
+				certify(cp, root)
+				return nil
+			},
+			wantReason: conditionReasonWaitingForCertificateAuthority,
+		},
+		{
+			name: "Galera under an intermediate issuer", replicas: 3,
+			setup: func(cp *c5c3v1alpha1.ControlPlane) []client.Object {
+				return certifyByIssuer(t, cp, root.intermediate(t, "intermediate"))
+			},
+			wantReason: conditionReasonDatabaseIssuerNotRoot,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := infraTestScheme(t)
+			cp := managedInfraControlPlane()
+			cp.Spec.Infrastructure.Database.Replicas = tc.replicas
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).WithObjects(tc.setup(cp)...).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+			result, err := r.reconcileInfrastructure(t.Context(), cp)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.RequeueAfter).To(Equal(infraRequeueAfter))
+			ready := conditions.GetCondition(cp.Status.Conditions, conditionTypeInfrastructureReady)
+			g.Expect(ready).NotTo(BeNil())
+			g.Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(ready.Reason).To(Equal(tc.wantReason))
+			g.Expect(ready.Message).To(ContainSubstring("spec.infrastructure.database"))
+			mariadbs := &mariadbv1alpha1.MariaDBList{}
+			g.Expect(c.List(t.Context(), mariadbs)).To(Succeed())
+			g.Expect(mariadbs.Items).To(BeEmpty())
+		})
+	}
+
+	t.Run("a single instance starts under an intermediate issuer", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = 1
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+			WithObjects(certifyByIssuer(t, cp, root.intermediate(t, "intermediate"))...).Build()
+		_, err := (&ControlPlaneReconciler{Client: c, Scheme: s}).reconcileInfrastructure(t.Context(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getMariaDB(g, c, "default").Spec.TLS.ServerCertIssuerRef.Name).To(Equal("company-ca"))
+	})
 }
 
 // TestEnsureMariaDB_RestrictedSecurity pins the restricted security contexts
@@ -3690,6 +3840,18 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		})
 	}
 
+	t.Run("the limit of a my.cnf changes beside the settings of the state transfers", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, limit(1000),
+			settledGalera(encryptStateTransfers(ptr.To("[mariadb]\nmax_connections=151\n"))), nil)
+		for range 2 {
+			_, err := pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(Equal(1))
+			g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(standardMyCnf + stateTransferEncryption)))
+		}
+	})
+
 	for _, tc := range []struct {
 		name   string
 		sizing *c5c3v1alpha1.DatabaseSizingSpec
@@ -3716,7 +3878,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		foreign := settledGalera(ptr.To("[mariadb]\nmax_connections=151\n"))
 		foreign.Namespace = cp.Namespace
 		updates := 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, foreign).
 			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, limit(1000), cp.Namespace, false)
@@ -3735,7 +3897,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		seed.Namespace = cp.Namespace
 		g.Expect(controllerutil.SetControllerReference(cp, seed, s)).To(Succeed())
 		fail := true
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 					if _, ok := obj.(*mariadbv1alpha1.MariaDB); ok && fail {
@@ -3766,7 +3928,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		cp := managedInfraControlPlane()
 		cp.Spec.Infrastructure.Database.Replicas = 3
 		fail := true
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 					if _, ok := obj.(*mariadbv1alpha1.MariaDB); ok && fail {
@@ -3872,7 +4034,7 @@ func TestEnsureMariaDB_DatabaseMoveTarget(t *testing.T) {
 			objs = append(objs, seed)
 		}
 		updates := 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+		c := infraClientBuilder(t, s, cp).WithObjects(objs...).
 			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		return c, cp, &updates, func() (bool, error) {
@@ -3947,6 +4109,26 @@ func TestEnsureMariaDB_DatabaseMoveTarget(t *testing.T) {
 		g.Expect(*updates).To(Equal(1))
 	})
 
+	t.Run("a former target keeps the settings of the state transfers", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		seed := ownedGaleraMariaDB("img:1")
+		seed.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		seed.Spec.MyCnf = encryptStateTransfers(ptr.To("[mariadb]\nserver_id=4201\nskip_slave_start\n"))
+		seed.Spec.MyCnfConfigMapKeyRef = ptr.To(seed.MyCnfConfigMapKeyRef())
+		seed.Spec.UpdateStrategy.Type = mariadbv1alpha1.NeverUpdateType
+		move := false
+		c, cp, updates, pass := newPass(t, g, 3, &c5c3v1alpha1.DatabaseSizingSpec{}, seed, &move)
+		for range 2 {
+			_, err := pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(Equal(1))
+			live := getMariaDB(g, c, cp.Namespace)
+			g.Expect(live.Spec.MyCnf).To(HaveValue(Equal(stateTransferEncryption)))
+			g.Expect(live.Spec.MyCnfConfigMapKeyRef).To(Equal(ptr.To(seed.MyCnfConfigMapKeyRef())))
+			g.Expect(databasePodsHeld(live)).To(BeTrue(), "the DatabaseTLS step takes its own Never back")
+		}
+	})
+
 	t.Run("a ConfigMap reference of another name stays when spec.myCnf goes", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		seed := ownedGaleraMariaDB("img:1")
@@ -4016,7 +4198,7 @@ func TestReconcileInfrastructure_DatabaseMoveTargetIsKeystoneOnly(t *testing.T) 
 					},
 				},
 			}
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			_, err := r.reconcileInfrastructure(context.Background(), cp)
@@ -4062,7 +4244,7 @@ func TestReconcileInfrastructure_OwnedMariaDBUpdateErrorSurfacesMariaDBError(t *
 	}
 	g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
 	updates := 0
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, owned).
+	c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).
 		WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, sentinel)).Build()
 	r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -4111,7 +4293,7 @@ func TestEnsureMemcached_RestrictedSecurity(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedInfraControlPlane()
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMemcached(context.Background(), c, cp, &cp.Spec.Infrastructure.Cache, nil, cp.Namespace)
@@ -4155,7 +4337,7 @@ func TestEnsureMemcached_RestrictedSecurity(t *testing.T) {
 				g.Expect(unstructured.SetNestedMap(seed.Object, tc.seed, "spec", "security")).To(Succeed())
 			}
 			updates := 0
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, seed).
+			c := infraClientBuilder(t, s, cp).WithObjects(cp, seed).
 				WithInterceptorFuncs(memcachedUpdateInterceptor(&updates, nil)).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
@@ -4181,7 +4363,7 @@ func TestEnsureMemcached_Sizing(t *testing.T) {
 		cp := managedInfraControlPlane()
 		cp.Spec.Infrastructure.Cache.Replicas = 0
 		updates := 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).
 			WithInterceptorFuncs(memcachedUpdateInterceptor(&updates, nil)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		minimal := c5c3v1alpha1.BuiltinSizing(c5c3v1alpha1.SizingProfileMinimal).Cache
@@ -4222,7 +4404,7 @@ func TestEnsureMemcached_Sizing(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedInfraControlPlane() // cache.replicas 3
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureMemcached(context.Background(), c, cp, &cp.Spec.Infrastructure.Cache,
@@ -4247,7 +4429,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedMessagingControlPlane()
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		sizing := minimalWithPlacement()
 		sizing.Tolerations = []corev1.Toleration{{Key: "infra", Operator: corev1.TolerationOpExists}}
@@ -4273,7 +4455,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedMessagingControlPlane()
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureRabbitMQ(context.Background(), c, cp, cp.Spec.Infrastructure.Messaging,
@@ -4297,7 +4479,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		}, "spec", "resources")).To(Succeed())
 		g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
 		updates := 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, owned).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
 					updates++
@@ -4317,7 +4499,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		s := infraTestScheme(t)
 		cp := managedMessagingControlPlane()
 		cp.Spec.Infrastructure.Messaging.Replicas = 0
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureRabbitMQ(context.Background(), c, cp, cp.Spec.Infrastructure.Messaging,
@@ -4349,7 +4531,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 			"limits":   map[string]interface{}{"memory": "512Mi"},
 		}, "spec", "resources")).To(Succeed())
 		g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, owned).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureRabbitMQ(context.Background(), c, cp, cp.Spec.Infrastructure.Messaging,
@@ -4372,7 +4554,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		owned := rabbitmqWithConditions("openstack-rabbitmq", cp.Namespace, nil)
 		g.Expect(unstructured.SetNestedField(owned.Object, int64(3), "spec", "replicas")).To(Succeed())
 		g.Expect(controllerutil.SetControllerReference(cp, owned, s)).To(Succeed())
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, owned).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, owned).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 		_, err := r.ensureRabbitMQ(context.Background(), c, cp, cp.Spec.Infrastructure.Messaging,

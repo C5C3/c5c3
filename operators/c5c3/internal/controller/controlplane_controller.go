@@ -243,7 +243,7 @@ type ControlPlaneReconciler struct {
 	// OpenBao is how the database TLS step logs in on OpenBao; main.go leaves it
 	// zero.
 	OpenBao OpenBaoLogin
-	// engineConnections spares a converged ControlPlane the OpenBao call.
+	// engineConnections spares the passes between two checks the OpenBao calls.
 	engineConnections engineConnectionLog
 
 	// SystemTrustBundlePath is the PEM file with the public roots the trust bundle
@@ -591,6 +591,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // name, no list or watch, the uncached reader.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
+// Required so reconcileDatabaseTLS can tell from the annotations of the pods of a
+// MariaDB whether all of them have loaded a new CA bundle. It lists them through the
+// uncached reader, and only while a change of the CA rolls out.
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=list
 // Required so reconcileAdoption can run the check Jobs of
 // services.keystone.adoption (the attach checks in External mode, the stop
 // check before the key rotation is released) and delete a failed one before it

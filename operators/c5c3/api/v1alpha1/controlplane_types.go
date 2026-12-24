@@ -3796,6 +3796,9 @@ const (
 	DatabaseTLSPhaseWaitingForOrderRelease DatabaseTLSPhase = "WaitingForOrderRelease"
 	// DatabaseTLSPhaseEnforcementRollout makes the MariaDB refuse clear text.
 	DatabaseTLSPhaseEnforcementRollout DatabaseTLSPhase = "EnforcementRollout"
+	// DatabaseTLSPhaseStateTransferPreparation hands the running nodes of a
+	// Galera cluster the settings of encrypted state transfers. No pod restarts.
+	DatabaseTLSPhaseStateTransferPreparation DatabaseTLSPhase = "StateTransferPreparation"
 	// DatabaseTLSPhaseStateTransferRollout encrypts the state transfers between
 	// the nodes of a Galera cluster.
 	DatabaseTLSPhaseStateTransferRollout DatabaseTLSPhase = "StateTransferRollout"
@@ -3824,8 +3827,9 @@ type DatabaseInstanceTLSStatus struct {
 
 	// Phase is the step the MariaDB is at: TrustRollout, CertificateRollout,
 	// WaitingForServices, WaitingForEngineConnection, WaitingForOrderRelease,
-	// EnforcementRollout, StateTransferRollout, Enforced, Disabled, Adopted or
-	// IssuerNotRoot. Later versions may add phases.
+	// EnforcementRollout, StateTransferPreparation, StateTransferRollout,
+	// Enforced, Disabled, Adopted or IssuerNotRoot. Later versions may add
+	// phases.
 	Phase DatabaseTLSPhase `json:"phase"`
 
 	// Since is the time the MariaDB entered the phase. In a rollout phase it moves

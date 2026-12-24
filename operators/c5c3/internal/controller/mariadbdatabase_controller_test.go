@@ -8,6 +8,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -175,10 +176,13 @@ type fakeOpenBao struct {
 	connections map[string]string
 	// dialErr fails the login; failOn fails the call of that name ("read",
 	// "write", "read-connection", "write-connection", "revoke", "delete") with
-	// err.
+	// err. "write-connection <name>" fails the writes of that connection alone.
 	dialErr error
 	failOn  string
 	err     error
+	// writesHang leaves every write of a CA without an answer until its context ends,
+	// or for the 30 seconds the real client waits.
+	writesHang bool
 }
 
 func newFakeOpenBao() *fakeOpenBao {
@@ -262,9 +266,17 @@ func (f *fakeOpenBao) ReadDatabaseConnection(
 	return &openbao.DatabaseConnection{CACert: ca}, true, nil
 }
 
-func (f *fakeOpenBao) WriteDatabaseConnectionCA(_ context.Context, mount, name, caPEM string) error {
+func (f *fakeOpenBao) WriteDatabaseConnectionCA(ctx context.Context, mount, name, caPEM string) error {
 	f.record("write-connection " + mount + " " + name)
-	if err := f.fails("write-connection"); err != nil {
+	if f.writesHang {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(30 * time.Second):
+			return context.DeadlineExceeded
+		}
+	}
+	if err := cmp.Or(f.fails("write-connection"), f.fails("write-connection "+name)); err != nil {
 		return err
 	}
 	f.mu.Lock()

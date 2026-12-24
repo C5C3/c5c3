@@ -1817,6 +1817,16 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 			objs = append(objs, errorTrackingSecret(target))
 		}
 	}
+	// The trust Secrets of the MariaDBs that ran here, and the server certificates
+	// the ControlPlane requested for them.
+	for _, instance := range managedDatabaseInstances(cp) {
+		if instance.Namespace == namespace {
+			objs = append(objs, unstructuredIn(certificateGVK, databaseServerCertName(instance.Name)),
+				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+					Name: databaseTrustSecretName(instance.Name), Namespace: namespace,
+				}})
+		}
+	}
 	// The trust bundle, which every namespace of the ControlPlane holds.
 	objs = append(objs,
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: trustBundleSecretName(cp), Namespace: namespace}})

@@ -6,6 +6,7 @@ package controller
 
 import (
 	"path"
+	"slices"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -110,6 +111,13 @@ func managedDatabaseInstances(cp *c5c3v1alpha1.ControlPlane) []*databaseInstance
 		instance.consumers = append(instance.consumers, consumer)
 	}
 	return instances
+}
+
+// servesKeystone reports whether the Keystone of the ControlPlane is a consumer.
+func (i *databaseInstance) servesKeystone() bool {
+	return slices.ContainsFunc(i.consumers, func(consumer databaseConsumer) bool {
+		return consumer.service == keystoneServiceKey
+	})
 }
 
 // credentials returns what the OpenBao database engine issues against the

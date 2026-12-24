@@ -13,6 +13,7 @@ require (
 	github.com/c5c3/cobaltcore/operators/nova v0.0.0-00010101000000-000000000000
 	github.com/c5c3/cobaltcore/operators/ovn v0.0.0-00010101000000-000000000000
 	github.com/c5c3/cobaltcore/operators/placement v0.0.0-00010101000000-000000000000
+	github.com/cert-manager/cert-manager v1.21.3
 	github.com/external-secrets/external-secrets/apis v0.0.0-20261021124231-db95fe1c087b
 	github.com/go-logr/logr v1.4.4
 	github.com/k-orc/openstack-resource-controller/v3 v3.0.0-pre1
@@ -34,7 +35,6 @@ require (
 
 require (
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/cert-manager/cert-manager v1.21.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/distribution/reference v0.6.0 // indirect
