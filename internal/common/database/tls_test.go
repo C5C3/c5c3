@@ -447,6 +447,31 @@ func TestReconcileTLS_IssuesTheClientCertificate(t *testing.T) {
 	}))
 }
 
+// The children of a CR that names a target cluster run there, so its Certificate
+// does too, claimed by the ownership labels instead of an owner reference.
+func TestReconcileTLS_IssuesTheClientCertificateOnTheTargetCluster(t *testing.T) {
+	g := NewWithT(t)
+	owner := tlsOwner()
+	local := fake.NewClientBuilder().WithScheme(tlsScheme()).WithObjects(owner).Build()
+	target := mctestutil.TargetFake(fake.NewClientBuilder().WithScheme(tlsScheme()).
+		WithObjects(mariaDB(withClientIssuer), tlsSecret(resolveMariaDB+"-ca-bundle", "ca.crt")), CertificateGVK)
+	var (
+		conds  []metav1.Condition
+		status *commonv1.DatabaseTLSStatus
+	)
+	res, err := ReconcileTLS(context.Background(),
+		tlsParams(mctestutil.RemoteChildren(t, local, target), owner, &conds, tlsBlock(managedSpec(), &status)))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.RequeueAfter).To(Equal(tlsRequeue))
+
+	key := client.ObjectKey{Namespace: resolveNS, Name: tlsCertName}
+	cert := &certmanagerv1.Certificate{}
+	g.Expect(target.Get(context.Background(), key, cert)).To(Succeed())
+	g.Expect(cert.OwnerReferences).To(BeEmpty())
+	g.Expect(cert.Labels).To(HaveKeyWithValue(multicluster.OwnerNameLabel, tlsOwnerName))
+	g.Expect(apierrors.IsNotFound(local.Get(context.Background(), key, &certmanagerv1.Certificate{}))).To(BeTrue())
+}
+
 // One condition covers every block of a CR. It names the first block that is
 // not ready, while a block that is ready gets its status.
 func TestReconcileTLS_SeveralBlocks(t *testing.T) {
@@ -588,6 +613,13 @@ func TestReconcileTLS_DeletesTheIssuedCertificate(t *testing.T) {
 		_, err = run(g, mctestutil.RemoteChildren(t, local(), target), false, hostSpec(nil))
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(exists(g, target)).To(BeFalse())
+	})
+	t.Run("skipped on a target cluster without the kind", func(t *testing.T) {
+		g := NewWithT(t)
+		target := mctestutil.TargetFake(fake.NewClientBuilder().WithScheme(tlsScheme()).WithObjects(issuedCertificate(tlsOwner())))
+		_, err := run(g, mctestutil.RemoteChildren(t, local(), target), true, hostSpec(nil))
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(exists(g, target)).To(BeTrue(), "a delete would fail with no matches for kind Certificate")
 	})
 	t.Run("a failed delete is reported and returned", func(t *testing.T) {
 		g := NewWithT(t)

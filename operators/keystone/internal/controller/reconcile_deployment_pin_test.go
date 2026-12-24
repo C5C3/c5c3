@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -1073,6 +1074,7 @@ func TestPinKeystoneDeployment(t *testing.T) {
 					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
 					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
+				ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 				return ks
 			},
 			configMapName:     "test-keystone-config",

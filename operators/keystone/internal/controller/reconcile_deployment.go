@@ -37,7 +37,7 @@ import (
 // Every pod-spec builder that needs database access uses this helper to avoid
 // string duplication; it delegates to the shared database.ConnectionEnvVar.
 func buildDBConnectionEnvVar(keystone *keystonev1alpha1.Keystone) corev1.EnvVar {
-	return database.ConnectionEnvVar(keystone.Name, database.DeclaredTLS(&keystone.Spec.Database))
+	return database.ConnectionEnvVar(keystone.Name, keystone.Status.DatabaseTLS)
 }
 
 // errorTrackingEnv returns the error tracking variables of a container that
@@ -400,10 +400,7 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 	if keystone.Spec.ErrorTracking != nil {
 		untrackProbes(&deploy.Spec.Template.Spec.Containers[0])
 	}
-	// project the db-tls client keypair into the API pod when DB
-	// TLS is enabled; the gate is centralised in dbTLSEnabled so deployment
-	// and job builders decide identically.
-	if dbTLSEnabled(keystone) {
+	if keystone.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := dbTLSVolumeAndMount(keystone)
 		deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes, tlsVol)
 		deploy.Spec.Template.Spec.Containers[0].VolumeMounts = append(

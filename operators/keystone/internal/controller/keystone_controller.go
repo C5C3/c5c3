@@ -42,6 +42,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
@@ -332,11 +333,10 @@ type KeystoneReconciler struct {
 	// read it: the local Certificate watch leg, which setupWithOptions
 	// skips when false, and commonmulticluster.ChildrenServeKind, which
 	// answers with it for local children while probing the target cluster's
-	// RESTMapper for remote ones. deleteManagedDBClientCertificate takes
-	// that verdict and skips the disable-path Certificate delete where no
-	// Certificate can exist, so the default no-TLS configuration never
-	// errors with "no matches for kind Certificate" on a cluster without
-	// cert-manager (issue #475).
+	// RESTMapper for remote ones. database.ReconcileTLS takes that verdict and
+	// skips the delete of an unneeded client Certificate where none can exist,
+	// so a Keystone that needs no certificate never errors with "no matches for
+	// kind Certificate" on a cluster without cert-manager (issue #475).
 	certManagerAvailable bool
 
 	// MaxConcurrentReconciles bounds how many Keystone CRs reconcile
@@ -384,15 +384,6 @@ var httpRouteGVK = schema.GroupVersionKind{
 	Kind:    "HTTPRoute",
 }
 
-// certificateGVK identifies the cert-manager Certificate kind the operator
-// owns when cert-manager is installed. Availability is probed at setup time
-// via the shared gateway.IsGVKAvailable RESTMapper probe (issue #475).
-var certificateGVK = schema.GroupVersionKind{
-	Group:   certmanagerv1.SchemeGroupVersion.Group,
-	Version: certmanagerv1.SchemeGroupVersion.Version,
-	Kind:    "Certificate",
-}
-
 // KeystoneRemoteChildKinds are the kinds a Keystone CR projects into the
 // namespace of the target cluster it names, and the kinds
 // reconcileDeleteRemoteChildren sweeps by ownership label when that CR is
@@ -419,7 +410,7 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
-	certificateGVK,
+	database.CertificateGVK,
 	esov1alpha1.SchemeGroupVersion.WithKind("PushSecret"),
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
@@ -460,10 +451,10 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 // Required to read status.serverList of the Memcached spec.cache.clusterRef
 // names (an uncached Get) and to re-render keystone.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
-// Required so the operator can issue the per-Keystone database client
-// Certificate (Spec.Database.TLS) and have cert-manager rotate the keypair
-// Secret consumed by the Keystone workloads.
-// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_databasetls.go:146 (reconcileDatabaseTLS) to create and update certificates.
+// Required so the operator can issue the client Certificate Keystone presents
+// to a MariaDB that names a client issuer, and delete it when the connection no
+// longer needs it.
+// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_databasetls.go:31 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // The operator only reads ExternalSecrets, to attribute a missing or unsynced
 // Secret (secrets.WaitForExternalSecret); it creates, changes and deletes none.
@@ -582,11 +573,11 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 			res, trust, err = r.reconcileSecrets(ctx, children, keystone)
 			return res, err
 		}},
-		// reconcileDatabaseTLS provisions the client certificate Keystone
-		// presents to MariaDB/MaxScale for mutual TLS. It runs after Secrets (the
-		// CA/client-cert material referenced by spec.database.tls must be synced
-		// first) and before DBConnectionSecret (which appends the ssl_* DSN
-		// parameters pointing at the issued client keypair).
+		// reconcileDatabaseTLS resolves how Keystone connects to its database
+		// into status.databaseTLS and issues the client certificate. It runs
+		// after Secrets and before DBConnectionSecret, the first step that
+		// renders from that status; a database that is not ready for the
+		// connection stops the pipeline here.
 		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDatabaseTLS(ctx, children, keystone)
 		}},
@@ -1088,12 +1079,12 @@ func (r *KeystoneReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcont
 		setupLog.Info("Memcached CRD not installed; Memcached watch disabled, managed caches render the Service name")
 	}
 
-	// Detect cert-manager so the operator can Owns(Certificate) — surfacing
-	// later DB-client Certificate issuance failures in DatabaseTLSReady — and
-	// so reconcileDatabaseTLS knows whether a managed Certificate can exist on
-	// the TLS-disable path. spec.database.tls is optional, so the operator must
-	// run on clusters without cert-manager (issue #475).
-	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), certificateGVK)
+	// Detect cert-manager so the operator can Owns(Certificate), which reports
+	// a later issuance failure in DatabaseTLSReady, and so reconcileDatabaseTLS
+	// knows whether a client Certificate can exist. Only a MariaDB that names a
+	// client issuer needs one, so the operator must run on clusters without
+	// cert-manager (issue #475).
+	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
 	}

@@ -770,6 +770,7 @@ func TestBuildBootstrapJob_DBTLSDisabledExplicit_NoDBTLSVolume(t *testing.T) {
 		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
 
@@ -792,6 +793,7 @@ func TestBuildBootstrapJob_DBTLSEnabled_MountsClientSecret(t *testing.T) {
 		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
 
@@ -827,6 +829,7 @@ func TestBuildBootstrapJob_DBTLSEnabled_BrownfieldUsesUserSuppliedSecretNames(t 
 		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
 		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	job := buildBootstrapJob(ks, "keystone-config-abc123", "", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
 
@@ -1439,6 +1442,7 @@ func TestBuildAdminPasswordJob_Shape(t *testing.T) {
 			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
 			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 		}
+		ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 		j := buildAdminPasswordJob(ks, "keystone-config-abc123", "test-keystone-domains", "test-keystone-fernet-keys", bootstrapAdminPasswordHash())
 		mounts := j.Spec.Template.Spec.Containers[0].VolumeMounts
 		g.Expect(findVolumeMountByName(mounts, "db-tls")).NotTo(BeNil())

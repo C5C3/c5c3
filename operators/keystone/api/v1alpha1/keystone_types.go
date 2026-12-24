@@ -116,8 +116,8 @@ type KeystoneSpec struct {
 	// case is already rejected by the leaf +kubebuilder:validation:Enum marker
 	// on DatabaseTLSSpec.Mode (disabled;prefer;require;verify-ca;verify-full).
 	// Adding a mode CEL here would be redundant with that schema-level enum and
-	// risks drifting from it. TLS is enabled exactly when mode is neither empty
-	// nor "disabled" (DatabaseTLSSpec.IsEnabled).
+	// risks drifting from it. The operator resolves the connection into
+	// status.databaseTLS.
 	//
 	// The clusterRef/host mutual-exclusivity rule lives on commonv1.DatabaseSpec
 	// itself, so it is inherited here without per-field duplication. The TLS
@@ -670,6 +670,12 @@ type KeystoneStatus struct {
 	// spec.adoption.
 	// +optional
 	AdoptedDatabaseRoute string `json:"adoptedDatabaseRoute,omitempty"`
+
+	// DatabaseTLS is the TLS the operator resolved for spec.database, from the
+	// MariaDB that clusterRef names or from the tls block of a host database.
+	// The connection string and every pod that connects follow it.
+	// +optional
+	DatabaseTLS *commonv1.DatabaseTLSStatus `json:"databaseTLS,omitempty"`
 
 	// InstalledImage is the spec.image reference whose db_sync last completed.
 	InstalledImage string `json:"installedImage,omitempty"`
