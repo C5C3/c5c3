@@ -171,14 +171,19 @@ type fakeOpenBao struct {
 	calls   []string
 	writes  []openbao.DatabaseRole
 	configs []openbao.Config
+	// connections maps the name of an engine connection to the CA it carries.
+	connections map[string]string
 	// dialErr fails the login; failOn fails the call of that name ("read",
-	// "write", "revoke", "delete") with err.
+	// "write", "read-connection", "write-connection", "revoke", "delete") with
+	// err.
 	dialErr error
 	failOn  string
 	err     error
 }
 
-func newFakeOpenBao() *fakeOpenBao { return &fakeOpenBao{roles: map[string]openbao.DatabaseRole{}} }
+func newFakeOpenBao() *fakeOpenBao {
+	return &fakeOpenBao{roles: map[string]openbao.DatabaseRole{}, connections: map[string]string{}}
+}
 
 func (f *fakeOpenBao) record(call string) {
 	f.mu.Lock()
@@ -238,6 +243,33 @@ func (f *fakeOpenBao) DeleteDatabaseRole(_ context.Context, mount, name string) 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.roles, name)
+	return nil
+}
+
+func (f *fakeOpenBao) ReadDatabaseConnection(
+	_ context.Context, mount, name string,
+) (*openbao.DatabaseConnection, bool, error) {
+	f.record("read-connection " + mount + " " + name)
+	if err := f.fails("read-connection"); err != nil {
+		return nil, false, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ca, ok := f.connections[name]
+	if !ok {
+		return nil, false, nil
+	}
+	return &openbao.DatabaseConnection{CACert: ca}, true, nil
+}
+
+func (f *fakeOpenBao) WriteDatabaseConnectionCA(_ context.Context, mount, name, caPEM string) error {
+	f.record("write-connection " + mount + " " + name)
+	if err := f.fails("write-connection"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.connections[name] = caPEM
 	return nil
 }
 
