@@ -940,7 +940,7 @@ field is unset:
 | `FernetKeysReady` | Fernet key Secret and CronJob created |
 | `CredentialKeysReady` | Credential key Secret and rotation CronJob exist (`spec.credentialKeys` tunes schedule and max active keys) |
 | `DatabaseReady` | `db_sync` Job completed successfully |
-| `DatabaseTLSReady` | Database TLS client certificate issued, or `NotRequired` when `spec.database.tls` is unset |
+| `DatabaseTLSReady` | The TLS of the MariaDB is known and the client certificate issued |
 | `PolicyValidReady` | `spec.policyOverrides` validated against `oslo.policy` |
 | `DeploymentReady` | Keystone API Deployment has available replicas |
 | `KeystoneAPIReady` | Keystone API is responding to `/v3` health probes |
