@@ -210,6 +210,53 @@ func TestControlPlaneSecretNameExtractor_IndexesTheHandedEndpointCASecret(t *tes
 	g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf("keystone-admin", "nova-remote-transport"))
 }
 
+// TestControlPlaneSecretNameExtractor_IndexesTheErrorTrackingDSNSecret covers the
+// DSN Secret the ControlPlane copies for a managed Keystone outside its namespace.
+// It is indexed once, also when another reference names the same Secret, and not at
+// all while nothing is copied.
+func TestControlPlaneSecretNameExtractor_IndexesTheErrorTrackingDSNSecret(t *testing.T) {
+	ownDSN := func(name string) *c5c3v1alpha1.ServiceErrorTrackingSpec {
+		return &c5c3v1alpha1.ServiceErrorTrackingSpec{DSNSecretRef: &commonv1.SecretRefSpec{Name: name}}
+	}
+	for _, tc := range []struct {
+		name       string
+		external   bool
+		namespaced bool
+		noShared   bool
+		override   *c5c3v1alpha1.ServiceErrorTrackingSpec
+		want       []string
+	}{
+		{name: "the shared Secret", namespaced: true, want: []string{"keystone-admin", "sentry-dsn"}},
+		{name: "the override's Secret", namespaced: true, override: ownDSN("identity-dsn"), want: []string{"keystone-admin", "identity-dsn"}},
+		{name: "a name another reference uses", namespaced: true, override: ownDSN("keystone-admin"), want: []string{"keystone-admin"}},
+		{name: "a co-located Keystone", override: ownDSN("identity-dsn"), want: []string{"keystone-admin"}},
+		{name: "an External Keystone", external: true, namespaced: true, want: []string{"keystone-admin"}},
+		{
+			name: "enabled: false", namespaced: true,
+			override: &c5c3v1alpha1.ServiceErrorTrackingSpec{Enabled: ptr.To(false)}, want: []string{"keystone-admin"},
+		},
+		{name: "without the blocks", namespaced: true, noShared: true, want: []string{"keystone-admin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := externalMapperControlPlane("cp", "default", "keystone-admin", "")
+			ks := cp.Spec.Services.Keystone
+			if !tc.external {
+				ks.Mode, ks.External = c5c3v1alpha1.KeystoneModeManaged, nil
+			}
+			if tc.namespaced {
+				ks.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{Name: "identity"}
+			}
+			if !tc.noShared {
+				cp.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}}
+			}
+			ks.ErrorTracking = tc.override
+
+			g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(tc.want))
+		})
+	}
+}
+
 // TestControlPlaneSecretNameExtractor_HypervisorOperatorCredentials pins the
 // rotation wake-up of the hypervisor operator's account: its consumer Secret is
 // indexed while spec.services.nova.hypervisorOperator is set and not without

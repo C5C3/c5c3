@@ -4222,6 +4222,30 @@ func TestSweepExternalNamespaceResidue_RemovesTheNeutronResidue(t *testing.T) {
 	expectPresent(t, c2, foreign)
 }
 
+// TestSweepExternalNamespaceResidue_RemovesTheErrorTrackingCopy covers the DSN copy
+// beside a Keystone in a namespace of the External lifecycle, which outlives the
+// ControlPlane. The copy goes whether or not the blocks are still set, and a
+// same-named Secret this ControlPlane never wrote is left alone.
+func TestSweepExternalNamespaceResidue_RemovesTheErrorTrackingCopy(t *testing.T) {
+	ctx := context.Background()
+	s := namespaceTeardownScheme(t)
+	cp := placeKeystone(keystoneControlPlane(), "")
+	cp.Spec.Services.Keystone.Namespace.Lifecycle = c5c3v1alpha1.ServiceNamespaceLifecycleExternal
+
+	delivered := deliveredDSNSecret(cp)
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, delivered).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+	r.sweepExternalNamespaceResidue(ctx, c, cp, "identity")
+	expectSwept(t, c, delivered)
+
+	foreign := deliveredDSNSecret(cp)
+	foreign.Labels = nil
+	c2 := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
+	r2 := &ControlPlaneReconciler{Client: c2, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+	r2.sweepExternalNamespaceResidue(ctx, c2, cp, "identity")
+	expectPresent(t, c2, foreign)
+}
+
 // TestSweepExternalNamespaceResidue_RemovesTheCinderResidue covers the External
 // lifecycle for the block-storage service, where the namespace survives the
 // ControlPlane so nothing cascades and every object has to be named: the

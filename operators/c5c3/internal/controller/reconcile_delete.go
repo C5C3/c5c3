@@ -1581,13 +1581,14 @@ func (r *ControlPlaneReconciler) deleteManagedNamespace(
 // nothing cascades and every object has to be named. The set is deterministic
 // (every name is derived from the ControlPlane), so nothing has to be discovered:
 // the backing services, the admin-password and Keystone DB-credential material, the
-// Jobs, the derived Secret and the takeover PushSecret of an adoption, the Glance,
-// Placement, Barbican, Neutron, Cinder, and Nova DB-credential material, the
-// Barbican secret store with the dedicated OpenBao ensemble behind it, the Nova
-// metadata shared secret, the bus delivery the network, block-storage and compute
-// services read, the endpoint CA bundle the Nova child reads, the trust bundle, and
-// the tenant-store trio. The copy of the internal CA is not in the set, because a
-// failure to delete it has to be seen (deleteCACopyOnTeardown).
+// error tracking DSN copy the Keystone child reads, the Jobs, the derived Secret and
+// the takeover PushSecret of an adoption, the Glance, Placement, Barbican, Neutron,
+// Cinder, and Nova DB-credential material, the Barbican secret store with the
+// dedicated OpenBao ensemble behind it, the Nova metadata shared secret, the bus
+// delivery the network, block-storage and compute services read, the endpoint CA
+// bundle the Nova child reads, the trust bundle, and the tenant-store trio. The copy
+// of the internal CA is not in the set, because a failure to delete it has to be
+// seen (deleteCACopyOnTeardown).
 //
 // The tenant-store trio goes LAST: the service children deleted before this ran
 // their own ESO cleanup through that store, and an ESO PushSecret cannot purge its
@@ -1648,6 +1649,7 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 				Name: dbCredentialServiceAccountName, Namespace: namespace,
 			}},
+			errorTrackingSecret(keystoneErrorTrackingTarget(cp)),
 		)
 		// What an adoption of that Keystone created beside it: the Jobs of its
 		// checks and of its database move, the derived connection Secret and the
