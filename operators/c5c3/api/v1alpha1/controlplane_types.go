@@ -4037,8 +4037,8 @@ type KeystoneAdoptionStatus struct {
 	Placement *KeystoneAdoptionPlacementStatus `json:"placement,omitempty"`
 
 	// AttachCheckedInputs is the digest of the inputs the last successful
-	// attach check ran with: the database spec, the resourceVersion of the
-	// database Secret, the cache servers and the Keystone image.
+	// attach check ran with: the database spec, the resourceVersions of the
+	// Secrets it names, the cache servers and the Keystone image.
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	AttachCheckedInputs string `json:"attachCheckedInputs,omitempty"`

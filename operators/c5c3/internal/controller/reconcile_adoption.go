@@ -48,6 +48,7 @@ import (
 const (
 	adoptionReasonNotAdopting           = "NotAdopting"
 	adoptionReasonAttachInputsMissing   = "AttachInputsMissing"
+	adoptionReasonWaitingForCABundle    = "WaitingForCABundle"
 	adoptionReasonAttachCheckInProgress = "AttachCheckInProgress"
 	adoptionReasonAttachCheckFailed     = "AttachCheckFailed"
 	adoptionReasonWaitingForKeystone    = "WaitingForKeystone"
@@ -64,6 +65,13 @@ const (
 	attachCacheCheckJobSuffix = "-attach-cache-check"
 	stopCheckJobSuffix        = "-stop-check"
 	adminTakeoverSuffix       = "-admin-takeover"
+)
+
+// The volume with the TLS files of the existing database, and the directory a Job of
+// the adoption mounts it at.
+const (
+	adoptionDBTLSVolume    = "db-tls"
+	adoptionDBTLSMountPath = "/etc/c5c3/db-tls/"
 )
 
 // adoptionCheckLabel marks the check Jobs of an adoption, the only Jobs the
@@ -413,14 +421,15 @@ func adoptionStatus(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneAdoptio
 //  1. The Fernet import Secret exists with at least one key, and the
 //     credential import Secret exists when one is named
 //     (AttachInputsMissing otherwise).
-//  2. The derived connection Secret <cp>-keystone-attach-db-connection is
-//     written from the database Secret (WaitingForDBCredentials while it is
-//     missing or lacks a key).
+//  2. The Secrets the tls block of the database names exist
+//     (WaitingForCABundle otherwise), and the derived connection Secret
+//     <cp>-keystone-attach-db-connection is written from the database Secret
+//     (WaitingForDBCredentials while it is missing or lacks a key).
 //  3. <cp>-keystone-attach-db-check runs keystone-manage db_sync --check and
 //     <cp>-keystone-attach-cache-check asks every cache server for its
 //     version, both in the Keystone image of spec.openStackRelease and keyed
-//     on attachCheckInputs, so a change of the database spec, the database
-//     Secret, the cache servers or the image runs them again.
+//     on attachCheckInputs, so a change of the database spec, the Secrets it
+//     names, the cache servers or the image runs them again.
 //  4. Both complete: True/AttachValidated at the current generation, the gate
 //     the validating webhook reads before it admits the switch to Managed.
 //
@@ -486,6 +495,15 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 	}
 
 	dbSpec := &cp.Spec.Infrastructure.Database
+	dbTLS := database.DeclaredTLS(dbSpec)
+	tlsVersions, missing, err := databaseTLSSecretVersions(ctx, site, "spec.infrastructure.database.tls", dbTLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if missing != "" {
+		setAdoptionCondition(cp, metav1.ConditionFalse, adoptionReasonWaitingForCABundle, missing)
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+	}
 	res, _, err := database.ReconcileConnectionSecret(ctx, database.ConnectionSecretFlowParams{
 		Client:        site.client,
 		Scheme:        r.Scheme,
@@ -495,7 +513,8 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 		InstanceName:  attachInstanceName(cp),
 		Namespace:     site.namespace,
 		Database:      dbSpec,
-		TLS:           database.DeclaredTLS(dbSpec),
+		TLS:           dbTLS,
+		TLSMountPath:  adoptionDBTLSMountPath,
 		Conditions:    &cp.Status.Conditions,
 		Generation:    cp.Generation,
 		ConditionType: conditionTypeAdoptionReady,
@@ -510,10 +529,10 @@ func (r *ControlPlaneReconciler) reconcileAttachCheck(ctx context.Context, cp *c
 		return ctrl.Result{}, fmt.Errorf("reading database Secret %s/%s: %w", site.namespace, dbSpec.SecretRef.Name, err)
 	}
 	image := withControlPlanePullPolicy(cp, keystoneImage(cp))
-	inputs := attachCheckInputs(dbSpec, dbSecret.ResourceVersion, cp.Spec.Infrastructure.Cache.Servers, image)
+	inputs := attachCheckInputs(dbSpec, append([]string{dbSecret.ResourceVersion}, tlsVersions...), cp.Spec.Infrastructure.Cache.Servers, image)
 
 	checks := []*batchv1.Job{
-		attachDBCheckJob(cp, image),
+		attachDBCheckJob(cp, image, dbTLS),
 		attachCacheCheckJob(cp, image),
 	}
 	var running []string
@@ -639,13 +658,53 @@ func readAdminPasswordCopy(ctx context.Context, c client.Client, cp *c5c3v1alpha
 	return password, true, nil
 }
 
+// databaseTLSSecretVersions reads the Secrets that tls, the resolved form of the
+// block at path, names at site. versions holds one entry per Secret and changes with
+// it. missing says which Secret or key a Job could not mount, and is empty once all
+// of them are there.
+func databaseTLSSecretVersions(ctx context.Context, site adoptionSite, path string, tls *commonv1.DatabaseTLSStatus,
+) (versions []string, missing string, err error) {
+	if !tls.IsEnabled() {
+		return nil, "", nil
+	}
+	if tls.CABundleSecretName == "" {
+		return nil, path + ".caBundleSecretRef names no Secret with the CA of the database", nil
+	}
+	for _, want := range []struct {
+		name string
+		keys []string
+	}{
+		{tls.CABundleSecretName, []string{database.TLSCAFileName}},
+		{tls.ClientCertSecretName, []string{database.TLSCertFileName, database.TLSKeyFileName}},
+	} {
+		if want.name == "" {
+			continue
+		}
+		secret := &corev1.Secret{}
+		switch err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: want.name}, secret); {
+		case apierrors.IsNotFound(err):
+			return nil, fmt.Sprintf("Secret %s/%s%s (%s) does not exist", site.namespace, want.name, site.onCluster(), path), nil
+		case err != nil:
+			return nil, "", fmt.Errorf("reading database TLS Secret %s/%s: %w", site.namespace, want.name, err)
+		}
+		for _, key := range want.keys {
+			if len(secret.Data[key]) == 0 {
+				return nil, fmt.Sprintf("Secret %s/%s%s (%s) lacks the key %q",
+					site.namespace, want.name, site.onCluster(), path, key), nil
+			}
+		}
+		versions = append(versions, secret.ResourceVersion)
+	}
+	return versions, "", nil
+}
+
 // attachCheckInputs returns the re-run key of both attach-check Jobs: a
-// SHA-256 digest over the database spec, the resourceVersion of the database
-// Secret, the cache servers and the image. A changed host, a rotated database
-// password or a moved cache server therefore runs both checks again.
-func attachCheckInputs(db *commonv1.DatabaseSpec, secretResourceVersion string, cacheServers []string, image commonv1.ImageSpec) string {
+// SHA-256 digest over the database spec, the resourceVersions of the Secrets it
+// names, the cache servers and the image. A changed host, a rotated database
+// password, another CA or a moved cache server therefore runs both checks again.
+func attachCheckInputs(db *commonv1.DatabaseSpec, secretVersions, cacheServers []string, image commonv1.ImageSpec) string {
 	dbJSON, _ := json.Marshal(db) // a struct of plain fields; Marshal cannot fail
-	return checkInputsDigest(string(dbJSON), secretResourceVersion, strings.Join(cacheServers, ","), image.Reference())
+	return checkInputsDigest(string(dbJSON), strings.Join(secretVersions, ","), strings.Join(cacheServers, ","), image.Reference())
 }
 
 // checkInputsDigest returns the hex SHA-256 digest over parts, each followed
@@ -751,15 +810,23 @@ func (r *ControlPlaneReconciler) replaceUnlabelledCheckJob(ctx context.Context, 
 // attachDBCheckJob builds <cp>-keystone-attach-db-check: keystone-manage
 // db_sync --check against the derived connection Secret. It exits 0 only for
 // a database that is reachable, accepts the credentials and sits at the schema
-// head of the image's release. Its pod carries the keepalive sysctls of a pod
-// with a database connection; the cache and stop checks open none and carry
-// no sysctls.
-func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batchv1.Job {
+// head of the image's release. With an enabled tls the pod mounts the files the
+// connection string names, readable through the fsGroup every database Job of the
+// services has. The pod carries the keepalive sysctls of a pod with a database
+// connection; the cache and stop checks open none and carry no sysctls.
+func attachDBCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec, tls *commonv1.DatabaseTLSStatus) *batchv1.Job {
 	j := adoptionCheckJob(cp, attachDBCheckJobName(cp), image.Reference(), image.EffectivePullPolicy(),
 		attachCheckBackoffLimit,
 		[]string{"keystone-manage", "db_sync", "--check"},
-		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp), database.DeclaredTLS(&cp.Spec.Infrastructure.Database))})
-	database.ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
+		[]corev1.EnvVar{database.ConnectionEnvVar(attachInstanceName(cp), tls)})
+	pod := &j.Spec.Template.Spec
+	if tls.IsEnabled() {
+		volume, mount := database.TLSVolumeAndMount(adoptionDBTLSVolume, adoptionDBTLSMountPath, tls)
+		pod.Volumes = append(pod.Volumes, volume)
+		pod.Containers[0].VolumeMounts = append(pod.Containers[0].VolumeMounts, mount)
+		pod.SecurityContext = &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)}
+	}
+	database.ApplyKeepaliveSysctls(pod)
 	return j
 }
 
@@ -787,7 +854,8 @@ func stopCheckJob(cp *c5c3v1alpha1.ControlPlane, image commonv1.ImageSpec) *batc
 // adoptionCheckJob builds a check Job of the adoption in the namespace
 // services.keystone places the Keystone in: one container in image, pulled with
 // pullPolicy, under the restricted security context, no service account token,
-// and an emptyDir at /tmp as the only writable path and the only volume. The
+// and an emptyDir at /tmp as the only writable path and the only volume. A Job
+// that connects to a database adds the TLS files to it. The
 // attach and stop checks run in the Keystone image, the Jobs of a database move
 // in the image of the target MariaDB. It carries adoptionCheckLabel, the label
 // the operator's Job cache selects on, and no TTL; the reconciler deletes it.

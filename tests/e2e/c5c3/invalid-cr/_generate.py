@@ -3985,34 +3985,6 @@ FIXTURES: tuple[Fixture, ...] = (
         ),
         infrastructure=MANAGED_INFRA,
     ),
-    Fixture(
-        filename="195-adoption-database-tls.yaml",
-        comment=(
-            "spec.infrastructure.database.tls beside an External-mode adoption is rejected\n"
-            "by the webhook: the attach check connects with the DSN alone and mounts no TLS\n"
-            "material."
-        ),
-        name="cp-adoption-database-tls",
-        keystone=ADOPTING_EXTERNAL_KEYSTONE,
-        infrastructure=(
-            "  infrastructure:\n"
-            "    database:\n"
-            "      host: db.example.com\n"
-            "      database: openstack\n"
-            "      secretRef:\n"
-            "        name: db-creds\n"
-            "      tls:\n"
-            "        mode: require\n"
-            "        caBundleSecretRef:\n"
-            "          name: db-ca\n"
-            "        clientCertSecretRef:\n"
-            "          name: db-client\n"
-            "    cache:\n"
-            "      backend: dogpile.cache.pymemcache\n"
-            "      servers:\n"
-            "      - mc:11211\n"
-        ),
-    ),
     # --- transition wave J: the gated External to Managed flip
     #     (Test: c5c3-invalid-cr-adoption-flip) ---
     Fixture(

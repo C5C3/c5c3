@@ -1761,16 +1761,6 @@ spec:
             (contains($error, 'services.keystone.external.caBundleSecretRef cannot be combined with services.keystone.adoption')): true
             (contains($error, 'admission webhook')): false
             (contains($error, 'vcontrolplane.kb.io')): false
-  # spec.infrastructure.database.tls beside an External-mode adoption must be
-  # rejected (webhook, cross-field).
-  - try:
-    - apply:
-        file: 195-adoption-database-tls.yaml
-        expect:
-        - check:
-            ($error != null): true
-            (contains($error, 'spec.infrastructure.database.tls')): true
-            (contains($error, 'the attach check connects with the DSN alone')): true
   # ── Database move (services.keystone.adoption.databaseMove, #1950) ─────
   # A database move in External mode must be rejected (webhook).
   - try:
