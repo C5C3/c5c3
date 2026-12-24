@@ -8,6 +8,7 @@ import (
 	"context"
 	"testing"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -72,6 +73,7 @@ func testScheme() *runtime.Scheme {
 	_ = esov1.SchemeBuilder.AddToScheme(s)
 	_ = gatewayv1.Install(s)
 	_ = mariadbv1alpha1.AddToScheme(s)
+	_ = certmanagerv1.AddToScheme(s)
 	_ = vpav1.AddToScheme(s)
 	return s
 }
@@ -161,6 +163,7 @@ func validNeutron() *neutronv1alpha1.Neutron {
 			},
 			Logging: &neutronv1alpha1.LoggingSpec{Format: "text", Level: "INFO", Debug: ptr.To(false)},
 		},
+		Status: neutronv1alpha1.NeutronStatus{DatabaseTLS: &commonv1.DatabaseTLSStatus{Mode: "disabled"}},
 	}
 }
 
