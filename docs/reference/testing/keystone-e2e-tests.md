@@ -134,7 +134,7 @@ Deployment rollout, bootstrap Job).
 | basic-deployment-2026-2 | `keystone-basic-2026-2` | Happy-path deployment pinned to the 2026.2 release image |
 | configmap-no-secrets | `keystone-cc0080` | No secrets leak into the ConfigMap: placeholder URL in `keystone.conf`, real DSN only in the derived `<name>-db-connection` Secret |
 | credential-rotation | `keystone-credential` | Credential-key CronJob schedule, manual rotation changes Secret data, the manual Job's `credential-rotate` log holds `Credential keys staging Secret updated successfully` and no `key_repository is world readable`, `credential_migrate` step, a refused staging PATCH retried without a second rotation while a credential stored before it keeps its blob; after the rotation the keystone-operator release exports the `keystone_operator_key_rotation_age_seconds{key_type="credential"}` sample |
-| database-tls | `keystone-dbtls` | `spec.database.tls` up to `verify-full`: `DatabaseTLSReady=True`, cert-manager client cert, encrypted MariaDB connection; a manual Job from each of `keystone-dbtls-trust-flush` and `keystone-dbtls-credential-rotate` completes over TLS, and the rotation's log holds `Credential keys staging Secret updated successfully` |
+| [database-tls](#database-tls) | `keystone-dbtls`, `keystone-dbtls-clear` | A CR without a `tls` block takes mode, CA and client certificate from the MariaDB; every enabled mode opens an encrypted connection; the server refuses clear text; a CR on a MariaDB without TLS stops at `DatabaseServesNoTLS` until it says `mode: disabled`; a manual Job from each of `keystone-dbtls-trust-flush` and `keystone-dbtls-credential-rotate` completes over TLS, and the rotation's log holds `Credential keys staging Secret updated successfully` |
 | [db-expand-failure](#db-expand-failure) | `keystone-db-expand-failure` | A 2026.1 → 2026.2 upgrade whose expand Job is OOM-killed until `BackoffLimitExceeded`: `DatabaseReady=False/ExpandFailed` naming the failed Job while `upgradePhase` stays `Expanding`, a Warning `ExpandFailed` event, the `keystone_operator_db_sync_total{result="failed"}` sample, and the Deployment still on 2026.1 |
 | env-key-material | — (operator-level) | The keystone-operator pod in `keystone-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container on the `keystone:2026.1` image by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no variable named like key material and no value such as a PEM block; a finding names the variable, never its value |
 | [error-tracking](#error-tracking) | `keystone-error-tracking` | `spec.errorTracking` against a GlitchTip of the suite: `WaitingForErrorTrackingDSN` until the DSN Secret exists, then Ready; an error of an API pod is stored with the environment of the CR, one of an ignored logger is not, and the exception that ends a trust-flush Job is |
@@ -440,13 +440,15 @@ contains the custom filter name in the pipeline definition and the filter factor
 **Purpose:** Validates brownfield database support with an explicit `database.host`
 without `clusterRef`. Verifies no MariaDB CRs (Database, User, Grant) are created, the
 generated `keystone.conf` connection string contains the explicit host, and the
-reconciliation completes to Ready=True.
+reconciliation completes to Ready=True. The CR names the CA in
+`database.tls.caBundleSecretRef`, because `openstack-db` refuses clear text and the
+operator derives nothing for a `host`.
 
 **Steps:**
 
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
-| 1 | Apply Keystone CR with brownfield database | `apply` | Applies `00-keystone-cr.yaml` — Keystone CR `keystone-brownfield` with `database.host` and `database.port` (no `clusterRef`) |
+| 1 | Apply Keystone CR with brownfield database | `apply` | Applies `00-keystone-cr.yaml` — Keystone CR `keystone-brownfield` with `database.host`, `database.port` and `database.tls` (`verify-full`, CA Secret `openstack-db-ca-bundle`; no `clusterRef`) |
 | 2 | Assert no MariaDB CRs created | `error` | 3 error assertions verifying NotFound for: Database `keystone-brownfield`, User `keystone-brownfield`, Grant `keystone-brownfield` |
 | 3 | Wait for Ready=True | `assert` (5m) | Ready=True with reason AllReady |
 | 4 | Verify keystone.conf connection | `script` | Gets ConfigMap matching `keystone-brownfield-config-*`, verifies `keystone.conf` `[database]` section contains `openstack-db.openstack.svc.cluster.local` |
@@ -480,13 +482,39 @@ the shared `openstack-memcached` would answer its auth with another suite's
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
 | 1 | `db-secret` | `script` (30s) | Creates Secret `keystone-galera-route-db` with `username` and a password generated at run time, so none sits in Git. The step's cleanup deletes it |
-| 2 | `galera` | `apply` + `assert` (10m) + `assert` | Applies `00-mariadb.yaml`, MariaDB `galera-route-db` (3 replicas, `galera.enabled: true`, 512Mi storage, generated root password, 1Gi memory request and limit, no TLS, no `maxScaleRef`). Asserts `Ready=True` within 10 minutes and that Service `galera-route-db-primary` exists |
+| 2 | `galera` | `apply` + `assert` (10m) + `assert` | Applies `00-mariadb.yaml`, MariaDB `galera-route-db` (3 replicas, `galera.enabled: true`, 512Mi storage, generated root password, 1Gi memory request and limit, no `spec.tls`, no `maxScaleRef`), which serves TLS with certificates of the mariadb-operator. Asserts `Ready=True` within 10 minutes and that Service `galera-route-db-primary` exists |
 | 3 | `keystone` | `apply` + `assert` | Applies `02-keystone-cr.yaml`, the `basic-deployment` CR as `keystone-galera-route` on `galera-route-db` in Static mode. Asserts `Ready=True` with reason `AllReady` |
-| 4 | `connection-names-primary` | `script` (60s) | The `connection` key of Secret `keystone-galera-route-db-connection` contains `@galera-route-db-primary.openstack.svc:3306/` |
-| 5 | `one-writer-and-switch` | `script` (14m) | A password auth as `admin` against `http://localhost:5000/v3/auth/tokens` from an API pod returns 201. `information_schema.processlist`, read as root in each member, shows connections of user `keystone-galera-route` on the member `status.currentPrimary` names and none on the others. The script patches `spec.galera.primary.podIndex` to the next index, waits up to 180 s for `status.currentPrimary` to follow, and deletes the former primary's pod, which closes the connections it still pools. Within 120 s the auth returns 201 and the connections sit on the new primary only. After the recreated pod and the MariaDB are `Ready` again the check holds for all three members, the `connection` value is byte-identical and the Deployment's `metadata.generation` is unchanged |
+| 4 | `connection-names-primary` | `script` (60s) | The `connection-tls` key of Secret `keystone-galera-route-db-connection` contains `@galera-route-db-primary.openstack.svc:3306/`. Keystone verifies the certificate against that name |
+| 5 | `one-writer-and-switch` | `script` (14m) | A password auth as `admin` against `http://localhost:5000/v3/auth/tokens` from an API pod returns 201. `information_schema.processlist`, read as root in each member, shows connections of user `keystone-galera-route` on the member `status.currentPrimary` names and none on the others. The script patches `spec.galera.primary.podIndex` to the next index, waits up to 180 s for `status.currentPrimary` to follow, and deletes the former primary's pod, which closes the connections it still pools. Within 120 s the auth returns 201 and the connections sit on the new primary only. After the recreated pod and the MariaDB are `Ready` again the check holds for all three members, the `connection-tls` value is byte-identical and the Deployment's `metadata.generation` is unchanged |
 | 6 | `teardown` | `delete` + `error` × 2, `script` (2m) | Deletes the Keystone first, because its finalizer needs the MariaDB to drop the Database, User and Grant CRs, then the MariaDB, and asserts both are gone. The script deletes the members' PVCs and the generated root password Secret, which the MariaDB does not own |
 
 **Fixtures:** `00-mariadb.yaml`, `02-keystone-cr.yaml`
+
+---
+
+### database-tls
+
+**File:** `tests/e2e/keystone/database-tls/chainsaw-test.yaml`
+
+**Purpose:** Validates how a Keystone connects to its MariaDB
+([Resolution](../keystone/keystone-crd.md#database-tls-resolution)). The shared
+`openstack-db` requires TLS with certificates from `openstack-db-ca-issuer`. The
+connections are opened in a probe pod that runs the Keystone image and mounts the
+files a pod of the CR mounts. The connection string reaches it over stdin.
+
+**Steps:**
+
+| # | Step Name | Type | Details |
+| --- | --- | --- | --- |
+| 1 | `derived-from-the-mariadb` | `apply` + `assert` × 2 | Applies `00-keystone-cr.yaml`, a CR `keystone-dbtls` without a `database.tls` block. Asserts `Ready=True/AllReady`, `DatabaseTLSReady=True/CertificateIssued` and the resolved `verify-full`, `openstack-db-ca-bundle` and `keystone-dbtls-db-client` in `status.databaseTLS`. The Certificate `keystone-dbtls-db-client` names the ClusterIssuer `openstack-db-ca-issuer` |
+| 2 | `connection-names-the-files` | `script` (60s) | The connection string names `ca.crt`, `tls.crt` and `tls.key` under `/etc/keystone/db-tls/` and carries no `ssl_verify_*` parameter |
+| 3 | `probe-pod` | `apply` + `assert` | Applies `01-probe-pod.yaml` and waits until the pod is `Ready` |
+| 4 | `one-connection-per-mode` | `script` (8m) | Patches the modes `prefer`, `require`, `verify-ca` and `verify-full` in turn. Each connection string opens a connection with a non-empty `Ssl_cipher`. On the IP address of the MariaDB pod, which the certificate does not carry, `verify-ca` connects and `verify-full` fails with `CERTIFICATE_VERIFY_FAILED`. The same login without TLS fails with error 3159 |
+| 5 | `cronjobs-over-tls` | `script` (5m) | Runs `keystone-dbtls-trust-flush` and `keystone-dbtls-credential-rotate` once from their CronJobs. Both Jobs complete, and the log of the rotation holds `Credential keys staging Secret updated successfully` |
+| 6 | `mariadb-without-tls` | `apply` + `assert` | Applies `02-clear-text-mariadb.yaml`, a MariaDB with `spec.tls.enabled: false`, and waits until it is `Ready` |
+| 7 | `keystone-without-tls` | `apply` + `assert` × 2 + `error` + `script` × 2 | The CR `keystone-dbtls-clear` on that MariaDB stops at `DatabaseTLSReady=False/DatabaseServesNoTLS` without a connection Secret. After a patch to `tls.mode: disabled` it reports `NotRequired`, its database Jobs succeed, and its connection string carries no `ssl_` parameter |
+
+**Fixtures:** `00-keystone-cr.yaml`, `01-probe-pod.yaml`, `02-clear-text-mariadb.yaml`, `03-clear-text-keystone-cr.yaml`
 
 ---
 
@@ -988,9 +1016,9 @@ that every Pod-creating reconciler call site uses the helper.
 
 | # | Step Name | Type | Details |
 | --- | --- | --- | --- |
-| 1 | Apply labelled namespace + ESO ExternalSecrets + policy CM, provision the per-tenant store | `apply` × 2 + `script` + 4× `assert` | Applies `00-namespace.yaml` — Namespace `keystone-pss-restricted-test` with **both** `pod-security.kubernetes.io/enforce=restricted` AND `pod-security.kubernetes.io/enforce-version=latest` labels, plus ExternalSecrets `keystone-admin` and `keystone-db` that authenticate through the namespace's own per-tenant `openbao-tenant-store` and read namespace-scoped paths (`bootstrap/keystone-pss-restricted-test/pss/admin`, `openstack/keystone/keystone-pss-restricted-test/pss/db`). Then applies `00-policy-cm.yaml` — ConfigMap `keystone-policy-source`, referenced by the CR's `policyOverrides.configMapRef` so `reconcilePolicyValidation` builds the policy-validation Job (without it the reconciler short-circuits and that Pod is never admitted). A `script` then provisions the per-tenant store via `setup-eso-tenant.sh` and seeds those two paths by copying the shared admin/db values (#606, so the `keystone` user password still matches `brownfield-database`). Asserts the PSS labels are present so a typo would surface here, before any Pod is created, asserts each ExternalSecret reaches `Ready=True` so an ESO sync regression fails here, not deeper in step 3, and asserts the policy ConfigMap exists. ESO is mandatory because `reconcileSecrets` gates SecretsReady on `WaitForExternalSecret` |
+| 1 | Apply labelled namespace + ESO ExternalSecrets + policy CM, provision the per-tenant store | `apply` × 2 + `script` + 4× `assert` | Applies `00-namespace.yaml` — Namespace `keystone-pss-restricted-test` with **both** `pod-security.kubernetes.io/enforce=restricted` AND `pod-security.kubernetes.io/enforce-version=latest` labels, plus ExternalSecrets `keystone-admin` and `keystone-db` that authenticate through the namespace's own per-tenant `openbao-tenant-store` and read namespace-scoped paths (`bootstrap/keystone-pss-restricted-test/pss/admin`, `openstack/keystone/keystone-pss-restricted-test/pss/db`). Then applies `00-policy-cm.yaml` — ConfigMap `keystone-policy-source`, referenced by the CR's `policyOverrides.configMapRef` so `reconcilePolicyValidation` builds the policy-validation Job (without it the reconciler short-circuits and that Pod is never admitted). A `script` then provisions the per-tenant store via `setup-eso-tenant.sh` and seeds those two paths by copying the shared admin/db values (#606, so the `keystone` user password still matches `brownfield-database`). Asserts the PSS labels are present so a typo would surface here, before any Pod is created, copies the CA of `openstack-db` into the namespace with `tests/e2e/lib/copy-database-ca.sh`, asserts each ExternalSecret reaches `Ready=True` so an ESO sync regression fails here, not deeper in step 3, and asserts the policy ConfigMap exists. ESO is mandatory because `reconcileSecrets` gates SecretsReady on `WaitForExternalSecret` |
 | 2 | Pre-create brownfield MariaDB Database/User/Grant | `apply` + 3× `assert` (5m) | Applies `00-brownfield-db-setup.yaml` — Database `keystone-pss-restricted-db` (database `keystone_pss_restricted`), User `keystone-pss-restricted-user` (manages canonical MariaDB user `keystone` against the existing `openstack/keystone-db` Secret), Grant `keystone-pss-restricted-grant` (ALL PRIVILEGES on `keystone_pss_restricted` to user `keystone`), all in the `openstack` namespace and all marked `cleanupPolicy: Skip` so deletion of the test's CRs does not strand a sibling brownfield test still managing the same MariaDB user. Asserts each MariaDB CR reaches `Ready=True`. The CRs live in `openstack` because `mariaDbRef` is a `LocalObjectReference` (same-namespace only) |
-| 3 | Apply Keystone CR; assert Ready=True/AllReady; no in-namespace MariaDB CRs | `apply` + `assert` (5m) + 3× `error` | Applies `01-keystone-cr.yaml` — Keystone CR `keystone-pss-restricted` in `keystone-pss-restricted-test` with brownfield database (`host=openstack-db.openstack.svc.cluster.local`, `port=3306`, `database=keystone_pss_restricted`, `secretRef=keystone-db`), brownfield cache (`servers=[openstack-memcached.openstack.svc:11211]`, `backend=dogpile.cache.pymemcache`), and `policyOverrides.configMapRef=keystone-policy-source` so the policy-validation Job is exercised under PSS=restricted. Asserts `Ready=True` with `reason=AllReady` within 5m; error-asserts no `Database`, `User`, or `Grant` CR named `keystone-pss-restricted` exists in the test namespace (brownfield-mode invariant — same as `brownfield-database`) |
+| 3 | Apply Keystone CR; assert Ready=True/AllReady; no in-namespace MariaDB CRs | `apply` + `assert` (5m) + 3× `error` | Applies `01-keystone-cr.yaml` — Keystone CR `keystone-pss-restricted` in `keystone-pss-restricted-test` with brownfield database (`host=openstack-db.openstack.svc.cluster.local`, `port=3306`, `database=keystone_pss_restricted`, `secretRef=keystone-db`, `tls` with mode `verify-full` and the CA Secret `openstack-db-ca-bundle`), brownfield cache (`servers=[openstack-memcached.openstack.svc:11211]`, `backend=dogpile.cache.pymemcache`), and `policyOverrides.configMapRef=keystone-policy-source` so the policy-validation Job is exercised under PSS=restricted. Asserts `Ready=True` with `reason=AllReady` within 5m; error-asserts no `Database`, `User`, or `Grant` CR named `keystone-pss-restricted` exists in the test namespace (brownfield-mode invariant — same as `brownfield-database`) |
 | 4 | Trigger manual fernet rotation Job | `script` (180s) | `kubectl create job keystone-pss-restricted-manual-rotate --from=cronjob/keystone-pss-restricted-fernet-rotate -n keystone-pss-restricted-test`, then `kubectl wait --for=condition=complete job/... --timeout=2m`, then asserts `status.succeeded > 0`. Reaching Ready=True alone does not exercise the rotation Pod (the CronJob's first scheduled run is at midnight Sunday); this step proves the rotation Pod also admits under restricted PSS |
 | 5 | Assert zero PSS-violation `FailedCreate` events | `script` | Captures `kubectl get events -n keystone-pss-restricted-test --field-selector reason=FailedCreate -o jsonpath='{range .items[*]}{.message}{"\n"}{end}'` and counts lines matching the literal `violates PodSecurity "restricted:latest"` via `grep -cF`. Match count must equal 0; on non-zero, the script prints the offending events and exits non-zero |
 
@@ -1201,7 +1229,8 @@ removes the staged OpenBao root token.
 - `database.clusterRef` and `cache.clusterRef` are `LocalObjectReference`s, so the
   three Keystones reach the shared `openstack-db` and `openstack-memcached`
   through `database.host` and `cache.servers`, and the schemas are created in
-  `openstack`. `cleanupPolicy: Skip` keeps the three users and schemas at
+  `openstack`. `tests/e2e/lib/copy-database-ca.sh` copies the CA of `openstack-db`
+  into each namespace, and each CR names it in `database.tls`. `cleanupPolicy: Skip` keeps the three users and schemas at
   cleanup, as in `pod-security-restricted`.
 - Each namespace connects as its own MariaDB user. A mariadb-operator `User`
   allows 10 connections by default, and the canonical `keystone` user that
@@ -1493,8 +1522,11 @@ tests/e2e/keystone/
 │   ├── 01-patch-suspend-credential.yaml Patch to suspend rotation
 │   └── 02-refuse-staging-patch.yaml    Admission policy that refuses the staging PATCH
 ├── database-tls/
-│   ├── chainsaw-test.yaml              Keystone ↔ MariaDB TLS (verify-full)
-│   └── 00-keystone-cr.yaml             Keystone CR with database.tls
+│   ├── chainsaw-test.yaml              TLS of the database connection
+│   ├── 00-keystone-cr.yaml             Keystone CR without a database.tls block
+│   ├── 01-probe-pod.yaml               Pod that opens connections with the CR's files
+│   ├── 02-clear-text-mariadb.yaml      MariaDB with TLS turned off
+│   └── 03-clear-text-keystone-cr.yaml  Keystone CR on that MariaDB
 ├── db-expand-failure/
 │   ├── chainsaw-test.yaml              Expand phase fails with ExpandFailed
 │   ├── 00-keystone-cr.yaml             Keystone CR at release 2026.1

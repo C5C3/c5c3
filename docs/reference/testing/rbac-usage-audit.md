@@ -263,6 +263,18 @@ its marker comment names. The four lease verbs `list`, `watch`, `patch` and
 No operator used a triple its role does not grant, apart from barbican's
 TokenRequest.
 
+Database TLS came after this audit and added two grants, which the tables do not
+list:
+
+| Operator | Kind | Verbs | Used by |
+| --- | --- | --- | --- |
+| glance, placement, barbican, neutron, cinder, nova | `cert-manager.io/certificates` | `get`, `list`, `watch`, `create`, `update`, `delete` | `reconcileDatabaseTLS`, for the client certificate of the service |
+| c5c3 | `pods` | `list` | `reconcileDatabaseTLS`, to read which CA each MariaDB pod runs with |
+
+The keystone-operator held the grant on certificates already. Its e2e suites now
+exercise `create`, because the MariaDB of the kind stack serves TLS. The marker
+comments of all seven operators name the call site of `update` and `delete`.
+
 ### keystone
 
 30832 events and 105 used triples. Of 49 unused verbs, 32 were removed and 17 kept, and every used triple had a grant.
@@ -285,7 +297,7 @@ TokenRequest.
 | `autoscaling.k8s.io/verticalpodautoscalers` | `update` | removed | `operators/keystone/internal/controller/keystone_controller.go:451` |
 | `batch/cronjobs` | `update` | removed | `operators/keystone/internal/controller/keystone_controller.go:421` |
 | `batch/jobs` | `update`, `patch` | removed | `operators/keystone/internal/controller/keystone_controller.go:420` |
-| `cert-manager.io/certificates` | `create`, `update` | kept | `operators/keystone/internal/controller/reconcile_databasetls.go:146` (`reconcileDatabaseTLS`) |
+| `cert-manager.io/certificates` | `create`, `update` | kept | `operators/keystone/internal/controller/reconcile_databasetls.go:31` (`reconcileDatabaseTLS`) |
 | `cert-manager.io/certificates` | `patch` | removed | `operators/keystone/internal/controller/keystone_controller.go:430` |
 | `external-secrets.io/externalsecrets` | `create`, `update`, `patch` | removed | `operators/keystone/internal/controller/keystone_controller.go:433` |
 | `external-secrets.io/pushsecrets` | `update` | kept | `operators/keystone/internal/controller/reconcile_secrets.go:295` (`finalizeOpenBaoSecrets`) |

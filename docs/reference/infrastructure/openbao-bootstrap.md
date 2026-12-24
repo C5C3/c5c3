@@ -364,6 +364,13 @@ itself. A deployment onboarded before the order kind existed re-runs the script
 once before its first database order; until then the operator's role write is
 refused.
 
+The script writes no `tls_ca`. The c5c3-operator sets it on every connection to the
+MariaDB of a ControlPlane, from the CA bundle of that MariaDB, and OpenBao verifies
+the server with it from then on
+([reconcileDatabaseTLS](../c5c3/controlplane-reconciler.md#reconciledatabasetls)).
+A MariaDB that refuses clear text answers OpenBao only after that. A re-run of the
+script keeps the field.
+
 `default_ttl` (48h) and `max_ttl` (72h) are tunable via `DB_CREDS_DEFAULT_TTL`
 / `DB_CREDS_MAX_TTL`; `default_ttl` stays a full day above the operator's
 ExternalSecret refresh interval (24h), so the operator has a wide window to roll
@@ -1044,7 +1051,7 @@ is bootstrapped by `selfsigned-cluster-issuer` in
 cannot sign leaves for a separate trust chain, so the openbao trust domain owns
 its own CA (mirrors the `openstack-db-ca` precedent).
 
-The figure shows the OpenBao trust domain beside the other three.
+The figure shows the OpenBao trust domain beside the other four.
 
 ![Issuer chains as five trust domains. The ClusterIssuer selfsigned-cluster-issuer signs four CA certificates. Standalone database: openstack-db-ca signs the MariaDB and MaxScale certificates and one database client certificate per service resource, two for a Nova. OVN: openstack-ovn-ca signs the Northbound and Southbound server certificates, one shared client certificate and the relay certificate. OpenBao: openbao-ca signs the server certificate openbao-tls and every client certificate the listener requires, for the OpenBao pods, both ESO stores and the database credential generators. Lab only: libvirt-migration-ca signs one certificate per hypervisor node for libvirt and QEMU migration. The database of a ControlPlane has a CA in the namespace of the ControlPlane, which a self-signed issuer there signs. It signs the certificates of the MariaDB and one client certificate per service resource, two for a Nova, unless the ControlPlane names another issuer. A server accepts any client certificate of its own CA, so a certificate of one domain opens nothing in another.](../../diagrams/secrets-issuer-chains.svg)
 

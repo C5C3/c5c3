@@ -10,7 +10,8 @@
 <text x="530" y="198.2" font-size="20" font-weight="400" fill="#55606E">hands on the trust bundle</text>
 <rect x="240" y="242" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="278.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseTLS</text>
-<text x="530" y="277.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseTLSReady</text>
+<text x="530" y="264.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseTLSReady</text>
+<text x="530" y="290.2" font-size="20" font-weight="400" fill="#55606E">writes status.databaseTLS</text>
 <rect x="240" y="334" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="375" y="370.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBConnectionSecret</text>
 <text x="530" y="356.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
