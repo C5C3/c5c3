@@ -474,6 +474,7 @@ service webhook rejects the projected child, the ControlPlane reports
 | Free-form config (`extraConfig`) | `spec.extraConfig` | `spec.services.<svc>.extraConfig` (+ `spec.globalExtraConfig`) | [Free-form service configuration](#free-form-service-configuration) |
 | Scheduled admin-password rotation | `spec.passwordRotation` | standalone CR only | [Schedule Admin Password Rotation](./keystone/keystone-admin-password-scheduled-rotation.md) |
 | uWSGI tuning | `spec.uwsgi` | `spec.sizing.keystone.api.processes`, `.threads` (other uWSGI settings are standalone CR only) | [UWSGISpec](../reference/keystone/keystone-crd.md#uwsgispec) |
+| Error tracking | `spec.errorTracking` | `spec.errorTracking` (+ `spec.services.keystone.errorTracking`) | [ServiceErrorTrackingSpec](../reference/c5c3/controlplane-crd.md#serviceerrortrackingspec) |
 | Logging | `spec.logging` | standalone CR only | [LoggingSpec](../reference/keystone/keystone-crd.md#loggingspec) |
 | Trust flush | `spec.trustFlush` | standalone CR only | [TrustFlushSpec](../reference/keystone/keystone-crd.md#trustflushspec) |
 | Middleware | `spec.middleware` | standalone CR only | [MiddlewareSpec](../reference/keystone/keystone-crd.md#middlewarespec) |

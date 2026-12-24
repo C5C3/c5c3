@@ -1001,7 +1001,9 @@ backend, such as Sentry or GlitchTip. This is a pointer field
 (`*ErrorTrackingSpec`) on `KeystoneSpec`. Without it no container gets an
 error-tracking variable and nothing is sent.
 [Error tracking](../ci-cd/container-images.md#error-tracking) describes what the
-image sends and which errors it cannot report.
+image sends and which errors it cannot report. A Keystone that belongs to a
+ControlPlane gets this block from the ControlPlane, so set it
+[there](../c5c3/controlplane-crd.md#serviceerrortrackingspec).
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
