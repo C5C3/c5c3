@@ -378,11 +378,18 @@ spec:
 
           # Runs a throwaway pod in the namespace with the Keystone image's
           # pymysql. The script reads its secrets from stdin, so no password
-          # reaches the pod spec or the API server's audit log.
+          # reaches the pod spec or the API server's audit log. The MariaDB
+          # refuses clear text, so the script connects with ssl=tls, a context
+          # that verifies the server against the CA bundle of the namespace's
+          # MariaDB.
           mysql_pod() { # <namespace> <python script>
+            local ca
+            ca="$(kubectl get secret openstack-db-ca-bundle -n "$1" -o 'jsonpath={.data.ca\.crt}' | base64 -d)"
             kubectl run "mariadb-probe-$(date +%s%N)" --image=ghcr.io/c5c3/keystone:2026.1 \
-              --image-pull-policy=IfNotPresent --rm -i --quiet --restart=Never -n "$1" --command -- \
-              python3 -c "$2"
+              --image-pull-policy=IfNotPresent --env "DB_CA=${ca}" --rm -i --quiet --restart=Never -n "$1" --command -- \
+              python3 -c "import os, ssl
+          tls = ssl.create_default_context(cadata=os.environ['DB_CA'])
+          $2"
           }
           # Exits 0 iff the credential authenticates against the namespace's
           # MariaDB, 3 iff MariaDB denies it (ER_ACCESS_DENIED_ERROR 1045).
@@ -394,7 +401,7 @@ spec:
           user, password = sys.stdin.read().split('\n', 1)
           try:
               pymysql.connect(host='openstack-db.$1.svc', port=3306, user=user, password=password,
-                              connect_timeout=10).close()
+                              ssl=tls, connect_timeout=10).close()
           except pymysql.err.OperationalError as e:
               if e.args and e.args[0] == 1045:
                   sys.exit(3)
