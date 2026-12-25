@@ -4,28 +4,25 @@
 
 //go:build integration
 
-// Integration coverage for the real c5c3 SetupWithManager paths. The
-// ControlPlane full-chain integration test builds the reconciler inline
-// (bypassing SetupWithManager), and nothing exercises the CredentialRotation
-// or KeystoneService builders at all, so the twelve ControlPlane Owns
-// (including the unstructured Memcached/Certificate GVKs) and both its
-// Watches, the CredentialRotation builder, and the KeystoneService chain (ten
-// Owns plus the ControlPlane and consumer-Secret Watches) are never executed
-// by any test. This test wires the production SetupWithManager methods of all
-// four controllers (the KeystoneUser one too) onto an envtest-backed manager
-// and starts it, mirroring
-// the main.go wiring, so a regression that drops a watch or crashes the
-// manager on a missing kind fails here instead of only in a live cluster.
+// Integration coverage for the real c5c3 SetupWithManager paths. The full-chain
+// harness (setupControlPlaneEnvTest) registers the ControlPlane controller
+// through setupWithOptions with SkipNameValidation set. This file covers what the
+// harness does not: the real SetupWithManager methods of every controller, which
+// TestSetupWithManager_AllControllersStart registers on one envtest-backed
+// manager as main.go does, and the starts without optional CRDs. A regression
+// that crashes the manager on a missing kind fails here instead of only in a live
+// cluster. TestControlPlaneSetup_ProjectedChildStatusReEnqueues runs on the
+// harness.
 //
 // CONSTRAINT: exactly one test in this package binary may call these real
 // SetupWithManager methods. controller-runtime's global controller-name tracker
 // rejects a second controller named "controlplane" registered without
-// controller.Options{SkipNameValidation}. The inline harness
+// controller.Options{SkipNameValidation}. The harness
 // (setupControlPlaneEnvTest) sets SkipNameValidation precisely so it does not
 // contend with this test. The two TestBuildControlPlaneController_StartsWithout*
 // tests below likewise do not contend: they wire the controller through
 // buildControlPlaneController on a builder configured with SkipNameValidation —
-// the same escape the inline harness uses — instead of calling
+// the same escape the harness uses — instead of calling
 // SetupWithManager. TestKeystoneServiceSetup_WatchesConverge takes the same
 // escape through setupWithOptions.
 package controller
@@ -603,9 +600,7 @@ func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 
 // TestControlPlaneSetup_ProjectedChildStatusReEnqueues drives the two legs the
 // projected registration children ride, over the production ControlPlane chain
-// (buildControlPlaneController on a builder carrying SkipNameValidation, so it
-// does not contend with TestSetupWithManager_AllControllersStart for the
-// controller name).
+// setupControlPlaneEnvTest registers.
 //
 // Glance holds its projection until the KeystoneService child it projects reports
 // AccountReady, and the child's STATUS is the only thing that moves that gate. No
@@ -630,46 +625,7 @@ func TestKeystoneServiceSetup_WatchesConverge(t *testing.T) {
 func TestControlPlaneSetup_ProjectedChildStatusReEnqueues(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 
-	c, ctx, _ := testutil.SetupC5c3EnvTestWithController(
-		t,
-		c5c3v1alpha1.AddToScheme,
-		func(mgr ctrl.Manager) error {
-			// mgr.GetAPIReader() mirrors main.go: admission lookups read the API
-			// server directly, never a stale cache.
-			if err := (&c5c3v1alpha1.ControlPlaneWebhook{Client: mgr.GetAPIReader()}).SetupWebhookWithManager(mgr); err != nil {
-				return err
-			}
-			// The webhook manifests installed by envtest carry the KeystoneService
-			// and SizingProfile entries (failurePolicy=Fail), so their handlers must
-			// be served here too.
-			if err := (&c5c3v1alpha1.KeystoneServiceWebhook{}).SetupWebhookWithManager(mgr); err != nil {
-				return err
-			}
-			return (&c5c3v1alpha1.SizingProfileWebhook{Client: mgr.GetAPIReader()}).SetupWebhookWithManager(mgr)
-		},
-		func(mgr ctrl.Manager) error {
-			r := &ControlPlaneReconciler{
-				Client:   mgr.GetClient(),
-				Scheme:   mgr.GetScheme(),
-				Recorder: mgr.GetEventRecorderFor("controlplane-controller"),
-			}
-			if err := wireTestCertificateAuthority(t, mgr, r); err != nil {
-				return err
-			}
-			// A nil provider engages no target cluster, so every service stays on
-			// the management cluster and only the local legs are registered.
-			mcMgr, err := mcmanager.WithMultiCluster(mgr, nil)
-			if err != nil {
-				return err
-			}
-			b, err := r.buildControlPlaneController(mcMgr, mcbuilder.ControllerManagedBy(mcMgr).
-				WithOptions(controller.TypedOptions[mcreconcile.Request]{SkipNameValidation: ptr.To(true)}))
-			if err != nil {
-				return err
-			}
-			return b.WithClusterNotFoundWrapper(false).Complete(commonmulticluster.LocalReconciler(r))
-		},
-	)
+	c, ctx, _ := setupControlPlaneEnvTest(t)
 	ensureReadyClusterSecretStore(t, ctx, c)
 
 	t.Run("co-located child", func(t *testing.T) {
