@@ -36,6 +36,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
@@ -414,13 +415,15 @@ type pipelineState struct {
 	// serviceUserDigest is the SHA-256 of the service-user password and
 	// metadataSecretDigest the one of the metadata shared secret; apiDSNDigest and
 	// cellDSNDigest are the digests of the two assembled DSNs and transportDigest
-	// the one of the transport URL. The workload steps stamp them into
-	// pod-template annotations so a rotated credential rolls the pods.
+	// the one of the transport URL. errorTracking is the one of the DSN of
+	// spec.errorTracking, empty without the block. The workload steps stamp them
+	// into pod-template annotations so a rotated credential rolls the pods.
 	serviceUserDigest    string
 	metadataSecretDigest string
 	apiDSNDigest         string
 	cellDSNDigest        string
 	transportDigest      string
+	errorTracking        string
 	// transportURL is the assembled rabbit:// URL. The compute-config step writes
 	// it into the contract Secret a compute cluster reads its bus from.
 	transportURL string
@@ -449,7 +452,7 @@ func (s *pipelineState) configSettled(nova *novav1alpha1.Nova) bool {
 		conditions.AllTrue(nova.Status.Conditions, configConsumerConditionTypes...)
 }
 
-// digests bundles the five content digests and the trust bundle the workload
+// digests bundles the six content digests and the trust bundle the workload
 // steps stamp into their pod templates.
 func (s *pipelineState) digests() workloadDigests {
 	return workloadDigests{
@@ -458,6 +461,7 @@ func (s *pipelineState) digests() workloadDigests {
 		authToken:      s.serviceUserDigest,
 		transport:      s.transportDigest,
 		metadataSecret: s.metadataSecretDigest,
+		errorTracking:  s.errorTracking,
 		trust:          s.values.trustBundle,
 	}
 }
@@ -474,8 +478,9 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 	state *pipelineState,
 ) []commonreconcile.Step {
 	return []commonreconcile.Step{
-		// reconcileSecrets gates the store and the four (five on a verified bus)
-		// credential Secrets and reads the two values the later steps digest. The
+		// reconcileSecrets gates the store and the four credential Secrets (one more
+		// on a verified bus, and one more with spec.errorTracking) and reads the two
+		// values the later steps digest. The DSN is digested behind the gate. The
 		// digests are taken here rather than inside the sub-reconciler so the
 		// waiting and error paths leave them empty, which is what keeps a
 		// half-read pass from clearing a rollout annotation.
@@ -484,7 +489,14 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 			if err != nil || !res.IsZero() {
 				return res, err
 			}
+			// With spec.errorTracking, reconcileSecrets has just seen the Secret. When
+			// it is gone by now, the next pass stops there and names the reason.
+			errorTracking, err := errortracking.DSNHash(ctx, children, nova.Namespace, nova.Spec.ErrorTracking)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
 			state.values = values
+			state.errorTracking = errorTracking
 			state.serviceUserDigest = secrets.AdminPasswordDigest(values.serviceUserPassword)
 			state.metadataSecretDigest = secrets.AdminPasswordDigest(values.metadataSharedSecret)
 			return res, nil

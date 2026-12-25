@@ -22,6 +22,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
@@ -544,11 +545,13 @@ func checkImageReleaseMismatch(nova *novav1alpha1.Nova) (ctrl.Result, bool) {
 //     connections, one per section whose spec.extraConfig block sets no
 //     connection_parameters.
 //
+// With spec.errorTracking every role ends with its variables.
+//
 // The credentials are oslo.config OS_<GROUP>__<OPTION> overrides sourced from
 // Secrets, which is what keeps them out of the rendered config the pods mount;
 // the socket timeouts are plain values with no Secret behind them. The order is
-// fixed (bus, databases, passwords, role extras and, for the two HTTP roles,
-// socket timeouts) so a rebuilt pod template is byte-identical to the live one
+// fixed (bus, databases, passwords, role extras, for the two HTTP roles socket
+// timeouts, and error tracking) so a rebuilt pod template is byte-identical to the live one
 // and no workload rolls on a reordered slice.
 func novaWorkloadEnv(nova *novav1alpha1.Nova, role workloadRole) []corev1.EnvVar {
 	secretName := nova.Spec.ServiceUser.SecretRef.Name
@@ -585,7 +588,7 @@ func novaWorkloadEnv(nova *novav1alpha1.Nova, role workloadRole) []corev1.EnvVar
 		// The four non-HTTP roles read the whole config directory through
 		// --config-dir and have no paste pipeline to load.
 	}
-	return env
+	return append(env, errortracking.EnvVars(nova.Spec.ErrorTracking)...)
 }
 
 // novaSocketTimeoutEnvVars bounds both database connections of an HTTP front

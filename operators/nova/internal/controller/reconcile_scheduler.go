@@ -17,6 +17,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -140,6 +141,7 @@ func buildSchedulerDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	errortracking.UntrackExecProbes(nova.Spec.ErrorTracking, &deploy.Spec.Template.Spec.Containers[0])
 	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }
@@ -147,7 +149,9 @@ func buildSchedulerDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 // amqpReadinessProbe returns the readiness probe of the processes that serve no
 // HTTP port. nova-amqp-ready reports whether a process of this container holds a
 // socket established to the broker port; it needs no capability and no writable
-// filesystem.
+// filesystem. It is a Python program and inherits the container's environment, so
+// with spec.errorTracking the callers wrap it with
+// errortracking.UntrackExecProbes.
 func amqpReadinessProbe() *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{

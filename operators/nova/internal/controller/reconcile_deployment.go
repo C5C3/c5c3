@@ -79,6 +79,10 @@ const (
 	// pods read that secret, so only they carry the stamp.
 	// #nosec G101 -- annotation key naming a digest, not a credential.
 	metadataSecretHashAnnotation = "nova.c5c3.io/metadata-secret-hash"
+	// errorTrackingDSNHashAnnotation carries the SHA-256 of the DSN of
+	// spec.errorTracking. The container reads the DSN as SENTRY_DSN, so a new
+	// value reaches it only on a Pod restart. Absent without the block.
+	errorTrackingDSNHashAnnotation = "nova.c5c3.io/error-tracking-dsn-hash"
 	// installedReleaseAnnotation carries the release the schema is installed at.
 	// It is stamped on every process but the API: the metadata API, the
 	// scheduler, the conductor and the console proxy cache the RPC versions their
@@ -105,14 +109,16 @@ const conditionReasonProgressDeadlineExceeded = deployment.ReasonProgressDeadlin
 // into the pod templates so a rotated database credential, service-user
 // password, broker credential or metadata secret rolls the pods. Each is empty
 // on the requeue and error paths upstream, where no derived Secret was
-// materialised. trust is the bundle every container mounts, nil for a Nova that
-// names none; its hash is stamped like the digests.
+// materialised. errorTracking is the one of the DSN of spec.errorTracking, empty
+// without the block. trust is the bundle every container mounts, nil for a Nova
+// that names none; its hash is stamped like the digests.
 type workloadDigests struct {
 	apiDSN         string
 	cellDSN        string
 	authToken      string
 	transport      string
 	metadataSecret string
+	errorTracking  string
 	trust          *commontls.TrustBundle
 }
 
@@ -540,6 +546,9 @@ func novaPodAnnotations(digests workloadDigests) map[string]string {
 	}
 	if digests.transport != "" {
 		annotations[transportURLHashAnnotation] = digests.transport
+	}
+	if digests.errorTracking != "" {
+		annotations[errorTrackingDSNHashAnnotation] = digests.errorTracking
 	}
 	if len(annotations) == 0 {
 		annotations = nil

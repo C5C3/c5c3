@@ -15,6 +15,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -116,6 +117,7 @@ func buildConductorDeployment(nova *novav1alpha1.Nova, art configArtifacts,
 		},
 		Volumes: volumes,
 	})
+	errortracking.UntrackExecProbes(nova.Spec.ErrorTracking, &deploy.Spec.Template.Spec.Containers[0])
 	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }

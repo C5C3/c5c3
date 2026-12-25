@@ -47,7 +47,7 @@ describes that pattern in full. The table lists what each step does.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then on the two database credential Secrets, the service-user password, the metadata shared secret, and, on a TLS bus, the broker CA bundle; reads the three values the later steps need and digests two of them. A metadata shared secret whose key exists but is empty waits like a missing one: nova would verify instance signatures against an empty key; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then on the two database credential Secrets, the service-user password, the metadata shared secret, on a TLS bus the broker CA bundle, and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; reads the three values the later steps need and digests two of them and the DSN. A metadata shared secret whose key exists but is empty waits like a missing one: nova would verify instance signatures against an empty key; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecrets | Materializes both pymysql DSNs into `{name}-api-db-connection` and `{name}-db-connection` and digests each. The `nova_api` half runs first and returns on its own requeue, so a cell Secret is never derived while the `nova_api` credentials are missing | `SecretsReady` |
 | TransportURLSecret | Materializes the `rabbit://` URL into `{name}-transport-url`, digests it, and resolves the broker port the NetworkPolicy member opens and the two bus workloads probe. A brownfield URL without an explicit port or with an IPv6 literal host sets `SecretsReady` False with the reason `TransportURLRejected` before the derived Secret is written, so a restarting pod keeps the last accepted URL: nova expands the cell mapping's `{hostname}:{port}` template from it | `SecretsReady` |
 | Config | Renders `nova.conf` and the four role overlays (plus `logging.ini` under json logging) into an immutable content-addressed ConfigMap, and maintains the informational `ExtraConfigHealthy` condition. A section carrying a control character is not re-rendered: the step returns the artefacts the live API Deployment currently mounts, so the running pods keep their last-good config. Failures report through `SecretsReady` with the reason `ConfigError`. The step deletes no earlier revision; see [Config history](#config-history) | `SecretsReady` |
@@ -108,7 +108,7 @@ not depool a Nova whose API serves fine.
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMetadataSharedSecret`, `MetadataSharedSecretEmpty`, `WaitingForMessagingCA`, `WaitingForMessagingCredentials`, `TransportURLRejected`, `ConfigError`, `WaitingForTrustBundle` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForMetadataSharedSecret`, `MetadataSharedSecretEmpty`, `WaitingForMessagingCA`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `TransportURLRejected`, `ConfigError`, `WaitingForTrustBundle` |
 | `ComputeConfigReady` | `ComputeConfigPublished` | `ComputeConfigError`, `WaitingForRemoteTransportURL`, `WaitingForRemoteEndpointCA` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `ImageReleaseMismatch`, `DBSyncFailed`, `DBSyncInProgress`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
 | `ConductorReady` | `ConductorReady` | `WaitingForConductor`, `ProgressDeadlineExceeded` |
@@ -410,6 +410,25 @@ key `trust-bundle.crt`, which is how it reaches the pods of a
 [NovaCompute](./novacompute-crd.md#the-trust-bundle-of-a-pool). The contract
 Secret is hashed as a whole, so a changed bundle rolls the pools too.
 
+## Error tracking
+
+With `spec.errorTracking` set, every process of a Nova reads the DSN as
+`SENTRY_DSN` from the Secret `dsnSecretRef` names.
+[Error tracking](./nova-crd.md#error-tracking) lists the containers, and what a
+change rolls and runs again.
+
+The Secrets step gates on that Secret behind the credential Secrets. While it or
+its key is missing, the step sets `SecretsReady=False` with the reason
+`WaitingForErrorTrackingDSN`, requeues after 15 s and ends the pass, so no
+workload is created or changed. The message names what is missing and never the
+value.
+
+Behind the gate the step reads the DSN and hands its SHA-256 to the steps of the
+five Deployments, which record it as `nova.c5c3.io/error-tracking-dsn-hash` on
+their pod templates, so a new DSN rolls all of them. Jobs and CronJobs carry no
+hash. When the Secret disappears between the gate and that read, the step
+returns the error and no Deployment is applied; the next pass stops at the gate.
+
 ## Requeue semantics
 
 | Interval | Constant | Used by |
@@ -447,9 +466,10 @@ Beyond the owned set it watches:
   database credentials, the service-user password, the metadata shared secret,
   the CA bundle and client certificate of each database block whose `tls` is
   enabled, the brownfield `spec.messaging.secretRef`, the broker CA bundle, the
-  trust bundle `spec.trustBundleSecretRef` names, and, while
-  `spec.remoteCompute` is set, its `transportURLSecretRef` and its
-  `endpointCABundleSecretRef` if it names one. A disabled TLS block contributes
+  trust bundle `spec.trustBundleSecretRef` names, the DSN Secret
+  `spec.errorTracking.dsnSecretRef` names, and, while `spec.remoteCompute` is
+  set, its `transportURLSecretRef` and its `endpointCABundleSecretRef` if it
+  names one. A disabled TLS block contributes
   nothing, so a name is indexed only while the connection actually reads it. The
   owner-reference leg is what reaches the derived Secrets, which ESO does not
   own.
@@ -473,7 +493,8 @@ The credential steps digest each value into a pod-template annotation
 (`nova.c5c3.io/api-db-connection-hash`, `nova.c5c3.io/db-connection-hash`,
 `nova.c5c3.io/authtoken-hash`, `nova.c5c3.io/transport-url-hash` and, on the
 metadata pods, `nova.c5c3.io/metadata-secret-hash`), so a changed digest rolls
-the workloads that carry it. Each is stamped only while it is non-empty, so a
+the workloads that carry it. A new [error-tracking DSN](#error-tracking) rolls
+all five the same way. Each is stamped only while it is non-empty, so a
 pass that stopped at a credential gate leaves the annotation alone instead of
 clearing it and rolling every pod.
 
