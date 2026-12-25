@@ -613,52 +613,62 @@ type placedErrorTrackingTarget struct {
 	namespace string
 	target    func(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget
 	override  func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec
+	placement func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec
 	cluster   func(cp *c5c3v1alpha1.ControlPlane) **commonv1.TargetClusterRefSpec
 }
 
 func placedErrorTrackingTargets() []placedErrorTrackingTarget {
 	type controlPlane = c5c3v1alpha1.ControlPlane
 	type override = *c5c3v1alpha1.ServiceErrorTrackingSpec
+	type placement = *c5c3v1alpha1.ServiceNamespaceSpec
 	type cluster = *commonv1.TargetClusterRefSpec
 	return []placedErrorTrackingTarget{
 		{
 			"keystone", "Keystone", "identity", keystoneErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Keystone.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Keystone.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Keystone.TargetClusterRef },
 		},
 		{
 			"horizon", "Horizon", "dashboard", horizonErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Horizon.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Horizon.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Horizon.TargetClusterRef },
 		},
 		{
 			"glance", "Glance", "images", glanceErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Glance.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Glance.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Glance.TargetClusterRef },
 		},
 		{
 			"placement", "Placement", "placement", placementErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Placement.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Placement.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Placement.TargetClusterRef },
 		},
 		{
 			"barbican", "Barbican", "key-manager", barbicanErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Barbican.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Barbican.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Barbican.TargetClusterRef },
 		},
 		{
 			"neutron", "Neutron", "network", neutronErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Neutron.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Neutron.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Neutron.TargetClusterRef },
 		},
 		{
 			"cinder", "Cinder", "volumes", cinderErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Cinder.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Cinder.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Cinder.TargetClusterRef },
 		},
 		{
 			"nova", "Nova", "compute", novaErrorTrackingTarget,
 			func(cp *controlPlane) *override { return &cp.Spec.Services.Nova.ErrorTracking },
+			func(cp *controlPlane) *placement { return &cp.Spec.Services.Nova.Namespace },
 			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Nova.TargetClusterRef },
 		},
 	}
@@ -679,6 +689,68 @@ func (p placedErrorTrackingTarget) expectNotReady(t *testing.T, cp *c5c3v1alpha1
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal(reason))
 	return cond.Message
+}
+
+// deliveredCopy returns the copy an earlier pass wrote for the service.
+func (p placedErrorTrackingTarget) deliveredCopy(cp *c5c3v1alpha1.ControlPlane) *corev1.Secret {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: p.copyKey().Name, Namespace: p.copyKey().Namespace},
+		Data:       map[string][]byte{"dsn": []byte(sharedDSN)},
+	}
+	stampControlPlaneChildLabels(secret, cp)
+	return secret
+}
+
+// TestErrorTrackingTargets covers which services receive error tracking, and
+// where the child, the condition and the override of each are.
+func TestErrorTrackingTargets(t *testing.T) {
+	every := everyServicePlacedControlPlane()
+	var want, wantWithoutKeystone []errorTrackingTarget
+	for _, svc := range placedErrorTrackingTargets() {
+		*svc.override(every) = &c5c3v1alpha1.ServiceErrorTrackingSpec{Environment: svc.name}
+		target := errorTrackingTarget{
+			Service:       svc.kind,
+			ChildName:     "cp-" + svc.name,
+			Namespace:     svc.namespace,
+			ConditionType: svc.kind + "Ready",
+			Override:      &c5c3v1alpha1.ServiceErrorTrackingSpec{Environment: svc.name},
+			OverrideField: "spec.services." + svc.name + ".errorTracking",
+		}
+		want = append(want, target)
+		if svc.name != "keystone" {
+			wantWithoutKeystone = append(wantWithoutKeystone, target)
+		}
+	}
+	external := every.DeepCopy()
+	external.Spec.Services.Keystone.Mode = c5c3v1alpha1.KeystoneModeExternal
+	keystoneOnly := []errorTrackingTarget{{
+		Service: "Keystone", ChildName: "cp-keystone", Namespace: "default", ConditionType: "KeystoneReady",
+		OverrideField: "spec.services.keystone.errorTracking",
+	}}
+	withoutServices := keystoneControlPlane()
+	withoutServices.Spec.Services = c5c3v1alpha1.ServicesSpec{}
+	declaredEmpty := keystoneControlPlane()
+	declaredEmpty.Spec.Services.Horizon = &c5c3v1alpha1.ServiceHorizonSpec{}
+
+	for _, tc := range []struct {
+		name string
+		cp   *c5c3v1alpha1.ControlPlane
+		want []errorTrackingTarget
+	}{
+		{"every service", every, want},
+		{"an External Keystone", external, wantWithoutKeystone},
+		{"no other service declared", keystoneControlPlane(), keystoneOnly},
+		{"no service block at all", withoutServices, keystoneOnly},
+		{"an empty block declares the service", declaredEmpty, append(keystoneOnly[:1:1], errorTrackingTarget{
+			Service: "Horizon", ChildName: "cp-horizon", Namespace: "default", ConditionType: "HorizonReady",
+			OverrideField: "spec.services.horizon.errorTracking",
+		})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			g.Expect(errorTrackingTargets(tc.cp)).To(Equal(tc.want))
+		})
+	}
 }
 
 // TestReconcileServiceErrorTracking_EveryTarget runs the delivery for the target
@@ -718,10 +790,9 @@ func TestReconcileServiceErrorTracking_EveryTarget(t *testing.T) {
 			ownSecret(cp, "token")
 			var calls []string
 			r := newErrorTrackingReconciler(t, recordSecretCalls(&calls), cp)
-			target := svc.target(cp)
-			target.Namespace = cp.Namespace
+			*svc.placement(cp) = nil
 
-			spec, _, halt, err := r.reconcileServiceErrorTracking(ctx, cp, target)
+			spec, _, halt, err := r.reconcileServiceErrorTracking(ctx, cp, svc.target(cp))
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(halt).To(BeFalse())

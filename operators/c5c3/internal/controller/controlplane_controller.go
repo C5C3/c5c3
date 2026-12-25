@@ -1284,10 +1284,11 @@ func (r *ControlPlaneReconciler) observedServiceReleases(ctx context.Context, cp
 //   - the Secrets spec.certificateAuthority.additionalTrustBundleSecretRefs
 //     names, so a bundle that arrives or changes reaches every service of the
 //     ControlPlane without waiting for a requeue;
-//   - the error tracking DSN Secret of a managed Keystone outside the
-//     ControlPlane's namespace (errorTrackingSource), so a changed DSN, or one
-//     created after the pass waited for it, reaches the copy beside the child. A
-//     co-located Keystone adds no name: the keystone-operator watches that Secret.
+//   - the error tracking DSN Secret of every deployed service outside the
+//     ControlPlane's namespace (errorTrackingTargets, errorTrackingSource), so a
+//     changed DSN, or one created after the pass waited for it, reaches the copy
+//     beside the child. A co-located service adds no name: its own operator
+//     watches that Secret.
 //
 // Any two may name the same Secret, so the result is deduplicated: a duplicate
 // index entry would enqueue the same ControlPlane twice per Secret event.
@@ -1326,10 +1327,8 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 			}
 		}
 	}
-	// External mode deploys no Keystone, but an adoption can already name a
-	// namespace there beside an inert spec.errorTracking.
-	if !cp.IsExternalKeystone() {
-		if name, _ := errorTrackingSource(cp, keystoneErrorTrackingTarget(cp)); name != "" && !slices.Contains(names, name) {
+	for _, target := range errorTrackingTargets(cp) {
+		if name, _ := errorTrackingSource(cp, target); name != "" && !slices.Contains(names, name) {
 			names = append(names, name)
 		}
 	}

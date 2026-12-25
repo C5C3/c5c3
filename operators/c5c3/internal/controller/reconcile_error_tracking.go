@@ -33,6 +33,35 @@ type errorTrackingTarget struct {
 	OverrideField string // the path of Override, e.g. "spec.services.keystone.errorTracking"
 }
 
+// errorTrackingTargets returns the targets of the services this ControlPlane
+// deploys: Keystone unless it is external, and every other service whose block is
+// set. An External Keystone can already name a namespace, for its adoption, and
+// receives no error tracking.
+func errorTrackingTargets(cp *c5c3v1alpha1.ControlPlane) []errorTrackingTarget {
+	var targets []errorTrackingTarget
+	if !cp.IsExternalKeystone() {
+		targets = append(targets, keystoneErrorTrackingTarget(cp))
+	}
+	services := cp.Spec.Services
+	for _, svc := range []struct {
+		declared bool
+		target   func(*c5c3v1alpha1.ControlPlane) errorTrackingTarget
+	}{
+		{services.Horizon != nil, horizonErrorTrackingTarget},
+		{services.Glance != nil, glanceErrorTrackingTarget},
+		{services.Placement != nil, placementErrorTrackingTarget},
+		{services.Barbican != nil, barbicanErrorTrackingTarget},
+		{services.Neutron != nil, neutronErrorTrackingTarget},
+		{services.Cinder != nil, cinderErrorTrackingTarget},
+		{services.Nova != nil, novaErrorTrackingTarget},
+	} {
+		if svc.declared {
+			targets = append(targets, svc.target(cp))
+		}
+	}
+	return targets
+}
+
 // errorReason returns t.Service + "ErrorTrackingError", the reason of a failed
 // read of the DSN and of a failed write or delete of its copy.
 func (t errorTrackingTarget) errorReason() string {

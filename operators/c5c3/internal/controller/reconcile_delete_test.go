@@ -4223,27 +4223,53 @@ func TestSweepExternalNamespaceResidue_RemovesTheNeutronResidue(t *testing.T) {
 }
 
 // TestSweepExternalNamespaceResidue_RemovesTheErrorTrackingCopy covers the DSN copy
-// beside a Keystone in a namespace of the External lifecycle, which outlives the
-// ControlPlane. The copy goes whether or not the blocks are still set, and a
-// same-named Secret this ControlPlane never wrote is left alone.
+// beside each service in a namespace of the External lifecycle, which outlives the
+// ControlPlane. The copy goes whether or not the blocks are still set, the copies of
+// the other namespaces wait for their own sweep, and a same-named Secret this
+// ControlPlane never wrote is left alone.
 func TestSweepExternalNamespaceResidue_RemovesTheErrorTrackingCopy(t *testing.T) {
 	ctx := context.Background()
 	s := namespaceTeardownScheme(t)
-	cp := placeKeystone(keystoneControlPlane(), "")
-	cp.Spec.Services.Keystone.Namespace.Lifecycle = c5c3v1alpha1.ServiceNamespaceLifecycleExternal
+	services := placedErrorTrackingTargets()
 
-	delivered := deliveredDSNSecret(cp)
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, delivered).Build()
-	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
-	r.sweepExternalNamespaceResidue(ctx, c, cp, "identity")
-	expectSwept(t, c, delivered)
+	for _, svc := range services {
+		for name, clearSetting := range map[string]bool{"with the block": false, "without a block": true} {
+			t.Run(svc.name+" "+name, func(t *testing.T) {
+				cp := everyServicePlacedControlPlane()
+				if clearSetting {
+					cp.Spec.ErrorTracking = nil
+				}
+				objs := []client.Object{cp}
+				var elsewhere []client.Object
+				for _, other := range services {
+					(*other.placement(cp)).Lifecycle = c5c3v1alpha1.ServiceNamespaceLifecycleExternal
+					objs = append(objs, other.deliveredCopy(cp))
+					if other.name != svc.name {
+						elsewhere = append(elsewhere, other.deliveredCopy(cp))
+					}
+				}
+				c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+				r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
 
-	foreign := deliveredDSNSecret(cp)
-	foreign.Labels = nil
-	c2 := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
-	r2 := &ControlPlaneReconciler{Client: c2, Scheme: s, Recorder: record.NewFakeRecorder(10)}
-	r2.sweepExternalNamespaceResidue(ctx, c2, cp, "identity")
-	expectPresent(t, c2, foreign)
+				r.sweepExternalNamespaceResidue(ctx, c, cp, svc.namespace)
+
+				expectSwept(t, c, svc.deliveredCopy(cp))
+				expectPresent(t, c, elsewhere...)
+			})
+		}
+
+		t.Run(svc.name+": a foreign Secret", func(t *testing.T) {
+			cp := everyServicePlacedControlPlane()
+			foreign := svc.deliveredCopy(cp)
+			foreign.Labels = nil
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, foreign).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+
+			r.sweepExternalNamespaceResidue(ctx, c, cp, svc.namespace)
+
+			expectPresent(t, c, foreign)
+		})
+	}
 }
 
 // TestSweepExternalNamespaceResidue_RemovesTheCinderResidue covers the External

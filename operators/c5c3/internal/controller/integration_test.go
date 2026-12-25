@@ -40,6 +40,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
@@ -7875,6 +7876,258 @@ func TestIntegration_ErrorTracking_DedicatedNamespace(t *testing.T) {
 		return apierrors.IsNotFound(c.Get(ctx, copyKey, &corev1.Secret{}))
 	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(),
 		"the copy must be deleted once the child has observed the generation without the block")
+}
+
+// TestIntegration_ErrorTracking_EveryService drives spec.errorTracking through the
+// eight service children against a real API server. Placement runs in a namespace
+// of its own, the other seven beside the ControlPlane. All eight receive the
+// block, one service switched off loses its block and its DSN copy alone, and a
+// block set by hand on a child stays or goes with the way that child is written.
+//
+// envtest runs no service operator, so the test reports the children Ready where
+// the pipeline waits for one: every service behind Keystone, and Nova behind
+// Placement.
+func TestIntegration_ErrorTracking_EveryService(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupRegisteringControlPlaneEnvTest(t)
+	ensureReadyClusterSecretStore(t, ctx, c)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-cp-dsn-all-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create the ControlPlane's namespace")
+	placementNS := ns.Name + "-placement"
+
+	cp := integrationManagedControlPlane("cp", ns.Name)
+	cp.Spec.Services.Horizon = &c5c3v1alpha1.ServiceHorizonSpec{}
+	cp.Spec.Services.Glance = integrationGlanceService()
+	cp.Spec.Services.Placement = integrationPlacementService()
+	cp.Spec.Services.Placement.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name:      placementNS,
+		Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
+	}
+	cp.Spec.Services.Barbican = integrationBarbicanService()
+	cp.Spec.Services.Neutron = integrationNeutronService()
+	cp.Spec.Services.Cinder = integrationCinderService()
+	cp.Spec.Services.Nova = integrationNovaService()
+	cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
+		ClusterRef: &corev1.LocalObjectReference{Name: "cp-rabbitmq"},
+		Replicas:   1,
+	}
+	cp.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}, Environment: "prod",
+	}
+	cp.Spec.Services.Glance.ErrorTracking = &c5c3v1alpha1.ServiceErrorTrackingSpec{
+		Environment: "images", IgnoreLoggers: []string{"glance_store.*"},
+	}
+
+	// What people and other operators provide: the DSN, the broker's default user
+	// and the OVN control plane.
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "sentry-dsn", Namespace: ns.Name},
+		Data:       map[string][]byte{"dsn": []byte(sharedDSN)},
+	})).To(Succeed(), "create the DSN Secret in the ControlPlane's namespace")
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "cp-rabbitmq-default-user", Namespace: ns.Name},
+		Data: map[string][]byte{
+			"username": []byte("default-user"),
+			"password": []byte("broker-password"),
+			"host":     []byte("cp-rabbitmq." + ns.Name + ".svc"),
+			"port":     []byte("5672"),
+		},
+	})).To(Succeed(), "create the broker default-user Secret")
+	g.Expect(c.Create(ctx, &ovnv1alpha1.OVNCentral{
+		ObjectMeta: metav1.ObjectMeta{Name: "cp-ovn", Namespace: ns.Name},
+		Spec: ovnv1alpha1.OVNCentralSpec{
+			TLS: ovnv1alpha1.OVNTLSSpec{IssuerRef: ovnv1alpha1.OVNIssuerRef{Name: "test-issuer"}},
+		},
+	})).To(Succeed(), "create the referenced OVNCentral")
+	g.Expect(c.Create(ctx, cp)).To(Succeed(), "create ControlPlane CR with every service")
+	cpKey := types.NamespacedName{Name: cp.Name, Namespace: ns.Name}
+
+	// Bring the ControlPlane up. Placement brings a database, a cache and a tenant
+	// store of its own into its namespace. The store carries the ownership labels,
+	// so the operator takes it for its own.
+	simulateMariaDBReadyWhenPresent(t, ctx, c, client.ObjectKey{Name: "openstack-db", Namespace: placementNS})
+	simulateMemcachedReadyWhenPresent(t, ctx, c, client.ObjectKey{Name: "openstack-memcached", Namespace: placementNS})
+	simulateRabbitmqClusterReadyWhenPresent(t, ctx, c, client.ObjectKey{Name: "cp-rabbitmq", Namespace: ns.Name})
+	simulateOVNCentralReadyWhenPresent(t, ctx, c, client.ObjectKey{Name: "cp-ovn", Namespace: ns.Name})
+	placementStore := &esov1.SecretStore{ObjectMeta: metav1.ObjectMeta{Name: esoTenantStoreName, Namespace: placementNS}}
+	stampControlPlaneChildLabels(placementStore, cp)
+	g.Expect(c.Create(ctx, placementStore)).To(Succeed(), "create the tenant store beside Placement")
+	ensureReadySecretStore(t, ctx, c, esoTenantStoreName, placementNS)
+	driveControlPlaneToAdminCredentialReady(t, ctx, c, cp)
+	simulateCatalogServiceEndpointAvailableWhenPresent(t, ctx, c, cp)
+
+	for _, registration := range []client.ObjectKey{
+		{Name: glanceName(cp), Namespace: ns.Name},
+		{Name: placementName(cp), Namespace: placementNS},
+		{Name: barbicanName(cp), Namespace: ns.Name},
+		{Name: neutronName(cp), Namespace: ns.Name},
+		{Name: cinderName(cp), Namespace: ns.Name},
+	} {
+		simulateBuiltinRegistrationConvergedWhenPresent(t, ctx, c, cp, registration)
+	}
+	simulateGlanceDBCredentialSyncWhenPresent(t, ctx, c, cp)
+	simulatePlacementDBCredentialSyncWhenPresent(t, ctx, c, cp)
+	placementKey := client.ObjectKey{Name: placementName(cp), Namespace: placementNS}
+	simulatePlacementReadyWhenPresent(t, ctx, c, placementKey)
+	simulateBarbicanDBCredentialSyncWhenPresent(t, ctx, c, cp)
+	simulateOpenBaoClusterAvailableWhenPresent(t, ctx, c, client.ObjectKey{Name: barbicanOpenBaoName(cp), Namespace: ns.Name})
+	simulateBuiltinRegistrationConvergedWhenPresent(t, ctx, c, cp, client.ObjectKey{Name: novaName(cp), Namespace: ns.Name})
+	simulateRegistrationAccountConvergedWhenPresent(t, ctx, c, cp, waitForBuiltinRegistration(t, ctx, c,
+		client.ObjectKey{Name: neutronNovaNotifierName(cp), Namespace: ns.Name}))
+	simulateNeutronDBCredentialSyncWhenPresent(t, ctx, c, cp)
+	simulateCinderDBCredentialSyncWhenPresent(t, ctx, c, cp)
+	simulateNovaAPIDBCredentialSyncWhenPresent(t, ctx, c, cp)
+	simulateNovaCellDBCredentialSyncWhenPresent(t, ctx, c, cp)
+
+	type block = map[string]any
+	specMap := func(gm Gomega, gvk schema.GroupVersionKind, field string) block {
+		child := &unstructured.Unstructured{}
+		child.SetGroupVersionKind(gvk)
+		namespace := ns.Name
+		if gvk.Kind == "Placement" {
+			namespace = placementNS
+		}
+		key := client.ObjectKey{Name: "cp-" + strings.ToLower(gvk.Kind), Namespace: namespace}
+		gm.Expect(c.Get(ctx, key, child)).To(Succeed())
+		value, _, err := unstructured.NestedMap(child.Object, "spec", field)
+		gm.Expect(err).NotTo(HaveOccurred())
+		return value
+	}
+	expectBlocks := func(want map[schema.GroupVersionKind]block, description string) {
+		t.Helper()
+		g.Eventually(func(gm Gomega) {
+			for gvk, errorTracking := range want {
+				gm.Expect(specMap(gm, gvk, "errorTracking")).To(Equal(errorTracking), gvk.Kind)
+			}
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), description)
+	}
+	keystone := keystonev1alpha1.GroupVersion.WithKind("Keystone")
+	horizon := horizonv1alpha1.GroupVersion.WithKind("Horizon")
+	glance := glancev1alpha1.GroupVersion.WithKind("Glance")
+	placement := placementv1alpha1.GroupVersion.WithKind("Placement")
+	barbican := barbicanv1alpha1.GroupVersion.WithKind("Barbican")
+	neutron := neutronv1alpha1.GroupVersion.WithKind("Neutron")
+	cinder := cinderv1alpha1.GroupVersion.WithKind("Cinder")
+	nova := novav1alpha1.GroupVersion.WithKind("Nova")
+
+	// --- Every child carries the block. The co-located seven name the user's
+	// Secret, Glance with its override merged in, and Placement names the copy. ---
+	shared := block{"dsnSecretRef": block{"name": "sentry-dsn"}, "environment": "prod"}
+	want := map[schema.GroupVersionKind]block{
+		keystone: shared, horizon: shared, barbican: shared, neutron: shared, cinder: shared, nova: shared,
+		glance: {
+			"dsnSecretRef": block{"name": "sentry-dsn"}, "environment": "images",
+			"ignoreLoggers": []any{"glance_store.*"},
+		},
+		placement: {
+			"dsnSecretRef": block{"name": "cp-placement-error-tracking", "key": "dsn"}, "environment": "prod",
+		},
+	}
+	expectBlocks(want, "spec.errorTracking must reach every child")
+	copyKey := client.ObjectKey{Name: "cp-placement-error-tracking", Namespace: placementNS}
+	delivered := &corev1.Secret{}
+	g.Expect(c.Get(ctx, copyKey, delivered)).To(Succeed())
+	g.Expect(delivered.Data).To(Equal(map[string][]byte{"dsn": []byte(sharedDSN)}))
+	g.Expect(delivered.Labels).To(Equal(controlPlaneChildLabels(cp)))
+	for _, name := range []string{"keystone", "horizon", "glance", "barbican", "neutron", "cinder", "nova"} {
+		g.Expect(apierrors.IsNotFound(c.Get(ctx,
+			client.ObjectKey{Name: "cp-" + name + "-error-tracking", Namespace: ns.Name}, &corev1.Secret{}))).
+			To(BeTrue(), "%s reads the user's Secret and needs no copy", name)
+	}
+
+	// --- Placement is switched off. Its copy stays until the child has reconciled
+	// the spec without the block, and the other seven keep theirs. ---
+	setControlPlaneSpec(t, ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		live.Spec.Services.Placement.ErrorTracking = &c5c3v1alpha1.ServiceErrorTrackingSpec{Enabled: ptr.To(false)}
+	}, "switch error tracking off for Placement")
+	want[placement] = nil
+	expectBlocks(want, "Placement alone must lose its block")
+	g.Consistently(func() error {
+		return c.Get(ctx, copyKey, &corev1.Secret{})
+	}, 2*time.Second, itPollInterval).Should(Succeed(),
+		"the pods read the DSN from the copy until the child has converged")
+	reportPlacementReady := func() {
+		reportServiceChildReady(t, ctx, c, placementKey, "Placement", &placementv1alpha1.Placement{},
+			func(pl *placementv1alpha1.Placement) *[]metav1.Condition { return &pl.Status.Conditions },
+			func(pl *placementv1alpha1.Placement) {
+				pl.Status.InstalledRelease = pl.Spec.Image.Tag
+				pl.Status.ObservedGeneration = pl.Generation
+			})
+	}
+	reportPlacementReady()
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, copyKey, &corev1.Secret{}))
+	}, itEventuallyTimeout, itPollInterval).Should(BeTrue(),
+		"the copy must be deleted once the child has observed the generation without the block")
+	expectBlocks(want, "the other children must keep their block")
+
+	t.Run("hand-set block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		keystoneKey := client.ObjectKey{Name: keystoneName(cp), Namespace: ns.Name}
+
+		setControlPlaneSpec(t, ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+			live.Spec.ErrorTracking = nil
+			live.Spec.Services.Glance.ErrorTracking = nil
+			live.Spec.Services.Placement.ErrorTracking = nil
+		}, "remove every error tracking block")
+		g.Eventually(func(gm Gomega) {
+			gm.Expect(specMap(gm, keystone, "errorTracking")).To(BeNil())
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+		simulateKeystoneReadyWhenPresent(t, ctx, c, keystoneKey)
+		serverSide := []schema.GroupVersionKind{glance, placement, barbican, neutron, cinder, nova}
+		for gvk := range want {
+			want[gvk] = nil
+		}
+		expectBlocks(want, "every child must lose its block")
+
+		for _, gvk := range append(serverSide[:len(serverSide):len(serverSide)], horizon) {
+			child := &unstructured.Unstructured{}
+			child.SetGroupVersionKind(gvk)
+			child.SetName("cp-" + strings.ToLower(gvk.Kind))
+			child.SetNamespace(ns.Name)
+			if gvk == placement {
+				child.SetNamespace(placementNS)
+			}
+			g.Expect(c.Patch(ctx, child, client.RawPatch(types.MergePatchType,
+				[]byte(`{"spec":{"errorTracking":{"dsnSecretRef":{"name":"by-hand"}}}}`)),
+				client.FieldOwner("error-tracking-test"))).To(Succeed(), "set the block on the %s child by hand", gvk.Kind)
+			stored, _, err := unstructured.NestedString(child.Object, "spec", "errorTracking", "dsnSecretRef", "name")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(stored).To(Equal("by-hand"), "the API server must have stored the block on the %s child", gvk.Kind)
+		}
+
+		// The new section shows that a child was written again after the patch.
+		// Keystone and Placement hold up the services behind them until they report
+		// the generation this change gives them.
+		setControlPlaneSpec(t, ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+			live.Spec.GlobalExtraConfig = map[string]map[string]string{
+				"cors": {"allowed_origin": "https://dashboard.example.com"},
+			}
+		}, "set spec.globalExtraConfig")
+		expectSection := func(gvk schema.GroupVersionKind) {
+			t.Helper()
+			g.Eventually(func(gm Gomega) {
+				gm.Expect(specMap(gm, gvk, "extraConfig")).To(HaveKeyWithValue("cors",
+					block{"allowed_origin": "https://dashboard.example.com"}))
+			}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "the %s child must be written again", gvk.Kind)
+		}
+		expectSection(keystone)
+		simulateKeystoneReadyWhenPresent(t, ctx, c, keystoneKey)
+		expectSection(placement)
+		reportPlacementReady()
+		for _, gvk := range serverSide {
+			expectSection(gvk)
+			g.Expect(specMap(g, gvk, "errorTracking")).To(Equal(block{"dsnSecretRef": block{"name": "by-hand"}}),
+				"the server-side apply must not remove the block set by hand on the %s child", gvk.Kind)
+		}
+		g.Eventually(func(gm Gomega) {
+			gm.Expect(specMap(gm, horizon, "errorTracking")).To(BeNil())
+		}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
+			"the Horizon child is written as a whole, so the block set by hand goes")
+	})
 }
 
 // TestIntegration_DedicatedNamespaces_RefusesToAdoptForeignNamespace pins the
