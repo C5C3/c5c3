@@ -5,21 +5,29 @@
 package testutil
 
 import (
+	"cmp"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
@@ -326,6 +334,48 @@ func TestErrorTrackingTemplateProblems(t *testing.T) {
 			g.Expect(problems).To(gomega.HaveExactElements(matchers...))
 		})
 	}
+}
+
+func TestInterceptSecretReads(t *testing.T) {
+	g := gomega.NewWithT(t)
+	meta := metav1.ObjectMeta{Namespace: "default", Name: "sentry"}
+	boom := errors.New("boom")
+	var read []string
+	c := InterceptSecretReads(fake.NewClientBuilder().WithObjects(
+		&corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"dsn": []byte("x")}},
+		&corev1.ConfigMap{ObjectMeta: meta},
+	).Build(), func(name string, err error) error {
+		read = append(read, name)
+		return cmp.Or(err, boom)
+	})
+
+	secret := &corev1.Secret{}
+	g.Expect(c.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "sentry"}, secret)).To(gomega.MatchError(boom))
+	g.Expect(secret.Data).To(gomega.HaveKey("dsn"), "the object is filled although the read fails")
+	err := c.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "absent"}, &corev1.Secret{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "the result of the read reaches the function, got: %v", err)
+	g.Expect(c.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: "sentry"}, &corev1.ConfigMap{})).To(gomega.Succeed())
+	g.Expect(read).To(gomega.Equal([]string{"sentry", "absent"}))
+}
+
+func TestWorkloadVersions(t *testing.T) {
+	g := gomega.NewWithT(t)
+	meta := metav1.ObjectMeta{Namespace: "default", Name: "x"}
+	deploy := &appsv1.Deployment{ObjectMeta: meta}
+	c := fake.NewClientBuilder().WithObjects(deploy, &appsv1.DaemonSet{ObjectMeta: meta},
+		&batchv1.Job{ObjectMeta: meta}, &batchv1.CronJob{ObjectMeta: meta}, &corev1.Secret{ObjectMeta: meta}).Build()
+
+	before := WorkloadVersions(t, c)
+	g.Expect(slices.Sorted(maps.Keys(before))).To(gomega.Equal([]string{"CronJob/x", "DaemonSet/x", "Deployment/x", "Job/x"}))
+	g.Expect(WorkloadVersions(t, c)).To(gomega.Equal(before))
+
+	deploy.Labels = map[string]string{"changed": "true"}
+	g.Expect(c.Update(t.Context(), deploy)).To(gomega.Succeed())
+	after := WorkloadVersions(t, c)
+	g.Expect(after["Deployment/x"]).NotTo(gomega.Equal(before["Deployment/x"]))
+	delete(after, "Deployment/x")
+	delete(before, "Deployment/x")
+	g.Expect(after).To(gomega.Equal(before))
 }
 
 func TestTLSServer(t *testing.T) {
