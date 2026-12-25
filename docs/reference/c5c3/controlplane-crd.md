@@ -717,9 +717,9 @@ the block it projected from the child. It deletes the copy of the DSN after the
 service operator has reconciled the child without the block.
 
 What happens to a `spec.errorTracking` that somebody set by hand on a child
-depends on the service. The c5c3-operator writes the Horizon child as a whole,
-so on its next pass it replaces a hand-set block with its own, or removes it
-when it projects none. The other seven children it applies server-side. On them
+depends on the service. On the Horizon child the c5c3-operator writes the field
+on every pass, so it replaces a hand-set block with its own, or removes it when it
+projects none. The other seven children it applies server-side. On them
 a hand-set block stays in place while the ControlPlane projects none.
 
 Remove such a hand-set block before you set either block on the ControlPlane.
