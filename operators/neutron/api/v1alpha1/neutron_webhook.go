@@ -409,6 +409,7 @@ func (w *NeutronWebhook) validate(
 	}
 
 	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), n.Spec.Logging, "neutron.conf")...)
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), n.Spec.ErrorTracking)...)
 
 	if n.Spec.APIServer != nil && n.Spec.APIServer.UWSGI != nil {
 		uwsgiPath := specPath.Child("apiServer", "uwsgi")

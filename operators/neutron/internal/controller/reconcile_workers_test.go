@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+	gomegatypes "github.com/onsi/gomega/types"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -261,4 +262,62 @@ func TestBuildWorkerDeployment_RendersResourceDefaults(t *testing.T) {
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults("368Mi")))
 		})
 	}
+}
+
+// TestReconcileWorkers_ErrorTrackingDSNHash verifies that both worker
+// Deployments follow the DSN, and that a Secret that is gone by the time they
+// are built leaves both unapplied.
+func TestReconcileWorkers_ErrorTrackingDSNHash(t *testing.T) {
+	const annotation = "neutron.c5c3.io/error-tracking-dsn-hash"
+	reconcileDSN := func(r *NeutronReconciler, children client.Client, neutron *neutronv1alpha1.Neutron) error {
+		_, err := r.reconcileWorkers(t.Context(), children, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+		return err
+	}
+	expectAnnotations := func(g *GomegaWithT, c client.Client, neutron *neutronv1alpha1.Neutron, want gomegatypes.GomegaMatcher) {
+		for _, worker := range neutronWorkers {
+			var deploy appsv1.Deployment
+			key := client.ObjectKey{Namespace: neutron.Namespace, Name: workerDeploymentName(neutron, worker.component)}
+			g.Expect(c.Get(t.Context(), key, &deploy)).To(Succeed())
+			g.Expect(deploy.Spec.Template.Annotations).To(want, worker.component)
+		}
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron, secret := trackedNeutron(), errorTrackingSecret("dsn", errorTrackingDSN)
+		r := newNeutronTestReconciler(neutron, secret)
+		g.Expect(reconcileDSN(r, r.Client, neutron)).To(Succeed())
+		expectAnnotations(g, r.Client, neutron, HaveKeyWithValue(annotation, errorTrackingDSNHash))
+
+		secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+		g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+		g.Expect(reconcileDSN(r, r.Client, neutron)).To(Succeed())
+		expectAnnotations(g, r.Client, neutron, HaveKeyWithValue(annotation, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron := validNeutron()
+		r := newNeutronTestReconciler(neutron, errorTrackingSecret("dsn", errorTrackingDSN))
+		g.Expect(reconcileDSN(r, r.Client, neutron)).To(Succeed())
+		expectAnnotations(g, r.Client, neutron, Not(HaveKey(annotation)))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron := trackedNeutron()
+		// The management cluster holds no DSN Secret.
+		r := newNeutronTestReconciler(neutron)
+		children := newNeutronTestReconciler(neutron.DeepCopy(), errorTrackingSecret("dsn", errorTrackingDSN)).Client
+		g.Expect(reconcileDSN(r, children, neutron)).To(Succeed())
+		expectAnnotations(g, children, neutron, HaveKeyWithValue(annotation, errorTrackingDSNHash))
+	})
+
+	t.Run("a missing Secret", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		neutron := trackedNeutron()
+		r := newNeutronTestReconciler(neutron)
+		g.Expect(reconcileDSN(r, r.Client, neutron)).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
+		g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty(), "no worker must be applied")
+	})
 }

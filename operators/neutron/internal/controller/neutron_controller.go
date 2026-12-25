@@ -54,10 +54,11 @@ import (
 // NeutronSecretNameIndexKey is the field-indexer key under which Neutron CRs are
 // indexed by the union of their referenced Secret names
 // (spec.database.secretRef.name, spec.serviceUser.secretRef.name,
-// spec.messaging.secretRef.name, spec.nova.serviceUser.secretRef.name and
-// spec.trustBundleSecretRef.name). Used by setupWithOptions to register the
-// indexer and by the Secret watch mapper to perform an O(1) reverse lookup
-// instead of an unfiltered List of all Neutron CRs in the namespace.
+// spec.messaging.secretRef.name, spec.nova.serviceUser.secretRef.name,
+// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
+// by setupWithOptions to register the indexer and by the Secret watch mapper to
+// perform an O(1) reverse lookup instead of an unfiltered List of all Neutron CRs
+// in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const NeutronSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -77,7 +78,8 @@ const NeutronOVNCentralRefIndexKey = "spec.ovn.centralRef"
 // URL is derived from a RabbitmqCluster instead of read from a Secret, and
 // spec.nova is nil while the port notifications are off. The notifier Secret
 // carries no Neutron owner reference, so without its entry here a rotated
-// notifier password would reach neither the digest nor the pods.
+// notifier password would reach neither the digest nor the pods. The DSN Secret
+// of spec.errorTracking is listed for the same reason.
 func neutronSecretNameExtractor(obj client.Object) []string {
 	neutron, ok := obj.(*neutronv1alpha1.Neutron)
 	if !ok {
@@ -98,6 +100,9 @@ func neutronSecretNameExtractor(obj client.Object) []string {
 	}
 	if neutron.Spec.TrustBundleSecretRef != nil {
 		referenced = append(referenced, neutron.Spec.TrustBundleSecretRef.Name)
+	}
+	if neutron.Spec.ErrorTracking != nil {
+		referenced = append(referenced, neutron.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
 
 	names := make([]string, 0, len(referenced))
