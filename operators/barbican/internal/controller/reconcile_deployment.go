@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -24,6 +25,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -75,7 +77,7 @@ const (
 
 // Pod-template annotation keys stamped with content digests so an env-var-
 // consumed credential change rolls the Deployment (the value is not
-// volume-mounted, so it only takes effect on a Pod restart). All three follow
+// volume-mounted, so it only takes effect on a Pod restart). All follow
 // the barbican.c5c3.io/<x>-hash annotation-key style of the sibling operators.
 const (
 	// dbConnectionHashAnnotation carries the SHA-256 of the assembled DSN so a
@@ -94,6 +96,10 @@ const (
 	// pod keeps authenticating with the value it started with.
 	// #nosec G101 -- annotation key naming a digest, not a credential.
 	secretStoreCredentialsHashAnnotation = "barbican.c5c3.io/secret-store-credentials-hash"
+	// errorTrackingDSNHashAnnotation carries the SHA-256 of the DSN of
+	// spec.errorTracking. The container reads the DSN as SENTRY_DSN, so a new
+	// value reaches it only on a Pod restart. Absent without the block.
+	errorTrackingDSNHashAnnotation = "barbican.c5c3.io/error-tracking-dsn-hash"
 )
 
 // secretIDEnvVarName is the oslo.config override that delivers the AppRole
@@ -148,7 +154,9 @@ func componentLabels(barbican *barbicanv1alpha1.Barbican, component string) map[
 // authtokenDigest, and the projection's secret-ID digest are stamped into
 // pod-template annotations so a rotated credential rolls the pods; all three are
 // env-var-consumed, so they only take effect on a Pod restart. Each annotation
-// is omitted when its digest is empty (the requeue/error paths upstream).
+// is omitted when its digest is empty (the requeue/error paths upstream). The DSN
+// of spec.errorTracking is an env var too and gets an annotation of its own
+// (errorTrackingDSNHashAnnotation).
 func (r *BarbicanReconciler) reconcileDeployment(
 	ctx context.Context, children client.Client, barbican *barbicanv1alpha1.Barbican,
 	projection secretStoreProjection, configSecretName, dsnDigest, authtokenDigest string,
@@ -166,6 +174,10 @@ func (r *BarbicanReconciler) reconcileDeployment(
 	}
 
 	deploy := buildBarbicanDeployment(barbican, projection, configSecretName, dsnDigest, authtokenDigest, trust)
+	if err := errortracking.StampDSNHash(ctx, children, barbican.Namespace, barbican.Spec.ErrorTracking,
+		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
+		return ctrl.Result{}, err
+	}
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, barbican, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -290,11 +302,12 @@ func buildBarbicanDeployment(
 			Image:           barbican.Spec.Image.Reference(),
 			ImagePullPolicy: barbican.Spec.Image.EffectivePullPolicy(),
 			Command:         barbicanUWSGICommand(barbican.Spec.APIServer),
-			Env: append([]corev1.EnvVar{
+			Env: slices.Concat([]corev1.EnvVar{
 				database.ConnectionEnvVar(barbican.Name),
 				keystoneauth.PasswordEnvVar(barbican.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(barbican)),
 				secretStoreSecretIDEnvVar(projection),
-			}, database.SocketTimeoutEnvVars(barbican.Spec.ExtraConfig, "database")...),
+			}, database.SocketTimeoutEnvVars(barbican.Spec.ExtraConfig, "database"),
+				errortracking.EnvVars(barbican.Spec.ErrorTracking)),
 			Ports: []corev1.ContainerPort{{
 				Name:          "barbican-api",
 				ContainerPort: barbicanAPIPort,

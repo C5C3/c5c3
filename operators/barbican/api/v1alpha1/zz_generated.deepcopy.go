@@ -265,6 +265,11 @@ func (in *BarbicanSpec) DeepCopyInto(out *BarbicanSpec) {
 		*out = new(LoggingSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.SecretStoreRef != nil {
 		in, out := &in.SecretStoreRef, &out.SecretStoreRef
 		*out = new(types.SecretStoreRefSpec)

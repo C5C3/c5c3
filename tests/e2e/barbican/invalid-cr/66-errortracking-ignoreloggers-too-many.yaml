@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: barbican.openstack.c5c3.io/v1alpha1
+kind: Barbican
+metadata:
+  name: barbican-invalid-errortracking-too-many
+spec:
+  openStackRelease: "2026.1"
+  deployment:
+    replicas: 1
+  image:
+    repository: ghcr.io/c5c3/barbican
+    tag: "2026.1"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: barbican
+    secretRef:
+      name: barbican-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
+  serviceUser:
+    secretRef:
+      name: barbican-service-password
+  errorTracking:
+    dsnSecretRef:
+      name: barbican-sentry
+    ignoreLoggers:
+    - barbican.probe1
+    - barbican.probe2
+    - barbican.probe3
+    - barbican.probe4
+    - barbican.probe5
+    - barbican.probe6
+    - barbican.probe7
+    - barbican.probe8
+    - barbican.probe9
+    - barbican.probe10
+    - barbican.probe11
+    - barbican.probe12
+    - barbican.probe13
+    - barbican.probe14
+    - barbican.probe15
+    - barbican.probe16
+    - barbican.probe17
+    - barbican.probe18
+    - barbican.probe19
+    - barbican.probe20
+    - barbican.probe21
+    - barbican.probe22
+    - barbican.probe23
+    - barbican.probe24
+    - barbican.probe25
+    - barbican.probe26
+    - barbican.probe27
+    - barbican.probe28
+    - barbican.probe29
+    - barbican.probe30
+    - barbican.probe31
+    - barbican.probe32
+    - barbican.probe33
+    - barbican.probe34
+    - barbican.probe35
+    - barbican.probe36
+    - barbican.probe37
+    - barbican.probe38
+    - barbican.probe39
+    - barbican.probe40
+    - barbican.probe41
+    - barbican.probe42
+    - barbican.probe43
+    - barbican.probe44
+    - barbican.probe45
+    - barbican.probe46
+    - barbican.probe47
+    - barbican.probe48
+    - barbican.probe49
+    - barbican.probe50
+    - barbican.probe51
+    - barbican.probe52
+    - barbican.probe53
+    - barbican.probe54
+    - barbican.probe55
+    - barbican.probe56
+    - barbican.probe57
+    - barbican.probe58
+    - barbican.probe59
+    - barbican.probe60
+    - barbican.probe61
+    - barbican.probe62
+    - barbican.probe63
+    - barbican.probe64
+    - barbican.probe65

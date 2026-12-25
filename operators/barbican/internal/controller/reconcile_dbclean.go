@@ -20,6 +20,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
@@ -449,7 +450,7 @@ func dbCleanCronJob(barbican *barbicanv1alpha1.Barbican, configSecretName string
 								// Override [database] connection via the oslo.config env-var so
 								// the clean-up reads the DB URL from the derived Secret instead
 								// of the placeholder in the rendered config.
-								Env: []corev1.EnvVar{database.ConnectionEnvVar(barbican.Name)},
+								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(barbican.Name)}, errortracking.EnvVars(barbican.Spec.ErrorTracking)...),
 								VolumeMounts: []corev1.VolumeMount{
 									{Name: configVolumeName, MountPath: barbicanConfigMountPath, ReadOnly: true},
 								},
