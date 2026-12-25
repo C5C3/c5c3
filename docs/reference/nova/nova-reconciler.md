@@ -627,8 +627,10 @@ pool's cluster and waits for it (`WaitingForComputeConfig`) and for its three
 keys (`ComputeConfigIncomplete`). While `spec.endpointCABundleSecretRef` is set,
 it reads that Secret beside the contract and waits for it
 (`WaitingForEndpointCABundle`) and for a PEM certificate under its key
-(`EndpointCABundleIncomplete`). It then renders `compute-pool.conf` with
-`spec.extraConfig` merged over it into an immutable `{name}-config-<hash>`
+(`EndpointCABundleIncomplete`). With `spec.errorTracking` it reads the DSN from
+the Secret `dsnSecretRef` names, on the same cluster, and waits for the Secret
+and its key (`WaitingForErrorTrackingDSN`). It then renders `compute-pool.conf`
+with `spec.extraConfig` merged over it into an immutable `{name}-config-<hash>`
 ConfigMap and prunes the history to the three newest. A contract that carries
 `trust-bundle.crt` makes the DaemonSet step mount that key as the
 [trust bundle of the pool](./novacompute-crd.md#the-trust-bundle-of-a-pool). A
@@ -637,7 +639,8 @@ revision a live pool pod still mounts is kept whatever its age: under the
 next drained, and a pod restarted in place, as after a node reboot, mounts its
 volumes again. The hash for the pod template covers the contract's key/value
 pairs. With a bundle, it is the SHA-256 over that hash, a newline and the
-bundle.
+bundle. With a DSN, it is the SHA-256 over the hash so far, a newline and the
+SHA-256 of the DSN.
 
 ### reconcileNovaComputeDaemonSet
 
@@ -786,8 +789,9 @@ target clusters. Beyond that:
   of the rest;
 - the Secret `<nova>-compute-config` wakes the pools of `<nova>`, and any
   Secret wakes the pools in its namespace that name it in
-  `spec.endpointCABundleSecretRef`, found through the
-  `spec.endpointCABundleSecretRef.name` index. One watch covers both, on the
+  `spec.endpointCABundleSecretRef` or in `spec.errorTracking.dsnSecretRef`,
+  found through the indexes `spec.endpointCABundleSecretRef.name` and
+  `spec.errorTracking.dsnSecretRef.name`. One watch covers all three, on the
   management cluster and on the target clusters;
 - a Node label change on a target cluster wakes the pools placed there that
   select the node or hold it. There is no local Node leg: its informer cannot

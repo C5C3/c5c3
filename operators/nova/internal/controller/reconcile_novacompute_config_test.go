@@ -25,6 +25,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -453,4 +454,140 @@ func TestReconcileNovaComputeConfig_KeepsTheRevisionALivePodMounts(t *testing.T)
 	g.Expect(r.List(ctx, &list, client.InNamespace(testNamespace))).To(Succeed())
 	g.Expect(list.Items).To(ConsistOf(HaveField("Name", pass.configMapName), HaveField("Name", stale(0)),
 		HaveField("Name", stale(2)), HaveField("Name", stale(3)), HaveField("Name", stale(4))))
+}
+
+// TestReconcileNovaComputeConfig_WaitsForTheErrorTrackingDSN covers a missing
+// Secret and a missing key, for a local and a placed pool: the message names the
+// Secret, the key, the namespace and the cluster, and not the value.
+func TestReconcileNovaComputeConfig_WaitsForTheErrorTrackingDSN(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, wantKey, cluster string
+		target                      *commonv1.TargetClusterRefSpec
+		objs                        []client.Object
+	}{
+		{name: "no Secret", wantKey: "dsn", cluster: "the local cluster"},
+		{
+			name: "no Secret on a target cluster", wantKey: "dsn", cluster: "target cluster compute-a",
+			target: &commonv1.TargetClusterRefSpec{Name: "compute-a"},
+		},
+		{
+			name: "no default key", wantKey: "dsn", cluster: "the local cluster",
+			objs: []client.Object{errorTrackingSecret("url", errorTrackingDSN)},
+		},
+		{
+			name: "no named key", key: "url", wantKey: "url", cluster: "the local cluster",
+			objs: []client.Object{errorTrackingSecret("dsn", errorTrackingDSN)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cr := trackedNovaCompute()
+			cr.Spec.TargetClusterRef = tc.target
+			cr.Spec.ErrorTracking.DSNSecretRef.Key = tc.key
+			r := newNovaComputeTestReconciler(nil, append(tc.objs, computeContractSecret("pw"))...)
+			pass := &novaComputePass{secretName: testContract}
+
+			result, err := r.reconcileNovaComputeConfig(context.Background(), r.Client, cr, pass)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			g.Expect(pass.configMapName).To(BeEmpty())
+			g.Expect(pass.configHash).To(BeEmpty())
+			cond := novaComputeCondition(cr, conditionTypeConfigReady)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+			g.Expect(cond.Message).To(Equal(fmt.Sprintf(
+				"error tracking DSN Secret nova-sentry with key %q not found in namespace openstack on %s", tc.wantKey, tc.cluster)))
+		})
+	}
+}
+
+// TestReconcileNovaComputeConfig_ErrorTrackingDSNReadFailure covers a read that
+// fails for another reason than a missing Secret or key.
+func TestReconcileNovaComputeConfig_ErrorTrackingDSNReadFailure(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := trackedNovaCompute()
+	boom := errors.New("the API server is unavailable")
+	r := newNovaComputeTestReconciler(nil, computeContractSecret("pw"), errorTrackingSecret("dsn", errorTrackingDSN))
+	r.Client = testutil.InterceptSecretReads(r.Client, func(name string, err error) error {
+		if name == errorTrackingSecretName {
+			return boom
+		}
+		return err
+	})
+
+	_, err := r.reconcileNovaComputeConfig(context.Background(), r.Client, cr, &novaComputePass{secretName: testContract})
+
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(err.Error()).NotTo(ContainSubstring(errorTrackingDSN))
+	cond := novaComputeCondition(cr, conditionTypeConfigReady)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
+	g.Expect(cond.Message).NotTo(ContainSubstring(errorTrackingDSN))
+}
+
+// TestReconcileNovaComputeConfig_HashFollowsTheErrorTrackingDSN pins the hash of
+// a pool with error tracking: stable while nothing changes, and another one once
+// the DSN, the contract, the endpoint CA bundle or the block does.
+func TestReconcileNovaComputeConfig_HashFollowsTheErrorTrackingDSN(t *testing.T) {
+	g := NewGomegaWithT(t)
+	bundle := endpointCASecret(map[string][]byte{"ca.crt": testCABundle(t)})
+	hash := func(cr *novav1alpha1.NovaCompute, password, dsn string) string {
+		_, pass := runPoolConfig(t, cr, computeContractSecret(password), errorTrackingSecret("dsn", dsn), bundle.DeepCopy())
+		return pass.configHash
+	}
+	extend := func(base, value string) string {
+		sum := sha256.Sum256([]byte(base + "\n" + value))
+		return hex.EncodeToString(sum[:])
+	}
+
+	first := hash(trackedNovaCompute(), "pw", errorTrackingDSN)
+	g.Expect(first).To(Equal(extend(computeConfigHash(computeContractSecret("pw")), errorTrackingDSNHash)))
+	g.Expect(hash(trackedNovaCompute(), "pw", errorTrackingDSN)).To(Equal(first))
+	g.Expect(hash(trackedNovaCompute(), "pw", "http://key@sentry.example.com/2")).NotTo(Equal(first), "a new DSN rolls the pods")
+	g.Expect(hash(trackedNovaCompute(), "pw-2", errorTrackingDSN)).NotTo(Equal(first), "the contract still does")
+
+	both := trackedNovaCompute()
+	both.Spec.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: testEndpointCASecret}
+	withBundle := hash(endpointCANovaCompute(), "pw", errorTrackingDSN)
+	g.Expect(hash(both, "pw", errorTrackingDSN)).To(Equal(extend(withBundle, errorTrackingDSNHash)))
+}
+
+// TestReconcileNovaComputeConfig_ErrorTrackingDSNFromTheChildrenCluster pins that
+// a pool reads the DSN Secret beside its pods. The management cluster holds none.
+func TestReconcileNovaComputeConfig_ErrorTrackingDSNFromTheChildrenCluster(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := trackedNovaCompute()
+	contract := computeContractSecret("pw")
+	r := newNovaComputeTestReconciler(nil, cr)
+	children := newNovaComputeTestReconciler(nil, contract, errorTrackingSecret("dsn", errorTrackingDSN)).Client
+	pass := &novaComputePass{secretName: testContract}
+
+	_, err := r.reconcileNovaComputeConfig(context.Background(), children, cr, pass)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(novaComputeCondition(cr, conditionTypeConfigReady).Status).To(Equal(metav1.ConditionTrue))
+	sum := sha256.Sum256([]byte(computeConfigHash(contract) + "\n" + errorTrackingDSNHash))
+	g.Expect(pass.configHash).To(Equal(hex.EncodeToString(sum[:])))
+}
+
+// TestReconcileNovaComputeConfig_HashWithoutErrorTracking pins that a pool
+// without the block keeps its hash with the DSN Secret beside it, and reads the
+// Secret not once.
+func TestReconcileNovaComputeConfig_HashWithoutErrorTracking(t *testing.T) {
+	g := NewGomegaWithT(t)
+	contract := computeContractSecret("pw")
+	r := newNovaComputeTestReconciler(nil, contract, errorTrackingSecret("dsn", errorTrackingDSN))
+	var read []string
+	r.Client = testutil.InterceptSecretReads(r.Client, func(name string, err error) error {
+		read = append(read, name)
+		return err
+	})
+	pass := &novaComputePass{secretName: testContract}
+
+	_, err := r.reconcileNovaComputeConfig(context.Background(), r.Client, validNovaCompute(), pass)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(pass.configHash).To(Equal(computeConfigHash(contract)))
+	g.Expect(read).NotTo(ContainElement(errorTrackingSecretName))
 }

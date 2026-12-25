@@ -314,6 +314,30 @@ func TestReconcileNovaComputeDaemonSet_ChangedBundleRollsThePods(t *testing.T) {
 	g.Expect(annotation(cr)).To(Equal(computeConfigHash(computeContractSecret("pw"))))
 }
 
+// TestReconcileNovaComputeDaemonSet_ChangedDSNRollsThePods runs the PoolConfig
+// and DaemonSet steps: the annotation on the pod template follows the DSN, stays
+// while nothing changes, and is the contract's hash alone without the block.
+func TestReconcileNovaComputeDaemonSet_ChangedDSNRollsThePods(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := trackedNovaCompute()
+	secret := errorTrackingSecret("dsn", errorTrackingDSN)
+	r := newNovaComputeTestReconciler(nil, cr, computeContractSecret("pw"), secret)
+	annotation := func(cr *novav1alpha1.NovaCompute) string {
+		return reconcilePoolDaemonSet(t, r, cr).Spec.Template.Annotations["nova.openstack.c5c3.io/compute-config-hash"]
+	}
+
+	first := annotation(cr)
+	g.Expect(first).NotTo(BeEmpty())
+	g.Expect(annotation(cr)).To(Equal(first))
+
+	secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+	g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+	g.Expect(annotation(cr)).NotTo(Equal(first))
+
+	cr.Spec.ErrorTracking = nil
+	g.Expect(annotation(cr)).To(Equal(computeConfigHash(computeContractSecret("pw"))))
+}
+
 // TestReconcileNovaComputeDaemonSet_ChangedLibvirtSettingsRollThePods runs the
 // PoolConfig and DaemonSet steps on one pool before and after a cpuMode change:
 // the pod template moves to a new ConfigMap that carries the new keys, and the

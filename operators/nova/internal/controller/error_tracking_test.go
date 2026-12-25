@@ -161,3 +161,39 @@ func runErrorTrackingSteps(ctx context.Context, r *NovaReconciler, children clie
 	}
 	return nil
 }
+
+// trackedNovaCompute is validNovaCompute with a spec.errorTracking block that
+// names errorTrackingSecretName and nothing else.
+func trackedNovaCompute() *novav1alpha1.NovaCompute {
+	cr := validNovaCompute()
+	cr.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: errorTrackingSecretName},
+	}
+	return cr
+}
+
+func TestErrorTrackingEnv_EveryNovaComputeWorkload(t *testing.T) {
+	g := NewGomegaWithT(t)
+	spec := &commonv1.ErrorTrackingSpec{
+		DSNSecretRef:  commonv1.SecretRefSpec{Name: errorTrackingSecretName, Key: "url"},
+		Environment:   "prod-eu",
+		IgnoreLoggers: []string{"nova.virt.libvirt", "oslo.messaging.*"},
+	}
+	render := func(spec *commonv1.ErrorTrackingSpec) map[string]testutil.PodTemplate {
+		cr := validNovaCompute()
+		cr.Spec.ErrorTracking = spec
+		ds := buildNovaComputeDaemonSet(cr, validNova().Spec.Image, testContract, "compute-config", "hash", &corev1.Affinity{}, nil)
+		return map[string]testutil.PodTemplate{"nova-compute": {PodTemplateSpec: ds.Spec.Template, Rolls: true}}
+	}
+	with, without := render(spec), render(nil)
+
+	names := []string{}
+	for _, c := range slices.Concat(with["nova-compute"].Spec.InitContainers, with["nova-compute"].Spec.Containers) {
+		names = append(names, c.Name)
+	}
+	g.Expect(names).To(Equal([]string{"create-instances-dir", "seed-compute-id", "wait-for-chassis", "nova-compute"}))
+	g.Expect(testutil.ErrorTrackingTemplateProblems(with, without, spec, errorTrackingDSNHashAnnotation)).To(BeEmpty())
+	// The DSN is part of the config hash, so a pool carries no annotation of its
+	// own for it.
+	g.Expect(with["nova-compute"].Annotations).To(Equal(without["nova-compute"].Annotations))
+}

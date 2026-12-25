@@ -36,15 +36,15 @@ import (
 
 // registerNovaComputeIndexes registers the field index every NovaCompute watch
 // leg and step resolves the pools of a Nova through, and the one the Secret leg
-// resolves the pools of an endpoint CA bundle through.
+// resolves the pools of an endpoint CA bundle or an error tracking DSN through.
 func registerNovaComputeIndexes(ctx context.Context, indexer client.FieldIndexer) error {
 	if err := indexer.IndexField(ctx, &novav1alpha1.NovaCompute{},
 		NovaComputeNovaRefIndexKey, novaComputeNovaRefExtractor); err != nil {
 		return fmt.Errorf("registering field indexer %q: %w", NovaComputeNovaRefIndexKey, err)
 	}
 	if err := indexer.IndexField(ctx, &novav1alpha1.NovaCompute{},
-		NovaComputeEndpointCAIndexKey, novaComputeEndpointCAExtractor); err != nil {
-		return fmt.Errorf("registering field indexer %q: %w", NovaComputeEndpointCAIndexKey, err)
+		NovaComputeSecretNameIndexKey, novaComputeSecretNameExtractor); err != nil {
+		return fmt.Errorf("registering field indexer %q: %w", NovaComputeSecretNameIndexKey, err)
 	}
 	return nil
 }
@@ -145,14 +145,14 @@ func computeConfigSecretToNovaComputesMapper(c client.Reader) handler.MapFunc {
 
 // secretToNovaComputesMapper maps an event of the one Secret watch. It wakes the
 // pools whose contract the Secret is, and the pools in its namespace that read
-// their endpoint CA bundle from it.
+// their endpoint CA bundle or their error tracking DSN from it.
 func secretToNovaComputesMapper(c client.Reader) handler.MapFunc {
 	contractPools := computeConfigSecretToNovaComputesMapper(c)
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		var list novav1alpha1.NovaComputeList
 		// As in the other mappers, a failed list maps to nothing.
 		_ = c.List(ctx, &list, client.InNamespace(obj.GetNamespace()),
-			client.MatchingFields{NovaComputeEndpointCAIndexKey: obj.GetName()})
+			client.MatchingFields{NovaComputeSecretNameIndexKey: obj.GetName()})
 		return append(contractPools(ctx, obj), requestsFor(list.Items, "")...)
 	}
 }

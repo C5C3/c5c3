@@ -7,6 +7,7 @@ package v1alpha1
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -596,4 +597,63 @@ func TestNovaComputeWebhook_ValidateUpdate(t *testing.T) {
 		_, err := w.ValidateUpdate(context.Background(), oldObj, newObj)
 		g.Expect(err).NotTo(HaveOccurred())
 	})
+}
+
+// --- spec.errorTracking ---
+
+func TestNovaComputeDefault_LeavesErrorTrackingUntouched(t *testing.T) {
+	g := NewWithT(t)
+	w := &NovaComputeWebhook{}
+
+	obj := validNovaCompute()
+	g.Expect(w.Default(context.Background(), obj)).To(Succeed())
+	g.Expect(obj.Spec.ErrorTracking).To(BeNil())
+
+	// The key default is resolved when a pod is rendered.
+	set := ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry"}}
+	obj.Spec.ErrorTracking = set.DeepCopy()
+	g.Expect(w.Default(context.Background(), obj)).To(Succeed())
+	g.Expect(obj.Spec.ErrorTracking).To(HaveValue(Equal(set)))
+}
+
+func TestNovaComputeValidate_ErrorTracking(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		spec    ErrorTrackingSpec
+		path    string // empty: the block is admitted
+		message string
+	}{
+		{name: "the Secret alone"},
+		{
+			name: "every field",
+			spec: ErrorTrackingSpec{Environment: "prod-eu", IgnoreLoggers: []string{"nova.virt", "oslo.messaging.*"}},
+		},
+		{
+			name: "environment", spec: ErrorTrackingSpec{Environment: "prod/eu"},
+			path: "spec.errorTracking.environment", message: "must be 1 to 64 characters without whitespace or '/'",
+		},
+		{
+			name: "too many loggers", spec: ErrorTrackingSpec{IgnoreLoggers: slices.Repeat([]string{"nova"}, 65)},
+			path: "spec.errorTracking.ignoreLoggers", message: "must have at most 64 items",
+		},
+		{
+			name: "logger", spec: ErrorTrackingSpec{IgnoreLoggers: []string{"nova", "nova,oslo"}},
+			path: "spec.errorTracking.ignoreLoggers[1]", message: "must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			obj := validNovaCompute()
+			tc.spec.DSNSecretRef.Name = "sentry"
+			obj.Spec.ErrorTracking = &tc.spec
+
+			_, err := (&NovaComputeWebhook{}).ValidateCreate(context.Background(), obj)
+			if tc.path == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(MatchError(ContainSubstring(tc.path + ": ")))
+			g.Expect(err).To(MatchError(ContainSubstring(tc.message)))
+		})
+	}
 }

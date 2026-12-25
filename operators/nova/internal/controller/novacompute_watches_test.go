@@ -72,18 +72,21 @@ func TestComputeConfigSecretToNovaComputesMapper(t *testing.T) {
 	g.Expect(mapper(context.Background(), secret("-compute-config"))).To(BeEmpty())
 }
 
-// TestSecretToNovaComputesMapper covers the one Secret watch: a bundle wakes the
-// pools that name it in its namespace and no other pool, and the contract still
-// wakes the pools of its Nova.
+// TestSecretToNovaComputesMapper covers the one Secret watch: a bundle and a DSN
+// Secret wake the pools that name them in their namespace and no other pool, and
+// the contract still wakes the pools of its Nova.
 func TestSecretToNovaComputesMapper(t *testing.T) {
 	g := NewGomegaWithT(t)
 	a, b, other := poolsOfTwoNovas()
 	b.Spec.EndpointCABundleSecretRef = &commonv1.SecretRefSpec{Name: testEndpointCASecret}
+	other.Spec.ErrorTracking = trackedNovaCompute().Spec.ErrorTracking
 	elsewhere := endpointCANovaCompute()
 	elsewhere.Namespace = "other-namespace"
+	elsewhere.Spec.ErrorTracking = trackedNovaCompute().Spec.ErrorTracking
 	mapper := secretToNovaComputesMapper(novaFakeClientBuilder(a, b, other, elsewhere).Build())
 
 	g.Expect(mapper(context.Background(), namedSecret(testEndpointCASecret))).To(ConsistOf(requestFor("pool-b")))
+	g.Expect(mapper(context.Background(), namedSecret(errorTrackingSecretName))).To(ConsistOf(requestFor(other.Name)))
 	g.Expect(mapper(context.Background(), namedSecret(testContract))).
 		To(ConsistOf(requestFor(testPoolName), requestFor("pool-b")))
 	g.Expect(mapper(context.Background(), namedSecret(testServiceUserSecret))).To(BeEmpty())
@@ -98,18 +101,32 @@ func TestRegisterNovaComputeIndexes_RegistersBoth(t *testing.T) {
 	idx := &recordingFieldIndexer{}
 	g.Expect(registerNovaComputeIndexes(context.Background(), idx)).To(Succeed())
 
-	g.Expect(idx.keys).To(ConsistOf(NovaComputeNovaRefIndexKey, NovaComputeEndpointCAIndexKey))
+	g.Expect(idx.keys).To(ConsistOf(NovaComputeNovaRefIndexKey, NovaComputeSecretNameIndexKey))
 }
 
-func TestNovaComputeEndpointCAExtractor(t *testing.T) {
+func TestNovaComputeSecretNameExtractor_EndpointCA(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	g.Expect(novaComputeEndpointCAExtractor(endpointCANovaCompute())).To(Equal([]string{testEndpointCASecret}))
-	g.Expect(novaComputeEndpointCAExtractor(validNovaCompute())).To(BeNil())
-	g.Expect(novaComputeEndpointCAExtractor(&corev1.Secret{})).To(BeNil())
+	g.Expect(novaComputeSecretNameExtractor(endpointCANovaCompute())).To(Equal([]string{testEndpointCASecret}))
+	g.Expect(novaComputeSecretNameExtractor(validNovaCompute())).To(BeNil())
+	g.Expect(novaComputeSecretNameExtractor(&corev1.Secret{})).To(BeNil())
 	empty := endpointCANovaCompute()
 	empty.Spec.EndpointCABundleSecretRef.Name = ""
-	g.Expect(novaComputeEndpointCAExtractor(empty)).To(BeNil())
+	g.Expect(novaComputeSecretNameExtractor(empty)).To(BeNil())
+}
+
+func TestNovaComputeSecretNameExtractor_ErrorTrackingDSN(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	g.Expect(novaComputeSecretNameExtractor(trackedNovaCompute())).To(Equal([]string{errorTrackingSecretName}))
+	g.Expect(novaComputeSecretNameExtractor(validNovaCompute())).To(BeNil())
+	g.Expect(novaComputeSecretNameExtractor(&corev1.Secret{})).To(BeNil())
+	empty := trackedNovaCompute()
+	empty.Spec.ErrorTracking.DSNSecretRef.Name = ""
+	g.Expect(novaComputeSecretNameExtractor(empty)).To(BeNil())
+	both := trackedNovaCompute()
+	both.Spec.EndpointCABundleSecretRef = endpointCANovaCompute().Spec.EndpointCABundleSecretRef
+	g.Expect(novaComputeSecretNameExtractor(both)).To(Equal([]string{testEndpointCASecret, errorTrackingSecretName}))
 }
 
 func TestNodeToPlacedNovaComputesMapper(t *testing.T) {

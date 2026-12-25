@@ -1046,8 +1046,11 @@ warning, so it never competes with the rule a fixture pins.
 | 18 | `17-traits-not-custom.yaml` | `spec.traits[0]` … `should match` `^CUSTOM_[A-Z0-9_]+$` |
 | 19 | `18-hosttraits-append-empty.yaml` | `spec.hostTraits[0]` … `traits must not be empty unless mode is Replace` |
 | 20 | `19-hosttraits-duplicate-node.yaml` | `spec.hostTraits[1]` … `Duplicate value` |
+| 21 | `20-errortracking-environment-invalid.yaml` | `spec.errorTracking.environment` … `should match` |
+| 22 | `21-errortracking-ignorelogger-invalid.yaml` | `spec.errorTracking.ignoreLoggers[0]` … `should match` |
+| 23 | `22-errortracking-ignoreloggers-too-many.yaml` | `spec.errorTracking.ignoreLoggers` … `must have at most 64 items` |
 
-**Fixtures:** `_generate.py` and the 20 numbered fixtures above, checked by
+**Fixtures:** `_generate.py` and the 23 numbered fixtures above, checked by
 `make verify-invalid-cr-fixtures`.
 
 ---
@@ -1386,7 +1389,7 @@ tests/e2e/nova/
 │   ├── chainsaw-test.yaml             NovaCompute rejection corpus
 │   ├── _generate.py                   Generator for the fixtures below
 │   ├── test_generate.py               Unit test of the generator
-│   └── 00-…-19-….yaml                 Twenty rejection fixtures
+│   └── 00-…-22-….yaml                 Twenty-three rejection fixtures
 ├── maintenance-endpoint-isolation/
 │   ├── chainsaw-test.yaml             The archive pod stays out of the three EndpointSlices
 │   ├── 00-metadata-secret.yaml        The metadata shared secret

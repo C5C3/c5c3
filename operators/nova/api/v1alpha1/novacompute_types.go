@@ -219,6 +219,13 @@ type NovaComputeSpec struct {
 	// +kubebuilder:validation:MaxItems=1000
 	HostTraits []NovaComputeHostTraits `json:"hostTraits,omitempty"`
 
+	// ErrorTracking sends the errors of every container of the pool's pods to a
+	// Sentry-compatible backend. The DSN Secret lives in the namespace of this
+	// resource on the cluster its pods run on. When unset, nothing is sent, and
+	// the defaulting webhook does not create the block.
+	// +optional
+	ErrorTracking *ErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// TargetClusterRef selects the registered target cluster the DaemonSet is
 	// created on. When nil it is created on the cluster the operator runs in.
 	// The ref is immutable once set.

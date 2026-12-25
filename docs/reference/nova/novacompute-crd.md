@@ -46,6 +46,7 @@ compute service is deleted after the pod is gone.
 | `endpointCABundleSecretRef` | `*commonv1.SecretRefSpec` | no | `nil` (the bundle of the compute contract, or the image's system trust store when it carries none) | A Secret in the CR's namespace on the pool's cluster, holding the PEM CA bundle `nova-compute` verifies the OpenStack endpoints with. It wins over the contract's `endpoint-ca.crt` and replaces the system trust store for those calls. An empty `key` is read as `ca.crt`. It is mutable, and a changed bundle rolls the pods. See [The CA bundle of a pool](#the-ca-bundle-of-a-pool) |
 | `traits` | `[]string` (set, at most 64, items `^CUSTOM_[A-Z0-9_]+$` and at most 255 characters) | no | none | The custom Placement traits every `Pending` and `Active` node of the pool carries. The operator creates a missing trait in Placement and writes each node's list into its Hypervisor, from where openstack-hypervisor-operator applies it; see [The traits](#the-traits). Standard traits stay with the virt driver |
 | `hostTraits` | [`[]NovaComputeHostTraits`](#novacomputehosttraits) (list-map keyed by `nodeName`, at most 1000) | no | none | Adjusts the traits of single nodes. A node without an entry carries `traits` |
+| `errorTracking` | [`*commonv1.ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | `nil` (nothing is sent) | Sends the errors of every container of the pool's pods to a Sentry-compatible backend. The defaulting webhook does not create the block, and a ControlPlane does not set it on a pool. The DSN Secret lives in the CR's namespace on the pool's cluster. See [Error tracking](#error-tracking) |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | The registered target cluster the DaemonSet and its ConfigMaps are created on. The CR, its status and its finalizers stay on the management cluster. Immutable. See [Target Clusters](../target-clusters.md) |
 
 ### NovaRef
@@ -198,11 +199,12 @@ These hold even when the webhook is down.
 | `at least one of image.tag or image.digest must be set` | Inherited from `commonv1.ImageSpec` on `spec.image` |
 | `traits must not be empty unless mode is Replace` | A CEL rule on `NovaComputeHostTraits`: an `Append` entry without traits would change nothing |
 
-Beside them the schema carries `MinLength=1` on `spec.novaRef.name` and
-`spec.endpointCABundleSecretRef.name`, the name pattern of the shared type on
-the latter, `MinProperties=1` on `spec.nodeSelector`, the three `spec.libvirt` enums, the
-item pattern on `spec.libvirt.cpuModels`, and the `RollingUpdate`/`OnDelete`
-enum on `spec.updateStrategy.type`. `spec.traits` and every
+Beside them the schema carries `MinLength=1` on `spec.novaRef.name`,
+`spec.endpointCABundleSecretRef.name` and `spec.errorTracking.dsnSecretRef.name`,
+the name pattern of the shared type on the last two, `MinProperties=1` on
+`spec.nodeSelector`, the three `spec.libvirt` enums, the item pattern on
+`spec.libvirt.cpuModels`, and the `RollingUpdate`/`OnDelete` enum on
+`spec.updateStrategy.type`. `spec.traits` and every
 `spec.hostTraits[].traits` take at most 64 distinct items, each matching
 `^CUSTOM_[A-Z0-9_]+$` and at most 255 characters long, which is Placement's own
 schema for a custom trait, so admission refuses what Placement would. A second
@@ -231,6 +233,9 @@ The validating webhook accumulates every violation into one admission response.
 | `extraConfig ... must not contain a newline or carriage return` | A control character in a section, key or value of `spec.extraConfig` |
 | `no such option in the nova <release> option catalog` | An option the catalog of the referenced Nova's `spec.openStackRelease` does not carry |
 | `repository must be set`, `at least one of image.tag or image.digest must be set` | `spec.image` is set and incomplete |
+| `must be 1 to 64 characters without whitespace or '/'` | `spec.errorTracking.environment` is set to anything else |
+| `must have at most 64 items` | `spec.errorTracking.ignoreLoggers` has more entries |
+| `must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !` | An entry of `spec.errorTracking.ignoreLoggers` is anything else, such as two names joined by a comma |
 | `target cluster name must be set` | `spec.targetClusterRef` is present with an empty `name` |
 | `targetClusterRef is immutable (...)` | An update adds, drops or renames the ref |
 
@@ -282,6 +287,59 @@ per-pool choice. The default `server_listen = $my_ip` binds every instance's
 console to the node address the console proxy dials. The pod shares the node's
 network and Nova sets no console password, so `0.0.0.0` would open every
 console on every interface of the node.
+
+## Error tracking
+
+With `spec.errorTracking` set, the pool sends its errors as events to a
+Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. All four containers of the DaemonSet, `create-instances-dir`,
+`seed-compute-id`, `wait-for-chassis` and `nova-compute`, get the variables.
+Without the block none of them gets one.
+
+A ControlPlane does not set the block on a pool, and the compute contract
+carries no DSN. Create the Secret `dsnSecretRef` names in the CR's namespace, on
+the pool's cluster:
+
+```yaml
+spec:
+  errorTracking:
+    dsnSecretRef:
+      name: error-tracking   # key dsn
+    environment: production
+```
+
+While the Secret or its key is missing, `ConfigReady` is `False` with the reason
+`WaitingForErrorTrackingDSN`, and the running pods keep the last good DaemonSet.
+Every later step waits too, so a pool that still holds nodes neither drains nor
+finishes its deletion. Restore the Secret, or remove the block, to let it
+continue.
+
+### Rollouts
+
+| Change | DaemonSet |
+| --- | --- |
+| The block is added, changed or removed | Rolls in the order of `spec.updateStrategy` |
+| The DSN in the Secret changes | Rolls the same way, through the annotation `nova.openstack.c5c3.io/compute-config-hash`, which then covers the DSN too |
+
+A pool that sets no block keeps the hash it has, so upgrading the operator rolls
+no pool for it. The pool has no Job of its own, so nothing runs again. The
+variables of `discover-hosts` come from the
+[Nova](./nova-crd.md#error-tracking). Setting `spec.errorTracking` on a
+ControlPlane rolls every Deployment of every service once and no pool.
+
+### Notes for operators
+
+- Under `updateStrategy.type: OnDelete` a pod keeps its old variables, or none,
+  until it is deleted. The same holds for a new DSN.
+- The pods run in the host network, so the node has to reach the backend. A
+  NetworkPolicy does not apply to them.
+- The pod has no probe, so there is none to keep out of the backend.
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
 
 ## Status
 
@@ -379,7 +437,8 @@ stays out of the aggregate. For the pipeline see
 | `ConfigReady` | False | `ComputeConfigIncomplete` | `nova-compute.conf`, `transport_url` or `password` is missing or empty; the message names them |
 | `ConfigReady` | False | `WaitingForEndpointCABundle` | The Secret `spec.endpointCABundleSecretRef` names is not in the CR's namespace on the pool's cluster; the message names the Secret, the namespace and the cluster |
 | `ConfigReady` | False | `EndpointCABundleIncomplete` | That Secret holds no PEM certificate under the key the message names: the key is absent or empty, or its value is no certificate |
-| `ConfigReady` | False | `ConfigError` | Reading the contract Secret or the endpoint CA bundle, or writing or pruning the ConfigMaps, failed |
+| `ConfigReady` | False | `WaitingForErrorTrackingDSN` | `spec.errorTracking` is set, and the Secret `dsnSecretRef` names or its key is missing; the message names the Secret, the key, the namespace and the cluster |
+| `ConfigReady` | False | `ConfigError` | Reading the contract Secret, the endpoint CA bundle or the error-tracking DSN, or writing or pruning the ConfigMaps, failed |
 | `DaemonSetReady` | True | `DaemonSetReady` | Every node the DaemonSet selects runs a ready pod, or the pool holds no node and the DaemonSet was removed |
 | `DaemonSetReady` | False | `DaemonSetProgressing` | A rollout is in flight. Not a wait: the aggregates and the drain still run |
 | `DaemonSetReady` | False | `DaemonSetError` | The DaemonSet could not be applied, read or deleted |
@@ -570,7 +629,8 @@ broker's bundle, is not affected.
 
 A pool without the reference keeps the hash of the contract as its pod-template
 annotation, so upgrading the operator rolls no pool. With it, the annotation
-also covers the bundle.
+also covers the bundle. The DSN of [error tracking](#error-tracking) extends the
+hash the same way.
 
 A missing Secret, or one without a certificate, stops the pipeline at
 `ConfigReady`, as a missing contract does. The running pods keep the last good
