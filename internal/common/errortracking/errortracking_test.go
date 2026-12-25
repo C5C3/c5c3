@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -88,6 +89,83 @@ func TestEnvVars(t *testing.T) {
 	}
 }
 
+func TestUntrackExecProbes(t *testing.T) {
+	exec := func(command ...string) *corev1.Probe {
+		return &corev1.Probe{
+			ProbeHandler:  corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: command}},
+			PeriodSeconds: 5,
+		}
+	}
+	httpGet := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/healthcheck"}}}
+	tcpSocket := &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{}}}
+
+	spec := &commonv1.ErrorTrackingSpec{DSNSecretRef: dsnRef("")}
+	for _, tc := range []struct {
+		name      string
+		spec      *commonv1.ErrorTrackingSpec
+		container corev1.Container
+		want      corev1.Container
+	}{
+		{name: "a container without probes", spec: spec},
+		{
+			name:      "a nil spec",
+			container: corev1.Container{ReadinessProbe: exec("nova-amqp-ready")},
+			want:      corev1.Container{ReadinessProbe: exec("nova-amqp-ready")},
+		},
+		{
+			name: "every exec probe, with one argument and with several",
+			spec: spec,
+			container: corev1.Container{
+				StartupProbe:   exec("/bin/sh", "-c", "python3 -c 'pass'"),
+				LivenessProbe:  exec("test", "-S", "/run/socket"),
+				ReadinessProbe: exec("nova-amqp-ready"),
+			},
+			want: corev1.Container{
+				StartupProbe:   exec("env", "SENTRY_DSN=", "/bin/sh", "-c", "python3 -c 'pass'"),
+				LivenessProbe:  exec("env", "SENTRY_DSN=", "test", "-S", "/run/socket"),
+				ReadinessProbe: exec("env", "SENTRY_DSN=", "nova-amqp-ready"),
+			},
+		},
+		{
+			name:      "HTTP and TCP probes stay as they are",
+			spec:      spec,
+			container: corev1.Container{StartupProbe: httpGet, LivenessProbe: tcpSocket, ReadinessProbe: exec("ready")},
+			want: corev1.Container{
+				StartupProbe: httpGet.DeepCopy(), LivenessProbe: tcpSocket.DeepCopy(),
+				ReadinessProbe: exec("env", "SENTRY_DSN=", "ready"),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			UntrackExecProbes(tc.spec, &tc.container)
+			g.Expect(tc.container).To(Equal(tc.want))
+		})
+	}
+}
+
+// TestErrorTrackingTemplateProblems_AcceptsEnvVarsAndUntrackExecProbes ties the
+// names and the probe prefix the check in testutil spells out to the functions
+// the operators call.
+func TestErrorTrackingTemplateProblems_AcceptsEnvVarsAndUntrackExecProbes(t *testing.T) {
+	g := NewWithT(t)
+	spec := &commonv1.ErrorTrackingSpec{
+		DSNSecretRef: dsnRef(""), Environment: "prod-eu", IgnoreLoggers: []string{"oslo.messaging.*", "nova"},
+	}
+	render := func(spec *commonv1.ErrorTrackingSpec) map[string]testutil.PodTemplate {
+		c := corev1.Container{
+			Name:           "scheduler",
+			Env:            EnvVars(spec),
+			ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"nova-amqp-ready"}}}},
+		}
+		UntrackExecProbes(spec, &c)
+		tmpl := corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{c}}}
+		return map[string]testutil.PodTemplate{"scheduler": {PodTemplateSpec: tmpl, Rolls: true}}
+	}
+	g.Expect(testutil.ErrorTrackingTemplateProblems(render(spec), render(nil), spec, "nova.c5c3.io/error-tracking-dsn-hash")).
+		To(BeEmpty())
+}
+
 func TestCredentialGate(t *testing.T) {
 	g := NewWithT(t)
 	g.Expect(CredentialGate(testNamespace, &commonv1.ErrorTrackingSpec{DSNSecretRef: dsnRef("")})).
@@ -145,5 +223,45 @@ func TestDSNHash(t *testing.T) {
 		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "got: %v", err)
 		g.Expect(err).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
 		g.Expect(hash).To(BeEmpty())
+	})
+}
+
+func TestStampDSNHash(t *testing.T) {
+	const annotation = "glance.c5c3.io/error-tracking-dsn-hash"
+	c := fake.NewClientBuilder().WithObjects(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "sentry", Namespace: testNamespace},
+		Data:       map[string][]byte{"dsn": []byte("http://key@sentry.example.com/1")},
+	}).Build()
+	template := func(annotations map[string]string) *corev1.PodTemplateSpec {
+		return &corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: annotations}}
+	}
+
+	t.Run("a nil spec leaves the template as it is", func(t *testing.T) {
+		g := NewWithT(t)
+		got := template(nil)
+		// A nil client panics on the first read.
+		g.Expect(StampDSNHash(t.Context(), nil, testNamespace, nil, annotation, got)).To(Succeed())
+		g.Expect(got).To(Equal(template(nil)))
+	})
+
+	t.Run("the hash joins the other annotations", func(t *testing.T) {
+		g := NewWithT(t)
+		got := template(map[string]string{"other": "kept"})
+		spec := &commonv1.ErrorTrackingSpec{DSNSecretRef: dsnRef("")}
+		g.Expect(StampDSNHash(t.Context(), c, testNamespace, spec, annotation, got)).To(Succeed())
+		g.Expect(got).To(Equal(template(map[string]string{
+			"other":    "kept",
+			annotation: "d2ddd977c62b167352090a19f4934828e4c10eaaf6ffcc62b0e02732715862d2",
+		})))
+	})
+
+	t.Run("a missing key leaves the template as it is", func(t *testing.T) {
+		g := NewWithT(t)
+		got := template(nil)
+		spec := &commonv1.ErrorTrackingSpec{DSNSecretRef: dsnRef("url")}
+		err := StampDSNHash(t.Context(), c, testNamespace, spec, annotation, got)
+		g.Expect(err).To(MatchError(secrets.ErrKeyNotFound))
+		g.Expect(err).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
+		g.Expect(got).To(Equal(template(nil)))
 	})
 }

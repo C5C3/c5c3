@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/onsi/gomega"
@@ -211,6 +212,118 @@ func TestTrustBundleTemplateProblems(t *testing.T) {
 				return
 			}
 			g.Expect(problems).To(gomega.ContainElement(gomega.ContainSubstring(tc.want)))
+		})
+	}
+}
+
+func TestErrorTrackingTemplateProblems(t *testing.T) {
+	const annotation = "nova.c5c3.io/error-tracking-dsn-hash"
+	spec := &commonv1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry"}, Environment: "prod-eu", IgnoreLoggers: []string{"nova", "oslo.*"},
+	}
+	templates := func() (with, without map[string]PodTemplate) {
+		template := func(tracking []corev1.EnvVar, probe ...string) corev1.PodTemplateSpec {
+			env := append([]corev1.EnvVar{{Name: "OS_DATABASE__CONNECTION"}}, tracking...)
+			return corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				InitContainers: []corev1.Container{{Name: "init", Env: slices.Clone(tracking)}},
+				Containers: []corev1.Container{{
+					// A variable after the ones of error tracking is accepted.
+					Name: "scheduler", Env: append(env, corev1.EnvVar{Name: "LAST"}),
+					ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: probe}}},
+				}},
+			}}
+		}
+		tracking := []corev1.EnvVar{
+			{Name: "SENTRY_DSN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "sentry"}, Key: "dsn",
+			}}},
+			{Name: "SENTRY_ENVIRONMENT", Value: "prod-eu"},
+			{Name: "COBALTCORE_SENTRY_IGNORE_LOGGERS", Value: "nova,oslo.*"},
+		}
+		rolling := template(tracking, "env", "SENTRY_DSN=", "ready")
+		rolling.Annotations = map[string]string{annotation: "abc"}
+		return map[string]PodTemplate{
+			"scheduler": {PodTemplateSpec: rolling, Rolls: true},
+			"job":       {PodTemplateSpec: template(tracking, "env", "SENTRY_DSN=", "ready")},
+		}, map[string]PodTemplate{
+			"scheduler": {PodTemplateSpec: template(nil, "ready"), Rolls: true},
+			"job":       {PodTemplateSpec: template(nil, "ready")},
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(with, without map[string]PodTemplate)
+		want   []string
+	}{
+		{name: "complete", mutate: func(_, _ map[string]PodTemplate) {}},
+		{
+			name:   "an init container without the variables",
+			mutate: func(with, _ map[string]PodTemplate) { with["job"].Spec.InitContainers[0].Env = nil },
+			want:   []string{`job: container "init" has the error tracking variables []`},
+		},
+		{
+			name: "the variables in another order",
+			mutate: func(with, _ map[string]PodTemplate) {
+				env := with["job"].Spec.Containers[0].Env
+				env[1], env[2] = env[2], env[1]
+			},
+			want: []string{`job: container "scheduler" has the error tracking variables`},
+		},
+		{
+			name: "the DSN as a literal value",
+			mutate: func(with, _ map[string]PodTemplate) {
+				with["job"].Spec.Containers[0].Env[1] = corev1.EnvVar{Name: "SENTRY_DSN", Value: "http://key@sentry.example.com/1"}
+			},
+			want: []string{`job: container "scheduler" has the error tracking variables`},
+		},
+		{
+			name: "a resource without the block that has a variable",
+			mutate: func(_, without map[string]PodTemplate) {
+				c := &without["job"].Spec.Containers[0]
+				c.Env = append(c.Env, corev1.EnvVar{Name: "SENTRY_ENVIRONMENT"})
+			},
+			want: []string{"job: the block changes more than", `job: container "scheduler" has SENTRY_ENVIRONMENT without the block`},
+		},
+		{
+			name: "a Job template with the hash",
+			mutate: func(with, _ map[string]PodTemplate) {
+				job := with["job"]
+				job.Annotations = map[string]string{annotation: "abc"}
+				with["job"] = job
+			},
+			want: []string{"job: a Job template carries " + annotation},
+		},
+		{
+			name:   "a template only the resource with the block renders",
+			mutate: func(_, without map[string]PodTemplate) { delete(without, "job") },
+			want:   []string{"job: the resource without the block renders no such template"},
+		},
+		{
+			name:   "another difference",
+			mutate: func(_, without map[string]PodTemplate) { without["scheduler"].Spec.Containers[0].Image = "other" },
+			want:   []string{"scheduler: the block changes more than"},
+		},
+		{
+			name: "a changed probe command",
+			mutate: func(with, _ map[string]PodTemplate) {
+				with["scheduler"].Spec.Containers[0].ReadinessProbe.Exec.Command[2] = "other"
+			},
+			want: []string{"scheduler: the block changes more than"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			with, without := templates()
+			tc.mutate(with, without)
+
+			problems := ErrorTrackingTemplateProblems(with, without, spec, annotation)
+
+			matchers := make([]any, 0, len(tc.want))
+			for _, want := range tc.want {
+				matchers = append(matchers, gomega.HavePrefix(want))
+			}
+			g.Expect(problems).To(gomega.HaveExactElements(matchers...))
 		})
 	}
 }

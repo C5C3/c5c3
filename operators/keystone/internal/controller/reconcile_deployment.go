@@ -136,14 +136,9 @@ func dbReadinessProbe() *corev1.Probe {
 // too and gets an annotation of its own (errorTrackingDSNHashAnnotation).
 func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection, trust *commontls.TrustBundle) (ctrl.Result, error) {
 	deploy := buildKeystoneDeployment(keystone, configMapName, dbConnectionHash, domainsSecretName, fed, trust)
-	// With spec.errorTracking, reconcileSecrets has seen the Secret in this pass.
-	// When it is gone by now, the next pass stops there and names the reason.
-	dsnHash, err := errortracking.DSNHash(ctx, children, keystone.Namespace, keystone.Spec.ErrorTracking)
-	if err != nil {
+	if err := errortracking.StampDSNHash(ctx, children, keystone.Namespace, keystone.Spec.ErrorTracking,
+		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
 		return ctrl.Result{}, err
-	}
-	if dsnHash != "" {
-		metav1.SetMetaDataAnnotation(&deploy.Spec.Template.ObjectMeta, errorTrackingDSNHashAnnotation, dsnHash)
 	}
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, keystone, deploy)
 	if err != nil {

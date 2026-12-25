@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -34,6 +35,10 @@ const (
 	// DefaultDSNSecretKey is the key of the DSN in its Secret when
 	// spec.errorTracking.dsnSecretRef.key is empty.
 	DefaultDSNSecretKey = "dsn"
+
+	// ReasonWaitingForDSN is the condition reason for a DSN Secret that does not
+	// exist or lacks its key.
+	ReasonWaitingForDSN = "WaitingForErrorTrackingDSN"
 )
 
 // DSNSecretKey returns the key that holds the DSN in the Secret spec names.
@@ -71,12 +76,29 @@ func EnvVars(spec *commonv1.ErrorTrackingSpec) []corev1.EnvVar {
 	return env
 }
 
+// UntrackExecProbes keeps the exec probes of c out of error tracking. A probe
+// inherits the environment of its container, and each attempt is a new process,
+// so a failing Python probe would start the SDK and send an event every time.
+// The command runs behind env with an empty DSN, which the probe alone sees. The
+// service images ship env with coreutils. It leaves c as it is for a nil spec.
+// The caller passes a container once.
+func UntrackExecProbes(spec *commonv1.ErrorTrackingSpec, c *corev1.Container) {
+	if spec == nil {
+		return
+	}
+	for _, p := range []*corev1.Probe{c.StartupProbe, c.LivenessProbe, c.ReadinessProbe} {
+		if p != nil && p.Exec != nil {
+			p.Exec.Command = append([]string{"env", DSNEnvVar + "="}, p.Exec.Command...)
+		}
+	}
+}
+
 // CredentialGate returns the gate for the DSN Secret in namespace. The caller
 // passes it to secrets.GateCredentials and leaves it out for a nil spec.
 func CredentialGate(namespace string, spec *commonv1.ErrorTrackingSpec) secrets.CredentialGateSpec {
 	return secrets.CredentialGateSpec{
 		Key:          client.ObjectKey{Namespace: namespace, Name: spec.DSNSecretRef.Name},
-		Reason:       "WaitingForErrorTrackingDSN",
+		Reason:       ReasonWaitingForDSN,
 		Noun:         "Error tracking DSN",
 		WaitingMsg:   "Waiting for the error tracking DSN Secret",
 		ExpectedKeys: []string{DSNSecretKey(spec)},
@@ -101,4 +123,22 @@ func DSNHash(ctx context.Context, c client.Client, namespace string, spec *commo
 	// admin password: a change to it must not roll the pods that read a DSN.
 	sum := sha256.Sum256([]byte(dsn))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// StampDSNHash sets annotation on template to the DSNHash of spec, so that a new
+// DSN rolls the pods. It leaves template as it is for a nil spec. The caller's
+// Secrets step has seen the Secret in the same pass. When it is gone by now, the
+// returned error ends the pass, and the next one stops at that step and names
+// the reason.
+func StampDSNHash(ctx context.Context, c client.Client, namespace string, spec *commonv1.ErrorTrackingSpec,
+	annotation string, template *corev1.PodTemplateSpec,
+) error {
+	hash, err := DSNHash(ctx, c, namespace, spec)
+	if err != nil {
+		return err
+	}
+	if hash != "" {
+		metav1.SetMetaDataAnnotation(&template.ObjectMeta, annotation, hash)
+	}
+	return nil
 }

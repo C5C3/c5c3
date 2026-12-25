@@ -22,10 +22,6 @@ import (
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
-// reasonWaitingForErrorTrackingDSN reports a DSN Secret the ControlPlane names,
-// or the key inside it, that is not there yet.
-const reasonWaitingForErrorTrackingDSN = "WaitingForErrorTrackingDSN"
-
 // errorTrackingTarget names the service child that receives the error tracking
 // setting.
 type errorTrackingTarget struct {
@@ -104,7 +100,7 @@ func (r *ControlPlaneReconciler) reconcileServiceErrorTracking(
 	source := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: cp.Namespace, Name: sourceName}, source); err != nil {
 		if apierrors.IsNotFound(err) {
-			failed(reasonWaitingForErrorTrackingDSN, fmt.Sprintf("%s: Secret %s not found", fieldPath, sourceName))
+			failed(errortracking.ReasonWaitingForDSN, fmt.Sprintf("%s: Secret %s not found", fieldPath, sourceName))
 			return nil, ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 		}
 		err = fmt.Errorf("reading the %s error tracking DSN: %w", service, err)
@@ -114,7 +110,7 @@ func (r *ControlPlaneReconciler) reconcileServiceErrorTracking(
 	key := errortracking.DSNSecretKey(effective)
 	dsn := source.Data[key]
 	if len(dsn) == 0 {
-		failed(reasonWaitingForErrorTrackingDSN, fmt.Sprintf("%s: Secret %s lacks key %q", fieldPath, sourceName, key))
+		failed(errortracking.ReasonWaitingForDSN, fmt.Sprintf("%s: Secret %s lacks key %q", fieldPath, sourceName, key))
 		return nil, ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 	}
 
