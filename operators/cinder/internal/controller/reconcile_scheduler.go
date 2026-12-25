@@ -17,6 +17,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
@@ -190,6 +191,7 @@ func buildSchedulerDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts
 		},
 		Volumes: volumes,
 	})
+	errortracking.UntrackExecProbes(cinder.Spec.ErrorTracking, &deploy.Spec.Template.Spec.Containers[0])
 	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return deploy
 }
@@ -197,7 +199,9 @@ func buildSchedulerDeployment(cinder *cinderv1alpha1.Cinder, art configArtifacts
 // amqpReadinessProbe returns the readiness probe of the three processes that
 // serve no HTTP port. cinder-amqp-ready reports whether a process of this
 // container holds a socket established to the broker port; it needs no
-// capability and no writable filesystem.
+// capability and no writable filesystem. It is a Python program and inherits the
+// container's environment, so with spec.errorTracking the callers wrap it with
+// errortracking.UntrackExecProbes.
 func amqpReadinessProbe() *corev1.Probe {
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{

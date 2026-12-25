@@ -455,6 +455,11 @@ func (in *CinderSpec) DeepCopyInto(out *CinderSpec) {
 		*out = new(LoggingSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.ExtraConfig != nil {
 		in, out := &in.ExtraConfig, &out.ExtraConfig
 		*out = make(map[string]map[string]string, len(*in))

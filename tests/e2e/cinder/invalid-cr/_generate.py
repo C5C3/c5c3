@@ -696,6 +696,54 @@ FIXTURES: tuple[Fixture, ...] = (
             "    minAvailable: 3\n"
         ),
     ),
+    Fixture(
+        filename="34-errortracking-environment-invalid.yaml",
+        comment=(
+            "spec.errorTracking.environment prod/eu. Sentry admits no slash in an\n"
+            "environment. The Pattern marker on ErrorTrackingSpec.Environment answers\n"
+            "before the validating webhook with \"should match\"."
+        ),
+        name="cinder-invalid-errortracking-environment",
+        extra=(
+            "  errorTracking:\n"
+            "    dsnSecretRef:\n"
+            "      name: cinder-sentry\n"
+            "    environment: prod/eu\n"
+        ),
+    ),
+    Fixture(
+        filename="35-errortracking-ignorelogger-invalid.yaml",
+        comment=(
+            "An entry of spec.errorTracking.ignoreLoggers with a comma. The operator joins\n"
+            "the entries with commas in one environment variable, so this one would become\n"
+            "two. The Pattern marker on the items of ErrorTrackingSpec.IgnoreLoggers\n"
+            "answers before the validating webhook with \"should match\"."
+        ),
+        name="cinder-invalid-errortracking-ignorelogger",
+        extra=(
+            "  errorTracking:\n"
+            "    dsnSecretRef:\n"
+            "      name: cinder-sentry\n"
+            "    ignoreLoggers:\n"
+            "    - cinder,oslo\n"
+        ),
+    ),
+    Fixture(
+        filename="36-errortracking-ignoreloggers-too-many.yaml",
+        comment=(
+            "65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on\n"
+            "ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with\n"
+            "\"must have at most 64 items\"."
+        ),
+        name="cinder-invalid-errortracking-ignoreloggers",
+        extra=(
+            "  errorTracking:\n"
+            "    dsnSecretRef:\n"
+            "      name: cinder-sentry\n"
+            "    ignoreLoggers:\n"
+            + "".join(f"    - cinder.probe{i}\n" for i in range(1, 66))
+        ),
+    ),
 )
 
 

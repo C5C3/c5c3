@@ -30,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -616,6 +617,7 @@ func buildVolumeDeployment(cinder *cinderv1alpha1.Cinder, backend backendProject
 		},
 		Volumes: volumes,
 	})
+	errortracking.UntrackExecProbes(cinder.Spec.ErrorTracking, &deploy.Spec.Template.Spec.Containers[0])
 	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return withFSGroupChangePolicy(deploy)
 }

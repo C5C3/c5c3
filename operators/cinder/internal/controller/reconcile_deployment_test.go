@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -463,6 +464,9 @@ func TestCinderPodAnnotations(t *testing.T) {
 		authTokenHashAnnotation:    "auth456",
 		transportURLHashAnnotation: "bus789",
 	}))
+	g.Expect(cinderPodAnnotations(workloadDigests{errorTracking: "sentry012"})).To(Equal(map[string]string{
+		"cinder.c5c3.io/error-tracking-dsn-hash": "sentry012",
+	}))
 }
 
 // TestCinderRPCPodAnnotations covers the extra stamp the three bus processes
@@ -826,4 +830,87 @@ func TestBuildCinderDeployment_UWSGIThreadDefault(t *testing.T) {
 			g.Expect(threadsOf(deploy.Spec.Template.Spec.Containers[0].Command)).To(Equal(tc.want))
 		})
 	}
+}
+
+// TestReconcileDeployment_ErrorTrackingDSNHash verifies that the pods of all four
+// Deployments roll on a new DSN: each pod template carries the hash of the DSN, a
+// changed Secret changes it, and a Cinder without the block has no such
+// annotation.
+func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
+	appliedHashes := func(g *GomegaWithT, r *CinderReconciler, children client.Client, cinder *cinderv1alpha1.Cinder) map[string]string {
+		g.Expect(runErrorTrackingSteps(t.Context(), r, children, cinder, errorTrackingState())).To(Succeed())
+		var deploys appsv1.DeploymentList
+		g.Expect(children.List(t.Context(), &deploys)).To(Succeed())
+		hashes := map[string]string{}
+		for _, deploy := range deploys.Items {
+			hash, found := deploy.Spec.Template.Annotations["cinder.c5c3.io/error-tracking-dsn-hash"]
+			if !found {
+				hash = "no annotation"
+			}
+			hashes[deploy.Name] = hash
+		}
+		return hashes
+	}
+	everyDeployment := func(cinder *cinderv1alpha1.Cinder, hash string) map[string]string {
+		return map[string]string{
+			cinder.Name:                         hash,
+			schedulerName(cinder):               hash,
+			volumeDeploymentName(cinder, "nfs"): hash,
+			backupDeploymentName(cinder):        hash,
+		}
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cinder, secret := trackedCinder(), errorTrackingSecret("dsn", errorTrackingDSN)
+		r := newCinderTestReconciler(append(trustBundlePrerequisites(), cinder, secret)...)
+		g.Expect(appliedHashes(g, r, r.Client, cinder)).To(Equal(everyDeployment(cinder, errorTrackingDSNHash)))
+
+		secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+		g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+		g.Expect(appliedHashes(g, r, r.Client, cinder)).To(Equal(everyDeployment(cinder, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7")))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cinder := validCinder()
+		r := newCinderTestReconciler(append(trustBundlePrerequisites(), cinder, errorTrackingSecret("dsn", errorTrackingDSN))...)
+		g.Expect(appliedHashes(g, r, r.Client, cinder)).To(Equal(everyDeployment(cinder, "no annotation")))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cinder := trackedCinder()
+		// The management cluster holds no DSN Secret.
+		r := newCinderTestReconciler(cinder)
+		children := newCinderTestReconciler(append(trustBundlePrerequisites(), errorTrackingSecret("dsn", errorTrackingDSN))...).Client
+		g.Expect(appliedHashes(g, r, children, cinder)).To(Equal(everyDeployment(cinder, errorTrackingDSNHash)))
+	})
+}
+
+// TestPipelineSteps_ErrorTrackingDSNHashReadFailure covers a DSN Secret that
+// disappears between the gate and the hash read: the Secrets step returns the
+// error, so the pass ends before a Deployment is applied.
+func TestPipelineSteps_ErrorTrackingDSNHashReadFailure(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cinder := trackedCinder()
+	r := newCinderTestReconciler(append(trustBundlePrerequisites(), cinder, errorTrackingSecret("dsn", errorTrackingDSN))...)
+	reads := 0
+	r.Client = testutil.InterceptSecretReads(r.Client, func(name string, err error) error {
+		if name != errorTrackingSecretName {
+			return err
+		}
+		if reads++; reads > 1 {
+			return apierrors.NewNotFound(corev1.Resource("secrets"), name)
+		}
+		return err
+	})
+	state := errorTrackingState()
+
+	err := runErrorTrackingSteps(t.Context(), r, r.Client, cinder, state)
+
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	g.Expect(err).To(MatchError(ContainSubstring("reading the error tracking DSN: ")))
+	g.Expect(state.errorTracking).To(BeEmpty())
+	g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty())
 }

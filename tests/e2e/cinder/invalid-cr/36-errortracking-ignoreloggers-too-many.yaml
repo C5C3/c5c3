@@ -1,0 +1,97 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: cinder.openstack.c5c3.io/v1alpha1
+kind: Cinder
+metadata:
+  name: cinder-invalid-errortracking-ignoreloggers
+spec:
+  openStackRelease: "2026.1"
+  image:
+    repository: ghcr.io/c5c3/cinder
+    tag: "2026.1"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: cinder
+    secretRef:
+      name: cinder-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  messaging:
+    clusterRef:
+      name: openstack-rabbitmq
+  errorTracking:
+    dsnSecretRef:
+      name: cinder-sentry
+    ignoreLoggers:
+    - cinder.probe1
+    - cinder.probe2
+    - cinder.probe3
+    - cinder.probe4
+    - cinder.probe5
+    - cinder.probe6
+    - cinder.probe7
+    - cinder.probe8
+    - cinder.probe9
+    - cinder.probe10
+    - cinder.probe11
+    - cinder.probe12
+    - cinder.probe13
+    - cinder.probe14
+    - cinder.probe15
+    - cinder.probe16
+    - cinder.probe17
+    - cinder.probe18
+    - cinder.probe19
+    - cinder.probe20
+    - cinder.probe21
+    - cinder.probe22
+    - cinder.probe23
+    - cinder.probe24
+    - cinder.probe25
+    - cinder.probe26
+    - cinder.probe27
+    - cinder.probe28
+    - cinder.probe29
+    - cinder.probe30
+    - cinder.probe31
+    - cinder.probe32
+    - cinder.probe33
+    - cinder.probe34
+    - cinder.probe35
+    - cinder.probe36
+    - cinder.probe37
+    - cinder.probe38
+    - cinder.probe39
+    - cinder.probe40
+    - cinder.probe41
+    - cinder.probe42
+    - cinder.probe43
+    - cinder.probe44
+    - cinder.probe45
+    - cinder.probe46
+    - cinder.probe47
+    - cinder.probe48
+    - cinder.probe49
+    - cinder.probe50
+    - cinder.probe51
+    - cinder.probe52
+    - cinder.probe53
+    - cinder.probe54
+    - cinder.probe55
+    - cinder.probe56
+    - cinder.probe57
+    - cinder.probe58
+    - cinder.probe59
+    - cinder.probe60
+    - cinder.probe61
+    - cinder.probe62
+    - cinder.probe63
+    - cinder.probe64
+    - cinder.probe65

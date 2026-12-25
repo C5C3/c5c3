@@ -68,6 +68,10 @@ const (
 	authTokenHashAnnotation = "cinder.c5c3.io/authtoken-hash"
 	// #nosec G101 -- annotation key naming a digest, not a credential.
 	transportURLHashAnnotation = "cinder.c5c3.io/transport-url-hash"
+	// errorTrackingDSNHashAnnotation carries the SHA-256 of the DSN of
+	// spec.errorTracking. The container reads the DSN as SENTRY_DSN, so a new
+	// value reaches it only on a Pod restart. Absent without the block.
+	errorTrackingDSNHashAnnotation = "cinder.c5c3.io/error-tracking-dsn-hash"
 	// installedReleaseAnnotation carries the release the schema is installed at.
 	// It is stamped on the scheduler, volume and backup pods alone: those three
 	// cache the RPC versions their peers reported when they started, so after the
@@ -86,14 +90,16 @@ const (
 // workloadDigests are the content digests the credential steps return, stamped
 // into the pod templates so a rotated database credential, service-user password
 // or broker credential rolls the pods. Each is empty on the requeue and error
-// paths upstream, where no derived Secret was materialised. trust is the bundle
-// every container mounts, nil for a Cinder that names none; its hash is stamped
-// like the digests.
+// paths upstream, where no derived Secret was materialised. errorTracking is the
+// one of the DSN of spec.errorTracking, empty without the block. trust is the
+// bundle every container mounts, nil for a Cinder that names none; its hash is
+// stamped like the digests.
 type workloadDigests struct {
-	dsn       string
-	authToken string
-	transport string
-	trust     *commontls.TrustBundle
+	dsn           string
+	authToken     string
+	transport     string
+	errorTracking string
+	trust         *commontls.TrustBundle
 }
 
 // commonLabels returns the standard Kubernetes labels applied to all resources
@@ -416,6 +422,9 @@ func cinderPodAnnotations(digests workloadDigests) map[string]string {
 	}
 	if digests.transport != "" {
 		annotations[transportURLHashAnnotation] = digests.transport
+	}
+	if digests.errorTracking != "" {
+		annotations[errorTrackingDSNHashAnnotation] = digests.errorTracking
 	}
 	if len(annotations) == 0 {
 		annotations = nil

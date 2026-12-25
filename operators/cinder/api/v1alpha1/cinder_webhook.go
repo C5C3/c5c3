@@ -459,6 +459,7 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 	}
 
 	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), c.Spec.Logging, "cinder.conf")...)
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), c.Spec.ErrorTracking)...)
 
 	allErrs = append(allErrs, validation.Autoscaling(
 		specPath.Child("autoscaling"), specPath.Child("api", "deployment", "replicas"),

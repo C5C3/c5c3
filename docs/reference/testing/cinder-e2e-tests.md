@@ -174,7 +174,7 @@ deletions.
 | [metrics](#metrics) | — (operator-level) | cinder-operator chart renders and removes the ServiceMonitor |
 | [env-key-material](#env-key-material) | — (operator-level) | The cinder-operator pod reads no Secret into env, and its manager's process environment holds no key material |
 | [network-policy-egress](#network-policy-egress) | — (operator-level) | A cinder-operator release with `networkPolicy.enabled=true`: the policy selects only its pod, which starts without a restart; a pod the policy selects is dropped on a port a control pod reaches, then resolves a cluster name and reaches the API server and a Cinder API stand-in on TCP 8776 |
-| [invalid-cr](../cinder/cinder-crd.md) | (rejected at admission) | `Cinder` rejection corpus: the release pattern and the release floor, the image and database and cache and messaging union rules, the messaging TLS rule, the db-purge bounds, the Keystone-pairing rules, the volume replica cap, the backup strategy, both `extraConfig` guards, the name bound, the gateway rule and the `verticalAutoscaling` rules |
+| [invalid-cr](../cinder/cinder-crd.md) | (rejected at admission) | `Cinder` rejection corpus: the release pattern and the release floor, the image and database and cache and messaging union rules, the messaging TLS rule, the db-purge bounds, the Keystone-pairing rules, the volume replica cap, the backup strategy, both `extraConfig` guards, the name bound, the gateway rule, the `verticalAutoscaling` rules and the `errorTracking` rules |
 | [invalid-cinderbackend-cr](../cinder/cinder-backend-crd.md#chainsaw-e2e-tests) | (rejected at admission) | `CinderBackend` rejection corpus: the union rule, the reserved name, a relative export path, an export path carrying a newline, both `extraOptions` guards, the `cinderRef` transition rule, and the two name bounds; for RBD both halves of the union, the `client.` prefix, an empty monitor list, a network that is no CIDR, an invalid key Secret name, the per-type denylist, and the `type` transition rule |
 | [invalid-cinderbackupbackend-cr](../cinder/cinder-backup-backend-crd.md#chainsaw-e2e-tests) | (rejected at admission) | `CinderBackupBackend` rejection corpus: the union rule, the chunk-size minimum, the compression enum, the `extraOptions` denylist, the `cinderRef` transition rule, the second-backup rule, and an export path carrying a newline; for RBD both halves of the union, the `client.` prefix, an empty monitor list, a network that is no CIDR, an invalid key Secret name, the per-type denylist, and the `type` transition rule |
 
@@ -996,7 +996,7 @@ tests/e2e/cinder/
 ├── invalid-cr/
 │   ├── chainsaw-test.yaml              Cinder rejection corpus
 │   ├── _generate.py                    Generator for the fixtures below
-│   └── 00-…-18-….yaml                  Nineteen rejection fixtures
+│   └── 00-…-36-….yaml                  Thirty-seven rejection fixtures
 ├── maintenance-endpoint-isolation/
 │   ├── chainsaw-test.yaml              Maintenance pods stay out of the API EndpointSlices
 │   ├── 00-cinder-cr.yaml               Cinder CR cinder-isolation
