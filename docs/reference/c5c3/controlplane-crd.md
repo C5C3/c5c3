@@ -5700,12 +5700,12 @@ namespace where they put it. An adoption that
 Keystone namespace.
 
 The [error tracking](#serviceerrortrackingspec) DSN Secret is the user's too and
-stays in the ControlPlane's own namespace. For a Keystone in another namespace or
-on a target cluster the c5c3-operator writes a copy beside the Keystone child,
-named `{controlplane.Name}-keystone-error-tracking`. The copy carries the
+stays in the ControlPlane's own namespace. For a service in another namespace or
+on a target cluster the c5c3-operator writes a copy beside the service child,
+named `{controlplane.Name}-<service>-error-tracking`. The copy carries the
 ControlPlane's ownership labels and goes straight from Secret to Secret, without
-OpenBao. The c5c3-operator deletes it once error tracking is off for Keystone, or
-with the ControlPlane.
+OpenBao. The c5c3-operator deletes it once error tracking is off for that service,
+or with the ControlPlane.
 
 A namespace the control plane does **not** occupy gets a trio too when it is
 allowlisted for service registrations and hosts at least one `KeystoneService`,

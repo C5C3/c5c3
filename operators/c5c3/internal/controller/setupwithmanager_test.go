@@ -211,9 +211,9 @@ func TestControlPlaneSecretNameExtractor_IndexesTheHandedEndpointCASecret(t *tes
 }
 
 // TestControlPlaneSecretNameExtractor_IndexesTheErrorTrackingDSNSecret covers the
-// DSN Secret the ControlPlane copies for a managed Keystone outside its namespace.
-// It is indexed once, also when another reference names the same Secret, and not at
-// all while nothing is copied.
+// DSN Secret the ControlPlane copies for a service outside its namespace. It is
+// indexed once, also when another reference or another service names the same
+// Secret, and not at all while nothing is copied.
 func TestControlPlaneSecretNameExtractor_IndexesTheErrorTrackingDSNSecret(t *testing.T) {
 	ownDSN := func(name string) *c5c3v1alpha1.ServiceErrorTrackingSpec {
 		return &c5c3v1alpha1.ServiceErrorTrackingSpec{DSNSecretRef: &commonv1.SecretRefSpec{Name: name}}
@@ -253,6 +253,29 @@ func TestControlPlaneSecretNameExtractor_IndexesTheErrorTrackingDSNSecret(t *tes
 			ks.ErrorTracking = tc.override
 
 			g.Expect(controlPlaneSecretNameExtractor(cp)).To(ConsistOf(tc.want))
+		})
+	}
+
+	without := everyServicePlacedControlPlane()
+	without.Spec.ErrorTracking = nil
+	others := controlPlaneSecretNameExtractor(without)
+
+	t.Run("the shared Secret of every service", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		g.Expect(controlPlaneSecretNameExtractor(everyServicePlacedControlPlane())).
+			To(ConsistOf(append(others[:len(others):len(others)], "sentry-dsn")))
+	})
+	for _, svc := range placedErrorTrackingTargets() {
+		t.Run(svc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := without.DeepCopy()
+			*svc.override(cp) = ownDSN("own-dsn")
+			g.Expect(controlPlaneSecretNameExtractor(cp)).
+				To(ConsistOf(append(others[:len(others):len(others)], "own-dsn")))
+
+			*svc.placement(cp) = nil
+			g.Expect(controlPlaneSecretNameExtractor(cp)).NotTo(ContainElement("own-dsn"),
+				"a co-located service reads the Secret itself")
 		})
 	}
 }
