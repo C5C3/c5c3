@@ -2182,32 +2182,61 @@ func validateNovaRemoteCompute(cp *ControlPlane) field.ErrorList {
 	return allErrs
 }
 
-// validateErrorTracking checks spec.errorTracking and the override
-// services.keystone.errorTracking. It mirrors the CRD markers on both blocks and
-// the CEL rule on ServiceErrorTrackingSpec, and adds the one rule the schema
-// cannot express: each ignoreLoggers list has its own MaxItems marker, but the
-// child receives the merged list, which its CRD bounds in the same way. That
-// rule stays silent while one list alone is too long, because the check of that
-// list already names it.
+// validateErrorTracking checks spec.errorTracking and the override of every
+// declared service, services.<service>.errorTracking.
 //
 // An empty dsnSecretRef.name is left to the markers on commonv1.SecretRefSpec,
 // as validation.ErrorTracking leaves it.
 func validateErrorTracking(cp *ControlPlane) field.ErrorList {
 	specPath := field.NewPath("spec")
-	shared := cp.Spec.ErrorTracking
-	allErrs := validation.ErrorTracking(specPath.Child("errorTracking"), shared)
+	allErrs := validation.ErrorTracking(specPath.Child("errorTracking"), cp.Spec.ErrorTracking)
 
-	ks := cp.Spec.Services.Keystone
-	if ks == nil || ks.ErrorTracking == nil {
-		return allErrs
+	check := func(service string, override *ServiceErrorTrackingSpec) {
+		allErrs = append(allErrs, validateServiceErrorTracking(
+			specPath.Child("services", service, "errorTracking"), cp.Spec.ErrorTracking, override)...)
 	}
-	override := ks.ErrorTracking
-	path := specPath.Child("services", "keystone", "errorTracking")
+	services := cp.Spec.Services
+	if svc := services.Keystone; svc != nil {
+		check("keystone", svc.ErrorTracking)
+	}
+	if svc := services.Horizon; svc != nil {
+		check("horizon", svc.ErrorTracking)
+	}
+	if svc := services.Glance; svc != nil {
+		check("glance", svc.ErrorTracking)
+	}
+	if svc := services.Placement; svc != nil {
+		check("placement", svc.ErrorTracking)
+	}
+	if svc := services.Barbican; svc != nil {
+		check("barbican", svc.ErrorTracking)
+	}
+	if svc := services.Neutron; svc != nil {
+		check("neutron", svc.ErrorTracking)
+	}
+	if svc := services.Cinder; svc != nil {
+		check("cinder", svc.ErrorTracking)
+	}
+	if svc := services.Nova; svc != nil {
+		check("nova", svc.ErrorTracking)
+	}
+	return allErrs
+}
 
-	allErrs = append(allErrs, validation.ErrorTracking(path, &commonv1.ErrorTrackingSpec{
+// validateServiceErrorTracking checks the override of one service at path; a nil
+// override has nothing to check. It mirrors the CRD markers and the CEL rule on
+// ServiceErrorTrackingSpec, and adds the one rule the schema cannot express: each
+// ignoreLoggers list has its own MaxItems marker, but the child receives the
+// merged list, which its CRD bounds in the same way. That rule stays silent while
+// one list alone is too long, because the check of that list already names it.
+func validateServiceErrorTracking(path *field.Path, shared *commonv1.ErrorTrackingSpec, override *ServiceErrorTrackingSpec) field.ErrorList {
+	if override == nil {
+		return nil
+	}
+	allErrs := validation.ErrorTracking(path, &commonv1.ErrorTrackingSpec{
 		Environment:   override.Environment,
 		IgnoreLoggers: override.IgnoreLoggers,
-	})...)
+	})
 	if override.Enabled != nil && !*override.Enabled &&
 		(override.DSNSecretRef != nil || override.Environment != "" || len(override.IgnoreLoggers) > 0) {
 		allErrs = append(allErrs, field.Forbidden(path,

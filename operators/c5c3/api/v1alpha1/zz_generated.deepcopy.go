@@ -3226,6 +3226,11 @@ func (in *ServiceBarbicanSpec) DeepCopyInto(out *ServiceBarbicanSpec) {
 			(*out)[key] = outVal
 		}
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ServiceErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	in.SecretStore.DeepCopyInto(&out.SecretStore)
 	if in.DedicatedBackingServices != nil {
 		in, out := &in.DedicatedBackingServices, &out.DedicatedBackingServices
@@ -3284,6 +3289,11 @@ func (in *ServiceCinderSpec) DeepCopyInto(out *ServiceCinderSpec) {
 			}
 			(*out)[key] = outVal
 		}
+	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ServiceErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.Backends != nil {
 		in, out := &in.Backends, &out.Backends
@@ -3412,6 +3422,11 @@ func (in *ServiceGlanceSpec) DeepCopyInto(out *ServiceGlanceSpec) {
 			(*out)[key] = outVal
 		}
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ServiceErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.DedicatedBackingServices != nil {
 		in, out := &in.DedicatedBackingServices, &out.DedicatedBackingServices
 		*out = new(GlanceDedicatedBackingServicesSpec)
@@ -3463,6 +3478,11 @@ func (in *ServiceHorizonSpec) DeepCopyInto(out *ServiceHorizonSpec) {
 		for key, val := range *in {
 			(*out)[key] = *val.DeepCopy()
 		}
+	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ServiceErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.MultiDomain != nil {
 		in, out := &in.MultiDomain, &out.MultiDomain
@@ -3639,6 +3659,11 @@ func (in *ServiceNeutronSpec) DeepCopyInto(out *ServiceNeutronSpec) {
 			}
 			(*out)[key] = outVal
 		}
+	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ServiceErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
 	}
 	out.OVN = in.OVN
 	if in.BGP != nil {
@@ -3837,6 +3862,11 @@ func (in *ServiceNovaSpec) DeepCopyInto(out *ServiceNovaSpec) {
 			(*out)[key] = outVal
 		}
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ServiceErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.DedicatedBackingServices != nil {
 		in, out := &in.DedicatedBackingServices, &out.DedicatedBackingServices
 		*out = new(NovaDedicatedBackingServicesSpec)
@@ -3894,6 +3924,11 @@ func (in *ServicePlacementSpec) DeepCopyInto(out *ServicePlacementSpec) {
 			}
 			(*out)[key] = outVal
 		}
+	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ServiceErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
 	}
 	if in.DedicatedBackingServices != nil {
 		in, out := &in.DedicatedBackingServices, &out.DedicatedBackingServices

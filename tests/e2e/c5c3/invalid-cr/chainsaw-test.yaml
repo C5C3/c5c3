@@ -1915,6 +1915,76 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.keystone.errorTracking.ignoreLoggers')): true
             (contains($error, 'must have at most 64 items')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected for
+  # Horizon (webhook).
+  - try:
+    - apply:
+        file: 222-horizon-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.horizon.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected for
+  # Glance (webhook).
+  - try:
+    - apply:
+        file: 223-glance-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.glance.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected for
+  # Placement (webhook).
+  - try:
+    - apply:
+        file: 224-placement-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.placement.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected for
+  # Barbican (webhook).
+  - try:
+    - apply:
+        file: 225-barbican-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.barbican.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected for
+  # Neutron (webhook).
+  - try:
+    - apply:
+        file: 226-neutron-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.neutron.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected for
+  # Cinder (webhook).
+  - try:
+    - apply:
+        file: 227-cinder-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.cinder.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
+  # Two ignoreLoggers lists that merge to more than 64 entries must be rejected for
+  # Nova (webhook).
+  - try:
+    - apply:
+        file: 228-nova-errortracking-ignoreloggers-merged-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.nova.errorTracking.ignoreLoggers')): true
+            (contains($error, 'more than 64 distinct entries')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
