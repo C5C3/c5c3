@@ -13,12 +13,14 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -863,4 +865,63 @@ func TestPlacementWorkloads_ImagePullPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReconcileDeployment_ErrorTrackingDSNHash verifies that the pods roll on a
+// new DSN: the applied pod template carries the hash of the DSN, a changed
+// Secret changes it, and a Placement without the block has no such annotation. A
+// Secret that is gone by the time the Deployment is built leaves the Deployment
+// unapplied.
+func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
+	const annotation = "placement.c5c3.io/error-tracking-dsn-hash"
+	reconcileDSN := func(r *PlacementReconciler, children client.Client, placement *placementv1alpha1.Placement) error {
+		_, err := r.reconcileDeployment(t.Context(), children, placement, testConfigMapName, "", "", nil)
+		return err
+	}
+	appliedAnnotations := func(g *GomegaWithT, c client.Client) map[string]string {
+		var deploy appsv1.Deployment
+		g.Expect(c.Get(t.Context(), placementRequest.NamespacedName, &deploy)).To(Succeed())
+		return deploy.Spec.Template.Annotations
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		placement, secret := trackedPlacement(), errorTrackingSecret("dsn", errorTrackingDSN)
+		r := newPlacementTestReconciler(placement, secret)
+		g.Expect(reconcileDSN(r, r.Client, placement)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+
+		secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+		g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+		g.Expect(reconcileDSN(r, r.Client, placement)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		placement := testPlacement()
+		r := newPlacementTestReconciler(placement, errorTrackingSecret("dsn", errorTrackingDSN))
+		g.Expect(reconcileDSN(r, r.Client, placement)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).NotTo(HaveKey(annotation))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		placement := trackedPlacement()
+		// The management cluster holds no DSN Secret.
+		r := newPlacementTestReconciler(placement)
+		children := newPlacementTestReconciler(placement.DeepCopy(), errorTrackingSecret("dsn", errorTrackingDSN)).Client
+		g.Expect(reconcileDSN(r, children, placement)).To(Succeed())
+		g.Expect(appliedAnnotations(g, children)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+	})
+
+	t.Run("a missing Secret", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		placement := trackedPlacement()
+		r := newPlacementTestReconciler(placement)
+		err := reconcileDSN(r, r.Client, placement)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "got: %v", err)
+		g.Expect(err).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
+		g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty(), "the Deployment must not be applied")
+	})
 }

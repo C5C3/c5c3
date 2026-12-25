@@ -536,3 +536,33 @@ spec:
             ($error != null): true
             (contains($error, 'spec.podDisruptionBudget.minAvailable')): true
             (contains($error, 'allows no voluntary eviction')): true
+  # spec.errorTracking.environment with a slash must be rejected by the CRD
+  # Pattern marker.
+  - try:
+    - apply:
+        file: 50-errortracking-environment-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.environment')): true
+            (contains($error, 'should match')): true
+  # An entry of spec.errorTracking.ignoreLoggers with a comma must be rejected
+  # by the CRD Pattern marker on the items.
+  - try:
+    - apply:
+        file: 51-errortracking-ignorelogger-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.ignoreLoggers[0]')): true
+            (contains($error, 'should match')): true
+  # 65 entries in spec.errorTracking.ignoreLoggers must be rejected by the CRD
+  # MaxItems marker.
+  - try:
+    - apply:
+        file: 52-errortracking-ignoreloggers-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.ignoreLoggers')): true
+            (contains($error, 'must have at most 64 items')): true

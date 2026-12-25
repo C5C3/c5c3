@@ -48,20 +48,21 @@ import (
 
 // PlacementSecretNameIndexKey is the field-indexer key under which Placement
 // CRs are indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name, spec.database.secretRef.name and
-// spec.trustBundleSecretRef.name). Used by SetupWithManager to register the
-// indexer and by secretToPlacementMapper to perform an O(1) reverse lookup
-// instead of an unfiltered List of all Placement CRs in the namespace.
+// (spec.serviceUser.secretRef.name, spec.database.secretRef.name,
+// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
+// by SetupWithManager to register the indexer and by secretToPlacementMapper to
+// perform an O(1) reverse lookup instead of an unfiltered List of all Placement
+// CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const PlacementSecretNameIndexKey = "spec.secretRefs.name"
 
 // placementSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under PlacementSecretNameIndexKey. It returns the deduplicated, non-empty
 // union of Secret names referenced by a Placement CR —
-// spec.serviceUser.secretRef.name, spec.database.secretRef.name and
-// spec.trustBundleSecretRef.name — so the field indexer can resolve a Secret
-// event to the referencing CR(s) without listing every Placement in the
-// namespace.
+// spec.serviceUser.secretRef.name, spec.database.secretRef.name,
+// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name — so
+// the field indexer can resolve a Secret event to the referencing CR(s) without
+// listing every Placement in the namespace.
 func placementSecretNameExtractor(obj client.Object) []string {
 	p, ok := obj.(*placementv1alpha1.Placement)
 	if !ok {
@@ -72,6 +73,9 @@ func placementSecretNameExtractor(obj client.Object) []string {
 	referenced := []string{p.Spec.ServiceUser.SecretRef.Name, p.Spec.Database.SecretRef.Name}
 	if p.Spec.TrustBundleSecretRef != nil {
 		referenced = append(referenced, p.Spec.TrustBundleSecretRef.Name)
+	}
+	if p.Spec.ErrorTracking != nil {
+		referenced = append(referenced, p.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
 
 	names := make([]string, 0, len(referenced))

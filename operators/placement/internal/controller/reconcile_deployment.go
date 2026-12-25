@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,6 +24,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -66,7 +68,7 @@ const placementWSGIScriptPath = "/var/lib/openstack/bin/placement-api"
 
 // Pod-template annotation keys stamped with content digests so an env-var-
 // consumed credential change rolls the Deployment (the value is not
-// volume-mounted, so it only takes effect on a Pod restart). Both follow the
+// volume-mounted, so it only takes effect on a Pod restart). All follow the
 // placement.c5c3.io/<x>-hash annotation-key style of the sibling operators.
 const (
 	// dbConnectionHashAnnotation carries the SHA-256 of the assembled DSN so a
@@ -78,6 +80,10 @@ const (
 	// a rotation at the OpenBao source rolls the pods. The password is consumed
 	// via OS_KEYSTONE_AUTHTOKEN__PASSWORD, not a mounted volume.
 	authTokenHashAnnotation = "placement.c5c3.io/authtoken-hash"
+	// errorTrackingDSNHashAnnotation carries the SHA-256 of the DSN of
+	// spec.errorTracking. The container reads the DSN as SENTRY_DSN, so a new
+	// value reaches it only on a Pod restart. Absent without the block.
+	errorTrackingDSNHashAnnotation = "placement.c5c3.io/error-tracking-dsn-hash"
 )
 
 // Condition reason constants for DeploymentReady.
@@ -127,9 +133,15 @@ func componentLabels(placement *placementv1alpha1.Placement, component string) m
 // dsnDigest and authtokenDigest are stamped into pod-template annotations so a
 // rotated database credential or service-user password rolls the pods; both are
 // env-var-consumed, so they only take effect on a Pod restart. Each annotation
-// is omitted when its digest is empty (the requeue/error paths upstream).
+// is omitted when its digest is empty (the requeue/error paths upstream). The DSN
+// of spec.errorTracking is an env var too and gets an annotation of its own
+// (errorTrackingDSNHashAnnotation).
 func (r *PlacementReconciler) reconcileDeployment(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) (ctrl.Result, error) {
 	deploy := buildPlacementDeployment(placement, configMapName, dsnDigest, authtokenDigest, trust)
+	if err := errortracking.StampDSNHash(ctx, children, placement.Namespace, placement.Spec.ErrorTracking,
+		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
+		return ctrl.Result{}, err
+	}
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, placement, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -249,14 +261,15 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 			Image:           placement.Spec.Image.Reference(),
 			ImagePullPolicy: placement.Spec.Image.EffectivePullPolicy(),
 			Command:         placementUWSGICommand(placement.Spec.APIServer),
-			Env: append([]corev1.EnvVar{
+			Env: slices.Concat([]corev1.EnvVar{
 				// The WSGI entry's init_application() resolves its config as
 				// $OS_PLACEMENT_CONFIG_DIR/placement.conf, so this is what points
 				// placement at the mounted ConfigMap.
 				{Name: "OS_PLACEMENT_CONFIG_DIR", Value: placementConfigMountPath},
 				database.ConnectionEnvVarForSection(placement.Name, "placement_database"),
 				keystoneauth.PasswordEnvVar(placement.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(placement)),
-			}, database.SocketTimeoutEnvVars(placement.Spec.ExtraConfig, "placement_database")...),
+			}, database.SocketTimeoutEnvVars(placement.Spec.ExtraConfig, "placement_database"),
+				errortracking.EnvVars(placement.Spec.ErrorTracking)),
 			Ports: []corev1.ContainerPort{{
 				Name:          "placement-api",
 				ContainerPort: placementAPIPort,

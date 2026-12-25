@@ -42,7 +42,7 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS/database/Keystone/cache egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
-| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, and promotes `installedRelease` | `DatabaseReady` |
@@ -76,7 +76,7 @@ all eight conditions current and true gives `ReconcileError`; see
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError`, `WaitingForTrustBundle` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `ConfigError`, `WaitingForTrustBundle` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
 | `PlacementAPIReady` | `APIHealthy` | `APIUnhealthy`, `EndpointNotReady`, `HealthCheckTimeout`, `ConnectionFailed`, `HealthCheckFailed`, `WaitingForTrustBundle` |
@@ -283,6 +283,25 @@ one client per CR and replaces it when the bundle changes. The pass that
 releases the finalizer drops it. A bundle that is gone when the health check
 runs sets `PlacementAPIReady=False` with the same reason.
 
+## Error tracking
+
+With `spec.errorTracking` set, the API pods and the `db-sync` Job read the DSN
+as `SENTRY_DSN` from the Secret `dsnSecretRef` names.
+[Error tracking](./placement-crd.md#error-tracking) lists them, and what a
+change rolls and runs again.
+
+The Secrets step gates on that Secret behind the credential Secrets. While it or
+its key is missing, the step sets `SecretsReady=False` with the reason
+`WaitingForErrorTrackingDSN`, requeues after 15 s and ends the pass, so no
+workload is created or changed. The message names what is missing and never the
+value.
+
+The Deployment step reads the DSN and records its SHA-256 as
+`placement.c5c3.io/error-tracking-dsn-hash` on the pod template, so a new DSN
+rolls the pods. The `db-sync` Job carries no hash. When the Secret disappears
+between the two steps, the step returns the error and applies no Deployment; the
+next pass stops at the gate.
+
 ## Requeue semantics
 
 | Interval | Used by |
@@ -302,8 +321,9 @@ runs sets `PlacementAPIReady=False` with the same reason.
   `placement.c5c3.io/authtoken-hash` and `placement.c5c3.io/db-connection-hash`,
   so a changed digest rolls the Deployment. Each annotation is omitted while its
   digest is empty, which is what the requeue and error paths upstream produce, so
-  a short-circuited pass causes no spurious rollout. The API container also
-  carries
+  a short-circuited pass causes no spurious rollout. A new error-tracking DSN
+  rolls the Deployment too, see [Error tracking](#error-tracking). The API
+  container also carries
   `OS_PLACEMENT_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`,
   which bounds every database connection attempt and every socket read and
   write. It is a plain value with no
@@ -358,11 +378,11 @@ Beyond the owned set it watches:
 
 - **Secrets**, mapped to the Placement CRs that reference them. The
   `spec.secretRefs.name` field index holds the deduplicated union of
-  `spec.serviceUser.secretRef.name`, `spec.database.secretRef.name` and
-  `spec.trustBundleSecretRef.name`, so a Secret event resolves in one lookup
-  instead of listing every Placement in the namespace. ESO-managed Secrets are
-  owned by the ExternalSecret controller, so an owner-reference watch alone
-  would never match them.
+  `spec.serviceUser.secretRef.name`, `spec.database.secretRef.name`,
+  `spec.trustBundleSecretRef.name` and `spec.errorTracking.dsnSecretRef.name`,
+  so a Secret event resolves in one lookup instead of listing every Placement in
+  the namespace. ESO-managed Secrets are owned by the ExternalSecret controller,
+  so an owner-reference watch alone would never match them.
 - **ConfigMaps** named by `spec.policyOverrides.configMapRef`, mapped to the
   Placement CRs that name them through the
   `spec.policyOverrides.configMapRef.name` field index. The user owns that
