@@ -38,7 +38,7 @@ for the shared behavior.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Backends | Aggregates the attached, credential-ready `GlanceBackend`s into the content-hashed backends Secret. Waiting states never short-circuit the pipeline (first-install proceeds; a backend status flip re-enqueues via the watch) | `BackendsReady` |
 | Config | Renders `glance-api.conf` / `glance-api-paste.ini` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap. With `spec.imageCache` set it adds the three `[DEFAULT]` `image_cache_*` keys (the cache directory, the `sqlite` driver, and a pruner threshold at 80% of the volume bound) and injects the `cache` paste filter directly before the root app. An invalid projection keeps the live Deployment's last-good names instead of re-rendering. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
@@ -63,7 +63,7 @@ sub-conditions are `True`; otherwise it is `False` (`NotAllReady`).
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError`, `WaitingForTrustBundle` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `ConfigError`, `WaitingForTrustBundle` |
 | `BackendsReady` | `AllBackendsProjected` | `WaitingForBackends`, `NoDefaultBackend` |
 | `DatabaseReady` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `DBSyncFailed`, `DBSyncInProgress`, `WaitingForBackends`, `ImageReleaseMismatch`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `UpgradeTargetChanged`, `ExpandInProgress`, `MigrateInProgress`, `UpgradeRollingUpdate`, `ContractInProgress`, `ExpandFailed`, `MigrateFailed`, `ContractFailed` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment`, `ProgressDeadlineExceeded`, `WaitingForBackends` |
@@ -314,6 +314,25 @@ client per CR and replaces it when the bundle changes. The pass that releases
 the finalizer drops it. A bundle that is gone when the health check runs sets
 `GlanceAPIReady=False` with the same reason.
 
+## Error tracking
+
+With `spec.errorTracking` set, the API pods, the Jobs and the `db-purge` CronJob
+read the DSN as `SENTRY_DSN` from the Secret `dsnSecretRef` names.
+[Error tracking](./glance-crd.md#error-tracking) lists them, and what a change
+rolls and runs again.
+
+The Secrets step gates on that Secret behind the credential Secrets. While it or
+its key is missing, the step sets `SecretsReady=False` with the reason
+`WaitingForErrorTrackingDSN`, requeues after 15 s and ends the pass, so no
+workload is created or changed. The message names what is missing and never the
+value.
+
+The Deployment step reads the DSN and records its SHA-256 as
+`glance.c5c3.io/error-tracking-dsn-hash` on the pod template, so a new DSN rolls
+the pods. Jobs and CronJobs carry no hash. When the Secret disappears between
+the two steps, the step returns the error and applies no Deployment; the next
+pass stops at the gate.
+
 ## Requeue semantics
 
 | Interval | Used by |
@@ -332,7 +351,8 @@ the finalizer drops it. A bundle that is gone when the health check runs sets
   DBConnectionSecret steps digest each value into a pod-template annotation:
   `glance.c5c3.io/authtoken-hash` for the password and
   `glance.c5c3.io/db-connection-hash` for the DSN. A changed digest rolls the
-  Deployment. The API container also carries
+  Deployment. A new error-tracking DSN rolls it too, see
+  [Error tracking](#error-tracking). The API container also carries
   `OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`,
   which bounds every database connection attempt and every socket read and
   write. It is a plain value with no
@@ -384,8 +404,9 @@ watches:
 
 - **Secrets**, mapped to the Glance CRs that reference them directly (via the
   `spec.serviceUser.secretRef.name` / `spec.database.secretRef.name` /
-  `spec.trustBundleSecretRef.name` field index) or through an attached backend's
-  S3 credentials Secret (via the backend secret-name index).
+  `spec.trustBundleSecretRef.name` / `spec.errorTracking.dsnSecretRef.name`
+  field index) or through an attached backend's S3 credentials Secret (via the
+  backend secret-name index).
 - **Policy ConfigMaps** referenced by `spec.policyOverrides.configMapRef`.
   An event wakes only Glances whose pods run on the cluster that sent it.
 - **GlanceBackends**, mapped to their parent Glance without a generation
