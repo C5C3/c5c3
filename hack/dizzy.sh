@@ -135,7 +135,7 @@ ensure_cache() {
   local payload="${staging}/payload"
   mkdir -p "${payload}"
 
-  if ! curl -fsSL "${url}" -o "${staging}/dizzy.tar.gz"; then
+  if ! curl -fsSL --retry 6 --retry-all-errors "${url}" -o "${staging}/dizzy.tar.gz"; then
     log "ERROR: failed to download dizzy sources from ${url}"
     rm -rf "${staging}"
     exit 1

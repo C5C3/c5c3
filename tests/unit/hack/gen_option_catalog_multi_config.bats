@@ -10,7 +10,8 @@
 # service that maps to a single path yields a generator config holding the
 # [DEFAULT] header and that file's namespace lines only. The deduplicated
 # union is also what the DROP_NAMESPACES filter consumes, so barbican's kmip
-# entry is checked here too.
+# entry is checked here too. Without SOURCE_DIR the same files come from GitHub,
+# and a download that fails for a moment is repeated.
 #
 # The script is exercised with a recording docker stub prepended to PATH: at
 # the moment of the first `docker run` the stub copies gen.conf out of the
@@ -133,6 +134,46 @@ EOF
     "1" "$(grep -c 'oslo.log' "$gen_conf")"
   assert_file_not_matches "output_file is dropped" "$gen_conf" "output_file"
   assert_file_not_matches "wrap_width is dropped" "$gen_conf" "wrap_width"
+}
+
+@test "without SOURCE_DIR every generator config is downloaded with retries" {
+  local src_dir log_dir gen_conf base
+  src_dir="$(mktemp -d "$BATS_TEST_TMPDIR/src.XXXXXX")" || fail_mktemp
+  log_dir="$(mktemp -d "$BATS_TEST_TMPDIR/log.XXXXXX")" || fail_mktemp
+  gen_conf="$log_dir/gen.conf"
+  make_stubs
+  make_neutron_source "$src_dir"
+  # curl … -o <file> <url>: logs the call and copies the file of the fixture the
+  # URL names.
+  stub_script curl <<'EOF'
+echo "curl $*" >>"$CURL_LOG"
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    --retry) shift ;;
+    -*) ;;
+    *) url="$1" ;;
+  esac
+  shift
+done
+cp "$CURL_SOURCE/${url#https://raw.githubusercontent.com/openstack/neutron/27.0.3/}" "$out"
+EOF
+
+  CURL_LOG="$log_dir/curl.log" CURL_SOURCE="$src_dir" GEN_CONF_LOG="$gen_conf" run with_stubs \
+    env -u SOURCE_DIR bash "$GEN_CATALOG_SH" neutron 2026.1 ghcr.io/c5c3/neutron:test
+
+  require_gen_conf "$gen_conf"
+  assert_eq "the namespaces are the union of the three downloaded files" \
+    "namespace = neutron,namespace = oslo.log,namespace = neutron.ml2,namespace = neutron.ovn.metadata.agent" \
+    "$(grep '^namespace' "$gen_conf" | paste -sd, -)"
+  base="https://raw.githubusercontent.com/openstack/neutron/27.0.3/etc/oslo-config-generator"
+  assert_eq "the three files come from the pinned ref" \
+    "$base/neutron.conf $base/ml2_conf.ini $base/neutron_ovn_metadata_agent.ini" \
+    "$(awk '{ print $NF }' "$log_dir/curl.log" | paste -sd' ' -)"
+  assert_eq "each download retries any error six times" "3" \
+    "$(grep -c -- " --retry 6 --retry-all-errors " "$log_dir/curl.log" || true)"
 }
 
 @test "a generator config missing from SOURCE_DIR fails before docker" {
