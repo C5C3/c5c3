@@ -6,6 +6,7 @@ package v1alpha1
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -872,4 +873,63 @@ func TestValidateAgent_ExtensionsOverrideIsAdmitted(t *testing.T) {
 	obj.Spec.ExtraConfig = map[string]map[string]string{"agent": {"extensions": "metadata"}}
 	_, err := (&NeutronMetadataAgentWebhook{}).ValidateCreate(context.Background(), obj)
 	g.Expect(err).NotTo(gomega.HaveOccurred())
+}
+
+// --- spec.errorTracking ---
+
+func TestNeutronMetadataAgentDefault_LeavesErrorTrackingUntouched(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &NeutronMetadataAgentWebhook{}
+
+	obj := validNeutronMetadataAgent()
+	g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+	g.Expect(obj.Spec.ErrorTracking).To(gomega.BeNil())
+
+	// The key default is resolved when a pod is rendered.
+	set := ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry"}}
+	obj.Spec.ErrorTracking = set.DeepCopy()
+	g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+	g.Expect(obj.Spec.ErrorTracking).To(gomega.HaveValue(gomega.Equal(set)))
+}
+
+func TestNeutronMetadataAgentValidate_ErrorTracking(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		spec    ErrorTrackingSpec
+		path    string // empty: the block is admitted
+		message string
+	}{
+		{name: "the Secret alone"},
+		{
+			name: "every field",
+			spec: ErrorTrackingSpec{Environment: "prod-eu", IgnoreLoggers: []string{"neutron.agent", "oslo.messaging.*"}},
+		},
+		{
+			name: "environment", spec: ErrorTrackingSpec{Environment: "prod/eu"},
+			path: "spec.errorTracking.environment", message: "must be 1 to 64 characters without whitespace or '/'",
+		},
+		{
+			name: "too many loggers", spec: ErrorTrackingSpec{IgnoreLoggers: slices.Repeat([]string{"neutron"}, 65)},
+			path: "spec.errorTracking.ignoreLoggers", message: "must have at most 64 items",
+		},
+		{
+			name: "logger", spec: ErrorTrackingSpec{IgnoreLoggers: []string{"neutron", "neutron,oslo"}},
+			path: "spec.errorTracking.ignoreLoggers[1]", message: "must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validNeutronMetadataAgent()
+			tc.spec.DSNSecretRef.Name = "sentry"
+			obj.Spec.ErrorTracking = &tc.spec
+
+			_, err := (&NeutronMetadataAgentWebhook{}).ValidateCreate(context.Background(), obj)
+			if tc.path == "" {
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				return
+			}
+			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.path + ": ")))
+			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.message)))
+		})
+	}
 }

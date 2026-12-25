@@ -122,11 +122,12 @@ var NeutronMetadataAgentRemoteChildKinds = []schema.GroupVersionKind{
 
 // agentSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under NeutronMetadataAgentSecretNameIndexKey. It returns the deduplicated,
-// non-empty union of Secret names a NeutronMetadataAgent references. Both blocks
-// are optional, spec.messaging.secretRef is nil in managed mode, where the
-// transport URL is derived from a RabbitmqCluster instead of read from a Secret,
-// and spec.messaging.tls and spec.trustBundleSecretRef are optional too, so an
-// agent may index under no name at all.
+// non-empty union of Secret names a NeutronMetadataAgent references.
+// spec.novaMetadata and spec.messaging are optional, spec.messaging.secretRef is
+// nil in managed mode, where the transport URL is derived from a RabbitmqCluster
+// instead of read from a Secret, and spec.messaging.tls,
+// spec.trustBundleSecretRef and spec.errorTracking are optional too, so an agent
+// may index under no name at all.
 func agentSecretNameExtractor(obj client.Object) []string {
 	agent, ok := obj.(*neutronv1alpha1.NeutronMetadataAgent)
 	if !ok {
@@ -150,6 +151,9 @@ func agentSecretNameExtractor(obj client.Object) []string {
 	}
 	if ref := agent.Spec.TrustBundleSecretRef; ref != nil {
 		referenced = append(referenced, ref.Name)
+	}
+	if et := agent.Spec.ErrorTracking; et != nil {
+		referenced = append(referenced, et.DSNSecretRef.Name)
 	}
 
 	names := make([]string, 0, len(referenced))

@@ -329,6 +329,7 @@ func (w *NeutronMetadataAgentWebhook) validate(
 
 	allErrs = append(allErrs, validation.Logging(
 		specPath.Child("logging"), a.Spec.Logging, "neutron_ovn_metadata_agent.ini")...)
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), a.Spec.ErrorTracking)...)
 	allErrs = append(allErrs, validation.ExtraConfigShape(
 		specPath, a.Spec.ExtraConfig, oldExtraConfig, MetadataAgentOwnedConfigKeys)...)
 

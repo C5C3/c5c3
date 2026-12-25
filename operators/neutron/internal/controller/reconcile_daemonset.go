@@ -19,6 +19,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -215,6 +216,9 @@ func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resol
 	if values.sharedSecretDigest != "" {
 		podAnnotations[metadataSecretHashAnnotation] = values.sharedSecretDigest
 	}
+	if values.errorTrackingDSNDigest != "" {
+		podAnnotations[errorTrackingDSNHashAnnotation] = values.errorTrackingDSNDigest
+	}
 	podAnnotations = values.trustBundle.PodAnnotations(podAnnotations)
 	if len(podAnnotations) == 0 {
 		podAnnotations = nil
@@ -225,7 +229,8 @@ func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resol
 		Image:           image,
 		ImagePullPolicy: pullPolicy,
 		Command:         []string{"/bin/sh", "-c", waitForChassisScript},
-		Env:             []corev1.EnvVar{{Name: sbConnectionEnvVarName, Value: chassis.sbAddress}},
+		Env: append([]corev1.EnvVar{{Name: sbConnectionEnvVarName, Value: chassis.sbAddress}},
+			errortracking.EnvVars(cr.Spec.ErrorTracking)...),
 		SecurityContext: deployment.RestrictedSecurityContext(),
 		Resources:       resources,
 		VolumeMounts: []corev1.VolumeMount{
@@ -398,7 +403,8 @@ func agentCommand(cr *neutronv1alpha1.NeutronMetadataAgent) []string {
 
 // agentEnv is the environment of the agent container: the two credentials that
 // reach the process as oslo.config overrides rather than through the rendered
-// file, each one rendered only for the spec block that names its Secret.
+// file, each one rendered only for the spec block that names its Secret, and the
+// variables of spec.errorTracking.
 func agentEnv(cr *neutronv1alpha1.NeutronMetadataAgent) []corev1.EnvVar {
 	var env []corev1.EnvVar
 	if cr.Spec.Messaging != nil {
@@ -415,7 +421,7 @@ func agentEnv(cr *neutronv1alpha1.NeutronMetadataAgent) []corev1.EnvVar {
 			},
 		})
 	}
-	return env
+	return append(env, errortracking.EnvVars(cr.Spec.ErrorTracking)...)
 }
 
 // agentSelectorLabels is the pod selector of the metadata-agent DaemonSet: the

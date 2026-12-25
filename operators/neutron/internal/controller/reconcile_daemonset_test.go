@@ -436,6 +436,19 @@ func TestAgentEnv_FollowsTheOptionalBlocks(t *testing.T) {
 		g.Expect(env).To(HaveLen(1))
 		g.Expect(env[0].ValueFrom.SecretKeyRef.Key).To(Equal(agentSharedSecretDefaultKey))
 	})
+
+	t.Run("error tracking follows the two overrides", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cr := withNovaMetadata("shared_secret")
+		cr.Spec.ErrorTracking = trackedAgent().Spec.ErrorTracking
+
+		env := agentEnv(cr)
+
+		g.Expect(env).To(HaveLen(2))
+		g.Expect(env[0].Name).To(Equal("OS_DEFAULT__METADATA_PROXY_SHARED_SECRET"))
+		g.Expect(env[1].Name).To(Equal("SENTRY_DSN"))
+		g.Expect(env[1].ValueFrom.SecretKeyRef.Name).To(Equal(errorTrackingSecretName))
+	})
 }
 
 // The annotation is what rolls the pods when the broker credential rotates: the
@@ -462,6 +475,20 @@ func TestBuildAgentDaemonSet_SharedSecretDigestAnnotation(t *testing.T) {
 	g.Expect(ds.Spec.Template.Annotations).To(Equal(map[string]string{
 		transportURLHashAnnotation:   "deadbeef",
 		metadataSecretHashAnnotation: "cafe",
+	}))
+}
+
+// A process reads the DSN once, so its digest rolls the pods under a key of its
+// own.
+func TestBuildAgentDaemonSet_ErrorTrackingDigestAnnotation(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	ds := buildAgentDaemonSet(trackedAgent(), resolvedForAgentConfig(), "agent-config",
+		agentSecretValues{sharedSecretDigest: "cafe", errorTrackingDSNDigest: errorTrackingDSNHash})
+
+	g.Expect(ds.Spec.Template.Annotations).To(Equal(map[string]string{
+		metadataSecretHashAnnotation:              "cafe",
+		"neutron.c5c3.io/error-tracking-dsn-hash": errorTrackingDSNHash,
 	}))
 }
 

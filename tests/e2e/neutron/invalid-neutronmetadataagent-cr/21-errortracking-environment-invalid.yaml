@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# spec.errorTracking.environment prod/eu. Sentry admits no slash in an
+# environment. The Pattern marker on ErrorTrackingSpec.Environment answers
+# before the validating webhook with "should match".
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: NeutronMetadataAgent
+metadata:
+  name: neutron-metadata-agent
+spec:
+  openStackRelease: "2026.1"
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "2026.1"
+  chassisRef:
+    name: ovn-chassis
+  errorTracking:
+    dsnSecretRef:
+      name: neutronmetadataagent-sentry
+    environment: prod/eu

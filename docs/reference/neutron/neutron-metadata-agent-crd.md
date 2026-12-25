@@ -45,6 +45,7 @@ see [Target Clusters](../target-clusters.md).
 | `resources` | `corev1.ResourceRequirements` | no | `{}` | Requests and limits for the init container and the agent container, applied to both. The operator never writes defaults into this field; it resolves them per resource when it renders the pod: a CPU the block names neither as request nor as limit gets a 230m request and no limit, and a memory it names neither way gets 2Gi as both request and limit, which fits 32 networks on the node (see [CPU sizing](#cpu-sizing), [Memory sizing](#memory-sizing) and the [resource defaults](../keystone/keystone-crd.md#resource-defaults)). A resource the block names is used as written, and anything else it sets is kept. A CR that names none still lands in the Burstable QoS class instead of BestEffort. Before the per-resource rule, the operator rendered a block that named anything as written, so a block that names only CPU gains a memory request and limit on the upgrade |
 | `verticalAutoscaling` | [`*VerticalAutoscalingSpec`](../keystone/keystone-crd.md#verticalautoscalingspec) | no | `nil` | Opts the agent DaemonSet (`{name}-metadata-agent`) into a VerticalPodAutoscaler that controls the requests of its containers; see [VerticalAutoscalingSpec](../keystone/keystone-crd.md#verticalautoscalingspec). On a cluster without the VPA, `VPAReady` turns False with reason `VPANotInstalled`. |
 | `logging` | [`*LoggingSpec`](../keystone/keystone-crd.md#loggingspec) | no | `text` / `INFO` / `debug: false` | oslo.log derivation: `format` (`text` or `json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
+| `errorTracking` | [`*commonv1.ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | `nil` (nothing is sent) | Sends the errors of both containers of the DaemonSet to a Sentry-compatible backend. The defaulting webhook does not create the block, and a ControlPlane does not set it on an agent. The DSN Secret lives in the agent's namespace on the cluster its pods run on. See [Error tracking](#error-tracking) |
 | `bgp` | `*NeutronMetadataAgentBGPSpec` (an empty object) | no | `nil` | Switches the DaemonSet to `neutron-ovn-agent` with the `metadata` and `ovn-bgp` extensions. The presence of the block is the switch. Admitted from OpenStack 2026.2 on, and resolved only next to an `OVNChassis` whose `spec.fabric.providerPhysicalNetwork` is set. See [BGP](#bgp) |
 | `trustBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil` (the bundle a ControlPlane delivers, or the trust stores of the image) | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the agent's namespace on the cluster its pods run on. Both containers mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file. A changed bundle rolls the pods. See [The trust bundle](#the-trust-bundle) |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | The registered target cluster the DaemonSet, the config ConfigMaps and the transport-URL Secret are created on. The CR itself, its status and its finalizer stay on the management cluster. Immutable, enforced by two CEL transition rules and by the webhook. It has to name the same cluster the referenced `OVNChassis` names. The chassis's `OVNCentral` may project onto another cluster, which then has to publish its Southbound database with `externallyReachable` |
@@ -376,6 +377,15 @@ Logging, through the shared logging validator:
 | `logger name must not contain a newline or carriage return: it is rendered verbatim into neutron_ovn_metadata_agent.ini, so a newline injects arbitrary config lines` | A logger name with a control character. The name renders into the `[DEFAULT] default_log_levels` CSV |
 | `level must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL` | A `perLoggerLevels` value outside the set |
 
+Error tracking, through the shared `validation.ErrorTracking`, the twin of the
+schema markers. The schema alone rejects an empty `dsnSecretRef.name`:
+
+| Message | Trigger |
+| --- | --- |
+| `must be 1 to 64 characters without whitespace or '/'` | `spec.errorTracking.environment` is set to anything else |
+| `must have at most 64 items` | `spec.errorTracking.ignoreLoggers` has more entries |
+| `must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !` | An entry of `spec.errorTracking.ignoreLoggers` is anything else, such as two names joined by a comma |
+
 The release floor, which has no schema counterpart. The CRD pattern admits bare
 `YYYY.1` and `YYYY.2` values, and the floor moves with the operator version:
 
@@ -508,6 +518,51 @@ without this default is ruled out. That release renders no `root_helper`, so
 the agent falls back to `sudo`, finds no `privsep-helper` and provisions no
 network. While the entry is set, a rollback still renders `root_helper = env`.
 
+## Error tracking
+
+With `spec.errorTracking` set, the agent sends its errors as events to a
+Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. Both containers of the DaemonSet, `wait-for-chassis` and the agent, get
+the variables. Without the block neither gets one.
+
+A ControlPlane does not set the block on an agent and delivers no DSN. Create
+the Secret `dsnSecretRef` names in the agent's namespace, on the cluster its
+pods run on:
+
+```yaml
+spec:
+  errorTracking:
+    dsnSecretRef:
+      name: error-tracking   # key dsn
+    environment: production
+```
+
+While the Secret or its key is missing, `SecretsReady` is `False` with the
+reason `WaitingForErrorTrackingDSN`, and the running pods stay as they are.
+
+### Rollouts
+
+| Change | DaemonSet |
+| --- | --- |
+| The block is added, changed or removed | Rolls node by node |
+| The DSN in the Secret changes | Rolls node by node, through the annotation `neutron.c5c3.io/error-tracking-dsn-hash` |
+
+An agent has no Job, so nothing runs again. Setting `spec.errorTracking` on a
+ControlPlane rolls every Deployment of every service once and no agent.
+
+### Notes for operators
+
+- The pods run in the host network, so the node has to reach the backend. A
+  NetworkPolicy does not apply to them.
+- The readiness probe runs `test -S` on the metadata socket. It starts no Python
+  interpreter and sends nothing.
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
+
 ## Status
 
 | Field | Type | Description |
@@ -541,10 +596,11 @@ no workload opts in and reports `VPANotRequired`. The aggregate `Ready` is
 | `ChassisReady` | False | `CentralNotExternallyReachable` | The central projects onto another cluster than the chassis and does not set `spec.southbound.externallyReachable`, or, while `spec.bgp` is set, `spec.northbound.externallyReachable`. The message names both clusters and the field. For the Southbound field no requeue: the fix is an edit to the central. The Northbound one polls |
 | `ChassisReady` | False | `CentralNotReady` | The central has published no Southbound address for the chassis's cluster yet, or, while `spec.bgp` is set, no Northbound address: the internal one on the same cluster, the one outside its cluster otherwise |
 | `ChassisReady` | False | `TargetClusterUnavailable` | `spec.targetClusterRef` names a cluster that does not resolve. This is the pipeline's first gate, so the failure lands on the condition the rest of the graph waits behind. A deleting CR waiting for its target cluster to come back reports the same reason here |
-| `SecretsReady` | True | `SecretsAvailable` | Every Secret selected through `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef`, `spec.messaging` or `spec.messaging.tls.caBundleSecretRef` is available. If none is set, no Secret lookup is needed. The chassis client Secret name is resolved through `ChassisReady`; this condition does not check that Secret object |
+| `SecretsReady` | True | `SecretsAvailable` | Every Secret selected through `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef`, `spec.messaging`, `spec.messaging.tls.caBundleSecretRef` or `spec.errorTracking.dsnSecretRef` is available. If none is set, no Secret lookup is needed. The chassis client Secret name is resolved through `ChassisReady`; this condition does not check that Secret object |
 | `SecretsReady` | False | `WaitingForNovaSharedSecret` | The Secret named by `spec.novaMetadata.sharedSecretRef` is missing, or carries no value under the configured key. The message distinguishes a missing ExternalSecret from one that has not synced and from a Secret missing keys |
 | `SecretsReady` | False | `WaitingForNovaMetadataCA` | The Secret named by `spec.novaMetadata.caBundleSecretRef` is missing, or carries no value under the configured key, which the message names. It is gated after the shared secret. The Config and DaemonSet steps wait, so no pod is started with a volume that never mounts |
 | `SecretsReady` | False | `WaitingForMessagingCA` | The Secret named by `spec.messaging.tls.caBundleSecretRef` is missing on the cluster the pods run on, or carries no value under the configured key, which the message names. It is gated after the Nova metadata CA and before the transport URL is derived. The Config and DaemonSet steps wait, so the running pods keep their template and keep serving |
+| `SecretsReady` | False | `WaitingForErrorTrackingDSN` | `spec.errorTracking` is set, and the Secret `dsnSecretRef` names or its key is missing on the cluster the pods run on. It is gated after the broker CA. The running pods keep their template |
 | `SecretsReady` | False | `WaitingForTrustBundle` | The bundle `spec.trustBundleSecretRef` names is not there: the Secret does not exist, its key is absent or empty, or the key holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key. It is read after the credential gates and before the transport URL is derived. The running pods keep their template |
 | `SecretsReady` | False | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL |
 | `SecretsReady` | False | `ConfigError` | Rendering or pruning the config ConfigMap failed. Config artefacts gate the same downstream step as the credentials, so they share this condition and there is no separate one for them |

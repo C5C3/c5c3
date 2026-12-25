@@ -787,3 +787,19 @@ func TestIntegration_CRD_ErrorTrackingSchema(t *testing.T) {
 			return obj.Spec.ErrorTracking, err
 		})
 }
+
+// TestIntegration_CRD_NeutronMetadataAgentErrorTrackingSchema pins the markers of spec.errorTracking on the
+// NeutronMetadataAgent CRD against an envtest API server with NO validating webhook
+// installed, and with them the messages the invalid-neutronmetadataagent-cr fixtures 21 to 23
+// expect.
+func TestIntegration_CRD_NeutronMetadataAgentErrorTrackingSchema(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+	commontestutil.AssertErrorTrackingSchema(t, "neutron",
+		func(t *testing.T, name string, spec *commonv1.ErrorTrackingSpec) (*commonv1.ErrorTrackingSpec, error) {
+			obj := integrationAgent(name, newNamespace(t, ctx, c, "errortracking-"), "chassis")
+			obj.Spec.ErrorTracking = spec
+			err := c.Create(ctx, obj)
+			return obj.Spec.ErrorTracking, err
+		})
+}

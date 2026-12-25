@@ -23,6 +23,7 @@ import (
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
@@ -448,6 +449,65 @@ func TestReconcileAgentDeleteRemoteChildren_SweepsEveryLabelledChild(t *testing.
 	updated := getAgent(t, r.Client)
 	g.Expect(updated.Finalizers).To(ConsistOf("foreign.example.com/keep-alive"),
 		"a completed sweep must release the remote-children finalizer and nothing else")
+}
+
+// A missing DSN Secret holds the pass ahead of the Config and DaemonSet steps:
+// a new agent gets no DaemonSet, and a running one keeps the one it has. A new
+// DSN value rolls the pods.
+func TestReconcileAgent_ErrorTrackingDSNWaitProjectsNothing(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	r := newAgentTestReconciler(trackedAgent(),
+		readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName), agentCentral())
+	expectWait := func() {
+		t.Helper()
+		res, err := r.Reconcile(ctx, agentRequest)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+		cond := agentCondition(getAgent(t, r.Client), "SecretsReady")
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+	}
+	reconciledHash := func() string {
+		t.Helper()
+		_, err := r.Reconcile(ctx, agentRequest)
+		g.Expect(err).NotTo(HaveOccurred())
+		var ds appsv1.DaemonSet
+		g.Expect(r.Get(ctx, agentDaemonSetKey, &ds)).To(Succeed())
+		return ds.Spec.Template.Annotations[errorTrackingDSNHashAnnotation]
+	}
+
+	expectWait()
+	g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty())
+	var configMaps corev1.ConfigMapList
+	g.Expect(r.List(ctx, &configMaps, client.InNamespace(testNamespace))).To(Succeed())
+	g.Expect(configMaps.Items).To(BeEmpty())
+
+	secret := errorTrackingSecret("dsn", errorTrackingDSN)
+	g.Expect(r.Create(ctx, secret)).To(Succeed())
+	g.Expect(reconciledHash()).To(Equal(errorTrackingDSNHash))
+
+	secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+	g.Expect(r.Update(ctx, secret)).To(Succeed())
+	g.Expect(reconciledHash()).To(Equal("c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
+
+	before := testutil.WorkloadVersions(t, r.Client)
+	g.Expect(before).To(HaveLen(1))
+	g.Expect(r.Delete(ctx, secret)).To(Succeed())
+	expectWait()
+	g.Expect(testutil.WorkloadVersions(t, r.Client)).To(Equal(before))
+}
+
+func TestAgentSecretNameExtractor_IndexesTheErrorTrackingDSN(t *testing.T) {
+	g := NewGomegaWithT(t)
+	agent := trackedAgent()
+
+	g.Expect(agentSecretNameExtractor(agent)).To(ConsistOf(errorTrackingSecretName))
+	g.Expect(agentSecretNameExtractor(validAgent())).To(BeEmpty())
+
+	// A Secret another field names already appears once.
+	agent.Spec.TrustBundleSecretRef = &commonv1.SecretRefSpec{Name: errorTrackingSecretName}
+	g.Expect(agentSecretNameExtractor(agent)).To(ConsistOf(errorTrackingSecretName))
 }
 
 func TestAgentSecretNameExtractor_IndexesTheTrustBundle(t *testing.T) {

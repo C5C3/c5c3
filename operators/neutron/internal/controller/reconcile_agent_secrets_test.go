@@ -699,3 +699,112 @@ func TestReconcileAgentSecrets_ReturnsOtherReadErrors(t *testing.T) {
 		})
 	}
 }
+
+// The pods read the DSN from an environment variable, so a pod started without
+// the Secret never starts its containers. A Secret without the key is the same
+// wait. No derived transport-URL Secret is written while the pass waits.
+func TestReconcileAgentSecrets_WaitsForTheErrorTrackingDSN(t *testing.T) {
+	for name, tc := range map[string]struct {
+		objs    []client.Object
+		message string
+	}{
+		"the Secret does not exist": {message: "Error tracking DSN ExternalSecret openstack/neutron-sentry not found yet"},
+		"the Secret lacks the key": {
+			objs:    []client.Object{errorTrackingSecret("url", errorTrackingDSN), testutil.ReadyExternalSecret(testNamespace, errorTrackingSecretName)},
+			message: "Error tracking DSN Secret exists but is missing expected keys",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			cr := trackedAgent()
+			cr.Spec.Messaging = &commonv1.MessagingSpec{SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"}}
+			r := newAgentTestReconciler(append(tc.objs, cr, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "external-bus", Namespace: testNamespace},
+				Data: map[string][]byte{
+					commonv1.DefaultTransportURLSecretKey: []byte("rabbit://neutron:pw@bus.example.com:5672/"),
+				},
+			})...)
+
+			res, values, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+			g.Expect(values).To(Equal(agentSecretValues{}))
+			cond := agentCondition(cr, "SecretsReady")
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+			g.Expect(cond.Message).To(Equal(tc.message))
+			derived := client.ObjectKey{Namespace: testNamespace, Name: testAgentName + "-transport-url"}
+			g.Expect(apierrors.IsNotFound(r.Get(ctx, derived, &corev1.Secret{}))).To(BeTrue())
+		})
+	}
+}
+
+// A backend failure on the gate fails the pass, and neither the error nor the
+// condition repeats the DSN.
+func TestReconcileAgentSecrets_ErrorTrackingDSNGateErrorPropagates(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := trackedAgent()
+	r := newAgentTestReconciler(cr, errorTrackingSecret("dsn", errorTrackingDSN))
+	r.Client = testutil.InterceptSecretReads(r.Client, func(name string, err error) error {
+		if name == errorTrackingSecretName {
+			return apierrors.NewServiceUnavailable("cache not started")
+		}
+		return err
+	})
+
+	res, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+
+	g.Expect(apierrors.IsServiceUnavailable(err)).To(BeTrue())
+	g.Expect(err.Error()).NotTo(ContainSubstring(errorTrackingDSN))
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(values).To(Equal(agentSecretValues{}))
+	if cond := agentCondition(cr, "SecretsReady"); cond != nil {
+		g.Expect(cond.Status).NotTo(Equal(metav1.ConditionTrue))
+		g.Expect(cond.Message).NotTo(ContainSubstring(errorTrackingDSN))
+	}
+}
+
+// The DSN Secret lives beside the pods, so an agent placed on another cluster
+// reads it there. The management cluster holds none.
+func TestReconcileAgentSecrets_ErrorTrackingDSNFromTheChildrenCluster(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := trackedAgent()
+	r := newAgentTestReconciler(cr)
+	children := newAgentTestReconciler(errorTrackingSecret("dsn", errorTrackingDSN)).Client
+
+	_, values, err := r.reconcileAgentSecrets(context.Background(), children, cr)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(values.errorTrackingDSNDigest).To(Equal(errorTrackingDSNHash))
+	g.Expect(agentCondition(cr, "SecretsReady").Status).To(Equal(metav1.ConditionTrue))
+}
+
+func TestReconcileAgentSecrets_ErrorTrackingDSNDigest(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := trackedAgent()
+	r := newAgentTestReconciler(cr, errorTrackingSecret("dsn", errorTrackingDSN))
+
+	_, values, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(values).To(Equal(agentSecretValues{errorTrackingDSNDigest: errorTrackingDSNHash}))
+	g.Expect(agentCondition(cr, "SecretsReady").Status).To(Equal(metav1.ConditionTrue))
+
+	// The Secret disappears between the gate and the digest: the pass fails and
+	// hands no digest on.
+	reads := 0
+	r.Client = testutil.InterceptSecretReads(r.Client, func(_ string, err error) error {
+		if reads++; reads > 1 {
+			return apierrors.NewNotFound(corev1.Resource("secrets"), errorTrackingSecretName)
+		}
+		return err
+	})
+
+	_, values, err = r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	g.Expect(err).To(MatchError(ContainSubstring("reading the error tracking DSN: ")))
+	g.Expect(values).To(Equal(agentSecretValues{}))
+}

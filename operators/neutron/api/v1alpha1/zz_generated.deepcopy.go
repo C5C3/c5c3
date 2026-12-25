@@ -248,6 +248,11 @@ func (in *NeutronMetadataAgentSpec) DeepCopyInto(out *NeutronMetadataAgentSpec) 
 		*out = new(LoggingSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.BGP != nil {
 		in, out := &in.BGP, &out.BGP
 		*out = new(NeutronMetadataAgentBGPSpec)
