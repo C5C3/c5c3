@@ -23,10 +23,10 @@ import (
 // CinderSecretNameIndexKey is the field-indexer key under which Cinder CRs are
 // indexed by the union of their referenced Secret names
 // (spec.database.secretRef.name, spec.serviceUser.secretRef.name,
-// spec.messaging.secretRef.name and spec.trustBundleSecretRef.name). Used by
-// SetupWithManager to register the indexer and by secretToCinderMapper to perform
-// an O(1) reverse lookup instead of an unfiltered List of all Cinder CRs in the
-// namespace.
+// spec.messaging.secretRef.name, spec.trustBundleSecretRef.name and
+// spec.errorTracking.dsnSecretRef.name). Used by SetupWithManager to register the
+// indexer and by secretToCinderMapper to perform an O(1) reverse lookup instead of
+// an unfiltered List of all Cinder CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const CinderSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -36,7 +36,8 @@ const CinderSecretNameIndexKey = "spec.secretRefs.name"
 // Secret event to the referencing CR(s) without listing every Cinder in the
 // namespace. spec.serviceUser is nil on a Keystone-free Cinder, and
 // spec.messaging.secretRef is nil in managed mode, where the transport URL is
-// derived from a RabbitmqCluster instead of read from a Secret.
+// derived from a RabbitmqCluster instead of read from a Secret. The bundle and the
+// DSN Secret are optional.
 func cinderSecretNameExtractor(obj client.Object) []string {
 	cinder, ok := obj.(*cinderv1alpha1.Cinder)
 	if !ok {
@@ -54,6 +55,9 @@ func cinderSecretNameExtractor(obj client.Object) []string {
 	}
 	if cinder.Spec.TrustBundleSecretRef != nil {
 		referenced = append(referenced, cinder.Spec.TrustBundleSecretRef.Name)
+	}
+	if cinder.Spec.ErrorTracking != nil {
+		referenced = append(referenced, cinder.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
 
 	names := make([]string, 0, len(referenced))

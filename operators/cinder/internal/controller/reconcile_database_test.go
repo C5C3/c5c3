@@ -411,6 +411,26 @@ func TestCinderWorkloadEnv_KeystoneFree(t *testing.T) {
 	g.Expect(names).To(ConsistOf(database.ConnectionEnvVarName, "OS_DEFAULT__TRANSPORT_URL"))
 }
 
+// Error tracking needs no identity service: its variables follow whatever the
+// deployment carries before them.
+func TestCinderWorkloadEnv_ErrorTracking(t *testing.T) {
+	for name, cinder := range map[string]*cinderv1alpha1.Cinder{"with Keystone": validCinder(), "without Keystone": keystoneFreeCinder()} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			plain := cinderWorkloadEnv(cinder)
+			cinder.Spec.ErrorTracking = trackedCinder().Spec.ErrorTracking
+			cinder.Spec.ErrorTracking.Environment = "prod-eu"
+
+			env := cinderWorkloadEnv(cinder)
+
+			g.Expect(env).To(HaveLen(len(plain) + 2))
+			g.Expect(env[:len(plain)]).To(Equal(plain))
+			g.Expect(env[len(plain)].Name).To(Equal("SENTRY_DSN"))
+			g.Expect(env[len(plain)+1]).To(Equal(corev1.EnvVar{Name: "SENTRY_ENVIRONMENT", Value: "prod-eu"}))
+		})
+	}
+}
+
 // TestCinderJobSetParams_DatabaseTLS covers the encrypted database connection:
 // the DSN names ssl_ca/ssl_cert/ssl_key paths under the mount point, so without
 // the projected keypair cinder-manage cannot open them and every migration

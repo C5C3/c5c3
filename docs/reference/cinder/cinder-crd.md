@@ -49,6 +49,7 @@ Suspended (`.spec.suspend`) and Age.
 | `autoscaling` | `AutoscalingSpec` | no | HPA bounds, CPU/memory utilization targets and scaling behavior. It reaches the API Deployment alone |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `LoggingSpec` | no | oslo.log settings: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. The defaulting webhook sets `text`, `INFO`, and `debug: false` |
+| `errorTracking` | [`*ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | Sends the errors of every container of this Cinder to a Sentry-compatible backend. Unset, nothing is sent, and the defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.cinder.errorTracking`. See [Error tracking](#error-tracking) |
 | `policyOverrides` | `PolicySpec` | no | Custom oslo.policy rules. A CEL rule requires at least one of `rules` or `configMapRef`; when set, the operator renders `policy.yaml` and wires `[oslo_policy] policy_file` |
 | `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for options with no dedicated field. See [extraConfig](#extraconfig) |
 | `secretStoreRef` | `SecretStoreRefSpec` | no | Selects the External Secrets store `SecretsReady` is resolved against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used |
@@ -304,6 +305,15 @@ database block, which the ControlPlane projects onto every service that uses
 it. Downgrading the cinder-operator does not turn TLS off, because the stored
 `require` stays.
 
+The validating webhook checks `spec.errorTracking` with
+`validation.ErrorTracking`, the twin of the schema markers. It rejects an
+`environment` with whitespace or `/` or with more than 64 characters, more than
+64 `ignoreLoggers` entries, and an entry that is empty, longer than 255
+characters or holds a character other than letters, digits and
+`_ . - * ? [ ] !`. The schema alone rejects an empty `dsnSecretRef.name`. The
+defaulting webhook does not touch the block: an unset `dsnSecretRef.key` stays
+unset in the stored CR and means `dsn`.
+
 ## Rendered configuration
 
 `cinder.conf` is byte-identical across the supported releases, so a release bump
@@ -533,7 +543,9 @@ The migration Jobs carry the first five. They read neither the bus nor Keystone,
 but an override is inert without the section that consumes it, and one
 environment for every process is what keeps a Job from migrating a different
 database than the API serves. The three bus processes also carry
-`CINDER_AMQP_PORT`, the broker port their readiness probe checks.
+`CINDER_AMQP_PORT`, the broker port their readiness probe checks. With
+`spec.errorTracking` set, every process carries the variables of
+[error tracking](#error-tracking) too.
 
 `OS_DATABASE__CONNECTION_PARAMETERS` bounds every database socket read and
 write of the API to 10 seconds. It has no digest annotation, and the operator
@@ -545,9 +557,57 @@ services never carry it; see
 
 Each value is digested into a pod-template annotation, so a rotation at the
 OpenBao source rolls the pods that consume it:
-`cinder.c5c3.io/db-connection-hash`, `cinder.c5c3.io/authtoken-hash` and
-`cinder.c5c3.io/transport-url-hash`. The scheduler, volume and backup pods carry
-one more, `cinder.c5c3.io/installed-release`.
+`cinder.c5c3.io/db-connection-hash`, `cinder.c5c3.io/authtoken-hash`,
+`cinder.c5c3.io/transport-url-hash` and, with `spec.errorTracking`,
+`cinder.c5c3.io/error-tracking-dsn-hash`. The scheduler, volume and backup pods
+carry one more, `cinder.c5c3.io/installed-release`.
+
+## Error tracking
+
+With `spec.errorTracking` set, the Cinder containers send their errors as events
+to a Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. Without the block no container gets an error-tracking variable.
+
+Every container the operator starts gets the variables:
+
+- the API and scheduler Deployments, the volume Deployment of each backend and
+  the backup Deployment
+- the Jobs `db-sync`, `db-expand`, `db-migrate` and `db-contract`, and the
+  `service-remove` Job of a detached backend
+- the CronJob `db-purge`
+
+The operator reads the DSN Secret in the namespace and on the cluster of the
+pods before it creates a workload. While the Secret or its key is missing,
+`SecretsReady` is `False` with the reason `WaitingForErrorTrackingDSN`, and the
+running pods stay as they are.
+
+### Rollouts and Jobs
+
+| Change | Deployments | Jobs | CronJobs |
+| --- | --- | --- | --- |
+| The block is added, changed or removed | Roll | `db-sync` runs again, and during a release upgrade so does the Job of the current phase. While a backend detach is pending or has failed, its `service-remove` Job runs again | The next run uses the new variables |
+| The DSN in the Secret changes | Roll, through the annotation `cinder.c5c3.io/error-tracking-dsn-hash` | None runs again | The next run reads the new DSN |
+
+Setting `spec.errorTracking` on a ControlPlane adds the block to all of its
+services in the same pass, so every Deployment of every service rolls once.
+
+### Notes for operators
+
+- With `spec.networkPolicy` set, an event leaves the pods only through an egress
+  rule that admits the backend. The operator derives none from the DSN, so add
+  one to `additionalEgress`. For a backend behind a Service of the cluster, the
+  port that counts is the one its pods listen on (`targetPort`).
+- The scheduler, volume and backup containers have a readiness probe that starts
+  a Python program, `cinder-amqp-ready`. With the block set the operator runs it
+  as `env SENTRY_DSN= cinder-amqp-ready`, so a failing probe sends no event.
+- The volume and backup Deployments use the `Recreate` strategy, so a roll stops
+  the running pod before the new one starts.
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
 
 ## Status
 

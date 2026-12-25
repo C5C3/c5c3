@@ -36,6 +36,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
@@ -406,12 +407,14 @@ func (r *CinderReconciler) reconcileService(ctx context.Context, children client
 // themselves.
 type pipelineState struct {
 	// authTokenDigest is the SHA-256 of the service-user password, dsnDigest the
-	// one of the assembled DSN, transportDigest the one of the transport URL. The
-	// workload steps stamp them into pod-template annotations so a rotated
-	// credential rolls the pods.
+	// one of the assembled DSN, transportDigest the one of the transport URL.
+	// errorTracking is the one of the DSN of spec.errorTracking, empty without the
+	// block. The workload steps stamp them into pod-template annotations so a
+	// rotated credential rolls the pods.
 	authTokenDigest string
 	dsnDigest       string
 	transportDigest string
+	errorTracking   string
 	// trust is the bundle spec.trustBundleSecretRef names, nil without one.
 	trust *commontls.TrustBundle
 	// egressPort is the broker's TCP port the NetworkPolicy step opens.
@@ -426,14 +429,15 @@ type pipelineState struct {
 	art configArtifacts
 }
 
-// digests bundles the three content digests and the trust bundle the workload
+// digests bundles the four content digests and the trust bundle the workload
 // steps stamp into their pod templates.
 func (s *pipelineState) digests() workloadDigests {
 	return workloadDigests{
-		dsn:       s.dsnDigest,
-		authToken: s.authTokenDigest,
-		transport: s.transportDigest,
-		trust:     s.trust,
+		dsn:           s.dsnDigest,
+		authToken:     s.authTokenDigest,
+		transport:     s.transportDigest,
+		errorTracking: s.errorTracking,
+		trust:         s.trust,
 	}
 }
 
@@ -488,6 +492,12 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 	return []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, state.authTokenDigest, state.trust, err = r.reconcileSecrets(ctx, children, cinder)
+			if err != nil || !res.IsZero() {
+				return res, err
+			}
+			// With spec.errorTracking, reconcileSecrets has just seen the Secret. When
+			// it is gone by now, the next pass stops there and names the reason.
+			state.errorTracking, err = errortracking.DSNHash(ctx, children, cinder.Namespace, cinder.Spec.ErrorTracking)
 			return res, err
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived

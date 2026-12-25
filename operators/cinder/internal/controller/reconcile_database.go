@@ -22,6 +22,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
@@ -313,6 +314,7 @@ func checkImageReleaseMismatch(cinder *cinderv1alpha1.Cinder) (ctrl.Result, bool
 // section that reads it: [keystone_authtoken], [service_user] and [nova]. All
 // five are oslo.config OS_<GROUP>__<OPTION> overrides sourced from Secrets,
 // which is what keeps the credentials out of the rendered config the pods mount.
+// The variables of spec.errorTracking follow them.
 //
 // The migration Jobs run it too: they read no bus and no Keystone, but the
 // overrides are inert without the sections that consume them, and one
@@ -331,7 +333,7 @@ func cinderWorkloadEnv(cinder *cinderv1alpha1.Cinder) []corev1.EnvVar {
 			keystoneauth.ServiceUserPasswordEnvVar(secretName, key),
 			keystoneauth.ClientPasswordEnvVar("nova", secretName, key))
 	}
-	return env
+	return append(env, errortracking.EnvVars(cinder.Spec.ErrorTracking)...)
 }
 
 // cinderJobPod resolves the pod settings of every Cinder Job and CronJob:

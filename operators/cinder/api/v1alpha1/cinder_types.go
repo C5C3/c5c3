@@ -266,6 +266,13 @@ type CinderSpec struct {
 	// +optional
 	Logging *LoggingSpec `json:"logging,omitempty"`
 
+	// ErrorTracking sends the errors of every container that runs spec.image,
+	// the pods of the four services as well as the Jobs and the CronJob, to a
+	// Sentry-compatible backend. When unset, nothing is sent, and the defaulting
+	// webhook does not create the block.
+	// +optional
+	ErrorTracking *ErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// ExtraConfig provides free-form INI sections for configuration not covered by
 	// explicit CRD fields. It is the deliberate escape hatch for options that have
 	// no dedicated knob of their own.
@@ -350,7 +357,7 @@ type CinderSpec struct {
 }
 
 // DeploymentSpec, AutoscalingSpec, VerticalAutoscalingSpec, NetworkPolicySpec,
-// NetworkPolicyIngressSource, LoggingSpec, GatewaySpec, GatewayParentRefSpec,
+// NetworkPolicyIngressSource, LoggingSpec, ErrorTrackingSpec, GatewaySpec, GatewayParentRefSpec,
 // and UWSGISpec are aliased to the shared commonv1 definitions — commonv1
 // carries the canonical per-field godoc and validation markers. The aliases
 // keep call sites (cinderv1alpha1.DeploymentSpec and bare DeploymentSpec{}
@@ -362,6 +369,7 @@ type (
 	NetworkPolicySpec          = commonv1.NetworkPolicySpec
 	NetworkPolicyIngressSource = commonv1.NetworkPolicyIngressSource
 	LoggingSpec                = commonv1.LoggingSpec
+	ErrorTrackingSpec          = commonv1.ErrorTrackingSpec
 	GatewaySpec                = commonv1.GatewaySpec
 	GatewayParentRefSpec       = commonv1.GatewayParentRefSpec
 	UWSGISpec                  = commonv1.UWSGISpec

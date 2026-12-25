@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -36,12 +37,13 @@ func effectiveServiceUserKey(cinder *cinderv1alpha1.Cinder) string {
 // proceeding and returns the SHA-256 digest of the service-user password and the
 // resolved trust bundle. It gates on the selected secret store first, then the
 // database credentials, then — only for a Cinder that configures the Keystone
-// integration — the service-user credentials Secret, then the bundle
-// spec.trustBundleSecretRef names, maintaining SecretsReady. The digest is
-// stamped into a pod-template annotation by the deployment step so a rotated
-// service-user password rolls the Cinder pods: the password is env-var-consumed
-// (oslo.config OS_KEYSTONE_AUTHTOKEN__PASSWORD), not volume-mounted, so it only
-// takes effect on a Pod restart.
+// integration — the service-user credentials Secret, with spec.errorTracking the
+// Secret that holds the DSN, then the bundle spec.trustBundleSecretRef names,
+// maintaining SecretsReady. The digest is stamped into a pod-template annotation
+// by the deployment step so a rotated service-user password rolls the Cinder
+// pods: the password is env-var-consumed (oslo.config
+// OS_KEYSTONE_AUTHTOKEN__PASSWORD), not volume-mounted, so it only takes effect
+// on a Pod restart.
 //
 // The digest is empty for a Cinder without spec.serviceUser. Such a deployment
 // runs without Keystone (the pairing rule on CinderSpec keeps the endpoint and
@@ -91,6 +93,10 @@ func (r *CinderReconciler) reconcileSecrets(ctx context.Context, children client
 			WaitingMsg:   "Waiting for ESO to sync the Cinder service-user password from OpenBao",
 			ExpectedKeys: []string{effectiveServiceUserKey(cinder)},
 		})
+	}
+	if cinder.Spec.ErrorTracking != nil {
+		credentialGates = append(credentialGates,
+			errortracking.CredentialGate(cinder.Namespace, cinder.Spec.ErrorTracking))
 	}
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&cinder.Status.Conditions, cinder.Generation, "SecretsReady")

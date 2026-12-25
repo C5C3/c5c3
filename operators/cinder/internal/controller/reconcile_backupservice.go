@@ -18,6 +18,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
@@ -233,6 +234,7 @@ func buildBackupDeployment(cinder *cinderv1alpha1.Cinder, backup *backupProjecti
 		},
 		Volumes: volumes,
 	})
+	errortracking.UntrackExecProbes(cinder.Spec.ErrorTracking, &deploy.Spec.Template.Spec.Containers[0])
 	digests.trust.ApplyToPodSpec(&deploy.Spec.Template.Spec)
 	return withFSGroupChangePolicy(deploy)
 }
