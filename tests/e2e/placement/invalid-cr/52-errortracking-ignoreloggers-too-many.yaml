@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: placement.openstack.c5c3.io/v1alpha1
+kind: Placement
+metadata:
+  name: placement-invalid-errortracking-ignoreloggers
+spec:
+  openStackRelease: "2026.1"
+  deployment:
+    replicas: 1
+  image:
+    repository: ghcr.io/c5c3/placement
+    tag: "2026.1"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: placement
+    secretRef:
+      name: placement-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
+  serviceUser:
+    secretRef:
+      name: placement-service-password
+  errorTracking:
+    dsnSecretRef:
+      name: placement-sentry
+    ignoreLoggers:
+    - placement.probe1
+    - placement.probe2
+    - placement.probe3
+    - placement.probe4
+    - placement.probe5
+    - placement.probe6
+    - placement.probe7
+    - placement.probe8
+    - placement.probe9
+    - placement.probe10
+    - placement.probe11
+    - placement.probe12
+    - placement.probe13
+    - placement.probe14
+    - placement.probe15
+    - placement.probe16
+    - placement.probe17
+    - placement.probe18
+    - placement.probe19
+    - placement.probe20
+    - placement.probe21
+    - placement.probe22
+    - placement.probe23
+    - placement.probe24
+    - placement.probe25
+    - placement.probe26
+    - placement.probe27
+    - placement.probe28
+    - placement.probe29
+    - placement.probe30
+    - placement.probe31
+    - placement.probe32
+    - placement.probe33
+    - placement.probe34
+    - placement.probe35
+    - placement.probe36
+    - placement.probe37
+    - placement.probe38
+    - placement.probe39
+    - placement.probe40
+    - placement.probe41
+    - placement.probe42
+    - placement.probe43
+    - placement.probe44
+    - placement.probe45
+    - placement.probe46
+    - placement.probe47
+    - placement.probe48
+    - placement.probe49
+    - placement.probe50
+    - placement.probe51
+    - placement.probe52
+    - placement.probe53
+    - placement.probe54
+    - placement.probe55
+    - placement.probe56
+    - placement.probe57
+    - placement.probe58
+    - placement.probe59
+    - placement.probe60
+    - placement.probe61
+    - placement.probe62
+    - placement.probe63
+    - placement.probe64
+    - placement.probe65

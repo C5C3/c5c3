@@ -252,6 +252,7 @@ func (w *PlacementWebhook) validate(ctx context.Context, p *Placement, extra fie
 
 	// Defense-in-depth logging checks alongside the LoggingSpec enum markers.
 	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), p.Spec.Logging, "placement.conf")...)
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), p.Spec.ErrorTracking)...)
 
 	// Defense-in-depth range check on spec.deployment.terminationGracePeriodSeconds
 	// alongside the +kubebuilder:validation:Minimum=10 marker.

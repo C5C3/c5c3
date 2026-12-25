@@ -5,21 +5,29 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
+	placementv1alpha1 "github.com/c5c3/cobaltcore/operators/placement/api/v1alpha1"
 )
 
 // TestReconcileSecrets_StoreGate covers both shapes of an unusable secret store:
@@ -214,4 +222,102 @@ func TestReconcileSecrets_NamespaceScopedRefusesClusterStore(t *testing.T) {
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("ClusterSecretStoreUnsupported"))
 	g.Expect(cond.ObservedGeneration).To(Equal(placement.Generation))
+}
+
+// --- spec.errorTracking ---
+
+// trackedSecretsReconciler returns trackedPlacement and a reconciler whose client
+// holds a ready store, the other credentials Secrets and objs. The names of the
+// Secrets the reconciler reads are appended to the returned slice.
+func trackedSecretsReconciler(objs ...client.Object) (*placementv1alpha1.Placement, *PlacementReconciler, *[]string) {
+	r := newPlacementTestReconciler(append(trustBundlePrerequisites(), objs...)...)
+	read := &[]string{}
+	r.Client = testutil.InterceptSecretReads(r.Client, func(name string, err error) error {
+		*read = append(*read, name)
+		return err
+	})
+	return trackedPlacement(), r, read
+}
+
+// expectWaitingForErrorTrackingDSN reconciles the Secrets of placement and asserts
+// that the pass stops at the DSN Secret with message and polls for it.
+func expectWaitingForErrorTrackingDSN(t *testing.T, placement *placementv1alpha1.Placement, r *PlacementReconciler, message string) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	res, _, _, err := r.reconcileSecrets(t.Context(), r.Client, placement)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}))
+
+	cond := conditions.GetCondition(placement.Status.Conditions, "SecretsReady")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+	g.Expect(cond.Message).To(Equal(message))
+}
+
+func TestReconcileSecrets_ErrorTrackingDSNMissing(t *testing.T) {
+	placement, r, _ := trackedSecretsReconciler()
+	expectWaitingForErrorTrackingDSN(t, placement, r, "Error tracking DSN ExternalSecret default/placement-sentry not found yet")
+}
+
+// TestReconcileSecrets_ErrorTrackingDSNKeyMissing covers a Secret without the
+// key dsn. The gate names the missing key only when a Ready ExternalSecret of
+// the same name exists; without one it reports the ExternalSecret as missing.
+func TestReconcileSecrets_ErrorTrackingDSNKeyMissing(t *testing.T) {
+	placement, r, _ := trackedSecretsReconciler(
+		testutil.ReadyExternalSecret("default", errorTrackingSecretName),
+		errorTrackingSecret("url", errorTrackingDSN))
+	expectWaitingForErrorTrackingDSN(t, placement, r, "Error tracking DSN Secret exists but is missing expected keys")
+}
+
+// TestReconcileSecrets_ErrorTrackingDSNReady verifies that the pass goes on with
+// the Secret in place, and that a Placement without the block reaches
+// SecretsReady=True without a read of the Secret.
+func TestReconcileSecrets_ErrorTrackingDSNReady(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		block bool
+	}{
+		{"with the block", true},
+		{"without the block", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			placement, r, read := trackedSecretsReconciler(errorTrackingSecret("dsn", errorTrackingDSN))
+			if !tc.block {
+				placement.Spec.ErrorTracking = nil
+			}
+
+			res, _, _, err := r.reconcileSecrets(t.Context(), r.Client, placement)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(res).To(Equal(ctrl.Result{}))
+			g.Expect(meta.IsStatusConditionTrue(placement.Status.Conditions, "SecretsReady")).To(BeTrue())
+			g.Expect(slices.Contains(*read, errorTrackingSecretName)).To(Equal(tc.block))
+		})
+	}
+}
+
+// TestReconcileSecrets_ErrorTrackingDSNReadError verifies that a failed read
+// comes back as an error, and that the DSN reaches neither the error nor a
+// condition nor the log, although the client has already seen the Secret.
+func TestReconcileSecrets_ErrorTrackingDSNReadError(t *testing.T) {
+	g := NewGomegaWithT(t)
+	placement, r, _ := trackedSecretsReconciler(errorTrackingSecret("dsn", errorTrackingDSN))
+	boom := errors.New("boom")
+	r.Client = testutil.InterceptSecretReads(r.Client, func(name string, err error) error {
+		if name == errorTrackingSecretName {
+			return boom
+		}
+		return err
+	})
+	var logged bytes.Buffer
+	ctx := log.IntoContext(t.Context(), zap.New(zap.WriteTo(&logged), zap.UseDevMode(true)))
+
+	res, _, _, err := r.reconcileSecrets(ctx, r.Client, placement)
+
+	g.Expect(err).To(MatchError(boom))
+	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(meta.IsStatusConditionTrue(placement.Status.Conditions, "SecretsReady")).To(BeFalse())
+	g.Expect(fmt.Sprintf("%v %+v %s", err, placement.Status.Conditions, logged.String())).NotTo(ContainSubstring("sentry.example.com"))
 }

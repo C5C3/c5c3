@@ -38,6 +38,7 @@ plain API-server shape.
 | `autoscaling` | [`*AutoscalingSpec`](../keystone/keystone-crd.md#autoscalingspec) | no | HPA bounds, CPU/memory utilization targets and scaling behavior. At least one of `targetCPUUtilization` or `targetMemoryUtilization` is required. A target above 100% is rejected when container limits make it unreachable, and an unset `minReplicas` resolves to `spec.deployment.replicas` |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `*LoggingSpec` | no | oslo.log derivation: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook to `text`/`INFO`/`debug: false`. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
+| `errorTracking` | [`*ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | Sends the errors of every container of this Placement to a Sentry-compatible backend. Unset, nothing is sent, and the defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.placement.errorTracking`. See [Error tracking](#error-tracking) |
 | `secretStoreRef` | `*SecretStoreRefSpec` | no | Selects the External Secrets store the operator resolves `SecretsReady` against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used. A namespaced store is resolved in the Placement's own namespace. Normally projected from the owning [ControlPlane](../c5c3/controlplane-crd.md) |
 | `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The API pods and every Job mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
 | `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster where the operator creates all Placement child resources, including the Deployment, Service, and database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
@@ -244,6 +245,52 @@ For a Placement that a ControlPlane manages, the mode goes into the ControlPlane
 database block, which the ControlPlane projects onto every service that uses
 it. Downgrading the placement-operator does not turn TLS off, because the stored
 `require` stays.
+
+The validating webhook checks `spec.errorTracking` with
+`validation.ErrorTracking`, the twin of the schema markers. It rejects an
+`environment` with whitespace or `/` or with more than 64 characters, more than
+64 `ignoreLoggers` entries, and an entry that is empty, longer than 255
+characters or holds a character other than letters, digits and
+`_ . - * ? [ ] !`. The schema alone rejects an empty `dsnSecretRef.name`. The
+defaulting webhook does not touch the block: an unset `dsnSecretRef.key` stays
+unset in the stored CR and means `dsn`.
+
+## Error tracking
+
+With `spec.errorTracking` set, the Placement containers send their errors as
+events to a Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. Without the block no container gets an error-tracking variable.
+
+The container `placement-api` of the API Deployment and the Job `db-sync` get
+the variables. The operator starts no other container.
+
+The operator reads the DSN Secret in the namespace and on the cluster of the
+pods before it creates a workload. While the Secret or its key is missing,
+`SecretsReady` is `False` with the reason `WaitingForErrorTrackingDSN`, and the
+running pods stay as they are.
+
+### Rollouts and Jobs
+
+| Change | API Deployment | Jobs |
+| --- | --- | --- |
+| The block is added, changed or removed | Rolls | `db-sync` runs again |
+| The DSN in the Secret changes | Rolls, through the annotation `placement.c5c3.io/error-tracking-dsn-hash` | None runs again |
+
+Setting `spec.errorTracking` on a ControlPlane adds the block to all of its
+services in the same pass, so every Deployment of every service rolls once.
+
+### Notes for operators
+
+- With `spec.networkPolicy` set, an event leaves the pods only through an egress
+  rule that admits the backend. The operator derives none from the DSN, so add
+  one to `additionalEgress`. For a backend behind a Service of the cluster, the
+  port that counts is the one its pods listen on (`targetPort`).
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
 
 ## Status
 
