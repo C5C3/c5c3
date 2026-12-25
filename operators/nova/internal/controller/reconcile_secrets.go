@@ -15,6 +15,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -83,13 +84,14 @@ func effectiveEndpointCAKey(nova *novav1alpha1.Nova) string {
 
 // reconcileSecrets checks that the Kubernetes Secrets Nova reads exist before
 // proceeding and returns the values they carry. It gates on the selected secret
-// store first, then on five credential Secrets in order: the nova_api database
-// credentials, the cell database credentials, the service-user password, the
-// metadata shared secret, and, only for a Nova whose bus is TLS, the broker CA
-// bundle. The bundle spec.trustBundleSecretRef names comes last. Every gate
-// maintains SecretsReady, and a gate that is not ready returns the polling
-// requeue with empty values, so no later step renders a config or rolls a pod on
-// a half-synced Secret.
+// store first, then on up to six credential Secrets in order: the nova_api
+// database credentials, the cell database credentials, the service-user password,
+// the metadata shared secret, only for a Nova whose bus is TLS the broker CA
+// bundle, and only with spec.errorTracking the Secret that holds the DSN. The
+// bundle spec.trustBundleSecretRef names comes last. Every gate maintains
+// SecretsReady, and a gate that is not ready returns the polling requeue with
+// empty values, so no later step renders a config or rolls a pod on a half-synced
+// Secret.
 //
 // Nova always has a service user. An instance boot needs a Placement
 // allocation, a Neutron port and a Glance image, and all three are
@@ -178,6 +180,10 @@ func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.C
 			WaitingMsg:   "Waiting for the RabbitMQ CA bundle Secret to carry the broker trust anchor",
 			ExpectedKeys: []string{messagingCAKey},
 		})
+	}
+	if nova.Spec.ErrorTracking != nil {
+		credentialGates = append(credentialGates,
+			errortracking.CredentialGate(nova.Namespace, nova.Spec.ErrorTracking))
 	}
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&nova.Status.Conditions, nova.Generation, "SecretsReady")

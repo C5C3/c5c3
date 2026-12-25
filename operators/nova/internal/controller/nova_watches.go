@@ -35,8 +35,8 @@ const NovaSecretNameIndexKey = "spec.secretRefs.name"
 // names a Nova CR references: the two database credentials, the TLS material of
 // each schema whose block is enabled, the service-user password, the metadata
 // shared secret, the brownfield transport URL, the broker CA bundle, the trust
-// bundle, the remote transport URL, and the endpoint CA bundle of the remote
-// contract while its reference is set. A disabled TLS block keeps its references,
+// bundle, the DSN Secret of error tracking, the remote transport URL, and the
+// endpoint CA bundle of the remote contract while its reference is set. A disabled TLS block keeps its references,
 // so they are indexed only while the block is on and the connection actually
 // reads them.
 //
@@ -74,6 +74,9 @@ func novaSecretNameExtractor(obj client.Object) []string {
 	}
 	if nova.Spec.TrustBundleSecretRef != nil {
 		referenced = append(referenced, nova.Spec.TrustBundleSecretRef.Name)
+	}
+	if nova.Spec.ErrorTracking != nil {
+		referenced = append(referenced, nova.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
 	if rc := nova.Spec.RemoteCompute; rc != nil {
 		referenced = append(referenced, rc.TransportURLSecretRef.Name)

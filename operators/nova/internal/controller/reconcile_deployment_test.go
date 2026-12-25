@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -729,6 +730,11 @@ func TestPodTemplateAnnotationsPerRole(t *testing.T) {
 		g.Expect(deploy.Spec.Template.Annotations).To(
 			HaveKeyWithValue(installedReleaseAnnotation, "2026.1"), name)
 	}
+
+	g.Expect(novaPodAnnotations(workloadDigests{errorTracking: "sentry012"})).To(Equal(map[string]string{
+		"nova.c5c3.io/error-tracking-dsn-hash": "sentry012",
+	}))
+	g.Expect(novaPodAnnotations(digests)).NotTo(HaveKey(errorTrackingDSNHashAnnotation))
 }
 
 // TestUWSGIFrontEndsCarryAStartupProbe covers the cold start of the two HTTP
@@ -1231,4 +1237,85 @@ func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
 			g.Expect(threadsOf(tc.build(nova).Spec.Template.Spec.Containers[0].Command)).To(Equal(tc.want))
 		})
 	}
+}
+
+// TestReconcileDeployment_ErrorTrackingDSNHash verifies that the pods of all five
+// Deployments roll on a new DSN: each pod template carries the hash of the DSN, a
+// changed Secret changes it, and a Nova without the block has no such annotation.
+func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
+	appliedHashes := func(g *GomegaWithT, r *NovaReconciler, children client.Client, nova *novav1alpha1.Nova) map[string]string {
+		state := &pipelineState{art: workloadArtifacts(), egressPort: testEgressPort}
+		g.Expect(runErrorTrackingSteps(t.Context(), r, children, nova, state)).To(Succeed())
+		var deploys appsv1.DeploymentList
+		g.Expect(children.List(t.Context(), &deploys)).To(Succeed())
+		hashes := map[string]string{}
+		for _, deploy := range deploys.Items {
+			hash, found := deploy.Spec.Template.Annotations["nova.c5c3.io/error-tracking-dsn-hash"]
+			if !found {
+				hash = "no annotation"
+			}
+			hashes[deploy.Name] = hash
+		}
+		return hashes
+	}
+	everyDeployment := func(hash string) map[string]string {
+		return map[string]string{
+			"nova": hash, "nova-metadata": hash, "nova-scheduler": hash, "nova-conductor": hash, "nova-novncproxy": hash,
+		}
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		nova, secret := trackedNova(), errorTrackingSecret("dsn", errorTrackingDSN)
+		r := newNovaTestReconciler(append(trustBundlePrerequisites(), nova, secret)...)
+		g.Expect(appliedHashes(g, r, r.Client, nova)).To(Equal(everyDeployment(errorTrackingDSNHash)))
+
+		secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+		g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+		g.Expect(appliedHashes(g, r, r.Client, nova)).To(Equal(everyDeployment("c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7")))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		nova := validNova()
+		r := newNovaTestReconciler(append(trustBundlePrerequisites(), nova, errorTrackingSecret("dsn", errorTrackingDSN))...)
+		g.Expect(appliedHashes(g, r, r.Client, nova)).To(Equal(everyDeployment("no annotation")))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		nova := trackedNova()
+		// The management cluster holds no DSN Secret.
+		r := newNovaTestReconciler(nova)
+		children := newNovaTestReconciler(append(trustBundlePrerequisites(), errorTrackingSecret("dsn", errorTrackingDSN))...).Client
+		g.Expect(appliedHashes(g, r, children, nova)).To(Equal(everyDeployment(errorTrackingDSNHash)))
+	})
+}
+
+// TestPipelineSteps_ErrorTrackingDSNHashReadFailure covers a DSN Secret that
+// disappears between the gate and the hash read: the Secrets step returns the
+// error, so the pass ends before a Deployment is applied, and the state keeps no
+// value of this pass.
+func TestPipelineSteps_ErrorTrackingDSNHashReadFailure(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := trackedNova()
+	r := newNovaTestReconciler(append(trustBundlePrerequisites(), nova, errorTrackingSecret("dsn", errorTrackingDSN))...)
+	reads := 0
+	r.Client = testutil.InterceptSecretReads(r.Client, func(name string, err error) error {
+		if name != errorTrackingSecretName {
+			return err
+		}
+		if reads++; reads > 1 {
+			return apierrors.NewNotFound(corev1.Resource("secrets"), name)
+		}
+		return err
+	})
+	state := &pipelineState{art: workloadArtifacts(), egressPort: testEgressPort}
+
+	err := runErrorTrackingSteps(t.Context(), r, r.Client, nova, state)
+
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	g.Expect(err).To(MatchError(ContainSubstring("reading the error tracking DSN: ")))
+	g.Expect(state.digests()).To(Equal(workloadDigests{}))
+	g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty())
 }

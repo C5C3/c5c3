@@ -817,6 +817,13 @@ func TestNovaWorkloadEnv_PerRole(t *testing.T) {
 				g.Expect(envValue(env, configFiles)).To(Equal(tc.configFiles),
 					"the paste configuration is the first entry deploy.loadapp reads")
 			}
+
+			// spec.errorTracking adds its variables to every role, behind the others.
+			nova.Spec.ErrorTracking = trackedNova().Spec.ErrorTracking
+			tracked := novaWorkloadEnv(nova, tc.role)
+			g.Expect(tracked).To(HaveLen(len(env) + 1))
+			g.Expect(tracked[:len(env)]).To(Equal(env))
+			g.Expect(tracked[len(env)].Name).To(Equal("SENTRY_DSN"))
 		})
 	}
 

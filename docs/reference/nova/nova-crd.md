@@ -52,6 +52,7 @@ Suspended (`.spec.suspend`) and Age.
 | `autoscaling` | `AutoscalingSpec` | no | HPA bounds, CPU/memory utilization targets and scaling behavior. It reaches the API Deployment alone |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `LoggingSpec` | no | oslo.log derivation: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook to `text`/`INFO`/`debug: false` |
+| `errorTracking` | [`*ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | Sends the errors of every container of this Nova to a Sentry-compatible backend. Unset, nothing is sent, and the defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.nova.errorTracking`. A [`NovaCompute`](./novacompute-crd.md) has a block of its own. See [Error tracking](#error-tracking) |
 | `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for options with no dedicated field. See [extraConfig](#extraconfig) |
 | `secretStoreRef` | `SecretStoreRefSpec` | no | Selects the External Secrets store `SecretsReady` is resolved against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used |
 | `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The pods of all five Deployments and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. It also travels to the computes, as the key `trust-bundle.crt` of the [compute contract](#compute-contract). See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
@@ -403,6 +404,15 @@ ControlPlane's database block, which the ControlPlane projects onto both blocks
 and every other service that uses it. Downgrading the nova-operator does not
 turn TLS off, because the stored `require` stays.
 
+The validating webhook checks `spec.errorTracking` with
+`validation.ErrorTracking`, the twin of the schema markers. It rejects an
+`environment` with whitespace or `/` or with more than 64 characters, more than
+64 `ignoreLoggers` entries, and an entry that is empty, longer than 255
+characters or holds a character other than letters, digits and
+`_ . - * ? [ ] !`. The schema alone rejects an empty `dsnSecretRef.name`. The
+defaulting webhook does not touch the block: an unset `dsnSecretRef.key` stays
+unset in the stored CR and means `dsn`.
+
 ## Rendered configuration
 
 `nova.conf` is byte-identical across the supported releases, so a release bump
@@ -637,6 +647,9 @@ into. The archive CronJob takes two more of the same kind, `MAX_ROWS` and
 `MAX_ROWS` and `RETENTION_DAYS` into `nova-manage` arguments and pauses `SLEEP`
 seconds between batches.
 
+With `spec.errorTracking` set, every role ends with the variables of
+[error tracking](#error-tracking).
+
 Each credential is digested into a pod-template annotation, so a rotation at the
 OpenBao source rolls the pods that consume it:
 
@@ -646,6 +659,7 @@ OpenBao source rolls the pods that consume it:
 | `nova.c5c3.io/db-connection-hash` | The cell DSN | Every workload |
 | `nova.c5c3.io/authtoken-hash` | The service-user password | Every workload |
 | `nova.c5c3.io/transport-url-hash` | The transport URL | Every workload |
+| `nova.c5c3.io/error-tracking-dsn-hash` | The DSN of `spec.errorTracking` | Every workload, only with the block |
 | `nova.c5c3.io/metadata-secret-hash` | The metadata shared secret | The metadata API alone |
 | `nova.c5c3.io/installed-release` | `status.installedRelease` | Every role but the API |
 
@@ -658,6 +672,50 @@ rolled during the `RollingUpdate` phase and came up holding the new minimum.
 Each digest annotation is set only while its value is non-empty, so a pass that
 stopped at a credential gate leaves the annotation alone instead of clearing it
 and rolling every pod.
+
+## Error tracking
+
+With `spec.errorTracking` set, the Nova containers send their errors as events
+to a Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. Without the block no container gets an error-tracking variable.
+
+Every container the operator starts gets the variables:
+
+- the API, metadata, scheduler, conductor and console proxy Deployments
+- the Jobs `db-sync`, `db-expand`, `db-migrate`, `db-contract` and
+  `discover-hosts`
+- the CronJob `db-archive`
+
+The operator reads the DSN Secret in the namespace and on the cluster of the
+pods before it creates a workload. While the Secret or its key is missing,
+`SecretsReady` is `False` with the reason `WaitingForErrorTrackingDSN`, and the
+running pods stay as they are.
+
+### Rollouts and Jobs
+
+| Change | Deployments | Jobs | CronJobs |
+| --- | --- | --- | --- |
+| The block is added, changed or removed | Roll | `db-sync` runs again, and during a release upgrade so does the Job of the current phase. `discover-hosts` takes the variables when a pool starts it the next time | The next run uses the new variables |
+| The DSN in the Secret changes | Roll, through the annotation `nova.c5c3.io/error-tracking-dsn-hash` | None runs again | The next run reads the new DSN |
+
+Setting `spec.errorTracking` on a ControlPlane adds the block to all of its
+services in the same pass, so every Deployment of every service rolls once.
+
+### Notes for operators
+
+- With `spec.networkPolicy` set, an event leaves the pods only through an egress
+  rule that admits the backend. The operator derives none from the DSN, so add
+  one to `additionalEgress`. For a backend behind a Service of the cluster, the
+  port that counts is the one its pods listen on (`targetPort`).
+- The scheduler and conductor containers have a readiness probe that starts a
+  Python program, `nova-amqp-ready`. With the block set the operator runs it as
+  `env SENTRY_DSN= nova-amqp-ready`, so a failing probe sends no event.
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
 
 ## Status
 
@@ -945,6 +1003,7 @@ it end in `-cell0`, the suffix of every cell0 `Database` and `Grant`.
 The pod-template annotations follow the same convention under the
 `nova.c5c3.io/` prefix: `api-db-connection-hash`, `db-connection-hash`,
 `authtoken-hash` and `transport-url-hash` on every workload,
+`error-tracking-dsn-hash` on every workload while `spec.errorTracking` is set,
 `metadata-secret-hash` on the metadata pods, and `installed-release` on every
 role but the API. See [Environment overrides](#environment-overrides) for what
 each digests.
@@ -1005,7 +1064,7 @@ the two `metadata.name` rules, the two empty-`name` reference rules
 (`spec.metadata.sharedSecretRef`, `spec.targetClusterRef`), the region
 control-character rule, the URL fields, the console gateway path, the two
 `spec.remoteCompute` rules (the `messaging.tls` requirement and the
-`https` pattern of its `keystoneEndpoint`, with and without a scheme), and the
-`verticalAutoscaling` rules.
+`https` pattern of its `keystoneEndpoint`, with and without a scheme), the
+`verticalAutoscaling` rules, and the `errorTracking` rules.
 The functional suites that reconcile a Nova to Ready are described in
 [Nova E2E Test Suites](../testing/nova-e2e-tests.md).

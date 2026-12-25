@@ -688,6 +688,7 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorLi
 	}
 
 	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), n.Spec.Logging, "nova.conf")...)
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), n.Spec.ErrorTracking)...)
 
 	allErrs = append(allErrs, validation.Autoscaling(
 		specPath.Child("autoscaling"), specPath.Child("api", "deployment", "replicas"),
