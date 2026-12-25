@@ -304,7 +304,7 @@ same permissions at its top level; it can lower them, never raise them:
 | `cleanup-e2e-tags` | `packages: write` | Delete the run-scoped tags from GHCR |
 | `build-and-push` | `packages: write` | Push per-platform operator image digests to GHCR |
 | `merge-operator-images` | `packages: write`, `id-token: write` | Push final multi-arch operator image manifest list; sign its digest with cosign keyless signing through Sigstore OIDC |
-| `github-release` | `contents: write`, `packages: read` | Verify the selected artifacts and publish the GitHub Release |
+| `github-release` | `contents: write`, `packages: read`, `id-token: write` | Verify the selected artifacts, sign the candidate SBOM archive and publish the GitHub Release |
 | `candidate-state` | `contents: write`, `packages: read` | Preview the distribution and freeze component versions and upstream pins |
 | `candidate-components` | `contents: write`, `packages: write`, `id-token: write` | Publish and sign changed components on a candidate dispatch |
 
@@ -2886,6 +2886,32 @@ installation bundle as GitHub prerelease assets. The ten owned operators each
 supply a chart and controller image. The eleventh chart, `target-cluster-access`,
 installs RBAC on a target cluster. Upstream dependencies retain their own versions.
 
+Syft scans each verified Linux amd64 and arm64 image by digest, including
+reused operators and OpenBao helpers. In `release-manifest.json`, `sboms`
+maps each CycloneDX JSON file in `sboms.tar.gz` to its signed image index
+(`image`), platform and scanned manifest (`subject`).
+
+CI signs the archive with keyless Cosign. `SHA256SUMS` covers the archive
+and its `sboms.tar.gz.sigstore.json` bundle. Retries verify and reuse both
+files from the original run without rescanning or signing again.
+
+For `release/0.1`, set `RC_TAG` to the tested candidate and verify the
+downloaded archive against that tag in a trusted checkout.
+
+```bash
+rc_sha=$(git rev-parse --verify "refs/tags/${RC_TAG}^{commit}") &&
+cosign verify-blob --bundle sboms.tar.gz.sigstore.json \
+  --certificate-identity https://github.com/C5C3/c5c3/.github/workflows/ci.yaml@refs/heads/release/0.1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository C5C3/c5c3 \
+  --certificate-github-workflow-ref refs/heads/release/0.1 \
+  --certificate-github-workflow-trigger workflow_dispatch \
+  --certificate-github-workflow-sha "$rc_sha" \
+  sboms.tar.gz
+```
+
+After checking the signature and `SHA256SUMS`, unpack the files with `tar -xzf sboms.tar.gz`.
+
 The version tag identifies a GitHub Release. Download `components.lock.json`
 for the machine-readable pins, `release-manifest.json` for their association
 with the candidate and source commit, and `COMPONENTS.md` for the component
@@ -2919,12 +2945,12 @@ gh workflow run ci.yaml --repo C5C3/c5c3 --ref release/0.1 \
   -f distribution=stable -f candidate_tag=v0.1.0-rc.1
 ```
 
-CI verifies that the RC commit belongs to the selected release branch and
-checks out that commit, even if the branch has advanced. The asset verifier
-requires the named RC to be the highest for the target version, verifies its
-digests, checksums, manifest and signed component pins, then copies the six
-files byte for byte. The stable tag points to the RC commit and the release
-body identifies the RC.
+CI requires the highest RC for the target version and checks out its commit
+on the selected branch, even if the branch has advanced. It verifies asset
+digests and checksums, rebuilds the expected manifest from the signed pins
+and checks each SBOM against its platform digest. Before opening the archive,
+CI requires a signature from the series branch's `ci.yaml` dispatch at the RC
+commit. Stable tags that commit, links to the RC and copies every asset unchanged.
 
 For an interrupted upload, rerun the failed jobs of the original run.
 `publish.mjs` reads its saved plan and checks where publication stopped.

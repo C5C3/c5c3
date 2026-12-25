@@ -446,6 +446,17 @@
     },
     {
       "customType": "regex",
+      "managerFilePatterns": ["/\\.github/workflows/ci\\.yaml$/"],
+      "matchStrings": [
+        "SYFT_VERSION:\\s*(?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s+SYFT_SHA256:\\s*(?<currentDigest>[a-f0-9]{64})"
+      ],
+      "depNameTemplate": "anchore/syft",
+      "datasourceTemplate": "github-release-attachments",
+      "packageNameTemplate": "anchore/syft",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
       "managerFilePatterns": [
         "/tests/e2e/keystone/ldap-domain-backend/00-openldap\\.yaml$/",
         "/tests/e2e-controlplane-sso/01-openldap\\.yaml$/"
@@ -1058,15 +1069,15 @@
     {
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**.yaml"],
-      "matchPackageNames": ["helm/helm"],
+      "matchPackageNames": ["helm/helm", "anchore/syft"],
       "matchUpdateTypes": ["major"],
       "enabled": false
     },
     {
-      "description": "The setup-helm jobs' HELM_VERSION pin. No automerge: helm-push runs only on a push to main, so a pull request run never exercises the new helm's chart push",
+      "description": "Review Helm and Syft upgrades because pull requests do not exercise chart publication or candidate image scans",
       "matchManagers": ["custom.regex"],
       "matchFileNames": [".github/workflows/**.yaml"],
-      "matchPackageNames": ["helm/helm"],
+      "matchPackageNames": ["helm/helm", "anchore/syft"],
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": false,
       "minimumReleaseAge": "3 days"

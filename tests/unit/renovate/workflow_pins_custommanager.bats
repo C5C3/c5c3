@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Verify renovate.json has customManagers for the seven GitHub Actions env-var
+# Verify renovate.json has customManagers for the eight GitHub Actions env-var
 # tool pins:
 #   - CONTROLLER_GEN_VERSION → kubernetes-sigs/controller-tools
 #   - GOFUMPT_VERSION        → mvdan/gofumpt
@@ -12,12 +12,12 @@
 #   - YQ_VERSION             → mikefarah/yq
 #   - ACTIONLINT_VERSION     → rhysd/actionlint
 #   - ZIZMOR_VERSION         → zizmorcore/zizmor
+#   - SYFT_VERSION           → anchore/syft
 #
 # For each: regex must capture the literal in the workflow file that pins it,
 # and the paired packageRule must disable majors and automerge minor/patch.
-# helm is the exception to the automerge: helm-push runs only on a push to
-# main, so no pull request run proves a new helm can still push a chart, and
-# its minor/patch rule must leave the merge to a human.
+# Helm and Syft require review because PRs do not publish charts or scan
+# candidate images.
 #
 # KIND_VERSION is not among them: kind is pinned once, in
 # hack/install-test-deps.sh, and the create-kind-cluster action installs that
@@ -46,6 +46,7 @@ TOOLS=(
   "YQ_VERSION:mikefarah/yq:.github/workflows/verify-container-images.yaml"
   "ACTIONLINT_VERSION:rhysd/actionlint:.github/workflows/ci.yaml"
   "ZIZMOR_VERSION:zizmorcore/zizmor:.github/workflows/ci.yaml"
+  "SYFT_VERSION:anchore/syft:.github/workflows/ci.yaml"
 )
 
 @test "every workflow env-var pin has a customManager whose regex matches" {
@@ -139,7 +140,7 @@ TOOLS=(
   require_tool jq
 
   local pkg
-  for pkg in kubernetes-sigs/controller-tools golangci/golangci-lint helm/helm mikefarah/yq rhysd/actionlint zizmorcore/zizmor; do
+  for pkg in kubernetes-sigs/controller-tools golangci/golangci-lint helm/helm mikefarah/yq rhysd/actionlint zizmorcore/zizmor anchore/syft; do
     local major_rule
     major_rule="$(jq -c --arg pkg "$pkg" '.packageRules[]
       | select(
@@ -172,24 +173,17 @@ TOOLS=(
     "$(jq -r '.minimumReleaseAge' <<<"$minor_rule")"
 }
 
-@test "helm minor/patch bumps wait for a human" {
+@test "Helm and Syft minor/patch bumps wait for a human" {
   require_tool jq
 
-  # Every rule that lets Renovate open a helm pull request; one of them saying
-  # automerge: true is enough to merge a helm that cannot push a chart.
-  local automerge
-  automerge="$(jq -r '[.packageRules[]
-    | select(((.matchPackageNames // []) | index("helm/helm")) != null)
-    | select(((.matchUpdateTypes // []) | index("minor")) != null)
-    | (.automerge | tostring)] | unique | join(",")' "$RENOVATE_FILE")"
-  assert_eq "every helm minor/patch rule sets automerge: false" "false" "$automerge"
-
-  local age
-  age="$(jq -r '[.packageRules[]
-    | select(((.matchPackageNames // []) | index("helm/helm")) != null)
-    | select(((.matchUpdateTypes // []) | index("minor")) != null)
-    | .minimumReleaseAge] | unique | join(",")' "$RENOVATE_FILE")"
-  assert_eq "helm minor/patch updates wait minimumReleaseAge=3 days" "3 days" "$age"
+  local pkg rules
+  for pkg in helm/helm anchore/syft; do
+    rules="$(jq -c --arg pkg "$pkg" '[.packageRules[]
+      | select(((.matchPackageNames // []) | index($pkg)) != null)
+      | select(((.matchUpdateTypes // []) | index("minor")) != null)
+      | [.automerge, .minimumReleaseAge]] | unique' "$RENOVATE_FILE")"
+    assert_eq "$pkg updates require review after the cooldown" '[[false,"3 days"]]' "$rules"
+  done
 }
 
 @test "the config pins the digest of every GitHub Action" {
