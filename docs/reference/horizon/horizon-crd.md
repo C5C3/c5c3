@@ -25,6 +25,7 @@ chart ships a synced copy (`make sync-crds` / `make verify-crd-sync`).
 | `uwsgi` | [`*UWSGISpec`](#uwsgispec) | no | uWSGI process and thread counts of the dashboard container. When `nil` or a count is unset, the operator renders `DefaultUWSGIProcesses` (2) and `DefaultUWSGIThreads` (4) of the Horizon API package; neither the schema nor the webhook stores them |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the dashboard PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `*LoggingSpec` | no | Django `LOGGING` dictConfig derivation: root `level`, `format`, `debug`, `perLoggerLevels`. Defaulted to `text`/`INFO`/`debug: false`. One stderr handler carries one formatter: `text` prints oslo.log's line format, `<date> <time>.<ms> <pid> <LEVEL> <logger> [-] <message>`, and `json` prints one JSON object per record through `oslo_log.formatters.JSONFormatter`, which the image must ship (both CobaltCore OpenStack Horizon images declare `oslo.log`). On an image without it, such as a custom image or a 2026.2 image built before `releases/2026.2/extra-packages.yaml` declared `oslo.log`, the dashboard fails to load with `Unable to configure formatter 'json'`, the new pods never turn Ready, and with the default rolling strategy the rollout stalls while the old pods keep serving. Move `spec.image` to an image that ships `oslo.log` before or with the operator upgrade, or keep `text` until then. The rendered `loggers` always name `django` at `INFO` (a `perLoggerLevels` entry for it wins), which drops the unformatted console handler Django's defaults attach to it, so each record is printed once, under `debug` too. The entry keeps Django's `mail_admins` handler, so with `debug` off a CR that sets `ADMINS` and the `EMAIL_*` settings through `extraConfig` still gets Django's error mails. Django sends each mail inside the request, on one of the two single-thread uWSGI processes, and its `EMAIL_TIMEOUT` default of `None` sets no SMTP timeout: a relay that accepts the connection and never answers blocks that process until an `EMAIL_TIMEOUT` set through `extraConfig` ends the wait. Unauthenticated requests produce mails too, through the `django.security` reports, for example a POST with more than 1000 fields or a disallowed `Host` header. `debug` maps to Django `DEBUG` and leaves the root level alone. A change of any field renders a new ConfigMap and rolls the Deployment |
+| `errorTracking` | [`*ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | Sends the errors of the dashboard to a Sentry-compatible backend. Unset, nothing is sent, and the defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.horizon.errorTracking`. See [Error tracking](#error-tracking) |
 | `extraConfig` | `map[string]JSON` | no | Free-form Django settings rendered after the operator defaults (user values win). `SECRET_KEY` is rejected by the webhook, and so are the session settings `spec.session` owns while it is set (see [SessionSpec](#sessionspec)). Overrides of operator-owned settings (for example `STATIC_ROOT`, `COMPRESS_OFFLINE`, `CACHES`, whose override drops the `template_fragments` alias, the image-scoped `KEY_PREFIX` and the pymemcache timeout `OPTIONS`, or `OPENSTACK_REQUEST_TIMEOUT`, the 30-second bound of every Keystone and service client the dashboard builds, which `OPENSTACK_REQUEST_TIMEOUT: 60` raises) are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event |
 | `websso` | `*WebSSOSpec` | no | Federated single-sign-on choices on the login page. When nil the operator renders no `WEBSSO_*` settings and the dashboard offers local credentials only. The c5c3 ControlPlane projects this from the federation backends attached to its Keystone child |
 | `multiDomain` | `*MultiDomainSpec` | no | Multi-domain login: the domain field (or dropdown) on the login form, needed when users live in domains other than the default one — typically LDAP-backed. When nil the operator renders no `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` settings |
@@ -101,6 +102,15 @@ before every render, for a CR that bypassed the webhook: a violation sets
 `ConfigReady=False` with reason `ConfigError` and a message that starts
 `rendering local_settings.py: spec.session:`, writes no ConfigMap, and leaves
 the running pods on theirs.
+
+The validating webhook checks `spec.errorTracking` with
+`validation.ErrorTracking`, the twin of the schema markers. It rejects an
+`environment` with whitespace or `/` or with more than 64 characters, more than
+64 `ignoreLoggers` entries, and an entry that is empty, longer than 255
+characters or holds a character other than letters, digits and
+`_ . - * ? [ ] !`. The schema alone rejects an empty `dsnSecretRef.name`. The
+defaulting webhook does not touch the block: an unset `dsnSecretRef.key` stays
+unset in the stored CR and means `dsn`.
 
 ### ExtraConfig ownership guard
 
@@ -235,6 +245,45 @@ gets no default, so a stored CR without it renders signed-cookie sessions.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `backend` | `string` | yes | `SignedCookies` keeps the whole session in the `sessionid` cookie, signed with `SECRET_KEY` (`SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"`), the same module a `nil` block renders. `Cache` renders `SESSION_ENGINE = "django.contrib.sessions.backends.cache"`, `SESSION_CACHE_ALIAS = "sessions"` and the `CACHES["sessions"]` alias described in the `cache` row; it requires the `PyMemcacheCache` cache backend. With `Cache` a failed Memcached read is a logout. Switching the store in either direction logs every user out, repeatedly while old and new pods serve side by side, until the rollout completes |
+
+## Error tracking
+
+With `spec.errorTracking` set, the dashboard sends its errors as events to a
+Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. Without the block no container gets an error-tracking variable.
+
+The one container the operator starts, `horizon` in the Deployment, gets the
+variables.
+
+The operator reads the DSN Secret in the namespace and on the cluster of the
+pods before it creates a workload. While the Secret or its key is missing,
+`SecretsReady` is `False` with the reason `WaitingForErrorTrackingDSN`, and the
+running pods stay as they are.
+
+### Rollouts and Jobs
+
+| Change | Deployment |
+| --- | --- |
+| The block is added, changed or removed | Rolls |
+| The DSN in the Secret changes | Rolls, through the annotation `horizon.c5c3.io/error-tracking-dsn-hash` |
+
+A Horizon runs no Job and no CronJob.
+
+Setting `spec.errorTracking` on a ControlPlane adds the block to all of its
+services in the same pass, so every Deployment of every service rolls once.
+
+### Notes for operators
+
+- With `spec.networkPolicy` set, an event leaves the pods only through an egress
+  rule that admits the backend. The operator derives none from the DSN, so add
+  one to `additionalEgress`. For a backend behind a Service of the cluster, the
+  port that counts is the one its pods listen on (`targetPort`).
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
 
 ## Status
 

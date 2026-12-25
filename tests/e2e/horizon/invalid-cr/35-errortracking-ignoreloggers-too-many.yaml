@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: horizon.openstack.c5c3.io/v1alpha1
+kind: Horizon
+metadata:
+  name: horizon-invalid-errortracking-ignoreloggers
+  namespace: openstack
+spec:
+  deployment:
+    replicas: 1
+  image:
+    repository: ghcr.io/c5c3/horizon
+    tag: "2026.1"
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
+  secretKeyRef:
+    name: horizon-secret-key
+    key: secret-key
+  errorTracking:
+    dsnSecretRef:
+      name: horizon-sentry
+    ignoreLoggers:
+    - horizon.probe1
+    - horizon.probe2
+    - horizon.probe3
+    - horizon.probe4
+    - horizon.probe5
+    - horizon.probe6
+    - horizon.probe7
+    - horizon.probe8
+    - horizon.probe9
+    - horizon.probe10
+    - horizon.probe11
+    - horizon.probe12
+    - horizon.probe13
+    - horizon.probe14
+    - horizon.probe15
+    - horizon.probe16
+    - horizon.probe17
+    - horizon.probe18
+    - horizon.probe19
+    - horizon.probe20
+    - horizon.probe21
+    - horizon.probe22
+    - horizon.probe23
+    - horizon.probe24
+    - horizon.probe25
+    - horizon.probe26
+    - horizon.probe27
+    - horizon.probe28
+    - horizon.probe29
+    - horizon.probe30
+    - horizon.probe31
+    - horizon.probe32
+    - horizon.probe33
+    - horizon.probe34
+    - horizon.probe35
+    - horizon.probe36
+    - horizon.probe37
+    - horizon.probe38
+    - horizon.probe39
+    - horizon.probe40
+    - horizon.probe41
+    - horizon.probe42
+    - horizon.probe43
+    - horizon.probe44
+    - horizon.probe45
+    - horizon.probe46
+    - horizon.probe47
+    - horizon.probe48
+    - horizon.probe49
+    - horizon.probe50
+    - horizon.probe51
+    - horizon.probe52
+    - horizon.probe53
+    - horizon.probe54
+    - horizon.probe55
+    - horizon.probe56
+    - horizon.probe57
+    - horizon.probe58
+    - horizon.probe59
+    - horizon.probe60
+    - horizon.probe61
+    - horizon.probe62
+    - horizon.probe63
+    - horizon.probe64
+    - horizon.probe65

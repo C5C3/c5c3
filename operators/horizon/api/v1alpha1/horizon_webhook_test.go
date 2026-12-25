@@ -7,6 +7,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1328,4 +1329,63 @@ func TestAPIPodSelector(t *testing.T) {
 	a := APIPodSelector("x")
 	a["extra"] = "x"
 	g.Expect(APIPodSelector("x")).NotTo(gomega.HaveKey("extra"))
+}
+
+// --- spec.errorTracking ---
+
+func TestHorizonDefault_LeavesErrorTrackingUntouched(t *testing.T) {
+	g := gomega.NewWithT(t)
+	w := &HorizonWebhook{}
+
+	obj := validHorizon()
+	g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+	g.Expect(obj.Spec.ErrorTracking).To(gomega.BeNil())
+
+	// The key default is resolved when a pod is rendered.
+	set := ErrorTrackingSpec{DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry"}}
+	obj.Spec.ErrorTracking = set.DeepCopy()
+	g.Expect(w.Default(context.Background(), obj)).To(gomega.Succeed())
+	g.Expect(obj.Spec.ErrorTracking).To(gomega.HaveValue(gomega.Equal(set)))
+}
+
+func TestHorizonValidate_ErrorTracking(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		spec    ErrorTrackingSpec
+		path    string // empty: the block is admitted
+		message string
+	}{
+		{name: "the Secret alone"},
+		{
+			name: "every field",
+			spec: ErrorTrackingSpec{Environment: "prod-eu", IgnoreLoggers: []string{"horizon.exceptions", "oslo.messaging.*"}},
+		},
+		{
+			name: "environment", spec: ErrorTrackingSpec{Environment: "prod/eu"},
+			path: "spec.errorTracking.environment", message: "must be 1 to 64 characters without whitespace or '/'",
+		},
+		{
+			name: "too many loggers", spec: ErrorTrackingSpec{IgnoreLoggers: slices.Repeat([]string{"horizon"}, 65)},
+			path: "spec.errorTracking.ignoreLoggers", message: "must have at most 64 items",
+		},
+		{
+			name: "logger", spec: ErrorTrackingSpec{IgnoreLoggers: []string{"horizon", "horizon,oslo"}},
+			path: "spec.errorTracking.ignoreLoggers[1]", message: "must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			obj := validHorizon()
+			tc.spec.DSNSecretRef.Name = "sentry"
+			obj.Spec.ErrorTracking = &tc.spec
+
+			_, err := (&HorizonWebhook{}).ValidateCreate(context.Background(), obj)
+			if tc.path == "" {
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				return
+			}
+			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.path + ": ")))
+			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.message)))
+		})
+	}
 }

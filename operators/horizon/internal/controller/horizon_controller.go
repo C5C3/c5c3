@@ -51,18 +51,19 @@ import (
 )
 
 // HorizonSecretNameIndexKey is the field-indexer key under which Horizon CRs
-// are indexed by their referenced Secret names (spec.secretKeyRef.name and
-// spec.trustBundleSecretRef.name). Used by SetupWithManager to register the
-// indexer and by secretToHorizonMapper to perform an O(1) reverse lookup instead
-// of an unfiltered List of all Horizon CRs in the namespace.
+// are indexed by their referenced Secret names (spec.secretKeyRef.name,
+// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
+// by SetupWithManager to register the indexer and by secretToHorizonMapper to
+// perform an O(1) reverse lookup instead of an unfiltered List of all Horizon CRs
+// in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const HorizonSecretNameIndexKey = "spec.secretRefs.name"
 
 // horizonSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under HorizonSecretNameIndexKey. It returns the deduplicated, non-empty Secret
-// names referenced by a Horizon CR — spec.secretKeyRef.name and
-// spec.trustBundleSecretRef.name — so the field indexer can resolve a Secret
-// event to the referencing CR(s).
+// names referenced by a Horizon CR — spec.secretKeyRef.name,
+// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name — so
+// the field indexer can resolve a Secret event to the referencing CR(s).
 func horizonSecretNameExtractor(obj client.Object) []string {
 	h, ok := obj.(*horizonv1alpha1.Horizon)
 	if !ok {
@@ -73,6 +74,9 @@ func horizonSecretNameExtractor(obj client.Object) []string {
 	referenced := []string{h.Spec.SecretKeyRef.Name}
 	if h.Spec.TrustBundleSecretRef != nil {
 		referenced = append(referenced, h.Spec.TrustBundleSecretRef.Name)
+	}
+	if h.Spec.ErrorTracking != nil {
+		referenced = append(referenced, h.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
 
 	var names []string

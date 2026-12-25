@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -24,10 +25,11 @@ import (
 // material and the resolved bundle spec.trustBundleSecretRef names. The digest
 // is stamped into a pod-template annotation by reconcileDeployment so a rotated
 // SECRET_KEY rolls the dashboard pods (the key is env-var-consumed, not
-// volume-mounted).
+// volume-mounted). With spec.errorTracking, the Secret that holds the DSN is
+// checked after the SECRET_KEY.
 //
-// The selected store, the SECRET_KEY Secret and the bundle are read on the
-// children cluster: they are materialised beside the workload that consumes them.
+// The selected store, both Secrets and the bundle are read on the children
+// cluster: they are materialised beside the workload that consumes them.
 func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children client.Client,
 	horizon *horizonv1alpha1.Horizon,
 ) (ctrl.Result, string, *commontls.TrustBundle, error) {
@@ -83,6 +85,18 @@ func (r *HorizonReconciler) reconcileSecrets(ctx context.Context, children clien
 	value, err := secrets.GetSecretValue(ctx, children, key, dataKey)
 	if err != nil {
 		return ctrl.Result{}, "", nil, fmt.Errorf("reading SECRET_KEY value: %w", err)
+	}
+
+	if horizon.Spec.ErrorTracking != nil {
+		ready, err := secrets.GateCredential(ctx, children,
+			errortracking.CredentialGate(horizon.Namespace, horizon.Spec.ErrorTracking),
+			&horizon.Status.Conditions, horizon.Generation, "SecretsReady")
+		if err != nil {
+			return ctrl.Result{}, "", nil, err
+		}
+		if !ready {
+			return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, "", nil, nil
+		}
 	}
 
 	trust, _, err := commontls.ResolveTrustBundle(ctx, children, horizon.Namespace, horizon.Spec.TrustBundleSecretRef)

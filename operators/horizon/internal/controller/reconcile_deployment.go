@@ -20,6 +20,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -52,6 +53,12 @@ const probeHostHeader = "localhost"
 //nolint:gosec // G101 false positive: annotation key name, not credential material.
 const secretKeyHashAnnotation = "horizon.c5c3.io/secret-key-hash"
 
+// errorTrackingDSNHashAnnotation is the pod-template annotation key for the
+// SHA-256 of the DSN of spec.errorTracking. The container reads the DSN as
+// SENTRY_DSN, so a new value reaches it only on a Pod restart. Absent without
+// the block.
+const errorTrackingDSNHashAnnotation = "horizon.c5c3.io/error-tracking-dsn-hash"
+
 // subResourceName returns the canonical name for Horizon operator-managed
 // sub-resources (Deployment, HPA, Service, PodDisruptionBudget,
 // NetworkPolicy, HTTPRoute). Centralised here so the naming convention is
@@ -80,6 +87,10 @@ func selectorLabels(horizon *horizonv1alpha1.Horizon) map[string]string {
 // converged on the current pod template.
 func (r *HorizonReconciler) reconcileDeployment(ctx context.Context, children client.Client, horizon *horizonv1alpha1.Horizon, configMapName, secretKeyHash string, trust *commontls.TrustBundle) (ctrl.Result, error) {
 	deploy := buildHorizonDeployment(horizon, configMapName, secretKeyHash, trust)
+	if err := errortracking.StampDSNHash(ctx, children, horizon.Namespace, horizon.Spec.ErrorTracking,
+		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
+		return ctrl.Result{}, err
+	}
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, horizon, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -209,7 +220,7 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 			Image:           horizon.Spec.Image.Reference(),
 			ImagePullPolicy: horizon.Spec.Image.EffectivePullPolicy(),
 			Command:         uwsgiCommand(processes, threads),
-			Env: []corev1.EnvVar{{
+			Env: append([]corev1.EnvVar{{
 				Name: secretKeyEnvVarName,
 				ValueFrom: &corev1.EnvVarSource{
 					SecretKeyRef: &corev1.SecretKeySelector{
@@ -219,7 +230,7 @@ func buildHorizonDeployment(horizon *horizonv1alpha1.Horizon, configMapName, sec
 						Key: horizon.Spec.EffectiveSecretKeyKey(),
 					},
 				},
-			}},
+			}}, errortracking.EnvVars(horizon.Spec.ErrorTracking)...),
 			Ports: []corev1.ContainerPort{{
 				Name:          "horizon",
 				ContainerPort: horizonAPIPort,

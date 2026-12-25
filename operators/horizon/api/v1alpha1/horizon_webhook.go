@@ -356,6 +356,8 @@ func (w *HorizonWebhook) validate(ctx context.Context, h *Horizon, extra field.E
 		}
 	}
 
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), h.Spec.ErrorTracking)...)
+
 	// Defense-in-depth range check on spec.deployment.terminationGracePeriodSeconds
 	// alongside the +kubebuilder:validation:Minimum=10 marker.
 	if h.Spec.Deployment.TerminationGracePeriodSeconds != nil && *h.Spec.Deployment.TerminationGracePeriodSeconds < 10 {
