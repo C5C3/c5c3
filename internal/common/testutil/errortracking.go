@@ -10,9 +10,12 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"testing"
 
+	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -114,4 +117,65 @@ func withoutErrorTracking(tmpl corev1.PodTemplateSpec, annotation string) *corev
 		}
 	}
 	return out
+}
+
+// AssertErrorTrackingSchema runs the shared cases for the markers of
+// spec.errorTracking against an API server without a validating webhook: which
+// blocks a CRD admits as they are, and the field path and the message of each
+// rejection. logger is a logger name of the service. create creates a resource
+// with the given name and block and returns the block the API server stored and
+// the error of the call.
+func AssertErrorTrackingSchema(t *testing.T, logger string,
+	create func(t *testing.T, name string, spec *commonv1.ErrorTrackingSpec) (*commonv1.ErrorTrackingSpec, error),
+) {
+	t.Helper()
+	secret := commonv1.SecretRefSpec{Name: "sentry"}
+	for _, tc := range []struct {
+		name     string
+		spec     commonv1.ErrorTrackingSpec
+		wantSubs []string // the field path and the message; none for an admitted block
+	}{
+		{
+			name: "full-block",
+			spec: commonv1.ErrorTrackingSpec{
+				DSNSecretRef:  commonv1.SecretRefSpec{Name: "sentry", Key: "url"},
+				Environment:   "prod-eu",
+				IgnoreLoggers: []string{logger + ".common", "oslo_[!m]*.?"},
+			},
+		},
+		{name: "secret-alone", spec: commonv1.ErrorTrackingSpec{DSNSecretRef: secret}},
+		{
+			name:     "environment",
+			spec:     commonv1.ErrorTrackingSpec{DSNSecretRef: secret, Environment: "prod/eu"},
+			wantSubs: []string{"spec.errorTracking.environment", "should match"},
+		},
+		{
+			name:     "logger",
+			spec:     commonv1.ErrorTrackingSpec{DSNSecretRef: secret, IgnoreLoggers: []string{logger + ",oslo"}},
+			wantSubs: []string{"spec.errorTracking.ignoreLoggers[0]", "should match"},
+		},
+		{
+			name:     "too-many-loggers",
+			spec:     commonv1.ErrorTrackingSpec{DSNSecretRef: secret, IgnoreLoggers: slices.Repeat([]string{logger}, 65)},
+			wantSubs: []string{"spec.errorTracking.ignoreLoggers", "must have at most 64 items"},
+		},
+		{
+			name:     "empty-secret-name",
+			wantSubs: []string{"spec.errorTracking.dsnSecretRef.name", "should be at least 1 chars long"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			stored, err := create(t, "errortracking-"+tc.name, tc.spec.DeepCopy())
+			if len(tc.wantSubs) == 0 {
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				g.Expect(stored).To(gomega.HaveValue(gomega.Equal(tc.spec)))
+				return
+			}
+			g.Expect(apierrors.IsInvalid(err)).To(gomega.BeTrue(), "expected an Invalid status error, got: %v", err)
+			for _, sub := range tc.wantSubs {
+				g.Expect(err.Error()).To(gomega.ContainSubstring(sub))
+			}
+		})
+	}
 }
