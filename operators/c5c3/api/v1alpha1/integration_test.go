@@ -1091,8 +1091,8 @@ func TestIntegration_CRD_CELOnly_ControlPlaneCertificateAuthority(t *testing.T) 
 }
 
 // TestIntegration_CRD_CELOnly_ControlPlaneErrorTracking pins the schema of
-// spec.errorTracking and of the keystone override: enabled: false stands alone,
-// and both blocks bound their environment and their ignoreLoggers.
+// spec.errorTracking and of the override of every service: enabled: false stands
+// alone, and both blocks bound their environment and their ignoreLoggers.
 //
 // Rules: the CEL rule on ServiceErrorTrackingSpec, and the field markers of
 // ServiceErrorTrackingSpec and of commonv1.ErrorTrackingSpec
@@ -1103,61 +1103,31 @@ func TestIntegration_CRD_CELOnly_ControlPlaneErrorTracking(t *testing.T) {
 	const disabledMessage = "dsnSecretRef, environment and ignoreLoggers must not be set when errorTracking.enabled is false"
 	dsn := commonv1.SecretRefSpec{Name: "sentry-dsn"}
 	loggers := func(n int) []string { return slices.Repeat([]string{"keystone"}, n) }
+	create := func(t *testing.T, cp *ControlPlane, wantSubs []string) {
+		err := c.Create(ctx, stamp(cp, "cp", newNamespace(t, ctx, c, "celonly-errortracking-")))
+		if len(wantSubs) == 0 {
+			expectAdmission(t, err, "")
+		}
+		for _, sub := range wantSubs {
+			expectAdmission(t, err, sub)
+		}
+	}
+
 	for _, tc := range []struct {
 		name     string
 		shared   *commonv1.ErrorTrackingSpec
-		override *ServiceErrorTrackingSpec
 		wantSubs []string // empty: the object must be admitted
 	}{
-		{
-			name:   "both-blocks",
-			shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, Environment: "prod", IgnoreLoggers: loggers(64)},
-			override: &ServiceErrorTrackingSpec{
-				Enabled: ptr.To(true), DSNSecretRef: &dsn, Environment: "identity", IgnoreLoggers: loggers(64),
-			},
-		},
 		{name: "shared-alone", shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn}},
-		{name: "empty-override", override: &ServiceErrorTrackingSpec{}},
-		{name: "disabled-alone", override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false)}},
-		{
-			name:     "disabled-with-dsn",
-			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), DSNSecretRef: &dsn},
-			wantSubs: []string{disabledMessage},
-		},
-		{
-			name:     "disabled-with-environment",
-			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), Environment: "prod"},
-			wantSubs: []string{disabledMessage},
-		},
-		{
-			name:     "disabled-with-ignore-loggers",
-			override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), IgnoreLoggers: []string{"keystone"}},
-			wantSubs: []string{disabledMessage},
-		},
 		{
 			name:     "shared-environment-with-slash",
 			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, Environment: "prod/eu"},
 			wantSubs: []string{"spec.errorTracking.environment", "should match"},
 		},
 		{
-			name:     "override-environment-with-slash",
-			override: &ServiceErrorTrackingSpec{Environment: "prod/eu"},
-			wantSubs: []string{"spec.services.keystone.errorTracking.environment", "should match"},
-		},
-		{
 			name:     "shared-too-many-ignore-loggers",
 			shared:   &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, IgnoreLoggers: loggers(65)},
 			wantSubs: []string{"spec.errorTracking.ignoreLoggers", "must have at most 64 items"},
-		},
-		{
-			name:     "override-too-many-ignore-loggers",
-			override: &ServiceErrorTrackingSpec{IgnoreLoggers: loggers(65)},
-			wantSubs: []string{"spec.services.keystone.errorTracking.ignoreLoggers", "must have at most 64 items"},
-		},
-		{
-			name:     "override-ignore-logger-with-comma",
-			override: &ServiceErrorTrackingSpec{IgnoreLoggers: []string{"keystone,oslo"}},
-			wantSubs: []string{"spec.services.keystone.errorTracking.ignoreLoggers", "should match"},
 		},
 		{
 			name:     "shared-without-dsn-name",
@@ -1166,17 +1136,67 @@ func TestIntegration_CRD_CELOnly_ControlPlaneErrorTracking(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cp := stamp(validControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-errortracking-"))
+			cp := validControlPlane()
 			cp.Spec.ErrorTracking = tc.shared
-			cp.Spec.Services.Keystone.ErrorTracking = tc.override
-			err := c.Create(ctx, cp)
-			if len(tc.wantSubs) == 0 {
-				expectAdmission(t, err, "")
-			}
-			for _, sub := range tc.wantSubs {
-				expectAdmission(t, err, sub)
-			}
+			create(t, cp, tc.wantSubs)
 		})
+	}
+
+	for _, svc := range errorTrackingServices() {
+		path := "spec.services." + svc.name + ".errorTracking"
+		for _, tc := range []struct {
+			name     string
+			shared   *commonv1.ErrorTrackingSpec
+			override *ServiceErrorTrackingSpec
+			wantSubs []string // empty: the object must be admitted
+		}{
+			{
+				name:   "both-blocks",
+				shared: &commonv1.ErrorTrackingSpec{DSNSecretRef: dsn, Environment: "prod", IgnoreLoggers: loggers(64)},
+				override: &ServiceErrorTrackingSpec{
+					Enabled: ptr.To(true), DSNSecretRef: &dsn, Environment: "own", IgnoreLoggers: loggers(64),
+				},
+			},
+			{name: "empty-override", override: &ServiceErrorTrackingSpec{}},
+			{name: "disabled-alone", override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false)}},
+			{
+				name:     "disabled-with-dsn",
+				override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), DSNSecretRef: &dsn},
+				wantSubs: []string{path, disabledMessage},
+			},
+			{
+				name:     "disabled-with-environment",
+				override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), Environment: "prod"},
+				wantSubs: []string{path, disabledMessage},
+			},
+			{
+				name:     "disabled-with-ignore-loggers",
+				override: &ServiceErrorTrackingSpec{Enabled: ptr.To(false), IgnoreLoggers: []string{"keystone"}},
+				wantSubs: []string{path, disabledMessage},
+			},
+			{
+				name:     "override-environment-with-slash",
+				override: &ServiceErrorTrackingSpec{Environment: "prod/eu"},
+				wantSubs: []string{path + ".environment", "should match"},
+			},
+			{
+				name:     "override-too-many-ignore-loggers",
+				override: &ServiceErrorTrackingSpec{IgnoreLoggers: loggers(65)},
+				wantSubs: []string{path + ".ignoreLoggers", "must have at most 64 items"},
+			},
+			{
+				name:     "override-ignore-logger-with-comma",
+				override: &ServiceErrorTrackingSpec{IgnoreLoggers: []string{"keystone,oslo"}},
+				wantSubs: []string{path + ".ignoreLoggers", "should match"},
+			},
+		} {
+			t.Run(svc.name+"-"+tc.name, func(t *testing.T) {
+				cp := svc.base()
+				cp.Spec.ErrorTracking = tc.shared
+				*svc.override(cp) = tc.override
+				create(t, cp, tc.wantSubs)
+			})
+		}
 	}
 }
 

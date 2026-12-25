@@ -179,13 +179,16 @@ type ControlPlaneSpec struct {
 	// +optional
 	GlobalExtraConfig map[string]map[string]string `json:"globalExtraConfig,omitempty"`
 
-	// ErrorTracking sends the errors of the Keystone service to a
-	// Sentry-compatible backend. It is the shared setting, and
-	// services.keystone.errorTracking overrides it field by field. No other
-	// service takes it. The Secret dsnSecretRef names is read in the
-	// ControlPlane's own namespace on the management cluster, wherever Keystone
-	// runs. When nil, Keystone gets a setting only if its override names a DSN
-	// Secret. Legal but inert in External mode, as globalExtraConfig is.
+	// ErrorTracking sends the errors of every service the ControlPlane declares
+	// to a Sentry-compatible backend: Keystone, Horizon, Glance, Placement,
+	// Barbican, Neutron, Cinder, and Nova. It is the shared setting, and
+	// services.<service>.errorTracking overrides it field by field. Unlike
+	// globalExtraConfig it applies to Horizon too, because the setting becomes
+	// environment variables and no part of a configuration file. The Secret
+	// dsnSecretRef names is read in the ControlPlane's own namespace on the
+	// management cluster, wherever a service runs. When nil, a service gets a
+	// setting only if its override names a DSN Secret. Legal but inert in
+	// External mode, as globalExtraConfig is.
 	// +optional
 	ErrorTracking *commonv1.ErrorTrackingSpec `json:"errorTracking,omitempty"`
 
@@ -1307,6 +1310,12 @@ type ServiceHorizonSpec struct {
 	// +optional
 	ExtraConfig map[string]apiextensionsv1.JSON `json:"extraConfig,omitempty"`
 
+	// ErrorTracking overrides spec.errorTracking for the Horizon dashboard, field
+	// by field, and the merged result is projected onto the Horizon child's
+	// spec.errorTracking.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// Design note, kept out of the CRD description by the blank line below:
 	// MultiDomain is typed as the horizon module's own MultiDomainSpec (see the
 	// DECISION AMENDED above), as ImportFiltering is for Glance. The bounds and
@@ -1566,6 +1575,12 @@ type ServiceGlanceSpec struct {
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
 
+	// ErrorTracking overrides spec.errorTracking for the Glance service, field by
+	// field, and the merged result is projected onto the Glance child's
+	// spec.errorTracking.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// DedicatedBackingServices opts the Glance service out of the ControlPlane-wide
 	// shared instances declared in spec.infrastructure and gives it backing
 	// services of its own. Omitting it (the default) keeps Glance on the
@@ -1787,6 +1802,12 @@ type ServicePlacementSpec struct {
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
 
+	// ErrorTracking overrides spec.errorTracking for the Placement service, field
+	// by field, and the merged result is projected onto the Placement child's
+	// spec.errorTracking.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// DedicatedBackingServices opts the Placement service out of the
 	// ControlPlane-wide shared instances declared in spec.infrastructure and gives
 	// it backing services of its own. Omitting it (the default) keeps Placement on
@@ -1925,6 +1946,12 @@ type ServiceBarbicanSpec struct {
 	// Barbican child's spec.extraConfig.
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
+
+	// ErrorTracking overrides spec.errorTracking for the Barbican service, field
+	// by field, and the merged result is projected onto the Barbican child's
+	// spec.errorTracking.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
 
 	// SecretStore declares the secret-store backend the Barbican service writes
 	// its secret material to, in one of two modes (see
@@ -2227,6 +2254,12 @@ type ServiceNeutronSpec struct {
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
 
+	// ErrorTracking overrides spec.errorTracking for the network service, field
+	// by field, and the merged result is projected onto the Neutron child's
+	// spec.errorTracking.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// OVN names the OVN control plane the projected Neutron programs. It is
 	// REQUIRED: the ML2/OVN mechanism driver writes every network, subnet, and
 	// port into an OVN Northbound database, so a Neutron with no central to
@@ -2455,6 +2488,12 @@ type ServiceCinderSpec struct {
 	// the Cinder child's spec.extraConfig, which carries the cinder.conf sections.
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
+
+	// ErrorTracking overrides spec.errorTracking for the block-storage service,
+	// field by field, and the merged result is projected onto the Cinder child's
+	// spec.errorTracking.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
 
 	// Backends is the curated list of volume backends projected into CinderBackend
 	// satellite CRs, one per entry. It is REQUIRED with at least one entry: a
@@ -3027,6 +3066,12 @@ type ServiceNovaSpec struct {
 	// child's spec.extraConfig, which carries the nova.conf sections.
 	// +optional
 	ExtraConfig map[string]map[string]string `json:"extraConfig,omitempty"`
+
+	// ErrorTracking overrides spec.errorTracking for the compute service, field
+	// by field, and the merged result is projected onto the Nova child's
+	// spec.errorTracking.
+	// +optional
+	ErrorTracking *ServiceErrorTrackingSpec `json:"errorTracking,omitempty"`
 
 	// DedicatedBackingServices opts the compute service out of the
 	// ControlPlane-wide shared instances declared in spec.infrastructure and gives

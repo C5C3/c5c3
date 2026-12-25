@@ -1,0 +1,138 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Two ignoreLoggers lists of 40 different entries. Each is within its own bound of
+# 64, but the Nova child would receive the merged list of 80. Rejected by
+# validateErrorTracking (webhook-only).
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-nova-errortracking-merged
+spec:
+  openStackRelease: "2026.1"
+  errorTracking:
+    dsnSecretRef:
+      name: sentry-dsn
+    ignoreLoggers:
+    - shared0
+    - shared1
+    - shared2
+    - shared3
+    - shared4
+    - shared5
+    - shared6
+    - shared7
+    - shared8
+    - shared9
+    - shared10
+    - shared11
+    - shared12
+    - shared13
+    - shared14
+    - shared15
+    - shared16
+    - shared17
+    - shared18
+    - shared19
+    - shared20
+    - shared21
+    - shared22
+    - shared23
+    - shared24
+    - shared25
+    - shared26
+    - shared27
+    - shared28
+    - shared29
+    - shared30
+    - shared31
+    - shared32
+    - shared33
+    - shared34
+    - shared35
+    - shared36
+    - shared37
+    - shared38
+    - shared39
+  infrastructure:
+    database:
+      host: db.example.com
+      database: openstack
+      secretRef:
+        name: db-creds
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+    messaging:
+      secretRef:
+        name: bus-url
+  services:
+    keystone:
+      mode: Managed
+    glance:
+      backends:
+      - name: primary
+        type: S3
+        isDefault: true
+        s3:
+          endpoint: https://s3.example.com
+          bucket: images
+          credentialsSecretRef:
+            name: glance-s3-creds
+    placement: {}
+    neutron:
+      ovn:
+        centralRef:
+          name: ovn
+    nova:
+      errorTracking:
+        ignoreLoggers:
+        - service0
+        - service1
+        - service2
+        - service3
+        - service4
+        - service5
+        - service6
+        - service7
+        - service8
+        - service9
+        - service10
+        - service11
+        - service12
+        - service13
+        - service14
+        - service15
+        - service16
+        - service17
+        - service18
+        - service19
+        - service20
+        - service21
+        - service22
+        - service23
+        - service24
+        - service25
+        - service26
+        - service27
+        - service28
+        - service29
+        - service30
+        - service31
+        - service32
+        - service33
+        - service34
+        - service35
+        - service36
+        - service37
+        - service38
+        - service39
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

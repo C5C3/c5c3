@@ -141,6 +141,21 @@ MANAGED_INFRA = (
 # required field. The errorTracking fixtures append the field they mutate.
 VALID_ERROR_TRACKING = "  errorTracking:\n    dsnSecretRef:\n      name: sentry-dsn\n"
 
+# The two halves of the merged-list fixtures: a spec.errorTracking block and a
+# services.<service>.errorTracking override (indent 6) with 40 different
+# ignoreLoggers entries each. Each list is within its own bound of 64, and the
+# merged list of 80 is not.
+ERROR_TRACKING_40_SHARED_LOGGERS = (
+    VALID_ERROR_TRACKING
+    + "    ignoreLoggers:\n"
+    + "".join(f"    - shared{i}\n" for i in range(40))
+)
+ERROR_TRACKING_40_SERVICE_LOGGERS = (
+    "      errorTracking:\n"
+    "        ignoreLoggers:\n"
+    + "".join(f"        - service{i}\n" for i in range(40))
+)
+
 # MANAGED_INFRA plus a brownfield messaging block (indent 2, trailing newline).
 # The transition-wave-G base declares the bus brownfield so the persisting base
 # provisions nothing while still carrying a declared block to freeze.
@@ -4369,6 +4384,100 @@ FIXTURES: tuple[Fixture, ...] = (
             + "".join(f"        - identity{i}\n" for i in range(65))
         ),
         infrastructure=MANAGED_INFRA,
+    ),
+    Fixture(
+        filename="222-horizon-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Horizon child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-horizon-errortracking-merged",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        error_tracking=ERROR_TRACKING_40_SHARED_LOGGERS,
+        horizon="    horizon:\n" + ERROR_TRACKING_40_SERVICE_LOGGERS,
+    ),
+    Fixture(
+        filename="223-glance-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Glance child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-glance-errortracking-merged",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        error_tracking=ERROR_TRACKING_40_SHARED_LOGGERS,
+        glance=VALID_GLANCE + ERROR_TRACKING_40_SERVICE_LOGGERS,
+    ),
+    Fixture(
+        filename="224-placement-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Placement child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-placement-errortracking-merged",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        error_tracking=ERROR_TRACKING_40_SHARED_LOGGERS,
+        placement="    placement:\n" + ERROR_TRACKING_40_SERVICE_LOGGERS,
+    ),
+    Fixture(
+        filename="225-barbican-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Barbican child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-barbican-errortracking-merged",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        error_tracking=ERROR_TRACKING_40_SHARED_LOGGERS,
+        barbican=VALID_BARBICAN + ERROR_TRACKING_40_SERVICE_LOGGERS,
+    ),
+    Fixture(
+        filename="226-neutron-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Neutron child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-neutron-errortracking-merged",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+        error_tracking=ERROR_TRACKING_40_SHARED_LOGGERS,
+        neutron=VALID_NEUTRON + ERROR_TRACKING_40_SERVICE_LOGGERS,
+    ),
+    Fixture(
+        filename="227-cinder-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Cinder child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-cinder-errortracking-merged",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+        error_tracking=ERROR_TRACKING_40_SHARED_LOGGERS,
+        cinder=VALID_CINDER + ERROR_TRACKING_40_SERVICE_LOGGERS,
+    ),
+    Fixture(
+        filename="228-nova-errortracking-ignoreloggers-merged-too-many.yaml",
+        comment=(
+            "Two ignoreLoggers lists of 40 different entries. Each is within its own bound of\n"
+            "64, but the Nova child would receive the merged list of 80. Rejected by\n"
+            "validateErrorTracking (webhook-only)."
+        ),
+        name="cp-nova-errortracking-merged",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA_WITH_BROWNFIELD_MESSAGING,
+        error_tracking=ERROR_TRACKING_40_SHARED_LOGGERS,
+        glance=VALID_GLANCE,
+        placement="    placement: {}\n",
+        neutron=VALID_NEUTRON,
+        nova="    nova:\n" + ERROR_TRACKING_40_SERVICE_LOGGERS,
     ),
 )
 
