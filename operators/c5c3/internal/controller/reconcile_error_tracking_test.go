@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -575,5 +576,467 @@ func TestReapServiceErrorTracking(t *testing.T) {
 			"deleting the stale keystone error tracking DSN Secret identity/cp-keystone-error-tracking: "))
 		expectKeystoneNotReady(t, cp, "KeystoneErrorTrackingError")
 		expectNoDSN(t, cp, err)
+	})
+}
+
+// everyServicePlacedControlPlane returns a ControlPlane that declares all eight
+// services, each in a namespace of its own, with a shared error tracking block.
+func everyServicePlacedControlPlane() *c5c3v1alpha1.ControlPlane {
+	in := func(name string) *c5c3v1alpha1.ServiceNamespaceSpec {
+		return &c5c3v1alpha1.ServiceNamespaceSpec{
+			Name: name, Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
+		}
+	}
+	cp := keystoneControlPlane()
+	cp.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}, Environment: "prod",
+	}
+	cp.Spec.Services = c5c3v1alpha1.ServicesSpec{
+		Keystone:  &c5c3v1alpha1.ServiceKeystoneSpec{Namespace: in("identity")},
+		Horizon:   &c5c3v1alpha1.ServiceHorizonSpec{Namespace: in("dashboard")},
+		Glance:    &c5c3v1alpha1.ServiceGlanceSpec{Namespace: in("images")},
+		Placement: &c5c3v1alpha1.ServicePlacementSpec{Namespace: in("placement")},
+		Barbican:  &c5c3v1alpha1.ServiceBarbicanSpec{Namespace: in("key-manager")},
+		Neutron:   &c5c3v1alpha1.ServiceNeutronSpec{Namespace: in("network")},
+		Cinder:    &c5c3v1alpha1.ServiceCinderSpec{Namespace: in("volumes")},
+		Nova:      &c5c3v1alpha1.ServiceNovaSpec{Namespace: in("compute")},
+	}
+	return cp
+}
+
+// placedErrorTrackingTarget is what the target of one service of
+// everyServicePlacedControlPlane has to be, spelled out, with access to the
+// service's fields.
+type placedErrorTrackingTarget struct {
+	name      string // the key under spec.services, and the word in the error texts
+	kind      string // the prefix of the condition type and of the failure reason
+	namespace string
+	target    func(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget
+	override  func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec
+	cluster   func(cp *c5c3v1alpha1.ControlPlane) **commonv1.TargetClusterRefSpec
+}
+
+func placedErrorTrackingTargets() []placedErrorTrackingTarget {
+	type controlPlane = c5c3v1alpha1.ControlPlane
+	type override = *c5c3v1alpha1.ServiceErrorTrackingSpec
+	type cluster = *commonv1.TargetClusterRefSpec
+	return []placedErrorTrackingTarget{
+		{
+			"keystone", "Keystone", "identity", keystoneErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Keystone.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Keystone.TargetClusterRef },
+		},
+		{
+			"horizon", "Horizon", "dashboard", horizonErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Horizon.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Horizon.TargetClusterRef },
+		},
+		{
+			"glance", "Glance", "images", glanceErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Glance.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Glance.TargetClusterRef },
+		},
+		{
+			"placement", "Placement", "placement", placementErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Placement.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Placement.TargetClusterRef },
+		},
+		{
+			"barbican", "Barbican", "key-manager", barbicanErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Barbican.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Barbican.TargetClusterRef },
+		},
+		{
+			"neutron", "Neutron", "network", neutronErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Neutron.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Neutron.TargetClusterRef },
+		},
+		{
+			"cinder", "Cinder", "volumes", cinderErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Cinder.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Cinder.TargetClusterRef },
+		},
+		{
+			"nova", "Nova", "compute", novaErrorTrackingTarget,
+			func(cp *controlPlane) *override { return &cp.Spec.Services.Nova.ErrorTracking },
+			func(cp *controlPlane) *cluster { return &cp.Spec.Services.Nova.TargetClusterRef },
+		},
+	}
+}
+
+// copyKey is where the DSN copy of the service goes.
+func (p placedErrorTrackingTarget) copyKey() types.NamespacedName {
+	return types.NamespacedName{Namespace: p.namespace, Name: "cp-" + p.name + "-error-tracking"}
+}
+
+// expectNotReady asserts the service's Ready condition is False with reason and
+// returns the message.
+func (p placedErrorTrackingTarget) expectNotReady(t *testing.T, cp *c5c3v1alpha1.ControlPlane, reason string) string {
+	t.Helper()
+	g := NewGomegaWithT(t)
+	cond := conditions.GetCondition(cp.Status.Conditions, p.kind+"Ready")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(reason))
+	return cond.Message
+}
+
+// TestReconcileServiceErrorTracking_EveryTarget runs the delivery for the target
+// of each service: where the copy goes, which condition reports a wait or a
+// failure and under which reason, and which field the message names.
+func TestReconcileServiceErrorTracking_EveryTarget(t *testing.T) {
+	ctx := context.Background()
+	for _, svc := range placedErrorTrackingTargets() {
+		ownSecret := func(cp *c5c3v1alpha1.ControlPlane, key string) {
+			*svc.override(cp) = &c5c3v1alpha1.ServiceErrorTrackingSpec{
+				DSNSecretRef: &commonv1.SecretRefSpec{Name: "own-dsn", Key: key},
+			}
+		}
+
+		t.Run(svc.name+": the copy holds the DSN", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := everyServicePlacedControlPlane()
+			ownSecret(cp, "token")
+			r := newErrorTrackingReconciler(t, interceptor.Funcs{}, cp, dsnSecret("own-dsn", "token", serviceDSN))
+
+			spec, _, halt, err := r.reconcileServiceErrorTracking(ctx, cp, svc.target(cp))
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(halt).To(BeFalse())
+			g.Expect(spec).To(Equal(&commonv1.ErrorTrackingSpec{
+				DSNSecretRef: commonv1.SecretRefSpec{Name: svc.copyKey().Name, Key: "dsn"}, Environment: "prod",
+			}))
+			delivered := &corev1.Secret{}
+			g.Expect(r.Get(ctx, svc.copyKey(), delivered)).To(Succeed())
+			g.Expect(delivered.Data).To(Equal(map[string][]byte{"dsn": []byte(serviceDSN)}))
+			g.Expect(delivered.Labels).To(Equal(controlPlaneChildLabels(cp)))
+		})
+
+		t.Run(svc.name+": co-located touches no Secret", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := everyServicePlacedControlPlane()
+			ownSecret(cp, "token")
+			var calls []string
+			r := newErrorTrackingReconciler(t, recordSecretCalls(&calls), cp)
+			target := svc.target(cp)
+			target.Namespace = cp.Namespace
+
+			spec, _, halt, err := r.reconcileServiceErrorTracking(ctx, cp, target)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(halt).To(BeFalse())
+			g.Expect(spec).To(Equal(&commonv1.ErrorTrackingSpec{
+				DSNSecretRef: commonv1.SecretRefSpec{Name: "own-dsn", Key: "token"}, Environment: "prod",
+			}))
+			g.Expect(calls).To(BeEmpty())
+		})
+
+		for _, tc := range []struct {
+			name    string
+			own     bool // the override names the Secret
+			source  *corev1.Secret
+			message string
+		}{
+			{name: "the shared Secret is missing", message: "spec.errorTracking.dsnSecretRef: Secret sentry-dsn not found"},
+			{
+				name: "the shared Secret lacks the key", source: dsnSecret("sentry-dsn", "token", sharedDSN),
+				message: `spec.errorTracking.dsnSecretRef: Secret sentry-dsn lacks key "dsn"`,
+			},
+			{
+				name: "the service's Secret is missing", own: true,
+				message: "spec.services." + svc.name + ".errorTracking.dsnSecretRef: Secret own-dsn not found",
+			},
+			{
+				name: "the service's Secret lacks the key", own: true, source: dsnSecret("own-dsn", "dsn", serviceDSN),
+				message: "spec.services." + svc.name + `.errorTracking.dsnSecretRef: Secret own-dsn lacks key "token"`,
+			},
+		} {
+			t.Run(svc.name+": "+tc.name, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				cp := everyServicePlacedControlPlane()
+				if tc.own {
+					ownSecret(cp, "token")
+				}
+				objs := []client.Object{cp}
+				if tc.source != nil {
+					objs = append(objs, tc.source)
+				}
+				r := newErrorTrackingReconciler(t, interceptor.Funcs{}, objs...)
+
+				_, res, halt, err := r.reconcileServiceErrorTracking(ctx, cp, svc.target(cp))
+
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(halt).To(BeTrue())
+				g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+				g.Expect(svc.expectNotReady(t, cp, "WaitingForErrorTrackingDSN")).To(Equal(tc.message))
+				g.Expect(cp.Status.Conditions).To(HaveLen(2), "only the service's own condition may change")
+				g.Expect(apierrors.IsNotFound(r.Get(ctx, svc.copyKey(), &corev1.Secret{}))).To(BeTrue())
+				expectNoDSN(t, cp, err)
+			})
+		}
+
+		t.Run(svc.name+": a refused write", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := everyServicePlacedControlPlane()
+			boom := errors.New("the API server is unavailable")
+			r := newErrorTrackingReconciler(t, interceptor.Funcs{
+				Create: func(context.Context, client.WithWatch, client.Object, ...client.CreateOption) error { return boom },
+			}, cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+
+			_, _, halt, err := r.reconcileServiceErrorTracking(ctx, cp, svc.target(cp))
+
+			g.Expect(halt).To(BeTrue())
+			g.Expect(err).To(MatchError(boom))
+			g.Expect(err.Error()).To(HavePrefix("writing the " + svc.name + " error tracking DSN Secret " + svc.copyKey().String() + ": "))
+			svc.expectNotReady(t, cp, svc.kind+"ErrorTrackingError")
+			expectNoDSN(t, cp, err)
+		})
+
+		t.Run(svc.name+": an unresolvable cluster", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := everyServicePlacedControlPlane()
+			*svc.cluster(cp) = &commonv1.TargetClusterRefSpec{Name: "remote-a"}
+			r := newErrorTrackingReconciler(t, interceptor.Funcs{}, cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+			r.Resolver = &childrenResolver{err: errors.New("cluster not found")}
+
+			_, res, halt, err := r.reconcileServiceErrorTracking(ctx, cp, svc.target(cp))
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(halt).To(BeTrue())
+			g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+			svc.expectNotReady(t, cp, commonmulticluster.TargetClusterUnavailable)
+		})
+	}
+}
+
+// errorTrackingService is one service reconciler under testServiceErrorTracking.
+type errorTrackingService struct {
+	target        func(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget
+	controlPlane  func() *c5c3v1alpha1.ControlPlane // the service co-located, its gates passed
+	override      func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec
+	namespace     func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec
+	newReconciler func(t *testing.T, objs ...client.Object) *ControlPlaneReconciler
+	reconcile     func(r *ControlPlaneReconciler, ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error)
+	child         func() errorTrackingChild // an empty child of the service's kind
+}
+
+// errorTrackingChild is a service child with pointers to the fields the tests
+// read and write.
+type errorTrackingChild struct {
+	client.Object
+	spec               **commonv1.ErrorTrackingSpec
+	conditions         *[]metav1.Condition
+	observedGeneration *int64
+}
+
+// testServiceErrorTracking covers the three calls every service reconciler makes
+// for error tracking: the block reaches the child and leaves it again, a missing
+// DSN and a failed copy end the pass before the child is written, and the copy
+// goes only after the child has reconciled the spec without the block.
+func testServiceErrorTracking(t *testing.T, svc errorTrackingService) {
+	ctx := context.Background()
+	const ownNamespace = "service-ns"
+
+	// set gives cp both blocks; place moves the service to a namespace of its own.
+	set := func(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.ControlPlane {
+		cp.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{
+			DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}, Environment: "prod", IgnoreLoggers: []string{"oslo.*"},
+		}
+		*svc.override(cp) = &c5c3v1alpha1.ServiceErrorTrackingSpec{Environment: "own", IgnoreLoggers: []string{"own.*"}}
+		return cp
+	}
+	place := func(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.ControlPlane {
+		*svc.namespace(cp) = &c5c3v1alpha1.ServiceNamespaceSpec{
+			Name: ownNamespace, Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleManaged,
+		}
+		return cp
+	}
+	getChild := func(r *ControlPlaneReconciler, cp *c5c3v1alpha1.ControlPlane) (errorTrackingChild, error) {
+		child, target := svc.child(), svc.target(cp)
+		return child, r.Get(ctx, types.NamespacedName{Namespace: target.Namespace, Name: target.ChildName}, child.Object)
+	}
+	copyKey := func(cp *c5c3v1alpha1.ControlPlane) types.NamespacedName {
+		return types.NamespacedName{Namespace: ownNamespace, Name: svc.target(cp).ChildName + "-error-tracking"}
+	}
+	expectNotReady := func(g Gomega, cp *c5c3v1alpha1.ControlPlane, reason string) {
+		cond := conditions.GetCondition(cp.Status.Conditions, svc.target(cp).ConditionType)
+		g.Expect(cond).NotTo(BeNil())
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(reason))
+	}
+	// converge stands in for the service operator: the child reports Ready for its
+	// current generation 2 and observed as status.observedGeneration.
+	converge := func(g Gomega, r *ControlPlaneReconciler, cp *c5c3v1alpha1.ControlPlane, observed int64) {
+		child, err := getChild(r, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		child.SetGeneration(2)
+		g.Expect(r.Update(ctx, child.Object)).To(Succeed())
+		*child.observedGeneration = observed
+		conditions.SetCondition(child.conditions, metav1.Condition{
+			Type: conditionTypeReady, Status: metav1.ConditionTrue, ObservedGeneration: 2, Reason: "AllReady", Message: "ready",
+		})
+		g.Expect(r.Status().Update(ctx, child.Object)).To(Succeed())
+	}
+	merged := func(dsn commonv1.SecretRefSpec) *commonv1.ErrorTrackingSpec {
+		return &commonv1.ErrorTrackingSpec{
+			DSNSecretRef: dsn, Environment: "own", IgnoreLoggers: []string{"oslo.*", "own.*"},
+		}
+	}
+
+	t.Run("projects the merged block", func(t *testing.T) {
+		copyName := svc.target(svc.controlPlane()).ChildName + "-error-tracking"
+		for _, tc := range []struct {
+			name string
+			cp   *c5c3v1alpha1.ControlPlane
+			want *commonv1.ErrorTrackingSpec
+		}{
+			{"co-located", set(svc.controlPlane()), merged(commonv1.SecretRefSpec{Name: "sentry-dsn"})},
+			{"in a namespace of its own", place(set(svc.controlPlane())), merged(commonv1.SecretRefSpec{Name: copyName, Key: "dsn"})},
+			{"co-located without the blocks", svc.controlPlane(), nil},
+			{"in a namespace of its own without the blocks", place(svc.controlPlane()), nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				r := svc.newReconciler(t, tc.cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+
+				_, err := svc.reconcile(r, ctx, tc.cp)
+
+				g.Expect(err).NotTo(HaveOccurred())
+				child, err := getChild(r, tc.cp)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(*child.spec).To(Equal(tc.want))
+			})
+		}
+	})
+
+	for name, clearSetting := range map[string]func(cp *c5c3v1alpha1.ControlPlane){
+		"both blocks removed": func(cp *c5c3v1alpha1.ControlPlane) {
+			cp.Spec.ErrorTracking, *svc.override(cp) = nil, nil
+		},
+		"enabled: false": func(cp *c5c3v1alpha1.ControlPlane) {
+			*svc.override(cp) = &c5c3v1alpha1.ServiceErrorTrackingSpec{Enabled: ptr.To(false)}
+		},
+	} {
+		t.Run("projects nil after "+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := set(svc.controlPlane())
+			r := svc.newReconciler(t, cp)
+			_, err := svc.reconcile(r, ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			child, err := getChild(r, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*child.spec).NotTo(BeNil())
+
+			clearSetting(cp)
+			_, err = svc.reconcile(r, ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			child, err = getChild(r, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*child.spec).To(BeNil())
+		})
+
+		t.Run("reaps the copy once the child has converged after "+name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := place(set(svc.controlPlane()))
+			r := svc.newReconciler(t, cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+			_, err := svc.reconcile(r, ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			clearSetting(cp)
+			_, err = svc.reconcile(r, ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(r.Get(ctx, copyKey(cp), &corev1.Secret{})).To(Succeed(), "the child is not ready yet")
+
+			converge(g, r, cp, 1)
+			_, err = svc.reconcile(r, ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(r.Get(ctx, copyKey(cp), &corev1.Secret{})).To(Succeed(),
+				"the pods read the copy until the child has reconciled the generation without the block")
+
+			converge(g, r, cp, 2)
+			_, err = svc.reconcile(r, ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(apierrors.IsNotFound(r.Get(ctx, copyKey(cp), &corev1.Secret{}))).To(BeTrue())
+			cond := conditions.GetCondition(cp.Status.Conditions, svc.target(cp).ConditionType)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), "%s: %s", cond.Reason, cond.Message)
+		})
+	}
+
+	t.Run("waits for the DSN and writes no child", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := place(set(svc.controlPlane()))
+		r := svc.newReconciler(t, cp)
+
+		res, err := svc.reconcile(r, ctx, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+		expectNotReady(g, cp, "WaitingForErrorTrackingDSN")
+		_, err = getChild(r, cp)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "no child may be written that names a Secret that is not there")
+
+		source := dsnSecret("sentry-dsn", "dsn", sharedDSN)
+		g.Expect(r.Create(ctx, source)).To(Succeed())
+		_, err = svc.reconcile(r, ctx, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		before, err := getChild(r, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		g.Expect(r.Delete(ctx, source)).To(Succeed())
+		(*svc.override(cp)).Environment = "stage"
+		_, err = svc.reconcile(r, ctx, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		expectNotReady(g, cp, "WaitingForErrorTrackingDSN")
+		after, err := getChild(r, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(after.Object).To(Equal(before.Object))
+	})
+
+	boom := errors.New("the API server is unavailable")
+	t.Run("a failed write of the copy projects no child", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := place(set(svc.controlPlane()))
+		r := svc.newReconciler(t, cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+		withWatch, ok := r.Client.(client.WithWatch)
+		g.Expect(ok).To(BeTrue())
+		r.Client = interceptor.NewClient(withWatch, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetName() == copyKey(cp).Name {
+					return boom
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+
+		_, err := svc.reconcile(r, ctx, cp)
+
+		g.Expect(err).To(MatchError(boom))
+		expectNotReady(g, cp, svc.target(cp).Service+"ErrorTrackingError")
+		_, err = getChild(r, cp)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+	})
+
+	t.Run("a failed delete of the copy takes the readiness back", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := place(set(svc.controlPlane()))
+		r := svc.newReconciler(t, cp, dsnSecret("sentry-dsn", "dsn", sharedDSN))
+		_, err := svc.reconcile(r, ctx, cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		cp.Spec.ErrorTracking, *svc.override(cp) = nil, nil
+		converge(g, r, cp, 2)
+		withWatch, ok := r.Client.(client.WithWatch)
+		g.Expect(ok).To(BeTrue())
+		r.Client = interceptor.NewClient(withWatch, interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if obj.GetName() == copyKey(cp).Name {
+					return boom
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		})
+
+		_, err = svc.reconcile(r, ctx, cp)
+
+		g.Expect(err).To(MatchError(boom))
+		expectNotReady(g, cp, svc.target(cp).Service+"ErrorTrackingError")
 	})
 }

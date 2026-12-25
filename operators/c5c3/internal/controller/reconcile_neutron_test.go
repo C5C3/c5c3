@@ -1368,6 +1368,30 @@ func TestReconcileNeutron_ExtraConfigClearedProjectsNil(t *testing.T) {
 		"clearing both extraConfig blocks must revert the child")
 }
 
+// TestReconcileNeutron_ErrorTracking runs the error tracking tests every service
+// shares against reconcileNeutron.
+func TestReconcileNeutron_ErrorTracking(t *testing.T) {
+	testServiceErrorTracking(t, errorTrackingService{
+		target:       neutronErrorTrackingTarget,
+		controlPlane: neutronControlPlane,
+		override: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec {
+			return &cp.Spec.Services.Neutron.ErrorTracking
+		},
+		namespace: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec {
+			return &cp.Spec.Services.Neutron.Namespace
+		},
+		newReconciler: newNeutronTestReconciler,
+		reconcile:     (*ControlPlaneReconciler).reconcileNeutron,
+		child: func() errorTrackingChild {
+			child := &neutronv1alpha1.Neutron{}
+			return errorTrackingChild{
+				Object: child, spec: &child.Spec.ErrorTracking,
+				conditions: &child.Status.Conditions, observedGeneration: &child.Status.ObservedGeneration,
+			}
+		},
+	})
+}
+
 func TestReconcileNeutron_GatewayNilClears(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := neutronControlPlane()

@@ -85,6 +85,23 @@ func novaName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + novaNameSuffix
 }
 
+// novaErrorTrackingTarget names the compute service as a receiver of the error
+// tracking setting; see keystoneErrorTrackingTarget. The override is nil while
+// spec.services.nova is unset.
+func novaErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Nova",
+		ChildName:     novaName(cp),
+		Namespace:     cp.NovaNamespace(),
+		ConditionType: conditionTypeNovaReady,
+		OverrideField: "spec.services.nova.errorTracking",
+	}
+	if svc := cp.Spec.Services.Nova; svc != nil {
+		t.Override = svc.ErrorTracking
+	}
+	return t
+}
+
 // novaDeletionAllowed reports whether cp opts in to deleting its projected Nova
 // child when spec.services.nova is unset, via a truthy
 // novaDeletionAllowedAnnotation. A missing, malformed, or non-truthy value means
@@ -424,6 +441,13 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		return res, nil
 	}
 
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, trackingRes, halt, err := r.reconcileServiceErrorTracking(ctx, cp, novaErrorTrackingTarget(cp))
+	if halt {
+		return trackingRes, err
+	}
+
 	// Deliver the ControlPlane-wide bus into the namespace (and onto the cluster)
 	// the compute service runs in. The transport URL's digest is not projected:
 	// the nova operator rolls its pods off the Secret it derives itself, so a
@@ -536,6 +560,10 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// ControlPlane block reverts the child rather than pinning the last value.
 	nv.Spec.ExtraConfig = c5c3v1alpha1.MergedExtraConfig(
 		cp.Spec.GlobalExtraConfig, cp.Spec.Services.Nova.ExtraConfig)
+
+	// Project the effective error tracking setting under the same revert-on-clear
+	// convention: a nil keeps the applied intent free of spec.errorTracking.
+	nv.Spec.ErrorTracking = errorTracking
 
 	// Point Nova at the SAME backing services the ControlPlane provisioned. The
 	// two schemas are two logical databases on ONE instance: "nova_api" for the
@@ -754,6 +782,13 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 
 	// So does the delivered endpoint CA bundle, once its reference is gone.
 	if reapRes, halt, rerr := r.reapNovaRemoteEndpointCA(ctx, cp, nv); halt {
+		return reapRes, rerr
+	}
+
+	// And the copy of the error tracking DSN, once the setting is gone: the pods
+	// read it until the nova-operator has reconciled the child without the block.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, novaErrorTrackingTarget(cp),
+		nv.Spec.ErrorTracking, nv.Status.ObservedGeneration, nv.Generation); halt {
 		return reapRes, rerr
 	}
 

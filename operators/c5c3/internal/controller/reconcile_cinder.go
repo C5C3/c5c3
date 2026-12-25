@@ -66,6 +66,23 @@ func cinderName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + cinderNameSuffix
 }
 
+// cinderErrorTrackingTarget names the block-storage service as a receiver of
+// the error tracking setting; see keystoneErrorTrackingTarget. The override is
+// nil while spec.services.cinder is unset.
+func cinderErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Cinder",
+		ChildName:     cinderName(cp),
+		Namespace:     cp.CinderNamespace(),
+		ConditionType: conditionTypeCinderReady,
+		OverrideField: "spec.services.cinder.errorTracking",
+	}
+	if svc := cp.Spec.Services.Cinder; svc != nil {
+		t.Override = svc.ErrorTracking
+	}
+	return t
+}
+
 // cinderDeletionAllowed reports whether cp opts in to deleting its projected
 // Cinder child when spec.services.cinder is unset, via a truthy
 // cinderDeletionAllowedAnnotation. A missing, malformed, or non-truthy value means
@@ -407,6 +424,13 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 		return res, nil
 	}
 
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, trackingRes, halt, err := r.reconcileServiceErrorTracking(ctx, cp, cinderErrorTrackingTarget(cp))
+	if halt {
+		return trackingRes, err
+	}
+
 	// Deliver the ControlPlane-wide bus into the namespace (and onto the cluster)
 	// the block-storage service runs in. The transport URL's digest is not
 	// projected: the cinder operator rolls its pods off the Secret it derives
@@ -517,6 +541,10 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	// child rather than pinning the last value.
 	cn.Spec.ExtraConfig = c5c3v1alpha1.MergedExtraConfig(
 		cp.Spec.GlobalExtraConfig, cp.Spec.Services.Cinder.ExtraConfig)
+
+	// Project the effective error tracking setting under the same revert-on-clear
+	// convention: a nil keeps the applied intent free of spec.errorTracking.
+	cn.Spec.ErrorTracking = errorTracking
 
 	// Point Cinder at the SAME backing services the ControlPlane provisioned. The
 	// logical database is always "cinder": its own schema keeps it isolated from
@@ -693,6 +721,14 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 		if pruneRes, halt, perr := r.pruneServiceMessagingCA(ctx, cp, cinderMessagingTarget(cp)); halt {
 			return pruneRes, perr
 		}
+	}
+
+	// The copy of the error tracking DSN waits for the same verdict once the
+	// setting is gone: the pods read it until the cinder-operator has reconciled
+	// the child without the block.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, cinderErrorTrackingTarget(cp),
+		cn.Spec.ErrorTracking, cn.Status.ObservedGeneration, cn.Generation); halt {
+		return reapRes, rerr
 	}
 
 	// The Cinder child is ready. CinderReady still folds in the registration: a

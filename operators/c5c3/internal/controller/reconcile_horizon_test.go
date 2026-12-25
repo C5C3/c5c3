@@ -532,6 +532,60 @@ func TestReconcileHorizon_ExtraConfigClearedProjectsNil(t *testing.T) {
 		"clearing the extraConfig block must revert the child")
 }
 
+// TestReconcileHorizon_ErrorTracking runs the error tracking tests every service
+// shares against reconcileHorizon.
+func TestReconcileHorizon_ErrorTracking(t *testing.T) {
+	testServiceErrorTracking(t, errorTrackingService{
+		target:       horizonErrorTrackingTarget,
+		controlPlane: horizonControlPlane,
+		override: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec {
+			return &cp.Spec.Services.Horizon.ErrorTracking
+		},
+		namespace: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec {
+			return &cp.Spec.Services.Horizon.Namespace
+		},
+		newReconciler: newHorizonTestReconciler,
+		reconcile:     (*ControlPlaneReconciler).reconcileHorizon,
+		child: func() errorTrackingChild {
+			child := &horizonv1alpha1.Horizon{}
+			return errorTrackingChild{
+				Object: child, spec: &child.Spec.ErrorTracking,
+				conditions: &child.Status.Conditions, observedGeneration: &child.Status.ObservedGeneration,
+			}
+		},
+	})
+}
+
+// TestReconcileHorizon_ReplacesHandSetErrorTracking covers a block set by hand on
+// the child. The projection reads the child and writes it back, so the block goes
+// on the next pass, whether the ControlPlane projects a block of its own or none.
+func TestReconcileHorizon_ReplacesHandSetErrorTracking(t *testing.T) {
+	for name, block := range map[string]*commonv1.ErrorTrackingSpec{
+		"without a setting": nil,
+		"with a setting":    {DSNSecretRef: commonv1.SecretRefSpec{Name: "sentry-dsn"}, Environment: "prod"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			cp := horizonControlPlane()
+			cp.Spec.ErrorTracking = block
+			r := newHorizonTestReconciler(t, cp)
+			_, err := r.reconcileHorizon(ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			child := getProjectedHorizon(t, r.Client, cp)
+			child.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{
+				DSNSecretRef: commonv1.SecretRefSpec{Name: "by-hand"}, IgnoreLoggers: []string{"django"},
+			}
+			g.Expect(r.Update(ctx, child)).To(Succeed())
+
+			_, err = r.reconcileHorizon(ctx, cp)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(getProjectedHorizon(t, r.Client, cp).Spec.ErrorTracking).To(Equal(block))
+		})
+	}
+}
+
 func TestReconcileHorizon_MirrorsChildReady(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := horizonControlPlane()
