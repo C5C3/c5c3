@@ -264,6 +264,10 @@ tests_controlplane:
   # The keystone-service, keystone-service-foreign-namespace and
   # keystone-user suites read their verify Jobs through this script.
   - 'tests/e2e/c5c3/completed-job-log.sh'
+  # Link 7f of the full-chain suite applies this GlitchTip and runs this
+  # NetworkPolicy probe.
+  - 'tests/e2e/keystone/error-tracking/00-glitchtip.yaml'
+  - 'tests/e2e/lib/assert-networkpolicy-enforced.sh'
   # The full-chain suite applies this overlay's fixtures.yaml.
   - 'deploy/overlays/kind/hypervisor-operator-fixtures/**'
   - 'deploy/bases/hypervisor-fixtures/**'

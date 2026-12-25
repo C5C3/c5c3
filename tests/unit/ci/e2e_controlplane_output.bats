@@ -174,6 +174,10 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/deletion-orchestration/**"
   assert_contains "the filter lists the Job log script its suites share" \
     "$block" "tests/e2e/c5c3/completed-job-log.sh"
+  assert_contains "the filter lists the GlitchTip Link 7f applies" \
+    "$block" "tests/e2e/keystone/error-tracking/00-glitchtip.yaml"
+  assert_contains "the filter lists the NetworkPolicy probe Link 7f runs" \
+    "$block" "tests/e2e/lib/assert-networkpolicy-enforced.sh"
   # The full-chain suite applies the fixtures of this overlay, so an edit to it
   # has to schedule that suite and not only the canary.
   assert_contains "the filter lists the hypervisor-operator fixture overlay" \

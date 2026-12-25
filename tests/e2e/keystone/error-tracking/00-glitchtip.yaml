@@ -8,6 +8,7 @@
 # the image checks. The pins equal the pins there: one Renovate pull request
 # moves both files, and
 # tests/unit/renovate/glitchtip_fixture_custommanager.bats compares them.
+# Link 7f of tests/e2e/c5c3/full-controlplane-keystone applies this file too.
 #
 # GLITCHTIP_BOOTSTRAP_DEV creates the organization org, the project project and
 # the API token of 64 times the letter d, prints the DSN of the project, and

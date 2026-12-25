@@ -176,7 +176,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `images_base` | `flake.nix`, `flake.lock`, `nix/lib/**`, `nix/pkgs/**`, `releases/**`, `scripts/**`, `overrides/**`, `hack/ci-nix-build-e2e-images.sh`, `hack/ci-service-image-releases.sh` | every service image, every Tempest image (one per release), every service operator's e2e leg |
 | `tempest_src` and `tempest_<svc>` | `images/tempest/**`, `tests/tempest/**`, the Tempest scripts, the Tempest and plugin pins in `releases/*/test-refs.yaml` | `tempest`, narrowed to the services whose configuration changed; a pin bump runs every service |
 | `tests_e2e_<op>` | `tests/e2e/<op>/**` and `tests/e2e/<op>-operator/**` (`tests/e2e/c5c3/**` and `tests/e2e/c5c3-operator/**` for c5c3); `tests/e2e/lib/**` for the seven service operators that run a `namespace-scoped-rbac` suite (keystone, horizon, glance, placement, barbican, cinder, nova); for ovn and neutron the three shared scripts their suites run, `tests/e2e/lib/assert-operator-env-clean.sh`, `assert-operator-metric-families.sh` and `assert-steady-state-events.sh`, and for both also `tests/e2e/lib/assert-networkpolicy-enforced.sh`, the NetworkPolicy probe their `network-policy-egress` suites and neutron's `network-policy` suite run; and the first two of them for c5c3, whose `env-key-material` suite runs the scan and whose `sizing-profile` suite runs the metric-family check | that operator's `e2e-operator` leg |
-| `tests_controlplane`, `tests_controlplane_sso`, `tests_external_keystone` | the three ControlPlane suites; `tests_controlplane` also covers `deploy/overlays/kind/hypervisor-operator-fixtures/**`, whose `fixtures.yaml` the full-chain suite applies; `tests_controlplane` and `tests_external_keystone` also cover `tests/e2e/c5c3/completed-job-log.sh`, through which their suites read a completed Job's log | the job that runs that suite |
+| `tests_controlplane`, `tests_controlplane_sso`, `tests_external_keystone` | the three ControlPlane suites; `tests_controlplane` also covers `deploy/overlays/kind/hypervisor-operator-fixtures/**`, whose `fixtures.yaml` the full-chain suite applies, and the two files its Link 7f takes from other suites: `tests/e2e/keystone/error-tracking/00-glitchtip.yaml`, its GlitchTip, and `tests/e2e/lib/assert-networkpolicy-enforced.sh`, its NetworkPolicy probe; `tests_controlplane` and `tests_external_keystone` also cover `tests/e2e/c5c3/completed-job-log.sh`, through which their suites read a completed Job's log | the job that runs that suite |
 | `tests_chaos`, `tests_multicluster`, `tests_orders_multicluster`, `tests_prometheus` | each suite's own tree; the two multicluster classes also cover `deploy/bases/target-cluster-access/**` | the job that runs it |
 | `tests_chaos_random` | `tests/chaos-random/**`, `hack/chaos-random.sh`, `hack/dizzy-soak.sh`, `hack/dizzy-soak-runner.sh`, `deploy/overlays/metal-stack/dizzy-soak/**`, `tests/e2e-chaos/lib/consistency.sh` | `e2e-chaos-random` |
 | `tests_brownfield_kolla` | `tests/e2e-brownfield-kolla/**`, `.github/workflows/ci-e2e-brownfield-kolla.yaml`, `hack/ci-kolla-*` (the Kolla scripts and their two pin files), `.github/actions/tests/deploy-keystone-controlplane-operators/**` | `e2e-brownfield-kolla`. A `c5c3` change and `ci:controlplane` do not schedule it |
@@ -2104,10 +2104,10 @@ prerequisites are missing. See the
 [suite inventory](../testing/controlplane-e2e-tests.md#test-suite-inventory)
 for what each suite verifies.
 
-The 540-minute job timeout leaves room for setup, serial suites and a stalled
+The 590-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 140 for the full-chain ceiling, 243 for other passing suites and up
-to 110 for one other stalled suite, 538 in total. Of the 243, the
+for setup, 190 for the full-chain ceiling, 243 for other passing suites and up
+to 110 for one other stalled suite, 588 in total. Of the 243, the
 certificate-authority suite takes 8: a run on a 16-core workstation passed in 4,
 and no CI run has measured it yet. Recheck these estimates against CI runs when
 changing the suite list or timeouts. The suite budget test checks that
