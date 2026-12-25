@@ -45,11 +45,11 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
+	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
+	mcreconcile "sigs.k8s.io/multicluster-runtime/pkg/reconcile"
 
 	"github.com/c5c3/cobaltcore/internal/common/apply"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
@@ -84,22 +84,21 @@ const (
 )
 
 // setupControlPlaneEnvTest wraps testutil.SetupC5c3EnvTestWithController with the
-// c5c3 scheme, the ControlPlane webhook, and an INLINE controller builder.
+// c5c3 scheme, the webhooks and the ControlPlane controller.
 //
-// DECISION the controller is registered via an inline
-// builder (For/Owns/Watches + the field-indexer registration) rather than by
-// calling ControlPlaneReconciler.SetupWithManager directly, and uses
-// WithOptions(controller.Options{SkipNameValidation: ptr.To(true)}). This mirrors
-// the keystone integration wrapper and keeps the helper reusable if a second
-// integration test function ever registers the controller in the same package
-// test binary — controller-runtime rejects two controllers with the same name
-// unless name validation is skipped. The builder registers every
-// management-cluster leg SetupWithManager registers (same Owns set, same Watches
-// mappers, same indexer) so it exercises the real wiring: a child's status
-// change wakes the ControlPlane at watch latency, as in production, rather than
-// on the next periodic requeue. It leaves out the event predicates production
-// puts on For(), on the registration leg and on the cross-namespace legs, and
-// the target-cluster legs, which have no target cluster to watch here.
+// The controller is registered through setupWithOptions, the chain
+// SetupWithManager applies, so its watches and event predicates are the
+// production ones: a child's status change wakes the ControlPlane at watch
+// latency, and the ControlPlane's own status write does not wake it. The options
+// are the controller-runtime defaults plus SkipNameValidation, because
+// controller-runtime rejects a second controller of one name in a test binary.
+//
+// The registration differs from main.go as follows: the cluster provider is nil,
+// so no target cluster is watched; the reconciler has no Resolver; the
+// barbican-operator and openbao-operator identities main.go reads from the
+// environment are unset, so their chart defaults apply; and
+// wireTestCertificateAuthority supplies the CA certificates and the system trust
+// bundle.
 //
 // The ControlPlane chain runs ALONE here: nothing reconciles the KeystoneService
 // children it projects for its built-in services, so those children stay inert.
@@ -130,9 +129,9 @@ func setupRegisteringControlPlaneEnvTest(t testing.TB) (client.Client, context.C
 // The KeystoneService ControlPlane-ref field index is registered by exactly ONE of
 // the two chains. A field indexer rejects a second registration of the same key,
 // and in production the registration controller's own setup is what installs it —
-// so the ControlPlane builder installs it only when it runs alone, where
-// reconcileRegistrationTenantStores would otherwise resolve its registrations
-// through an index nobody registered.
+// so the harness installs it only when the registration controller does not run,
+// where reconcileRegistrationTenantStores would otherwise resolve its
+// registrations through an index nobody registered.
 func startControlPlaneEnvTest(
 	t testing.TB, withRegistrationController bool,
 ) (client.Client, context.Context, context.CancelFunc) {
@@ -163,125 +162,19 @@ func startControlPlaneEnvTest(
 			if err := wireTestCertificateAuthority(t, mgr, r); err != nil {
 				return err
 			}
-			// Register the ControlPlane secret-name field indexer so
-			// secretToControlPlaneMapper's MatchingFields lookup works, mirroring
-			// what SetupWithManager does in production.
-			if err := registerControlPlaneSecretNameIndex(context.Background(), mgr.GetFieldIndexer()); err != nil {
-				return err
-			}
 			if !withRegistrationController {
 				if err := registerKeystoneServiceControlPlaneRefIndex(context.Background(), mgr.GetFieldIndexer()); err != nil {
 					return err
 				}
 			}
-
-			memcached := &unstructured.Unstructured{}
-			memcached.SetGroupVersionKind(cache.MemcachedGVK)
-			certificate := &unstructured.Unstructured{}
-			certificate.SetGroupVersionKind(certificateGVK)
-			issuer := &unstructured.Unstructured{}
-			issuer.SetGroupVersionKind(issuerGVK)
-			rabbitmq := &unstructured.Unstructured{}
-			rabbitmq.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
-
-			b := ctrl.NewControllerManagedBy(mgr).
-				For(&c5c3v1alpha1.ControlPlane{}).
-				Owns(&mariadbv1alpha1.MariaDB{}).
-				Owns(&keystonev1alpha1.Keystone{}).
-				Owns(&orcv1alpha1.ApplicationCredential{}).
-				Owns(&orcv1alpha1.Service{}).
-				Owns(&orcv1alpha1.Endpoint{}).
-				Owns(&orcv1alpha1.User{}).
-				Owns(&orcv1alpha1.Domain{}).
-				Owns(&orcv1alpha1.Project{}).
-				Owns(&orcv1alpha1.Role{}).
-				Owns(&orcv1alpha1.RoleAssignment{}).
-				Owns(&orcv1alpha1.Region{}).
-				Owns(memcached).
-				// Mirror the managed bus budget leg SetupWithManager registers, so
-				// a deleted budget is restored at watch latency.
-				Owns(&policyv1.PodDisruptionBudget{}).
-				Owns(certificate).
-				Owns(issuer).
-				Owns(&esov1.ExternalSecret{}).
-				Owns(&esov1alpha1.PushSecret{}).
-				Owns(&esgenv1alpha1.VaultDynamicSecret{}).
-				// Mirror the adoption check Job leg, so a finished attach or stop
-				// check wakes the ControlPlane at watch latency.
-				Owns(&batchv1.Job{}).
-				// The registration children of the built-in services: their
-				// AccountReady and aggregate Ready are what the Glance, Placement and
-				// Barbican gates consume, and a co-located child carries a controller
-				// owner reference.
-				Owns(&c5c3v1alpha1.KeystoneService{}).
-				// Mirror the identity-backend watch SetupWithManager registers, so
-				// a backend event wakes the ControlPlane exactly as in production.
-				Watches(&keystonev1alpha1.KeystoneIdentityBackend{}, handler.EnqueueRequestsFromMapFunc(
-					r.identityBackendToControlPlaneMapper,
-				)).
-				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
-					secretToControlPlaneMapper(mgr.GetClient()),
-				)).
-				Watches(&esov1.ClusterSecretStore{}, handler.EnqueueRequestsFromMapFunc(
-					storeToControlPlaneMapper(mgr.GetClient(), commonv1.SecretStoreKindCluster),
-				)).
-				Watches(&esov1.SecretStore{}, handler.EnqueueRequestsFromMapFunc(
-					namespacedStoreToControlPlaneMapper(mgr.GetClient()),
-				)).
-				// Mirror the cross-namespace watch legs SetupWithManager registers.
-				// A child the ControlPlane placed in a service namespace carries no
-				// owner reference (Kubernetes forbids one across namespaces), so the
-				// Owns() legs above never fire for it: without these, a status
-				// transition on such a child would only be picked up on the next
-				// periodic requeue, and the harness would not reflect production.
-				Watches(&keystonev1alpha1.Keystone{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
-				Watches(&mariadbv1alpha1.MariaDB{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
-				Watches(memcached, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
-				Watches(&esov1.ExternalSecret{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
-				Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
-				Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
-				Watches(&c5c3v1alpha1.KeystoneService{},
-					handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper)).
-				// Mirror the registration watch SetupWithManager registers, so a
-				// KeystoneService appearing in or leaving an allowlisted namespace
-				// moves the tenant-store provisioning set at watch latency here too.
-				Watches(&c5c3v1alpha1.KeystoneService{},
-					handler.EnqueueRequestsFromMapFunc(keystoneServiceToControlPlaneMapper)).
-				// Mirror the SizingProfile watch SetupWithManager registers, so an
-				// edited or deleted profile re-resolves the sizing at watch latency.
-				Watches(&c5c3v1alpha1.SizingProfile{},
-					handler.EnqueueRequestsFromMapFunc(r.sizingProfileToControlPlaneMapper)).
-				// Mirror the mapper legs for the kinds the ControlPlane references
-				// rather than owns.
-				Watches(&ovnv1alpha1.OVNCentral{}, handler.EnqueueRequestsFromMapFunc(r.ovnCentralToControlPlaneMapper)).
-				Watches(&novav1alpha1.NovaCompute{}, handler.EnqueueRequestsFromMapFunc(r.novaComputeToControlPlaneMapper),
-					builder.WithPredicates(novaComputeMembershipPredicate())).
-				Watches(&neutronv1alpha1.NeutronMetadataAgent{},
-					handler.EnqueueRequestsFromMapFunc(r.neutronMetadataAgentToControlPlaneMapper),
-					builder.WithPredicates(neutronMetadataAgentDeliveryPredicate()))
-			// Mirror the legs SetupWithManager registers for every optional child
-			// kind it serves; the harness serves all of them. Keystone is owned and
-			// watched above.
-			for _, obj := range []client.Object{
-				&horizonv1alpha1.Horizon{},
-				&glancev1alpha1.Glance{},
-				&glancev1alpha1.GlanceBackend{},
-				&placementv1alpha1.Placement{},
-				&barbicanv1alpha1.Barbican{},
-				&barbicanv1alpha1.BarbicanSecretStore{},
-				&neutronv1alpha1.Neutron{},
-				&cinderv1alpha1.Cinder{},
-				&cinderv1alpha1.CinderBackend{},
-				&cinderv1alpha1.CinderBackupBackend{},
-				&novav1alpha1.Nova{},
-				&openbaov1alpha1.OpenBaoCluster{},
-				&openbaov1alpha1.OpenBaoTenant{},
-				rabbitmq,
-			} {
-				b = b.Owns(obj).Watches(obj, handler.EnqueueRequestsFromMapFunc(crossNamespaceChildMapper))
+			// A nil provider engages no target cluster, so only the legs pinned to the
+			// management cluster are registered.
+			mcMgr, err := mcmanager.WithMultiCluster(mgr, nil)
+			if err != nil {
+				return err
 			}
-			if err := b.WithOptions(controller.Options{SkipNameValidation: ptr.To(true)}).
-				Complete(r); err != nil {
+			if err := r.setupWithOptions(mcMgr,
+				controller.TypedOptions[mcreconcile.Request]{SkipNameValidation: ptr.To(true)}); err != nil {
 				return err
 			}
 			if !withRegistrationController {
