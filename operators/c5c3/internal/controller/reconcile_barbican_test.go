@@ -1251,6 +1251,30 @@ func TestReconcileBarbican_ExtraConfigClearedProjectsNil(t *testing.T) {
 		"clearing both extraConfig blocks must revert the child")
 }
 
+// TestReconcileBarbican_ErrorTracking runs the error tracking tests every service
+// shares against reconcileBarbican.
+func TestReconcileBarbican_ErrorTracking(t *testing.T) {
+	testServiceErrorTracking(t, errorTrackingService{
+		target:       barbicanErrorTrackingTarget,
+		controlPlane: barbicanControlPlane,
+		override: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec {
+			return &cp.Spec.Services.Barbican.ErrorTracking
+		},
+		namespace: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec {
+			return &cp.Spec.Services.Barbican.Namespace
+		},
+		newReconciler: newBarbicanTestReconciler,
+		reconcile:     (*ControlPlaneReconciler).reconcileBarbican,
+		child: func() errorTrackingChild {
+			child := &barbicanv1alpha1.Barbican{}
+			return errorTrackingChild{
+				Object: child, spec: &child.Spec.ErrorTracking,
+				conditions: &child.Status.Conditions, observedGeneration: &child.Status.ObservedGeneration,
+			}
+		},
+	})
+}
+
 func TestReconcileBarbican_GatewayNilClears(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := barbicanControlPlane()

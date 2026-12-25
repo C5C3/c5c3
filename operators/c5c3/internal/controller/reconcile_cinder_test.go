@@ -1429,6 +1429,30 @@ func TestReconcileCinder_ExtraConfigClearedProjectsNil(t *testing.T) {
 		"clearing both extraConfig blocks must revert the child")
 }
 
+// TestReconcileCinder_ErrorTracking runs the error tracking tests every service
+// shares against reconcileCinder.
+func TestReconcileCinder_ErrorTracking(t *testing.T) {
+	testServiceErrorTracking(t, errorTrackingService{
+		target:       cinderErrorTrackingTarget,
+		controlPlane: cinderControlPlane,
+		override: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec {
+			return &cp.Spec.Services.Cinder.ErrorTracking
+		},
+		namespace: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec {
+			return &cp.Spec.Services.Cinder.Namespace
+		},
+		newReconciler: newCinderTestReconciler,
+		reconcile:     (*ControlPlaneReconciler).reconcileCinder,
+		child: func() errorTrackingChild {
+			child := &cinderv1alpha1.Cinder{}
+			return errorTrackingChild{
+				Object: child, spec: &child.Spec.ErrorTracking,
+				conditions: &child.Status.Conditions, observedGeneration: &child.Status.ObservedGeneration,
+			}
+		},
+	})
+}
+
 func TestReconcileCinder_GatewayNilClears(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := cinderControlPlane()

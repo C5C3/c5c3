@@ -671,64 +671,97 @@ spec:
 #### The DSN Secret
 
 Create every DSN Secret in the ControlPlane's own namespace on the management
-cluster, wherever Keystone runs. A Keystone in that namespace names your Secret,
-and the keystone-operator reads it there. While the Secret is missing, the
-Keystone child waits for it and the ControlPlane reports `KeystoneReady=False`
-with the reason `WaitingForKeystone`.
+cluster, wherever the services run. A child in that namespace names your Secret,
+and its service operator reads it there. The c5c3-operator reads and writes no
+Secret for such a child. While the Secret or its key is missing, the child waits
+for it, and the ControlPlane reports `<Service>Ready=False` with the reason
+`WaitingFor<Service>`, for example `WaitingForGlance`.
 
-A Keystone in a [namespace of its own](#service-namespaces) or on a target
-cluster cannot read that Secret. For it the c5c3-operator writes the DSN to the
-Secret `{controlplane.Name}-keystone-error-tracking`, key `dsn`, in the Keystone
-namespace on the cluster Keystone runs on, and the child names this copy. Until
-your Secret and its key exist, no Keystone child is created or changed, and
-`KeystoneReady` is `False` with the reason `WaitingForErrorTrackingDSN`. If you
-delete your Secret later, the copy stays and the pods keep their DSN.
+A child in a [namespace of its own](#service-namespaces) or on a target cluster
+cannot read that Secret. For it the c5c3-operator writes the DSN to the Secret
+`{controlplane.Name}-<service>-error-tracking`, key `dsn`, in the service
+namespace on the cluster the service runs on, and the child names this copy.
+Until your Secret and its key exist, that child is neither created nor changed,
+and `<Service>Ready` is `False` with the reason `WaitingForErrorTrackingDSN`. If
+you delete your Secret later, the copy stays and the pods keep their DSN.
 
 A changed DSN reaches the pods without a manual step. The c5c3-operator updates
-the copy, if there is one, and the keystone-operator then rolls the API pods.
+the copies, if there are any, and each service operator then rolls its
+Deployments.
+
+#### What rolls
+
+Setting, changing or removing `spec.errorTracking` rolls every Deployment of
+every service once. An override rolls the Deployments of its service. Jobs run
+again as well, the database migrations for example. The page of each service
+lists them:
+
+- [Keystone](../keystone/keystone-crd.md#rollouts-and-jobs)
+- [Horizon](../horizon/horizon-crd.md#error-tracking)
+- [Glance](../glance/glance-crd.md#error-tracking)
+- [Placement](../placement/placement-crd.md#error-tracking)
+- [Barbican](../barbican/barbican-crd.md#error-tracking)
+- [Neutron](../neutron/neutron-crd.md#error-tracking)
+- [Cinder](../cinder/cinder-crd.md#error-tracking)
+- [Nova](../nova/nova-crd.md#error-tracking)
+
+The ControlPlane creates no `NovaCompute` and no `NeutronMetadataAgent`, so the
+setting does not reach them. Each has a `spec.errorTracking` and a DSN Secret of
+its own; see [NovaCompute](../nova/novacompute-crd.md#error-tracking) and
+[NeutronMetadataAgent](../neutron/neutron-metadata-agent-crd.md#error-tracking).
 
 #### Switching error tracking off
 
 With `enabled: false`, or once both blocks are gone, the c5c3-operator removes
-the block it projected from the Keystone child. It deletes the copy after the
-keystone-operator has reconciled the child without the block. A
-`spec.errorTracking` that somebody set by hand on the child, while the
-ControlPlane projected none, stays in place.
+the block it projected from the child. It deletes the copy of the DSN after the
+service operator has reconciled the child without the block.
 
-Remove such a hand-set block before you set either block on the ControlPlane. The
-child is in the Keystone namespace on the management cluster:
+What happens to a `spec.errorTracking` that somebody set by hand on a child
+depends on the service. The c5c3-operator writes the Horizon child as a whole,
+so on its next pass it replaces a hand-set block with its own, or removes it
+when it projects none. The other seven children it applies server-side. On them
+a hand-set block stays in place while the ControlPlane projects none.
+
+Remove such a hand-set block before you set either block on the ControlPlane.
+The child is in the service namespace on the management cluster:
 
 ```bash
-kubectl patch keystone <controlplane-name>-keystone -n <keystone-namespace> \
+kubectl patch <service> <controlplane-name>-<service> -n <service-namespace> \
   --type=json -p '[{"op":"remove","path":"/spec/errorTracking"}]'
 ```
 
 If you leave it in place, part of it stays on the child when the ControlPlane
 drops its block: every field that has the same value in both blocks, and every
-field that only the hand-set block carries. The outcome depends on the name of the
-DSN Secret in the block the ControlPlane projected. For a Keystone outside the
-ControlPlane's namespace that is the name of the copy.
+field that only the hand-set block carries. The outcome depends on the name of
+the DSN Secret in the block the ControlPlane projected. For a service outside
+the ControlPlane's namespace that is the name of the copy.
 
-- If the hand-set block has the same name, the name stays and Keystone keeps
+- If the hand-set block has the same name, the name stays and the service keeps
   sending events.
-- If the hand-set block has another name, the name goes and the API server rejects
-  the child, because `dsnSecretRef.name` is required. This happens even if the two
-  blocks have no value in common. `KeystoneReady` is then `False` with the reason
-  `KeystoneProjectionRejected`, and no change reaches the child. The one exception
-  is a hand-set block that was applied server-side and of which no field stays: it
-  goes completely.
+- If the hand-set block has another name, the name goes and the API server
+  rejects the child, because `dsnSecretRef.name` is required. This happens even
+  if the two blocks have no value in common. `<Service>Ready` is then `False`
+  with the reason `<Service>ProjectionRejected`, and no change reaches the
+  child. The one exception is a hand-set block that was applied server-side and
+  of which no field stays: it goes completely.
 
-The same command recovers the child in both cases. The message of the condition
-also suggests recreating the Keystone child. Do not do that here, because it
-deletes the credential keys.
+The same command recovers the child in both cases. For Keystone, the message of
+the condition also suggests recreating the child. Do not do that here, because
+it deletes the credential keys.
 
-#### Required keystone-operator chart
+#### Required service operator charts
 
-Set the blocks only once the installed keystone-operator chart carries
-`spec.errorTracking`. The c5c3-operator applies the Keystone child server-side,
-and the API server refuses an apply that names a field the installed CRD does not
-declare. With an older chart, `KeystoneReady` stays `False` until that chart is
-upgraded.
+Set the blocks only once the installed chart of every service operator carries
+`spec.errorTracking`. With an older chart the setting does not take effect for
+that service:
+
+- The API server refuses a server-side apply that names a field the installed
+  CRD does not declare. `<Service>Ready` is `False` with the reason
+  `<Service>Error` and a message that ends in
+  `.spec.errorTracking: field not declared in schema`. No change reaches the
+  child until the chart is upgraded.
+- For Horizon, the API server drops the field from the update without an error.
+  `HorizonReady` follows the child as before, and the dashboard sends nothing.
 
 ## KeystoneAdoptionSpec
 
@@ -5101,6 +5134,9 @@ an External-mode ControlPlane always reports `HorizonNotManaged`.
 | `True` | `HorizonReady` | The projected Horizon CR reports Ready. |
 | `True` | `HorizonNotManaged` | `services.horizon` is unset (or the ControlPlane is in External mode): no dashboard is managed, so the aggregate `Ready` is not blocked. Any previously-projected Horizon child is **preserved** unless the `c5c3.io/allow-horizon-deletion: "true"` annotation opts in to its deletion. |
 | `False` | `WaitingForKeystone` | `KeystoneReady` is not `True`; Horizon projection deferred. |
+| `False` | `WaitingForErrorTrackingDSN` | Horizon runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Horizon child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
+| `False` | `HorizonErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-horizon-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
+| `False` | `TargetClusterUnavailable` | The target cluster of a placed Horizon does not resolve, so the copy of the DSN can be neither written nor deleted there. Requeue 15s. |
 | `False` | `WaitingForHorizon` | The Horizon CR is ensured but not yet Ready. |
 | `False` | `IdentityBackendsUnavailable` | Listing the Keystone child's identity backends for the Horizon projection failed. The chain stops rather than projecting an empty `websso` block, which would silently remove a working SSO button from the login page. |
 | `False` | `HorizonProjectionRejected` | The Horizon API server rejected the projected spec (HTTP 422) — the projection violates a CRD/webhook rule. Reconcile the ControlPlane spec to a valid projection to recover. |
@@ -5119,6 +5155,9 @@ Keystone.
 | `True` | `GlanceReady` | The projected Glance CR reports Ready. |
 | `True` | `GlanceNotManaged` | `spec.services.glance` is unset: no image service is managed, so the aggregate `Ready` is not blocked. Any previously-projected Glance child (and its `GlanceBackend` children and DB-credential ExternalSecret) is **preserved** unless the `c5c3.io/allow-glance-deletion: "true"` annotation opts in to its deletion. The dynamic DB-credential generator, its ServiceAccount, and its client Certificate are torn down **either way** — preserving a running service does not imply preserving the generator that keeps minting its credentials. |
 | `False` | `WaitingForKeystone` | `KeystoneReady` is not `True`; Glance projection deferred. |
+| `False` | `WaitingForErrorTrackingDSN` | Glance runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Glance child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
+| `False` | `GlanceErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-glance-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
+| `False` | `TargetClusterUnavailable` | The target cluster of a placed Glance does not resolve, so the copy of the DSN can be neither written nor deleted there. Requeue 15s. |
 | `False` | `WaitingForServiceRegistration` | The projected `KeystoneService` registration has not provisioned the `glance` account yet; projection deferred until its Keystone user and password exist. The message relays the registration's own failing sub-condition, so a collision on the `glance` user or its catalog row reads here verbatim. |
 | `False` | `ServiceRegistrationError` | Kubernetes-level error writing or reading the `KeystoneService` registration child — a refused adoption of a same-named foreign CR among them. |
 | `False` | `GlanceDBCredentialError` | Error ensuring the Glance DB-credential ExternalSecret (managed database only). |
@@ -5173,10 +5212,12 @@ managed against a Managed-mode Keystone.
 | `True` | `NeutronNotManaged` | `spec.services.neutron` is unset: no network service is managed, so the aggregate `Ready` is not blocked. Any previously-projected Neutron child (with its DB-credential ExternalSecret, the two messaging Secrets, and the registration) is **preserved** unless the `c5c3.io/allow-neutron-deletion: "true"` annotation opts in to its deletion. The dynamic DB-credential generator, its ServiceAccount, and its client Certificate are torn down **either way**. The referenced `OVNCentral` is never touched. |
 | `False` | `WaitingForKeystone` | `KeystoneReady` is not `True`; Neutron projection deferred. Requeue 5s. |
 | `False` | `WaitingForOVN` | `OVNReady` is not `True`; Neutron projection deferred. A Neutron pointed at a central whose databases do not serve cannot program a single network. Requeue 5s. |
+| `False` | `WaitingForErrorTrackingDSN` | Neutron runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Neutron child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
+| `False` | `NeutronErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-neutron-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
 | `False` | `WaitingForMessagingCredentials` | The shared bus has not delivered its transport URL yet: the `RabbitmqCluster`, its default-user Secret, or the brownfield Secret is missing. Nothing is written, so the child never sees a partial URL. Requeue 15s. |
 | `False` | `WaitingForMessagingCABundle` | `spec.infrastructure.messaging.tls` names a CA bundle Secret that does not exist, or one that carries no data under the referenced key. Requeue 15s. |
 | `False` | `NeutronMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Neutron namespace, or removing the stale CA mirror after the `tls` block was dropped. |
-| `False` | `TargetClusterUnavailable` | The cluster the Neutron namespace lives on did not resolve, so the messaging Secrets cannot be written there. The resolver's own message is relayed. Requeue 15s. |
+| `False` | `TargetClusterUnavailable` | The cluster the Neutron namespace lives on did not resolve, so the copy of the error tracking DSN and the messaging Secrets cannot be written there. The resolver's own message is relayed. Requeue 15s. |
 | `False` | `WaitingForServiceRegistration` | The projected `KeystoneService` registration has not provisioned the `neutron` account yet; projection deferred until its Keystone user and password exist. The message relays the registration's own failing sub-condition, so a collision on the `neutron` user or its catalog row reads here verbatim. While `services.nova` is set the same reason also covers the account-only `{controlplane.Name}-neutron-nova` registration, which carries no catalog entry and whose `CatalogReady` therefore reports `True` with reason `CatalogNotDeclared`. |
 | `False` | `ServiceRegistrationError` | Kubernetes-level error writing or reading the `KeystoneService` registration child; a refused adoption of a same-named foreign CR is among them. |
 | `False` | `ServiceRegistrationFieldsReclaimed` | The pass reset a spec field another field manager had written on the registration child (an `adopt` consent, a `rotation` block, or an extra catalog endpoint). The condition names the same fields as the `Warning` event and stands until a pass reads an untampered child. |
@@ -5210,10 +5251,12 @@ Keystone.
 | `True` | `CinderReady` | The projected Cinder CR reports Ready and its registration reports Ready. |
 | `True` | `CinderNotManaged` | `spec.services.cinder` is unset: no block-storage service is managed, so the aggregate `Ready` is not blocked. Any previously-projected Cinder child (with its two satellite kinds, its DB-credential ExternalSecret, the two messaging Secrets, and the registration) is **preserved** unless the `c5c3.io/allow-cinder-deletion: "true"` annotation opts in to its deletion. The dynamic DB-credential generator, its ServiceAccount, and its client Certificate are torn down **either way**. |
 | `False` | `WaitingForKeystone` | `KeystoneReady` is not `True`; Cinder projection deferred. Requeue 5s. |
+| `False` | `WaitingForErrorTrackingDSN` | Cinder runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Cinder child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
+| `False` | `CinderErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-cinder-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
 | `False` | `WaitingForMessagingCredentials` | The shared bus has not delivered its transport URL yet: the `RabbitmqCluster`, its default-user Secret, or the brownfield Secret is missing. Nothing is written, so the child never sees a partial URL. Requeue 15s. |
 | `False` | `WaitingForMessagingCABundle` | `spec.infrastructure.messaging.tls` names a CA bundle Secret that does not exist, or one that carries no data under the referenced key. Requeue 15s. |
 | `False` | `CinderMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Cinder namespace, or removing the stale CA mirror after the `tls` block was dropped. |
-| `False` | `TargetClusterUnavailable` | The cluster the Cinder namespace lives on did not resolve, so the messaging Secrets, the registration's credential mirror, or the DB-credential objects cannot be written there. The resolver's own message is relayed. Requeue 15s from the bus delivery, 10s from the registration mirror and the DB credential. |
+| `False` | `TargetClusterUnavailable` | The cluster the Cinder namespace lives on did not resolve, so the copy of the error tracking DSN, the messaging Secrets, the registration's credential mirror, or the DB-credential objects cannot be written there. The resolver's own message is relayed. Requeue 15s from the bus delivery, 10s from the registration mirror and the DB credential. |
 | `False` | `WaitingForServiceRegistration` | The projected `KeystoneService` registration has not provisioned the `cinder` account yet; projection deferred until its Keystone user and password exist. The message relays the registration's own failing sub-condition, so a collision on the `cinder` user or its catalog row reads here verbatim. |
 | `False` | `ServiceRegistrationError` | Kubernetes-level error writing, reading, or mirroring the `KeystoneService` registration child; a refused adoption of a same-named foreign CR is among them. |
 | `False` | `ServiceRegistrationFieldsReclaimed` | The pass reset a spec field another field manager had written on the registration child (an `adopt` consent, a `rotation` block, or an extra catalog endpoint). The condition names the same fields as the `Warning` event and stands until a pass reads an untampered child. |
@@ -5262,6 +5305,8 @@ Managed-mode Keystone.
 | `True` | `NovaNotManaged` | `spec.services.nova` is unset: no compute service is managed, so the aggregate `Ready` is not blocked. Any previously-projected Nova child (with its two DB-credential chains, the generated metadata shared secret, the three messaging Secrets, the endpoint CA Secret, the registration, and the hypervisor operator's registration and auth Secret) is **preserved** unless the `c5c3.io/allow-nova-deletion: "true"` annotation opts in to its deletion. Both dynamic DB-credential generators, their ServiceAccounts, and their client Certificates are torn down **either way**. |
 | `False` | `WaitingForKeystone` | `KeystoneReady` is not `True`; Nova projection deferred. Requeue 5s. |
 | `False` | `WaitingForPlacement` | `PlacementReady` is not `True`; Nova projection deferred. A ControlPlane that manages no placement service reports that condition `True` under its own not-managed reason, so this gate reads the condition rather than the block. Requeue 5s. |
+| `False` | `WaitingForErrorTrackingDSN` | Nova runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Nova child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
+| `False` | `NovaErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-nova-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
 | `False` | `WaitingForMessagingCredentials` | The shared bus has not delivered its transport URL yet: the `RabbitmqCluster`, its default-user Secret, or the brownfield Secret is missing. Nothing is written, so the child never sees a partial URL. Requeue 15s. |
 | `False` | `WaitingForMessagingCABundle` | `spec.infrastructure.messaging.tls` names a CA bundle Secret that does not exist, or one that carries no data under the referenced key. Requeue 15s. |
 | `False` | `NovaMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Nova namespace, or removing the stale CA mirror after the `tls` block was dropped. |
@@ -5269,7 +5314,7 @@ Managed-mode Keystone.
 | `False` | `NovaRemoteMessagingError` | The handed URL is not a `rabbit://` URL (the message names the scheme, never the URL), or writing `{controlplane.Name}-nova-remote-messaging` into the Nova namespace failed, or deleting it after `services.nova.remoteCompute` was removed failed. |
 | `False` | `WaitingForRemoteEndpointCA` | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty. The message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. The hypervisor operator's auth Secret waits under the same reason when the bundle goes missing after the child was written. Requeue 15s. |
 | `False` | `NovaRemoteEndpointCAError` | Reading the handed bundle failed for another reason, writing `{controlplane.Name}-nova-remote-endpoint-ca` into the Nova namespace failed, or deleting it after the reference or the block was removed failed. |
-| `False` | `TargetClusterUnavailable` | The cluster the Nova namespace lives on did not resolve, so the messaging Secrets, the endpoint CA Secret, the registration's credential mirror, the DB-credential objects, the metadata generator pair, a compute-config mirror, or the hypervisor operator's auth Secret or one of its copies cannot be written there. The same reason covers the cluster of a metadata agent that asks for the shared-secret copy; the message then names the namespace and the cluster of every such cluster that did not resolve. The resolver's own message is relayed. Requeue 15s from the bus delivery, the metadata secret and the compute-config mirror, 10s from the registration mirror and the DB credentials. |
+| `False` | `TargetClusterUnavailable` | The cluster the Nova namespace lives on did not resolve, so the copy of the error tracking DSN, the messaging Secrets, the endpoint CA Secret, the registration's credential mirror, the DB-credential objects, the metadata generator pair, a compute-config mirror, or the hypervisor operator's auth Secret or one of its copies cannot be written there. The same reason covers the cluster of a metadata agent that asks for the shared-secret copy; the message then names the namespace and the cluster of every such cluster that did not resolve. The resolver's own message is relayed. Requeue 15s from the bus delivery, the metadata secret and the compute-config mirror, 10s from the registration mirror and the DB credentials. |
 | `False` | `WaitingForServiceRegistration` | The projected `KeystoneService` registration has not provisioned the `nova` account yet; projection deferred until its Keystone user and password exist. The message relays the registration's own failing sub-condition, so a collision on the `nova` user or its catalog row reads here verbatim. The hypervisor operator's registration relays the same way once the child is Ready, naming `{controlplane.Name}-nova-hypervisor-operator`. |
 | `False` | `ServiceRegistrationError` | Kubernetes-level error writing, reading, or mirroring the `KeystoneService` registration child; a refused adoption of a same-named foreign CR is among them. |
 | `False` | `ServiceRegistrationFieldsReclaimed` | The pass reset a spec field another field manager had written on the registration child (an `adopt` consent, a `rotation` block, or an extra catalog endpoint). The condition names the same fields as the `Warning` event and stands until a pass reads an untampered child. |

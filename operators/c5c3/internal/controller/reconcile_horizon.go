@@ -72,6 +72,23 @@ func horizonName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + horizonNameSuffix
 }
 
+// horizonErrorTrackingTarget names the dashboard as a receiver of the error
+// tracking setting; see keystoneErrorTrackingTarget. The override is nil while
+// spec.services.horizon is unset.
+func horizonErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Horizon",
+		ChildName:     horizonName(cp),
+		Namespace:     cp.HorizonNamespace(),
+		ConditionType: conditionTypeHorizonReady,
+		OverrideField: "spec.services.horizon.errorTracking",
+	}
+	if svc := cp.Spec.Services.Horizon; svc != nil {
+		t.Override = svc.ErrorTracking
+	}
+	return t
+}
+
 // horizonDeletionAllowed reports whether cp opts in to deleting its projected
 // Horizon child when spec.services.horizon is unset, via a truthy
 // horizonDeletionAllowedAnnotation. A missing, malformed, or non-truthy value
@@ -136,6 +153,13 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 	// Gate on KeystoneReady.
 	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeHorizonReady, conditionTypeKeystoneReady); wait {
 		return res, nil
+	}
+
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, trackingRes, halt, err := r.reconcileServiceErrorTracking(ctx, cp, horizonErrorTrackingTarget(cp))
+	if halt {
+		return trackingRes, err
 	}
 
 	// Resolve the Horizon image. spec.services.horizon.image overrides the
@@ -293,6 +317,11 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 		// pinning the last projected value.
 		horizon.Spec.ExtraConfig = deepCopyHorizonExtraConfig(cp.Spec.Services.Horizon.ExtraConfig)
 
+		// Project the effective error tracking setting the same way: a nil clears
+		// the child's block, and a block set by hand on the child is overwritten on
+		// the next pass.
+		horizon.Spec.ErrorTracking = errorTracking
+
 		// Project the session block as written, deep-copied for the same
 		// aliasing reason. Assigned unconditionally like extraConfig: removing
 		// the block from the ControlPlane clears the child's, and a block set
@@ -345,6 +374,14 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 			Message:            horizonWaitingMessage(horizon),
 		})
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, nil
+	}
+
+	// The update above removed spec.errorTracking from the child once the setting
+	// is gone, but the pods read the DSN from the copy until the horizon-operator
+	// has reconciled that generation.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, horizonErrorTrackingTarget(cp),
+		horizon.Spec.ErrorTracking, horizon.Status.ObservedGeneration, horizon.Generation); halt {
+		return reapRes, rerr
 	}
 
 	// A dropdown that omits the domain of a Ready LDAP backend locks that

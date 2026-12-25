@@ -1066,6 +1066,30 @@ func TestReconcileGlance_ExtraConfigClearedProjectsNil(t *testing.T) {
 		"clearing both extraConfig blocks must revert the child")
 }
 
+// TestReconcileGlance_ErrorTracking runs the error tracking tests every service
+// shares against reconcileGlance.
+func TestReconcileGlance_ErrorTracking(t *testing.T) {
+	testServiceErrorTracking(t, errorTrackingService{
+		target:       glanceErrorTrackingTarget,
+		controlPlane: glanceControlPlane,
+		override: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec {
+			return &cp.Spec.Services.Glance.ErrorTracking
+		},
+		namespace: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec {
+			return &cp.Spec.Services.Glance.Namespace
+		},
+		newReconciler: newGlanceTestReconciler,
+		reconcile:     (*ControlPlaneReconciler).reconcileGlance,
+		child: func() errorTrackingChild {
+			child := &glancev1alpha1.Glance{}
+			return errorTrackingChild{
+				Object: child, spec: &child.Spec.ErrorTracking,
+				conditions: &child.Status.Conditions, observedGeneration: &child.Status.ObservedGeneration,
+			}
+		},
+	})
+}
+
 // TestReconcileGlance_DatabaseManagedProjection verifies the managed-mode DB
 // wiring: the logical schema is always "glance", the secretRef points at the
 // operator-owned DB-credential Secret, and credentialsMode is Dynamic by default

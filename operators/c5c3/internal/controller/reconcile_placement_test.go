@@ -938,6 +938,30 @@ func TestReconcilePlacement_ExtraConfigClearedProjectsNil(t *testing.T) {
 		"clearing both extraConfig blocks must revert the child")
 }
 
+// TestReconcilePlacement_ErrorTracking runs the error tracking tests every service
+// shares against reconcilePlacement.
+func TestReconcilePlacement_ErrorTracking(t *testing.T) {
+	testServiceErrorTracking(t, errorTrackingService{
+		target:       placementErrorTrackingTarget,
+		controlPlane: placementControlPlane,
+		override: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec {
+			return &cp.Spec.Services.Placement.ErrorTracking
+		},
+		namespace: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec {
+			return &cp.Spec.Services.Placement.Namespace
+		},
+		newReconciler: newPlacementTestReconciler,
+		reconcile:     (*ControlPlaneReconciler).reconcilePlacement,
+		child: func() errorTrackingChild {
+			child := &placementv1alpha1.Placement{}
+			return errorTrackingChild{
+				Object: child, spec: &child.Spec.ErrorTracking,
+				conditions: &child.Status.Conditions, observedGeneration: &child.Status.ObservedGeneration,
+			}
+		},
+	})
+}
+
 func TestReconcilePlacement_GatewayNilClears(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := placementControlPlane()

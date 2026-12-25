@@ -56,6 +56,23 @@ func placementName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + placementNameSuffix
 }
 
+// placementErrorTrackingTarget names the placement service as a receiver of the
+// error tracking setting; see keystoneErrorTrackingTarget. The override is nil
+// while spec.services.placement is unset.
+func placementErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Placement",
+		ChildName:     placementName(cp),
+		Namespace:     cp.PlacementNamespace(),
+		ConditionType: conditionTypePlacementReady,
+		OverrideField: "spec.services.placement.errorTracking",
+	}
+	if svc := cp.Spec.Services.Placement; svc != nil {
+		t.Override = svc.ErrorTracking
+	}
+	return t
+}
+
 // placementDeletionAllowed reports whether cp opts in to deleting its projected
 // Placement child when spec.services.placement is unset, via a truthy
 // placementDeletionAllowedAnnotation. A missing, malformed, or non-truthy value
@@ -153,6 +170,13 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 		return res, nil
 	}
 
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, trackingRes, halt, err := r.reconcileServiceErrorTracking(ctx, cp, placementErrorTrackingTarget(cp))
+	if halt {
+		return trackingRes, err
+	}
+
 	// Register Placement against the identity plane: one KeystoneService child
 	// carrying the placement catalog entry and the service account Placement
 	// authenticates as, mirrored onto a placed Placement's cluster and gated on
@@ -225,6 +249,10 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 	// ControlPlane block reverts the child rather than pinning the last value.
 	pl.Spec.ExtraConfig = c5c3v1alpha1.MergedExtraConfig(
 		cp.Spec.GlobalExtraConfig, cp.Spec.Services.Placement.ExtraConfig)
+
+	// Project the effective error tracking setting under the same revert-on-clear
+	// convention: a nil keeps the applied intent free of spec.errorTracking.
+	pl.Spec.ErrorTracking = errorTracking
 
 	// Point Placement at the SAME backing services the ControlPlane provisioned. The
 	// logical database is always "placement" — its own schema keeps it isolated from
@@ -316,6 +344,14 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 			func(p *placementv1alpha1.Placement) []metav1.Condition { return p.Status.Conditions }))
 	if err != nil || !res.IsZero() {
 		return res, err
+	}
+
+	// The apply above removed spec.errorTracking from the child once the setting
+	// is gone, but the pods read the DSN from the copy until the placement-operator
+	// has reconciled that generation.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, placementErrorTrackingTarget(cp),
+		pl.Spec.ErrorTracking, pl.Status.ObservedGeneration, pl.Generation); halt {
+		return reapRes, rerr
 	}
 
 	// The Placement child is ready. PlacementReady still folds in the registration:

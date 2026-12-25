@@ -60,6 +60,23 @@ func neutronName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + neutronNameSuffix
 }
 
+// neutronErrorTrackingTarget names the network service as a receiver of the
+// error tracking setting; see keystoneErrorTrackingTarget. The override is nil
+// while spec.services.neutron is unset.
+func neutronErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Neutron",
+		ChildName:     neutronName(cp),
+		Namespace:     cp.NeutronNamespace(),
+		ConditionType: conditionTypeNeutronReady,
+		OverrideField: "spec.services.neutron.errorTracking",
+	}
+	if svc := cp.Spec.Services.Neutron; svc != nil {
+		t.Override = svc.ErrorTracking
+	}
+	return t
+}
+
 // neutronMessagingTarget names the network service as a consumer of the shared
 // bus: the Secrets are named after the Neutron child, written in its namespace,
 // and every condition lands on NeutronReady.
@@ -204,6 +221,13 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 		return res, nil
 	}
 
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, trackingRes, halt, err := r.reconcileServiceErrorTracking(ctx, cp, neutronErrorTrackingTarget(cp))
+	if halt {
+		return trackingRes, err
+	}
+
 	// Deliver the ControlPlane-wide bus into the namespace (and onto the cluster)
 	// the network service runs in. The transport URL's digest is not projected: the
 	// neutron operator rolls its pods off the Secret it derives itself, so a second
@@ -306,6 +330,10 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 	// ControlPlane block reverts the child rather than pinning the last value.
 	nn.Spec.ExtraConfig = c5c3v1alpha1.MergedExtraConfig(
 		cp.Spec.GlobalExtraConfig, cp.Spec.Services.Neutron.ExtraConfig)
+
+	// Project the effective error tracking setting under the same revert-on-clear
+	// convention: a nil keeps the applied intent free of spec.errorTracking.
+	nn.Spec.ErrorTracking = errorTracking
 
 	// Point Neutron at the SAME backing services the ControlPlane provisioned. The
 	// logical database is always "neutron": its own schema keeps it isolated from
@@ -484,6 +512,14 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 		if pruneRes, halt, perr := r.pruneServiceMessagingCA(ctx, cp, neutronMessagingTarget(cp)); halt {
 			return pruneRes, perr
 		}
+	}
+
+	// The copy of the error tracking DSN waits for the same verdict once the
+	// setting is gone: the pods read it until the neutron-operator has reconciled
+	// the child without the block.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, neutronErrorTrackingTarget(cp),
+		nn.Spec.ErrorTracking, nn.Status.ObservedGeneration, nn.Generation); halt {
+		return reapRes, rerr
 	}
 
 	// The notifier registration waits for the same verdict once

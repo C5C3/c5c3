@@ -1845,6 +1845,30 @@ func TestReconcileNova_ExtraConfigMerge(t *testing.T) {
 		"clearing both extraConfig blocks must revert the child")
 }
 
+// TestReconcileNova_ErrorTracking runs the error tracking tests every service
+// shares against reconcileNova.
+func TestReconcileNova_ErrorTracking(t *testing.T) {
+	testServiceErrorTracking(t, errorTrackingService{
+		target:       novaErrorTrackingTarget,
+		controlPlane: novaControlPlane,
+		override: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceErrorTrackingSpec {
+			return &cp.Spec.Services.Nova.ErrorTracking
+		},
+		namespace: func(cp *c5c3v1alpha1.ControlPlane) **c5c3v1alpha1.ServiceNamespaceSpec {
+			return &cp.Spec.Services.Nova.Namespace
+		},
+		newReconciler: newNovaTestReconciler,
+		reconcile:     (*ControlPlaneReconciler).reconcileNova,
+		child: func() errorTrackingChild {
+			child := &novav1alpha1.Nova{}
+			return errorTrackingChild{
+				Object: child, spec: &child.Spec.ErrorTracking,
+				conditions: &child.Status.Conditions, observedGeneration: &child.Status.ObservedGeneration,
+			}
+		},
+	})
+}
+
 // TestReconcileNova_ProjectsBrownfieldMessagingSecretRef pins the delivery
 // contract: the nova operator resolves spec.messaging in the Nova's own namespace
 // on the Nova's own cluster, so a managed bus declared on the ControlPlane reaches

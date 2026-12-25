@@ -108,6 +108,23 @@ func barbicanName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + barbicanNameSuffix
 }
 
+// barbicanErrorTrackingTarget names the key manager as a receiver of the error
+// tracking setting; see keystoneErrorTrackingTarget. The override is nil while
+// spec.services.barbican is unset.
+func barbicanErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Barbican",
+		ChildName:     barbicanName(cp),
+		Namespace:     cp.BarbicanNamespace(),
+		ConditionType: conditionTypeBarbicanReady,
+		OverrideField: "spec.services.barbican.errorTracking",
+	}
+	if svc := cp.Spec.Services.Barbican; svc != nil {
+		t.Override = svc.ErrorTracking
+	}
+	return t
+}
+
 // barbicanSecretStoreName returns the deterministic name of the
 // BarbicanSecretStore projected for this ControlPlane's Barbican service.
 func barbicanSecretStoreName(cp *c5c3v1alpha1.ControlPlane) string {
@@ -259,6 +276,13 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 	// Gate on KeystoneReady.
 	if res, wait := deferUntilPrerequisitesReady(ctx, cp, conditionTypeBarbicanReady, conditionTypeKeystoneReady); wait {
 		return res, nil
+	}
+
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, trackingRes, halt, err := r.reconcileServiceErrorTracking(ctx, cp, barbicanErrorTrackingTarget(cp))
+	if halt {
+		return trackingRes, err
 	}
 
 	// Register Barbican against the identity plane: one KeystoneService child
@@ -423,6 +447,10 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 	barbican.Spec.ExtraConfig = c5c3v1alpha1.MergedExtraConfig(
 		cp.Spec.GlobalExtraConfig, cp.Spec.Services.Barbican.ExtraConfig)
 
+	// Project the effective error tracking setting under the same revert-on-clear
+	// convention: a nil keeps the applied intent free of spec.errorTracking.
+	barbican.Spec.ErrorTracking = errorTracking
+
 	// Point Barbican at the SAME backing services the ControlPlane provisioned. The
 	// logical database is always "barbican": its own schema keeps it isolated from
 	// Keystone's on a shared cluster, and it is the one schema the pre-wired OpenBao
@@ -520,6 +548,14 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 			func(b *barbicanv1alpha1.Barbican) []metav1.Condition { return b.Status.Conditions }))
 	if err != nil || !res.IsZero() {
 		return res, err
+	}
+
+	// The apply above removed spec.errorTracking from the child once the setting
+	// is gone, but the pods read the DSN from the copy until the barbican-operator
+	// has reconciled that generation.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, barbicanErrorTrackingTarget(cp),
+		barbican.Spec.ErrorTracking, barbican.Status.ObservedGeneration, barbican.Generation); halt {
+		return reapRes, rerr
 	}
 
 	// The Barbican child is ready. BarbicanReady still folds in the registration: a

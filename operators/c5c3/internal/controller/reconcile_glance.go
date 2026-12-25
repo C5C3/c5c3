@@ -57,6 +57,23 @@ func glanceName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + glanceNameSuffix
 }
 
+// glanceErrorTrackingTarget names the image service as a receiver of the error
+// tracking setting; see keystoneErrorTrackingTarget. The override is nil while
+// spec.services.glance is unset.
+func glanceErrorTrackingTarget(cp *c5c3v1alpha1.ControlPlane) errorTrackingTarget {
+	t := errorTrackingTarget{
+		Service:       "Glance",
+		ChildName:     glanceName(cp),
+		Namespace:     cp.GlanceNamespace(),
+		ConditionType: conditionTypeGlanceReady,
+		OverrideField: "spec.services.glance.errorTracking",
+	}
+	if svc := cp.Spec.Services.Glance; svc != nil {
+		t.Override = svc.ErrorTracking
+	}
+	return t
+}
+
 // glanceBackendNamePrefix is the name prefix every projected GlanceBackend
 // carries; the prune/orphan/teardown sweeps match on it, so it must stay in
 // lockstep with glanceBackendName.
@@ -181,6 +198,13 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 		return res, nil
 	}
 
+	// Resolve the error tracking setting and deliver its DSN before the child is
+	// built, so no child is written that names a Secret that is not there.
+	errorTracking, trackingRes, halt, err := r.reconcileServiceErrorTracking(ctx, cp, glanceErrorTrackingTarget(cp))
+	if halt {
+		return trackingRes, err
+	}
+
 	// Register Glance against the identity plane: one KeystoneService child
 	// carrying the image catalog entry and the service account Glance
 	// authenticates as, mirrored onto a placed Glance's cluster and gated on the
@@ -252,6 +276,10 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 	// child stays unowned until a ControlPlane block is set — and clearing the
 	// ControlPlane block reverts the child rather than pinning the last value.
 	glance.Spec.ExtraConfig = c5c3v1alpha1.MergedExtraConfig(cp.Spec.GlobalExtraConfig, cp.Spec.Services.Glance.ExtraConfig)
+
+	// Project the effective error tracking setting under the same revert-on-clear
+	// convention: a nil keeps the applied intent free of spec.errorTracking.
+	glance.Spec.ErrorTracking = errorTracking
 
 	// Point Glance at the SAME backing services the ControlPlane provisioned. The
 	// logical database is always "glance" — its own schema keeps it isolated from
@@ -389,6 +417,14 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 			func(g *glancev1alpha1.Glance) []metav1.Condition { return g.Status.Conditions }))
 	if err != nil || !res.IsZero() {
 		return res, err
+	}
+
+	// The apply above removed spec.errorTracking from the child once the setting
+	// is gone, but the pods read the DSN from the copy until the glance-operator
+	// has reconciled that generation.
+	if reapRes, halt, rerr := r.reapServiceErrorTracking(ctx, cp, glanceErrorTrackingTarget(cp),
+		glance.Spec.ErrorTracking, glance.Status.ObservedGeneration, glance.Generation); halt {
+		return reapRes, rerr
 	}
 
 	// The Glance child is ready. GlanceReady still folds in the registration: a

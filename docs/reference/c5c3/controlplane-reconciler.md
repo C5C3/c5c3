@@ -2335,10 +2335,10 @@ bound.
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_horizon.go` |
+| File | `reconcile_horizon.go`, `reconcile_error_tracking.go` |
 | Condition | `HorizonReady` |
 | Gate | `KeystoneReady == True` |
-| Projects / Owns | one `Horizon` child named `{controlplane.Name}-horizon` (`horizonNameSuffix`) in `cp.HorizonNamespace()` — only when `spec.services.horizon` is set |
+| Projects / Owns | one `Horizon` child named `{controlplane.Name}-horizon` (`horizonNameSuffix`) in `cp.HorizonNamespace()`; beside the child, only while error tracking is on and Horizon runs outside the ControlPlane's namespace, a `{controlplane.Name}-horizon-error-tracking` Secret (key `dsn`) with a copy of the DSN — only when `spec.services.horizon` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated; `infraRequeueAfter` = **15s** while the child is not Ready |
 
 `reconcileHorizon` is optional: `spec.services.horizon` unset means this
@@ -2383,6 +2383,13 @@ services:
   **must** set its own so each dashboard reads distinct `SECRET_KEY` material.
 - **Gateway:** a DeepCopy of `spec.services.horizon.gateway`; a nil source clears
   the projected gateway so removing the block tears the HTTPRoute down.
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.horizon.errorTracking`, and the child's `spec.errorTracking`
+  gets the result on every pass. The DSN copy for a Horizon outside the
+  ControlPlane's namespace, the wait for the Secret and the removal of the copy
+  work as in [reconcileKeystone](#reconcilekeystone). A block set by hand on the
+  child is replaced or removed on the next pass, because the projection reads
+  the child and writes it back.
 - **Sizing:** `spec.sizing.horizon.api` projects onto `spec.deployment`
   (replicas falling back to `commonv1.DefaultReplicas`, resources, placement,
   spread), `spec.autoscaling`, and `spec.uwsgi` (`horizonUWSGI`: `threads`
@@ -2463,6 +2470,9 @@ an empty websso block, which would silently remove a working SSO button.
 | --- | --- | --- | --- |
 | `spec.services.horizon` unset | True | `HorizonNotManaged` | staged adoption — does not block the aggregate; a previously-projected child is preserved unless `c5c3.io/allow-horizon-deletion: "true"` is set |
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Horizon CR is projected while Keystone is unready |
+| the DSN Secret of a Horizon outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Horizon CR is created or changed, and an earlier copy stays |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `HorizonErrorTrackingError` | returns the error |
+| the target cluster of that Horizon does not resolve while the copy is written or deleted | False | `TargetClusterUnavailable` | requeue 15s |
 | Horizon create/update fails | False | `HorizonError` | returns the error |
 | Projected spec rejected (HTTP 422 Invalid) | False | `HorizonProjectionRejected` | returns the error; the projection violates a Horizon CRD/webhook rule — reconcile the ControlPlane spec to a valid projection to recover |
 | Horizon child not yet Ready, or its `Ready` was observed for an earlier generation of the child | False | `WaitingForHorizon` | requeue 15s; the child's status write wakes the ControlPlane through the Owns watch. A stale `Ready` is named with the generation it lags, and a child suspended by hand says so: its operator holds the projected change until `spec.suspend` is cleared |
@@ -2610,10 +2620,10 @@ aggregate condition over every projected registration, see
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_glance.go` |
+| File | `reconcile_glance.go`, `reconcile_error_tracking.go` |
 | Condition | `GlanceReady` |
 | Gate | `KeystoneReady == True` (Glance validates every token against the Keystone child) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)) |
-| Projects / Owns | one `Glance` child named `{controlplane.Name}-glance` (`glanceNameSuffix`) in `cp.GlanceNamespace()`; one `GlanceBackend` child per `services.glance.backends` entry, named `{controlplane.Name}-glance-{entry}`; and — managed database only — the per-ControlPlane DB-credential objects in the Glance service namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `glance-db-creds`, an mTLS client Certificate `{controlplane.Name}-glance-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/glance-{glance-namespace}` (auth role `glance-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-glance-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/glance/{glance-namespace}/{controlplane.Name}/db` (properties `username`, `password`). Only when `spec.services.glance` is set |
+| Projects / Owns | one `Glance` child named `{controlplane.Name}-glance` (`glanceNameSuffix`) in `cp.GlanceNamespace()`; one `GlanceBackend` child per `services.glance.backends` entry, named `{controlplane.Name}-glance-{entry}`; and — managed database only — the per-ControlPlane DB-credential objects in the Glance service namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `glance-db-creds`, an mTLS client Certificate `{controlplane.Name}-glance-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/glance-{glance-namespace}` (auth role `glance-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-glance-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/glance/{glance-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Glance runs outside the ControlPlane's namespace, a `{controlplane.Name}-glance-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.glance` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on Keystone; `korcRequeueAfter` = **10s** while the `glance` service account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while the Dynamic DB credential has not landed; `infraRequeueAfter` = **15s** while the child is not Ready |
 
 `reconcileGlance` is the fifth member of the tail group and runs before
@@ -2690,6 +2700,11 @@ reusing the ControlPlane's own specs so Glance points at the same backing servic
   the entry under the *identical* name. Unlike unsetting `spec.services.glance`,
   which is gated behind `c5c3.io/allow-glance-deletion`, removing one
   `backends[]` line takes effect immediately and is not gated.
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.glance.errorTracking`, and the child's `spec.errorTracking`
+  gets the result on every pass. The DSN copy for a Glance outside the
+  ControlPlane's namespace, the wait for the Secret and the removal of the copy
+  work as in [reconcileKeystone](#reconcilekeystone).
 - **Gateway / Replicas / SecretStoreRef / Region:** `gateway` is a DeepCopy of
   `spec.services.glance.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.glance` projects onto `spec.deployment` (replicas falling
@@ -2707,10 +2722,12 @@ unowned, and the finalizer sweeps it by those labels.
 | --- | --- | --- | --- |
 | `spec.services.glance` unset | True | `GlanceNotManaged` | staged adoption; a previously-projected child is preserved unless `c5c3.io/allow-glance-deletion: "true"` is set — but its dynamic DB-credential generator, ServiceAccount, and client Certificate are torn down either way, so no credential minter outlives the service |
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Glance CR is projected while Keystone is unready |
+| the DSN Secret of a Glance outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Glance CR is created or changed, and an earlier copy stays |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `GlanceErrorTrackingError` | returns the error |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Glance child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
 | the registration child carries foreign spec fields | False | `ServiceRegistrationFieldsReclaimed` | they are reset and the pass halts; requeue 10s |
-| Glance placed on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 10s; the DB credential resolves its namespace's cluster before it writes anything (`ensureServiceDBCredential`). The resolver's own message |
+| Glance placed on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 15s from the error tracking copy; requeue 10s from the DB credential, which resolves its namespace's cluster before it writes anything (`ensureServiceDBCredential`). The resolver's own message |
 | DB-credential ensure fails (Dynamic generator objects or Static ExternalSecret) | False | `GlanceDBCredentialError` | returns the error (managed database only) |
 | Dynamic DB credential not yet materialised | False | `WaitingForGlanceDBCredential` | requeue 10s; no Glance CR is projected and an existing child keeps its current mode until the generator-backed ExternalSecret reports Ready **and** the Secret it targets carries an engine-issued username. The message names the `database/mariadb/creds/glance-<namespace>` path, which only exists after `setup-database-tenant.sh` has onboarded the tenant, or — on a Static→Dynamic migration, where the in-place ExternalSecret update leaves the previous Static sync's `Ready` in place over a stale Secret — the non-engine-issued username it found |
 | projected `GlanceBackend` rejected (HTTP 422 Invalid) | False | `GlanceBackendProjectionRejected` | returns the error; reconcile the `services.glance.backends` entries to a valid projection to recover |
@@ -2724,10 +2741,10 @@ unowned, and the finalizer sweeps it by those labels.
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_placement.go`, `reconcile_placement_dbcredentials.go` |
+| File | `reconcile_placement.go`, `reconcile_placement_dbcredentials.go`, `reconcile_error_tracking.go` |
 | Condition | `PlacementReady` |
 | Gate | `KeystoneReady == True` (Placement validates every token against the Keystone child) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)) |
-| Projects / Owns | one `Placement` child named `{controlplane.Name}-placement` (`placementNameSuffix`) in `cp.PlacementNamespace()`; and, on a managed database only, the per-ControlPlane DB-credential objects in the Placement service namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `placement-db-creds`, an mTLS client Certificate `{controlplane.Name}-placement-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/placement-{placement-namespace}` (auth role `placement-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-placement-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/placement/{placement-namespace}/{controlplane.Name}/db` (properties `username`, `password`). Only when `spec.services.placement` is set |
+| Projects / Owns | one `Placement` child named `{controlplane.Name}-placement` (`placementNameSuffix`) in `cp.PlacementNamespace()`; and, on a managed database only, the per-ControlPlane DB-credential objects in the Placement service namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `placement-db-creds`, an mTLS client Certificate `{controlplane.Name}-placement-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/placement-{placement-namespace}` (auth role `placement-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-placement-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/placement/{placement-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Placement runs outside the ControlPlane's namespace, a `{controlplane.Name}-placement-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.placement` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on Keystone; `korcRequeueAfter` = **10s** while the `placement` service account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while the Dynamic DB credential has not landed; `infraRequeueAfter` = **15s** while the child is not Ready |
 
 `reconcilePlacement` is the sixth member of the tail group, after
@@ -2795,6 +2812,11 @@ points at the same backing services:
   `services.placement.extraConfig` (the per-service value winning key by key),
   assigned unconditionally so clearing the ControlPlane block reverts the child
   instead of pinning the last projected value.
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.placement.errorTracking`, and the child's `spec.errorTracking`
+  gets the result on every pass. The DSN copy for a Placement outside the
+  ControlPlane's namespace, the wait for the Secret and the removal of the copy
+  work as in [reconcileKeystone](#reconcilekeystone).
 - **Gateway / Replicas / SecretStoreRef / Region:** `gateway` is a DeepCopy of
   `spec.services.placement.gateway` (a nil source clears it, tearing the
   HTTPRoute down); `spec.sizing.placement` projects onto `spec.deployment`
@@ -2828,10 +2850,12 @@ labels.
 | --- | --- | --- | --- |
 | `spec.services.placement` unset | True | `PlacementNotManaged` | staged adoption; a previously-projected child is preserved unless `c5c3.io/allow-placement-deletion: "true"` is set, but its dynamic DB-credential generator, ServiceAccount, and client Certificate are torn down either way, so no credential minter outlives the service |
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Placement CR is projected while Keystone is unready |
+| the DSN Secret of a Placement outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Placement CR is created or changed, and an earlier copy stays |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `PlacementErrorTrackingError` | returns the error |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Placement child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
 | the registration child carries foreign spec fields | False | `ServiceRegistrationFieldsReclaimed` | they are reset and the pass halts; requeue 10s |
-| Placement placed on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 10s; the DB credential resolves its namespace's cluster before it writes anything (`ensureServiceDBCredential`). The resolver's own message |
+| Placement placed on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 15s from the error tracking copy; requeue 10s from the DB credential, which resolves its namespace's cluster before it writes anything (`ensureServiceDBCredential`). The resolver's own message |
 | DB-credential ensure fails (Dynamic generator objects or Static ExternalSecret) | False | `PlacementDBCredentialError` | returns the error (managed database only) |
 | Dynamic DB credential not yet materialised | False | `WaitingForPlacementDBCredential` | requeue 10s; the message names the `database/mariadb/creds/placement-<namespace>` path, which only exists once `setup-database-tenant.sh` has onboarded the tenant, or the non-engine-issued username it found in the target Secret |
 | Placement child not yet Ready | False | `WaitingForPlacement` | requeue 15s |
@@ -2843,10 +2867,10 @@ labels.
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_barbican.go`, `reconcile_barbican_openbao.go`, `reconcile_barbican_dbcredentials.go` |
+| File | `reconcile_barbican.go`, `reconcile_barbican_openbao.go`, `reconcile_barbican_dbcredentials.go`, `reconcile_error_tracking.go` |
 | Condition | `BarbicanReady` |
 | Gate | `KeystoneReady == True` (Barbican validates every token against the Keystone child) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)) |
-| Projects / Owns | a trio in `cp.BarbicanNamespace()`: one `Barbican` child `{controlplane.Name}-barbican` (`barbicanNameSuffix`), one `BarbicanSecretStore` `{controlplane.Name}-barbican-store` (`barbicanSecretStoreNameSuffix`), and — on a dedicated secret store only — one `OpenBaoCluster` `{controlplane.Name}-barbican-bao` (`barbicanOpenBaoNameSuffix`) with the ensemble below. Plus, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `barbican-db-creds`, an mTLS client Certificate `{controlplane.Name}-barbican-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/barbican-{barbican-namespace}` (auth role `barbican-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-barbican-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/barbican/{barbican-namespace}/{controlplane.Name}/db` (properties `username`, `password`). Only when `spec.services.barbican` is set |
+| Projects / Owns | a trio in `cp.BarbicanNamespace()`: one `Barbican` child `{controlplane.Name}-barbican` (`barbicanNameSuffix`), one `BarbicanSecretStore` `{controlplane.Name}-barbican-store` (`barbicanSecretStoreNameSuffix`), and — on a dedicated secret store only — one `OpenBaoCluster` `{controlplane.Name}-barbican-bao` (`barbicanOpenBaoNameSuffix`) with the ensemble below. Plus, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `barbican-db-creds`, an mTLS client Certificate `{controlplane.Name}-barbican-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/barbican-{barbican-namespace}` (auth role `barbican-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-barbican-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/barbican/{barbican-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Barbican runs outside the ControlPlane's namespace, a `{controlplane.Name}-barbican-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.barbican` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on Keystone; `korcRequeueAfter` = **10s** while the `barbican` service account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while the Dynamic DB credential has not landed; `infraRequeueAfter` = **15s** while the dedicated ensemble's target cluster does not resolve, while the OpenBao instance is not Available, while the secret store is being recreated, and while the child is not Ready |
 
 `reconcileBarbican` runs after `reconcileGlance` and `reconcilePlacement` in the
@@ -2914,6 +2938,11 @@ Horizon, Glance, and Placement siblings:
   `KeystoneService` registration provisions, its `username`, project, and
   user/project domains, with the password read from the consumer Secret that
   registration delivers, `{controlplane.Name}-barbican-credentials`.
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.barbican.errorTracking`, and the child's `spec.errorTracking`
+  gets the result on every pass. The DSN copy for a Barbican outside the
+  ControlPlane's namespace, the wait for the Secret and the removal of the copy
+  work as in [reconcileKeystone](#reconcilekeystone).
 - **ExtraConfig:** `spec.globalExtraConfig` merged with
   `services.barbican.extraConfig` (the per-service value winning key by key),
   assigned unconditionally so clearing the ControlPlane block reverts the child
@@ -3099,10 +3128,12 @@ finalizer sweeps it by those labels.
 | --- | --- | --- | --- |
 | `spec.services.barbican` unset | True | `BarbicanNotManaged` | staged adoption; the child, its store, and the catalog CRs are preserved unless `c5c3.io/allow-barbican-deletion: "true"` is set, and the dedicated OpenBao instance until `c5c3.io/allow-barbican-secret-store-data-deletion: "true"` is set on top of it. The dynamic DB-credential generator, ServiceAccount, and client Certificate are torn down either way. The message names whichever annotation is still missing |
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Barbican CR is projected while Keystone is unready |
+| the DSN Secret of a Barbican outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Barbican CR is created or changed, and an earlier copy stays |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `BarbicanErrorTrackingError` | returns the error |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Barbican child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
 | the registration child carries foreign spec fields | False | `ServiceRegistrationFieldsReclaimed` | they are reset and the pass halts; requeue 10s |
-| Barbican placed on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 10s from the DB credential, which resolves its namespace's cluster before it writes anything (`ensureServiceDBCredential`); requeue 15s from the dedicated OpenBao ensemble, which is where a brownfield database reaches the resolver first. Nothing is written, on either cluster. The resolver's own message |
+| Barbican placed on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 15s from the error tracking copy; requeue 10s from the DB credential, which resolves its namespace's cluster before it writes anything (`ensureServiceDBCredential`); requeue 15s from the dedicated OpenBao ensemble, which is where a brownfield database reaches the resolver first. Nothing is written, on either cluster. The resolver's own message |
 | DB-credential ensure or read fails (Dynamic generator objects or Static ExternalSecret) | False | `BarbicanDBCredentialError` | returns the error (managed database only) |
 | Dynamic DB credential not yet materialised | False | `WaitingForBarbicanDBCredential` | requeue 10s; the message names the `database/mariadb/creds/barbican-<namespace>` path, which only exists once `setup-database-tenant.sh` has onboarded the tenant, or the non-engine-issued username it found in the target Secret |
 | provisioning the dedicated OpenBao ensemble fails | False | `BarbicanOpenBaoError` | returns the error |
@@ -3181,10 +3212,10 @@ waits for the ovn-operator.
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_neutron.go`, `reconcile_service_messaging.go`, `reconcile_neutron_dbcredentials.go` |
+| File | `reconcile_neutron.go`, `reconcile_service_messaging.go`, `reconcile_neutron_dbcredentials.go`, `reconcile_error_tracking.go` |
 | Condition | `NeutronReady` |
 | Gate | `KeystoneReady == True` (Neutron validates every token against the Keystone child), `OVNReady == True` (the ML2/OVN mechanism driver writes every network into the referenced central's Northbound database) **and** the `AccountReady` of the `KeystoneService` registration it projects (of **both** registrations while `spec.services.nova` is set; see [Built-in service registrations](#built-in-service-registrations)) |
-| Projects / Owns | one `Neutron` child named `{controlplane.Name}-neutron` (`neutronNameSuffix`) in `cp.NeutronNamespace()`; the bus delivery beside it, a `{controlplane.Name}-neutron-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-neutron-messaging-ca` Secret (key `ca.crt`), both written on the client that namespace resolves to and claimed by a controller owner reference at home or by the ownership labels in a service namespace or on a target cluster; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `neutron-db-creds`, an mTLS client Certificate `{controlplane.Name}-neutron-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/neutron-{neutron-namespace}` (auth role `neutron-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-neutron-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/neutron/{neutron-namespace}/{controlplane.Name}/db` (properties `username`, `password`). Only when `spec.services.neutron` is set |
+| Projects / Owns | one `Neutron` child named `{controlplane.Name}-neutron` (`neutronNameSuffix`) in `cp.NeutronNamespace()`; the bus delivery beside it, a `{controlplane.Name}-neutron-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-neutron-messaging-ca` Secret (key `ca.crt`), both written on the client that namespace resolves to and claimed by a controller owner reference at home or by the ownership labels in a service namespace or on a target cluster; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `neutron-db-creds`, an mTLS client Certificate `{controlplane.Name}-neutron-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/neutron-{neutron-namespace}` (auth role `neutron-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-neutron-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/neutron/{neutron-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Neutron runs outside the ControlPlane's namespace, a `{controlplane.Name}-neutron-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.neutron` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady` or `OVNReady`; `infraRequeueAfter` = **15s** while the bus material has not landed, while the namespace's cluster does not resolve, and while the child is not Ready; `korcRequeueAfter` = **10s** while the `neutron` service account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while the Dynamic DB credential has not landed |
 
 `reconcileNeutron` gates in order: `KeystoneReady`, `OVNReady`, the shared message
@@ -3289,6 +3320,11 @@ the same backing services:
   `services.neutron.extraConfig` (the per-service value winning key by key),
   assigned unconditionally so clearing the ControlPlane block reverts the child
   instead of pinning the last projected value.
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.neutron.errorTracking`, and the child's `spec.errorTracking`
+  gets the result on every pass. The DSN copy for a Neutron outside the
+  ControlPlane's namespace, the wait for the Secret and the removal of the copy
+  work as in [reconcileKeystone](#reconcilekeystone).
 - **Gateway / Replicas / SecretStoreRef / Region:** `gateway` is a DeepCopy of
   `spec.services.neutron.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.neutron` projects onto `spec.deployment`,
@@ -3329,10 +3365,12 @@ ownership labels and applied unowned, and the finalizer sweeps it by those label
 | `spec.services.neutron` unset | True | `NeutronNotManaged` | staged adoption; a previously-projected child is preserved unless `c5c3.io/allow-neutron-deletion: "true"` is set, but its dynamic DB-credential generator, ServiceAccount, and client Certificate are torn down either way |
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Neutron CR is projected while Keystone is unready |
 | `OVNReady` not True | False | `WaitingForOVN` | requeue 5s; a Neutron pointed at a central whose databases do not serve cannot program a single network |
+| the DSN Secret of a Neutron outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Neutron CR is created or changed, and an earlier copy stays |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `NeutronErrorTrackingError` | returns the error |
 | the shared bus has not delivered its transport URL yet | False | `WaitingForMessagingCredentials` | requeue 15s; nothing is written, so the child never sees a partial URL |
 | the messaging CA bundle Secret is absent or carries no data under its key | False | `WaitingForMessagingCABundle` | requeue 15s; an empty key is the ordinary transient of a two-step create-then-populate flow, so it waits rather than mirroring an empty trust anchor |
 | resolving the URL, writing either messaging Secret, or reaping the stale CA mirror after the child stopped naming it fails | False | `NeutronMessagingError` | returns the error |
-| the cluster the Neutron namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the bus delivery, 10s from the DB credential |
+| the cluster the Neutron namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the error tracking copy and the bus delivery, 10s from the DB credential |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Neutron child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
 | the registration child carries foreign spec fields | False | `ServiceRegistrationFieldsReclaimed` | they are reset and the pass halts; requeue 10s |
@@ -3347,10 +3385,10 @@ ownership labels and applied unowned, and the finalizer sweeps it by those label
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_cinder.go`, `reconcile_service_messaging.go`, `reconcile_cinder_dbcredentials.go` |
+| File | `reconcile_cinder.go`, `reconcile_service_messaging.go`, `reconcile_cinder_dbcredentials.go`, `reconcile_error_tracking.go` |
 | Condition | `CinderReady` |
 | Gate | `KeystoneReady == True` (Cinder validates every token against the Keystone child) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)). There is no OVN gate, and neither Glance nor Barbican gates the pass |
-| Projects / Owns | one `Cinder` child named `{controlplane.Name}-cinder` (`cinderNameSuffix`) in `cp.CinderNamespace()`; one `CinderBackend` satellite per `services.cinder.backends` entry, named after the entry itself, and one `CinderBackupBackend` named after `services.cinder.backupBackend`; the bus delivery beside the child, a `{controlplane.Name}-cinder-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-cinder-messaging-ca` Secret (key `ca.crt`); the `{controlplane.Name}-cinder` `KeystoneService` registration; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `cinder-db-creds`, an mTLS client Certificate `{controlplane.Name}-cinder-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/cinder-{cinder-namespace}` (auth role `cinder-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-cinder-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/cinder/{cinder-namespace}/{controlplane.Name}/db` (properties `username`, `password`). Only when `spec.services.cinder` is set |
+| Projects / Owns | one `Cinder` child named `{controlplane.Name}-cinder` (`cinderNameSuffix`) in `cp.CinderNamespace()`; one `CinderBackend` satellite per `services.cinder.backends` entry, named after the entry itself, and one `CinderBackupBackend` named after `services.cinder.backupBackend`; the bus delivery beside the child, a `{controlplane.Name}-cinder-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-cinder-messaging-ca` Secret (key `ca.crt`); the `{controlplane.Name}-cinder` `KeystoneService` registration; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `cinder-db-creds`, an mTLS client Certificate `{controlplane.Name}-cinder-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/cinder-{cinder-namespace}` (auth role `cinder-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-cinder-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/cinder/{cinder-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Cinder runs outside the ControlPlane's namespace, a `{controlplane.Name}-cinder-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.cinder` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady`; `infraRequeueAfter` = **15s** while the bus material or the handed remote bus URL has not landed, while the backing services or the bus do not resolve, and while the child is not Ready; `korcRequeueAfter` = **10s** while the `cinder` service account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while the Dynamic DB credential has not landed |
 
 `reconcileCinder` runs in a fixed order: the not-managed branch first, then a
@@ -3447,6 +3485,11 @@ services:
   and stays nil until both are there. Neither sibling **gates** the pass: a
   Cinder with an empty `glanceEndpoint` and no `keyManager` runs, and the pass
   that follows a sibling block being declared re-renders the child with it.
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.cinder.errorTracking`, and the child's `spec.errorTracking`
+  gets the result on every pass. The DSN copy for a Cinder outside the
+  ControlPlane's namespace, the wait for the Secret and the removal of the copy
+  work as in [reconcileKeystone](#reconcilekeystone).
 - **Gateway / Replicas / SecretStoreRef / Region:** `gateway` is a DeepCopy of
   `spec.services.cinder.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.cinder` projects onto `spec.api.deployment` (replicas
@@ -3490,10 +3533,12 @@ unowned, and the finalizer sweeps it by those labels.
 | --- | --- | --- | --- |
 | `spec.services.cinder` unset | True | `CinderNotManaged` | staged adoption; a previously-projected child and its satellites are preserved unless `c5c3.io/allow-cinder-deletion: "true"` is set, but the dynamic DB-credential generator, ServiceAccount, and client Certificate are torn down either way |
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Cinder CR is projected while Keystone is unready |
+| the DSN Secret of a Cinder outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Cinder CR is created or changed, and an earlier copy stays |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `CinderErrorTrackingError` | returns the error |
 | the shared bus has not delivered its transport URL yet | False | `WaitingForMessagingCredentials` | requeue 15s; nothing is written, so the child never sees a partial URL |
 | the messaging CA bundle Secret is absent or carries no data under its key | False | `WaitingForMessagingCABundle` | requeue 15s; an empty key is the ordinary transient of a two-step create-then-populate flow, so it waits rather than mirroring an empty trust anchor |
 | resolving the URL, writing either messaging Secret, or reaping the stale CA mirror after the child stopped naming it fails | False | `CinderMessagingError` | returns the error |
-| the cluster the Cinder namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the bus delivery, 10s from the registration mirror and the DB credential |
+| the cluster the Cinder namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the error tracking copy and the bus delivery, 10s from the registration mirror and the DB credential |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Cinder child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
 | the registration child carries foreign spec fields | False | `ServiceRegistrationFieldsReclaimed` | they are reset and the pass halts; requeue 10s |
@@ -3511,10 +3556,10 @@ unowned, and the finalizer sweeps it by those labels.
 
 | Aspect | Value |
 | --- | --- |
-| File | `reconcile_nova.go`, `reconcile_service_messaging.go`, `reconcile_nova_dbcredentials.go`, `reconcile_nova_metadata_secret.go`, `reconcile_nova_remote_compute.go`, `reconcile_nova_hypervisor_operator.go`, `reconcile_nova_metadata_agent.go` |
+| File | `reconcile_nova.go`, `reconcile_service_messaging.go`, `reconcile_nova_dbcredentials.go`, `reconcile_nova_metadata_secret.go`, `reconcile_nova_remote_compute.go`, `reconcile_nova_hypervisor_operator.go`, `reconcile_nova_metadata_agent.go`, `reconcile_error_tracking.go` |
 | Condition | `NovaReady` |
 | Gate | `KeystoneReady == True` (Nova validates every token against the Keystone child), `PlacementReady == True` (the conductor claims every instance's resources in Placement before it boots) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)). Neutron and Glance are required at admission but gate nothing here, and Cinder and Barbican are optional siblings |
-| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the handed external bus URL, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane. Only when `spec.services.nova` is set |
+| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the handed external bus URL, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane; beside the child, only while error tracking is on and Nova runs outside the ControlPlane's namespace, a `{controlplane.Name}-nova-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.nova` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady` or `PlacementReady`; `infraRequeueAfter` = **15s** while the bus material, the handed remote bus URL or the handed endpoint CA bundle is not there, while the backing services or the bus do not resolve, while a compute-config mirror cannot be served, while the child is not Ready, while the hypervisor operator's password has not landed or a target does not resolve, and while the compute contract carries no metadata shared secret for an agent's copy or an agent's cluster does not resolve; `korcRequeueAfter` = **10s** while the `nova` or the hypervisor operator's account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while either Dynamic DB credential has not landed |
 
 `reconcileNova` runs in a fixed order: the not-managed branch first, then a
@@ -3659,6 +3704,11 @@ services:
   the child's `spec.dbArchive` (the two types share one field layout), so the
   child never aliases `cp.Spec`. A nil block projects nil, which the nova
   operator resolves exactly like an empty one.
+- **Error tracking:** `EffectiveErrorTracking` merges `spec.errorTracking` with
+  `spec.services.nova.errorTracking`, and the child's `spec.errorTracking` gets
+  the result on every pass. The DSN copy for a Nova outside the ControlPlane's
+  namespace, the wait for the Secret and the removal of the copy work as in
+  [reconcileKeystone](#reconcilekeystone).
 - **Gateway / Replicas / SecretStoreRef / Region:** `gateway` is a DeepCopy of
   `spec.services.nova.gateway` (a nil source clears it, tearing the HTTPRoute
   down); `spec.sizing.nova` projects onto `spec.api.deployment` (replicas
@@ -3809,6 +3859,8 @@ unowned, and the finalizer sweeps it by those labels.
 | `spec.services.nova` unset | True | `NovaNotManaged` | staged adoption; a previously-projected child is preserved unless `c5c3.io/allow-nova-deletion: "true"` is set, but both dynamic DB-credential generators, their ServiceAccounts, and their client Certificates are torn down either way |
 | `KeystoneReady` not True | False | `WaitingForKeystone` | requeue 5s; no Nova CR is projected while Keystone is unready |
 | `PlacementReady` not True | False | `WaitingForPlacement` | requeue 5s; a compute service ahead of its placement service accepts boot requests it cannot serve. The gate reads the condition, so a plane that manages no placement service passes it on the not-managed reason |
+| the DSN Secret of a Nova outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Nova CR is created or changed, and an earlier copy stays |
+| reading the DSN Secret, or writing or deleting its copy, fails | False | `NovaErrorTrackingError` | returns the error |
 | the shared bus has not delivered its transport URL yet | False | `WaitingForMessagingCredentials` | requeue 15s; nothing is written, so the child never sees a partial URL |
 | the messaging CA bundle Secret is absent or carries no data under its key | False | `WaitingForMessagingCABundle` | requeue 15s |
 | resolving the URL, writing either messaging Secret, or reaping the stale CA mirror after the child stopped naming it fails | False | `NovaMessagingError` | returns the error |
@@ -3816,7 +3868,7 @@ unowned, and the finalizer sweeps it by those labels.
 | the handed URL is not a `rabbit://` URL, or writing or reaping `{controlplane.Name}-nova-remote-messaging` fails | False | `NovaRemoteMessagingError` | returns the error, which names the scheme and never the URL |
 | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty | False | `WaitingForRemoteEndpointCA` | requeue 15s; the message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:` and no Nova child is written this pass |
 | reading the handed bundle fails otherwise, or writing or reaping `{controlplane.Name}-nova-remote-endpoint-ca` fails | False | `NovaRemoteEndpointCAError` | returns the error |
-| the cluster the Nova namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the bus delivery, the metadata secret and the compute-config mirror, 10s from the registration mirror and the DB credentials |
+| the cluster the Nova namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the error tracking copy, the bus delivery, the metadata secret and the compute-config mirror, 10s from the registration mirror and the DB credentials |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Nova child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
 | the registration child carries foreign spec fields | False | `ServiceRegistrationFieldsReclaimed` | they are reset and the pass halts; requeue 10s |
@@ -5610,7 +5662,7 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_dbcredentials_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_adminpassword_test.go` | Managed ExternalSecret projection (name/store/data/owner-ref), brownfield no-op `Ready=True`, not-ready requeue + condition contract, distinct per-CP remote key/secret name |
 | `reconcile_keystone_test.go` | Keystone projection, infra gate, image/rotation/policy/error-tracking projection, condition contract, `ObservedGeneration` |
-| `reconcile_error_tracking_test.go` | The DSN delivery: no read without a setting, the user's Secret for a co-located Keystone, the copy in a service namespace and on a target, a changed DSN, the wait for a missing Secret or key, the read and write errors, a foreign Secret of the copy's name, and the reap |
+| `reconcile_error_tracking_test.go` | The DSN delivery: no read without a setting, the user's Secret for a co-located service, the copy in a service namespace and on a target, a changed DSN, the wait for a missing Secret or key, the read and write errors, a foreign Secret of the copy's name, and the reap. The copy, the waits and the failures run for the target of every service, and `testServiceErrorTracking` holds the cases `TestReconcile<Service>_ErrorTracking` runs against each service reconciler |
 | `reconcile_adoption_test.go` | `reconcileAdoption`: `NotAdopting` and the artifact cleanup, the attach inputs, both attach-check Jobs and their rerun key, the failed-Job retry, `AttachValidated`, the Managed-mode waits, the stop check, the admin password takeover and its recovery from a lost status |
 | `reconcile_adoption_placement_test.go` | The [adoption site](#where-the-adoption-runs) in a service namespace and on a target cluster: the recorded placement before the first object, the namespace under both lifecycles, the attach inputs and the two copies of the admin password, a foreign Secret or Job, the marks of every object, an unresolved cluster, the stop check and the takeover there, a lost record, and the release of a placement that left the spec |
 | `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a running catch-up ended at `Hold`, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
