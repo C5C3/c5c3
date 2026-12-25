@@ -228,6 +228,8 @@ func (w *NovaComputeWebhook) validate(nc *NovaCompute, extra field.ErrorList) er
 
 	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, nc.Spec.ExtraConfig, nil, NovaComputeOwnedConfigKeys)...)
 
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), nc.Spec.ErrorTracking)...)
+
 	allErrs = append(allErrs, extra...)
 
 	if len(allErrs) > 0 {

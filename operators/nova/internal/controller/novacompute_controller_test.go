@@ -238,6 +238,39 @@ func TestNovaComputeReconcile_MissingBundleLeavesTheDaemonSet(t *testing.T) {
 	g.Expect(after.Spec).To(Equal(before.Spec))
 }
 
+// TestNovaComputeReconcile_ErrorTrackingDSNWaitKeepsTheDaemonSet pins the whole
+// pass while the DSN Secret is missing: a new pool gets no DaemonSet, and the
+// pods of a running one keep the DaemonSet the last good pass applied.
+func TestNovaComputeReconcile_ErrorTrackingDSNWaitKeepsTheDaemonSet(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	api := computeapitest.New()
+	api.AddService(testNodeName, "enabled", "up")
+	cr := trackedNovaCompute()
+	cr.Finalizers = []string{novaComputeDrainFinalizer}
+	r := newNovaComputeTestReconciler(api, append(controlPlaneObjects(), cr, selectedNode(testNodeName))...)
+	expectWait := func() {
+		t.Helper()
+		g.Expect(reconcilePool(t, r).RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+		cond := novaComputeCondition(getPool(t, r), conditionTypeConfigReady)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal("WaitingForErrorTrackingDSN"))
+	}
+
+	expectWait()
+	g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty())
+
+	secret := errorTrackingSecret("dsn", errorTrackingDSN)
+	g.Expect(r.Create(ctx, secret)).To(Succeed())
+	reconcilePool(t, r)
+	before := testutil.WorkloadVersions(t, r.Client)
+	g.Expect(before).To(HaveKey("DaemonSet/" + novaComputeDaemonSetKey.Name))
+
+	g.Expect(r.Delete(ctx, secret)).To(Succeed())
+	expectWait()
+	g.Expect(testutil.WorkloadVersions(t, r.Client)).To(Equal(before))
+}
+
 // TestNovaComputeReconcile_ProgressingDaemonSetStillDrains pins that a rollout
 // one node never finishes, the NotReady hypervisor being taken out of the pool,
 // does not hold up the drain: the Aggregates and Services steps still run.

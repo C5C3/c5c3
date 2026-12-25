@@ -24,6 +24,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -307,8 +308,9 @@ func effectiveNovaComputeResources(cr *novav1alpha1.NovaCompute) corev1.Resource
 // buildNovaComputeDaemonSet builds the pool's DaemonSet: the init container that
 // creates instances_path on the node, the one that seeds the node's compute_id,
 // the gate that waits for the node's chassis, and nova-compute. All four
-// containers take effectiveNovaComputeResources(cr) and mount trust, the bundle of
-// the compute contract, while the contract carries one.
+// containers take effectiveNovaComputeResources(cr) and the variables of
+// spec.errorTracking, and mount trust, the bundle of the compute contract, while
+// the contract carries one.
 //
 // There is no probe. Nova's own view of the service (up or down) is what the
 // Services step reports, and a liveness probe that restarted nova-compute
@@ -327,6 +329,7 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		Image:           ref,
 		ImagePullPolicy: pullPolicy,
 		Command:         createInstancesDirCommand(novaInstancesPath),
+		Env:             errortracking.EnvVars(cr.Spec.ErrorTracking),
 		SecurityContext: createInstancesDirSecurityContext(),
 		Resources:       resources,
 		// No Bidirectional propagation here: mkdir creates no mount below
@@ -340,13 +343,13 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		Image:           ref,
 		ImagePullPolicy: pullPolicy,
 		Command:         []string{"python3", "-c", seedComputeIDScript},
-		Env: []corev1.EnvVar{
+		Env: append([]corev1.EnvVar{
 			{Name: "STATE_PATH", Value: novaStatePath},
 			{Name: "HYPERVISOR_UUID_NAMESPACE", Value: hypervisorUUIDNamespace},
 			{Name: "NODE_NAME", ValueFrom: &corev1.EnvVarSource{
 				FieldRef: &corev1.ObjectFieldSelector{FieldPath: "spec.nodeName"},
 			}},
-		},
+		}, errortracking.EnvVars(cr.Spec.ErrorTracking)...),
 		// The same file access as create-instances-dir: the state directory may
 		// belong to another user.
 		SecurityContext: createInstancesDirSecurityContext(),
@@ -359,7 +362,8 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		Image:           ref,
 		ImagePullPolicy: pullPolicy,
 		Command:         []string{"python3", "-c", waitForChassisScript},
-		Env:             []corev1.EnvVar{{Name: "OVSDB_SOCKET", Value: ovsDBSocket}},
+		Env: append([]corev1.EnvVar{{Name: "OVSDB_SOCKET", Value: ovsDBSocket}},
+			errortracking.EnvVars(cr.Spec.ErrorTracking)...),
 		SecurityContext: deployment.RestrictedSecurityContext(),
 		Resources:       resources,
 		VolumeMounts: []corev1.VolumeMount{
@@ -382,7 +386,7 @@ func buildNovaComputeDaemonSet(cr *novav1alpha1.NovaCompute, image commonv1.Imag
 		// full capability set.
 		SecurityContext: novaComputeSecurityContext(),
 		Resources:       resources,
-		Env:             novaComputeEnv(secretName),
+		Env:             append(novaComputeEnv(secretName), errortracking.EnvVars(cr.Spec.ErrorTracking)...),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: computeContractVolume, MountPath: computeConfigMountPath, ReadOnly: true},
 			{Name: poolConfigVolume, MountPath: poolConfigMountPath, ReadOnly: true},

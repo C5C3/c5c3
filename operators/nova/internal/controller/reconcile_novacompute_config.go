@@ -25,7 +25,9 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -65,20 +67,23 @@ const runOVSDir = "/run/openvswitch"
 const ovsDBSocket = runOVSDir + "/db.sock"
 
 // novaComputeConfigHashAnnotation carries a hash of the compute contract, and of
-// the pool's own endpoint CA bundle while it names one, on the pod template. A
-// rotated password, bus URL or bundle therefore rolls the pods.
+// the pool's own endpoint CA bundle and error tracking DSN while it names them,
+// on the pod template. A rotated password, bus URL, bundle or DSN therefore rolls
+// the pods.
 const novaComputeConfigHashAnnotation = "nova.openstack.c5c3.io/compute-config-hash"
 
 // reconcileNovaComputeConfig renders the pool's compute-pool.conf into an
 // immutable ConfigMap on the children cluster, hashes the compute contract the
-// pods mount beside it, together with the pool's own endpoint CA bundle while it
-// names one, notes the trust bundle the contract carries, and sets ConfigReady.
+// pods mount beside it, together with the pool's own endpoint CA bundle and
+// error tracking DSN while it names them, notes the trust bundle the contract
+// carries, and sets ConfigReady.
 //
 // The contract Secret is read in the CR's namespace on the children cluster:
 // the Nova publishes it there when the pool runs beside it, and the ControlPlane
-// mirrors it there for a pool on a compute cluster. The Secret
-// spec.endpointCABundleSecretRef names is read beside it. While either is
-// missing or incomplete, the DaemonSet stays as the last good pass left it.
+// mirrors it there for a pool on a compute cluster. The Secrets
+// spec.endpointCABundleSecretRef and spec.errorTracking.dsnSecretRef name are
+// read beside it. While one of them is missing or incomplete, the DaemonSet
+// stays as the last good pass left it.
 func (r *NovaComputeReconciler) reconcileNovaComputeConfig(ctx context.Context, children client.Client,
 	cr *novav1alpha1.NovaCompute, pass *novaComputePass,
 ) (ctrl.Result, error) {
@@ -138,6 +143,23 @@ func (r *NovaComputeReconciler) reconcileNovaComputeConfig(ctx context.Context, 
 		configHash = hex.EncodeToString(sum[:])
 	}
 
+	dsnHash, err := errortracking.DSNHash(ctx, children, cr.Namespace, cr.Spec.ErrorTracking)
+	if err != nil {
+		if secrets.IsMissingSecretOrKey(err) {
+			return waitOnComputeConfig(cr, errortracking.ReasonWaitingForDSN, fmt.Sprintf(
+				"error tracking DSN Secret %s with key %q not found in namespace %s on %s",
+				cr.Spec.ErrorTracking.DSNSecretRef.Name, errortracking.DSNSecretKey(cr.Spec.ErrorTracking),
+				cr.Namespace, clusterDescription(cr)))
+		}
+		novaComputeSkeleton.MarkFailed(cr, conditionTypeConfigReady, conditionReasonConfigError, err)
+		return ctrl.Result{}, err
+	}
+	if dsnHash != "" {
+		// As with the bundle, a pool without the block keeps its hash.
+		sum := sha256.Sum256([]byte(configHash + "\n" + dsnHash))
+		configHash = hex.EncodeToString(sum[:])
+	}
+
 	merged := config.MergeDefaults(cr.Spec.ExtraConfig, novaComputePoolDefaults(cr))
 	baseName := cr.Name + "-config"
 	configMapName, err := config.CreateImmutableConfigMap(ctx, children, r.Scheme, cr, baseName, cr.Namespace,
@@ -188,8 +210,8 @@ func (r *NovaComputeReconciler) reconcileNovaComputeConfig(ctx context.Context, 
 	return ctrl.Result{}, nil
 }
 
-// waitOnComputeConfig sets ConfigReady False for a wait on the contract or on
-// the endpoint CA bundle, and requeues.
+// waitOnComputeConfig sets ConfigReady False for a wait on the contract, on the
+// endpoint CA bundle or on the error tracking DSN, and requeues.
 func waitOnComputeConfig(cr *novav1alpha1.NovaCompute, reason, message string) (ctrl.Result, error) {
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
 		Type:               conditionTypeConfigReady,

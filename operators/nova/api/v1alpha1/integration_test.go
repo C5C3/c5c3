@@ -1166,3 +1166,19 @@ func TestIntegration_CRD_ErrorTrackingSchema(t *testing.T) {
 			return obj.Spec.ErrorTracking, err
 		})
 }
+
+// TestIntegration_CRD_NovaComputeErrorTrackingSchema pins the markers of spec.errorTracking on the
+// NovaCompute CRD against an envtest API server with NO validating webhook
+// installed, and with them the messages the invalid-novacompute-cr fixtures 20 to 22
+// expect.
+func TestIntegration_CRD_NovaComputeErrorTrackingSchema(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+	commontestutil.AssertErrorTrackingSchema(t, "nova",
+		func(t *testing.T, name string, spec *commonv1.ErrorTrackingSpec) (*commonv1.ErrorTrackingSpec, error) {
+			obj := integrationNovaCompute(name, newNamespace(t, ctx, c, "errortracking-"))
+			obj.Spec.ErrorTracking = spec
+			err := c.Create(ctx, obj)
+			return obj.Spec.ErrorTracking, err
+		})
+}

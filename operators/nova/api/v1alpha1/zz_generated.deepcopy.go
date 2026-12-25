@@ -303,6 +303,11 @@ func (in *NovaComputeSpec) DeepCopyInto(out *NovaComputeSpec) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.TargetClusterRef != nil {
 		in, out := &in.TargetClusterRef, &out.TargetClusterRef
 		*out = new(types.TargetClusterRefSpec)

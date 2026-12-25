@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# spec.errorTracking.environment prod/eu. Sentry admits no slash in an
+# environment. The Pattern marker on ErrorTrackingSpec.Environment answers
+# before the validating webhook with "should match".
+apiVersion: nova.openstack.c5c3.io/v1alpha1
+kind: NovaCompute
+metadata:
+  name: pool
+spec:
+  novaRef:
+    name: nova
+  nodeSelector:
+    openstack.c5c3.io/nova-compute-pool: a
+  errorTracking:
+    dsnSecretRef:
+      name: novacompute-sentry
+    environment: prod/eu

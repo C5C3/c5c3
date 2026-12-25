@@ -82,10 +82,9 @@ func testScheme() *runtime.Scheme {
 }
 
 // novaFakeClientBuilder returns a fake client builder with the package scheme,
-// the status subresource both reconcilers write, the Secret-name, novaRef and
-// endpoint CA field indexes the watch mappers and the NovaCompute steps resolve
-// against, and the spec.nodeName pod index the API server provides as a field
-// selector.
+// the status subresource both reconcilers write, the Secret-name and novaRef
+// field indexes the watch mappers and the NovaCompute steps resolve against, and
+// the spec.nodeName pod index the API server provides as a field selector.
 func novaFakeClientBuilder(objs ...client.Object) *fake.ClientBuilder {
 	return fake.NewClientBuilder().
 		WithScheme(testScheme()).
@@ -93,7 +92,7 @@ func novaFakeClientBuilder(objs ...client.Object) *fake.ClientBuilder {
 		WithStatusSubresource(&novav1alpha1.Nova{}, &novav1alpha1.NovaCompute{}).
 		WithIndex(&novav1alpha1.Nova{}, NovaSecretNameIndexKey, novaSecretNameExtractor).
 		WithIndex(&novav1alpha1.NovaCompute{}, NovaComputeNovaRefIndexKey, novaComputeNovaRefExtractor).
-		WithIndex(&novav1alpha1.NovaCompute{}, NovaComputeEndpointCAIndexKey, novaComputeEndpointCAExtractor).
+		WithIndex(&novav1alpha1.NovaCompute{}, NovaComputeSecretNameIndexKey, novaComputeSecretNameExtractor).
 		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string {
 			return []string{obj.(*corev1.Pod).Spec.NodeName}
 		})

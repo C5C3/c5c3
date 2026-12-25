@@ -1,0 +1,85 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: nova.openstack.c5c3.io/v1alpha1
+kind: NovaCompute
+metadata:
+  name: pool
+spec:
+  novaRef:
+    name: nova
+  nodeSelector:
+    openstack.c5c3.io/nova-compute-pool: a
+  errorTracking:
+    dsnSecretRef:
+      name: novacompute-sentry
+    ignoreLoggers:
+    - nova.probe1
+    - nova.probe2
+    - nova.probe3
+    - nova.probe4
+    - nova.probe5
+    - nova.probe6
+    - nova.probe7
+    - nova.probe8
+    - nova.probe9
+    - nova.probe10
+    - nova.probe11
+    - nova.probe12
+    - nova.probe13
+    - nova.probe14
+    - nova.probe15
+    - nova.probe16
+    - nova.probe17
+    - nova.probe18
+    - nova.probe19
+    - nova.probe20
+    - nova.probe21
+    - nova.probe22
+    - nova.probe23
+    - nova.probe24
+    - nova.probe25
+    - nova.probe26
+    - nova.probe27
+    - nova.probe28
+    - nova.probe29
+    - nova.probe30
+    - nova.probe31
+    - nova.probe32
+    - nova.probe33
+    - nova.probe34
+    - nova.probe35
+    - nova.probe36
+    - nova.probe37
+    - nova.probe38
+    - nova.probe39
+    - nova.probe40
+    - nova.probe41
+    - nova.probe42
+    - nova.probe43
+    - nova.probe44
+    - nova.probe45
+    - nova.probe46
+    - nova.probe47
+    - nova.probe48
+    - nova.probe49
+    - nova.probe50
+    - nova.probe51
+    - nova.probe52
+    - nova.probe53
+    - nova.probe54
+    - nova.probe55
+    - nova.probe56
+    - nova.probe57
+    - nova.probe58
+    - nova.probe59
+    - nova.probe60
+    - nova.probe61
+    - nova.probe62
+    - nova.probe63
+    - nova.probe64
+    - nova.probe65

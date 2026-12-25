@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# An entry of spec.errorTracking.ignoreLoggers with a comma. The operator joins
+# the entries with commas in one environment variable, so this one would become
+# two. The Pattern marker on the items of ErrorTrackingSpec.IgnoreLoggers
+# answers before the validating webhook with "should match".
+apiVersion: nova.openstack.c5c3.io/v1alpha1
+kind: NovaCompute
+metadata:
+  name: pool
+spec:
+  novaRef:
+    name: nova
+  nodeSelector:
+    openstack.c5c3.io/nova-compute-pool: a
+  errorTracking:
+    dsnSecretRef:
+      name: novacompute-sentry
+    ignoreLoggers:
+    - nova,oslo

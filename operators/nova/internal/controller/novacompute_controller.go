@@ -52,10 +52,11 @@ const novaComputeDrainFinalizer = "nova.openstack.c5c3.io/compute-drain"
 // watch legs, the conflict rules and the aggregate set all resolve through it.
 const NovaComputeNovaRefIndexKey = "spec.novaRef.name"
 
-// NovaComputeEndpointCAIndexKey is the field-indexer key under which NovaCompute
-// CRs are indexed by the Secret their endpoint CA bundle is read from. The
-// Secret watch leg resolves through it.
-const NovaComputeEndpointCAIndexKey = "spec.endpointCABundleSecretRef.name"
+// NovaComputeSecretNameIndexKey is the field-indexer key under which NovaCompute
+// CRs are indexed by the Secrets their endpoint CA bundle and their error
+// tracking DSN are read from. The Secret watch leg resolves through it.
+// #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
+const NovaComputeSecretNameIndexKey = "spec.secretRefs.name"
 
 // The step names of the NovaCompute pipeline. Each is the sub_reconciler metric
 // label (see subReconcilerConditionTypes), and teardownSteps picks the steps a
@@ -154,15 +155,22 @@ func novaComputeNovaRefExtractor(obj client.Object) []string {
 	return []string{cr.Spec.NovaRef.Name}
 }
 
-// novaComputeEndpointCAExtractor is the IndexerFunc registered under
-// NovaComputeEndpointCAIndexKey. A pool without the reference indexes
-// under no name.
-func novaComputeEndpointCAExtractor(obj client.Object) []string {
+// novaComputeSecretNameExtractor is the IndexerFunc registered under
+// NovaComputeSecretNameIndexKey. A pool without either reference indexes under
+// no name.
+func novaComputeSecretNameExtractor(obj client.Object) []string {
 	cr, ok := obj.(*novav1alpha1.NovaCompute)
-	if !ok || cr.Spec.EndpointCABundleSecretRef == nil || cr.Spec.EndpointCABundleSecretRef.Name == "" {
+	if !ok {
 		return nil
 	}
-	return []string{cr.Spec.EndpointCABundleSecretRef.Name}
+	var names []string
+	if ref := cr.Spec.EndpointCABundleSecretRef; ref != nil && ref.Name != "" {
+		names = append(names, ref.Name)
+	}
+	if et := cr.Spec.ErrorTracking; et != nil && et.DSNSecretRef.Name != "" {
+		names = append(names, et.DSNSecretRef.Name)
+	}
+	return names
 }
 
 // NovaComputeReconciler reconciles a NovaCompute: it runs nova-compute on the
