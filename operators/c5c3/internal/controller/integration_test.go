@@ -3791,6 +3791,55 @@ func TestIntegration_SuspendedControlPlaneStopsProjection(t *testing.T) {
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
 }
 
+// TestIntegration_ControlPlaneStatusWriteStartsNoPass pins that the harness
+// filters the ControlPlane's own status writes as production does. Without the
+// filter, the status write of a pass starts the next pass, and a missing requeue
+// or watch shows only in a cluster.
+//
+// The fixture is a suspended ControlPlane. Its pass ends in the suspend gate,
+// before the finalizer and the pipeline, so it has no child and no timer, and
+// only an event on the CR itself starts another pass. The gate writes a missing
+// Suspended condition back, so the return of the condition shows a pass.
+func TestIntegration_ControlPlaneStatusWriteStartsNoPass(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupControlPlaneEnvTest(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-status-write-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create test namespace")
+	cp := integrationMinimalControlPlane("cp", ns.Name)
+	cp.Spec.Suspend = true
+	g.Expect(c.Create(ctx, cp)).To(Succeed(), "create suspended ControlPlane CR")
+	cpKey := types.NamespacedName{Name: cp.Name, Namespace: ns.Name}
+	waitForControlPlaneCondition(t, ctx, c, cpKey, commonreconcile.ConditionTypeSuspended,
+		metav1.ConditionTrue, itEventuallyTimeout)
+
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		live := &c5c3v1alpha1.ControlPlane{}
+		if err := c.Get(ctx, cpKey, live); err != nil {
+			return err
+		}
+		meta.RemoveStatusCondition(&live.Status.Conditions, commonreconcile.ConditionTypeSuspended)
+		return c.Status().Update(ctx, live)
+	})).To(Succeed(), "remove the Suspended condition with a status-only write")
+
+	g.Consistently(func(g Gomega) {
+		live := &c5c3v1alpha1.ControlPlane{}
+		g.Expect(c.Get(ctx, cpKey, live)).To(Succeed())
+		g.Expect(meta.FindStatusCondition(live.Status.Conditions, commonreconcile.ConditionTypeSuspended)).
+			To(BeNil(), "a pass writes the condition back")
+	}, 5*time.Second, itPollInterval).Should(Succeed(), "a status-only write must start no pass")
+
+	// An update the predicate admits starts a pass, so the check above cannot hold
+	// on a controller that does not run.
+	g.Expect(updateTakeoverControlPlane(ctx, c, cpKey, func(live *c5c3v1alpha1.ControlPlane) {
+		metav1.SetMetaDataAnnotation(&live.ObjectMeta, "test.c5c3.io/wake", "1")
+	})).To(Succeed(), "annotate the ControlPlane")
+	waitForControlPlaneCondition(t, ctx, c, cpKey, commonreconcile.ConditionTypeSuspended,
+		metav1.ConditionTrue, itEventuallyTimeout)
+}
+
 // TestIntegration_ServiceReadyGoesStaleOnSpecEditThenRecovers pins, through the
 // ControlPlane's own reconcile loop, that a projected service is ready only for
 // the spec it was last projected with (#1809). A ControlPlane spec edit moves the
