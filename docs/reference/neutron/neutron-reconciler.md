@@ -64,7 +64,7 @@ describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the External Secrets store the CR selects, then the database and service-user credential Secrets and, while `spec.nova` is set, the Nova notifier Secret, and digests the passwords the pods read from their environment; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the External Secrets store the CR selects, then the database and service-user credential Secrets and, while `spec.nova` is set, the Nova notifier Secret, and with [`spec.errorTracking`](#error-tracking) the DSN Secret, and digests the passwords the pods read from their environment; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Materialises the pymysql DSN into the derived `{name}-db-connection` Secret and digests it. Reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Materialises the `rabbit://` URL into `{name}-transport-url`, digests it, and returns the broker port the network policy opens. Reports through `SecretsReady` | `SecretsReady` |
 | OVNEndpoints | Resolves the Northbound and Southbound addresses off the `OVNCentral` named by `spec.ovn.centralRef` | `OVNEndpointsReady` |
@@ -158,7 +158,7 @@ aggregates twelve, a `NeutronMetadataAgent` four.
 
 | Type | Kind | True reasons | False reasons |
 | --- | --- | --- | --- |
-| `SecretsReady` | `Neutron` | `SecretsAvailable` | `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForNovaNotifierCredentials`, `WaitingForMessagingCredentials`, `ConfigError`, `TargetClusterUnavailable`, `WaitingForTrustBundle` |
+| `SecretsReady` | `Neutron` | `SecretsAvailable` | `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForNovaNotifierCredentials`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `ConfigError`, `TargetClusterUnavailable`, `WaitingForTrustBundle` |
 | `OVNEndpointsReady` | `Neutron` | `OVNEndpointsResolved` | `OVNCentralNotFound`, `OVNCentralReadError`, `OVNEndpointsPending`, `OVNClientSecretPending`, `OVNClientSecretIncomplete`, `OVNClientSecretReadError`, `OVNClientSecretMirrorFailed`, `TargetClusterUnavailable` |
 | `DatabaseReady` | `Neutron` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, `UpgradeTargetChanged`, `ExpandInProgress`, `ExpandFailed`, `MigrateInProgress`, `MigrateFailed`, `ContractInProgress`, `ContractFailed`, `UpgradeRollingUpdate` |
 | `OVNDBSyncReady` | `Neutron` | `OVNDBSyncNotRequired`, `OVNDBSyncScheduled`, `OVNDBSyncSuspended` | `OVNDBSyncJobFailed` |
@@ -267,8 +267,9 @@ The two events the gate emits are listed under
 
 **Purpose:** Gate on the credentials the Neutron pods consume: the External
 Secrets store the CR selects through `spec.secretStoreRef`, then the database
-credentials Secret and the service-user password Secret. The store is checked
-first, so an outage of the secret backend surfaces even while the
+credentials Secret, the service-user password Secret and, with
+[`spec.errorTracking`](#error-tracking), the Secret that holds the DSN. The store
+is checked first, so an outage of the secret backend surfaces even while the
 per-ExternalSecret caches still report their last successful sync. The step ends
 by digesting the service-user password for the pod-template annotation the
 deployment and worker steps set: the password reaches the process as
@@ -283,6 +284,7 @@ pod restart and on nothing else.
 | `False` | `ClusterSecretStoreUnsupported` | "ClusterSecretStore \"\<name\>\" cannot be read by a namespace-scoped operator; set spec.secretStoreRef to a SecretStore in namespace \"\<namespace\>\"". Set only when the operator runs with `--namespace` and the effective store is a `ClusterSecretStore`; the store is not read | `RequeueSecretPolling` |
 | `False` | `WaitingForDBCredentials` | The gate's attribution of the miss: "Database credentials ExternalSecret \<ns\>/\<name\> not found yet", "Waiting for ESO to sync database credentials from OpenBao", or "Database credentials Secret exists but is missing expected keys" | `RequeueSecretPolling` |
 | `False` | `WaitingForServiceUserCredentials` | The same three attributions against the service-user Secret and its configured key | `RequeueSecretPolling` |
+| `False` | `WaitingForErrorTrackingDSN` | Only with `spec.errorTracking`: "Error tracking DSN ExternalSecret \<ns\>/\<name\> not found yet", also for a hand-made Secret without the key, "Waiting for the error tracking DSN Secret", or "Error tracking DSN Secret exists but is missing expected keys" | `RequeueSecretPolling` |
 | `False` | `WaitingForTrustBundle` | The bundle `spec.trustBundleSecretRef` names is not there: the message names the Secret and the key and says whether the Secret does not exist, the key is absent or empty, or it holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key | `RequeueSecretPolling` |
 | `True` | `SecretsAvailable` | none | none |
 
@@ -721,8 +723,8 @@ then: a pod still loading the plugin would rebuild what the Job removes.
 
 The Job runs a Python script on the Neutron image, with the OVN client identity
 the API pods mount and the Northbound address the OVNEndpoints step resolved. It
-mounts and sources nothing else, because it reads neither the database nor the
-broker. The script deletes the routers, switches and ports in one transaction
+mounts nothing else and sources only the DSN of `spec.errorTracking`, because it
+reads neither the database nor the broker. The script deletes the routers, switches and ports in one transaction
 and the HA chassis groups in a second, because a port of `bgp-lr-main`
 references each group until the first commit garbage-collects it; the plugin's
 own chassis cleanup uses the same order. Neutron's own rows are named
@@ -1143,6 +1145,28 @@ the finalizer drops it. A bundle that is gone when the health check runs sets
 A `NeutronMetadataAgent` reads its bundle from its own field or from the Secret
 the ControlPlane delivers; see [reconcileAgentSecrets](#reconcileagentsecrets).
 
+## Error tracking
+
+With `spec.errorTracking` set, every process of a Neutron reads the DSN as
+`SENTRY_DSN` from the Secret `dsnSecretRef` names.
+[Error tracking](./neutron-crd.md#error-tracking) lists the containers, and what
+a change rolls and runs again.
+
+The Secrets step gates on that Secret behind the credential Secrets. While it or
+its key is missing, the step sets `SecretsReady=False` with the reason
+`WaitingForErrorTrackingDSN`, requeues after 15 s and ends the pass, so no
+workload is created or changed. The message names what is missing and never the
+value.
+
+The Deployment and the Workers step each read the DSN and record its SHA-256 as
+`neutron.c5c3.io/error-tracking-dsn-hash` on their pod templates, so a new DSN
+rolls the API and both workers. Jobs and CronJobs carry no hash. When the Secret
+disappears after the gate, the step that reads it returns the error and applies
+no Deployment; the next pass stops at the gate.
+
+A `NeutronMetadataAgent` has a block of its own; see
+[reconcileAgentSecrets](#reconcileagentsecrets).
+
 ## Requeue semantics
 
 | Constant | Value | Used by |
@@ -1170,10 +1194,11 @@ requeued, where the wrapper would swallow it as a successful reconcile.
 The `Neutron` controller registers two field indexes on the local field indexer.
 `spec.secretRefs.name` holds the deduplicated union of
 `spec.database.secretRef.name`, `spec.serviceUser.secretRef.name`,
-`spec.messaging.secretRef.name`, `spec.trustBundleSecretRef.name` and, while the
-block is set, `spec.nova.serviceUser.secretRef.name`; the notifier Secret
-carries no Neutron owner reference, so without its entry a rotated notifier
-password would wake nothing. `spec.ovn.centralRef` holds
+`spec.messaging.secretRef.name`, `spec.trustBundleSecretRef.name` and, while
+their blocks are set, `spec.nova.serviceUser.secretRef.name` and
+`spec.errorTracking.dsnSecretRef.name`; neither of the last two Secrets carries a
+Neutron owner reference, so without its entry a rotated notifier password or a
+new DSN would wake nothing. `spec.ovn.centralRef` holds
 `<namespace>/<name>`, because the ref carries a namespace and a bare name would
 collide across namespaces. Both indexes stay local: they are indexes on a CR
 kind, which no target cluster holds, and registering them on the fleet would fail

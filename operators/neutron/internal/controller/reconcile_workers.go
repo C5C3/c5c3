@@ -17,6 +17,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -64,9 +65,9 @@ func workerDeploymentName(neutron *neutronv1alpha1.Neutron, component string) st
 // neutronWorkloadEnv returns the environment every Neutron process is started
 // with: the two oslo.config overrides that deliver the database URL and the
 // transport URL from their derived Secrets, so neither credential is written to
-// the rendered config, and, while spec.nova is set, the [nova] password the
-// port notifier authenticates with. The API container adds its own variables on
-// top.
+// the rendered config, while spec.nova is set the [nova] password the port
+// notifier authenticates with, and the variables of spec.errorTracking. The API
+// container adds its own variables on top.
 //
 // The notifier password reaches every neutron-server process rather than the
 // API pods alone: the ML2 plugin sends the notifications from whichever process
@@ -80,7 +81,7 @@ func neutronWorkloadEnv(neutron *neutronv1alpha1.Neutron) []corev1.EnvVar {
 		env = append(env, keystoneauth.ClientPasswordEnvVar("nova",
 			nova.ServiceUser.SecretRef.Name, effectiveNovaNotifierKey(neutron)))
 	}
-	return env
+	return append(env, errortracking.EnvVars(neutron.Spec.ErrorTracking)...)
 }
 
 // workerSelectorLabels returns the pod selector of one worker Deployment: the
@@ -110,13 +111,20 @@ func workerSelectorLabels(neutron *neutronv1alpha1.Neutron, component string) ma
 // The five digests are the API Deployment's, stamped for the same reason: both
 // worker processes read the database, the broker and the notifier password
 // through env-injected credentials and mount the OVN client identity, so a
-// rotation has to roll them too. trust is the bundle both Deployments mount, nil
-// without one.
+// rotation has to roll them too. The DSN of spec.errorTracking is read once for
+// both. trust is the bundle both Deployments mount, nil without one.
 func (r *NeutronReconciler) reconcileWorkers(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
 	trust *commontls.TrustBundle,
 ) (ctrl.Result, error) {
+	// With spec.errorTracking, reconcileSecrets has seen the Secret in this pass.
+	// When it is gone by now, the next pass stops there and names the reason.
+	trackingHash, err := errortracking.DSNHash(ctx, children, neutron.Namespace, neutron.Spec.ErrorTracking)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
 	// Both Deployments are applied before either is judged, so one stalled
 	// worker does not hold back the template of the other. A worker counts once
 	// its rollout has completed: no pod of an earlier template may still run the
@@ -126,6 +134,9 @@ func (r *NeutronReconciler) reconcileWorkers(ctx context.Context, children clien
 	for _, worker := range neutronWorkers {
 		deploy := buildWorkerDeployment(neutron, worker.component, worker.command,
 			configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest, trust)
+		if trackingHash != "" {
+			metav1.SetMetaDataAnnotation(&deploy.Spec.Template.ObjectMeta, errorTrackingDSNHashAnnotation, trackingHash)
+		}
 		ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, neutron, deploy)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("ensuring %s Deployment: %w", deploy.Name, err)

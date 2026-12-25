@@ -21,6 +21,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -225,7 +226,8 @@ func mountedConfigMap(deploy *appsv1.Deployment) string {
 // from the Northbound database. It runs bgpCleanupScript on the Neutron image,
 // which carries ovsdbapp, with the OVN client identity the API pods present and
 // the Northbound address the endpoint step resolved. It mounts nothing else and
-// sources no credential: the script reads neither the database nor the broker.
+// sources no credential but the DSN of spec.errorTracking: the script reads
+// neither the database nor the broker.
 //
 // One attempt within ActiveDeadlineSeconds: the script retries the connection
 // itself, and a retry after a failed transaction would meet the same rows. The
@@ -252,12 +254,13 @@ func buildBGPCleanupJob(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoin
 					// workloads carry.
 					SecurityContext: &corev1.PodSecurityContext{FSGroup: ptr.To(deployment.OpenStackUID)},
 					Containers: []corev1.Container{{
-						Name:                     componentBGPCleanup,
-						Image:                    neutron.Spec.Image.Reference(),
-						ImagePullPolicy:          neutron.Spec.Image.EffectivePullPolicy(),
-						Command:                  []string{"python3", "-c", bgpCleanupScript},
-						SecurityContext:          deployment.RestrictedSecurityContext(),
-						Env:                      []corev1.EnvVar{{Name: "OVN_NB_CONNECTION", Value: ovn.nbAddress}},
+						Name:            componentBGPCleanup,
+						Image:           neutron.Spec.Image.Reference(),
+						ImagePullPolicy: neutron.Spec.Image.EffectivePullPolicy(),
+						Command:         []string{"python3", "-c", bgpCleanupScript},
+						SecurityContext: deployment.RestrictedSecurityContext(),
+						Env: append([]corev1.EnvVar{{Name: "OVN_NB_CONNECTION", Value: ovn.nbAddress}},
+							errortracking.EnvVars(neutron.Spec.ErrorTracking)...),
 						VolumeMounts:             []corev1.VolumeMount{ovnMount},
 						TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 					}},

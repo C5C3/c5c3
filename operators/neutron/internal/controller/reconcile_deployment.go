@@ -22,6 +22,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -93,6 +94,10 @@ const (
 	// than the [keystone_authtoken] account.
 	// #nosec G101 -- annotation key naming a digest, not a credential.
 	novaNotifierHashAnnotation = "neutron.c5c3.io/nova-notifier-hash"
+	// errorTrackingDSNHashAnnotation carries the SHA-256 of the DSN of
+	// spec.errorTracking. The container reads the DSN as SENTRY_DSN, so a new
+	// value reaches it only on a Pod restart. Absent without the block.
+	errorTrackingDSNHashAnnotation = "neutron.c5c3.io/error-tracking-dsn-hash"
 )
 
 // Condition reason constants for DeploymentReady.
@@ -148,7 +153,9 @@ func internalNeutronURL(neutron *neutronv1alpha1.Neutron) string {
 // credential or a re-issued OVN client certificate rolls the pods. Each
 // annotation is omitted when its digest is empty, which is what the requeue and
 // error paths upstream return, and what a Neutron without spec.nova carries for
-// the notifier. trust is the bundle the pods mount, nil without one.
+// the notifier. The DSN of spec.errorTracking gets an annotation of its own
+// (errorTrackingDSNHashAnnotation). trust is the bundle the pods mount, nil
+// without one.
 func (r *NeutronReconciler) reconcileDeployment(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
@@ -156,6 +163,10 @@ func (r *NeutronReconciler) reconcileDeployment(ctx context.Context, children cl
 ) (ctrl.Result, error) {
 	deploy := buildNeutronDeployment(neutron, configMapName,
 		dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest, trust)
+	if err := errortracking.StampDSNHash(ctx, children, neutron.Namespace, neutron.Spec.ErrorTracking,
+		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
+		return ctrl.Result{}, err
+	}
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, neutron, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)

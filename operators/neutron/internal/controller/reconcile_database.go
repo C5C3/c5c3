@@ -18,6 +18,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/release"
@@ -458,10 +459,10 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 		// instead of the placeholder in the rendered config. neutron-db-manage loads
 		// the whole file, and an alembic revision that queues a notification would
 		// otherwise publish to nothing.
-		Env: []corev1.EnvVar{
+		Env: append([]corev1.EnvVar{
 			database.ConnectionEnvVar(neutron.Name),
 			messaging.TransportURLEnvVar(neutron.Name),
-		},
+		}, errortracking.EnvVars(neutron.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,
 		Pod:               withTrustBundle(neutron, job.ResolvePodSettings(neutron.Spec.Jobs, &neutron.Spec.Deployment)),

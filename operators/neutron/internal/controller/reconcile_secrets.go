@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -48,8 +49,9 @@ type neutronSecretValues struct {
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before
 // proceeding and returns what the later steps need from them. It gates on the
 // selected secret store first, then the database credentials, the service-user
-// credentials and, while spec.nova is set, the Nova notifier credentials, then
-// the bundle spec.trustBundleSecretRef names, maintaining SecretsReady. The
+// credentials, while spec.nova is set the Nova notifier credentials, and with
+// spec.errorTracking the Secret that holds the DSN, then the bundle
+// spec.trustBundleSecretRef names, maintaining SecretsReady. The
 // deployment step stamps each digest into a pod-template annotation of its own
 // so a rotated password rolls the Neutron pods — the passwords are
 // env-var-consumed (oslo.config OS_KEYSTONE_AUTHTOKEN__PASSWORD and
@@ -108,6 +110,10 @@ func (r *NeutronReconciler) reconcileSecrets(ctx context.Context, children clien
 			WaitingMsg:   "Waiting for ESO to sync the Neutron-to-Nova notifier password from OpenBao",
 			ExpectedKeys: []string{effectiveNovaNotifierKey(neutron)},
 		})
+	}
+	if neutron.Spec.ErrorTracking != nil {
+		credentialGates = append(credentialGates,
+			errortracking.CredentialGate(neutron.Namespace, neutron.Spec.ErrorTracking))
 	}
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&neutron.Status.Conditions, neutron.Generation, "SecretsReady")

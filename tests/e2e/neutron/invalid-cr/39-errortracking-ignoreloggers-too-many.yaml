@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: Neutron
+metadata:
+  name: neutron-invalid-sentry-ignoreloggers
+spec:
+  openStackRelease: "2026.1"
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "2026.1"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: neutron
+    secretRef:
+      name: neutron-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  messaging:
+    clusterRef:
+      name: openstack-rabbitmq
+  ovn:
+    centralRef:
+      name: ovn-central
+  keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
+  serviceUser:
+    secretRef:
+      name: neutron-service-password
+  errorTracking:
+    dsnSecretRef:
+      name: neutron-sentry
+    ignoreLoggers:
+    - neutron.probe1
+    - neutron.probe2
+    - neutron.probe3
+    - neutron.probe4
+    - neutron.probe5
+    - neutron.probe6
+    - neutron.probe7
+    - neutron.probe8
+    - neutron.probe9
+    - neutron.probe10
+    - neutron.probe11
+    - neutron.probe12
+    - neutron.probe13
+    - neutron.probe14
+    - neutron.probe15
+    - neutron.probe16
+    - neutron.probe17
+    - neutron.probe18
+    - neutron.probe19
+    - neutron.probe20
+    - neutron.probe21
+    - neutron.probe22
+    - neutron.probe23
+    - neutron.probe24
+    - neutron.probe25
+    - neutron.probe26
+    - neutron.probe27
+    - neutron.probe28
+    - neutron.probe29
+    - neutron.probe30
+    - neutron.probe31
+    - neutron.probe32
+    - neutron.probe33
+    - neutron.probe34
+    - neutron.probe35
+    - neutron.probe36
+    - neutron.probe37
+    - neutron.probe38
+    - neutron.probe39
+    - neutron.probe40
+    - neutron.probe41
+    - neutron.probe42
+    - neutron.probe43
+    - neutron.probe44
+    - neutron.probe45
+    - neutron.probe46
+    - neutron.probe47
+    - neutron.probe48
+    - neutron.probe49
+    - neutron.probe50
+    - neutron.probe51
+    - neutron.probe52
+    - neutron.probe53
+    - neutron.probe54
+    - neutron.probe55
+    - neutron.probe56
+    - neutron.probe57
+    - neutron.probe58
+    - neutron.probe59
+    - neutron.probe60
+    - neutron.probe61
+    - neutron.probe62
+    - neutron.probe63
+    - neutron.probe64
+    - neutron.probe65

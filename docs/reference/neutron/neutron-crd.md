@@ -71,6 +71,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `autoscaling` | [`*commonv1.AutoscalingSpec`](../keystone/keystone-crd.md#autoscalingspec) | no | `nil` | HPA bounds, CPU/memory utilization targets and scaling behavior for the API Deployment. At least one of `targetCPUUtilization` or `targetMemoryUtilization` is required, and an unset `minReplicas` resolves to `spec.deployment.replicas`. The two worker Deployments are never autoscaled |
 | `podDisruptionBudget` | [`*commonv1.PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | `nil` | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | [`*commonv1.LoggingSpec`](../keystone/keystone-crd.md#loggingspec) | no | `text` / `INFO` / `debug: false` | oslo.log derivation: `format` (`text` or `json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook. The `json` format ships a `logging.conf` in the config ConfigMap and points `[DEFAULT] log_config_append` at it |
+| `errorTracking` | [`*commonv1.ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | `nil` (nothing is sent) | Sends the errors of every container of this Neutron to a Sentry-compatible backend. The defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.neutron.errorTracking`. A [`NeutronMetadataAgent`](./neutron-metadata-agent-crd.md) has a block of its own. See [Error tracking](#error-tracking) |
 | `secretStoreRef` | [`*commonv1.SecretStoreRefSpec`](../keystone/keystone-crd.md#secretstorerefspec) | no | `nil` (`openbao-cluster-store`) | Selects the External Secrets store the operator resolves `SecretsReady` against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. A namespaced store is resolved in this Neutron's own namespace. The ControlPlane projects this field onto the Neutron it owns |
 | `trustBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil` (the trust stores of the image) | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The API and worker pods and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | Names the registered target cluster that receives this Neutron's children: the three Deployments, the ConfigMaps, the Secrets, and the database CRs. The CR itself stays on the management cluster, and so do its status and its finalizers. Immutable, enforced by two CEL transition rules and by the webhook. See [Target Clusters](../target-clusters.md) |
@@ -805,6 +806,15 @@ refuses an option name that does not match `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`. The
 last two name a deprecated-but-accepted option and, where upstream declares one,
 its replacement.
 
+Error tracking, through the shared `validation.ErrorTracking`, the twin of the
+schema markers. The schema alone rejects an empty `dsnSecretRef.name`:
+
+| Message | Trigger |
+| --- | --- |
+| `must be 1 to 64 characters without whitespace or '/'` | `spec.errorTracking.environment` is set to anything else |
+| `must have at most 64 items` | `spec.errorTracking.ignoreLoggers` has more entries |
+| `must be 1 to 255 characters of letters, digits and _ . - * ? [ ] !` | An entry of `spec.errorTracking.ignoreLoggers` is anything else, such as two names joined by a comma |
+
 ### Rejected owned keys
 
 `config_ownership.go` records every key the operator computes and renders, one
@@ -855,6 +865,47 @@ remaining `[ovn]` keys `ovn_l3_scheduler` and `ovn_metadata_enabled`. The
 registry records key ownership regardless of whether a key is rendered on the
 current pass.
 
+## Error tracking
+
+With `spec.errorTracking` set, the Neutron containers send their errors as
+events to a Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. Without the block no container gets an error-tracking variable.
+
+Every container the operator starts gets the variables:
+
+- the API Deployment and the Deployments `{name}-periodic-workers` and
+  `{name}-ovn-maintenance-worker`
+- the Jobs `db-sync`, `db-expand`, `db-migrate`, `db-contract` and `bgp-cleanup`
+- the CronJob `ovn-db-sync`
+
+The operator reads the DSN Secret in the namespace and on the cluster of the
+pods before it creates a workload. While the Secret or its key is missing,
+`SecretsReady` is `False` with the reason `WaitingForErrorTrackingDSN`, and the
+running pods stay as they are.
+
+### Rollouts and Jobs
+
+| Change | Deployments | Jobs | CronJobs |
+| --- | --- | --- | --- |
+| The block is added, changed or removed | Roll | `db-sync` runs again, and during a release upgrade so does the Job of the current phase. A failed `bgp-cleanup` is retried | The next run uses the new variables |
+| The DSN in the Secret changes | Roll, through the annotation `neutron.c5c3.io/error-tracking-dsn-hash` | None runs again | The next run reads the new DSN |
+
+Setting `spec.errorTracking` on a ControlPlane adds the block to all of its
+services in the same pass, so every Deployment of every service rolls once.
+
+### Notes for operators
+
+- With `spec.networkPolicy` set, an event leaves the pods only through an egress
+  rule that admits the backend. The operator derives none from the DSN, so add
+  one to `additionalEgress`. For a backend behind a Service of the cluster, the
+  port that counts is the one its pods listen on (`targetPort`).
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
+
 ## Status
 
 | Field | Type | Description |
@@ -888,6 +939,7 @@ see the [reconciler reference](./neutron-reconciler.md).
 | `SecretsReady` | False | `WaitingForDBCredentials` | The database credentials Secret is missing or carries no `username`/`password`. Also set by the step that derives the connection Secret |
 | `SecretsReady` | False | `WaitingForServiceUserCredentials` | The service-user Secret is missing or carries no password under the configured key |
 | `SecretsReady` | False | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL |
+| `SecretsReady` | False | `WaitingForErrorTrackingDSN` | `spec.errorTracking` is set, and the Secret `dsnSecretRef` names or its key is missing. The running pods keep their template |
 | `SecretsReady` | False | `WaitingForTrustBundle` | The bundle `spec.trustBundleSecretRef` names is not there: the Secret does not exist, its key is absent or empty, or the key holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key. The running pods keep their template |
 | `SecretsReady` | False | `ConfigError` | Rendering or pruning the config ConfigMap failed. Config artefacts gate the same downstream graph as the credential Secrets, so they share that condition and there is no separate one for them |
 | `SecretsReady` | False | `TargetClusterUnavailable` | `spec.targetClusterRef` names a cluster that does not resolve. Reported on the pipeline's first condition, and on the same condition while a deleting CR waits for its target cluster to come back |

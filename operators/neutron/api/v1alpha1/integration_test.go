@@ -24,6 +24,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/operators/neutron/internal/testutil"
 )
@@ -769,4 +770,20 @@ func TestIntegration_CRD_CELOnly_NeutronMetadataAgentVerticalAutoscaling(t *test
 // the CEL rules answer before any reference is resolved.
 func newCELOnlyAgent(name, namespace string) *NeutronMetadataAgent {
 	return integrationAgent(name, namespace, "chassis")
+}
+
+// TestIntegration_CRD_ErrorTrackingSchema pins the markers of spec.errorTracking on the
+// Neutron CRD against an envtest API server with NO validating webhook
+// installed, and with them the messages the invalid-cr fixtures 37 to 39
+// expect.
+func TestIntegration_CRD_ErrorTrackingSchema(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+	commontestutil.AssertErrorTrackingSchema(t, "neutron",
+		func(t *testing.T, name string, spec *commonv1.ErrorTrackingSpec) (*commonv1.ErrorTrackingSpec, error) {
+			obj := integrationNeutron(name, newNamespace(t, ctx, c, "errortracking-"))
+			obj.Spec.ErrorTracking = spec
+			err := c.Create(ctx, obj)
+			return obj.Spec.ErrorTracking, err
+		})
 }
