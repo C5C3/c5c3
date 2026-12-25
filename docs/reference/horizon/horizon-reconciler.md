@@ -33,7 +33,7 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
-| Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace by `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret; digests the key material for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace by `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret, then, with [`spec.errorTracking`](#error-tracking), on the DSN Secret; digests the key material for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | Config | Renders `local_settings.py` (signed-cookie sessions, or with `spec.session.backend: Cache` the cache session engine, `SESSION_CACHE_ALIAS = "sessions"` and a second `CACHES` alias `sessions` with a name-scoped `KEY_PREFIX`; `CACHES` with an image-scoped `KEY_PREFIX` on `default` and, for `PyMemcacheCache`, 1 s pymemcache timeouts with `ignore_exc` in `OPTIONS`, and a per-process `template_fragments` alias (`LocMemCache`) for Django's template fragment cache, `OPENSTACK_KEYSTONE_URL`, `OPENSTACK_ENDPOINT_TYPE = "internalURL"`, `OPENSTACK_REQUEST_TIMEOUT = 30`, `LOGGING`, offline-compression settings, the `WEBSSO_*` / `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` blocks, merged `extraConfig`) into an immutable content-addressed ConfigMap. A `spec.session` that breaks a rule of the validating webhook fails the render, and no ConfigMap is written | `ConfigReady` |
 | Deployment | Ensures the uWSGI Deployment (`--processes` and `--threads` from `spec.uwsgi`, two and four when unset, with the memory default sized from the same pair; login-page readiness/startup probes, `HORIZON_SECRET_KEY` env var, secret-key-hash pod annotation), the Service (port 8080), and the PDB. While any replica still runs an earlier pod template it reports `WaitingForDeployment` and requeues after 10 s, so an available Deployment whose new pods fail never reads as ready. Once every replica runs the current template it sets `status.endpoint` | `DeploymentReady` |
 | (prune) | Uninstrumented retention sweep of historical config ConfigMaps (retain 3 + current). It runs only behind a converged rollout, so no pod still mounts a ConfigMap it deletes; failures flip `ConfigReady` |  |
@@ -55,7 +55,7 @@ all eight conditions current and true gives `ReconcileError`; see
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForSecretKey`, `WaitingForTrustBundle` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForSecretKey`, `WaitingForErrorTrackingDSN`, `WaitingForTrustBundle` |
 | `ConfigReady` | `ConfigRendered` | `ConfigError` |
 | `DeploymentReady` | `DeploymentReady` | `WaitingForDeployment` |
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
@@ -119,6 +119,23 @@ namespace and name, and the pass that finds the CR gone drops the client. A
 bundle that is gone when the health check runs sets `HorizonAPIReady=False` with
 the same reason.
 
+## Error tracking
+
+With `spec.errorTracking` set, the dashboard pods read the DSN as `SENTRY_DSN`
+from the Secret `dsnSecretRef` names.
+[Error tracking](./horizon-crd.md#error-tracking) describes the block.
+
+The Secrets step gates on that Secret after the `SECRET_KEY` Secret. While it or
+its key is missing, the step sets `SecretsReady=False` with the reason
+`WaitingForErrorTrackingDSN`, requeues after 15 s and ends the pass, so no
+workload is created or changed. The message names what is missing and never the
+value.
+
+The Deployment step reads the DSN and records its SHA-256 as
+`horizon.c5c3.io/error-tracking-dsn-hash` on the pod template, so a new DSN
+rolls the pods. When the Secret disappears between the two steps, the step
+returns the error and applies no Deployment; the next pass stops at the gate.
+
 ## Requeue semantics
 
 | Interval | Used by |
@@ -161,8 +178,8 @@ the same reason.
 ## Watches
 
 Beyond the owned resources, the controller watches Secrets (indexed reverse
-lookup on `spec.secretKeyRef.name` and `spec.trustBundleSecretRef.name`, plus
-group-scoped owner references), the
+lookup on `spec.secretKeyRef.name`, `spec.trustBundleSecretRef.name` and
+`spec.errorTracking.dsnSecretRef.name`, plus group-scoped owner references), the
 referenced Memcached resources when that CRD is installed, and both
 OpenBao-backed store kinds: the
 cluster-scoped `ClusterSecretStore` and the namespaced `SecretStore`. A change

@@ -25,6 +25,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/operators/horizon/internal/testutil"
 )
@@ -404,4 +405,20 @@ func TestIntegration_CRD_CELOnly_UWSGIMinimum(t *testing.T) {
 			expectAdmission(t, c.Create(ctx, u), tc.wantSub)
 		})
 	}
+}
+
+// TestIntegration_CRD_ErrorTrackingSchema pins the markers of spec.errorTracking on the
+// Horizon CRD against an envtest API server with NO validating webhook
+// installed, and with them the messages the invalid-cr fixtures 33 to 35
+// expect.
+func TestIntegration_CRD_ErrorTrackingSchema(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+	commontestutil.AssertErrorTrackingSchema(t, "horizon",
+		func(t *testing.T, name string, spec *commonv1.ErrorTrackingSpec) (*commonv1.ErrorTrackingSpec, error) {
+			obj := integrationHorizon(name, newNamespace(t, ctx, c, "errortracking-"))
+			obj.Spec.ErrorTracking = spec
+			err := c.Create(ctx, obj)
+			return obj.Spec.ErrorTracking, err
+		})
 }

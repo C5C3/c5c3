@@ -14,11 +14,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -634,4 +636,63 @@ func TestHorizonWorkloads_ImagePullPolicy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReconcileDeployment_ErrorTrackingDSNHash verifies that the pods roll on a
+// new DSN: the applied pod template carries the hash of the DSN, a changed
+// Secret changes it, and a Horizon without the block has no such annotation. A
+// Secret that is gone by the time the Deployment is built leaves the Deployment
+// unapplied.
+func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
+	const annotation = "horizon.c5c3.io/error-tracking-dsn-hash"
+	reconcileDSN := func(r *HorizonReconciler, children client.Client, horizon *horizonv1alpha1.Horizon) error {
+		_, err := r.reconcileDeployment(t.Context(), children, horizon, "cm-name", "", nil)
+		return err
+	}
+	appliedAnnotations := func(g *GomegaWithT, c client.Client) map[string]string {
+		var deploy appsv1.Deployment
+		g.Expect(c.Get(t.Context(), horizonRequest.NamespacedName, &deploy)).To(Succeed())
+		return deploy.Spec.Template.Annotations
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		horizon, secret := trackedHorizon(), errorTrackingSecret("dsn", errorTrackingDSN)
+		r := newTestReconciler(testScheme(), horizon, secret)
+		g.Expect(reconcileDSN(r, r.Client, horizon)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+
+		secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+		g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+		g.Expect(reconcileDSN(r, r.Client, horizon)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		horizon := testHorizon()
+		r := newTestReconciler(testScheme(), horizon, errorTrackingSecret("dsn", errorTrackingDSN))
+		g.Expect(reconcileDSN(r, r.Client, horizon)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).NotTo(HaveKey(annotation))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		horizon := trackedHorizon()
+		// The management cluster holds no DSN Secret.
+		r := newTestReconciler(testScheme(), horizon)
+		children := newTestReconciler(testScheme(), horizon.DeepCopy(), errorTrackingSecret("dsn", errorTrackingDSN)).Client
+		g.Expect(reconcileDSN(r, children, horizon)).To(Succeed())
+		g.Expect(appliedAnnotations(g, children)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+	})
+
+	t.Run("a missing Secret", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		horizon := trackedHorizon()
+		r := newTestReconciler(testScheme(), horizon)
+		err := reconcileDSN(r, r.Client, horizon)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "got: %v", err)
+		g.Expect(err).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
+		g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty(), "the Deployment must not be applied")
+	})
 }

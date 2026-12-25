@@ -141,6 +141,11 @@ func (in *HorizonSpec) DeepCopyInto(out *HorizonSpec) {
 		*out = new(LoggingSpec)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.ErrorTracking != nil {
+		in, out := &in.ErrorTracking, &out.ErrorTracking
+		*out = new(ErrorTrackingSpec)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.WebSSO != nil {
 		in, out := &in.WebSSO, &out.WebSSO
 		*out = new(WebSSOSpec)
