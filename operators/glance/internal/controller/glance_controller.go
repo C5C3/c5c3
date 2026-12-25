@@ -57,19 +57,21 @@ import (
 
 // GlanceSecretNameIndexKey is the field-indexer key under which Glance CRs are
 // indexed by the union of their referenced Secret names
-// (spec.serviceUser.secretRef.name, spec.database.secretRef.name and
-// spec.trustBundleSecretRef.name). Used by SetupWithManager to register the
-// indexer and by secretToGlanceMapper to perform an O(1) reverse lookup instead
-// of an unfiltered List of all Glance CRs in the namespace.
+// (spec.serviceUser.secretRef.name, spec.database.secretRef.name,
+// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
+// by SetupWithManager to register the indexer and by secretToGlanceMapper to
+// perform an O(1) reverse lookup instead of an unfiltered List of all Glance CRs
+// in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const GlanceSecretNameIndexKey = "spec.secretRefs.name"
 
 // glanceSecretNameExtractor is the controller-runtime IndexerFunc registered
 // under GlanceSecretNameIndexKey. It returns the deduplicated, non-empty union
 // of Secret names referenced by a Glance CR — currently
-// spec.serviceUser.secretRef.name, spec.database.secretRef.name and
-// spec.trustBundleSecretRef.name — so the field indexer can resolve a Secret
-// event to the referencing CR(s) without listing every Glance in the namespace.
+// spec.serviceUser.secretRef.name, spec.database.secretRef.name,
+// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name — so
+// the field indexer can resolve a Secret event to the referencing CR(s) without
+// listing every Glance in the namespace.
 // It mirrors keystone's extractor for the database block
 // (spec.database.secretRef.name only).
 func glanceSecretNameExtractor(obj client.Object) []string {
@@ -82,6 +84,9 @@ func glanceSecretNameExtractor(obj client.Object) []string {
 	referenced := []string{g.Spec.ServiceUser.SecretRef.Name, g.Spec.Database.SecretRef.Name}
 	if g.Spec.TrustBundleSecretRef != nil {
 		referenced = append(referenced, g.Spec.TrustBundleSecretRef.Name)
+	}
+	if g.Spec.ErrorTracking != nil {
+		referenced = append(referenced, g.Spec.ErrorTracking.DSNSecretRef.Name)
 	}
 
 	names := make([]string, 0, len(referenced))

@@ -42,6 +42,7 @@ stores are **not** part of this spec. They attach out-of-band through
 | `autoscaling` | `*AutoscalingSpec` | no | HPA bounds, CPU/memory utilization targets and scaling behavior |
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `*LoggingSpec` | no | oslo.log derivation: `format` (`text`/`json`), `level`, `debug`, `perLoggerLevels`. Materialized by the defaulting webhook to `text`/`INFO`/`debug: false` |
+| `errorTracking` | [`*ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | Sends the errors of every container of this Glance to a Sentry-compatible backend. Unset, nothing is sent, and the defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.glance.errorTracking`. See [Error tracking](#error-tracking) |
 | `secretStoreRef` | `*SecretStoreRefSpec` | no | Selects the External Secrets store the operator resolves `SecretsReady` against — `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used. Normally projected from the owning ControlPlane |
 | `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The API pods and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
 | `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster that receives this Glance's children: the Deployment, the ConfigMaps, the Secrets, and the database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. An attached [`GlanceBackend`](./glance-backend-crd.md) carries no ref of its own and follows this one. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
@@ -688,10 +689,12 @@ pod-scoped `Resource` metric, so one container without a CPU request makes the
 metric unavailable for the whole pod and silently freezes `spec.autoscaling`.
 For the same reason the webhook rejects a `maintenanceResources` CPU request of
 zero while `spec.autoscaling.targetCPUUtilization` is set.
-The sidecar carries no environment either: both CLIs read the mounted config
+The sidecar's only variables are the ones of
+[`spec.errorTracking`](#error-tracking). Both CLIs read the mounted config
 directory and touch only the cache directory and its sqlite metadata, so they
-open neither the database nor `glance_store`, and they make no network calls,
-which is why `spec.networkPolicy` needs no rule for them.
+open neither the database nor `glance_store`. They make no network calls of
+their own; with error tracking on, an error of a CLI goes to the backend,
+through the same egress rule as an event of `glance-api`.
 
 **The loop runs on cache size first and the clock second.** Glance applies no
 write barrier of its own. The pruner reads `image_cache_max_size`; the API's
@@ -970,6 +973,55 @@ For a Glance that a ControlPlane manages, the mode goes into the ControlPlane's
 database block, which the ControlPlane projects onto every service that uses
 it. Downgrading the glance-operator does not turn TLS off, because the stored
 `require` stays.
+
+The validating webhook checks `spec.errorTracking` with
+`validation.ErrorTracking`, the twin of the schema markers. It rejects an
+`environment` with whitespace or `/` or with more than 64 characters, more than
+64 `ignoreLoggers` entries, and an entry that is empty, longer than 255
+characters or holds a character other than letters, digits and
+`_ . - * ? [ ] !`. The schema alone rejects an empty `dsnSecretRef.name`. The
+defaulting webhook does not touch the block: an unset `dsnSecretRef.key` stays
+unset in the stored CR and means `dsn`.
+
+## Error tracking
+
+With `spec.errorTracking` set, the Glance containers send their errors as events
+to a Sentry-compatible backend, such as Sentry or GlitchTip.
+[ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) describes the
+three fields and the variables they become, and
+[Error tracking](../ci-cd/container-images.md#error-tracking) what the image
+sends. Without the block no container gets an error-tracking variable.
+
+Every container the operator starts gets the variables:
+
+- the containers `glance-api` and `cache-maintenance` of the API Deployment
+- the Jobs `db-sync`, `db-expand`, `db-migrate` and `db-contract`
+- the CronJob `db-purge`
+
+The operator reads the DSN Secret in the namespace and on the cluster of the
+pods before it creates a workload. While the Secret or its key is missing,
+`SecretsReady` is `False` with the reason `WaitingForErrorTrackingDSN`, and the
+running pods stay as they are.
+
+### Rollouts and Jobs
+
+| Change | API Deployment | Jobs | CronJobs |
+| --- | --- | --- | --- |
+| The block is added, changed or removed | Rolls | `db-sync` runs again, and during a release upgrade so does the Job of the current phase | The next run uses the new variables |
+| The DSN in the Secret changes | Rolls, through the annotation `glance.c5c3.io/error-tracking-dsn-hash` | None runs again | The next run reads the new DSN |
+
+Setting `spec.errorTracking` on a ControlPlane adds the block to all of its
+services in the same pass, so every Deployment of every service rolls once.
+
+### Notes for operators
+
+- With `spec.networkPolicy` set, an event leaves the pods only through an egress
+  rule that admits the backend. The operator derives none from the DSN, so add
+  one to `additionalEgress`. For a backend behind a Service of the cluster, the
+  port that counts is the one its pods listen on (`targetPort`).
+- `ignoreLoggers` and the errors an ignored logger takes with it are described
+  under [Notes for operators](../keystone/keystone-crd.md#notes-for-operators)
+  of the Keystone field.
 
 ## Status
 

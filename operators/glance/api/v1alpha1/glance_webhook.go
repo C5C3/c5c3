@@ -515,6 +515,8 @@ func (w *GlanceWebhook) validate(ctx context.Context, g *Glance, extra field.Err
 		}
 	}
 
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), g.Spec.ErrorTracking)...)
+
 	// Defense-in-depth range check on spec.deployment.terminationGracePeriodSeconds
 	// alongside the +kubebuilder:validation:Minimum=10 marker.
 	if g.Spec.Deployment.TerminationGracePeriodSeconds != nil && *g.Spec.Deployment.TerminationGracePeriodSeconds < 10 {

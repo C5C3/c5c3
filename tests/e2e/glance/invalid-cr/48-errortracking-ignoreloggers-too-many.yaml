@@ -1,0 +1,100 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# 65 entries in spec.errorTracking.ignoreLoggers. The MaxItems marker on
+# ErrorTrackingSpec.IgnoreLoggers answers before the validating webhook with
+# "must have at most 64 items".
+apiVersion: glance.openstack.c5c3.io/v1alpha1
+kind: Glance
+metadata:
+  name: glance-invalid-errortracking-ignoreloggers
+spec:
+  openStackRelease: "2026.1"
+  deployment:
+    replicas: 1
+  image:
+    repository: ghcr.io/c5c3/glance
+    tag: "2026.1"
+  database:
+    clusterRef:
+      name: openstack-db
+    database: glance
+    secretRef:
+      name: glance-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  keystoneEndpoint: http://keystone.openstack.svc.cluster.local:5000/v3
+  serviceUser:
+    secretRef:
+      name: glance-service-password
+  errorTracking:
+    dsnSecretRef:
+      name: glance-sentry
+    ignoreLoggers:
+    - glance.probe1
+    - glance.probe2
+    - glance.probe3
+    - glance.probe4
+    - glance.probe5
+    - glance.probe6
+    - glance.probe7
+    - glance.probe8
+    - glance.probe9
+    - glance.probe10
+    - glance.probe11
+    - glance.probe12
+    - glance.probe13
+    - glance.probe14
+    - glance.probe15
+    - glance.probe16
+    - glance.probe17
+    - glance.probe18
+    - glance.probe19
+    - glance.probe20
+    - glance.probe21
+    - glance.probe22
+    - glance.probe23
+    - glance.probe24
+    - glance.probe25
+    - glance.probe26
+    - glance.probe27
+    - glance.probe28
+    - glance.probe29
+    - glance.probe30
+    - glance.probe31
+    - glance.probe32
+    - glance.probe33
+    - glance.probe34
+    - glance.probe35
+    - glance.probe36
+    - glance.probe37
+    - glance.probe38
+    - glance.probe39
+    - glance.probe40
+    - glance.probe41
+    - glance.probe42
+    - glance.probe43
+    - glance.probe44
+    - glance.probe45
+    - glance.probe46
+    - glance.probe47
+    - glance.probe48
+    - glance.probe49
+    - glance.probe50
+    - glance.probe51
+    - glance.probe52
+    - glance.probe53
+    - glance.probe54
+    - glance.probe55
+    - glance.probe56
+    - glance.probe57
+    - glance.probe58
+    - glance.probe59
+    - glance.probe60
+    - glance.probe61
+    - glance.probe62
+    - glance.probe63
+    - glance.probe64
+    - glance.probe65

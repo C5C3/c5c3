@@ -15,6 +15,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -24,6 +25,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
@@ -447,6 +449,7 @@ func TestBuildGlanceDeployment_ImageCacheVolumeAndSidecar(t *testing.T) {
 	g.Expect(sidecar.ReadinessProbe).To(BeNil())
 	g.Expect(sidecar.StartupProbe).To(BeNil())
 	// No env: the CLIs open neither the database nor glance_store.
+	// TestCacheMaintenanceContainer_ErrorTrackingEnv covers spec.errorTracking.
 	g.Expect(sidecar.Env).To(BeEmpty())
 	// Requests on BOTH resources are mandatory, not cosmetic: the HPA emits a
 	// pod-scoped Resource metric, and kube-controller-manager reports
@@ -475,6 +478,26 @@ func TestBuildGlanceDeployment_ImageCacheVolumeAndSidecar(t *testing.T) {
 	g.Expect(sidecarMounts[imageCacheVolumeName].MountPath).To(Equal(glanceImageCachePath))
 	g.Expect(sidecarMounts[imageCacheVolumeName].ReadOnly).To(BeFalse(),
 		"the pruner deletes cache entries, so its mount cannot be read-only")
+}
+
+// TestCacheMaintenanceContainer_ErrorTrackingEnv verifies that the sidecar gets
+// the variables of spec.errorTracking and still no other one.
+func TestCacheMaintenanceContainer_ErrorTrackingEnv(t *testing.T) {
+	g := NewGomegaWithT(t)
+	glance := trackedGlance()
+	glance.Spec.ErrorTracking.Environment = "prod-eu"
+	glance.Spec.ErrorTracking.IgnoreLoggers = []string{"glance.common"}
+
+	sidecar := glancePodTemplates(glance, nil)["api"].Spec.Containers[1]
+
+	g.Expect(sidecar.Name).To(Equal("cache-maintenance"))
+	g.Expect(sidecar.Env).To(Equal([]corev1.EnvVar{
+		{Name: "SENTRY_DSN", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: errorTrackingSecretName}, Key: "dsn",
+		}}},
+		{Name: "SENTRY_ENVIRONMENT", Value: "prod-eu"},
+		{Name: "COBALTCORE_SENTRY_IGNORE_LOGGERS", Value: "glance.common"},
+	}))
 }
 
 // TestCacheMaintenanceContainer_Loop pins the two triggers the loop runs on,
@@ -1350,4 +1373,63 @@ func TestDeploymentReadyRejectsStaleRollout(t *testing.T) {
 			g.Expect(cond.Reason).To(Equal(wantReason))
 		})
 	}
+}
+
+// TestReconcileDeployment_ErrorTrackingDSNHash verifies that the pods roll on a
+// new DSN: the applied pod template carries the hash of the DSN, a changed
+// Secret changes it, and a Glance without the block has no such annotation. A
+// Secret that is gone by the time the Deployment is built leaves the Deployment
+// unapplied.
+func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
+	const annotation = "glance.c5c3.io/error-tracking-dsn-hash"
+	reconcileDSN := func(r *GlanceReconciler, children client.Client, glance *glancev1alpha1.Glance) error {
+		_, err := r.reconcileDeployment(t.Context(), children, glance, testArtifacts(), "", "", nil)
+		return err
+	}
+	appliedAnnotations := func(g *GomegaWithT, c client.Client) map[string]string {
+		var deploy appsv1.Deployment
+		g.Expect(c.Get(t.Context(), glanceRequest.NamespacedName, &deploy)).To(Succeed())
+		return deploy.Spec.Template.Annotations
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		glance, secret := trackedGlance(), errorTrackingSecret("dsn", errorTrackingDSN)
+		r := newGlanceTestReconciler(glance, secret)
+		g.Expect(reconcileDSN(r, r.Client, glance)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+
+		secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+		g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+		g.Expect(reconcileDSN(r, r.Client, glance)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		glance := testGlance()
+		r := newGlanceTestReconciler(glance, errorTrackingSecret("dsn", errorTrackingDSN))
+		g.Expect(reconcileDSN(r, r.Client, glance)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).NotTo(HaveKey(annotation))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		glance := trackedGlance()
+		// The management cluster holds no DSN Secret.
+		r := newGlanceTestReconciler(glance)
+		children := newGlanceTestReconciler(glance.DeepCopy(), errorTrackingSecret("dsn", errorTrackingDSN)).Client
+		g.Expect(reconcileDSN(r, children, glance)).To(Succeed())
+		g.Expect(appliedAnnotations(g, children)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+	})
+
+	t.Run("a missing Secret", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		glance := trackedGlance()
+		r := newGlanceTestReconciler(glance)
+		err := reconcileDSN(r, r.Client, glance)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "got: %v", err)
+		g.Expect(err).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
+		g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty(), "the Deployment must not be applied")
+	})
 }

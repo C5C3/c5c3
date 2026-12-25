@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -23,6 +24,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
@@ -53,7 +55,7 @@ const glanceAPIPort int32 = 9292
 
 // Pod-template annotation keys stamped with content digests so an env-var-
 // consumed credential change rolls the Deployment (the value is not
-// volume-mounted, so it only takes effect on a Pod restart). Both follow the
+// volume-mounted, so it only takes effect on a Pod restart). All follow the
 // glance.c5c3.io/<x>-hash annotation-key style of the sibling operators.
 const (
 	// dbConnectionHashAnnotation carries the SHA-256 of the assembled DSN so a
@@ -68,6 +70,10 @@ const (
 	//
 	//nolint:gosec // G101 false positive: annotation key name, not credential material.
 	authTokenHashAnnotation = "glance.c5c3.io/authtoken-hash"
+	// errorTrackingDSNHashAnnotation carries the SHA-256 of the DSN of
+	// spec.errorTracking. The containers read the DSN as SENTRY_DSN, so a new
+	// value reaches them only on a Pod restart. Absent without the block.
+	errorTrackingDSNHashAnnotation = "glance.c5c3.io/error-tracking-dsn-hash"
 )
 
 // Pod volume names. The config and backends volumes carry a naming contract
@@ -147,7 +153,9 @@ func componentLabels(glance *glancev1alpha1.Glance, component string) map[string
 // dsnDigest and authtokenDigest are stamped into pod-template annotations so a
 // rotated database credential or service-user password rolls the pods; both are
 // env-var-consumed, so they only take effect on a Pod restart. Each annotation
-// is omitted when its digest is empty (the requeue/error paths upstream).
+// is omitted when its digest is empty (the requeue/error paths upstream). The DSN
+// of spec.errorTracking is an env var too and gets an annotation of its own
+// (errorTrackingDSNHashAnnotation).
 func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) (ctrl.Result, error) {
 	// Invalid projection on first install: no rendered config exists and no live
 	// Deployment mounts a last-good one. Wait for a ready default backend rather
@@ -164,6 +172,10 @@ func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children cli
 	}
 
 	deploy := buildGlanceDeployment(glance, art, dsnDigest, authtokenDigest, trust)
+	if err := errortracking.StampDSNHash(ctx, children, glance.Namespace, glance.Spec.ErrorTracking,
+		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
+		return ctrl.Result{}, err
+	}
 	ready, err := deployment.EnsureDeployment(ctx, children, r.Scheme, glance, deploy)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("ensuring Deployment: %w", err)
@@ -342,10 +354,11 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 			Image:           glance.Spec.Image.Reference(),
 			ImagePullPolicy: glance.Spec.Image.EffectivePullPolicy(),
 			Command:         glanceUWSGICommand(glance.Spec.APIServer),
-			Env: append([]corev1.EnvVar{
+			Env: slices.Concat([]corev1.EnvVar{
 				database.ConnectionEnvVar(glance.Name),
 				keystoneauth.PasswordEnvVar(glance.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(glance)),
-			}, database.SocketTimeoutEnvVars(glance.Spec.ExtraConfig, "database")...),
+			}, database.SocketTimeoutEnvVars(glance.Spec.ExtraConfig, "database"),
+				errortracking.EnvVars(glance.Spec.ErrorTracking)),
 			Ports: []corev1.ContainerPort{{
 				Name:          "glance-api",
 				ContainerPort: glanceAPIPort,
@@ -579,11 +592,13 @@ done
 // probe, a container restart) drops the API replica from the Service exactly as
 // the loop-ending exit would. It is also why the container carries no probes.
 //
-// It needs no env. Both CLIs load their config through glance's
-// parse_cache_args and touch only the cache directory and the sqlite metadata
-// file inside it, so they open neither the database nor glance_store — no DSN,
-// no service-user password, and no backends Secret mount. They make no network
-// calls either, so the NetworkPolicy needs no rule for them.
+// Its only variables are the ones of spec.errorTracking. Both CLIs load their
+// config through glance's parse_cache_args and touch only the cache directory and
+// the sqlite metadata file inside it, so they open neither the database nor
+// glance_store: no database URL, no service-user password, and no backends Secret
+// mount. Without the block they make no network calls either. With it, an error of
+// a CLI goes to the error tracking backend, under the same NetworkPolicy as the
+// events of the API container.
 //
 // Its resources come from spec.imageCache.maintenanceResources, resolved per
 // resource with the sidecar defaults keystone's federation-proxy sidecar also
@@ -608,6 +623,7 @@ func cacheMaintenanceContainer(glance *glancev1alpha1.Glance, imageCache *glance
 		Image:           glance.Spec.Image.Reference(),
 		ImagePullPolicy: glance.Spec.Image.EffectivePullPolicy(),
 		Command:         []string{"/bin/sh", "-eu", "-c", script},
+		Env:             errortracking.EnvVars(glance.Spec.ErrorTracking),
 		SecurityContext: deployment.RestrictedSecurityContext(),
 		Resources:       commonv1.WithSidecarResourceDefaults(imageCache.MaintenanceResources),
 		VolumeMounts: []corev1.VolumeMount{

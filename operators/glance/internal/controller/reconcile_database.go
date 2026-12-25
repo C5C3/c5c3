@@ -18,6 +18,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/release"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -286,7 +287,7 @@ func glanceJobSetParams(glance *glancev1alpha1.Glance, configMapName string) dat
 		ConfigMountPath: glanceConfigDir,
 		// Override [database].connection via the oslo.config env-var so db-sync
 		// reads the DB URL from the derived Secret instead of the ConfigMap.
-		Env:               []corev1.EnvVar{database.ConnectionEnvVar(glance.Name)},
+		Env:               append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name)}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,
 		Pod:               glanceJobPod(glance),
