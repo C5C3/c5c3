@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -29,7 +30,8 @@ func effectiveServiceUserKey(barbican *barbicanv1alpha1.Barbican) string {
 // reconcileSecrets checks that the ESO-provided Kubernetes Secrets exist before
 // proceeding and returns the SHA-256 digest of the service-user password and the
 // resolved trust bundle. It gates on the selected secret store first, then the
-// database credentials and the service-user credentials Secrets, then the bundle
+// database credentials and the service-user credentials Secrets, with
+// spec.errorTracking the Secret that holds the DSN, then the bundle
 // spec.trustBundleSecretRef names, maintaining SecretsReady. The digest is
 // stamped into a pod-template annotation by the deployment step so a rotated
 // service-user password rolls the Barbican pods — the password is
@@ -79,6 +81,10 @@ func (r *BarbicanReconciler) reconcileSecrets(ctx context.Context, children clie
 			WaitingMsg:   "Waiting for ESO to sync the Barbican service-user password from OpenBao",
 			ExpectedKeys: []string{serviceUserKey},
 		},
+	}
+	if barbican.Spec.ErrorTracking != nil {
+		credentialGates = append(credentialGates,
+			errortracking.CredentialGate(barbican.Namespace, barbican.Spec.ErrorTracking))
 	}
 	ready, err := secrets.GateCredentials(ctx, children, credentialGates,
 		&barbican.Status.Conditions, barbican.Generation, "SecretsReady")

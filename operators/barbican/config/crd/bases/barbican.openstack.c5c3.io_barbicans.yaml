@@ -2068,6 +2068,52 @@ spec:
                   rule: '(has(self.preStopSleepSeconds) ? self.preStopSleepSeconds
                     : 5) < (has(self.terminationGracePeriodSeconds) ? self.terminationGracePeriodSeconds
                     : 30)'
+              errorTracking:
+                description: |-
+                  ErrorTracking sends the errors of every container that runs spec.image,
+                  the API pods as well as the Jobs and the CronJob, to a Sentry-compatible
+                  backend. When unset, nothing is sent, and the defaulting webhook does not
+                  create the block.
+                properties:
+                  dsnSecretRef:
+                    description: DSNSecretRef names the Secret that holds the DSN.
+                      Key defaults to "dsn".
+                    properties:
+                      key:
+                        type: string
+                      name:
+                        description: |-
+                          Name is the referenced Secret's name. It must be a non-empty DNS-1123
+                          subdomain (the Kubernetes object-name grammar). Tightening the shared type
+                          fixes every consumer at once — a service operator adminPasswordSecretRef /
+                          database.secretRef / messaging / TLS cert refs and the c5c3
+                          passwordSecretRef — so an empty name no longer slips through "required".
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  environment:
+                    description: |-
+                      Environment is the environment of every event: 1 to 64 characters without
+                      whitespace and "/". When omitted, the SDK sends its default, "production".
+                    pattern: ^[^\s/]{1,64}$
+                    type: string
+                  ignoreLoggers:
+                    description: |-
+                      IgnoreLoggers lists logger names whose records of level ERROR and above
+                      are not sent. An entry is a name or an fnmatch pattern and is matched
+                      against the full logger name, case included: "keystone.common" covers
+                      that logger alone, "keystone.common.*" covers its children.
+                    items:
+                      pattern: ^[A-Za-z0-9_.*?\[\]!-]{1,255}$
+                      type: string
+                    maxItems: 64
+                    type: array
+                required:
+                - dsnSecretRef
+                type: object
               extraConfig:
                 additionalProperties:
                   additionalProperties:

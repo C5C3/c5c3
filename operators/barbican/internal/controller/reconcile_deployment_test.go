@@ -13,6 +13,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -654,4 +655,63 @@ func TestBuildBarbicanDeployment_UWSGIThreadDefault(t *testing.T) {
 			g.Expect(threadsOf(deploy.Spec.Template.Spec.Containers[0].Command)).To(Equal(tc.want))
 		})
 	}
+}
+
+// TestReconcileDeployment_ErrorTrackingDSNHash verifies that the pods roll on a
+// new DSN: the applied pod template carries the hash of the DSN, a changed
+// Secret changes it, and a Barbican without the block has no such annotation. A
+// Secret that is gone by the time the Deployment is built leaves the Deployment
+// unapplied.
+func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
+	const annotation = "barbican.c5c3.io/error-tracking-dsn-hash"
+	reconcileDSN := func(r *BarbicanReconciler, children client.Client, barbican *barbicanv1alpha1.Barbican) error {
+		_, err := r.reconcileDeployment(t.Context(), children, barbican, validProjection(), deploymentConfigSecretName, "", "", nil)
+		return err
+	}
+	appliedAnnotations := func(g *GomegaWithT, c client.Client) map[string]string {
+		var deploy appsv1.Deployment
+		g.Expect(c.Get(t.Context(), barbicanRequest.NamespacedName, &deploy)).To(Succeed())
+		return deploy.Spec.Template.Annotations
+	}
+
+	t.Run("a new DSN changes the hash", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		barbican, secret := trackedBarbican(), errorTrackingSecret("dsn", errorTrackingDSN)
+		r := newBarbicanTestReconciler(barbican, secret)
+		g.Expect(reconcileDSN(r, r.Client, barbican)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+
+		secret.Data["dsn"] = []byte("http://key@sentry.example.com/2")
+		g.Expect(r.Update(t.Context(), secret)).To(Succeed())
+		g.Expect(reconcileDSN(r, r.Client, barbican)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).To(HaveKeyWithValue(annotation, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
+	})
+
+	t.Run("without the block", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		barbican := testBarbican()
+		r := newBarbicanTestReconciler(barbican, errorTrackingSecret("dsn", errorTrackingDSN))
+		g.Expect(reconcileDSN(r, r.Client, barbican)).To(Succeed())
+		g.Expect(appliedAnnotations(g, r.Client)).NotTo(HaveKey(annotation))
+	})
+
+	t.Run("the DSN is read from the children cluster", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		barbican := trackedBarbican()
+		// The management cluster holds no DSN Secret.
+		r := newBarbicanTestReconciler(barbican)
+		children := newBarbicanTestReconciler(barbican.DeepCopy(), errorTrackingSecret("dsn", errorTrackingDSN)).Client
+		g.Expect(reconcileDSN(r, children, barbican)).To(Succeed())
+		g.Expect(appliedAnnotations(g, children)).To(HaveKeyWithValue(annotation, errorTrackingDSNHash))
+	})
+
+	t.Run("a missing Secret", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		barbican := trackedBarbican()
+		r := newBarbicanTestReconciler(barbican)
+		err := reconcileDSN(r, r.Client, barbican)
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "got: %v", err)
+		g.Expect(err).To(MatchError(HavePrefix("reading the error tracking DSN: ")))
+		g.Expect(testutil.WorkloadVersions(t, r.Client)).To(BeEmpty(), "the Deployment must not be applied")
+	})
 }

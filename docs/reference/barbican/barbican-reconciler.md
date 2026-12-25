@@ -50,7 +50,7 @@ describes that pattern in full.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
-| Secrets | Gates on the selected External Secrets store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| Secrets | Gates on the selected External Secrets store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | SecretStores | Aggregates the attached, credential-ready `BarbicanSecretStore`s into the secret-store sections of `barbican.conf`, records what it projected, and resolves the OpenBao egress hosts | `SecretStoresReady` |
 | NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS, database, Keystone, cache, and OpenBao egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
@@ -112,7 +112,7 @@ all ten conditions current and true gives `ReconcileError`; see
 
 | Type | True reasons | False reasons |
 | --- | --- | --- |
-| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `ConfigError`, `WaitingForTrustBundle` |
+| `SecretsReady` | `SecretsAvailable` | `TargetClusterUnavailable`, `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForErrorTrackingDSN`, `ConfigError`, `WaitingForTrustBundle` |
 | `SecretStoresReady` | `AllStoresProjected` | `NoDefaultSecretStore`, `MultipleOpenBaoStores`, `WaitingForSecretStores` |
 | `DBCleanReady` | `DBCleanScheduled`, `DBCleanSuspended` | `DBCleanJobFailed`, `DBCleanBlocked`, `WaitingForSecretStores` |
 | `DatabaseReady` | `DatabaseSynced` | `WaitingForSecretStores`, `WaitingForDatabase`, `DBSyncInProgress`, `DBSyncFailed`, `DBIndexInProgress`, `DBIndexFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, plus the shared cluster-gate reason the provisioning flow sets while the referenced MariaDB is unavailable |
@@ -400,6 +400,25 @@ runs sets `BarbicanAPIReady=False` with the same reason.
 The vault plugin of a store that names a CA bundle keeps verifying OpenBao with
 that file.
 
+## Error tracking
+
+With `spec.errorTracking` set, the API pods, the Jobs and the `db-clean` CronJob
+read the DSN as `SENTRY_DSN` from the Secret `dsnSecretRef` names.
+[Error tracking](./barbican-crd.md#error-tracking) lists them, and what a change
+rolls and runs again.
+
+The Secrets step gates on that Secret behind the credential Secrets. While it or
+its key is missing, the step sets `SecretsReady=False` with the reason
+`WaitingForErrorTrackingDSN`, requeues after 15 s and ends the pass, so no
+workload is created or changed. The message names what is missing and never the
+value.
+
+The Deployment step reads the DSN and records its SHA-256 as
+`barbican.c5c3.io/error-tracking-dsn-hash` on the pod template, so a new DSN
+rolls the pods. Jobs and CronJobs carry no hash. When the Secret disappears
+between the two steps, the step returns the error and applies no Deployment; the
+next pass stops at the gate.
+
 ## Requeue semantics
 
 | Interval | Used by |
@@ -428,7 +447,8 @@ retried while the credential in the pods is still valid.
   `barbican.c5c3.io/secret-store-credentials-hash`, so a changed digest rolls the
   Deployment. Each annotation is omitted while its digest is empty, which is what
   the requeue and error paths upstream produce, so a short-circuited pass causes
-  no spurious rollout. The API container also carries
+  no spurious rollout. A new error-tracking DSN rolls the Deployment too, see
+  [Error tracking](#error-tracking). The API container also carries
   `OS_DATABASE__CONNECTION_PARAMETERS=connect_timeout=5&read_timeout=10&write_timeout=10`,
   which bounds every database connection attempt and every socket read and
   write. It is a plain value with no
@@ -487,13 +507,13 @@ Beyond the owned set it watches:
 
 - **Secrets**, mapped to the Barbican CRs that reference them. One field index
   holds the deduplicated union of `spec.serviceUser.secretRef.name`,
-  `spec.database.secretRef.name` and `spec.trustBundleSecretRef.name`; a second
-  holds the AppRole credentials and CA bundle Secrets a brownfield store
-  references, so a rotated store credential re-renders the config through the
-  store's parent. A managed store indexes under nothing there, since it
-  references no Secret by name. ESO-managed Secrets are owned by the
-  ExternalSecret controller, so an owner-reference watch alone would never match
-  them.
+  `spec.database.secretRef.name`, `spec.trustBundleSecretRef.name` and
+  `spec.errorTracking.dsnSecretRef.name`; a second holds the AppRole credentials and
+  CA bundle Secrets a brownfield store references, so a rotated store credential
+  re-renders the config through the store's parent. A managed store indexes under
+  nothing there, since it references no Secret by name. ESO-managed Secrets are
+  owned by the ExternalSecret controller, so an owner-reference watch alone would
+  never match them.
 - **BarbicanSecretStores**, mapped to their parent, without a generation
   predicate: the status transitions are the signal. `CredentialsReady` turning
   True triggers projection and a `DeletionTimestamp` triggers de-projection.

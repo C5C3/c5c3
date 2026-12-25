@@ -303,6 +303,7 @@ func (w *BarbicanWebhook) validate(ctx context.Context, b *Barbican, extra field
 
 	// Defense-in-depth logging checks alongside the LoggingSpec enum markers.
 	allErrs = append(allErrs, validation.Logging(specPath.Child("logging"), b.Spec.Logging, "barbican.conf")...)
+	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), b.Spec.ErrorTracking)...)
 
 	// Defense-in-depth range check on spec.deployment.terminationGracePeriodSeconds
 	// alongside the +kubebuilder:validation:Minimum=10 marker.
