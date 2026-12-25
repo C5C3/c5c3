@@ -132,7 +132,7 @@ The figure draws the steps in call order.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Chassis | Resolves the `OVNChassis` into its node selector and tolerations, and that chassis's `OVNCentral` into the Southbound address, the Northbound one while `spec.bgp` is set, and the client Secret name | `ChassisReady` |
-| Secrets | Gates on the Nova metadata shared secret, the Nova metadata CA bundle and the broker CA bundle, resolves the trust bundle, digests the shared secret, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
+| Secrets | Gates on the Nova metadata shared secret, the Nova metadata CA bundle, the broker CA bundle and the DSN Secret of `spec.errorTracking`, resolves the trust bundle, digests the shared secret and the DSN, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
 | Config | Renders `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, into an immutable content-addressed ConfigMap. The history is pruned to three only once the DaemonSet runs a ready pod of the current template on every node. Reports failures through `SecretsReady` | `SecretsReady` |
 | DaemonSet | Projects the `{name}-metadata-agent` DaemonSet onto the chassis's nodes, mirrors its node counters into status, and stamps `status.installedImage` | `DaemonSetReady` |
 | AgentVPA | Applies or removes the VerticalPodAutoscaler of the DaemonSet through the shared VPA flow | `VPAReady` |
@@ -142,7 +142,7 @@ address and that central's client Secret parameterise every later step, so an
 agent whose chassis has not resolved projects nothing at all. The credentials
 come next, because the rendered file is a function of the messaging block and the
 DaemonSet mounts the Secrets, and the config before the DaemonSet that mounts it.
-The resolved chassis, the two digests and the ConfigMap name are threaded from
+The resolved chassis, the digests and the ConfigMap name are threaded from
 the steps that produce them to the steps that consume them through a closure,
 so the hand-off stays inside one pass and not on the reconciler, where it would
 be shared by every CR reconciled concurrently.
@@ -171,7 +171,7 @@ aggregates twelve, a `NeutronMetadataAgent` four.
 | `VPAReady` | `Neutron` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `Neutron` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | none (errors propagate) |
 | `ChassisReady` | `NeutronMetadataAgent` | `ChassisResolved` | `ChassisNotFound`, `ChassisReadError`, `ChassisOnAnotherCluster`, `ChassisNotReady`, `ChassisNotAttachedToFabric`, `CentralNotFound`, `CentralReadError`, `CentralNotExternallyReachable`, `CentralNotReady`, `TargetClusterUnavailable` |
-| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForTrustBundle`, `WaitingForMessagingCredentials`, `ConfigError` |
+| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForErrorTrackingDSN`, `WaitingForTrustBundle`, `WaitingForMessagingCredentials`, `ConfigError` |
 | `DaemonSetReady` | `NeutronMetadataAgent` | `DaemonSetReady` | `DaemonSetProgressing`, `DaemonSetError` |
 | `VPAReady` | `NeutronMetadataAgent` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 
@@ -989,15 +989,17 @@ name a chassis that does not exist at admission time.
 **File:** `operators/neutron/internal/controller/reconcile_agent_secrets.go`
 
 **Purpose:** Gate on the credentials the agent pods consume and return the
-digests of the transport URL and the shared secret for the DaemonSet's
-pod-template annotations. Both blocks
-it gates on are optional: an agent without `spec.novaMetadata` proxies nowhere,
-and one without `spec.messaging` opens no broker connection, so a CR that sets
-neither reaches `SecretsAvailable` without reading anything. One
+digests of the transport URL, the shared secret and the DSN of
+`spec.errorTracking` for the DaemonSet's pod-template annotations. The three
+blocks it gates on are optional: an agent without `spec.novaMetadata` proxies
+nowhere, one without `spec.messaging` opens no broker connection, and one
+without `spec.errorTracking` sends no event, so a CR that sets none of them
+reaches `SecretsAvailable` without reading anything. One
 `GateCredentials` call checks, each only while it is referenced, the shared
 secret first, the CA bundle `spec.novaMetadata.caBundleSecretRef` names
-second, and the broker CA bundle `spec.messaging.tls.caBundleSecretRef` names
-third. Behind the gates it resolves the trust bundle: the Secret
+second, the broker CA bundle `spec.messaging.tls.caBundleSecretRef` names
+third, and the Secret `spec.errorTracking.dsnSecretRef` names last. Behind the
+gates it resolves the trust bundle: the Secret
 `spec.trustBundleSecretRef` names, or without that field the key
 `trust-bundle.crt` of the shared-secret Secret, which the ControlPlane writes
 into its delivered copy. A key without a PEM certificate there means no bundle,
@@ -1005,9 +1007,11 @@ and the step goes on. It then derives the transport URL. The
 shared secret
 reaches the process as `OS_DEFAULT__METADATA_PROXY_SHARED_SECRET` and the
 transport URL as `OS_DEFAULT__TRANSPORT_URL`, so neither enters the ConfigMap
-every agent pod mounts. The kubelet resolves both only when a container starts,
-so the DaemonSet carries their digests as `neutron.c5c3.io/metadata-secret-hash`
-and `neutron.c5c3.io/transport-url-hash`, and a rotated value rolls the pods.
+every agent pod mounts. The DSN reaches it as `SENTRY_DSN`. The kubelet resolves
+the three only when a container starts, so the DaemonSet carries their digests
+as `neutron.c5c3.io/metadata-secret-hash`, `neutron.c5c3.io/transport-url-hash`
+and `neutron.c5c3.io/error-tracking-dsn-hash`, and a rotated value rolls the
+pods.
 
 **Condition Contract:**
 
@@ -1016,6 +1020,7 @@ and `neutron.c5c3.io/transport-url-hash`, and a rotated value rolls the pods.
 | `False` | `WaitingForNovaSharedSecret` | The gate's attribution: the ExternalSecret is absent, it has not synced, or the Secret is missing the configured key | `RequeueSecretPolling` |
 | `False` | `WaitingForNovaMetadataCA` | The same attribution for the CA bundle, under the noun `Nova metadata CA bundle (key "<key>")`, so the message names the key the gate checks | `RequeueSecretPolling` |
 | `False` | `WaitingForMessagingCA` | The same attribution for the broker CA bundle, under the noun `Messaging CA bundle (key "<key>")`. The reason is the one the Nova operator sets for the same Secret | `RequeueSecretPolling` |
+| `False` | `WaitingForErrorTrackingDSN` | The attribution of the shared secret for the DSN Secret, under the noun `Error tracking DSN`. The value never appears | `RequeueSecretPolling` |
 | `False` | `WaitingForTrustBundle` | The Secret and the key of `spec.trustBundleSecretRef`, and whether the Secret does not exist, the key is absent or empty, or it holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key | `RequeueSecretPolling` |
 | `False` | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL | `RequeueSecretPolling` |
 | `True` | `SecretsAvailable` | none | none |
@@ -1260,10 +1265,10 @@ register it nor conflicts with it. The controller adds three watches:
 
 - **Secrets**, over the two shared legs alone: the agents that name a Secret in
   `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef`,
-  `spec.messaging.secretRef`, `spec.messaging.tls.caBundleSecretRef` or
-  `spec.trustBundleSecretRef`, and the agents that own the derived transport-URL
-  Secret. Both are namespace-scoped, as an agent only ever references Secrets
-  beside itself.
+  `spec.messaging.secretRef`, `spec.messaging.tls.caBundleSecretRef`,
+  `spec.trustBundleSecretRef` or `spec.errorTracking.dsnSecretRef`, and the
+  agents that own the derived transport-URL Secret. Both are namespace-scoped,
+  as an agent only ever references Secrets beside itself.
 - **OVNChassis**, mapped through the `spec.chassisRef.name` index to the agents
   in that namespace. It carries no generation predicate, so the chassis
   publishing `status.clientSecretName` wakes them.

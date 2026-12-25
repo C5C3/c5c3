@@ -256,3 +256,33 @@ spec:
             ($error != null): true
             (contains($error, 'messaging.tls.caBundleSecretRef.name')): true
             (contains($error, 'should be at least 1 chars long')): true
+  # spec.errorTracking.environment with a slash must be rejected by the CRD
+  # Pattern marker.
+  - try:
+    - apply:
+        file: 21-errortracking-environment-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.environment')): true
+            (contains($error, 'should match')): true
+  # An entry of spec.errorTracking.ignoreLoggers with a comma must be rejected
+  # by the CRD Pattern marker on the items.
+  - try:
+    - apply:
+        file: 22-errortracking-ignorelogger-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.ignoreLoggers[0]')): true
+            (contains($error, 'should match')): true
+  # 65 entries in spec.errorTracking.ignoreLoggers must be rejected by the CRD
+  # MaxItems marker.
+  - try:
+    - apply:
+        file: 23-errortracking-ignoreloggers-too-many.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.errorTracking.ignoreLoggers')): true
+            (contains($error, 'must have at most 64 items')): true

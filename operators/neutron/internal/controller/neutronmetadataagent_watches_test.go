@@ -47,7 +47,7 @@ func brokenListClient() client.Client {
 		}).Build()
 }
 
-// The Secret mapper resolves both referenced names through the index, and maps a
+// The Secret mapper resolves every referenced name through the index, and maps a
 // Secret nobody references to nothing rather than to every agent beside it.
 func TestSecretToAgentMapper(t *testing.T) {
 	withNova := agentFor("nova-signer", testNamespace, testOVNChassisName)
@@ -70,6 +70,8 @@ func TestSecretToAgentMapper(t *testing.T) {
 			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 		},
 	}
+	withDSN := agentFor("event-sender", testNamespace, testOVNChassisName)
+	withDSN.Spec.ErrorTracking = trackedAgent().Spec.ErrorTracking
 
 	tests := []struct {
 		name   string
@@ -97,6 +99,11 @@ func TestSecretToAgentMapper(t *testing.T) {
 			want:   []reconcile.Request{agentReq(testNamespace, "bus-ca-verifier")},
 		},
 		{
+			name:   "the error tracking DSN reference",
+			secret: errorTrackingSecretName,
+			want:   []reconcile.Request{agentReq(testNamespace, "event-sender")},
+		},
+		{
 			name:   "a Secret nobody references",
 			secret: "unrelated",
 		},
@@ -104,7 +111,7 @@ func TestSecretToAgentMapper(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			c := neutronFakeClientBuilder(withNova, withBus, withCA, withBusCA).Build()
+			c := neutronFakeClientBuilder(withNova, withBus, withCA, withBusCA, withDSN).Build()
 			secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 				Name:      tc.secret,
 				Namespace: testNamespace,

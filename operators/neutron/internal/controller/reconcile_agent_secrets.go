@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -41,6 +42,9 @@ type agentSecretValues struct {
 	// spec block that names it is.
 	transportDigest    string
 	sharedSecretDigest string
+	// errorTrackingDSNDigest is the SHA-256 digest of the DSN of
+	// spec.errorTracking, empty without the block.
+	errorTrackingDSNDigest string
 	// trustBundle is the CA trust bundle the pods mount, or nil.
 	trustBundle *commontls.TrustBundle
 }
@@ -48,16 +52,19 @@ type agentSecretValues struct {
 // reconcileAgentSecrets gates on the credentials the agent pods consume and
 // returns their digests and the trust bundle. The DaemonSet step stamps each into
 // a pod-template annotation so a rotated broker credential, shared secret or
-// bundle rolls the pods: the two credentials are env-var-consumed and a process
-// reads the bundle once, so all three only take effect on a pod restart.
+// bundle rolls the pods: the credentials are env-var-consumed and a process
+// reads the bundle once, so all of them only take effect on a pod restart. The
+// DSN of spec.errorTracking is one of them.
 //
-// Both blocks it gates on are optional. An agent without spec.novaMetadata
-// proxies nowhere, and one without spec.messaging opens no broker connection, so
-// a CR that sets neither reports SecretsAvailable without reading anything.
+// The three blocks it gates on are optional. An agent without spec.novaMetadata
+// proxies nowhere, one without spec.messaging opens no broker connection, and one
+// without spec.errorTracking sends no event, so a CR that sets none of them
+// reports SecretsAvailable without reading anything.
 // Inside spec.novaMetadata it gates on the shared secret and then on the CA
 // bundle named by caBundleSecretRef, each only while it is referenced. It then
 // gates on the broker CA bundle named by spec.messaging.tls.caBundleSecretRef
-// while that block is set. After those it resolves the trust bundle, which it
+// while that block is set, and last on the DSN Secret of spec.errorTracking.
+// After those it resolves the trust bundle, which it
 // waits for only while spec.trustBundleSecretRef names it, and only after every
 // gate passes does it derive the transport URL.
 //
@@ -110,6 +117,9 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 			ExpectedKeys: []string{key},
 		})
 	}
+	if cr.Spec.ErrorTracking != nil {
+		gates = append(gates, errortracking.CredentialGate(cr.Namespace, cr.Spec.ErrorTracking))
+	}
 	if len(gates) > 0 {
 		ready, err := secrets.GateCredentials(ctx, children, gates, &cr.Status.Conditions, cr.Generation, "SecretsReady")
 		if err != nil {
@@ -136,6 +146,12 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 			return ctrl.Result{}, values, fmt.Errorf("reading the Nova metadata shared secret value: %w", err)
 		}
 		values.sharedSecretDigest = secrets.AdminPasswordDigest(value)
+	}
+
+	// The gate has seen the DSN Secret in this pass. When it is gone by now, the
+	// next pass stops there and names the reason.
+	if values.errorTrackingDSNDigest, err = errortracking.DSNHash(ctx, children, cr.Namespace, cr.Spec.ErrorTracking); err != nil {
+		return ctrl.Result{}, values, err
 	}
 
 	if cr.Spec.Messaging != nil {

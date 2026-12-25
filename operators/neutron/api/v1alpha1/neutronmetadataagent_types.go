@@ -146,6 +146,13 @@ type NeutronMetadataAgentSpec struct {
 	// +optional
 	Logging *LoggingSpec `json:"logging,omitempty"`
 
+	// ErrorTracking sends the errors of both containers of the agent pods to a
+	// Sentry-compatible backend. The DSN Secret lives in the namespace of this
+	// resource on the cluster its pods run on. When unset, nothing is sent, and
+	// the defaulting webhook does not create the block.
+	// +optional
+	ErrorTracking *ErrorTrackingSpec `json:"errorTracking,omitempty"`
+
 	// BGP switches the agent to neutron-ovn-agent with the metadata and ovn-bgp
 	// extensions. The ovn-bgp extension programs the OpenFlow flows that steer
 	// the traffic of the announced addresses from the fabric peer bridges into

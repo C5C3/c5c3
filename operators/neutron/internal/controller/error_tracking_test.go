@@ -124,3 +124,43 @@ func TestSecretToNeutronMapper_EnqueuesOnTheErrorTrackingDSN(t *testing.T) {
 
 	g.Expect(secretToNeutronMapper(c)(t.Context(), errorTrackingSecret("dsn", errorTrackingDSN))).To(ConsistOf(neutronRequest))
 }
+
+// trackedAgent is validAgent with a spec.errorTracking block that names
+// errorTrackingSecretName and nothing else.
+func trackedAgent() *neutronv1alpha1.NeutronMetadataAgent {
+	agent := validAgent()
+	agent.Spec.ErrorTracking = &commonv1.ErrorTrackingSpec{
+		DSNSecretRef: commonv1.SecretRefSpec{Name: errorTrackingSecretName},
+	}
+	return agent
+}
+
+func TestErrorTrackingEnv_EveryNeutronMetadataAgentWorkload(t *testing.T) {
+	g := NewGomegaWithT(t)
+	spec := &commonv1.ErrorTrackingSpec{
+		DSNSecretRef:  commonv1.SecretRefSpec{Name: errorTrackingSecretName, Key: "url"},
+		Environment:   "prod-eu",
+		IgnoreLoggers: []string{"neutron.agent", "oslo.messaging.*"},
+	}
+	render := func(spec *commonv1.ErrorTrackingSpec, digest string) testutil.PodTemplate {
+		agent := withNovaMetadata(agentSharedSecretDefaultKey)
+		agent.Spec.ErrorTracking = spec
+		ds := buildAgentDaemonSet(agent, resolvedForAgentConfig(), "agent-config",
+			agentSecretValues{sharedSecretDigest: "cafe", errorTrackingDSNDigest: digest})
+		return testutil.PodTemplate{PodTemplateSpec: ds.Spec.Template, Rolls: true}
+	}
+
+	with, without := render(spec, errorTrackingDSNHash), render(nil, "")
+
+	g.Expect(with.Spec.InitContainers).To(HaveLen(1))
+	g.Expect(with.Spec.Containers).To(HaveLen(1))
+	g.Expect(testutil.ErrorTrackingTemplateProblems(
+		map[string]testutil.PodTemplate{"agent": with}, map[string]testutil.PodTemplate{"agent": without},
+		spec, errorTrackingDSNHashAnnotation)).To(BeEmpty())
+
+	// The probe starts no Python interpreter, so it needs no change.
+	for _, template := range []testutil.PodTemplate{with, without} {
+		g.Expect(template.Spec.Containers[0].ReadinessProbe.Exec.Command).
+			To(Equal([]string{"test", "-S", metadataProxySocketPath}))
+	}
+}
