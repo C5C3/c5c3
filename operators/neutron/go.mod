@@ -7,7 +7,7 @@ require (
 	github.com/c5c3/cobaltcore/operators/ovn v0.0.0-00010101000000-000000000000
 	github.com/external-secrets/external-secrets/apis v0.0.0-20261021124231-db95fe1c087b
 	github.com/mariadb-operator/mariadb-operator/v26 v26.10.2
-	github.com/onsi/gomega v1.46.0
+	github.com/onsi/gomega v1.47.5
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	k8s.io/api v0.37.4
