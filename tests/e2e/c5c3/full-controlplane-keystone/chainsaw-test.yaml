@@ -176,6 +176,13 @@
 #                        and rolls, and a Ready pod mounts the line; clearing the
 #                        block returns the child to its original ConfigMap within
 #                        a second 600s.
+#   7f. Error tracking — one spec.errorTracking with an override on Glance
+#                        reaches the eight service children, and the same block
+#                        on the metadata agent its DaemonSet; a GlitchTip that
+#                        runs for this link only then stores an error of each.
+#                        Placement behind a NetworkPolicy loses its events until
+#                        additionalEgress admits GlitchTip. The link takes all
+#                        of it back.
 #   8a. Release patch  — 08-patch-upgrade.yaml moves spec.openStackRelease to
 #                        the next release; the webhook admits it, the new
 #                        generation reaches status.observedGeneration within
@@ -282,10 +289,13 @@ spec:
     - script:
         # About 13 minutes of a green pass come before Link 7e. Link 7e waits
         # at most 10 + 10 minutes (the edit, the revert) and a pass needs about
-        # 4. Link 8 waits at most 2 + 30 + 10 + 5 + 5 + 25 + 5 minutes (patch,
-        # children, rollouts, Ready, status.services, verify Job, cache
-        # sessions) and a pass needs about 20. 13 + 20 + 82 = 115.
-        timeout: 120m
+        # 4. Link 7f waits at most 5 + 15 + 5 + 6 + 15 minutes (GlitchTip, the
+        # rollouts with the DSN, the events, the NetworkPolicy, the rollouts
+        # back), and no CI run has measured a pass yet. Link 8 waits at most
+        # 2 + 30 + 10 + 5 + 5 + 25 + 5 minutes (patch, children, rollouts,
+        # Ready, status.services, verify Job, cache sessions) and a pass needs
+        # about 20. 13 + 20 + 46 + 82 = 161.
+        timeout: 170m
         # Chainsaw defaults to `sh`, which rejects `set -o pipefail`; every
         # infra/keystone e2e script pins bash for the same reason.
         shell: bash
@@ -2136,6 +2146,10 @@ spec:
           # shell's variables, functions and set -euo pipefail.
           . ./extraconfig-edit.sh
 
+          # ── Link 7f: one spec.errorTracking reports from every service ────
+          # Sourced for the same cap. It leaves the plane without the setting.
+          . ./error-tracking.sh
+
           # ── Link 8a: patch spec.openStackRelease to the next release ──────
           # The day-2 release upgrade of docs/guides/day-2-operations.md: one
           # merge patch of spec.openStackRelease on the live plane, which the
@@ -2425,6 +2439,9 @@ spec:
           kubectl logs -n openstack deploy/controlplane-keystone-fake-compute --tail=200 2>&1 || true
           kubectl describe ovnchassis controlplane-keystone-chassis -n openstack 2>&1 || true
           kubectl describe neutronmetadataagent controlplane-keystone-agent -n openstack 2>&1 || true
+          echo "=== GlitchTip of Link 7f (last 200 lines) ==="
+          kubectl logs -n openstack deployment/error-tracking-glitchtip -c glitchtip --tail=200 2>&1 \
+            | sed 's/DSN: .*/DSN: (withheld)/' || true
           echo "=== ovn-operator logs (last 200 lines) ==="
           kubectl logs -n ovn-system -l app.kubernetes.io/name=ovn-operator --tail=200 --all-containers 2>&1 || true
           echo "=== openbao-operator logs (last 100 lines) ==="
@@ -2475,7 +2492,7 @@ spec:
     - script:
         # Pinned for the same reason as catch above; one delete needs nothing
         # like the test's exec budget. Keeps the suite's ceiling at
-        # exec + catch + finally + cleanup = 100 + 5 + 5 + 5 + 2 + 3 = 120m, which is
+        # exec + catch + finally + cleanup = 170 + 5 + 5 + 2 + 5 + 3 = 190m, which is
         # the number .github/workflows/ci-e2e-controlplane.yaml budgets against.
         timeout: 5m
         shell: bash

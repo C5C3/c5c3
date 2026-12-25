@@ -102,7 +102,7 @@ images of that release as well as those of the start release: kind-loaded, as th
 
 | Suite | CR Name(s) | Behaviour Validated |
 | --- | --- | --- |
-| [full-controlplane-keystone](#full-controlplane-keystone) | `controlplane-keystone` | The entire orchestration chain, link by link, through aggregate `Ready` and a live API check, and a release hop from the start release to its successor |
+| [full-controlplane-keystone](#full-controlplane-keystone) | `controlplane-keystone` | The entire orchestration chain, link by link, through aggregate `Ready` and a live API check, an error of every service in a Sentry-compatible backend, and a release hop from the start release to its successor |
 | [keystone-service-foreign-namespace](#keystone-service-foreign-namespace) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `outsider` | Cross-namespace registration: an allowlisted namespace registers and authenticates with its consumer Secret, an unlisted one holds at `NamespaceNotAllowed`, de-listing freezes instead of tearing down, and a namespace assignment's role allowlist refuses and freezes the account |
 | [keystone-service](#keystone-service) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `legacy` + `CredentialRotation` `rotate-workflow` | Own-namespace registration: the round-trip authenticates through the materialized clouds.yaml, an injected terminal K-ORC error holds the account at `ServiceAccountsFailed` for a 409 and is cleared for a transport failure, a CredentialRotation rotates the password, a registration colliding with pre-existing rows holds at `ServiceCollision` / `ServiceAccountCollision` until adopt takes them over, and deletion leaves no residue |
 | [healthcheck](#healthcheck) | `cp` (ephemeral namespace) | The plane holds `KeystoneReady` at `WaitingForKeystone` until the Keystone child's API probe passes, never reports `KeystoneReady` or `Ready` ahead of it, and Keystone `/v3` answers 200 on a single attempt when the plane first reports `Ready`, with the reasons and the `lastTransitionTime` order to match |
@@ -465,6 +465,38 @@ paths any other chassis or metadata agent would share.
    checks that the block is empty and otherwise stops with the `kubectl patch`
    that clears it. The image path of a ControlPlane change is Link 8's.
 
+7f. **Error tracking**: one `spec.errorTracking` on the live plane, with an
+   `environment` override on Glance, and the same block on the
+   `NeutronMetadataAgent`. The link applies the GlitchTip of
+   `tests/e2e/keystone/error-tracking/00-glitchtip.yaml`, reads the DSN from its
+   log and creates the `error-tracking` Secret from it, without printing the DSN.
+   Every wait has a deadline, and a missed one names its stage and what it read
+   last.
+
+   After the two merge patches, within 900 seconds, the eight service children
+   name the DSN Secret, the ControlPlane is `Ready=True/AllReady` at the new
+   generation, and every Deployment of the children and the DaemonSet of the
+   agent have finished their rollout with `SENTRY_DSN` on each container and init
+   container. A new Python process in a pod of each service and of the agent then
+   logs one error. Within 300 seconds GlitchTip has the nine events, Glance's with
+   the environment `e2e-glance` and the others with `e2e-controlplane`.
+
+   The ControlPlane does not project `spec.networkPolicy`, so the link sets the
+   block by hand on the Placement child. The operator renders DNS, the database
+   and the cache into the policy and nothing that reaches GlitchTip.
+   `tests/e2e/lib/assert-networkpolicy-enforced.sh` reports TCP 8000 of the
+   GlitchTip pod as dropped, and 20 seconds after an error in the Placement pod
+   GlitchTip has no event of it. With an `additionalEgress` rule for the GlitchTip
+   pods the port is open and the next error is stored.
+
+   The last stage removes the block from the ControlPlane, from Glance and from
+   the agent, waits up to 900 seconds for the rollouts without the variables, and
+   deletes the Secret and GlitchTip, so Link 8 upgrades a plane without the
+   setting. A run that stopped inside the link leaves the block on the
+   never-deleted plane. The link therefore checks first that
+   `spec.errorTracking` is empty and otherwise stops with the `kubectl patch`
+   that clears it. GlitchTip starts after Link 6z has measured the node budget.
+
 8a. **Release patch** — the day-2 release upgrade on the live plane. The suite
    reads both releases from its fixtures, the start from `00-controlplane-cr.yaml`
    and the target from `08-patch-upgrade.yaml`, so the hop's assertions follow
@@ -537,7 +569,7 @@ nova-operator, and the chassis its server's port binds on needs the
 `openvswitch` and `geneve` kernel modules on the runner host, which the
 `e2e-controlplane` job asks for with `WITH_OVN_KERNEL_MODULES: "true"`.
 
-The suite budgets 120 minutes for the consolidated script, 5 for its diagnostic
+The suite budgets 170 minutes for the consolidated script, 5 for its diagnostic
 `catch`, and one timeout per `finally` script: 5 minutes to delete the verify
 Job, 2 to release the broker vhost, and 5 for the compute leg's own footprint.
 That last one first deletes the hypervisor-operator Job and the K-ORC fixtures,
@@ -549,9 +581,10 @@ apply and takes the `openstack.c5c3.io/chassis` label off every node, because
 none of the three is owned by the ControlPlane and a label left standing
 advertises a chassis role nothing serves. With the shared
 3-minute cleanup budget the suite's ceiling is
-`120 + 5 + 5 + 2 + 5 + 3 = 140` minutes. A green pass spends about 13 minutes
-before Link 7e, about 4 in it and about 20 in Link 8. The waits of Link 7e are
-bounded at 10 + 10 minutes and those of Link 8 at 77. Every one
+`170 + 5 + 5 + 2 + 5 + 3 = 190` minutes. A green pass spends about 13 minutes
+before Link 7e, about 4 in it and about 20 in Link 8; no CI run has measured
+Link 7f yet. The waits of Link 7e are bounded at 10 + 10 minutes, those of Link 7f
+at 5 + 15 + 5 + 6 + 15 = 46 and those of Link 8 at 82. Every one
 of those timeouts is pinned
 rather than inherited: chainsaw applies the suite's `exec` budget to each script
 operation, so an unpinned `catch` or `finally` would each carry 30 minutes of
@@ -1996,6 +2029,7 @@ tests/e2e/c5c3/
 │   ├── 07-hypervisor-operator-verify-job.yaml  Calls as the hypervisor operator's user
 │   ├── 08-patch-upgrade.yaml           Link 8's merge patch (the target release)
 │   ├── extraconfig-edit.sh             Link 7e, sourced by the step 1 script (inline, it passes the 128 KiB argument cap)
+│   ├── error-tracking.sh               Link 7f, sourced for the same cap
 │   ├── secret-store-checks.sh          The verify Job's vault_index and OpenBao sizing checks, sourced for the same cap
 │   └── horizon-login.sh                Link 2c's dashboard login and Link 8f's cache-session switch, sourced for the same cap
 ├── healthcheck/
