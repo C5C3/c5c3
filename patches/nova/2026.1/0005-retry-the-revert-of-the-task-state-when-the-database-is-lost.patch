@@ -1,7 +1,7 @@
 SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
 SPDX-License-Identifier: Apache-2.0
 
-Retry the revert of the task state when the database is lost
+Retry the revert of a failed operation and release the ports of a failed build
 
 The `reverts_task_state` decorator (nova/compute/manager.py) clears the
 task state that nova-api set before it handed an operation to
@@ -25,20 +25,105 @@ stayed stopped with the task state powering-on until dizzy's teardown
 deleted it at 05:28:48. In the 11 minutes after the last fault had been
 lifted and had recovered, nova-api answered 99 starts, 95 volume detaches
 and 51 interface attaches of that server with a 409. In the same run the
-revert of a failed build met s08-mariadb-pod-failure at 05:14:07; that
-server did no harm only because dizzy deleted it two minutes later, which
-the API allows in any task state.
+revert of a failed build met s08-mariadb-pod-failure at 05:14:07, and
+dizzy deleted that server two minutes later, which the API allows in any
+task state.
 
 The revert now goes through `compute_utils.call_with_db_retries` from
 patch 0003. It retries a RemoteError of exc_type DBConnectionError with
 waits that stop growing at 16 seconds and add up to 254 seconds, and gives
 every other error one attempt as before, InstanceNotFound included. Once
-the write succeeds, the server keeps its vm_state with no task state, its
-instance fault records the error of the operation, and the next action of
-the API reaches nova-compute again. When the 254 seconds run out, the
-revert logs its failure and the server keeps the task state, as it does
-without the patch. The NOTE above `call_with_db_retries` names the new
-caller.
+the write succeeds, a server whose failed operation was not its build
+keeps its vm_state with no task state, its instance fault records the
+error of the operation, and the next action of the API reaches
+nova-compute again. When the 254 seconds run out, the revert logs its
+failure and the server keeps the task state, as it does without the patch.
+The NOTE above `call_with_db_retries` names the new caller.
+
+The revert of a failed build also sets the vm_state ERROR, in the same
+write. `Instance.save` writes every unsaved field, and an abort of the
+claim that meets the lost database leaves host, node and compute_id = None
+unsaved (`ResourceTracker._unset_instance_host_and_node`). A retried
+revert of the task state alone would persist them and leave the server
+building without a host. The periodic tasks of nova-compute handle only
+servers that name it as their host, and `API._delete` removes only the
+record of such a server, because
+`compute_utils.may_have_ports_or_volumes` is false for it. Its Neutron
+port stays. ERROR is the state Nova writes after a failed build with a
+reachable database, and the delete of an ERROR server without a host
+releases its ports and volumes. Every build that raises gets ERROR,
+whatever vm_state and host the instance carries, because
+`_do_build_and_run_instance` returns a build_results value for each
+failure it handled. A build that loses the database at its last write, for
+example, carries ACTIVE and its host after it has already released its
+ports. It keeps the host, so its delete goes to nova-compute, which
+destroys the guest.
+
+The random chaos run 51770906920 (#2114) hit this with an earlier version
+of this patch, whose revert left the vm_state as it was.
+mariadb-pod-failure ran from 12:43:14 to 12:45:16. For server
+4d22b51b-7158-4676-a2ad-76a27ded8700 nova-compute created port
+0d62b9be-f74c-4478-923e-873167d32af6 at 12:43:07. The build failed at
+12:44:20 with a ConnectFailure from Neutron, the abort of the claim failed
+at 12:44:25 with a DBConnectionError, and the revert succeeded at
+12:45:55. The delete at 12:46:43 answered 204 without a request to
+Neutron, and from 12:55:47 on ten deletes of the network answered 409.
+
+One error can follow a returned value: `wrap_instance_event` finishes the
+event of the build through nova-conductor, and raises when that write
+fails. A server whose guest runs would then go to ERROR and lose its
+ports, and so would a server that the next host is building. The new
+argument keep_result=True of the decorator logs such an error and returns
+the value of the method. Only `_do_build_and_run_instance` sets it. The
+allocation of such a server also stays in Placement, where upstream
+removes it, and its event keeps no finish time, as upstream.
+
+After the revert, `ComputeManager._release_ports_of_failed_build` releases
+the ports the build left behind. `_cleanup_allocated_networks` gives up
+inside the build when Neutron does not answer. The info cache of the
+server is empty then, and Nova does not store the requested ports, so
+`deallocate_for_instance` in a later delete takes a port the user created
+for one of Nova and deletes it. nova-compute still has the request. It
+lists the ports of the server and calls `_deallocate_network` with the
+requested ports that are in the listing, which deletes the ports of Nova
+and unbinds the ones of the user. A requested port that is missing from
+the listing is left out, because `deallocate_for_instance` unbinds every
+requested port without a look at its device_id, and the user can have
+attached a released port to another server during the wait. The method
+leaves the ports alone when the database names another host: a reschedule
+can have reached that host although its cast raised, and the ports are then
+the ones of the build there. It reads the host again, because the instance
+in memory names that host only when the revert persisted. It reads it after
+the listing, which can wait minutes for Neutron: another host can claim the
+server during that time, and `deallocate_for_instance` lists the ports
+again and would delete the ones of that build as well. The ports of a
+server that was deleted during the wait are released. A failure is logged
+and does not replace the error of the build.
+
+A build that raises and left no port costs one Neutron request. Ports that
+have to be released cost one read of the instance and more requests.
+With the timeout of 60 seconds that the operator sets in [neutron] and the
+three retries of Nova, a request to a Neutron that never answers takes up
+to 243.5 seconds. The release therefore runs after the build has left the
+build semaphore and its allocation is removed. It still holds the instance
+lock and the thread of the build. In eventlet mode, the default of
+nova-compute in 2026.1, a new build can start during that time. In native
+threading mode, the default in 2026.2, the semaphore has no effect and the
+size of the long task pool limits the builds, so the release keeps one
+thread of that pool.
+
+Limits: when Neutron is not back at that moment, the delete of the server
+releases its ports and also deletes a port the user created, as upstream
+does for every ERROR server whose network cleanup failed. A server can
+still stay building without a host when the abort of the claim persisted
+before the database was lost, and nova-compute then stops during the wait
+or the database stays away for longer than 254 seconds. Without the
+database the host cannot be read, so the ports stay. An administrator sets
+such a server to ERROR (openstack server set --state error <server>) and
+then deletes it, which releases its ports and deletes a port the user
+created as well. When a cast raised but arrived, a host that claims the
+server between the read of the host and the end of the release can still
+lose the ports of its build.
 
 Seven methods keep the single revert; `_REVERTS_TASK_STATE_ONCE` names
 them. Six are RPC calls, not casts, so a caller waits for their answer:
@@ -61,10 +146,12 @@ for a cast. Once failed operations fill the pool
 (executor_thread_pool_size, 64 by default), every other RPC to that
 nova-compute queues behind them until the database is back, as patch 0003
 describes for failed deletes. A worker frees within 16 seconds of the
-database's return.
+database's return, except for the thread of a failed build, which then
+releases the ports.
 
-Tests: four new tests in nova/tests/unit/compute/test_compute_mgr.py fail
-without the patch. test_start_instance_reverts_task_state_after_lost_database
+Tests: the patch adds 24 tests, 21 of them in
+nova/tests/unit/compute/test_compute_mgr.py. All of them fail without the
+patch. test_start_instance_reverts_task_state_after_lost_database
 replays the night: the start fails on a lost database, two reverts meet
 it, and the third persists stopped with no task state.
 test_start_instance_revert_gives_up_after_lost_database pins 19 writes,
@@ -73,14 +160,43 @@ test_reverts_task_state_once_for_the_named_methods pins one attempt for
 set_admin_password and 19 for any other method.
 test_reverts_task_state_once_names_methods_of_the_manager walks the
 decorators of every name in the set, so a rename upstream that leaves a
-name wrapping nothing fails it. The upstream tests of the decorator,
+name wrapping nothing fails it.
+test_failed_build_sets_error_after_lost_database replays run 51770906920:
+the abort of the claim, the write of the reschedule and the first revert
+meet the lost database, and the second revert persists ERROR without a
+host. test_failed_build_sets_error_and_keeps_the_host loses the last write
+of a build, and test_failed_build_gives_up_after_lost_database pins 19
+attempts of its revert. Nine tests, from
+test_release_ports_of_failed_build to
+test_release_ports_of_failed_build_neutron_away, pin the filter of the
+requested ports, a server without requested networks, an empty listing, a
+server on another host, a server that another host claims during the
+listing, a deleted server, a host that cannot be read, a release that fails
+and a Neutron that is still away.
+test_build_and_run_instance_releases_ports_when_the_build_raises,
+test_build_and_run_instance_releases_ports_without_a_slot and
+test_build_and_run_instance_keeps_ports_when_the_build_returns pin when
+nova-compute releases them.
+test_build_and_run_instance_keeps_an_active_server_without_event and
+test_build_and_run_instance_keeps_a_reschedule_without_event lose the
+event of a build that returned, and test_wrap_instance_event_keep_result
+in test_utils.py pins the new argument. Two tests in test_compute.py run a
+reschedule that reaches another host although its cast raised, against a
+real database: test_failed_reschedule_keeps_the_ports_of_another_host with
+a revert that persists, and
+test_failed_reschedule_and_revert_keep_the_ports_of_another_host with one
+that is lost. The upstream tests of the decorator,
 test_reverts_task_state_instance_not_found and test_state_revert in
 nova/tests/unit/compute/test_compute.py, revert on a reachable database
-and pass unchanged, as do the three terminate tests of patch 0003.
+and pass unchanged, as do test_build_exceptions_reported and the three
+terminate tests of patch 0003.
 
 Proof: tests/container-images/verify_nova.sh asserts in the built image
 that the revert of a failed start persists on its third write after two
-lost databases, and that set_admin_password still reverts once.
+lost databases, and that set_admin_password still reverts once. It also
+asserts that a build that failed without the database and without Neutron
+ends in ERROR, and that nova-compute then releases its ports and names the
+port of the user as requested.
 
 Applies to nova 33.1.0 (2026.1), on top of patch 0003, whose helper it
 calls.
@@ -88,10 +204,10 @@ calls.
 Upstream status: not yet proposed.
 
 diff --git a/nova/compute/manager.py b/nova/compute/manager.py
-index e6de3ea..57a8d56 100644
+index aeeca78..7161c76 100644
 --- a/nova/compute/manager.py
 +++ b/nova/compute/manager.py
-@@ -145,9 +145,35 @@ def errors_out_migration(function):
+@@ -145,9 +145,43 @@ def errors_out_migration(function):
      return decorated_function
  
  
@@ -122,32 +238,185 @@ index e6de3ea..57a8d56 100644
 +
 +    A revert that meets a lost database is retried with
 +    compute_utils.call_with_db_retries, unless the method is in
-+    _REVERTS_TASK_STATE_ONCE.
++    _REVERTS_TASK_STATE_ONCE. The revert of a failed build also sets the
++    vm_state ERROR.
 +    """
 +    revert_once = function.__name__ in _REVERTS_TASK_STATE_ONCE
++    # NOTE: An abort of the claim that met a lost database leaves host = None
++    # unsaved on the instance, and the revert persists it. The API deletes
++    # only the record of a server that is building without a host and leaves
++    # its ports, so the same write sets ERROR.
++    updates = {'task_state': None}
++    if function.__name__ == '_do_build_and_run_instance':
++        updates['vm_state'] = vm_states.ERROR
  
      @functools.wraps(function)
      def decorated_function(self, context, *args, **kwargs):
-@@ -171,7 +197,13 @@ def reverts_task_state(function):
+@@ -171,7 +205,12 @@ def reverts_task_state(function):
                  instance = keyed_args['instance']
                  original_task_state = instance.task_state
                  try:
 -                    self._instance_update(context, instance, task_state=None)
 +                    if revert_once:
-+                        self._instance_update(context, instance,
-+                                              task_state=None)
++                        self._instance_update(context, instance, **updates)
 +                    else:
 +                        compute_utils.call_with_db_retries(
 +                            self._instance_update, context, instance,
-+                            task_state=None)
++                            **updates)
                      LOG.info("Successfully reverted task state from %s on "
                               "failure for instance.",
                               original_task_state, instance=instance)
+@@ -2558,8 +2597,10 @@ class ComputeManager(manager.Manager):
+                      security_groups=None, block_device_mapping=None,
+                      node=None, limits=None, host_list=None):
+ 
+-        @utils.synchronized(instance.uuid)
+-        def _locked_do_build_and_run_instance(*args, **kwargs):
++        build_raised = False
++
++        def _do_build_in_slot(*args, **kwargs):
++            nonlocal build_raised
+             # NOTE(danms): We grab the semaphore with the instance uuid
+             # locked because we could wait in line to build this instance
+             # for a while and we want to make sure that nothing else tries
+@@ -2576,6 +2617,7 @@ class ComputeManager(manager.Manager):
+                     # The _decode_files case could be handled more specifically
+                     # but that's left for another day.
+                     result = build_results.FAILED
++                    build_raised = True
+                     raise
+                 finally:
+                     if result == build_results.FAILED:
+@@ -2604,6 +2646,20 @@ class ComputeManager(manager.Manager):
+                     else:
+                         self._build_succeeded(node)
+ 
++        @utils.synchronized(instance.uuid)
++        def _locked_do_build_and_run_instance(*args, **kwargs):
++            try:
++                _do_build_in_slot(*args, **kwargs)
++            except Exception:
++                with excutils.save_and_reraise_exception():
++                    # A Neutron that does not answer holds the release for
++                    # minutes, so it runs once the semaphore is free and the
++                    # allocation is removed. The instance lock still keeps a
++                    # delete on this host out.
++                    if build_raised:
++                        self._release_ports_of_failed_build(
++                            context, instance, requested_networks)
++
+         # NOTE(danms): We spawn here to return the RPC worker thread back to
+         # the pool. Since what follows could take a really long time, we don't
+         # want to tie up RPC workers.
+@@ -2644,7 +2700,7 @@ class ComputeManager(manager.Manager):
+ 
+     @wrap_exception()
+     @reverts_task_state
+-    @wrap_instance_event(prefix='compute')
++    @wrap_instance_event(prefix='compute', keep_result=True)
+     @wrap_instance_fault
+     def _do_build_and_run_instance(self, context, instance, image,
+             request_spec, filter_properties, admin_password, injected_files,
+@@ -3281,6 +3337,50 @@ class ComputeManager(manager.Manager):
+             # exception will be raised by instance.save()
+             pass
+ 
++    def _release_ports_of_failed_build(self, context, instance,
++                                       requested_networks):
++        """Release the ports that a build which raised left behind.
++
++        Deletes the ports Nova created for the instance and unbinds the ones
++        the user requested, unless the database names another host for the
++        instance. A failure is logged and not raised.
++
++        :param context: nova request context
++        :param instance: nova.objects.instance.Instance object
++        :param requested_networks: nova.objects.NetworkRequestList or None
++        """
++        try:
++            ports = {port['id'] for port in self.network_api.list_ports(
++                context, device_id=instance.uuid)['ports']}
++            if not ports:
++                return
++
++            # A reschedule can have reached another host although its cast
++            # raised. The ports then belong to the build on that host. The
++            # instance in memory names it only when the revert persisted.
++            # The listing can wait minutes for Neutron, so the host is read
++            # after it: deallocate_for_instance lists the ports again and
++            # would delete the ones of that build as well.
++            try:
++                host = objects.Instance.get_by_uuid(
++                    context, instance.uuid, expected_attrs=[]).host
++            except exception.InstanceNotFound:
++                # The API deleted the record of the server and left its ports.
++                host = None
++            if host not in (None, self.host):
++                return
++
++            # deallocate_for_instance unbinds every requested port without a
++            # look at its device_id, and the user can have attached a released
++            # port to another server while the revert waited.
++            requested = objects.NetworkRequestList(objects=[
++                request for request in requested_networks or []
++                if request.port_id in ports])
++            self._deallocate_network(context, instance, requested)
++        except Exception:
++            LOG.exception('Failed to release the ports of a failed build',
++                          instance=instance)
++
+     def _try_deallocate_network(self, context, instance,
+                                 requested_networks=None):
+ 
 diff --git a/nova/compute/utils.py b/nova/compute/utils.py
-index 16db8a9..5c09fd2 100644
+index b262d4c..a05d805 100644
 --- a/nova/compute/utils.py
 +++ b/nova/compute/utils.py
-@@ -1686,11 +1686,14 @@ def _is_lost_database(exc):
+@@ -1459,7 +1459,7 @@ class EventReporter(object):
+         return False
+ 
+ 
+-def wrap_instance_event(prefix, graceful_exit=False):
++def wrap_instance_event(prefix, graceful_exit=False, keep_result=False):
+     """Wraps a method to log the event taken on the instance, and result.
+ 
+     This decorator wraps a method to log the start and result of an event, as
+@@ -1470,6 +1470,9 @@ def wrap_instance_event(prefix, graceful_exit=False):
+     :param graceful_exit: True if the decorator should gracefully handle
+         InstanceActionNotFound errors, False otherwise. This should rarely be
+         True.
++    :param keep_result: True if a method that returned keeps its result when
++        the finish of its event cannot be recorded, which is then logged.
++        False if that error is raised, so the caller sees a failed method.
+     """
+     @utils.expects_func_args('instance')
+     def helper(function):
+@@ -1483,9 +1486,21 @@ def wrap_instance_event(prefix, graceful_exit=False):
+ 
+             event_name = '{0}_{1}'.format(prefix, function.__name__)
+             host = self.host if hasattr(self, 'host') else None
+-            with EventReporter(context, event_name, host, instance_uuid,
+-                               graceful_exit=graceful_exit):
+-                return function(self, context, *args, **kwargs)
++            returned = False
++            try:
++                with EventReporter(context, event_name, host, instance_uuid,
++                                   graceful_exit=graceful_exit):
++                    result = function(self, context, *args, **kwargs)
++                    returned = True
++                    return result
++            except Exception:
++                # Once the method has returned, only the write of the event
++                # can fail, and no error of it undoes what the method did.
++                if not (keep_result and returned):
++                    raise
++                LOG.exception('Failed to record the finish of event %s',
++                              event_name, instance_uuid=instance_uuid)
++                return result
+         return decorated_function
+     return helper
+ 
+@@ -1734,13 +1749,17 @@ def _is_lost_database(exc):
  
  
  # NOTE: The waits add up to 254 seconds, the bound of call_cinder_with_retries,
@@ -156,19 +425,94 @@ index 16db8a9..5c09fd2 100644
 -# failed delete is the one that ends the task state deleting: the API ignores
 -# every later delete while the server keeps it. Each wait holds the instance
 -# lock and one RPC worker of nova-compute, so the waits stop growing at 16
+-# seconds: once the database is back, the next attempt follows within 16
+-# seconds.
 +# which outlasts a database failover. ComputeManager.terminate_instance writes
 +# the ERROR state of a failed delete with it, which ends the task state
 +# deleting: the API ignores every later delete while the server keeps it.
 +# reverts_task_state writes the revert of the task state of another failed
-+# operation with it: while the server keeps that task state, the API answers
-+# a start, a stop, a volume detach or an interface attach with a 409. Each
-+# wait holds the worker of nova-compute that runs the operation, and in
-+# terminate_instance also the instance lock, so the waits stop growing at 16
- # seconds: once the database is back, the next attempt follows within 16
- # seconds.
++# operation with it, and the ERROR state of a failed build: while the server
++# keeps that task state, the API answers a start, a stop, a volume detach or
++# an interface attach with a 409. Each wait holds the worker of nova-compute
++# that runs the operation. In terminate_instance and in a build it also holds
++# the instance lock, and in a build the build semaphore, so the waits stop
++# growing at 16 seconds: once the database is back, the next attempt follows
++# within 16 seconds.
  @retrying.retry(retry_on_exception=_is_lost_database,
+                 wait_exponential_multiplier=1000,
+                 wait_exponential_max=16000,
+diff --git a/nova/tests/unit/compute/test_compute.py b/nova/tests/unit/compute/test_compute.py
+index 1df8743..4dec86f 100644
+--- a/nova/tests/unit/compute/test_compute.py
++++ b/nova/tests/unit/compute/test_compute.py
+@@ -5232,6 +5232,65 @@ class ComputeTestCase(BaseTestCase,
+         self.assertEqual(-1, message.find("i'm dying"))
+         self.assertIn('TestingException', message)
+ 
++    def _build_with_reschedule_to_another_host(self):
++        # Fails a build whose reschedule reaches another host although its
++        # cast raises. Returns the server as the database has it and the
++        # mocks of the listing and of the release of its ports.
++        instance = self._create_fake_instance_obj()
++        instance.update({'host': None, 'node': None, 'compute_id': None,
++                         'vm_state': vm_states.BUILDING,
++                         'task_state': task_states.SCHEDULING})
++        instance.save()
++
++        def fake_cast(*args, **kwargs):
++            claimed = objects.Instance.get_by_uuid(self.context, instance.uuid)
++            claimed.host = 'another-host'
++            claimed.save()
++            raise messaging.MessagingTimeout()
++
++        with test.nested(
++            mock.patch.object(
++                self.compute, '_build_and_run_instance',
++                side_effect=exception.RescheduledException(
++                    instance_uuid=instance.uuid, reason='no resources')),
++            mock.patch.object(self.compute.compute_task_api,
++                              'build_instances', side_effect=fake_cast),
++            mock.patch.object(self.compute.network_api, 'list_ports',
++                              return_value={'ports': [{'id': uuids.port}]}),
++            mock.patch.object(self.compute, '_deallocate_network'),
++        ) as (_, _, mock_list, mock_deallocate):
++            self.compute.build_and_run_instance(
++                self.context, instance, {}, {},
++                {'retry': {'num_attempts': 1, 'hosts': []}}, [],
++                block_device_mapping=[])
++        return (objects.Instance.get_by_uuid(self.context, instance.uuid),
++                mock_list, mock_deallocate)
++
++    def test_failed_reschedule_keeps_the_ports_of_another_host(self):
++        # Tests that the ports stay when a reschedule reached another host
++        # and the revert persisted.
++        instance, mock_list, mock_deallocate = (
++            self._build_with_reschedule_to_another_host())
++        self.assertEqual(
++            ('another-host', vm_states.ERROR, None),
++            (instance.host, instance.vm_state, instance.task_state))
++        mock_list.assert_called_once()
++        # The cleanup of the build itself, before the reschedule.
++        mock_deallocate.assert_called_once()
++
++    def test_failed_reschedule_and_revert_keep_the_ports_of_another_host(self):
++        # Tests the same when the revert is lost as well. The instance in
++        # memory then has no host, although the database names one.
++        with mock.patch.object(self.compute, '_instance_update',
++                               side_effect=messaging.MessagingTimeout()):
++            instance, mock_list, mock_deallocate = (
++                self._build_with_reschedule_to_another_host())
++        self.assertEqual(
++            ('another-host', vm_states.BUILDING, task_states.SCHEDULING),
++            (instance.host, instance.vm_state, instance.task_state))
++        mock_list.assert_called_once()
++        mock_deallocate.assert_called_once()
++
+     def test_terminate_usage_notification(self):
+         # Ensure terminate_instance generates correct usage notification.
+         old_time = datetime.datetime(2012, 4, 1)
 diff --git a/nova/tests/unit/compute/test_compute_mgr.py b/nova/tests/unit/compute/test_compute_mgr.py
-index 9c8b54e..1ee6d69 100644
+index f3aadbf..01da493 100644
 --- a/nova/tests/unit/compute/test_compute_mgr.py
 +++ b/nova/tests/unit/compute/test_compute_mgr.py
 @@ -16,6 +16,7 @@ import contextlib
@@ -179,7 +523,7 @@ index 9c8b54e..1ee6d69 100644
  import threading
  import time
  from unittest import mock
-@@ -7899,6 +7900,121 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
+@@ -8082,6 +8083,364 @@ class ComputeManagerUnitTestCase(test.NoDBTestCase,
  
          self.assertFalse(log_mock.called)
  
@@ -298,6 +642,415 @@ index 9c8b54e..1ee6d69 100644
 +        self.assertEqual(
 +            [False], revert_once_of(manager.ComputeManager.start_instance))
 +
++    def _record_build_writes(self, mock_save, instance, lost_writes):
++        # Records the state of every write. The first write of the build
++        # persists, and the lost_writes after it meet the lost database.
++        saved = []
++
++        def fake_save(*args, **kwargs):
++            saved.append((instance.vm_state, instance.host,
++                          instance.task_state))
++            if 1 < len(saved) <= 1 + lost_writes:
++                raise self._lost_database()
++
++        mock_save.side_effect = fake_save
++        return saved
++
++    def _assert_build_raises(self, error, instance):
++        self.assertRaises(
++            error, self.compute._do_build_and_run_instance, self.context,
++            instance, {}, None,
++            {'retry': {'num_attempts': 1, 'hosts': []}}, None, [], None, [],
++            [], node='fake-node')
++
++    @mock.patch('retrying.time.sleep')
++    @mock.patch('nova.compute.utils.add_instance_fault_from_exc')
++    @mock.patch('nova.objects.Instance.save')
++    @mock.patch.object(manager.ComputeManager, '_cleanup_allocated_networks')
++    @mock.patch.object(manager.ComputeManager, '_build_and_run_instance')
++    def test_failed_build_sets_error_after_lost_database(
++            self, mock_build, mock_cleanup, mock_save, mock_fault,
++            mock_sleep):
++        # Tests that a build whose claim could not be aborted without the
++        # database ends in ERROR. The abort leaves host = None unsaved, and
++        # the revert persists it. The API deletes only the record of a server
++        # that is building without a host, so its ports would stay.
++        instance = fake_instance.fake_instance_obj(
++            self.context, host=None, vm_state=vm_states.BUILDING,
++            task_state=task_states.SCHEDULING)
++        # The abort, the write of the reschedule and the first revert.
++        saved = self._record_build_writes(mock_save, instance, lost_writes=3)
++
++        def fake_build(*args, **kwargs):
++            instance.host = self.compute.host
++            instance.node = 'fake-node'
++            try:
++                self.compute.rt._unset_instance_host_and_node(instance)
++            except messaging.RemoteError as e:
++                raise exception.RescheduledException(
++                    instance_uuid=instance.uuid, reason=str(e))
++
++        mock_build.side_effect = fake_build
++        self._assert_build_raises(messaging.RemoteError, instance)
++        self.assertEqual(
++            [(vm_states.BUILDING, None, None),
++             (vm_states.BUILDING, None, None),
++             (vm_states.BUILDING, None, task_states.SCHEDULING),
++             (vm_states.ERROR, None, None),
++             (vm_states.ERROR, None, None)], saved)
++        self.assertTrue(compute_utils.may_have_ports_or_volumes(instance))
++
++    @mock.patch('retrying.time.sleep')
++    @mock.patch('nova.compute.utils.add_instance_fault_from_exc')
++    @mock.patch('nova.objects.Instance.save')
++    @mock.patch.object(manager.ComputeManager, '_update_resource_tracker')
++    @mock.patch.object(manager.ComputeManager, '_cleanup_allocated_networks')
++    @mock.patch.object(manager.ComputeManager, '_build_and_run_instance')
++    def test_failed_build_sets_error_and_keeps_the_host(
++            self, mock_build, mock_cleanup, mock_update_rt, mock_save,
++            mock_fault, mock_sleep):
++        # Tests that a build which loses the database at its last write, after
++        # the guest started, ends in ERROR and not in ACTIVE, because its
++        # ports are released. The host stays, so nova-compute deletes the
++        # guest.
++        instance = fake_instance.fake_instance_obj(
++            self.context, host=None, vm_state=vm_states.BUILDING,
++            task_state=task_states.SCHEDULING)
++        saved = self._record_build_writes(mock_save, instance, lost_writes=1)
++        # The fault is a write as well. Its failure ends the handling of the
++        # failed build before the host is cleared.
++        mock_fault.side_effect = self._lost_database()
++
++        def fake_build(*args, **kwargs):
++            instance.host = self.compute.host
++            instance.vm_state = vm_states.ACTIVE
++            instance.task_state = None
++            instance.save(expected_task_state=task_states.SPAWNING)
++
++        mock_build.side_effect = fake_build
++        self._assert_build_raises(messaging.RemoteError, instance)
++        self.assertEqual(
++            [(vm_states.BUILDING, None, None),
++             (vm_states.ACTIVE, self.compute.host, None),
++             (vm_states.ERROR, self.compute.host, None)], saved)
++
++    @mock.patch('retrying.time.sleep')
++    @mock.patch('nova.compute.utils.add_instance_fault_from_exc')
++    @mock.patch('nova.objects.Instance.save')
++    @mock.patch.object(manager.ComputeManager, '_decode_files')
++    def test_failed_build_gives_up_after_lost_database(
++            self, mock_decode, mock_save, mock_fault, mock_sleep):
++        # Tests that the revert of a failed build keeps its bound: a database
++        # that stays away gets 19 attempts, and the caller gets the error of
++        # the build.
++        instance = fake_instance.fake_instance_obj(
++            self.context, host=None, vm_state=vm_states.BUILDING,
++            task_state=task_states.SCHEDULING)
++        saved = self._record_build_writes(mock_save, instance,
++                                          lost_writes=100)
++        mock_decode.side_effect = test.TestingException()
++        with mock.patch.object(manager.LOG, 'warning') as mock_warning:
++            self._assert_build_raises(test.TestingException, instance)
++        self.assertEqual([(vm_states.ERROR, None, None)] * 19, saved[1:])
++        self.assertIn('Failed to revert task state for instance. '
++                      'Error: %s',
++                      [c.args[0] for c in mock_warning.call_args_list])
++
++    def _release_ports(self, host, ports, requested_networks, release=None):
++        # Releases the ports of a failed build. The database names the given
++        # host for the server, the instance in memory names none, and Neutron
++        # lists ports. An exception as host, ports or release is raised by the
++        # read of the host, by the listing or by the release.
++        instance = objects.Instance(uuid=uuids.instance, host=None)
++        if not isinstance(host, Exception):
++            host = [objects.Instance(uuid=uuids.instance, host=host)]
++        if not isinstance(ports, Exception):
++            ports = [{'ports': [{'id': port} for port in ports]}]
++        with test.nested(
++            mock.patch.object(objects.Instance, 'get_by_uuid',
++                              side_effect=host),
++            mock.patch.object(self.compute.network_api, 'list_ports',
++                              side_effect=ports),
++            mock.patch.object(self.compute, '_deallocate_network',
++                              side_effect=release),
++        ) as (_, mock_list, mock_deallocate):
++            self.compute._release_ports_of_failed_build(
++                self.context, instance, requested_networks)
++        return instance, mock_list, mock_deallocate
++
++    def test_release_ports_of_failed_build(self):
++        # Tests that only a requested port that still belongs to the server is
++        # named as requested, since deallocate_for_instance unbinds each one.
++        requested_networks = objects.NetworkRequestList(objects=[
++            objects.NetworkRequest(port_id=uuids.user_port),
++            objects.NetworkRequest(port_id=uuids.port_of_another_server),
++            objects.NetworkRequest(network_id=uuids.network)])
++        instance, mock_list, mock_deallocate = self._release_ports(
++            None, [uuids.nova_port, uuids.user_port], requested_networks)
++        mock_list.assert_called_once_with(self.context,
++                                          device_id=instance.uuid)
++        mock_deallocate.assert_called_once_with(self.context, instance,
++                                                mock.ANY)
++        requested = mock_deallocate.call_args.args[2]
++        self.assertIsInstance(requested, objects.NetworkRequestList)
++        self.assertEqual([uuids.user_port],
++                         [request.port_id for request in requested])
++
++    def test_release_ports_of_failed_build_without_requested_networks(self):
++        # Tests a server without requested networks that kept its host.
++        instance, _, mock_deallocate = self._release_ports(
++            self.compute.host, [uuids.nova_port], None)
++        mock_deallocate.assert_called_once_with(self.context, instance,
++                                                mock.ANY)
++        requested = mock_deallocate.call_args.args[2]
++        self.assertIsInstance(requested, objects.NetworkRequestList)
++        self.assertEqual(0, len(requested))
++
++    def test_release_ports_of_failed_build_no_port_left(self):
++        # Tests that a build whose own cleanup worked costs one listing.
++        _, mock_list, mock_deallocate = self._release_ports(None, [], None)
++        mock_list.assert_called_once()
++        mock_deallocate.assert_not_called()
++
++    def test_release_ports_of_failed_build_on_another_host(self):
++        # Tests that the ports stay when a reschedule reached another host.
++        _, mock_list, mock_deallocate = self._release_ports(
++            'another-host', [uuids.nova_port], None)
++        mock_list.assert_called_once()
++        mock_deallocate.assert_not_called()
++
++    def test_release_ports_of_failed_build_claimed_during_the_listing(self):
++        # Tests that the ports stay when another host claims the server while
++        # Neutron holds the listing. deallocate_for_instance lists the ports
++        # again, so it would delete the ones of the build on that host.
++        server = objects.Instance(uuid=uuids.instance, host=None)
++
++        def list_ports(*args, **kwargs):
++            server.host = 'another-host'
++            return {'ports': [{'id': uuids.nova_port}]}
++
++        with test.nested(
++            mock.patch.object(objects.Instance, 'get_by_uuid',
++                              return_value=server),
++            mock.patch.object(self.compute.network_api, 'list_ports',
++                              side_effect=list_ports),
++            mock.patch.object(self.compute, '_deallocate_network'),
++        ) as (_, mock_list, mock_deallocate):
++            self.compute._release_ports_of_failed_build(
++                self.context, objects.Instance(uuid=uuids.instance, host=None),
++                None)
++        mock_list.assert_called_once()
++        mock_deallocate.assert_not_called()
++
++    def test_release_ports_of_failed_build_of_a_deleted_server(self):
++        # Tests that the ports of a server that was deleted while the revert
++        # waited are released: the API left them.
++        _, _, mock_deallocate = self._release_ports(
++            exception.InstanceNotFound(instance_id=uuids.instance),
++            [uuids.nova_port], None)
++        mock_deallocate.assert_called_once()
++
++    def test_release_ports_of_failed_build_host_unknown(self):
++        # Tests that the ports stay when the host of the server cannot be
++        # read, since another host can be building it.
++        with mock.patch.object(manager.LOG, 'exception') as mock_exception:
++            instance, mock_list, mock_deallocate = self._release_ports(
++                self._lost_database(), [uuids.nova_port], None)
++        mock_exception.assert_called_once_with(
++            'Failed to release the ports of a failed build',
++            instance=instance)
++        mock_list.assert_called_once()
++        mock_deallocate.assert_not_called()
++
++    def test_release_ports_of_failed_build_release_fails(self):
++        # Tests that a Neutron that lists the ports and then fails their
++        # release is logged and does not replace the error of the build.
++        with mock.patch.object(manager.LOG, 'exception') as mock_exception:
++            instance, _, mock_deallocate = self._release_ports(
++                None, [uuids.nova_port], None,
++                release=keystone_exception.ConnectFailure())
++        mock_deallocate.assert_called_once()
++        mock_exception.assert_called_once_with(
++            'Failed to release the ports of a failed build',
++            instance=instance)
++
++    def test_release_ports_of_failed_build_neutron_away(self):
++        # Tests that a Neutron that is still away is logged and does not
++        # replace the error of the build.
++        with mock.patch.object(manager.LOG, 'exception') as mock_exception:
++            instance, _, mock_deallocate = self._release_ports(
++                None, keystone_exception.ConnectFailure(), None)
++        mock_exception.assert_called_once_with(
++            'Failed to release the ports of a failed build',
++            instance=instance)
++        mock_deallocate.assert_not_called()
++
      @mock.patch.object(nova.scheduler.client.query.SchedulerQueryClient,
                         'update_instance_info')
      def test_update_scheduler_instance_info(self, mock_update):
+@@ -10113,6 +10472,122 @@ class ComputeManagerBuildInstanceTestCase(test.NoDBTestCase):
+         self.assertEqual(10, mock_failed.call_count)
+         mock_succeeded.assert_not_called()
+ 
++    def _build_with_requested_port(self, release=None, remove=None,
++                                   **do_build):
++        # Runs build_and_run_instance with a requested port and with
++        # _do_build_and_run_instance patched. The release of the ports calls
++        # release with the mock of the removal of the allocation, and an
++        # exception as remove is raised by that removal. Returns the request
++        # and the mock of the release.
++        requested_networks = objects.NetworkRequestList(objects=[
++            objects.NetworkRequest(port_id=uuids.user_port)])
++        with test.nested(
++            mock.patch.object(self.compute, '_do_build_and_run_instance',
++                              **do_build),
++            mock.patch.object(self.compute,
++                              '_release_ports_of_failed_build'),
++            mock.patch.object(self.compute.reportclient,
++                              'delete_allocation_for_instance',
++                              side_effect=remove),
++            mock.patch.object(self.compute, '_build_failed'),
++        ) as (_, mock_release, mock_remove, _):
++            if release:
++                mock_release.side_effect = lambda *args: release(mock_remove)
++            self.compute.build_and_run_instance(
++                self.context, self.instance, None, None, None, [],
++                requested_networks=requested_networks)
++        return requested_networks, mock_release
++
++    def test_build_and_run_instance_releases_ports_when_the_build_raises(
++            self):
++        requested_networks, mock_release = self._build_with_requested_port(
++            side_effect=test.TestingException())
++        mock_release.assert_called_once_with(
++            self.context, self.instance, requested_networks)
++
++    def test_build_and_run_instance_releases_ports_without_a_slot(self):
++        # Tests that a Neutron that does not answer the release holds neither
++        # the slot nor the allocation of the failed build.
++        slots = threading.Semaphore(1)
++        self.compute._build_semaphore = slots
++        held = []
++
++        def release(mock_remove):
++            held.append((not slots.acquire(blocking=False),
++                         not mock_remove.called))
++
++        self._build_with_requested_port(
++            release=release, side_effect=test.TestingException())
++        self.assertEqual([(False, False)], held)
++
++    @mock.patch.object(objects.InstanceActionEvent, 'event_start')
++    @mock.patch.object(objects.InstanceActionEvent,
++                       'event_finish_with_failure')
++    @mock.patch.object(objects.Instance, 'save')
++    def _build_with_lost_event(self, build, mock_save, mock_finish,
++                               mock_start):
++        # Runs build_and_run_instance with build as _build_and_run_instance.
++        # The database is lost at the write of the event that ends the build.
++        # Returns the mocks of the release of the ports and of the removal of
++        # the allocation.
++        mock_finish.side_effect = messaging.RemoteError(
++            'DBConnectionError', 'gone', '')
++        with test.nested(
++            mock.patch.object(self.compute, '_build_and_run_instance',
++                              side_effect=build),
++            mock.patch.object(self.compute, '_cleanup_allocated_networks'),
++            mock.patch.object(self.compute.compute_task_api,
++                              'build_instances'),
++            mock.patch.object(self.compute,
++                              '_release_ports_of_failed_build'),
++            mock.patch.object(self.compute.reportclient,
++                              'delete_allocation_for_instance'),
++        ) as (_, _, _, mock_release, mock_remove):
++            self.compute.build_and_run_instance(
++                self.context, self.instance, {}, None, self.filter_properties,
++                [], node=self.node)
++        mock_finish.assert_called_once()
++        return mock_release, mock_remove
++
++    def test_build_and_run_instance_keeps_an_active_server_without_event(self):
++        # Tests that a server whose guest runs stays ACTIVE with its ports and
++        # its allocation when only the event of its build is lost.
++        def build(*args, **kwargs):
++            self.instance.vm_state = vm_states.ACTIVE
++            self.instance.task_state = None
++
++        mock_release, mock_remove = self._build_with_lost_event(build)
++        self.assertEqual(vm_states.ACTIVE, self.instance.vm_state)
++        mock_release.assert_not_called()
++        mock_remove.assert_not_called()
++
++    def test_build_and_run_instance_keeps_a_reschedule_without_event(self):
++        # Tests that a server the next host is building keeps its states, its
++        # ports and its allocation when only the event of the build is lost.
++        mock_release, mock_remove = self._build_with_lost_event(
++            exception.RescheduledException(
++                instance_uuid=self.instance.uuid, reason='no resources'))
++        self.assertEqual(
++            (vm_states.BUILDING, task_states.SCHEDULING),
++            (self.instance.vm_state, self.instance.task_state))
++        mock_release.assert_not_called()
++        # The removal of the build itself, before the reschedule.
++        mock_remove.assert_called_once()
++
++    def test_build_and_run_instance_keeps_ports_when_the_build_returns(self):
++        # Tests that a failure the build handled releases nothing here: the
++        # build did its own cleanup, and the ports of a reschedule belong to
++        # the next host.
++        for result in (build_results.FAILED, build_results.RESCHEDULED):
++            _, mock_release = self._build_with_requested_port(
++                return_value=result)
++            mock_release.assert_not_called()
++        # A Placement that refuses the removal of the allocation afterwards
++        # is no failure of the build.
++        _, mock_release = self._build_with_requested_port(
++            remove=test.TestingException(), return_value=build_results.FAILED)
++        mock_release.assert_not_called()
++
+     @mock.patch('nova.compute.resource_tracker.ResourceTracker.instance_claim')
+     @mock.patch.object(manager.ComputeManager, '_shutdown_instance')
+     @mock.patch.object(manager.ComputeManager, '_build_networks_for_instance')
+diff --git a/nova/tests/unit/compute/test_utils.py b/nova/tests/unit/compute/test_utils.py
+index 0271d92..365dc3f 100644
+--- a/nova/tests/unit/compute/test_utils.py
++++ b/nova/tests/unit/compute/test_utils.py
+@@ -1131,6 +1131,38 @@ class ComputeUtilsTestCase(test.NoDBTestCase):
+         args, kwargs = mock_finish.call_args
+         self.assertIsInstance(kwargs['exc_val'], exception.NovaException)
+ 
++    @mock.patch.object(objects.InstanceActionEvent, 'event_start')
++    @mock.patch.object(objects.InstanceActionEvent,
++                       'event_finish_with_failure')
++    def test_wrap_instance_event_keep_result(self, mock_finish, mock_start):
++        # Tests that keep_result only covers the event of a method that
++        # returned: a start that cannot be recorded and an error of the method
++        # still raise.
++        inst = {"uuid": uuids.instance}
++        lost = messaging.RemoteError('DBConnectionError', 'gone', '')
++
++        @compute_utils.wrap_instance_event(prefix='compute', keep_result=True)
++        def fake_event(self, context, instance, error=None):
++            if error:
++                raise error
++            return 'result'
++
++        mock_finish.side_effect = lost
++        with mock.patch.object(compute_utils.LOG, 'exception') as mock_log:
++            self.assertEqual('result', fake_event(
++                self.compute, self.context, instance=inst))
++        mock_log.assert_called_once_with(
++            'Failed to record the finish of event %s', 'compute_fake_event',
++            instance_uuid=uuids.instance)
++
++        mock_finish.side_effect = None
++        self.assertRaises(test.TestingException, fake_event, self.compute,
++                          self.context, instance=inst,
++                          error=test.TestingException())
++        mock_start.side_effect = lost
++        self.assertRaises(messaging.RemoteError, fake_event, self.compute,
++                          self.context, instance=inst)
++
+     @mock.patch('nova.objects.InstanceActionEvent.event_start')
+     @mock.patch('nova.objects.InstanceActionEvent.event_finish_with_failure')
+     def _test_event_reporter_graceful_exit(self, error, mock_event_finish,
