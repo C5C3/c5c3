@@ -175,12 +175,14 @@ for GEN_CONFIG_PATH in ${GEN_CONFIG_PATHS}; do
     fi
     cat "${SRC_CONFIG}" >> "${WORK_DIR}/upstream.conf"
   else
-    if ! curl -fsSL \
-      "https://raw.githubusercontent.com/openstack/${SERVICE}/${SERVICE_REF}/${GEN_CONFIG_PATH}" \
-      >> "${WORK_DIR}/upstream.conf"; then
+    # The file goes through -o: curl empties its own output file before a retry,
+    # while a redirect would keep the part a broken transfer had written.
+    if ! curl -fsSL --retry 6 --retry-all-errors -o "${WORK_DIR}/fetched.conf" \
+      "https://raw.githubusercontent.com/openstack/${SERVICE}/${SERVICE_REF}/${GEN_CONFIG_PATH}"; then
       echo "fetching generator config for ${SERVICE} at ${SERVICE_REF} (${GEN_CONFIG_PATH}) failed" >&2
       exit 1
     fi
+    cat "${WORK_DIR}/fetched.conf" >> "${WORK_DIR}/upstream.conf"
   fi
 done
 

@@ -148,14 +148,14 @@ install_chainsaw() {
   tmpdir="$(mktemp -d)"
   trap 'rm -rf "${tmpdir:-}"' RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/chainsaw.tar.gz"
+  curl -fsSL --retry 6 --retry-all-errors "${url}" -o "${tmpdir}/chainsaw.tar.gz"
 
   # Verify download integrity against release checksums.
   # NOTE: Chainsaw checksums are fetched from upstream (not pinned) because the
   # release asset naming changed across versions and pinned hashes were not
   # available at authoring time. Pin them in the CHAINSAW_SHA256 array once verified.
   local checksums_url="https://github.com/kyverno/chainsaw/releases/download/${want}/checksums.txt"
-  curl -fsSL "${checksums_url}" -o "${tmpdir}/checksums.txt"
+  curl -fsSL --retry 6 --retry-all-errors "${checksums_url}" -o "${tmpdir}/checksums.txt"
   local expected_hash
   expected_hash=$(awk "/chainsaw_${OS}_${ARCH}\\.tar\\.gz\$/ {print \$1}" "${tmpdir}/checksums.txt")
   verify_sha256 "${tmpdir}/chainsaw.tar.gz" "${expected_hash}"
@@ -187,7 +187,7 @@ install_flux() {
   tmpdir="$(mktemp -d)"
   trap 'rm -rf "${tmpdir:-}"' RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/flux.tar.gz"
+  curl -fsSL --retry 6 --retry-all-errors "${url}" -o "${tmpdir}/flux.tar.gz"
 
   # Verify download integrity against pinned SHA256 hash.
   local _flux_var="FLUX_SHA256_${OS}_${ARCH}"
@@ -225,7 +225,7 @@ install_kind() {
   tmpdir="$(mktemp -d)"
   trap 'rm -rf "${tmpdir:-}"' RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/kind"
+  curl -fsSL --retry 6 --retry-all-errors "${url}" -o "${tmpdir}/kind"
 
   # Verify download integrity against pinned SHA256 hash.
   local _kind_var="KIND_SHA256_${OS}_${ARCH}"
@@ -262,7 +262,7 @@ install_kubectl() {
   tmpdir="$(mktemp -d)"
   trap 'rm -rf "${tmpdir:-}"' RETURN
 
-  curl -fsSL "${url}" -o "${tmpdir}/kubectl"
+  curl -fsSL --retry 6 --retry-all-errors "${url}" -o "${tmpdir}/kubectl"
 
   # Verify download integrity against pinned SHA256 hash.
   local _kubectl_var="KUBECTL_SHA256_${OS}_${ARCH}"

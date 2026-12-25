@@ -347,7 +347,7 @@ jobs:
       - name: Install kustomize
         run: |
           KUSTOMIZE_VERSION=v5.4.3
-          curl -fsSL -o /tmp/kustomize.tar.gz \
+          curl -fsSL --retry 6 --retry-all-errors -o /tmp/kustomize.tar.gz \
             "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
           tar -xzf /tmp/kustomize.tar.gz -C /usr/local/bin
       - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
@@ -430,7 +430,7 @@ jobs:
           ACTIONLINT_VERSION: 1.7.12
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
-          curl -sSL -o /tmp/actionlint.tar.gz \
+          curl -fsSL --retry 6 --retry-all-errors -o /tmp/actionlint.tar.gz \
             "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           echo "${ACTIONLINT_SHA256}  /tmp/actionlint.tar.gz" | sha256sum --check --strict
           sudo tar -xzf /tmp/actionlint.tar.gz -C /usr/local/bin actionlint
@@ -463,7 +463,7 @@ jobs:
           ZIZMOR_VERSION: 1.33.1
           ZIZMOR_SHA256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
         run: |
-          curl -fsSL -o /tmp/zizmor.tar.gz \
+          curl -fsSL --retry 6 --retry-all-errors -o /tmp/zizmor.tar.gz \
             "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz" ||
             { echo "::error::the download of zizmor ${ZIZMOR_VERSION} failed"; exit 1; }
           echo "${ZIZMOR_SHA256}  /tmp/zizmor.tar.gz" | sha256sum --check --strict
