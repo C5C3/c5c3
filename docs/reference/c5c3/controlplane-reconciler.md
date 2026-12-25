@@ -5554,13 +5554,13 @@ full reconcile to `Ready=True` and two deletion scenarios,
 ### Integration test
 
 `TestIntegration_FullReconcile_ManagedToReady` (`integration_test.go`, build tag
-`integration`) registers the real controller wiring (the inline
-builder is kept byte-for-byte in step with `SetupWithManager`) and drives a
-managed-mode ControlPlane through every sub-reconciler to the aggregate
-`Ready=True`. It simulates each external dependency's readiness **in dependency
-order** — MariaDB and Memcached Ready → the operator-created admin-password
-`ExternalSecret` synced → Keystone child Ready → K-ORC
-`ApplicationCredential` `Available` with a `status.id` → the
+`integration`) drives a managed-mode ControlPlane through every sub-reconciler to
+the aggregate `Ready=True`. The harness registers the controller through
+`setupWithOptions`, the chain `SetupWithManager` applies, with a nil cluster
+provider, so it watches no target cluster. The test simulates each external
+dependency's readiness **in dependency order** — MariaDB and Memcached Ready →
+the operator-created admin-password `ExternalSecret` synced → Keystone child
+Ready → K-ORC `ApplicationCredential` `Available` with a `status.id` → the
 `{control-plane ns}/k-orc-clouds-yaml` `ExternalSecret` synced — and asserts that
 every sub-condition and the aggregate `Ready` (reason `AllReady`) reach `True`,
 that `status.observedGeneration` and every condition's `ObservedGeneration` match
@@ -5589,6 +5589,10 @@ sweep starts only once the registration, its K-ORC children, PushSecret and
 source Secret are gone. `TestIntegration_DedicatedNamespaces` asserts that order
 for a Barbican registration placed in a namespace of its own, ahead of the
 cross-namespace teardown assertions.
+
+`TestIntegration_ControlPlaneStatusWriteStartsNoPass` covers the
+`watch.CRUpdatePredicate` filter on the ControlPlane watch: a status-only write to
+a suspended ControlPlane starts no pass, and an annotation change does.
 
 ### Test Files
 
@@ -5630,7 +5634,7 @@ cross-namespace teardown assertions.
 | `instrumentation_test.go` | Wiring smoke test (records through the instrumenter), condition_type drift guard |
 | `setupwithmanager_test.go` | `For`/`Owns`/`Watches` wiring, field-indexer registration |
 | `helpers_test.go` | `intervalToCron` |
-| `integration_test.go` | Full envtest reconciliation to `Ready=True`; `TestIntegration_KeystoneTakeover`, an adoption from a failing attach check through the switch to Managed, the release of the key rotation and the admin password takeover to the promoted catalog and the deletion; `TestIntegration_KeystoneTakeoverPlaced`, the same as far as the admin password takeover with the Keystone in a `Managed` service namespace; `TestIntegration_KeystoneDatabaseMove_Replication` and `TestIntegration_KeystoneDatabaseMove_RevertThenDumpRestore`, a database move by each method from the declare to `Completed`, the second after a revert; the deletion scenarios `TestIntegration_ControlPlaneDeletion_SweepsProjectedRegistrationsFirst` (registration-first teardown order, co-located) and `TestIntegration_DedicatedNamespaces` (the same in a dedicated namespace, with the cross-namespace sweep) (build tag `integration`) |
+| `integration_test.go` | Full envtest reconciliation to `Ready=True`; `TestIntegration_KeystoneTakeover`, an adoption from a failing attach check through the switch to Managed, the release of the key rotation and the admin password takeover to the promoted catalog and the deletion; `TestIntegration_KeystoneTakeoverPlaced`, the same as far as the admin password takeover with the Keystone in a `Managed` service namespace; `TestIntegration_KeystoneDatabaseMove_Replication` and `TestIntegration_KeystoneDatabaseMove_RevertThenDumpRestore`, a database move by each method from the declare to `Completed`, the second after a revert; `TestIntegration_ControlPlaneStatusWriteStartsNoPass`, a status-only write to a suspended ControlPlane that starts no pass; the deletion scenarios `TestIntegration_ControlPlaneDeletion_SweepsProjectedRegistrationsFirst` (registration-first teardown order, co-located) and `TestIntegration_DedicatedNamespaces` (the same in a dedicated namespace, with the cross-namespace sweep) (build tag `integration`) |
 
 ---
 
