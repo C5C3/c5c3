@@ -3163,15 +3163,73 @@ stop and the build. The nightly random chaos run 42752982735 found the defect
 (issue #1652): dizzy started a server one second before `mariadb-pod-kill`,
 both the start and its revert failed, and nova-api refused 245 actions on
 that server with a 409 in the quiet tail after the last recovery.
+
+The revert of a failed build also sets the server to `ERROR`, and nova-compute
+then releases the ports the build left behind. An outage can leave
+`host = None` unsaved on the server object, and a revert of the task state alone
+would persist it: the server would stay `building` without a host, and its
+delete would remove the record and leave the Neutron port. The random chaos run
+51770906920 found that defect
+([issue #2114](https://github.com/C5C3/c5c3/issues/2114)): two servers were
+deleted with a 204, and every later delete of their network answered 409. For an
+`ERROR` server without a host, nova-api releases the ports itself. After such a
+build it cannot tell a port the user created from a port Nova created.
+nova-compute still has the request, so it releases the ports first: it deletes
+the ones Nova created and unbinds the ones the user created. It leaves the ports
+alone when a reschedule reached another host. It reads the host of the server from
+the database after it has listed the ports, because the listing can wait minutes
+for Neutron. The release runs after the build has left the build semaphore. A
+Neutron that never answers holds it for up to 243.5 seconds per request. In native
+threading mode, the default of nova-compute in 2026.2, it keeps one thread of the
+long task pool for that time, and the size of that pool limits the builds.
+
+A build that returned keeps its result when only the write of its event fails.
+Upstream raises that error, which would put a running server into `ERROR` and
+release its ports. The patch logs it, through the new argument `keep_result` of
+`wrap_instance_event`. The server also keeps its allocation in Placement, which
+upstream removes.
+
+Four limits remain:
+
+- When Neutron does not answer at that moment, the delete of the server also
+  deletes a port the user created. Upstream does the same for every `ERROR`
+  server whose network cleanup failed.
+- A server can still stay `building` without a host when nova-compute cleared the
+  host in the database before the outage. nova-compute then has to stop during
+  the wait, or the database has to stay away for more than 254 seconds.
+- When the cast of a reschedule raised but arrived, a host that claims the server
+  between the read of its host and the end of the release can lose the ports of
+  its build.
+- The patch does not repair servers that are in that state already. An
+  administrator runs `openstack server set --state error <server>` and then
+  deletes the server, which releases its ports. A port the user created is
+  deleted with it.
+
 The patch adds
 `test_start_instance_reverts_task_state_after_lost_database`,
 `test_start_instance_revert_gives_up_after_lost_database`,
 `test_reverts_task_state_once_for_the_named_methods` and
-`test_reverts_task_state_once_names_methods_of_the_manager`.
+`test_reverts_task_state_once_names_methods_of_the_manager` for the task state.
+For a failed build it adds
+`test_failed_build_sets_error_after_lost_database`,
+`test_failed_build_sets_error_and_keeps_the_host`,
+`test_failed_build_gives_up_after_lost_database`,
+`test_release_ports_of_failed_build` with eight variants
+(`_without_requested_networks`, `_no_port_left`, `_on_another_host`,
+`_claimed_during_the_listing`, `_of_a_deleted_server`, `_host_unknown`,
+`_release_fails` and `_neutron_away`),
+`test_failed_reschedule_keeps_the_ports_of_another_host`,
+`test_failed_reschedule_and_revert_keep_the_ports_of_another_host`,
+`test_build_and_run_instance_releases_ports_when_the_build_raises`,
+`test_build_and_run_instance_releases_ports_without_a_slot` and
+`test_build_and_run_instance_keeps_ports_when_the_build_returns`. For a build
+that lost only its event it adds `test_wrap_instance_event_keep_result`,
+`test_build_and_run_instance_keeps_an_active_server_without_event` and
+`test_build_and_run_instance_keeps_a_reschedule_without_event`.
 `test_reverts_task_state_instance_not_found`, `test_state_revert` and the
-terminate tests of patch 0003 pass unchanged, and `verify_nova.sh` drives a
-failed start through a lost database in the built image. Upstream status: not
-yet proposed.
+terminate tests of patch 0003 pass unchanged. `verify_nova.sh` drives a failed
+start and a failed build through a lost database in the built image. Upstream
+status: not yet proposed.
 
 **Source patch:**
 `patches/nova/2026.1/0006-policy-initialize-enforcer-before-publishing-it.patch`
@@ -3240,7 +3298,7 @@ runs counted 16,803 tests at 33.0.0, with 63 skips and 2 expected failures, and
 environment-dependent failure.
 
 **Image contract check:** `tests/container-images/verify_nova.sh` is the hard
-gate. Its 26 tests cover `nova-manage --version` and `nova-status --help`, the
+gate. Its 27 tests cover `nova-manage --version` and `nova-status --help`, the
 importability of `nova` and of `nova.virt.fake`, `os_vif`, `os_brick`,
 `websockify`, `oslo_privsep` and `oslo_limit`, together with the
 `ModuleNotFoundError` an `import libvirt` has to raise. Then come the three
@@ -3287,14 +3345,17 @@ attachment.
 Test 25 lets `nova-manage api_db sync` and `nova-manage db sync` fail and
 expects the exit codes 255 and 1, the printed text of upstream and one ERROR
 record for each. Test 26 is the [error tracking](#error-tracking) check.
+Test 27 fails a build while the database and Neutron are away. It expects the
+server in `ERROR` without a host and without a task, and a second release of its
+ports that names the port of the user as requested.
 The WSGI check inspects the two modules instead of importing them: an import
 runs `wsgi_app.init_application` at module level and dies with
 `ConfigFilesNotFoundError` in a bare image. So it pairs
 `importlib.util.find_spec` for each module path with an `ast.parse` of the
 module source, and rejects a module whose only module-level binding of
 `application` is the `None` sentinel.
-Both release images pass all 170 assertions.
-Pointed at a cinder image the script exits 1 with 65 of them failing. The 105
+Both release images pass all 172 assertions.
+Pointed at a cinder image the script exits 1 with 67 of them failing. The 105
 that pass are the non-root, build-tool, uwsgi and sudo checks (the uwsgi
 checks include the `SIGTERM` and `--max-fd` assertions), the absence of
 libvirt, the non-empty output of `nova-manage` and `nova-status` (an error

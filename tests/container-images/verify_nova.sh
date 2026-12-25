@@ -1053,6 +1053,88 @@ test_error_tracking() {
     --job "OS_API_DATABASE__CONNECTION=sqlite:////nonexistent/x.db nova-manage api_db sync"
 }
 
+# --- Test 27: a build that failed in an outage sets ERROR and frees its ports ---
+test_failed_build_sets_error_after_a_lost_database() {
+  echo "Test: a build that fails without the database sets ERROR and releases its ports"
+  # patches/nova/<release>/0005-retry-the-revert-of-the-task-state-when-the-database-is-lost.patch.
+  # The build fails after its first write, and Neutron refuses the cleanup of
+  # its ports. The write of the reschedule and the first revert meet a lost
+  # database, and the second revert persists. nova-compute then has to release
+  # the ports again and to name the port of the user as requested, because
+  # deallocate_for_instance deletes every other port. The output is the error
+  # of the build, the vm_state, host and task_state of the server, the calls
+  # of deallocate_for_instance and whether the last one named the port of the
+  # user alone. Without the change the server stays building without a host,
+  # and its delete leaves the ports: an image without it prints
+  # "RemoteError building None None 1 True".
+  local output="" exit_code=0
+  output=$(run_python_in_image \
+    'import functools
+from unittest import mock
+
+from keystoneauth1 import exceptions as ks_exc
+import oslo_messaging
+from nova.compute import manager
+from nova import exception
+from nova import objects
+from nova import safe_utils
+
+objects.register_all()
+user_port = "3f1d6c5e-8a4b-4d0e-9c7f-2b5a1e6d7c80"
+nova_port = "a4c2e8b6-1d3f-4b5a-8e9d-7c6f0a1b2d3e"
+raised = []
+
+
+def run_build(*args):
+    # 2026.1 passes the build to spawn_on(executor, build, ...), 2026.2 to
+    # _start_recorded_task(type, name, instance, context, build, ...).
+    names = [getattr(arg, "__name__", None) for arg in args]
+    build = names.index("_locked_do_build_and_run_instance")
+    try:
+        args[build](*args[build + 1:])
+    except Exception as exc:
+        raised.append(type(exc).__name__)
+
+
+compute = manager.ComputeManager.__new__(manager.ComputeManager)
+compute.host = "h"
+compute._build_semaphore = mock.MagicMock()
+compute._long_task_executor = mock.Mock()
+compute._start_recorded_task = run_build
+compute.driver = mock.Mock()
+compute.reportclient = mock.Mock()
+compute._build_failed = mock.Mock()
+compute._update_resource_tracker = mock.Mock()
+compute.network_api = mock.Mock()
+compute.network_api.list_ports.return_value = {
+    "ports": [{"id": nova_port}, {"id": user_port}]}
+deallocate = compute.network_api.deallocate_for_instance
+deallocate.side_effect = [ks_exc.ConnectFailure("refused"), None]
+compute._build_and_run_instance = mock.Mock(
+    side_effect=exception.RescheduledException(instance_uuid="u", reason="no port"))
+compute._do_build_and_run_instance = functools.partial(
+    manager.reverts_task_state(safe_utils.get_wrapped_function(
+        manager.ComputeManager._do_build_and_run_instance)), compute)
+instance = objects.Instance(uuid="7c9e2f4a-5b1d-4e3c-a6f8-0d1b2c3e4f5a", host=None,
+                            vm_state="building", task_state="scheduling",
+                            info_cache=None)
+lost = oslo_messaging.RemoteError("DBConnectionError", "gone", "")
+with mock.patch("time.sleep"), \
+        mock.patch("nova.utils.spawn_on", run_build, create=True), \
+        mock.patch.object(objects.Instance, "get_by_uuid", return_value=instance), \
+        mock.patch.object(objects.Instance, "save", side_effect=[None, lost, lost, None]):
+    safe_utils.get_wrapped_function(manager.ComputeManager.build_and_run_instance)(
+        compute, mock.MagicMock(), instance, {}, None, {"retry": {"num_attempts": 1}}, [],
+        requested_networks=objects.NetworkRequestList(
+            objects=[objects.NetworkRequest(port_id=user_port)]),
+        node="n")
+requested = deallocate.call_args.kwargs["requested_networks"]
+print(*raised, instance.vm_state, instance.host, instance.task_state,
+      deallocate.call_count, [r.port_id for r in requested] == [user_port])' 2>&1) || exit_code=$?
+  assert_eq "the driven build exits 0" "0" "$exit_code"
+  assert_eq "a failed build sets ERROR and releases its ports" "RemoteError error None None 2 True" "${output##*$'\n'}"
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -1108,6 +1190,8 @@ echo ""
 test_manage_exceptions_logged
 echo ""
 test_error_tracking
+echo ""
+test_failed_build_sets_error_after_a_lost_database
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
