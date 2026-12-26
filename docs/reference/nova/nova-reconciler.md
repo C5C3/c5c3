@@ -265,6 +265,23 @@ it is interpolated into a single-quoted shell word; neither name can carry a
 quote, because the shared provisioning flow enforces `^[A-Za-z0-9_]{1,64}$` on
 the primary schema and on cell0's derived name before anything is applied.
 
+The Job has no deadline. While a database is away its pod waits, because
+`nova.conf` sets [`max_retries = -1`](./nova-crd.md#rendered-configuration) for
+both database blocks, and `DatabaseReady` stays `False` under
+`DBSyncInProgress` until the eight commands ran. An unreachable host, a host
+name that does not resolve and a TLS handshake that fails, for example on a
+wrong CA bundle or an expired certificate, stay in that state: PyMySQL reports
+all three as error 2003, and the pod's log names the cause. A refused login
+(error 1045) ends the pod, and the Job ends in `DBSyncFailed` once its retries
+are used up. An alert on `DBSyncFailed` therefore covers none of the three:
+alert on a `DBSyncInProgress` that lasts as well.
+
+A waiting pod keeps the addresses and the TLS Secrets it started with, and the
+operator does not replace a Job that is still running. After correcting the
+`host` of `spec.database` or `spec.apiDatabase`, or pointing its `tls` block at
+another Secret, delete `{name}-db-sync`; the operator creates it again from the
+current spec.
+
 The termination log is what `status.cells` is built from. nova generates a
 cell's UUID at map time, and a per-cell `nova-manage cell_v2` command addresses
 the cell by UUID, so the report is the only place those identifiers can be read
@@ -353,10 +370,13 @@ catches a run that wedges instead of failing, an unschedulable pod or a
 `nova-manage` blocked on a database lock. Either reaches a terminal `Failed`
 state within the hour and surfaces as `DBArchiveReady=False` under
 `DBArchiveJobFailed` with a matching Warning event. A later successful run flips
-it back to `True`. A run whose database connection died fails sooner, about two
-minutes after the database stopped answering, on the TCP keepalive sysctls its
-pod carries beside the `fsGroup`; the host discovery Job carries them too
+it back to `True`. A `nova-manage` whose database connection died fails sooner,
+about two minutes after the database stopped answering, on the TCP keepalive
+sysctls its pod carries beside the `fsGroup`; the host discovery Job carries
+them too
 ([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)).
+The restarted container then waits for the database until the deadline ends the
+run.
 
 The suspend arm outranks the failed arm. A suspended CronJob spawns no successor
 to supersede a failed run, so the failed Job stays the newest terminal one for

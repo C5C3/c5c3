@@ -80,8 +80,13 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// via OS_DATABASE__CONNECTION and OS_API_DATABASE__CONNECTION, so a file value
 	// is inert at runtime and only achieves putting the credential into the
 	// rendered config Secret.
+	//
+	// max_retries keeps a process that starts while its database is away waiting
+	// for it. Reported: an override limits the connection attempts of a start.
 	{Section: "database", Key: "connection", Rejected: true, OwnedBy: "spec.database", Impact: "the runtime value comes from the OS_DATABASE__CONNECTION env override; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
 	{Section: "api_database", Key: "connection", Rejected: true, OwnedBy: "spec.apiDatabase", Impact: "the runtime value comes from the OS_API_DATABASE__CONNECTION env override; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "database", Key: "max_retries", OwnedBy: "operator-computed"},
+	{Section: "api_database", Key: "max_retries", OwnedBy: "operator-computed"},
 
 	// [keystone_authtoken] — rendered by keystoneauth.Section.
 	{Section: "keystone_authtoken", Key: "auth_type", OwnedBy: "operator-computed"},

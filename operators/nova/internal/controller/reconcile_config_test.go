@@ -583,6 +583,25 @@ func TestReconcileConfig_ConfigMapFailuresMarkSecretsReady(t *testing.T) {
 	g.Expect(cond.Message).To(ContainSubstring(boom.Error()))
 }
 
+// expectOverrideReported requires that the override of the owned key, written as
+// "[section] key", was reported through ExtraConfigHealthy=False and exactly one
+// Warning event. It drains the recorder of r.
+func expectOverrideReported(t *testing.T, r *NovaReconciler, nova *novav1alpha1.Nova, owned string) {
+	t.Helper()
+	g := NewGomegaWithT(t)
+
+	cond := novaCondition(nova, "ExtraConfigHealthy")
+	g.Expect(cond).NotTo(BeNil())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(config.ConditionReasonOwnedKeysOverridden))
+	g.Expect(cond.Message).To(ContainSubstring(owned))
+	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
+		SatisfyAll(
+			HavePrefix("Warning "+config.EventReasonExtraConfigOwnedKeyOverride+" "),
+			ContainSubstring(owned),
+		)))
+}
+
 // TestReconcileConfig_ExtraConfigOverlay covers the escape hatch: nil and empty
 // blocks, and an empty operator-rendered section, render the defaults
 // byte-identically, a value under a reported key wins over the operator's, and
@@ -667,16 +686,7 @@ func TestReconcileConfig_ExtraConfigOverlay(t *testing.T) {
 
 		// The bound is reported, not rejected: the override is honored and
 		// surfaced through the condition and one Warning event.
-		cond := novaCondition(nova, "ExtraConfigHealthy")
-		g.Expect(cond).NotTo(BeNil())
-		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-		g.Expect(cond.Reason).To(Equal(config.ConditionReasonOwnedKeysOverridden))
-		g.Expect(cond.Message).To(ContainSubstring("[placement] timeout"))
-		g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
-			SatisfyAll(
-				HavePrefix("Warning "+config.EventReasonExtraConfigOwnedKeyOverride+" "),
-				ContainSubstring("[placement] timeout"),
-			)))
+		expectOverrideReported(t, r, nova, "[placement] timeout")
 	})
 
 	// The client and validation bounds are reported like the Placement one: a
@@ -699,16 +709,55 @@ func TestReconcileConfig_ExtraConfigOverlay(t *testing.T) {
 			g.Expect(section).To(ContainSubstring(tc.key + " = " + tc.value + "\n"))
 			g.Expect(section).NotTo(ContainSubstring(tc.bound))
 
-			owned := "[" + tc.section + "] " + tc.key
+			expectOverrideReported(t, r, nova, "["+tc.section+"] "+tc.key)
+		})
+	}
+}
+
+// TestReconcileConfig_MaxRetries covers the oslo.db retry count that keeps a
+// process waiting for a database that is away during its start, in both database
+// sections: it renders without extraConfig and beside a user key of the same
+// section, and a user value wins and is reported.
+func TestReconcileConfig_MaxRetries(t *testing.T) {
+	for _, section := range []string{"database", apiDatabaseSection} {
+		owned := "[" + section + "] max_retries"
+		for name, extra := range map[string]map[string]map[string]string{
+			"nil extraConfig":   nil,
+			"empty extraConfig": {},
+		} {
+			t.Run(name+" renders the default of "+owned, func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				nova := validNova()
+				nova.Spec.ExtraConfig = extra
+
+				g.Expect(sectionOf(t, renderNovaConf(t, nova), section)).
+					To(ContainSubstring("max_retries = -1\n"))
+			})
+		}
+
+		t.Run("another user key of the section keeps the default of "+owned, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			nova := validNova()
+			nova.Spec.ExtraConfig = map[string]map[string]string{section: {"pool_timeout": "60"}}
+			body := sectionOf(t, renderNovaConf(t, nova), section)
+
+			g.Expect(body).To(ContainSubstring("pool_timeout = 60\n"))
+			g.Expect(body).To(ContainSubstring("max_retries = -1\n"))
 			cond := novaCondition(nova, "ExtraConfigHealthy")
 			g.Expect(cond).NotTo(BeNil())
-			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
-			g.Expect(cond.Message).To(ContainSubstring(owned))
-			g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
-				SatisfyAll(
-					HavePrefix("Warning "+config.EventReasonExtraConfigOwnedKeyOverride+" "),
-					ContainSubstring(owned),
-				)))
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		})
+
+		t.Run("a user value wins and is reported for "+owned, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			nova := validNova()
+			nova.Spec.ExtraConfig = map[string]map[string]string{section: {"max_retries": "5"}}
+			r, art := renderConfig(t, nova)
+			body := sectionOf(t, renderedConfigMap(t, r, art.configMapName).Data[novaConfDataKey], section)
+
+			g.Expect(body).To(ContainSubstring("max_retries = 5\n"))
+			g.Expect(body).NotTo(ContainSubstring("max_retries = -1\n"))
+			expectOverrideReported(t, r, nova, owned)
 		})
 	}
 }

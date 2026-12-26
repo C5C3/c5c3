@@ -148,9 +148,9 @@ const (
 const computeCellName = "cell1"
 
 // upgradePhaseJobBackoffLimit is how often an expand/migrate/contract Job is
-// retried before it is declared failed. Against an unreachable database one
-// attempt takes about three and a half minutes, so four retries cover a restart
-// of the database without wedging the phase on a permanent failure.
+// retried before it is declared failed. A pod that starts while the database is
+// away waits for it and uses up no retry, so the four retries cover a pod that
+// loses its database after it connected.
 const upgradePhaseJobBackoffLimit int32 = 4
 
 // terminationLogPath is the file the kubelet reads a terminated container's
