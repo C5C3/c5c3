@@ -75,10 +75,10 @@ to a chart version, so it is not repeated here.
 Every chart exposes the same core value keys: `image`, `replicas`,
 `podDisruptionBudget`, `resources`, `nodeSelector`, `tolerations`,
 `priorityClassName`, `rbac`, `leaderElection`, `controller`, `webhook`,
-`metrics`, `logging`, `monitoring`, `serviceAccount`, `extraArgs`, `extraEnv`,
-`extraVolumes`, `extraVolumeMounts`, `nameOverride`, `fullnameOverride`. A few
-keys are conditional on what a chart ships, so they are present only where they
-apply:
+`metrics`, `logging`, `errorTracking`, `monitoring`, `serviceAccount`,
+`extraArgs`, `extraEnv`, `extraVolumes`, `extraVolumeMounts`, `nameOverride`,
+`fullnameOverride`. A few keys are conditional on what a chart ships, so they are
+present only where they apply:
 
 | Key | Charts | Source |
 | --- | --- | --- |
@@ -301,6 +301,12 @@ egress, controlled by `networkPolicy.openBao.enabled`. Shared fields are
 documented in
 [Keystone Operator NetworkPolicy](../keystone/keystone-operator-networkpolicy.md).
 
+`networkPolicy.additionalEgress` (array of objects, default `[]`) takes egress
+rules of the installation. The template renders each entry verbatim after the rules
+of the chart. The schema checks only that every entry is an object; the API server
+validates it as a `NetworkPolicyEgressRule`. The key needs the chart versions
+listed under [errorTracking](#errortracking).
+
 ### federation
 
 | Field | Type | Constraint | Default |
@@ -381,6 +387,39 @@ behaviour unless a field is set explicitly.
 | `logging.development` | `boolean` | — | `false` |
 | `logging.level` | `string` | pattern: `debug`, `info`, `error`, `panic`, or a positive integer (empty allowed) | `""` |
 | `logging.encoder` | `string` | enum: `json`, `console` (empty allowed) | `""` |
+
+### errorTracking
+
+Sends the errors of the operator to a Sentry-compatible backend. The block has an
+effect only with a `dsnSecretRef.name`. The chart then renders these entries on the
+manager container, the variables before those of `extraEnv`:
+
+| Entry | Value |
+| --- | --- |
+| `SENTRY_DSN` | required `secretKeyRef` to the key `dsnSecretRef.key` of the Secret |
+| `SENTRY_RELEASE` | `<chart name>@<image.tag>`, with the `appVersion` for an empty tag |
+| `SENTRY_ENVIRONMENT` | `environment`; left out when it is empty |
+| `--error-tracking-report-after` | `reportAfter` |
+
+| Field | Type | Constraint | Default |
+| --- | --- | --- | --- |
+| `errorTracking.dsnSecretRef.name` | `string` | — | `""` |
+| `errorTracking.dsnSecretRef.key` | `string` | — | `dsn` |
+| `errorTracking.environment` | `string` | 1 to 64 characters without whitespace and `/`, or empty | `""` |
+| `errorTracking.reportAfter` | `string` | pattern: Go duration without a sign (`90s`, `5m`, `1h30m`) | `5m` |
+
+The chart doubles every `$` in `environment`. The kubelet replaces `$(NAME)` in the
+value of a variable, and `$$` is its escape for `$`, so `a$(B)` reaches the operator
+unchanged.
+
+The key needs operator-library 0.14.0, which the chart versions keystone-operator
+0.17.0, c5c3-operator 0.23.0, barbican- and horizon-operator 0.10.0, glance-,
+neutron- and placement-operator 0.9.0, and cinder-, nova- and ovn-operator 0.8.0
+carry. The root-level `additionalProperties: false` of an older chart's schema
+rejects the key. The operator image has to come from the same release, because an
+older one exits on the flag. See
+[Errors of the operators](../../guides/enable-error-tracking.md#errors-of-the-operators)
+for the steps.
 
 ### serviceAccount
 
@@ -500,6 +539,8 @@ ships an enforced schema and covers the keys its extras file adds.
 | Logging constraints | `logging.development: "yes"`, `logging.encoder: "xml"`, `logging.level: "verbose"` |
 | Placement constraints | `nodeSelector: {role: 1}`, a toleration with `operator: Sometimes`, `effect: NoSchedul`, `tolerationSeconds: "300"` or the unknown key `taint`, `priorityClassName: 5`, a `priorityClassName` of 254 characters |
 | Extra volumes | an `extraVolumeMounts` entry without `mountPath`, an `extraVolumes` entry without `name` |
+| Error tracking | `errorTracking.reportAfter: "5"`, `"-5m"` or `""`; `errorTracking.environment: "a b"`, `"a/b"` or 65 characters; the unknown keys `errorTracking.unknown` and `errorTracking.dsnSecretRef.optional` |
+| Additional egress | `networkPolicy.additionalEgress` as an object; the key on the c5c3-operator chart |
 | Disruption budget | `podDisruptionBudget` with both `minAvailable: 1` and `maxUnavailable: 1`, `minAvailable: -1`, `maxUnavailable: 1.5`, `maxUnavailable: "101%"`, `minAvailable: "two"`, `enabled: "yes"`, the unknown key `unknown` |
 
 ### Positive Tests (acceptance)
@@ -516,6 +557,7 @@ ships an enforced schema and covers the keys its extras file adds.
 | Logging overrides | `development: true`, `level: debug`, `encoder: console` |
 | Operator image pull policy | `controller.defaultImagePullPolicy: Never` |
 | Placement keys | `priorityClassName`, a `nodeSelector` label and two tolerations, one with `tolerationSeconds`; a toleration with `effect: ""`, which matches every effect |
+| Error tracking | an `errorTracking.environment` of 64 characters, `errorTracking.reportAfter: 1h2.5m300ms` and `0s` |
 | Disruption budget | `podDisruptionBudget.maxUnavailable: "100%"`, `podDisruptionBudget.minAvailable: "0%"`, `podDisruptionBudget.enabled: false` |
 
 ## Values by Operator
@@ -549,8 +591,11 @@ above.
 | `webhook.enabled` | `true` | `true` |
 | `webhook.standalone` | `false` | `false` |
 | `metrics.port` | `8080` | `8080` |
+| `errorTracking.dsnSecretRef.name` | `""` | `""` |
+| `errorTracking.reportAfter` | `5m` | `5m` |
 | `monitoring.serviceMonitor.enabled` | `false` | `false` |
 | `networkPolicy.enabled` | `false` | key not present |
+| `networkPolicy.additionalEgress` | `[]` | key not present |
 | `federation.metadataAllowCidrs` | `[]` | key not present |
 
 `replicas: 2` runs an active/standby pair. Leader election keeps exactly one

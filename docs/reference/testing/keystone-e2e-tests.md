@@ -1367,7 +1367,7 @@ describes.
 | 1 | `namespace` | `apply` + `script` (2m) + `assert` (5m) | `00-namespace.yaml` creates `operator-error-tracking`. The script runs `setup-eso-tenant.sh`, creates the Secrets `keystone-db` and `keystone-admin` with random values, and applies the GlitchTip of `keystone/error-tracking` in this namespace. The SecretStore is Ready and GlitchTip has one available replica |
 | 2 | `dsn-secret` | `script` (60s) | Creates the Secret `error-tracking` from the `DSN: ` line of the GlitchTip log |
 | 3 | `install-operator` | `script` (120s, 60s) | Installs the release `keystone-operator-reporting` with `01-install-operator.yaml`. Its log holds `error tracking enabled` |
-| 4 | `keystone` | `apply` | `02-keystone-cr.yaml`, Keystone CR `keystone-reported`, whose `database.clusterRef` names no existing MariaDB |
+| 4 | `keystone` | `apply` | `02-keystone-cr.yaml`, Keystone CR `keystone-reported`, whose `database.clusterRef` names no existing MariaDB and whose `database.tls.mode` is `disabled` |
 | 5 | `error-events` | `script` (10m) | Waits until a pass of the second release reaches the `Database` step. Takes `get` and `patch` on the Fernet CronJob from the Role of the release, waits for a failed pass, gives both back and waits for a pass without an error: GlitchTip has no event. Takes them again, waits up to 180s for an event and then for one more failed pass: GlitchTip has one event. Its title contains `ensuring fernet rotation cronjob`, and it has the environment `e2e-operator`, the release `keystone-operator@dev` and the tags `controller=Keystone`, `namespace` and `name` |
 
 **Fixtures:** `00-namespace.yaml`, `01-install-operator.yaml`, `02-keystone-cr.yaml`
@@ -1387,7 +1387,9 @@ pods, the GlitchTip log and the Kubernetes events.
   two apart, so step 5 reads the counters of the second release through the API
   server's pod proxy.
 - Without a MariaDB, every pass of a healthy operator ends at the `Database` step
-  with a requeue after 30 seconds and no error, and no Keystone pod starts.
+  with a requeue after 30 seconds and no error, and no Keystone pod starts. The
+  CR sets `database.tls.mode: disabled`, because the `DatabaseTLS` step otherwise
+  stops at `DatabaseNotFound`, before the CronJobs exist.
 - Both verbs have to go. `EnsureCronJob` reads the CronJob and applies it only when
   it differs. With `get` alone it finds no difference and returns no error.
 - The Role keeps both verbs on the CronJob `keystone-reported-credential-rotate`,
