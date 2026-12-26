@@ -1,0 +1,331 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for the error events of an operator: a second
+# keystone-operator release with errorTracking set sends its errors to a
+# GlitchTip the suite deploys. Validates that:
+#   - a pass that fails, followed by one that succeeds, leaves no event;
+#   - an error that lasts longer than errorTracking.reportAfter leaves one
+#     event, and further failed passes add none;
+#   - the event names the error, the environment and the release of the
+#     operator, and the kind, namespace and name of the CR.
+#
+# The error is a missing permission. The Role of the second release loses get
+# and patch on CronJobs and keeps both for the CronJob of the credential keys,
+# so the pass fails at "ensuring fernet rotation cronjob" and nowhere else.
+# Both verbs have to go: the operator reads the CronJob before it applies it,
+# and with get alone it finds nothing to apply.
+#
+# Decisions worth knowing before reading the steps:
+#
+#   - The primary operator in keystone-system watches every namespace and
+#     reconciles this CR too, with its own ClusterRole and without error
+#     tracking. The CR's status therefore says nothing about the second
+#     release. The steps read that release's metrics instead.
+#
+#   - The suite has a namespace of its own, so it runs beside the other suites:
+#     the second release sees no Keystone but this one. Every manifest and
+#     script names it. The namespace Chainsaw creates per test stays empty.
+#
+#   - keystone-db and keystone-admin are plain Secrets with random values. The
+#     operator reads the Secret first and looks for an ExternalSecret only when
+#     the Secret is not usable.
+#
+#   - GlitchTip is the one of tests/e2e/keystone/error-tracking, moved to this
+#     namespace. It is applied by a script and goes with the namespace.
+#
+#   - Chainsaw cleans up in reverse order, also after a failed step: the CR
+#     while the tenant store still exists, then the release, then the
+#     namespace.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: keystone-operator-error-tracking
+spec:
+  timeouts:
+    assert: 5m
+    cleanup: 5m
+  steps:
+  # ── Step 1: Namespace, tenant store, credentials and GlitchTip ─────────
+  - name: namespace
+    try:
+    - apply:
+        file: 00-namespace.yaml
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=operator-error-tracking
+          ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "$NS"
+          # secret <name> <field>...: a Secret with a random value per field,
+          # which reaches kubectl over stdin.
+          secret() {
+            local name="$1" field
+            shift
+            {
+              printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\nstringData:\n' "$name" "$NS"
+              for field in "$@"; do
+                printf '  %s: "%s"\n' "$field" "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+              done
+            } | kubectl apply -f -
+          }
+          secret keystone-db username password
+          secret keystone-admin password
+          sed 's/openstack/operator-error-tracking/' ../../keystone/error-tracking/00-glitchtip.yaml \
+            | kubectl apply -f -
+    - assert:
+        resource:
+          apiVersion: external-secrets.io/v1
+          kind: SecretStore
+          metadata:
+            name: openbao-tenant-store
+            namespace: operator-error-tracking
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: error-tracking-glitchtip
+            namespace: operator-error-tracking
+          status:
+            availableReplicas: 1
+    catch: &diagnostics
+    - script:
+        timeout: 2m
+        shell: bash
+        content: |
+          set -uo pipefail
+          NS=operator-error-tracking
+          echo "=== Events in GlitchTip ==="
+          kubectl exec -n "$NS" deployment/error-tracking-glitchtip -c glitchtip -- python -c 'if True:
+              import json, urllib.request
+              request = urllib.request.Request(
+                  "http://127.0.0.1:8000/api/0/projects/org/project/events/?limit=100",
+                  headers={"Authorization": "Bearer " + "d" * 64})
+              for event in json.load(urllib.request.urlopen(request, timeout=10)):
+                  print(event["dateCreated"], event["title"])' 2>&1 || true
+          echo "=== Role of the second release ==="
+          kubectl get role keystone-operator-reporting -n "$NS" -o json 2>&1 \
+            | jq -c '.rules[] | select(.resources | index("cronjobs"))' || true
+          echo "=== Log of the second release ==="
+          kubectl logs -n "$NS" -l app.kubernetes.io/instance=keystone-operator-reporting -c manager --tail=-1 2>&1 || true
+          echo "=== Log of its previous container ==="
+          kubectl logs -n "$NS" -l app.kubernetes.io/instance=keystone-operator-reporting -c manager --tail=200 --previous 2>&1 || true
+          echo "=== Keystone status ==="
+          kubectl get keystone keystone-reported -n "$NS" -o jsonpath='{.status}' 2>&1 || true
+          echo
+          echo "=== Pods ==="
+          kubectl get pods -n "$NS" -o wide 2>&1 || true
+          echo "=== GlitchTip log ==="
+          kubectl logs -n "$NS" deployment/error-tracking-glitchtip -c glitchtip --tail=100 2>&1 || true
+          echo "=== Kubernetes events ==="
+          kubectl get events -n "$NS" --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
+  # ── Step 2: The DSN Secret ─────────────────────────────────────────────
+  # GlitchTip creates the DSN when it starts, so none sits in Git. The Secret
+  # has to exist before the install: the container of the operator does not
+  # start without it.
+  - name: dsn-secret
+    try:
+    - script:
+        timeout: 60s
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=operator-error-tracking
+          DSN=$(kubectl logs -n "$NS" deployment/error-tracking-glitchtip -c glitchtip \
+            | sed -n 's/^.*DSN: *//p' | sed -n '1p')
+          if [ -z "$DSN" ]; then
+            echo "FAIL: the log of the glitchtip container holds no 'DSN: ' line"
+            exit 1
+          fi
+          kubectl create secret generic error-tracking -n "$NS" \
+            --from-literal=dsn="$DSN" --dry-run=client -o yaml | kubectl apply -f -
+    catch: *diagnostics
+  # ── Step 3: The second release, with error tracking on ─────────────────
+  - name: install-operator
+    try:
+    - script:
+        timeout: 120s
+        content: |
+          set -eu
+          REPO_ROOT="${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
+          helm install keystone-operator-reporting \
+            "${REPO_ROOT}/operators/keystone/helm/keystone-operator/" \
+            --namespace operator-error-tracking \
+            --values 01-install-operator.yaml \
+            --set image.repository="${IMAGE_PREFIX:-ghcr.io/c5c3}/keystone-operator" \
+            --wait --timeout 90s
+    - script:
+        timeout: 60s
+        shell: bash
+        content: |
+          set -euo pipefail
+          LOGS=$(kubectl logs -n operator-error-tracking deployment/keystone-operator-reporting -c manager)
+          if ! grep -F '"msg":"error tracking enabled"' <<<"$LOGS"; then
+            echo "FAIL: the second release did not log 'error tracking enabled'"
+            exit 1
+          fi
+    catch: *diagnostics
+    cleanup:
+    - script:
+        timeout: 2m
+        content: |
+          helm uninstall keystone-operator-reporting -n operator-error-tracking --wait --timeout 90s 2>&1 || true
+  # ── Step 4: The Keystone CR ────────────────────────────────────────────
+  - name: keystone
+    try:
+    - apply:
+        file: 02-keystone-cr.yaml
+    catch: *diagnostics
+  # ── Step 5: A short failure and a lasting one ──────────────────────────
+  # One script, because both phases use the same functions. A healthy pass
+  # comes back after 30 seconds, and the backoff of a failed one ends at 30
+  # seconds, so each wait below is over in about a minute, and the one for the
+  # event in about two.
+  - name: error-events
+    try:
+    - script:
+        timeout: 10m
+        shell: bash
+        content: |
+          set -euo pipefail
+          NS=operator-error-tracking
+          RELEASE=keystone-operator-reporting
+          CR=keystone-reported
+
+          POD=$(kubectl get pods -n "$NS" -l "app.kubernetes.io/instance=$RELEASE" -o jsonpath='{.items[*].metadata.name}')
+          if [ -z "$POD" ] || [[ "$POD" == *" "* ]]; then
+            echo "FAIL: expected one pod of $RELEASE, found '$POD'"
+            exit 1
+          fi
+          # count <series>: the value of a counter of the second release, 0
+          # while the series does not exist.
+          count() {
+            kubectl get --raw "/api/v1/namespaces/$NS/pods/$POD:8080/proxy/metrics" \
+              | LC_ALL=C awk -v p="$1 " 'index($0, p) == 1 { n = $2 } END { print n + 0 }'
+          }
+          ERRORS='controller_runtime_reconcile_errors_total{controller="keystone"}'
+          HEALTHY='controller_runtime_reconcile_total{controller="keystone",result="requeue_after"}'
+          DATABASE='keystone_operator_reconcile_duration_seconds_count{sub_reconciler="Database"}'
+          # rises <series> <from> <what>: waits until the counter is above
+          # <from>.
+          rises() {
+            local deadline=$((SECONDS + 120)) now
+            until now=$(count "$1") && [ "$now" -gt "$2" ]; do
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "FAIL: $3 did not happen within 120 s ($1 is ${now:-unreadable}, was $2)"
+                exit 1
+              fi
+              sleep 2
+            done
+            echo "OK: $3 ($1 $2 -> $now)"
+          }
+          # may <CronJob>: whether the second release may get and patch it.
+          may() {
+            local verb
+            for verb in get patch; do
+              kubectl auth can-i "$verb" "cronjobs.batch/$1" -n "$NS" \
+                --as="system:serviceaccount:$NS:$RELEASE" >/dev/null 2>&1 || return 1
+            done
+          }
+          # grant <all|credential>: get and patch on every CronJob, or only on
+          # the one of the credential keys. Running it twice changes nothing.
+          grant() {
+            kubectl get role "$RELEASE" -n "$NS" -o json | jq --arg scope "$1" --arg own "$CR-credential-rotate" '
+              def cronjobs: .resources == ["cronjobs"];
+              .rules |= ([.[] | select((cronjobs and has("resourceNames")) | not)
+                  | if cronjobs then .verbs = (.verbs - ["get", "patch"]
+                      + (if $scope == "all" then ["get", "patch"] else [] end)) else . end]
+                + (if $scope == "all" then [] else [{
+                    apiGroups: ["batch"], resources: ["cronjobs"], resourceNames: [$own], verbs: ["get", "patch"]
+                  }] end))' | kubectl replace -f - >/dev/null
+            if ! may "$CR-credential-rotate"; then
+              echo "FAIL: the Role of $RELEASE does not grant the CronJob of the credential keys"
+              exit 1
+            fi
+            if [ "$1" = all ] && ! may "$CR-fernet-rotate"; then
+              echo "FAIL: the Role of $RELEASE does not grant the CronJob of the Fernet keys again"
+              exit 1
+            fi
+            if [ "$1" = credential ] && may "$CR-fernet-rotate"; then
+              echo "FAIL: the Role of $RELEASE still grants the CronJob of the Fernet keys"
+              exit 1
+            fi
+          }
+          # events: the stored events as a JSON array. The token is the one
+          # 00-glitchtip.yaml gives GlitchTip.
+          events() {
+            kubectl exec -n "$NS" deployment/error-tracking-glitchtip -c glitchtip -- python -c 'if True:
+              import urllib.request
+              request = urllib.request.Request(
+                  "http://127.0.0.1:8000/api/0/projects/org/project/events/?limit=100",
+                  headers={"Authorization": "Bearer " + "d" * 64})
+              print(urllib.request.urlopen(request, timeout=10).read().decode())'
+          }
+
+          # A pass that reaches the Database step shows that the second release
+          # got past every step before it.
+          rises "$DATABASE" 0 "a pass of $POD that reaches the Database step"
+
+          # ── The short failure ──
+          FAILED=$(count "$ERRORS")
+          grant credential
+          rises "$ERRORS" "$FAILED" "a failed pass"
+          PASSED=$(count "$HEALTHY")
+          grant all
+          rises "$HEALTHY" "$PASSED" "a pass without an error after it"
+          STORED=$(events)
+          if [ "$(jq length <<<"$STORED")" -ne 0 ]; then
+            echo "FAIL: a failure that ended before reportAfter left an event"
+            exit 1
+          fi
+          echo "OK: no event of the short failure"
+
+          # ── The lasting failure ──
+          # An event of the short failure that arrived late counts here.
+          FAILED=$(count "$ERRORS")
+          grant credential
+          rises "$ERRORS" "$FAILED" "a failed pass"
+          DEADLINE=$((SECONDS + 180))
+          until STORED=$(events) && [ "$(jq length <<<"$STORED")" -gt 0 ]; do
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "FAIL: no event within 180 s of the lasting failure"
+              exit 1
+            fi
+            sleep 5
+          done
+          FAILED=$(count "$ERRORS")
+          rises "$ERRORS" "$FAILED" "a failed pass after the event"
+          # GlitchTip stores an event a moment after it accepts it.
+          sleep 10
+          STORED=$(events)
+          jq -r '.[] | "event: \(.dateCreated) \(.title)"' <<<"$STORED"
+          if [ "$(jq length <<<"$STORED")" -ne 1 ]; then
+            echo "FAIL: expected one event, GlitchTip has $(jq length <<<"$STORED")"
+            exit 1
+          fi
+          if ! jq -e '.[0].title | contains("ensuring fernet rotation cronjob")' <<<"$STORED" >/dev/null; then
+            echo "FAIL: the title of the event does not name the failed step"
+            exit 1
+          fi
+          # tag <key> <want>
+          tag() {
+            local value
+            value=$(jq -r --arg key "$1" '[.[0].tags[] | select(.key == $key) | .value] | join(",")' <<<"$STORED")
+            if [ "$value" != "$2" ]; then
+              echo "FAIL: the event has the $1 '$value', not '$2'"
+              exit 1
+            fi
+          }
+          tag environment e2e-operator
+          tag release keystone-operator@dev
+          tag controller Keystone
+          tag namespace "$NS"
+          tag name "$CR"
+          echo "PASS: the lasting failure left one event, the short one none"
+    catch: *diagnostics

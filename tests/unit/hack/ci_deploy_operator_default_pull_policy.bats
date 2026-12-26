@@ -26,12 +26,14 @@ load '../../lib/bats/common'
 load '../../lib/bats/stubs'
 
 DEPLOY_SH="$PROJECT_ROOT/hack/ci-deploy-operator.sh"
-# The Helm values files of the network-policy-egress suites, relative to
-# PROJECT_ROOT and sorted.
+# The Helm values files of the network-policy-egress suites and of the
+# error-tracking suite of the keystone-operator, relative to PROJECT_ROOT and
+# sorted.
 VALUES_FILES="tests/e2e/barbican-operator/network-policy-egress/00-install-operator.yaml
 tests/e2e/cinder-operator/network-policy-egress/00-install-operator.yaml
 tests/e2e/glance-operator/network-policy-egress/00-install-operator.yaml
 tests/e2e/horizon-operator/network-policy-egress/00-install-operator.yaml
+tests/e2e/keystone-operator/error-tracking/01-install-operator.yaml
 tests/e2e/keystone-operator/network-policy-egress/00-install-operator.yaml
 tests/e2e/neutron-operator/network-policy-egress/00-install-operator.yaml
 tests/e2e/nova-operator/network-policy-egress/00-install-operator.yaml
