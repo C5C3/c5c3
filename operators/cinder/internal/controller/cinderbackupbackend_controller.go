@@ -22,6 +22,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -306,5 +307,5 @@ func (r *CinderBackupBackendReconciler) setupWithOptions(mgr ctrl.Manager, opts 
 		Watches(&cinderv1alpha1.Cinder{}, handler.EnqueueRequestsFromMapFunc(
 			cinderToCinderBackupBackendsMapper(mgr.GetClient()),
 		)).
-		Complete(r)
+		Complete(errorreport.Reconciler("CinderBackupBackend", r))
 }

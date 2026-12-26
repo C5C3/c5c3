@@ -28,6 +28,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
@@ -265,5 +266,5 @@ func (r *NovaComputeReconciler) setupWithOptions(mgr mcmanager.Manager, opts crc
 		// requeues, so the wrapper that turns that error into a successful
 		// reconcile stays off.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("NovaCompute", commonmulticluster.LocalReconciler(r)))
 }

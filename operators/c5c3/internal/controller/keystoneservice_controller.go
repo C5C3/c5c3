@@ -34,6 +34,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/apply"
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	"github.com/c5c3/cobaltcore/internal/common/watch"
@@ -1285,5 +1286,5 @@ func (r *KeystoneServiceReconciler) setupWithOptions(mgr ctrl.Manager, opts crco
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 			credentialsSecretToKeystoneServiceMapper(mgr.GetClient()),
 		)).
-		Complete(r)
+		Complete(errorreport.Reconciler("KeystoneService", r))
 }

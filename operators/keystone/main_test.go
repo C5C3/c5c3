@@ -24,3 +24,10 @@ import (
 func TestRemoteChildKindsAreRegisteredInTheScheme(t *testing.T) {
 	testutil.AssertRemoteChildKindsRegistered(t, scheme, controller.KeystoneRemoteChildKinds...)
 }
+
+// TestControllersReportErrors checks that every controller of this operator is
+// registered through errorreport.Reconciler (see
+// testutil.AssertControllersReportErrors).
+func TestControllersReportErrors(t *testing.T) {
+	testutil.AssertControllersReportErrors(t, "internal/controller")
+}
