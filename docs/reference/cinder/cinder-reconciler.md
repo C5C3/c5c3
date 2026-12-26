@@ -185,6 +185,22 @@ which applies every pending alembic revision in one idempotent pass. There is no
 schema-check Job, so `SchemaDriftDetected` never fires for Cinder.
 `installedRelease` is promoted on Job success.
 
+The Job has no deadline. While the database is away its pod waits, because
+`cinder.conf` sets [`max_retries = -1`](./cinder-crd.md#rendered-configuration),
+and `DatabaseReady` stays `False` under `DBSyncInProgress` until the migration
+ran. An unreachable host, a host name that does not resolve and a TLS handshake
+that fails, for example on a wrong CA bundle or an expired certificate, stay in
+that state: PyMySQL reports all three as error 2003, and the pod's log names the
+cause. A refused login (error 1045) ends the pod, and the Job ends in
+`DBSyncFailed` once its retries are used up. An alert on `DBSyncFailed`
+therefore covers none of the three: alert on a `DBSyncInProgress` that lasts as
+well.
+
+A waiting pod keeps the address and the TLS Secrets it started with, and the
+operator does not replace a Job that is still running. After correcting
+`spec.database.host`, or pointing `spec.database.tls` at another Secret, delete
+`{name}-db-sync`; the operator creates it again from the current spec.
+
 ### Connection cap
 
 The MariaDB `User` is created with a `max_user_connections` cap sized for the
@@ -308,7 +324,9 @@ one backend per pass, in name order:
 
 A failed Job stops at step 2 and keeps the finalizer:
 `VolumeServicesReady=False` under `ServiceRemoveJobFailed` names the Job, and
-deleting that Job retries the removal once the cause is understood.
+deleting that Job retries the removal once the cause is understood. A Job that
+starts while the database is away waits for it, like db-sync, and finishes the
+removal afterwards.
 
 ## DBPurge
 
@@ -340,10 +358,12 @@ catches a run that wedges instead of failing: an unschedulable pod, or a
 state within the hour and surfaces as `DBPurgeReady=False` under
 `DBPurgeJobFailed` with a matching Warning event, instead of leaving the
 condition reporting a purge that never happened. A later successful run flips it
-back to `True`. A run whose database connection died fails sooner, about two
-minutes after the database stopped answering, on the TCP keepalive sysctls its
-pod carries; the service-remove Job carries them too
-([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)). A CronJob suspended through `spec.dbPurge.suspend` keeps
+back to `True`. A `cinder-manage` whose database connection died fails sooner,
+about two minutes after the database stopped answering, on the TCP keepalive
+sysctls its pod carries; the service-remove Job carries them too
+([Dead database peers in Jobs and CronJobs](../../guides/advanced-configuration.md#dead-database-peers)).
+The restarted container then waits for the database until the deadline ends the
+run. A CronJob suspended through `spec.dbPurge.suspend` keeps
 `DBPurgeReady` at `True` under its own reason `DBPurgeSuspended`, because
 nothing else would report it: a suspended CronJob never fires, so no run fails
 and no event follows.

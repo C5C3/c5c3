@@ -300,6 +300,13 @@ groups:
           description: "An expand, migrate, or contract Job failed during a Cinder release upgrade. Check the phase Job logs and consider aborting the upgrade."
 ```
 
+`CinderDBSyncFailed`, `CinderUpgradePhaseFailed` and `CinderServiceRemoveFailed`
+do not fire for an unreachable database or a failed TLS handshake. Their Jobs
+[wait for the database](./cinder-reconciler.md#database) without a limit, so none
+of them fails and no event is emitted. Alert as well on a `DatabaseReady=False`
+that lasts under `DBSyncInProgress`, `ExpandInProgress`, `MigrateInProgress` or
+`ContractInProgress`, and on a `CinderBackend` that stays in `Terminating`.
+
 ---
 
 ## Event Flow

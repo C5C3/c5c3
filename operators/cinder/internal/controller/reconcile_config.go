@@ -361,6 +361,9 @@ func operatorDefaults(cinder *cinderv1alpha1.Cinder, cacheServers string) map[st
 			// The real URL is materialized by reconcileDBConnectionSecret into a
 			// derived Secret and injected at runtime via OS_DATABASE__CONNECTION.
 			"connection": dbConnectionPlaceholder,
+			// Without a limit, a process that starts while the database is away
+			// waits for it. oslo.db's default of ten attempts ends the process.
+			"max_retries": "-1",
 		},
 		"oslo_messaging_rabbit": messaging.RabbitSection(cinder.Spec.Messaging.TLS, rabbitmqCAFilePath),
 		// Volume lifecycle notifications are not consumed by anything this

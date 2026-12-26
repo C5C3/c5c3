@@ -122,11 +122,26 @@ reporting a finished rollout.
 | `Contracting` | `cinder-manage --config-dir /etc/cinder/cinder.conf.d db online_data_migrations`, which exits 0 or 2 and never 1: without `--max_count` it loops in batches until a pass migrates nothing, so the "work remains" exit code is unreachable. The only online migration at these tags is `remove_temporary_admin_metadata_data_migration` | `<cinder>-db-contract` |
 
 Every phase Job runs `spec.image`, the target-release image, with
-`backoffLimit: 4`. The gate during `RollingUpdate` is stricter than steady-state
-readiness: a Deployment counts as rolled out only once every replica is updated,
-ready and counted, because the surge-tolerant readiness signal turns true while
-old-image pods still serve, and the contract phase would then run migrations
-those pods have no code for.
+`backoffLimit: 4`, so a phase gets five tries before it fails. A try that starts
+while the database is away does not fail: `cinder.conf` sets
+[`max_retries = -1`](./cinder-crd.md#rendered-configuration), so the pod waits
+for the database, and `DatabaseReady` keeps the phase's `ExpandInProgress`,
+`MigrateInProgress` or `ContractInProgress` meanwhile.
+
+A waiting pod keeps the address and the TLS Secrets it started with, and the
+operator does not replace a Job that is still running. After correcting
+`spec.database.host`, or pointing `spec.database.tls` at another Secret, delete
+the Job of the current phase (`<cinder>-db-expand`, `<cinder>-db-migrate` or
+`<cinder>-db-contract`); the operator creates it again from the current spec. Do
+not abort the upgrade for this during `Contracting`, where an abort is not safe.
+An alert on `ExpandFailed`, `MigrateFailed` or `ContractFailed` does not cover
+an unreachable database: alert on an in-progress reason that lasts as well.
+
+The gate during `RollingUpdate` is stricter than steady-state readiness: a
+Deployment counts as rolled out only once every replica is updated, ready and
+counted, because the surge-tolerant readiness signal turns true while old-image
+pods still serve, and the contract phase would then run migrations those pods
+have no code for.
 
 The figure draws the same four phases with what the table leaves out: the gate
 in front of them, the state a failed Job leaves, the hold on a changed target,

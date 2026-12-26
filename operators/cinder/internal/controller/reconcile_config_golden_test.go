@@ -43,6 +43,7 @@ backend_url = file:///var/lib/cinder/coordination
 
 [database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [keystone_authtoken]
 auth_type = password
@@ -124,6 +125,7 @@ backend_url = file:///var/lib/cinder/coordination
 
 [database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [key_manager]
 backend = barbican
@@ -202,6 +204,7 @@ backend_url = file:///var/lib/cinder/coordination
 
 [database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [oslo_concurrency]
 lock_path = /var/lib/cinder/tmp
