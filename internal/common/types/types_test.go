@@ -318,6 +318,45 @@ func TestDatabaseSpec_TLSField_OptionalPointer(t *testing.T) {
 	}
 }
 
+// TestMessagingTLSSpec_NilReceivers backs the nil-safe accessors: every reader of a
+// tls block or of a resolved status calls them on a pointer that may be nil.
+func TestMessagingTLSSpec_NilReceivers(t *testing.T) {
+	var (
+		noSpec   *MessagingTLSSpec
+		noStatus *MessagingTLSStatus
+	)
+	if noSpec.IsDisabled() {
+		t.Errorf("a nil *MessagingTLSSpec must not report disabled")
+	}
+	if ref := noSpec.CABundleRef(); ref != nil {
+		t.Errorf("CABundleRef() of a nil *MessagingTLSSpec = %+v, want nil", ref)
+	}
+	if noStatus.IsEnabled() {
+		t.Errorf("a nil *MessagingTLSStatus must not be enabled")
+	}
+}
+
+// TestMessagingTLSSpec_Accessors backs the same accessors on a present block.
+func TestMessagingTLSSpec_Accessors(t *testing.T) {
+	for mode, want := range map[MessagingTLSMode]bool{
+		"": false, MessagingTLSModeDisabled: true, MessagingTLSModeVerifyFull: false,
+	} {
+		if got := (&MessagingTLSSpec{Mode: mode}).IsDisabled(); got != want {
+			t.Errorf("IsDisabled() for mode %q = %v, want %v", mode, got, want)
+		}
+	}
+	if ref := (&MessagingTLSSpec{}).CABundleRef(); ref != nil {
+		t.Errorf("CABundleRef() without a reference = %+v, want nil", ref)
+	}
+	named := &MessagingTLSSpec{CABundleSecretRef: &SecretRefSpec{Name: "rabbitmq-ca"}}
+	if ref := named.CABundleRef(); ref != named.CABundleSecretRef {
+		t.Errorf("CABundleRef() must return the reference of the block, got %+v", ref)
+	}
+	if (&MessagingTLSStatus{}).IsEnabled() || !(&MessagingTLSStatus{Enabled: true}).IsEnabled() {
+		t.Errorf("IsEnabled() must follow the enabled field")
+	}
+}
+
 // TestMessagingSpec_DeepCopy backs: DeepCopy of a populated MessagingSpec
 // returns an independent, equal value whose pointer fields are freshly
 // allocated, and nil TLS / nil SecretRef pointers deep-copy to nil. The XOR
@@ -328,7 +367,7 @@ func TestMessagingSpec_DeepCopy(t *testing.T) {
 		ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
 		SecretRef:  &SecretRefSpec{Name: "keystone-transport-url", Key: DefaultTransportURLSecretKey},
 		Replicas:   3,
-		TLS:        &MessagingTLSSpec{CABundleSecretRef: SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"}},
+		TLS:        &MessagingTLSSpec{CABundleSecretRef: &SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"}},
 	}
 
 	clone := original.DeepCopy()

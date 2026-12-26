@@ -322,6 +322,7 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 	// objects that bypass schema validation.
 	allErrs = append(allErrs, validation.CacheNoControlChars(specPath.Child("cache"), &c.Spec.Cache)...)
 	allErrs = append(allErrs, validation.MessagingXOR(specPath.Child("messaging"), &c.Spec.Messaging)...)
+	allErrs = append(allErrs, validation.MessagingTLS(specPath.Child("messaging"), &c.Spec.Messaging)...)
 	allErrs = append(allErrs, validation.SecretStoreRef(specPath.Child("secretStoreRef"), c.Spec.SecretStoreRef)...)
 	allErrs = append(allErrs, validation.TargetClusterRef(specPath.Child("targetClusterRef"), c.Spec.TargetClusterRef)...)
 

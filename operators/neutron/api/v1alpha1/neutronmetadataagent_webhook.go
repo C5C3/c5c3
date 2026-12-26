@@ -96,8 +96,10 @@ func (w *NeutronMetadataAgentWebhook) Default(_ context.Context, obj *NeutronMet
 		}
 	}
 
-	if obj.Spec.Messaging != nil && obj.Spec.Messaging.TLS != nil && obj.Spec.Messaging.TLS.CABundleSecretRef.Key == "" {
-		obj.Spec.Messaging.TLS.CABundleSecretRef.Key = defaultMessagingCABundleKey
+	if obj.Spec.Messaging != nil {
+		if ref := obj.Spec.Messaging.TLS.CABundleRef(); ref != nil && ref.Key == "" {
+			ref.Key = defaultMessagingCABundleKey
+		}
 	}
 	return nil
 }
@@ -234,19 +236,11 @@ func (w *NeutronMetadataAgentWebhook) validate(
 	}
 
 	// The messaging block is optional here, so the XOR only applies once it is
-	// present. It is the webhook twin of the CEL rule on commonv1.MessagingSpec.
+	// present. The two validators are the webhook twins of the CEL rules on
+	// commonv1.MessagingSpec.
 	if a.Spec.Messaging != nil {
 		allErrs = append(allErrs, validation.MessagingXOR(specPath.Child("messaging"), a.Spec.Messaging)...)
-		// A TLS block with no CA bundle name has nothing to verify the broker
-		// against. The MinLength marker on the shared SecretRefSpec covers the
-		// same case at the schema layer; this is its webhook twin, worded as
-		// the Neutron webhook words it.
-		if a.Spec.Messaging.TLS != nil && a.Spec.Messaging.TLS.CABundleSecretRef.Name == "" {
-			allErrs = append(allErrs, field.Required(
-				specPath.Child("messaging", "tls", "caBundleSecretRef", "name"),
-				"caBundleSecretRef.name must be set when spec.messaging.tls is configured",
-			))
-		}
+		allErrs = append(allErrs, validation.MessagingTLS(specPath.Child("messaging"), a.Spec.Messaging)...)
 	}
 
 	// The ovn-bgp agent extension exists from 2026.2 on; the rule and its

@@ -476,7 +476,7 @@ func TestCinderJobSetParams_BrokerCA(t *testing.T) {
 	}
 
 	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
 	}
 	params := cinderJobSetParams(cinder, testConfigMapName)
 	caVol, caMount := rabbitmqCAVolumeAndMount(cinder)

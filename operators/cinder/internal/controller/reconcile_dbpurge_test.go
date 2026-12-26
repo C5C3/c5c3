@@ -558,7 +558,7 @@ func TestReconcileDBPurge_ProjectsTheBrokerCAWhenTLSIsSet(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cinder := validCinder()
 		cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
 		}
 
 		podSpec := podSpecOf(g, cinder)

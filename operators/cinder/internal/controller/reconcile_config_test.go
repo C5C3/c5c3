@@ -815,7 +815,7 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		Barbican: &cinderv1alpha1.BarbicanKeyManagerSpec{Endpoint: "http://barbican.openstack.svc:9311"},
 	}
 	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
 	}
 	cinder.Spec.Logging = &cinderv1alpha1.LoggingSpec{
 		Format:          "json",

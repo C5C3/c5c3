@@ -794,7 +794,7 @@ func pinMessagingTLSAgent() *neutronv1alpha1.NeutronMetadataAgent {
 	cr.Spec.Messaging = &commonv1.MessagingSpec{
 		SecretRef: &commonv1.SecretRefSpec{Name: "external-bus", Key: "transport_url"},
 		TLS: &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 		},
 	}
 	return cr

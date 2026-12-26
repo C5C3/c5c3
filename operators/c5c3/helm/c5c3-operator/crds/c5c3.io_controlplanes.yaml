@@ -595,14 +595,17 @@ spec:
                         type: object
                       tls:
                         description: |-
-                          TLS configures the client trust for the broker connection. The pointer keeps
-                          the field opt-in: a nil TLS means a plaintext connection.
+                          TLS configures TLS for the broker connection. With ClusterRef a nil TLS means
+                          that the service operator derives it from the referenced RabbitmqCluster, and
+                          clear text takes tls.mode: disabled. With SecretRef a nil TLS means clear
+                          text.
                         properties:
                           caBundleSecretRef:
                             description: |-
                               CABundleSecretRef references the K8s Secret holding the CA bundle the
-                              consumer trusts when verifying the broker endpoint. The defaulting webhooks
-                              materialize an empty Key to "ca.crt".
+                              consumer trusts when verifying the broker endpoint. An empty Key means
+                              ca.crt. With ClusterRef it replaces the CA bundle the service operator
+                              derives from the RabbitmqCluster.
                             properties:
                               key:
                                 type: string
@@ -619,13 +622,30 @@ spec:
                             required:
                             - name
                             type: object
-                        required:
-                        - caBundleSecretRef
+                          mode:
+                            description: |-
+                              Mode selects the TLS verification of the connection:
+                                - disabled:    the connection is in clear text. The CA bundle reference is
+                                               ignored.
+                                - verify-full: encrypt, and verify that the broker certificate chains to
+                                               the CA bundle and carries the host name the client connects
+                                               to.
+                              An empty mode means verify-full with ClusterRef. With SecretRef it means TLS
+                              with the host name check that oslo.messaging does by default: 2026.1 checks
+                              the chain only, 2026.2 the host name as well.
+                            enum:
+                            - disabled
+                            - verify-full
+                            type: string
                         type: object
                     type: object
                     x-kubernetes-validations:
                     - message: exactly one of clusterRef or secretRef must be set
                       rule: has(self.clusterRef) != has(self.secretRef)
+                    - message: tls.caBundleSecretRef is required with secretRef unless
+                        tls.mode is disabled
+                      rule: '!has(self.secretRef) || !has(self.tls) || has(self.tls.caBundleSecretRef)
+                        || (has(self.tls.mode) && self.tls.mode == ''disabled'')'
                   publishedDatabaseEndpoint:
                     description: |-
                       PublishedDatabaseEndpoint is the host:port a consumer on another cluster

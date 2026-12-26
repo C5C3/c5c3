@@ -407,7 +407,7 @@ func TestCinderWorkloadVolumes_TLSProjections(t *testing.T) {
 			name: "messaging TLS",
 			mutate: func(cinder *cinderv1alpha1.Cinder) {
 				cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-					CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+					CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
 				}
 			},
 			volume:  rabbitmqCAVolumeName,
@@ -439,7 +439,7 @@ func TestCinderWorkloadVolumes_TLSProjections(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cinder := workloadCinder()
 		cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
 		}
 
 		volumes, _ := cinderWorkloadVolumes(cinder, workloadArtifacts())
@@ -765,7 +765,7 @@ func TestCinderWorkloads_MountTheBrokerCA(t *testing.T) {
 		g := NewWithT(t)
 		o := workloadCinder()
 		o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
 		}
 
 		specs := cinderWorkloadPodSpecs(o)

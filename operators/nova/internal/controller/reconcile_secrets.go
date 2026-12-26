@@ -168,7 +168,7 @@ func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.C
 	// plaintext bus references no such Secret, and gating on one would leave it
 	// waiting for a Secret nothing ever creates.
 	messagingCAKey := ""
-	if nova.Spec.Messaging.TLS != nil {
+	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
 		messagingCAKey = effectiveMessagingCAKey(nova)
 		credentialGates = append(credentialGates, secrets.CredentialGateSpec{
 			Key: client.ObjectKey{
@@ -226,7 +226,7 @@ func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.C
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, secretValues{}, nil
 	}
-	if nova.Spec.Messaging.TLS != nil {
+	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
 		values.messagingCA, err = secrets.GetSecretValue(ctx, children,
 			client.ObjectKey{Namespace: nova.Namespace, Name: nova.Spec.Messaging.TLS.CABundleSecretRef.Name},
 			messagingCAKey)

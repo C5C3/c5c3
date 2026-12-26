@@ -2036,7 +2036,7 @@ func TestNovaValidate_TopologySpreadSelectorNamesTheComponent(t *testing.T) {
 func remoteComputeNova() *Nova {
 	obj := validNova()
 	obj.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 	}
 	obj.Spec.RemoteCompute = &NovaRemoteComputeSpec{
 		KeystoneEndpoint: "https://keystone.example.com/v3",

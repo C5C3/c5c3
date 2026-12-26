@@ -482,8 +482,8 @@ func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName stri
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)
 	}
-	if neutron.Spec.Messaging.TLS != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(neutron.Spec.Messaging.TLS.CABundleSecretRef)
+	if ref := neutron.Spec.Messaging.TLS.CABundleRef(); ref != nil {
+		caVol, caMount := rabbitmqCAVolumeAndMount(*ref)
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}

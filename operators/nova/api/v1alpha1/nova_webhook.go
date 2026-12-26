@@ -518,6 +518,7 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorLi
 	// objects that bypass schema validation.
 	allErrs = append(allErrs, validation.CacheNoControlChars(specPath.Child("cache"), &n.Spec.Cache)...)
 	allErrs = append(allErrs, validation.MessagingXOR(specPath.Child("messaging"), &n.Spec.Messaging)...)
+	allErrs = append(allErrs, validation.MessagingTLS(specPath.Child("messaging"), &n.Spec.Messaging)...)
 	allErrs = append(allErrs, validation.SecretStoreRef(specPath.Child("secretStoreRef"), n.Spec.SecretStoreRef)...)
 	allErrs = append(allErrs, validation.TargetClusterRef(specPath.Child("targetClusterRef"), n.Spec.TargetClusterRef)...)
 

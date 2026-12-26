@@ -440,8 +440,8 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 	// loads the whole file, whose [oslo_messaging_rabbit] ssl_ca_file names it,
 	// so a revision that opens a bus connection would otherwise fail
 	// certificate verification against a file the pod does not carry.
-	if neutron.Spec.Messaging.TLS != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(neutron.Spec.Messaging.TLS.CABundleSecretRef)
+	if ref := neutron.Spec.Messaging.TLS.CABundleRef(); ref != nil {
+		caVol, caMount := rabbitmqCAVolumeAndMount(*ref)
 		extraVolumes = append(extraVolumes, caVol)
 		extraMounts = append(extraMounts, caMount)
 	}

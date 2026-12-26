@@ -230,7 +230,7 @@ func novaMinimal() *novav1alpha1.Nova {
 func novaWithMessagingTLS() *novav1alpha1.Nova {
 	nova := validNova()
 	nova.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: testMessagingCASecret, Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: testMessagingCASecret, Key: "ca.crt"},
 	}
 	return nova
 }

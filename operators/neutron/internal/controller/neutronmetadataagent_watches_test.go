@@ -67,7 +67,7 @@ func TestSecretToAgentMapper(t *testing.T) {
 	withBusCA.Spec.Messaging = &commonv1.MessagingSpec{
 		ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"},
 		TLS: &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 		},
 	}
 	withDSN := agentFor("event-sender", testNamespace, testOVNChassisName)
@@ -290,7 +290,7 @@ func TestAgentIndexExtractors(t *testing.T) {
 					cr.Spec.Messaging = &commonv1.MessagingSpec{
 						SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
 						TLS: &commonv1.MessagingTLSSpec{
-							CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+							CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
 						},
 					}
 					return cr
@@ -304,7 +304,7 @@ func TestAgentIndexExtractors(t *testing.T) {
 					cr.Spec.Messaging = &commonv1.MessagingSpec{
 						SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
 						TLS: &commonv1.MessagingTLSSpec{
-							CABundleSecretRef: commonv1.SecretRefSpec{Name: "external-bus"},
+							CABundleSecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
 						},
 					}
 					return cr

@@ -391,9 +391,12 @@ type CacheSpec struct {
 // MessagingSpec supports managed (ClusterRef) and brownfield (SecretRef) modes.
 // Exactly one of ClusterRef or SecretRef must be set; the XValidation rule below
 // enforces that invariant at the schema layer for every operator that embeds a
-// MessagingSpec, so it holds even when a validating webhook is bypassed.
+// MessagingSpec, so it holds even when a validating webhook is bypassed. The second
+// rule does the same for the CA bundle of a brownfield bus, which nothing in the
+// cluster names.
 //
 // +kubebuilder:validation:XValidation:rule="has(self.clusterRef) != has(self.secretRef)",message="exactly one of clusterRef or secretRef must be set"
+// +kubebuilder:validation:XValidation:rule="!has(self.secretRef) || !has(self.tls) || has(self.tls.caBundleSecretRef) || (has(self.tls.mode) && self.tls.mode == 'disabled')",message="tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled"
 type MessagingSpec struct {
 	// ClusterRef references a RabbitmqCluster CR in the cluster (managed mode).
 	// +optional
@@ -411,21 +414,88 @@ type MessagingSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	Replicas int32 `json:"replicas,omitempty"`
-	// TLS configures the client trust for the broker connection. The pointer keeps
-	// the field opt-in: a nil TLS means a plaintext connection.
+	// TLS configures TLS for the broker connection. With ClusterRef a nil TLS means
+	// that the service operator derives it from the referenced RabbitmqCluster, and
+	// clear text takes tls.mode: disabled. With SecretRef a nil TLS means clear
+	// text.
 	// +optional
 	TLS *MessagingTLSSpec `json:"tls,omitempty"`
 }
 
-// MessagingTLSSpec carries the client-side trust a consumer renders into
-// [oslo_messaging_rabbit] as ssl = true and ssl_ca_file. Server-side TLS on a
-// managed RabbitmqCluster (its spec.tls) is a platform concern and is not
-// projected from this block, mirroring the managed MariaDB posture.
+// MessagingTLSMode selects how a consumer connects to the message bus.
+// +kubebuilder:validation:Enum=disabled;verify-full
+type MessagingTLSMode string
+
+const (
+	// MessagingTLSModeDisabled asks for a clear-text connection.
+	MessagingTLSModeDisabled MessagingTLSMode = "disabled"
+	// MessagingTLSModeVerifyFull asks for a connection that verifies the
+	// certificate chain and the host name of the broker.
+	MessagingTLSModeVerifyFull MessagingTLSMode = "verify-full"
+)
+
+// MessagingTLSSpec configures TLS for a broker connection. Both fields are
+// optional on a ClusterRef bus, where the service operator takes what the block
+// leaves out from the RabbitmqCluster. On a SecretRef bus a block whose mode is not
+// disabled has to name the CA bundle.
 type MessagingTLSSpec struct {
+	// Mode selects the TLS verification of the connection:
+	//   - disabled:    the connection is in clear text. The CA bundle reference is
+	//                  ignored.
+	//   - verify-full: encrypt, and verify that the broker certificate chains to
+	//                  the CA bundle and carries the host name the client connects
+	//                  to.
+	// An empty mode means verify-full with ClusterRef. With SecretRef it means TLS
+	// with the host name check that oslo.messaging does by default: 2026.1 checks
+	// the chain only, 2026.2 the host name as well.
+	// +optional
+	Mode MessagingTLSMode `json:"mode,omitempty"`
 	// CABundleSecretRef references the K8s Secret holding the CA bundle the
-	// consumer trusts when verifying the broker endpoint. The defaulting webhooks
-	// materialize an empty Key to "ca.crt".
-	CABundleSecretRef SecretRefSpec `json:"caBundleSecretRef"`
+	// consumer trusts when verifying the broker endpoint. An empty Key means
+	// ca.crt. With ClusterRef it replaces the CA bundle the service operator
+	// derives from the RabbitmqCluster.
+	// +optional
+	CABundleSecretRef *SecretRefSpec `json:"caBundleSecretRef,omitempty"`
+}
+
+// IsDisabled reports whether the block asks for a clear-text connection. A nil
+// receiver does not: what an absent block means depends on the kind of the bus.
+func (t *MessagingTLSSpec) IsDisabled() bool {
+	return t != nil && t.Mode == MessagingTLSModeDisabled
+}
+
+// CABundleRef returns the reference to the CA bundle the block names, or nil for a
+// nil receiver or an absent reference.
+func (t *MessagingTLSSpec) CABundleRef() *SecretRefSpec {
+	if t == nil {
+		return nil
+	}
+	return t.CABundleSecretRef
+}
+
+// MessagingTLSStatus is the transport a service operator resolved for the
+// connection to the message bus. Every pod that opens such a connection is built
+// from it.
+type MessagingTLSStatus struct {
+	// Enabled reports whether the connection is encrypted.
+	Enabled bool `json:"enabled"`
+	// VerifyHostname reports whether the operator asks oslo.messaging to verify the
+	// host name of the broker. It is false for a SecretRef bus whose tls block sets
+	// no mode: the installed oslo.messaging decides there.
+	// +optional
+	VerifyHostname bool `json:"verifyHostname,omitempty"`
+	// CABundleSecretName is the Secret with the CA bundle the pods mount.
+	// +optional
+	CABundleSecretName string `json:"caBundleSecretName,omitempty"`
+	// CABundleSecretKey is the key of the bundle in that Secret.
+	// +optional
+	CABundleSecretKey string `json:"caBundleSecretKey,omitempty"`
+}
+
+// IsEnabled reports whether the resolved connection is encrypted. A nil receiver,
+// which is a bus no operator has resolved yet, is not.
+func (s *MessagingTLSStatus) IsEnabled() bool {
+	return s != nil && s.Enabled
 }
 
 // ServiceUserSpec identifies a Keystone service account and its password Secret.

@@ -421,7 +421,7 @@ func TestReconcileServiceMessaging_TLSWritesTheCAMirror(t *testing.T) {
 	s := serviceMessagingScheme(t)
 	cp := neutronMessagingControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
 	}
 	bundle := []byte("-----BEGIN CERTIFICATE-----\nbus\n-----END CERTIFICATE-----\n")
 	busCA := &corev1.Secret{
@@ -451,7 +451,7 @@ func TestReconcileServiceMessaging_TLSHaltsWhenTheCABundleSecretIsMissing(t *tes
 	s := serviceMessagingScheme(t)
 	cp := neutronMessagingControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
 	}
 	r := newServiceMessagingReconciler(t, s, cp, neutronMsgRabbitmqCluster(), neutronMsgDefaultUserSecret())
 
@@ -480,7 +480,7 @@ func TestReconcileServiceMessaging_TLSHaltsWhenTheCABundleKeyIsMissing(t *testin
 	s := serviceMessagingScheme(t)
 	cp := neutronMessagingControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca"},
 	}
 	busCA := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: "openstack"},
@@ -662,12 +662,12 @@ func TestServiceMessagingSpec(t *testing.T) {
 	}), "a plaintext bus leaves the child naming no trust anchor")
 
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca"},
 	}
 
 	spec := serviceMessagingSpec(cp, target)
 	g.Expect(spec.TLS).NotTo(BeNil())
-	g.Expect(spec.TLS.CABundleSecretRef).To(Equal(commonv1.SecretRefSpec{
+	g.Expect(spec.TLS.CABundleSecretRef).To(Equal(&commonv1.SecretRefSpec{
 		Name: "cp-neutron-messaging-ca", Key: "ca.crt",
 	}), "the child names the mirror beside it, not the bundle beside the bus")
 }
@@ -682,12 +682,12 @@ func TestMessagingCAMirrorReleasable(t *testing.T) {
 
 	busWithTLS := neutronMessagingControlPlane()
 	busWithTLS.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca"},
 	}
 
 	childNamesTheMirror := commonv1.MessagingSpec{
 		TLS: &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{
+			CABundleSecretRef: &commonv1.SecretRefSpec{
 				Name: "cp-neutron-messaging-ca", Key: serviceMessagingCAKey,
 			},
 		},

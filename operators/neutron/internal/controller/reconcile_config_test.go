@@ -281,7 +281,7 @@ func TestReconcileConfig_MessagingTLSRendersTheClientTrust(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := neutronForConfig()
 	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 	}
 	r, name := renderConfig(t, neutron)
 
@@ -555,7 +555,7 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	// the [bgp] section renders.
 	neutron.Spec.Nova = novaNotifierSpec()
 	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 	}
 	neutron.Spec.Logging = &neutronv1alpha1.LoggingSpec{
 		Format:          "json",

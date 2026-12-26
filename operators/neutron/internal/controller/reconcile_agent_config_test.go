@@ -267,7 +267,7 @@ func TestReconcileAgentConfig_RabbitSectionFollowsTheMessagingBlock(t *testing.T
 		g := NewGomegaWithT(t)
 		cr := withManagedMessaging()
 		cr.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 		}
 		r, name := renderAgentConfig(t, cr)
 
@@ -491,7 +491,7 @@ func TestAgentOperatorDefaults_RenderEveryOwnedKey(t *testing.T) {
 	cr.Spec.NovaMetadata.CABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-metadata-ca"}
 	cr.Spec.Messaging = &commonv1.MessagingSpec{
 		ClusterRef: &corev1.LocalObjectReference{Name: testRabbitmqClusterName},
-		TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
+		TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
 	}
 
 	// spec.bgp renders [agent] extensions and the Northbound half of [ovn].

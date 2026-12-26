@@ -425,7 +425,7 @@ func withMessagingCA(key string) (*neutronv1alpha1.NeutronMetadataAgent, *corev1
 	cr.Spec.Messaging = &commonv1.MessagingSpec{
 		SecretRef: &commonv1.SecretRefSpec{Name: "external-bus", Key: commonv1.DefaultTransportURLSecretKey},
 		TLS: &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: testAgentMessagingCASecretName, Key: key},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: testAgentMessagingCASecretName, Key: key},
 		},
 	}
 	upstream := &corev1.Secret{

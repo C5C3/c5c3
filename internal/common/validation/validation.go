@@ -85,6 +85,31 @@ func MessagingXOR(fldPath *field.Path, m *commonv1.MessagingSpec) field.ErrorLis
 	return nil
 }
 
+// MessagingTLS checks the references of a messaging tls block. fldPath is the path
+// of the messaging block. A brownfield bus (secretRef) needs a CA bundle unless
+// tls.mode is disabled, because nothing in the cluster says which CA signed the
+// broker certificate: the twin of the CEL rule on commonv1.MessagingSpec. A
+// reference that is present needs a name on either kind of bus: the twin of the
+// MinLength marker on commonv1.SecretRefSpec.Name. An absent tls block passes, and
+// so does an empty one beside a clusterRef, where the service operator derives the
+// bundle from the RabbitmqCluster.
+func MessagingTLS(fldPath *field.Path, m *commonv1.MessagingSpec) field.ErrorList {
+	if m == nil || m.TLS == nil {
+		return nil
+	}
+	caPath := fldPath.Child("tls", "caBundleSecretRef")
+	ref := m.TLS.CABundleRef()
+	switch {
+	case ref == nil && m.SecretRef != nil && !m.TLS.IsDisabled():
+		return field.ErrorList{field.Required(caPath,
+			"must be set with secretRef unless tls.mode is disabled")}
+	case ref != nil && ref.Name == "":
+		return field.ErrorList{field.Required(caPath.Child("name"),
+			"must be set when the reference is present")}
+	}
+	return nil
+}
+
 // CacheNoControlChars rejects a newline or carriage return in the CacheSpec
 // fields that reach the INI renderer verbatim. cache.ResolveServers joins
 // spec.cache.servers with commas (brownfield mode), or in managed mode joins

@@ -125,8 +125,8 @@ func (r *ControlPlaneReconciler) reconcileServiceMessaging(
 			service, namespace, name, serr)
 	}
 
-	tls := cp.Spec.Infrastructure.Messaging.TLS
-	if tls == nil {
+	bundleRef := cp.Spec.Infrastructure.Messaging.TLS.CABundleRef()
+	if bundleRef == nil {
 		// A plaintext bus leaves no mirror behind, but the mirror is NOT reaped
 		// here: the live child still names it, and the projection that drops that
 		// pointer is several halting gates further down the pass.
@@ -134,8 +134,8 @@ func (r *ControlPlaneReconciler) reconcileServiceMessaging(
 		return ctrl.Result{}, false, nil
 	}
 
-	bundleName := tls.CABundleSecretRef.Name
-	bundleKey := tls.CABundleSecretRef.Key
+	bundleName := bundleRef.Name
+	bundleKey := bundleRef.Key
 	if bundleKey == "" {
 		bundleKey = c5c3v1alpha1.DefaultCABundleSecretKey
 	}
@@ -228,7 +228,7 @@ func (r *ControlPlaneReconciler) pruneServiceMessagingCA(
 // serviceMessagingSpec returns the spec.messaging the projected child receives:
 // a brownfield SecretRef {Name: serviceMessagingSecretName(t), Key:
 // commonv1.DefaultTransportURLSecretKey} and, only while
-// cp.Spec.Infrastructure.Messaging.TLS is non-nil, a TLS block whose
+// cp.Spec.Infrastructure.Messaging.TLS names a CA bundle, a TLS block whose
 // CABundleSecretRef is {Name: serviceMessagingCASecretName(t), Key: serviceMessagingCAKey}.
 func serviceMessagingSpec(cp *c5c3v1alpha1.ControlPlane, t serviceMessagingTarget) commonv1.MessagingSpec {
 	spec := commonv1.MessagingSpec{
@@ -238,9 +238,9 @@ func serviceMessagingSpec(cp *c5c3v1alpha1.ControlPlane, t serviceMessagingTarge
 		},
 	}
 	if cp.Spec.Infrastructure != nil && cp.Spec.Infrastructure.Messaging != nil &&
-		cp.Spec.Infrastructure.Messaging.TLS != nil {
+		cp.Spec.Infrastructure.Messaging.TLS.CABundleRef() != nil {
 		spec.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{
+			CABundleSecretRef: &commonv1.SecretRefSpec{
 				Name: serviceMessagingCASecretName(t),
 				Key:  serviceMessagingCAKey,
 			},

@@ -654,7 +654,7 @@ func novaDBTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []core
 // them from here, so no pod reads a config that names a file it does not carry.
 func novaTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []corev1.VolumeMount) {
 	volumes, mounts := novaDBTLSVolumesAndMounts(nova)
-	if nova.Spec.Messaging.TLS != nil {
+	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
 		caVol, caMount := rabbitmqCAVolumeAndMount(nova)
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
