@@ -13,7 +13,6 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -21,6 +20,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -487,8 +487,8 @@ func cinderWorkloadVolumes(cinder *cinderv1alpha1.Cinder, art configArtifacts) (
 // cinderTLSVolumesAndMounts returns the TLS projections every pod that mounts
 // the rendered config carries, in this order: the database TLS files while
 // status.databaseTLS is enabled, whose files the DSN names as
-// ssl_ca/ssl_cert/ssl_key, and the broker CA bundle while spec.messaging.tls is
-// set, which [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
+// ssl_ca/ssl_cert/ssl_key, and the broker CA bundle while status.messagingTLS is
+// enabled, which [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
 // migration Jobs, the service-remove Job and the db-purge CronJob all take
 // them from here, so no pod reads a config that names a file it does not carry.
 func cinderTLSVolumesAndMounts(cinder *cinderv1alpha1.Cinder) ([]corev1.Volume, []corev1.VolumeMount) {
@@ -499,8 +499,8 @@ func cinderTLSVolumesAndMounts(cinder *cinderv1alpha1.Cinder) ([]corev1.Volume, 
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)
 	}
-	if cinder.Spec.Messaging.TLS.CABundleRef() != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
+	if cinder.Status.MessagingTLS.IsEnabled() {
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, cinder.Status.MessagingTLS)
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}
@@ -532,38 +532,6 @@ func configVolumeAndMount(art configArtifacts) (corev1.Volume, corev1.VolumeMoun
 	mount := corev1.VolumeMount{
 		Name:      configVolumeName,
 		MountPath: cinderConfigDir,
-		ReadOnly:  true,
-	}
-	return volume, mount
-}
-
-// rabbitmqCAVolumeAndMount projects the broker's CA bundle at
-// rabbitmqCAMountPath under the fixed file name rabbitmqCAFilePath ends in,
-// which is what [oslo_messaging_rabbit] ssl_ca_file points at. The projection
-// renames whichever key the CR names to that file, so a bundle stored under any
-// key lands where the rendered config expects it. Callers must only invoke it
-// when spec.messaging.tls is set.
-func rabbitmqCAVolumeAndMount(cinder *cinderv1alpha1.Cinder) (corev1.Volume, corev1.VolumeMount) {
-	ref := cinder.Spec.Messaging.TLS.CABundleSecretRef
-	key := ref.Key
-	if key == "" {
-		key = database.TLSCAFileName
-	}
-	volume := corev1.Volume{
-		Name: rabbitmqCAVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  ref.Name,
-				DefaultMode: ptr.To(int32(0o444)),
-				Items: []corev1.KeyToPath{
-					{Key: key, Path: database.TLSCAFileName},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      rabbitmqCAVolumeName,
-		MountPath: rabbitmqCAMountPath,
 		ReadOnly:  true,
 	}
 	return volume, mount

@@ -26,6 +26,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
@@ -557,13 +558,13 @@ func TestReconcileDBPurge_ProjectsTheBrokerCAWhenTLSIsSet(t *testing.T) {
 	t.Run("tls set", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cinder := validCinder()
-		cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		cinder.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+			Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 		}
 
 		podSpec := podSpecOf(g, cinder)
 
-		caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, cinder.Status.MessagingTLS)
 		g.Expect(podSpec.Volumes).To(ContainElement(caVol))
 		g.Expect(podSpec.Containers[0].VolumeMounts).To(ContainElement(caMount))
 	})

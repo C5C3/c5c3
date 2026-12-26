@@ -489,6 +489,54 @@ func TestReconcileConfig_ExtraConfigOverlay(t *testing.T) {
 	})
 }
 
+// TestReconcileConfig_CarriedTLSKeyIsNotRendered covers a CR stored with the three TLS
+// keys of the message bus in extraConfig before the webhook refused them. The file
+// follows status.messagingTLS, and ExtraConfigHealthy still names the overrides.
+func TestReconcileConfig_CarriedTLSKeyIsNotRendered(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.MessagingTLSStatus
+		want map[string]string
+	}{
+		{
+			name: "an encrypted connection",
+			tls: &commonv1.MessagingTLSStatus{
+				Enabled: true, VerifyHostname: true, CABundleSecretName: "cinder-broker-ca", CABundleSecretKey: "ca.crt",
+			},
+			want: map[string]string{
+				"ssl": "true", "ssl_ca_file": rabbitmqCAFilePath, "ssl_enforce_hostname_verification": "true",
+			},
+		},
+		{name: "a clear-text connection", tls: &commonv1.MessagingTLSStatus{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cinder := cinderForConfig()
+			cinder.Spec.OpenStackRelease = "2026.1"
+			cinder.Status.MessagingTLS = tc.tls
+			cinder.Spec.ExtraConfig = map[string]map[string]string{"oslo_messaging_rabbit": {
+				"ssl": "carried", "ssl_ca_file": "carried", "ssl_enforce_hostname_verification": "carried",
+				"heartbeat_rate": "3",
+			}}
+
+			section := iniSection(renderCinderConf(t, cinder), "oslo_messaging_rabbit")
+
+			g.Expect(section).To(HaveKeyWithValue("heartbeat_rate", "3"))
+			for _, key := range []string{"ssl", "ssl_ca_file", "ssl_enforce_hostname_verification"} {
+				if want, ok := tc.want[key]; ok {
+					g.Expect(section).To(HaveKeyWithValue(key, want))
+				} else {
+					g.Expect(section).NotTo(HaveKey(key))
+				}
+			}
+			cond := cinderCondition(cinder, config.ConditionTypeExtraConfigHealthy)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Message).To(ContainSubstring("ssl_enforce_hostname_verification"))
+		})
+	}
+}
+
 // TestReconcileConfig_RequestBoundOverridesReported pins the escape hatch of
 // every request bound: a deployment whose calls legitimately run longer raises
 // the bound through spec.extraConfig, the value wins over the operator's, and
@@ -814,8 +862,10 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 		Type:     cinderv1alpha1.KeyManagerTypeBarbican,
 		Barbican: &cinderv1alpha1.BarbicanKeyManagerSpec{Endpoint: "http://barbican.openstack.svc:9311"},
 	}
-	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+	// A release before 2026.2 is the one that renders the host name check.
+	cinder.Spec.OpenStackRelease = "2026.1"
+	cinder.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, VerifyHostname: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "ca.crt",
 	}
 	cinder.Spec.Logging = &cinderv1alpha1.LoggingSpec{
 		Format:          "json",

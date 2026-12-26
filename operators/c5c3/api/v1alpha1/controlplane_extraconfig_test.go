@@ -420,6 +420,58 @@ func TestValidateUpdate_CarriedNeutronRejectedKeyStaysUpdatable(t *testing.T) {
 	})
 }
 
+// TestValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable covers a ControlPlane admitted
+// with a TLS key of the message bus in a service's extraConfig before the service
+// operator owned that key. The value the stored object holds is kept with a warning, a
+// changed one is forbidden.
+func TestValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable(t *testing.T) {
+	for _, tc := range []struct {
+		service, key string
+		fixture      func() *ControlPlane
+		extraConfig  func(cp *ControlPlane) *map[string]map[string]string
+	}{
+		{
+			service: "cinder", key: "ssl", fixture: cinderControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Cinder.ExtraConfig },
+		},
+	} {
+		t.Run(tc.service, func(t *testing.T) {
+			w := &ControlPlaneWebhook{}
+			path := "spec.services." + tc.service + ".extraConfig[oslo_messaging_rabbit][" + tc.key + "]"
+			stored := tc.fixture()
+			*tc.extraConfig(stored) = map[string]map[string]string{"oslo_messaging_rabbit": {tc.key: "false"}}
+
+			t.Run("an unrelated edit carries it over", func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				edited := stored.DeepCopy()
+				edited.Finalizers = nil
+
+				warnings, err := w.ValidateUpdate(context.Background(), stored, edited)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(warnings).To(ContainElement(And(
+					ContainSubstring("[oslo_messaging_rabbit] "+tc.key+" is managed via spec.messaging.tls"),
+					ContainSubstring(path),
+				)))
+			})
+
+			t.Run("a changed value is forbidden", func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				edited := stored.DeepCopy()
+				(*tc.extraConfig(edited))["oslo_messaging_rabbit"][tc.key] = "true"
+
+				_, err := w.ValidateUpdate(context.Background(), stored, edited)
+				g.Expect(err).To(MatchError(And(ContainSubstring(path), ContainSubstring("must not be set in extraConfig"))))
+			})
+
+			t.Run("create forbids it", func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				_, err := w.ValidateCreate(context.Background(), stored.DeepCopy())
+				g.Expect(err).To(MatchError(And(ContainSubstring(path), ContainSubstring("must not be set in extraConfig"))))
+			})
+		})
+	}
+}
+
 // TestValidateCreate_AcceptsEmptyNeutronExtraConfig pins that a declared but
 // empty block is admitted and raises nothing: the merge normalizes it to nil, so
 // there is no config to scan and no catalog to fail open on.

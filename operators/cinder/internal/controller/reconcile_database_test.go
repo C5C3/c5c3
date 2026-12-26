@@ -30,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -475,11 +476,11 @@ func TestCinderJobSetParams_BrokerCA(t *testing.T) {
 		g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
 	}
 
-	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+	cinder.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 	}
 	params := cinderJobSetParams(cinder, testConfigMapName)
-	caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
+	caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, cinder.Status.MessagingTLS)
 	g.Expect(params.ExtraVolumes).To(ContainElement(caVol))
 	g.Expect(params.ExtraVolumeMounts).To(ContainElement(caMount))
 }

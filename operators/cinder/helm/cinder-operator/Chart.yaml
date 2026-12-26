@@ -15,6 +15,8 @@ dependencies:
 annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
+    - kind: changed
+      description: "spec.messaging.clusterRef without a tls block takes TLS from the RabbitmqCluster and no longer connects in clear text. A RabbitmqCluster without spec.tls.secretName stops the resource with reason MessagingServesNoTLS until it serves TLS or spec.messaging.tls.mode is disabled. extraConfig refuses ssl, ssl_ca_file and ssl_enforce_hostname_verification of [oslo_messaging_rabbit] in a new value and no longer renders a stored one. With a tls block, a transport URL that sets one of these options in its query is refused with reason TransportURLRejected. Read docs/guides/day-2-operations.md first"
     - kind: added
       description: errorTracking.dsnSecretRef, errorTracking.environment and errorTracking.reportAfter send the errors of the operator to a Sentry-compatible backend, and networkPolicy.additionalEgress appends egress rules to the NetworkPolicy (operator-library 0.14.0)
     - kind: added

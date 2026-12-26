@@ -167,11 +167,16 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "barbican", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Barbican that stops answering into a failed call after 60 seconds per attempt; without it a volume-encryption key read or write on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
 
 	// [oslo_messaging_rabbit] — rendered by messaging.RabbitSection.
+	//
+	// The three TLS keys are Rejected, because an override turns off the encryption or
+	// the verification of the broker. renderCinderConfig restores them in a CR that
+	// was stored with an override.
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_transient_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "use_queue_manager", OwnedBy: "operator-computed"},
-	{Section: "oslo_messaging_rabbit", Key: "ssl", OwnedBy: "spec.messaging.tls", Impact: "it follows the presence of the TLS block, so an override either drops the encryption or demands TLS the broker does not speak"},
-	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", OwnedBy: "spec.messaging.tls.caBundleSecretRef", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "it follows the TLS of the broker, so an override either drops the encryption or demands TLS the broker does not speak"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_enforce_hostname_verification", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "without the check every certificate of the CA passes for the broker"},
 
 	// [oslo_messaging_notifications]
 	{Section: "oslo_messaging_notifications", Key: "driver", OwnedBy: "operator-computed", Impact: "the driver decides whether the volume lifecycle notifications are published at all"},

@@ -406,8 +406,8 @@ func TestCinderWorkloadVolumes_TLSProjections(t *testing.T) {
 		{
 			name: "messaging TLS",
 			mutate: func(cinder *cinderv1alpha1.Cinder) {
-				cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-					CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+				cinder.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+					Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 				}
 			},
 			volume:  rabbitmqCAVolumeName,
@@ -438,8 +438,8 @@ func TestCinderWorkloadVolumes_TLSProjections(t *testing.T) {
 	t.Run("the CA bundle is renamed to the configured file", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cinder := workloadCinder()
-		cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		cinder.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+			Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 		}
 
 		volumes, _ := cinderWorkloadVolumes(cinder, workloadArtifacts())
@@ -735,7 +735,7 @@ func TestCinderWorkloads_ImagePullPolicy(t *testing.T) {
 }
 
 // TestCinderWorkloads_MountTheBrokerCA guards the broker CA bundle. While
-// spec.messaging.tls is set, the rendered config's ssl_ca_file names
+// status.messagingTLS is enabled, the rendered config's ssl_ca_file names
 // /etc/rabbitmq-ca/ca.crt, so every pod that mounts the config carries exactly
 // one rabbitmq-ca volume and every container that mounts the config mounts it
 // read-only there. Without tls no pod carries it. A workload added later that
@@ -764,8 +764,8 @@ func TestCinderWorkloads_MountTheBrokerCA(t *testing.T) {
 	t.Run("tls set", func(t *testing.T) {
 		g := NewWithT(t)
 		o := workloadCinder()
-		o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		o.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+			Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 		}
 
 		specs := cinderWorkloadPodSpecs(o)

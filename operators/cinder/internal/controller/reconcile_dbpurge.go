@@ -198,7 +198,7 @@ func dbPurgeCronJob(cinder *cinderv1alpha1.Cinder, art configArtifacts) *batchv1
 	age := strconv.Itoa(int(*purge.RetentionDays))
 	configVol, configMount := configVolumeAndMount(art)
 	// Project the database TLS files while status.databaseTLS is enabled, and the
-	// broker CA bundle while spec.messaging.tls is set. With database TLS on, the
+	// broker CA bundle while status.messagingTLS is enabled. With database TLS on, the
 	// DSN the purge injects names ssl_* paths under dbTLSMountPath, so without the
 	// files cinder-manage fails to open them on every run. The workloads take their
 	// projections from the same helper, so both decide identically.

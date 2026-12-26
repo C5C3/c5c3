@@ -204,8 +204,8 @@ func configBaseName(cinder *cinderv1alpha1.Cinder) string {
 // renderCinderConfig renders the payload of the immutable config ConfigMap from
 // the CR and the inputs reconcileConfig resolved, and nothing else. extraConfig
 // overrides the operator defaults (the true escape hatch; the ownership guard
-// reports what it took over), and a non-empty policyYAML wires
-// [oslo_policy] policy_file at the file it ships beside.
+// reports what it took over), except for the TLS of the message bus, and a
+// non-empty policyYAML wires [oslo_policy] policy_file at the file it ships beside.
 //
 // It is the last line of defense behind the validating webhook: a newline in an
 // option name or value injects further INI lines into the rendered section, and
@@ -217,8 +217,10 @@ func renderCinderConfig(cinder *cinderv1alpha1.Cinder, cacheServers, policyYAML 
 	if policyYAML != "" {
 		policyPath = policyFilePath
 	}
-	merged := config.InjectOsloPolicyConfig(
-		config.MergeDefaults(cinder.Spec.ExtraConfig, operatorDefaults(cinder, cacheServers)), policyPath)
+	defaults := operatorDefaults(cinder, cacheServers)
+	merged := config.InjectOsloPolicyConfig(config.MergeDefaults(cinder.Spec.ExtraConfig, defaults), policyPath)
+	// A CR stored before the webhook refused these keys still carries them.
+	messaging.OwnRabbitTLSKeys(merged, defaults["oslo_messaging_rabbit"])
 	for _, section := range slices.Sorted(maps.Keys(merged)) {
 		if err := config.CheckNoControlChars(section, merged[section]); err != nil {
 			return nil, err
@@ -314,8 +316,9 @@ func (r *CinderReconciler) pruneArtifactHistory(ctx context.Context, children cl
 // operatorDefaults builds the operator-owned cinder.conf sections from the CRD
 // spec: the static [DEFAULT]/[database]/[oslo_*] scaffolding plus the Keystone,
 // key-manager, image-service and logging conditionals. It is a pure function of
-// the spec and cacheServers, the list cache.ResolveServers returned (no cluster
-// access), so the registry drift-guard test can call it directly to assert the
+// the spec, status.messagingTLS and cacheServers, the list cache.ResolveServers
+// returned (no cluster access), so the registry drift-guard test can call it
+// directly to assert the
 // rendered defaults stay in lockstep with cinderv1alpha1.OwnedConfigKeys.
 //
 // [DEFAULT] enabled_backends is deliberately absent. Each cinder-volume serves
@@ -365,8 +368,7 @@ func operatorDefaults(cinder *cinderv1alpha1.Cinder, cacheServers string) map[st
 			// waits for it. oslo.db's default of ten attempts ends the process.
 			"max_retries": "-1",
 		},
-		"oslo_messaging_rabbit": messaging.RabbitSection(
-			&commonv1.MessagingTLSStatus{Enabled: cinder.Spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, cinder.Spec.OpenStackRelease),
+		"oslo_messaging_rabbit": messaging.RabbitSection(cinder.Status.MessagingTLS, rabbitmqCAFilePath, cinder.Spec.OpenStackRelease),
 		// Volume lifecycle notifications are not consumed by anything this
 		// deployment runs, so they are dropped at the source rather than published
 		// into a queue nothing drains.
