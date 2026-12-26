@@ -4607,10 +4607,10 @@ Cinder's events, and dumps the workload.
   so the `job-name` label Kubernetes sets is the selector. The one egress rule
   admits DNS to the kube-dns pods; kindnet drops the SYN of every other connection,
   so `cinder-manage` sees a partition and its connect times out.
-- One attempt against an unreachable database takes about three and a half
-  minutes, the oslo.db connect-retry span. The 90-second hold sits inside the first
-  attempt, so the attempt connects after the lift, and each Job's four retries are
-  the margin.
+- The operator renders `[database] max_retries = -1`, so `cinder-manage` repeats
+  its connect until the policy goes. One attempt takes 20 seconds: PyMySQL's
+  10-second connect timeout and oslo.db's 10-second `retry_interval`. The pod that
+  waited through the 90-second hold therefore connects after the lift.
 - `hold_phase` fails with `FAIL: the db-<phase> Job finished while its partition
   should hold` when the Job succeeds, the phase moves on, or the upgrade finishes
   before the hold ends. kindnet adds a new pod to its policy set after a short
