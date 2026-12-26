@@ -94,8 +94,8 @@ assert_json "operators include cert-manager, ESO and the separate OpenBao instan
   "$OPERATORS" '[.[] | select(.kind == "HelmRelease") | .metadata.name] as $names |
     ["cert-manager", "external-secrets", "openbao-operator"] | all(.[]; . as $name | $names | index($name) != null)'
 
-assert_eq "TLS stage owns the four issuer identities" \
-  "openbao-ca-issuer,openstack-db-ca-issuer,openstack-ovn-ca-issuer,selfsigned-cluster-issuer" \
+assert_eq "TLS stage owns the five issuer identities" \
+  "openbao-ca-issuer,openstack-db-ca-issuer,openstack-messaging-ca-issuer,openstack-ovn-ca-issuer,selfsigned-cluster-issuer" \
   "$(jq -r '[.[] | select(.kind == "ClusterIssuer") | .metadata.name] | sort | join(",")' "$BATS_FILE_TMPDIR/public-tls.json")"
 assert_json "TLS stage contains certificates and issuers, with no operator or secret backend" \
   "$BATS_FILE_TMPDIR/public-tls.json" 'length > 0 and all(.[]; .kind == "Certificate" or .kind == "ClusterIssuer")'
