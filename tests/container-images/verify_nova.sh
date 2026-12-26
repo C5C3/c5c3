@@ -1135,6 +1135,13 @@ print(*raised, instance.vm_state, instance.host, instance.task_state,
   assert_eq "a failed build sets ERROR and releases its ports" "RemoteError error None None 2 True" "${output##*$'\n'}"
 }
 
+# --- Test 28: a cache delete reaches every Memcached server ---
+test_pymemcache_delete_on_every_server() {
+  echo "Test: a delete of the pymemcache backend reaches every Memcached server"
+  # CacheClient.delete in nova/cache_utils.py goes through this client.
+  assert_pymemcache_delete_on_every_server
+}
+
 # --- Run all tests ---
 echo "=== nova container verification tests ==="
 echo "Image: $IMAGE"
@@ -1192,6 +1199,8 @@ echo ""
 test_error_tracking
 echo ""
 test_failed_build_sets_error_after_a_lost_database
+echo ""
+test_pymemcache_delete_on_every_server
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

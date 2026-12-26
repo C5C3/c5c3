@@ -111,11 +111,18 @@ let
     # (#1560). The patch hands socket_timeout to pymemcache as its connect
     # and read timeout and, unless distributed_lock is set, turns every
     # pymemcache error into a cache miss.
+    # The second patch sends a delete to every Memcached server. Each thread
+    # has its own list of failed and dead servers, so after a Memcached pod
+    # went away or came back a delete could miss the server another thread
+    # reads, and Keystone answered GET for a deleted resource with 200 for up
+    # to 10 minutes (#2118).
     # A dogpile.cache bump that moves the patched lines fails here with
     # "Hunk #N FAILED", the re-check #1562 tracks.
     dogpile-cache.attrs.postInstall = ''
       patch -p1 --fuzz=0 --no-backup-if-mismatch -d "$out/${python.sitePackages}" \
         < ${./patches/dogpile-cache-1.5.0-pymemcache-timeouts.patch}
+      patch -p1 --fuzz=0 --no-backup-if-mismatch -d "$out/${python.sitePackages}" \
+        < ${./patches/dogpile-cache-1.5.0-pymemcache-delete-on-every-server.patch}
     '';
     # castellan registers [barbican] timeout and builds the session of every
     # Barbican call without it, so a key read whose Keystone or Barbican stops

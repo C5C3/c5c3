@@ -1072,6 +1072,13 @@ test_error_tracking() {
     --job "OS_DATABASE__CONNECTION=sqlite:////nonexistent/x.db keystone-manage db_sync"
 }
 
+# --- Test 19: a cache delete reaches every Memcached server ---
+test_pymemcache_delete_on_every_server() {
+  echo "Test: a delete of the pymemcache backend reaches every Memcached server"
+  # Keystone's cache invalidations go through this client.
+  assert_pymemcache_delete_on_every_server
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -1111,6 +1118,8 @@ echo ""
 test_project_cleanup_retry_patch_applied
 echo ""
 test_error_tracking
+echo ""
+test_pymemcache_delete_on_every_server
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

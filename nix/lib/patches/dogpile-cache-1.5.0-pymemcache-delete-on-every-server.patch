@@ -1,0 +1,149 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Delete a cache key on every Memcached server
+
+dogpile.cache 1.5.0's `PyMemcacheBackend` creates one pymemcache
+`HashClient` per region in every thread, and each `HashClient` keeps its own
+list of failed and dead servers (`hashclient_retry_timeout` 1 s,
+`hashclient_dead_timeout` 60 s). After a Memcached pod went away or came
+back, those lists differ for a while, and two threads look up one key on
+different servers. `HashClient.delete` asks only the server its own ring
+names. It skips a server that failed a moment ago, and it loses the call on
+a connection opened before the server restarted. The other thread then
+serves the deleted entry until it expires, 600 s in Keystone by default. On
+one cluster 34 resources answered `GET` with 200 in one week after their
+`DELETE` had answered 204, and every case began while a Memcached pod was
+gone, delayed or drained (#2118).
+
+The patch sends `delete` and `delete_multi` to every configured server.
+`HashClient.clients` holds a client for each of them, dead ones included, so
+no further connection pool is needed. `get_from_every_server` returns the
+value of a key from each server that holds one. Keystone patch 0013
+(patches/keystone/<release>/0013-delete-cache-entries-under-every-region-id.patch)
+reads its region IDs with it. `get` and `set` keep asking one server.
+
+A server that cannot be reached neither raises nor holds the caller up. One
+that timed out or whose name does not resolve is left alone for
+`hashclient_retry_timeout`, per thread and region. Against a server that
+accepts and never answers, 200 deletes took 0.26 s in all at
+`socket_timeout = 0.25`, and 0.50 s where the thread had a connection open:
+the first delete then waits on that connection and on a new one. Against a
+name that does not resolve they took 10.60 s without the skip for
+`socket.gaierror` and 0.07 s with it; a node drain keeps the name of a
+Pending pod in that state. A refused connection costs nothing measurable and
+is tried every time. Each call that does not reach a server, a skipped one
+included, is logged at INFO with the name of the server, without the key.
+
+What stays possible: a server that is unreachable during the delete, or
+skipped within that second, keeps its entry and serves it again once a
+thread reaches it.
+
+The methods act only where `ignore_exc` is set, which
+dogpile-cache-1.5.0-pymemcache-timeouts.patch derives from `socket_timeout`
+and `distributed_lock`. With `distributed_lock`, and in dogpile.cache used
+without oslo.cache, `delete` stays upstream's: it asks one server, its
+errors raise, and `get_from_every_server` returns nothing. The patch applies
+on top of that one.
+
+`assert_pymemcache_delete_on_every_server` in tests/lib/pymemcache.sh, which
+tests/container-images/verify_keystone.sh and verify_nova.sh call, deletes
+keys from three small Memcached servers in the built images.
+
+nix/lib/python-env.nix applies the patch to the installed wheel of every
+lock with `patch --fuzz=0`. A dogpile.cache release that moves these
+lines fails the build there.
+
+Applies to dogpile.cache 1.5.0 (the 2026.1 and 2026.2 constraints).
+
+Upstream status: not reported; tracked in #1562.
+
+diff --git a/dogpile/cache/backends/memcached.py b/dogpile/cache/backends/memcached.py
+index 79662b4..0d312d7 100644
+--- a/dogpile/cache/backends/memcached.py
++++ b/dogpile/cache/backends/memcached.py
+@@ -7,7 +7,9 @@ Provides backends for talking to `memcached <http://memcached.org>`_.
+ """
+ 
+ from collections.abc import Mapping
++import logging
+ import random
++import socket
+ import threading
+ import time
+ import typing
+@@ -40,6 +42,8 @@ __all__ = (
+     "MemcachedLock",
+ )
+ 
++log = logging.getLogger(__name__)
++
+ 
+ class MemcachedLock:
+     """Simple distributed lock using memcached."""
+@@ -659,3 +663,65 @@ class PyMemcacheBackend(GenericMemcachedBackend):
+             )
+ 
+         return client
++
++    def _on_every_server(self, command, key):
++        """Run command for key on every configured server, past the ring.
++
++        Each thread's HashClient drops and re-adds failed servers on its own,
++        so two threads can look up one key on different servers.
++        """
++        client = self.client
++        if self.enable_retry_client:
++            client = client._client
++        # Per thread, like the client: the time until which a server that
++        # timed out or has no address is left alone.
++        skip_until = self._clients.__dict__.setdefault("skip_until", {})
++        results = []
++        for server in list(client.clients.values()):
++            if time.monotonic() < skip_until.get(server.server, 0):
++                log.info(
++                    "%s of a cache key did not reach %s: skipped after a "
++                    "recent timeout or failed name lookup",
++                    command,
++                    server.server,
++                )
++                continue
++            # The first call on a connection opened before the server
++            # restarted fails, so it gets a second one on a new connection.
++            attempts = 1 if server.sock is None else 2
++            while attempts:
++                attempts -= 1
++                try:
++                    results.append(getattr(server, command)(key))
++                    break
++                except Exception as exc:
++                    if attempts:
++                        continue
++                    if isinstance(exc, (TimeoutError, socket.gaierror)):
++                        skip_until[server.server] = (
++                            time.monotonic() + self.hashclient_retry_timeout
++                        )
++                    log.info(
++                        "%s of a cache key did not reach %s: %r",
++                        command,
++                        server.server,
++                        exc,
++                    )
++        return results
++
++    def delete(self, key):
++        if self.ignore_exc:
++            self._on_every_server("delete", key)
++        else:
++            super().delete(key)
++
++    def delete_multi(self, keys):
++        for key in keys:
++            self.delete(key)
++
++    def get_from_every_server(self, key):
++        """Return the value of key from each server that holds one."""
++        if not self.ignore_exc:
++            return []
++        values = self._on_every_server("get", key)
++        return [value for value in values if value is not None]
