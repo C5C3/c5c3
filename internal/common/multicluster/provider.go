@@ -18,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -595,6 +596,7 @@ func (p *KubeconfigProvider) createAndEngageCluster(
 	clusterCtx, cancel := context.WithCancel(ctx)
 
 	go func() {
+		defer utilruntime.HandleCrashWithContext(clusterCtx)
 		if err := cl.Start(clusterCtx); err != nil {
 			logger.Error(err, "cluster stopped with an error")
 		}

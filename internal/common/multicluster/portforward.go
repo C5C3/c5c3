@@ -21,6 +21,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/portforward"
 	"k8s.io/client-go/transport/spdy"
@@ -279,6 +280,7 @@ type portForwardConn struct {
 // away, which the data stream reports with a real network error, and raising it
 // from here too would only mask the better one.
 func (c *portForwardConn) watchErrorStream(errorStream httpstream.Stream) {
+	defer utilruntime.HandleCrash()
 	defer c.conn.RemoveStreams(errorStream)
 
 	if message, _ := io.ReadAll(errorStream); len(message) > 0 {
