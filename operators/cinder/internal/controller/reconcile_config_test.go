@@ -528,6 +528,59 @@ func TestReconcileConfig_RequestBoundOverridesReported(t *testing.T) {
 	}
 }
 
+// TestReconcileConfig_MaxRetries covers the oslo.db retry count that keeps a
+// process waiting for a database that is away during its start: it renders
+// without extraConfig and beside a user key of the same section, and a user
+// value wins and is reported.
+func TestReconcileConfig_MaxRetries(t *testing.T) {
+	for name, extra := range map[string]map[string]map[string]string{
+		"nil extraConfig":   nil,
+		"empty extraConfig": {},
+	} {
+		t.Run(name+" renders the default", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cinder := cinderForConfig()
+			cinder.Spec.ExtraConfig = extra
+
+			g.Expect(iniSection(renderCinderConf(t, cinder), "database")).
+				To(HaveKeyWithValue("max_retries", "-1"))
+		})
+	}
+
+	t.Run("another user key of the section keeps the default", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cinder := cinderForConfig()
+		cinder.Spec.ExtraConfig = map[string]map[string]string{"database": {"pool_timeout": "60"}}
+		section := iniSection(renderCinderConf(t, cinder), "database")
+
+		g.Expect(section).To(HaveKeyWithValue("pool_timeout", "60"))
+		g.Expect(section).To(HaveKeyWithValue("max_retries", "-1"))
+		cond := cinderCondition(cinder, "ExtraConfigHealthy")
+		g.Expect(cond).NotTo(BeNil())
+		g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	})
+
+	t.Run("a user value wins and is reported", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cinder := cinderForConfig()
+		cinder.Spec.ExtraConfig = map[string]map[string]string{"database": {"max_retries": "5"}}
+		r, art := renderConfig(t, cinder)
+		conf := renderedConfigMap(t, r, art.configMapName).Data[cinderConfDataKey]
+
+		g.Expect(iniSection(conf, "database")).To(HaveKeyWithValue("max_retries", "5"))
+		cond := cinderCondition(cinder, "ExtraConfigHealthy")
+		g.Expect(cond).NotTo(BeNil())
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(config.ConditionReasonOwnedKeysOverridden))
+		g.Expect(cond.Message).To(ContainSubstring("[database] max_retries"))
+		g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(ConsistOf(
+			SatisfyAll(
+				HavePrefix("Warning "+config.EventReasonExtraConfigOwnedKeyOverride+" "),
+				ContainSubstring("[database] max_retries"),
+			)))
+	})
+}
+
 // TestReconcileConfig_UserConnectionParametersRenderIntoTheFile pins the opt-out
 // of the API container's socket-timeout override: the file carries no
 // connection_parameters by default, and a user value is merged under [database]

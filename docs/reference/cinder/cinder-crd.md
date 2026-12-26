@@ -342,6 +342,7 @@ backend_url = file:///var/lib/cinder/coordination
 
 [database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [keystone_authtoken]
 auth_type = password
@@ -408,6 +409,30 @@ Neither password is in the file. `[keystone_authtoken] password` and
 the placeholder `mysql+pymysql://placeholder` so oslo.config parses the file
 before the environment override applies. `transport_url` is absent for the same
 reason.
+
+A Cinder process that starts while its database is away waits for it.
+`[database] max_retries = -1` lifts oslo.db's default limit of ten connection
+attempts, after which the process exits. oslo.db sleeps 10 seconds
+(`retry_interval`) after each failed attempt. An address that does not answer
+adds PyMySQL's connect timeout, which is 5 seconds in the API container and 10
+everywhere else. The log counts downwards from
+`SQL connection failed. -1 attempts left.`, so `-11 attempts left` is the
+eleventh failure. A host name that does not resolve and a TLS handshake that
+fails are failed attempts too. A refused login (error 1045) still ends the
+process at once.
+
+The scheduler, volume and backup services wait without a limit. The startup
+probe of the API passes only once a worker answers, so the kubelet restarts an
+API pod that waited 300 seconds, and the new container waits again. A waiting
+process can ignore SIGTERM: deleting or rolling its pod can take the whole
+termination grace period, 30 seconds by default.
+
+A deployment that wants a limit sets `max_retries` under `database` in
+`spec.extraConfig`, which is honored and reported through
+`ExtraConfigHealthy=False`. The operator upgrade that brings the key changes the
+rendered ConfigMap once, so every Cinder pod rolls once and the db-sync Job runs
+once more. A value a deployment already sets stays in force and is reported from
+then on.
 
 The conditional sections and keys:
 
