@@ -33,6 +33,11 @@
 # the keystone database and, for a Replication move, restarts the mariadb
 # container in its pod, so the data stays.
 #
+# The MariaDB serves TLS with a certificate of brownfield-ca, a CA cert-manager
+# keeps in this namespace, and accepts clear text beside it: the fixture's own
+# Keystone and the adopted Keystones of Block 10 connect without TLS, and the
+# takeover of Blocks 11 and 12 verifies the server.
+#
 # The catalog holds the identity endpoints Kolla-Ansible registers, without a
 # /v3 suffix and without an admin endpoint:
 #   - public   -> http://keystone.brownfield-keystone.svc:5000
@@ -77,6 +82,57 @@ stringData:
   keystone-password: fixture_db_keystone_pw_0
 type: Opaque
 ---
+# brownfield-ca signs the server certificate of the MariaDB. The suite copies
+# ca.crt of mariadb-fixture-tls to the takeover, which is the step of an operator
+# who owns the certificates of a brownfield database.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: brownfield-selfsigned
+  namespace: brownfield-keystone
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: brownfield-ca
+  namespace: brownfield-keystone
+spec:
+  isCA: true
+  commonName: brownfield-ca
+  secretName: brownfield-ca
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: brownfield-selfsigned
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: brownfield-ca
+  namespace: brownfield-keystone
+spec:
+  ca:
+    secretName: brownfield-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mariadb-fixture-tls
+  namespace: brownfield-keystone
+spec:
+  secretName: mariadb-fixture-tls
+  dnsNames:
+    - mariadb
+    - mariadb.brownfield-keystone
+    - mariadb.brownfield-keystone.svc
+    - mariadb.brownfield-keystone.svc.cluster.local
+  issuerRef:
+    group: cert-manager.io
+    kind: Issuer
+    name: brownfield-ca
+---
 apiVersion: v1
 kind: Secret
 metadata:
@@ -103,7 +159,8 @@ stringData:
         ]
     }
   # ansible/roles/mariadb/templates/galera.cnf.j2 for one node. Four deviations,
-  # none of which a client or a replica sees:
+  # none of which a client or a replica sees, and the three ssl_ options at the
+  # end, which name the files of mariadb-fixture-tls:
   #   - bind-address and gmcast.listen_addr are 0.0.0.0, and ist.recv_addr,
   #     wsrep_node_address and wsrep_sst_receive_address are left out: the
   #     template writes the host's API address, and a pod's address is not
@@ -169,6 +226,10 @@ stringData:
 
     innodb_log_file_size = '96M'
 
+    ssl_ca = /etc/mysql/fixture-tls/ca.crt
+    ssl_cert = /etc/mysql/fixture-tls/tls.crt
+    ssl_key = /etc/mysql/fixture-tls/tls.key
+
     [server]
     pid-file=/var/lib/mysql/mariadb.pid
 
@@ -221,6 +282,9 @@ spec:
               mountPath: /var/lib/mysql
             - name: logs
               mountPath: /var/log/kolla
+            - name: tls
+              mountPath: /etc/mysql/fixture-tls
+              readOnly: true
       containers:
         # BOOTSTRAP_ARGS starts the one node as a new Galera cluster.
         - name: mariadb
@@ -255,6 +319,9 @@ spec:
               mountPath: /var/lib/mysql
             - name: logs
               mountPath: /var/log/kolla
+            - name: tls
+              mountPath: /etc/mysql/fixture-tls
+              readOnly: true
         # MariaDB writes its log where Kolla puts it; this container prints the
         # file, so kubectl logs shows it.
         - name: logs
@@ -269,6 +336,9 @@ spec:
         - name: config
           secret:
             secretName: mariadb-fixture-config
+        - name: tls
+          secret:
+            secretName: mariadb-fixture-tls
         - name: mysql
           emptyDir: {}
         - name: logs

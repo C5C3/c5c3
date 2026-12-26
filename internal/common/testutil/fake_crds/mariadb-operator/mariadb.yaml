@@ -70,6 +70,19 @@ spec:
                       type: string
                     namespace:
                       type: string
+                # tls decides what database.ReconcileTLS resolves for a service.
+                tls:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                # The DatabaseTLS step of a ControlPlane reads both back while it
+                # prepares encrypted state transfers.
+                myCnf:
+                  type: string
+                updateStrategy:
+                  type: object
+                  properties:
+                    type:
+                      type: string
                 # affinity and podDisruptionBudget carry the anti-affinity and
                 # budget the ControlPlane projects onto a Galera cluster.
                 affinity:

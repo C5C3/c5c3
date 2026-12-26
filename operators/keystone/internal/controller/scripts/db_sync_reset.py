@@ -14,8 +14,10 @@ that db_sync rebuilds the schema instead.
 
 The script reads the database URL from OS_DATABASE__CONNECTION and falls
 back to the [database] connection of /etc/keystone/keystone.conf.d/*.conf.
-It waits without bound while the connect fails with a connection error,
-then decides in this order and prints one line for the outcome:
+It waits without bound while the connect fails with a connection error. A
+failed TLS handshake ends the script at once, because no retry makes the
+server certificate match the CA. After the connect it decides in this order
+and prints one line for the outcome:
 
     no base table                          -> nothing to reset
     migrate_version exists                 -> left untouched
@@ -63,6 +65,10 @@ RETRY_SECONDS = 5
 # error, such as 1045 for a refused password, fails the attempt the way
 # db_sync itself would.
 RETRY_CODES = frozenset({1047, 2002, 2003, 2006, 2013})
+# pymysql reports a failed TLS handshake as error 2003, the code of a refused
+# connection. The ssl module starts its error text with "[SSL", such as
+# "[SSL: CERTIFICATE_VERIFY_FAILED]", which tells the two apart.
+TLS_FAILURE_MARK = "SSL"
 # ER_LOCK_WAIT_TIMEOUT: a statement waited lock_wait_timeout seconds for a
 # lock. MariaDB's default of 86400 s would let a DROP that another session's
 # open transaction blocks wait a day without a log line.
@@ -100,8 +106,9 @@ def connect_kwargs(url: str) -> dict:
 
     The user, password and database are percent-decoded the way SQLAlchemy
     decodes them. The ssl_* query parameters of the URL become a pymysql ssl
-    dict, passed only when at least one of ssl_ca, ssl_cert and ssl_key is
-    present.
+    dict, passed only when ssl_ca is present: the server certificate has to
+    chain to that CA and, unless ssl_check_hostname is false, match the host
+    name. ssl_cert and ssl_key are passed when present.
     """
     parsed = urlparse(url)
     qs = parse_qs(parsed.query)
@@ -109,15 +116,13 @@ def connect_kwargs(url: str) -> dict:
     ssl_kwargs: dict = {}
     if "ssl_ca" in qs:
         ssl_kwargs["ca"] = qs["ssl_ca"][0]
-    if "ssl_cert" in qs:
-        ssl_kwargs["cert"] = qs["ssl_cert"][0]
-    if "ssl_key" in qs:
-        ssl_kwargs["key"] = qs["ssl_key"][0]
-    if ssl_kwargs:
-        verify_cert = qs.get("ssl_verify_cert", ["false"])[0].lower() == "true"
-        verify_id = qs.get("ssl_verify_identity", ["false"])[0].lower() == "true"
-        ssl_kwargs["verify_mode"] = ssl.CERT_REQUIRED if verify_cert else ssl.CERT_NONE
-        ssl_kwargs["check_hostname"] = verify_id
+        ssl_kwargs["verify_mode"] = ssl.CERT_REQUIRED
+        ssl_kwargs["check_hostname"] = (
+            qs.get("ssl_check_hostname", ["true"])[0].lower() != "false"
+        )
+        if "ssl_cert" in qs and "ssl_key" in qs:
+            ssl_kwargs["cert"] = qs["ssl_cert"][0]
+            ssl_kwargs["key"] = qs["ssl_key"][0]
 
     kwargs = dict(
         host=parsed.hostname,
@@ -133,7 +138,10 @@ def connect_kwargs(url: str) -> dict:
 
 
 def connect(kwargs: dict) -> pymysql.connections.Connection:
-    """Connect, waiting without bound while the database is unreachable."""
+    """Connect, waiting without bound while the database is unreachable.
+
+    A failed TLS handshake is raised on the first attempt.
+    """
     while True:
         try:
             return pymysql.connect(**kwargs)
@@ -141,6 +149,8 @@ def connect(kwargs: dict) -> pymysql.connections.Connection:
             if not exc.args or exc.args[0] not in RETRY_CODES:
                 raise
             detail = " ".join(str(arg) for arg in exc.args)
+            if TLS_FAILURE_MARK in detail:
+                raise
             say(f"database not reachable ({detail}), retrying in {RETRY_SECONDS} s")
             time.sleep(RETRY_SECONDS)
 

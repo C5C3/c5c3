@@ -87,7 +87,7 @@ func keystoneJobPod(keystone *keystonev1alpha1.Keystone) job.PodSettings {
 func dbClientVolumes(keystone *keystonev1alpha1.Keystone, domainsSecretName string) ([]corev1.Volume, []corev1.VolumeMount) {
 	var volumes []corev1.Volume
 	var mounts []corev1.VolumeMount
-	if dbTLSEnabled(keystone) {
+	if keystone.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := dbTLSVolumeAndMount(keystone)
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)
@@ -107,10 +107,9 @@ func dbClientVolumes(keystone *keystonev1alpha1.Keystone, domainsSecretName stri
 // upgrade-phase builders (buildDBJob) both consume it, so every db_sync variant
 // runs the identical pod spec.
 func keystoneJobSetParams(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) database.JobSetParams {
-	// Project the db-tls client keypair into every db_sync variant (db-sync,
-	// expand, migrate, contract, schema-check) when DB TLS is enabled; the gate
-	// is centralised in dbTLSEnabled so deployment and job builders decide
-	// identically. Then project the per-domain identity-backend config so
+	// Project the db-tls files into every db_sync variant (db-sync, expand,
+	// migrate, contract, schema-check) while database TLS is enabled. Then
+	// project the per-domain identity-backend config so
 	// keystone-manage sees the same domain-specific driver files the API pods
 	// load; an empty name (no backend projected) appends nothing.
 	extraVolumes, extraMounts := dbClientVolumes(keystone, domainsSecretName)

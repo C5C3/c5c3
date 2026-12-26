@@ -473,6 +473,8 @@ func createNeutronPrerequisites(t testing.TB, ctx context.Context, c client.Clie
 	})).To(Succeed(), "create the MariaDB cluster CR")
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, mariadbKey, 1)).
 		To(Succeed(), "mark the MariaDB cluster ready")
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns, integrationMariaDBName))).
+		To(Succeed(), "create the MariaDB's CA bundle")
 }
 
 // ensureReadyClusterSecretStore creates the cluster-scoped store the credential
@@ -787,4 +789,14 @@ func TestIntegrationNeutronMetadataAgent_ReachesReady(t *testing.T) {
 	g.Expect(ready.Status.NumberReady).To(Equal(int32(1)),
 		"status should mirror the DaemonSet's node counters")
 	g.Expect(ready.Status.InstalledImage).To(Equal("ghcr.io/c5c3/neutron:2026.1"))
+}
+
+func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createNeutronPrerequisites(t, ctx, c, ns)
+
+	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, integrationNeutronCR("neutron", ns, "central", ns, nil), integrationMariaDBName)
 }

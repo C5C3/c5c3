@@ -2,13 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# spec.infrastructure.database.tls beside an External-mode adoption is rejected
-# by the webhook: the attach check connects with the DSN alone and mounts no TLS
-# material.
+# An enabled tls block on a host database must name the CA the server certificate
+# is verified against: the operator derives one only from a MariaDB CR. The webhook
+# answers, because the schema leaves caBundleSecretRef optional.
 apiVersion: c5c3.io/v1alpha1
 kind: ControlPlane
 metadata:
-  name: cp-adoption-database-tls
+  name: cp-database-tls-without-ca
 spec:
   openStackRelease: "2026.1"
   infrastructure:
@@ -18,24 +18,14 @@ spec:
       secretRef:
         name: db-creds
       tls:
-        mode: require
-        caBundleSecretRef:
-          name: db-ca
-        clientCertSecretRef:
-          name: db-client
+        mode: verify-full
     cache:
       backend: dogpile.cache.pymemcache
       servers:
       - mc:11211
   services:
     keystone:
-      mode: External
-      external:
-        authURL: https://keystone.example.com/v3
-      adoption:
-        installedRelease: "2026.1"
-        fernetKeysSecretRef:
-          name: kolla-fernet-keys
+      mode: Managed
   korc:
     adminCredential:
       cloudCredentialsRef:

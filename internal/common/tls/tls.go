@@ -76,11 +76,14 @@ func EnsureCertificate(ctx context.Context, c client.Client, scheme *runtime.Sch
 }
 
 // isCertificateReady returns true if the Certificate has a Ready condition
-// with status True.
+// with status True. A condition of an older generation speaks about the
+// certificate of the spec before the last change, such as one signed by the
+// issuer the spec no longer names. A condition without a generation counts as
+// current.
 func isCertificateReady(cert *certmanagerv1.Certificate) bool {
 	for _, cond := range cert.Status.Conditions {
 		if cond.Type == certmanagerv1.CertificateConditionReady && cond.Status == cmmeta.ConditionTrue {
-			return true
+			return cond.ObservedGeneration == 0 || cond.ObservedGeneration >= cert.Generation
 		}
 	}
 	return false

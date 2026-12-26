@@ -344,6 +344,11 @@ func (in *BarbicanStatus) DeepCopyInto(out *BarbicanStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.DatabaseTLS != nil {
+		in, out := &in.DatabaseTLS, &out.DatabaseTLS
+		*out = new(types.DatabaseTLSStatus)
+		**out = **in
+	}
 	if in.ProjectedSecretStores != nil {
 		in, out := &in.ProjectedSecretStores, &out.ProjectedSecretStores
 		*out = make([]string, len(*in))

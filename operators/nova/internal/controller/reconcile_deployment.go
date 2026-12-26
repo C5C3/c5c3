@@ -610,7 +610,8 @@ func roleOverlayDir(role workloadRole) string {
 // novaWorkloadVolumes returns the volumes and the matching container mounts of
 // one Nova workload: the config files its role reads, the writable state
 // directory [DEFAULT] state_path names, a writable /tmp, and the TLS
-// projections that exist only while their spec blocks do.
+// projections: the database files of a block while its resolved status is
+// enabled, the broker CA bundle while spec.messaging.tls is set.
 //
 // The config ConfigMap is one object for the whole CR, and every pod mounts it,
 // so the projection is what keeps the roles apart. oslo.config reads every file

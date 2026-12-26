@@ -85,7 +85,7 @@ const (
 	stagingVolumeName = "staging"
 	// tasksVolumeName backs the reserved async-task-work store emptyDir.
 	tasksVolumeName = "tasks-work"
-	// dbTLSVolumeName backs the projected db-tls client keypair volume.
+	// dbTLSVolumeName backs the database TLS files.
 	dbTLSVolumeName = "db-tls"
 	// imageCacheVolumeName backs the per-replica image-cache emptyDir, mounted
 	// into the API container and the cache-maintenance sidecar alike.
@@ -314,7 +314,7 @@ func effectiveStagingSizeLimit(glance *glancev1alpha1.Glance) *resource.Quantity
 // staging/tasks stores get emptyDir volumes because import staging and async
 // task work always land on local disk regardless of the image store — both
 // bounded by effectiveStagingSizeLimit, the best-effort eviction threshold
-// described on StagingSpec — and the db-tls client keypair is projected only
+// described on StagingSpec — and the database TLS files are projected only
 // when database TLS is enabled. The database URL and the service-user password
 // are injected via env vars so no credential material enters the ConfigMap.
 //
@@ -355,7 +355,7 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 			ImagePullPolicy: glance.Spec.Image.EffectivePullPolicy(),
 			Command:         glanceUWSGICommand(glance.Spec.APIServer),
 			Env: slices.Concat([]corev1.EnvVar{
-				database.ConnectionEnvVar(glance.Name),
+				database.ConnectionEnvVar(glance.Name, glance.Status.DatabaseTLS),
 				keystoneauth.PasswordEnvVar(glance.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(glance)),
 			}, database.SocketTimeoutEnvVars(glance.Spec.ExtraConfig, "database"),
 				errortracking.EnvVars(glance.Spec.ErrorTracking)),
@@ -452,10 +452,10 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 		},
 	})
 
-	// Project the db-tls client keypair into the API pod when database TLS is
-	// enabled; the gate is centralised in glanceDBTLSEnabled so the deployment
-	// and the db-sync Job builder decide identically.
-	if glanceDBTLSEnabled(glance) {
+	// Project the database TLS files into the API pod when database TLS is
+	// enabled; the gate is status.databaseTLS, which the db-sync Job builder reads
+	// too, so both decide identically.
+	if glance.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := glanceDBTLSVolumeAndMount(glance)
 		deploy.Spec.Template.Spec.Volumes = append(deploy.Spec.Template.Spec.Volumes, tlsVol)
 		deploy.Spec.Template.Spec.Containers[0].VolumeMounts = append(
@@ -731,62 +731,6 @@ func glanceUWSGICommand(apiServer *glancev1alpha1.APIServerSpec) []string {
 		WSGIFilePath: glanceWSGIScriptPath,
 		TrailingArgs: []string{"--pyargv", glanceUWSGIPyargv},
 	})
-}
-
-// glanceDBTLSEnabled reports whether the Glance CR requests TLS to the database;
-// the helper centralises the nil/disabled gate so the deployment and db-sync Job
-// builders decide identically.
-func glanceDBTLSEnabled(glance *glancev1alpha1.Glance) bool {
-	return glance.Spec.Database.TLS.IsEnabled()
-}
-
-// glanceDBTLSVolumeAndMount builds the Volume + VolumeMount pair projecting the
-// client TLS material (ca.crt from caBundleSecretRef; tls.crt + tls.key from
-// clientCertSecretRef) into the Glance API pod, merged onto dbTLSMountPath via a
-// projected volume so the ssl_ca/ssl_cert/ssl_key DSN paths derived from that
-// mount point stay a single source of truth. Callers must only invoke it when
-// glanceDBTLSEnabled(glance) is true. DefaultMode 0o400 lets the openstack UID
-// read the material while group/world have no access. It mirrors keystone's
-// dbTLSVolumeAndMount.
-func glanceDBTLSVolumeAndMount(glance *glancev1alpha1.Glance) (corev1.Volume, corev1.VolumeMount) {
-	tlsSpec := glance.Spec.Database.TLS
-	volume := corev1.Volume{
-		Name: dbTLSVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				DefaultMode: ptr.To(int32(0o400)),
-				Sources: []corev1.VolumeProjection{
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretRef.Name,
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
-							},
-						},
-					},
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretRef.Name,
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},
-								{Key: database.TLSKeyFileName, Path: database.TLSKeyFileName},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      dbTLSVolumeName,
-		MountPath: dbTLSMountPath,
-		ReadOnly:  true,
-	}
-	return volume, mount
 }
 
 // buildPodDisruptionBudget constructs the desired PDB for the Glance API

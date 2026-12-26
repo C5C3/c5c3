@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -77,6 +78,7 @@ func testScheme() *runtime.Scheme {
 	_ = esov1.SchemeBuilder.AddToScheme(s)
 	_ = gatewayv1.Install(s)
 	_ = mariadbv1alpha1.AddToScheme(s)
+	_ = certmanagerv1.AddToScheme(s)
 	_ = vpav1.AddToScheme(s)
 	return s
 }
@@ -170,6 +172,10 @@ func validNova() *novav1alpha1.Nova {
 				ParentRef: novav1alpha1.GatewayParentRefSpec{Name: "gw", Namespace: "gateway-system"},
 			},
 			Logging: &novav1alpha1.LoggingSpec{Format: "json", Level: "INFO", Debug: ptr.To(false)},
+		},
+		Status: novav1alpha1.NovaStatus{
+			APIDatabaseTLS: &commonv1.DatabaseTLSStatus{Mode: "disabled"},
+			DatabaseTLS:    &commonv1.DatabaseTLSStatus{Mode: "disabled"},
 		},
 	})
 }

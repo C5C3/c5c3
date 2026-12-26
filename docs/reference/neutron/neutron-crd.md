@@ -520,26 +520,26 @@ block with `require`, `commonv1.DefaultDatabaseTLSMode`. It never adds the
 block, and an explicit mode stays as written. The validating webhook checks the
 block with `validation.DatabaseTLS`, the twin of the schema's `Enum` marker on
 `mode` and of `MinLength=1` on the two Secret names. It rejects a mode outside
-`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`, and, while TLS is
-enabled, an empty `caBundleSecretRef.name` or `clientCertSecretRef.name`.
+`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`. While TLS is
+enabled, it rejects a reference without a name, and a `host` database without
+`caBundleSecretRef`. With a `clusterRef`, both references are optional.
 [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
 fields.
 
-A Neutron admitted before its operator wrote this default keeps the empty mode.
-The reconciler reads an empty mode as disabled, so its pods connect to the
-database in clear text until the next write of the CR. Every update passes the
-defaulting webhook, which stores `require` and turns TLS on. The workloads that connect to
-the database roll, and their new pods mount both Secrets through the `db-tls`
-volume. A Secret that does not exist holds those pods in `ContainerCreating`.
-A Neutron that a ControlPlane manages takes the mode without a write by a person:
-the ControlPlane applies its children on every pass, so the first pass after
-the neutron-operator upgrade stores `require`.
-An explicit `mode: disabled` keeps the clear-text connection. Written before
-the upgrade, it survives it; written after the switch, it turns TLS off again.
-For a Neutron that a ControlPlane manages, the mode goes into the ControlPlane's
-database block, which the ControlPlane projects onto every service that uses
-it. Downgrading the neutron-operator does not turn TLS off, because the stored
-`require` stays.
+The block is optional beside a `clusterRef`. Without it, the operator takes the
+mode `verify-full`, the CA bundle and the client certificate issuer from the
+MariaDB, and it stops at `DatabaseTLSReady=False` while that MariaDB serves no
+TLS. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the
+rules.
+
+An explicit `mode: disabled` keeps the clear-text connection, and is the only
+way to use a MariaDB without TLS. For a Neutron that a ControlPlane manages, the
+mode goes into the ControlPlane's database block, which the ControlPlane
+projects onto every service that uses it.
+
+A Neutron admitted before its operator wrote the default keeps the empty mode
+until the next write. The reconciler reads an empty mode as `require` beside a
+`clusterRef` and as `disabled` beside a `host`.
 
 ### Schema-layer rules
 
@@ -912,6 +912,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | --- | --- | --- |
 | `conditions` | `[]metav1.Condition` | List-map keyed by `type`; see [Conditions](#conditions) |
 | `observedGeneration` | `int64` | The `.metadata.generation` the controller last reconciled |
+| `databaseTLS` | [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus) | How the pods connect to the database: the mode, the CA Secret and the client certificate Secret |
 | `endpoint` | `string` | The Neutron API URL, `http://{name}.{namespace}.svc.cluster.local:9696`. It is the cluster-local Service URL whether or not `spec.gateway` is set, and it is stamped once the API Deployment is available |
 | `installedRelease` | `string` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after a successful db-sync |
 | `installedImage` | `string` | The `spec.image` reference that migrated the schema `installedRelease` names. A digest carries no parseable release, so without this field a `spec.openStackRelease` bump that left `spec.image` untouched would run no migration and still promote `installedRelease`; the release gate compares against it to refuse that transition |
@@ -926,9 +927,9 @@ each branch sits at and exits 0, which keeps the phase readable in the Job log.
 
 ### Conditions
 
-Sixteen sub-reconcilers report under twelve condition types: four of them share
+Seventeen sub-reconcilers report under thirteen condition types: four of them share
 `SecretsReady` and two share `OVNEndpointsReady`. The aggregate `Ready` is
-`True` only when all twelve are. For the order they run in and what each one does,
+`True` only when all thirteen are. For the order they run in and what each one does,
 see the [reconciler reference](./neutron-reconciler.md).
 
 | Type | Status | Reason | Meaning |
@@ -943,6 +944,18 @@ see the [reconciler reference](./neutron-reconciler.md).
 | `SecretsReady` | False | `WaitingForTrustBundle` | The bundle `spec.trustBundleSecretRef` names is not there: the Secret does not exist, its key is absent or empty, or the key holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key. The running pods keep their template |
 | `SecretsReady` | False | `ConfigError` | Rendering or pruning the config ConfigMap failed. Config artefacts gate the same downstream graph as the credential Secrets, so they share that condition and there is no separate one for them |
 | `SecretsReady` | False | `TargetClusterUnavailable` | `spec.targetClusterRef` names a cluster that does not resolve. Reported on the pipeline's first condition, and on the same condition while a deleting CR waits for its target cluster to come back |
+| `DatabaseTLSReady` | True | `ServerVerified` | The pods verify the MariaDB, or the MaxScale in front of it, and present no client certificate, because the MariaDB names no issuer for one |
+| `DatabaseTLSReady` | True | `CertificateIssued` | The pods verify the server and present the client certificate `{name}-db-client`, which the operator requests from the MariaDB's client issuer |
+| `DatabaseTLSReady` | True | `ExternallyManaged` | `spec.database.tls` names the Secrets: those of a `host`, or a client certificate of its own beside a `clusterRef` |
+| `DatabaseTLSReady` | True | `NotRequired` | The connection is in clear text: `spec.database.tls.mode` is `disabled`, or a `host` has no enabled `tls` block |
+| `DatabaseTLSReady` | False | `DatabaseNotFound` | The MariaDB that `spec.database.clusterRef` names does not exist |
+| `DatabaseTLSReady` | False | `DatabaseServesNoTLS` | The MariaDB, or the MaxScale in front of it, serves no TLS, and `spec.database.tls.mode` is not `disabled`. The connection Secret and the running pods stay unchanged |
+| `DatabaseTLSReady` | False | `WaitingForCABundle` | The CA Secret does not exist, or its `ca.crt` is absent or empty |
+| `DatabaseTLSReady` | False | `CertificatePending` | cert-manager has not issued the client certificate yet, or the Secret `clientCertSecretRef` names does not exist or lacks `tls.crt` or `tls.key` |
+| `DatabaseTLSReady` | False | `CertificateError` | The client `Certificate` cannot be applied or deleted, or `clientCertSecretRef` names `{name}-db-client` while the MariaDB names no client issuer |
+| `DatabaseTLSReady` | False | `MissingCertificateRefs` | TLS is enabled on a `host` without a CA Secret, in a CR stored before admission demanded one |
+| `DatabaseTLSReady` | False | `DatabaseLookupFailed` | The API server answered a read of the MariaDB, the MaxScale or a Secret with an error |
+| `DatabaseTLSReady` | False | `CapabilityProbeFailed` | The operator has to delete a client certificate it issued earlier and cannot tell whether the target cluster serves the `Certificate` kind |
 | `OVNEndpointsReady` | True | `OVNEndpointsResolved` | Both database addresses are resolved and the message names them |
 | `OVNEndpointsReady` | False | `OVNCentralNotFound` | The `OVNCentral` named by `spec.ovn.centralRef` does not exist. A Neutron applied before its central is an ordinary ordering of two objects in one manifest, so this polls |
 | `OVNEndpointsReady` | False | `OVNCentralReadError` | Reading the central failed |
@@ -994,7 +1007,7 @@ see the [reconciler reference](./neutron-reconciler.md).
 | `HPAReady` | True | `HPANotRequired` | `spec.autoscaling` is unset, so any previous HPA was deleted |
 | `NetworkPolicyReady` | True | `NetworkPolicyReady` | The NetworkPolicy matches the desired state |
 | `NetworkPolicyReady` | True | `NetworkPolicyNotRequired` | `spec.networkPolicy` is unset, so any previous policy was deleted and traffic flows unrestricted |
-| `Ready` | True | `AllReady` | All eleven sub-conditions are True |
+| `Ready` | True | `AllReady` | All thirteen sub-conditions are True |
 | `Ready` | False | `NotAllReady` | At least one is not |
 | `VPAReady` | True | `VPAReady` | The VerticalPodAutoscaler of every opted-in workload is applied; the message names them. See [VerticalAutoscalingSpec](../keystone/keystone-crd.md#vpaready-condition) |
 | `VPAReady` | True | `VPANotRequired` | No workload opts in (every `verticalAutoscaling` block unset); a VPA the CR created before is deleted |

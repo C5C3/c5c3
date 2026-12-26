@@ -104,6 +104,14 @@ func TestDefault_AdoptionInExternalMode(t *testing.T) {
 	g.Expect(infra.Database.Replicas).NotTo(BeZero(), "the database sizing the Managed branch writes is written here too")
 	g.Expect(infra.Database.StorageSize).NotTo(BeEmpty())
 
+	t.Run("a tls block gets the default mode", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := adoptingExternalControlPlane(t)
+		cp.Spec.Infrastructure.Database.TLS = databaseTLS("")
+		g.Expect((&ControlPlaneWebhook{}).Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.Database.TLS).To(Equal(databaseTLS(commonv1.DefaultDatabaseTLSMode)))
+	})
+
 	t.Run("an empty block gets no clusterRef either", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := externalControlPlane()
@@ -118,12 +126,39 @@ func TestDefault_AdoptionInExternalMode(t *testing.T) {
 // equality gate rests on: the Managed defaulting adds nothing to the blocks the
 // External defaulting stored.
 func TestDefault_ManagedIsAFixedPointOfTheExternalAdoption(t *testing.T) {
-	g := NewGomegaWithT(t)
-	old := adoptingExternalControlPlane(t)
-	flipped := flippedToManaged(t, old)
+	for name, tls := range map[string]*commonv1.DatabaseTLSSpec{"no tls": nil, "tls without a mode": databaseTLS("")} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			old := adoptingExternalControlPlane(t)
+			old.Spec.Infrastructure.Database.TLS = tls
+			g.Expect((&ControlPlaneWebhook{}).Default(context.Background(), old)).To(Succeed())
+			flipped := flippedToManaged(t, old)
 
-	g.Expect(flipped.Spec.Infrastructure).To(Equal(old.Spec.Infrastructure))
-	g.Expect(flipped.Spec.Services.Keystone.Adoption).To(Equal(old.Spec.Services.Keystone.Adoption))
+			g.Expect(flipped.Spec.Infrastructure).To(Equal(old.Spec.Infrastructure))
+			g.Expect(flipped.Spec.Services.Keystone.Adoption).To(Equal(old.Spec.Services.Keystone.Adoption))
+		})
+	}
+}
+
+// TestDefault_DatabaseMoveSourceTLSMode verifies that the tls block of a move
+// source takes the default mode a database block takes, and that an absent one
+// stays absent.
+func TestDefault_DatabaseMoveSourceTLSMode(t *testing.T) {
+	for name, tc := range map[string]struct{ tls, want *commonv1.DatabaseTLSSpec }{
+		"without a mode": {tls: databaseTLS(""), want: databaseTLS(commonv1.DefaultDatabaseTLSMode)},
+		"disabled":       {tls: databaseTLS("disabled"), want: databaseTLS("disabled")},
+		"absent":         {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := adoptingManagedControlPlane(t)
+			cp.Spec.Services.Keystone.Adoption.DatabaseMove = &KeystoneDatabaseMoveSpec{
+				Source: KeystoneDatabaseMoveSourceSpec{TLS: tc.tls},
+			}
+			g.Expect((&ControlPlaneWebhook{}).Default(context.Background(), cp)).To(Succeed())
+			g.Expect(cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS).To(Equal(tc.want))
+		})
+	}
 }
 
 func TestValidateCreate_KeystoneAdoptionRejections(t *testing.T) {
@@ -175,11 +210,11 @@ func TestValidateCreate_KeystoneAdoptionRejections(t *testing.T) {
 			wantSub: []string{"spec.infrastructure.messaging", "Keystone consumes no message bus"},
 		},
 		{
-			name: "database tls",
+			name: "database tls without a CA",
 			mutate: func(cp *ControlPlane) {
 				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
 			},
-			wantSub: []string{"spec.infrastructure.database.tls", "the attach check connects with the DSN alone"},
+			wantSub: []string{"spec.infrastructure.database.tls.caBundleSecretRef.name", "Required value"},
 		},
 		{
 			name: "namespace without the adoption",
@@ -310,6 +345,18 @@ func TestValidateCreate_KeystoneAdoptionAccepted(t *testing.T) {
 		mutate func(cp *ControlPlane)
 	}{
 		{name: "both endpoint types at their default", mutate: func(*ControlPlane) {}},
+		{
+			name: "database tls with a CA",
+			mutate: func(cp *ControlPlane) {
+				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
+					Mode: "verify-full", CABundleSecretRef: &commonv1.SecretRefSpec{Name: "db-ca"},
+				}
+			},
+		},
+		{
+			name:   "database tls with a CA and a client certificate",
+			mutate: func(cp *ControlPlane) { cp.Spec.Infrastructure.Database.TLS = databaseTLS("require") },
+		},
 		{
 			name: "matching internal endpoint types",
 			mutate: func(cp *ControlPlane) {
@@ -444,11 +491,11 @@ func TestValidate_ManagedAdoptionRules(t *testing.T) {
 		cp := adoptingManagedControlPlane(t)
 		cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
 			Mode:                "require",
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 		}
 
-		g.Expect(w.validate(cp)).To(BeEmpty(), "the attach-check restriction applies to External mode only")
+		g.Expect(w.validate(cp)).To(BeEmpty(), "an adopting ControlPlane may declare database TLS in Managed mode")
 	})
 }
 
@@ -857,10 +904,26 @@ func TestValidate_WarnsAboutPlaintextAdoptionDatabase(t *testing.T) {
 			warn: true,
 		},
 		{
+			name: "during a database move from a database with tls",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := placedAdoption(declaredMove(releasedControlPlane(t), KeystoneDatabaseMoveMethodReplication))
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = databaseTLS("verify-full")
+				return cp
+			},
+		},
+		{
 			name: "after a database move",
 			cp: func(t *testing.T) *ControlPlane {
 				cp := placedAdoption(declaredMove(releasedControlPlane(t), KeystoneDatabaseMoveMethodReplication))
 				cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
+				return cp
+			},
+		},
+		{
+			name: "External with database tls",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := placedAdoption(adoptingExternalControlPlane(t))
+				cp.Spec.Infrastructure.Database.TLS = databaseTLS("verify-full")
 				return cp
 			},
 		},
@@ -906,6 +969,15 @@ func TestValidateUpdate_AdmitsAdoptionFlip(t *testing.T) {
 	t.Run("plain", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		o := old(t)
+		_, err := w.ValidateUpdate(context.Background(), o, flippedToManaged(t, o))
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+
+	t.Run("with database tls that names no mode", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		o := old(t)
+		o.Spec.Infrastructure.Database.TLS = databaseTLS("")
+		g.Expect(w.Default(context.Background(), o)).To(Succeed())
 		_, err := w.ValidateUpdate(context.Background(), o, flippedToManaged(t, o))
 		g.Expect(err).NotTo(HaveOccurred())
 	})
@@ -1089,8 +1161,8 @@ func releasedControlPlane(t *testing.T) *ControlPlane {
 // stored before its webhook filled the mode: both references and no mode.
 func storedTLSWithoutMode() *commonv1.DatabaseTLSSpec {
 	return &commonv1.DatabaseTLSSpec{
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 }
 
@@ -1115,6 +1187,7 @@ func declaredMove(old *ControlPlane, method KeystoneDatabaseMoveMethod) *Control
 			Host:           db.Host,
 			Port:           db.Port,
 			SecretRef:      db.SecretRef,
+			TLS:            db.TLS.DeepCopy(),
 			AdminSecretRef: commonv1.SecretRefSpec{Name: "takeover-db-admin"},
 		},
 	}
@@ -1150,6 +1223,7 @@ func revertedMove(old *ControlPlane) *ControlPlane {
 		Port:      src.Port,
 		Database:  old.Spec.Infrastructure.Database.Database,
 		SecretRef: src.SecretRef,
+		TLS:       src.TLS.DeepCopy(),
 	}
 	cp.Spec.Services.Keystone.Adoption.DatabaseMove = nil
 	return cp
@@ -1169,6 +1243,7 @@ func TestValidateKeystoneAdoption_DatabaseMove(t *testing.T) {
 		cp := moving(t)
 		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Method = KeystoneDatabaseMoveMethodDumpRestore
 		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.Nodes = []string{"mariadb-0.kolla:3306", "mariadb-1.kolla:3306"}
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = databaseTLS("verify-ca")
 		g.Expect(w.validate(cp)).To(BeEmpty())
 	})
 
@@ -1250,6 +1325,15 @@ func TestValidateKeystoneAdoption_DatabaseMove(t *testing.T) {
 				return cp
 			},
 			wantSub: "spec.services.keystone.adoption.databaseMove.source.nodes: Too many: 17: must have at most 16 items",
+		},
+		{
+			name: "source tls without a CA bundle",
+			cp: func(t *testing.T) *ControlPlane {
+				cp := moving(t)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = &commonv1.DatabaseTLSSpec{Mode: "verify-full"}
+				return cp
+			},
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.tls.caBundleSecretRef.name: Required value",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1371,6 +1455,21 @@ func TestValidateDatabaseMoveTransition(t *testing.T) {
 		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Cutover = KeystoneDatabaseMoveCutoverProceed
 		return cp
 	}
+	const (
+		sourceTLS = "spec.services.keystone.adoption.databaseMove.source.tls: "
+		repeatTLS = "must repeat the former spec.infrastructure.database.tls unchanged"
+		revertTLS = "must equal services.keystone.adoption.databaseMove.source.tls to revert the move"
+	)
+	fromTLS := func(t *testing.T) *ControlPlane {
+		cp := releasedControlPlane(t)
+		cp.Spec.Infrastructure.Database.TLS = databaseTLS("verify-full")
+		return cp
+	}
+	movingFromTLS := func(t *testing.T) *ControlPlane {
+		cp := movingControlPlane(t, seeded)
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = databaseTLS("verify-full")
+		return cp
+	}
 
 	rejected := []struct {
 		name    string
@@ -1454,30 +1553,63 @@ func TestValidateDatabaseMoveTransition(t *testing.T) {
 			},
 		},
 		{
-			name: "declare from a database with tls",
-			old: func(t *testing.T) *ControlPlane {
-				cp := releasedControlPlane(t)
-				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "require"}
-				return cp
-			},
+			name: "declare from a database with tls without source.tls",
+			old:  fromTLS,
 			update: func(old *ControlPlane) *ControlPlane {
 				cp := declare(old)
-				cp.Spec.Infrastructure.Database.TLS = nil
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = nil
 				return cp
 			},
-			wantSub: []string{"spec.infrastructure.database.tls", "a database move is not supported from a database with spec.infrastructure.database.tls enabled"},
+			wantSub: []string{sourceTLS, repeatTLS},
+		},
+		{
+			name: "declare from a database with tls with source.tls disabled",
+			old:  fromTLS,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = &commonv1.DatabaseTLSSpec{Mode: "disabled"}
+				return cp
+			},
+			wantSub: []string{sourceTLS, repeatTLS},
+		},
+		{
+			name: "declare from a database with tls with another CA bundle",
+			old:  fromTLS,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS.CABundleSecretRef.Name = "other-ca"
+				return cp
+			},
+			wantSub: []string{sourceTLS, repeatTLS},
 		},
 		{
 			// The defaulting webhook fills an empty mode with require, so a tls
 			// block stored without a mode counts as enabled.
-			name: "declare from a database with a tls block without a mode",
+			name: "declare from a database with a tls block without a mode without source.tls",
 			old: func(t *testing.T) *ControlPlane {
 				cp := releasedControlPlane(t)
 				cp.Spec.Infrastructure.Database.TLS = storedTLSWithoutMode()
 				return cp
 			},
-			update:  declare,
-			wantSub: []string{"spec.infrastructure.database.tls", "a database move is not supported from a database with spec.infrastructure.database.tls enabled"},
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = nil
+				return cp
+			},
+			wantSub: []string{sourceTLS, repeatTLS},
+		},
+		{
+			name: "declare from a clear-text database with source.tls",
+			old:  releasedControlPlane,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = databaseTLS("verify-full")
+				return cp
+			},
+			wantSub: []string{
+				sourceTLS,
+				"must not be enabled: the former spec.infrastructure.database had no tls enabled",
+			},
 		},
 		{
 			name: "declare that also changes the cache",
@@ -1612,6 +1744,26 @@ func TestValidateDatabaseMoveTransition(t *testing.T) {
 			},
 		},
 		{
+			name: "revert without the tls of the source",
+			old:  movingFromTLS,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := revertedMove(old)
+				cp.Spec.Infrastructure.Database.TLS = nil
+				return cp
+			},
+			wantSub: []string{"spec.infrastructure.database.tls", revertTLS},
+		},
+		{
+			name: "revert with tls the source did not have",
+			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := revertedMove(old)
+				cp.Spec.Infrastructure.Database.TLS = databaseTLS("verify-full")
+				return cp
+			},
+			wantSub: []string{"spec.infrastructure.database.tls", revertTLS},
+		},
+		{
 			name: "revert with another database name",
 			old:  func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
 			update: func(old *ControlPlane) *ControlPlane {
@@ -1651,6 +1803,42 @@ func TestValidateDatabaseMoveTransition(t *testing.T) {
 		update func(old *ControlPlane) *ControlPlane
 	}{
 		{name: "declare Replication", old: releasedControlPlane, update: declare},
+		{name: "declare from a database with tls", old: fromTLS, update: declare},
+		{
+			name: "declare from a database with tls into one whose block turns tls off",
+			old:  fromTLS,
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "disabled"}
+				return cp
+			},
+		},
+		{
+			name: "declare from a database with a tls block stored without a mode",
+			old: func(t *testing.T) *ControlPlane {
+				cp := fromTLS(t)
+				cp.Spec.Infrastructure.Database.TLS.Mode = ""
+				return cp
+			},
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS.Mode = commonv1.DefaultDatabaseTLSMode
+				return cp
+			},
+		},
+		{
+			name: "declare from a database with tls disabled without source.tls",
+			old: func(t *testing.T) *ControlPlane {
+				cp := releasedControlPlane(t)
+				cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "disabled"}
+				return cp
+			},
+			update: func(old *ControlPlane) *ControlPlane {
+				cp := declare(old)
+				cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = nil
+				return cp
+			},
+		},
 		{
 			// The defaulting webhook fills the mode of the dedicated block in the
 			// update, and the whole-spec comparison of the declare reads the
@@ -1704,6 +1892,7 @@ func TestValidateDatabaseMoveTransition(t *testing.T) {
 			old:    func(t *testing.T) *ControlPlane { return movingControlPlane(t, seeded) },
 			update: revertedMove,
 		},
+		{name: "revert to a database with tls", old: movingFromTLS, update: revertedMove},
 		{
 			name: "revert on an old object without a status block",
 			old: func(t *testing.T) *ControlPlane {

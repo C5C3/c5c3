@@ -282,28 +282,26 @@ block with `require`, `commonv1.DefaultDatabaseTLSMode`. It never adds the
 block, and an explicit mode stays as written. The validating webhook checks the
 block with `validation.DatabaseTLS`, the twin of the schema's `Enum` marker on
 `mode` and of `MinLength=1` on the two Secret names. It rejects a mode outside
-`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`, and, while TLS is
-enabled, an empty `caBundleSecretRef.name` or `clientCertSecretRef.name`.
+`disabled`, `prefer`, `require`, `verify-ca` and `verify-full`. While TLS is
+enabled, it rejects a reference without a name, and a `host` database without
+`caBundleSecretRef`. With a `clusterRef`, both references are optional.
 [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes the
 fields.
 
-A Cinder admitted before its operator wrote this default keeps the empty mode.
-The reconciler reads an empty mode as disabled, so its pods connect to the
-database in clear text until the next write of the CR. Every update passes the
-defaulting webhook, which stores `require` and turns TLS on. The workloads that connect to
-the database roll, and their new pods mount both Secrets through the `db-tls`
-volume. A Secret that does not exist holds those pods in `ContainerCreating`.
-The `Recreate` volume and backup Deployments stop their running pod before the
-new one waits.
-A Cinder that a ControlPlane manages takes the mode without a write by a person:
-the ControlPlane applies its children on every pass, so the first pass after
-the cinder-operator upgrade stores `require`.
-An explicit `mode: disabled` keeps the clear-text connection. Written before
-the upgrade, it survives it; written after the switch, it turns TLS off again.
-For a Cinder that a ControlPlane manages, the mode goes into the ControlPlane's
-database block, which the ControlPlane projects onto every service that uses
-it. Downgrading the cinder-operator does not turn TLS off, because the stored
-`require` stays.
+The block is optional beside a `clusterRef`. Without it, the operator takes the
+mode `verify-full`, the CA bundle and the client certificate issuer from the
+MariaDB, and it stops at `DatabaseTLSReady=False` while that MariaDB serves no
+TLS. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the
+rules.
+
+An explicit `mode: disabled` keeps the clear-text connection, and is the only
+way to use a MariaDB without TLS. For a Cinder that a ControlPlane manages, the
+mode goes into the ControlPlane's database block, which the ControlPlane
+projects onto every service that uses it.
+
+A Cinder admitted before its operator wrote the default keeps the empty mode
+until the next write. The reconciler reads an empty mode as `require` beside a
+`clusterRef` and as `disabled` beside a `host`.
 
 The validating webhook checks `spec.errorTracking` with
 `validation.ErrorTracking`, the twin of the schema markers. It rejects an
@@ -508,7 +506,7 @@ shared directory plus the overlays it alone may see.
 | `/var/lib/cinder/mnt/<md5>` | One volume backend's NFS export | That backend's `cinder-volume`, and the backup pod |
 | `/var/lib/cinder/backup_mount/<md5>` | The backup target's NFS export | The backup pod, when the target is NFS |
 | `/tmp` | Writable scratch beside the read-only root filesystem | All rendered processes |
-| `/etc/cinder-db-tls/` | `ca.crt`, `tls.crt`, `tls.key` | Only while `spec.database.tls` is enabled |
+| `/etc/cinder-db-tls/` | `ca.crt`, and `tls.crt` and `tls.key` when `status.databaseTLS` names a client certificate | Every pod that reads the database, unless `status.databaseTLS.mode` is `disabled` |
 | `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set, every pod that mounts `/etc/cinder/cinder.conf.d`: the rendered processes, the migration Jobs, the `service-remove` Jobs and the `db-purge` CronJob |
 
 The figure shows the two NFS rows of the table: which pod mounts which export.
@@ -640,6 +638,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | --- | --- |
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./cinder-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
+| `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
 | `endpoint` | The Cinder API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after the upgrade completes (or after the first `db sync` on a fresh install) |
 | `targetRelease` | The release being upgraded to during an active transition. Set when the upgrade initiates, cleared on completion or abort |

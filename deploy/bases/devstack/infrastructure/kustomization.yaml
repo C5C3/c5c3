@@ -26,15 +26,9 @@ resources:
   - openbao-tenant.yaml
   - placement-db-externalsecret.yaml
 patches:
-  # MariaDB: single replica, no Galera, no MaxScale, standard storage.
-  #
-  # Intentional divergence: this devstack base disables spec.tls. The
-  # production base (deploy/bases/infrastructure/mariadb.yaml) enables TLS
-  # via serverCertIssuerRef/clientCertIssuerRef. To exercise the mTLS path
-  # against kind, remove this spec.tls override: the single-node MariaDB
-  # then serves TLS with a certificate from openstack-db-ca-issuer, without
-  # Galera and MaxScale (see the header of
-  # tests/e2e/keystone/database-tls/chainsaw-test.yaml).
+  # MariaDB: single replica, no Galera, no MaxScale, standard storage. It
+  # keeps the TLS of the base: certificates from openstack-db-ca-issuer, and
+  # no connection in clear text.
   - target:
       group: k8s.mariadb.com
       version: v1alpha1
@@ -97,9 +91,6 @@ patches:
         storage:
           size: 1Gi
           storageClassName: null
-        tls:
-          enabled: false
-          required: false
 
   # MaxScale: none on the single-node cluster. The base's standalone MaxScale
   # CR is removed, the patch above drops the MariaDB's maxScaleRef to it.

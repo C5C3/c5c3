@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -394,9 +395,10 @@ func TestCinderWorkloadVolumes_TLSProjections(t *testing.T) {
 			mutate: func(cinder *cinderv1alpha1.Cinder) {
 				cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 					Mode:                "verify-ca",
-					CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-					ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
+				cinder.Status.DatabaseTLS = database.DeclaredTLS(&cinder.Spec.Database)
 			},
 			volume:  dbTLSVolumeName,
 			mounted: dbTLSMountPath,

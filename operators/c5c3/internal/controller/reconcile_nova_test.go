@@ -1753,8 +1753,8 @@ func TestReconcileNova_DedicatedDatabaseProjectsStatic(t *testing.T) {
 func TestReconcileNova_ProjectsDatabaseTLSVerbatim(t *testing.T) {
 	g := NewGomegaWithT(t)
 	sharedTLS := &commonv1.DatabaseTLSSpec{
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	cp := novaControlPlane()
 	cp.Spec.Infrastructure.Database.TLS = sharedTLS.DeepCopy()

@@ -48,6 +48,11 @@
 #     the API server's audit log would record. Step 1's finally removes the
 #     staged token.
 #
+#   - Database TLS: openstack-db refuses clear text, and a host database names
+#     its CA in a Secret of the CR's own namespace. The step 1 script copies
+#     openstack-db-ca-bundle into the three namespaces
+#     (tests/e2e/lib/copy-database-ca.sh).
+#
 #   - Caching is off in the three Keystones (01-keystone-crs.yaml): keystone's
 #     cache keys carry no per-instance discriminator, so a validation cached by
 #     one instance in the shared memcached would answer in the other two (#227).
@@ -120,6 +125,7 @@ spec:
             copy_field bootstrap/openstack/controlplane-keystone/admin "bootstrap/$ns/mns/admin" password put
             echo "OK: seeded openstack/keystone/$ns/mns/db and bootstrap/$ns/mns/admin"
             ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "$ns"
+            ../../lib/copy-database-ca.sh "$ns"
           done
     - assert:
         resource:
@@ -451,7 +457,7 @@ spec:
           # query string (?charset=utf8), so the path is compared.
           for ns in $NSS; do
             want="keystone_mns_${ns##*-}"
-            dsn="$(kubectl get secret "$NAME-db-connection" -n "$ns" -o jsonpath='{.data.connection}' | base64 -d)"
+            dsn="$(kubectl get secret "$NAME-db-connection" -n "$ns" -o jsonpath='{.data.connection-tls}' | base64 -d)"
             path="${dsn%%\?*}"
             if [ "${path##*/}" != "$want" ]; then
               echo "ERROR: $ns/secret/$NAME-db-connection connects to database '${path##*/}', expected $want"

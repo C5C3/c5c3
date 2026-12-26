@@ -27,10 +27,9 @@ import (
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 )
 
-// dbTLSMountPath is the in-pod directory where the db-tls Secret (the client
-// TLS keypair) is projected; the ssl_ca/ssl_cert/ssl_key DSN parameters
-// reference files inside this directory so the keypair bytes never enter the
-// operator process. The file names inside it come from database.TLSFilePaths, so
+// dbTLSMountPath is the in-pod directory of the database TLS files. The ssl_* DSN
+// parameters name files inside it, so the key bytes never enter the operator
+// process. The file names inside it come from database.TLSFilePaths, so
 // the DSN paths and the workload mount layout stay in lockstep.
 //
 // It sits outside /etc/cinder rather than under it: the config-ConfigMap mount
@@ -59,6 +58,7 @@ func (r *CinderReconciler) reconcileDBConnectionSecret(ctx context.Context, chil
 		InstanceName:  cinder.Name,
 		Namespace:     cinder.Namespace,
 		Database:      &cinder.Spec.Database,
+		TLS:           cinder.Status.DatabaseTLS,
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &cinder.Status.Conditions,
 		Generation:    cinder.Generation,

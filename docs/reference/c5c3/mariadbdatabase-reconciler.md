@@ -20,13 +20,16 @@ client. The generator and the ExternalSecret live in the ControlPlane's
 namespace on the management cluster, and the Database CR beside the MariaDB in
 Keystone's namespace on Keystone's cluster.
 
-It is the one reconciler in the c5c3-operator with an OpenBao client of its own
-(`internal/common/openbao`). It logs in on the `kubernetes/management` auth
-mount as the `c5c3-operator` role with its pod's ServiceAccount token and the
-shared client certificate of the ControlPlane's namespace, writes and deletes
-the order roles, revokes their leases, and revokes its own token after each
-use. Its `c5c3-operator` policy reaches nothing under `database/mariadb/config`,
-so the MariaDB root password stays with the onboarding script. See
+It has an OpenBao client of its own (`internal/common/openbao`) and shares the
+login (`OpenBaoLogin`) with the ControlPlane's
+[`reconcileDatabaseTLS`](./controlplane-reconciler.md#reconciledatabasetls). It
+logs in on the `kubernetes/management` auth mount as the `c5c3-operator` role
+with its pod's ServiceAccount token and the shared client certificate of the
+ControlPlane's namespace, writes and deletes the order roles, revokes their
+leases, and revokes its own token after each use. Under
+`database/mariadb/config` its `c5c3-operator` policy grants the CA of a
+connection and no other field, so the server and the MariaDB root password stay
+with the onboarding script. See
 [OpenBao Bootstrap](../infrastructure/openbao-bootstrap.md).
 
 It records no Events, for the reason the
@@ -44,8 +47,8 @@ if err := (&controller.MariaDBDatabaseReconciler{
 ```
 
 `Client` is the management cluster's client and `Resolver` the multicluster
-manager. Two fields stay nil in production and are set by the tests:
-`OpenBaoDial`, which defaults to `openbao.Login`, and `ServiceAccountToken`,
+manager. The two fields of `OpenBao` stay nil in production and are set by the
+tests: `Dial`, which defaults to `openbao.Login`, and `ServiceAccountToken`,
 which defaults to reading
 `/var/run/secrets/kubernetes.io/serviceaccount/token` on every call, because
 the kubelet rotates the projected token in place.
@@ -70,6 +73,7 @@ indexer:
 | `Secret` | `Owns()` | the same | The delivered Secret beside the order. An edit or a deletion brings the order back with the event's cluster |
 | `Secret`, ESO `ExternalSecret`, ESO `VaultDynamicSecret` | `Watches()` | management | Mapped back to the order by the three ownership labels (`orderChildRequests`). The Secret ESO writes carries the labels through the ExternalSecret's target template, so each refresh brings the order back |
 | mariadb-operator `Database` | `Watches()` | management, and every engaged target cluster that serves the kind | Mapped back by the same labels (`databaseChildRequests`), but only from the namespace a ControlPlane places Keystone in, on the cluster it places it on. The Database lives on Keystone's cluster while its cluster label names the order's. A Database CR an owner writes in an assigned namespace wakes no order, whatever its labels |
+| `Secret` | `Watches()` | management, and every engaged target cluster that serves `Database` | A CA bundle in the namespace a ControlPlane places Keystone in, on the cluster it places it on: a Secret whose name ends in `-ca-bundle`, or the one the shared database's block names. Mapped to every order with a `Database` CR beside it (`databaseCABundleRequests`) |
 | `ControlPlane` | `Watches()` | management | Index-backed fan-out (`controlPlaneToMariaDBDatabasesMapper`) to the orders on the management cluster that reference it. Filtered by `orderControlPlanePredicateFor(DBCredentialsReady)`: an update passes on a spec change, a deletion, or a flip of `DBCredentialsReady` |
 
 No ControlPlane watch reaches an order on a target cluster. Such an order is
@@ -191,8 +195,10 @@ deployment re-runs `setup-database-tenant.sh` the role write in step 4 fails.
    Without one the step reports `DatabaseNotPublished` and writes nothing. A
    value that is not `host:port` with a port from 1 to 65535 reports
    `DeliveryError`.
-2. When the shared database's `tls` block is enabled, `ca.crt` is read from its
-   CA bundle Secret in Keystone's namespace (`WaitingForCABundle`).
+2. When the server at that address serves TLS (`database.ServerCABundle`),
+   `ca.crt` is read from its CA bundle Secret in Keystone's namespace
+   (`WaitingForCABundle`): the Secret the shared database's enabled `tls` block
+   names, and otherwise `<name>-ca-bundle` of the MariaDB or the MaxScale.
 3. The Secret ESO wrote, `<prefix>credentials` in the ControlPlane's
    namespace, has to carry a `username` and a `password`
    (`WaitingForCredentials`). The ExternalSecret's `status.refreshTime` is read
@@ -217,17 +223,19 @@ deployment re-runs `setup-database-tenant.sh` the role write in step 4 fails.
 
 The apply in step 5 is the repair, as for the KeystoneUser's delivered Secret:
 an edited key is rewritten, a deleted Secret is applied again, a key another
-field manager adds stays, and a `ca.crt` the operator owned is dropped once TLS
-is off. A refresh is the same path: ESO rewrites `<prefix>credentials`, its
-labels map the event back to the order, and the delivered Secret follows.
+field manager adds stays, and a `ca.crt` the operator owned is dropped once the
+server serves no TLS. A refresh is the same path: ESO rewrites
+`<prefix>credentials`, its labels map the event back to the order, and the
+delivered Secret follows. A changed CA bundle maps back to every order with a
+`Database` beside it, orders on target clusters included.
 
 A converged pass costs a GET of the ControlPlane, the MariaDB, the Database
-list, the Database, the client-certificate Secret, the ExternalSecret and two
-Secrets, one OpenBao login, one role read and one `revoke-self`, plus the
-applies the field manager finds unchanged. An order on Keystone's cluster adds
-a second cached GET of the MariaDB, and one of the MaxScale it names. A
-converged order on the management cluster waits for an event, so that is one
-login per change; an order on a target cluster logs in once every 10 minutes.
+list, the Database, the client-certificate Secret, the ExternalSecret, the CA
+bundle and two Secrets, one OpenBao login, one role read and one `revoke-self`,
+plus the applies the field manager finds unchanged. The address and the CA each
+read the MariaDB, and the MaxScale it names, from the cache again. A converged
+order on the management cluster waits for an event, so that is one login per
+change; an order on a target cluster logs in once every 10 minutes.
 
 ## Child Naming and Placement
 

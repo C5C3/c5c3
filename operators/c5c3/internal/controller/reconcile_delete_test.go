@@ -4147,6 +4147,31 @@ func TestSweepExternalNamespaceResidue_RemovesTheBarbicanResidue(t *testing.T) {
 	expectSwept(t, c, residue...)
 }
 
+// TestSweepExternalNamespaceResidue_RemovesTheDatabaseTrust covers the Secret with the
+// CA certificates of a MariaDB and the server certificate the ControlPlane requested for
+// it, which the MariaDB does not own.
+func TestSweepExternalNamespaceResidue_RemovesTheDatabaseTrust(t *testing.T) {
+	cp := dbCredManagedControlPlane()
+	cp.Spec.Services.Keystone = &c5c3v1alpha1.ServiceKeystoneSpec{Namespace: &c5c3v1alpha1.ServiceNamespaceSpec{
+		Name: "identity", Lifecycle: c5c3v1alpha1.ServiceNamespaceLifecycleExternal,
+	}}
+	trust := func(instance string, labels map[string]string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name: databaseTrustSecretName(instance), Namespace: "identity", Labels: labels,
+		}}
+	}
+	ours, foreign := trust("openstack-db", controlPlaneChildLabels(cp)), trust("other-db", nil)
+	certificate := certManagerObject(certificateGVK, "identity", "openstack-db-server-cert")
+	certificate.SetLabels(controlPlaneChildLabels(cp))
+	c := fake.NewClientBuilder().WithScheme(namespaceTeardownScheme(t)).WithObjects(cp, ours, certificate, foreign).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
+
+	r.sweepExternalNamespaceResidue(t.Context(), c, cp, "identity")
+
+	expectSwept(t, c, ours, certificate)
+	NewGomegaWithT(t).Expect(c.Get(t.Context(), client.ObjectKeyFromObject(foreign), foreign)).To(Succeed())
+}
+
 // neutronTeardownNamespace is the namespace the Neutron fixtures below place the
 // network service in.
 const neutronTeardownNamespace = "network"

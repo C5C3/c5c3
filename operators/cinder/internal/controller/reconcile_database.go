@@ -14,7 +14,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -52,7 +51,7 @@ const (
 	conditionReasonImageReleaseMismatch = "ImageReleaseMismatch"
 )
 
-// dbTLSVolumeName is the pod volume the db-tls client keypair is projected
+// dbTLSVolumeName is the pod volume the database TLS files are projected
 // through into the migration Jobs and the workloads.
 const dbTLSVolumeName = "db-tls"
 
@@ -322,7 +321,7 @@ func checkImageReleaseMismatch(cinder *cinderv1alpha1.Cinder) (ctrl.Result, bool
 // a different database than the API serves.
 func cinderWorkloadEnv(cinder *cinderv1alpha1.Cinder) []corev1.EnvVar {
 	env := []corev1.EnvVar{
-		database.ConnectionEnvVar(cinder.Name),
+		database.ConnectionEnvVar(cinder.Name, cinder.Status.DatabaseTLS),
 		messaging.TransportURLEnvVar(cinder.Name),
 	}
 	if serviceUser := keystoneServiceUser(cinder); serviceUser != nil {
@@ -346,7 +345,7 @@ func cinderJobPod(cinder *cinderv1alpha1.Cinder) job.PodSettings {
 }
 
 // cinderJobSetParams derives the shared migration-Job inputs from the Cinder CR:
-// the config mount, the db-tls keypair, the broker CA bundle, the workload
+// the config mount, the database TLS files, the broker CA bundle, the workload
 // environment, the Job pod settings, and the cinder-manage db sync command. The
 // steady-state sync flow (database.ReconcileSyncJobs) and the upgrade-phase
 // builders (upgradeFlowParams.BuildPhaseJob) both consume it, so a seeded Job
@@ -356,11 +355,11 @@ func cinderJobPod(cinder *cinderv1alpha1.Cinder) job.PodSettings {
 // subset: the Jobs need no file selection, and the one extra file they see is
 // scheduler.conf, which sets a host identity cinder-manage does not read.
 func cinderJobSetParams(cinder *cinderv1alpha1.Cinder, configMapName string) database.JobSetParams {
-	// Project the db-tls client keypair and the broker CA bundle into the
-	// migration Jobs while their spec blocks are set. The DSN in the derived
-	// <name>-db-connection Secret carries ssl_ca/ssl_cert/ssl_key paths under
-	// dbTLSMountPath, so without the keypair cinder-manage cannot open them and
-	// every migration fails.
+	// Project the database TLS files into the migration Jobs while
+	// status.databaseTLS is enabled, and the broker CA bundle while
+	// spec.messaging.tls is set. The DSN in the derived <name>-db-connection
+	// Secret carries ssl_* paths under dbTLSMountPath, so without the files
+	// cinder-manage cannot open them and every migration fails.
 	extraVolumes, extraMounts := cinderTLSVolumesAndMounts(cinder)
 	return database.JobSetParams{
 		InstanceName:      cinder.Name,
@@ -380,53 +379,6 @@ func cinderJobSetParams(cinder *cinderv1alpha1.Cinder, configMapName string) dat
 		// expand-migrate-contract phase machine (see upgradeFlowParams).
 		SchemaCheckCommand: nil,
 	}
-}
-
-// cinderDBTLSVolumeAndMount builds the Volume + VolumeMount pair projecting the
-// client TLS material (ca.crt from caBundleSecretRef; tls.crt + tls.key from
-// clientCertSecretRef) at dbTLSMountPath, so the ssl_ca/ssl_cert/ssl_key DSN
-// paths derived from that mount point stay a single source of truth. Callers
-// must only invoke it while spec.database.tls is enabled. DefaultMode 0o400 lets
-// the openstack UID read the material while group and world have no access.
-func cinderDBTLSVolumeAndMount(cinder *cinderv1alpha1.Cinder) (corev1.Volume, corev1.VolumeMount) {
-	tlsSpec := cinder.Spec.Database.TLS
-	volume := corev1.Volume{
-		Name: dbTLSVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				DefaultMode: ptr.To(int32(0o400)),
-				Sources: []corev1.VolumeProjection{
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretRef.Name,
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
-							},
-						},
-					},
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretRef.Name,
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},
-								{Key: database.TLSKeyFileName, Path: database.TLSKeyFileName},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      dbTLSVolumeName,
-		MountPath: dbTLSMountPath,
-		ReadOnly:  true,
-	}
-	return volume, mount
 }
 
 // upgradeFlowParams assembles the shared expand-migrate-contract upgrade-flow

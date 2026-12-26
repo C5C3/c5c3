@@ -6,8 +6,8 @@
 # Verify hack/ci-operator-upgrade-leg.sh, the table of what each operator
 # upgrade suite loads and deploys:
 #   - every operator's refs, siblings and flags, the keystone row alone with
-#     the Tempest image, Chaos Mesh and the pod-kill pass, with the ovn and
-#     neutron rows
+#     the Tempest image, Chaos Mesh and the pod-kill pass, the c5c3 row alone
+#     with the Galera pass, with the ovn and neutron rows
 #     taking the OVN version from a stubbed hack/ci-resolve-ovn-version.sh,
 #     IMAGE_PREFIX prefixing every ref, and GITHUB_OUTPUT receiving what
 #     stdout shows;
@@ -61,9 +61,9 @@ run_leg() {
 }
 
 # expected <operators> <refs> <with-nfs> <with-messaging> <with-ovn-kernel-modules>
-#   <siblings> <sibling-crds> <with-chaos-mesh> <pod-kill-suite> — the output a
-#   row should print, refs given space-separated and prefixed with
-#   ghcr.io/c5c3/.
+#   <siblings> <sibling-crds> <with-chaos-mesh> <pod-kill-suite> <galera-suite>
+#   — the output a row should print, refs given space-separated and prefixed
+#   with ghcr.io/c5c3/.
 expected() {
   local ref
   echo "operators=$1"
@@ -78,6 +78,7 @@ expected() {
   echo "sibling-crds=$6"
   echo "with-chaos-mesh=$7"
   echo "pod-kill-suite=$8"
+  echo "galera-suite=$9"
 }
 
 # ---------------------------------------------------------------------------
@@ -85,11 +86,11 @@ expected() {
 # ---------------------------------------------------------------------------
 
 @test "each operator's refs, siblings and flags match the table" {
-  local row operator refs nfs messaging kernel siblings crds chaos podkill
-  # operator|refs|with-nfs|with-messaging|with-ovn-kernel-modules|siblings|sibling-crds|with-chaos-mesh|pod-kill-suite
+  local row operator refs nfs messaging kernel siblings crds chaos podkill galera
+  # operator|refs|with-nfs|with-messaging|with-ovn-kernel-modules|siblings|sibling-crds|with-chaos-mesh|pod-kill-suite|galera-suite
   for row in \
     "keystone|keystone-operator:dev keystone:2026.1 tempest:2026.1||||||true|true" \
-    "c5c3|c5c3-operator:dev|||||true||" \
+    "c5c3|c5c3-operator:dev|||||true|||true" \
     "horizon|horizon-operator:dev horizon:2026.1||||||" \
     "glance|glance-operator:dev glance:2026.1||||||" \
     "placement|placement-operator:dev placement:2026.1||||||" \
@@ -101,11 +102,11 @@ expected() {
     "glance+placement|glance-operator:dev glance:2026.1 placement-operator:dev placement:2026.1||||||" \
     "horizon+cinder|horizon-operator:dev horizon:2026.1 cinder-operator:dev cinder:2026.1|true|true|||||" \
     "ovn+nova|ovn-operator:dev ovn:99.1.2 nova-operator:dev nova:2026.1||true|true||||"; do
-    IFS='|' read -r operator refs nfs messaging kernel siblings crds chaos podkill <<<"$row"
+    IFS='|' read -r operator refs nfs messaging kernel siblings crds chaos podkill galera <<<"$row"
     run_leg "$operator"
     soft assert_eq "$operator exits 0" "0" "$RC"
     soft assert_eq "$operator prints its row" \
-      "$(expected "${operator//+/ }" "$refs" "$nfs" "$messaging" "$kernel" "$siblings" "$crds" "$chaos" "$podkill")" "$OUT"
+      "$(expected "${operator//+/ }" "$refs" "$nfs" "$messaging" "$kernel" "$siblings" "$crds" "$chaos" "$podkill" "$galera")" "$OUT"
     soft assert_eq "$operator writes to GITHUB_OUTPUT what stdout shows" "$OUT" "$WRITTEN"
   done
 }

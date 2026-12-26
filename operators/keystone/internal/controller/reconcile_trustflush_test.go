@@ -173,9 +173,10 @@ func TestReconcileTrustFlush_FollowsDatabaseTLS(t *testing.T) {
 	// Pass 2: database TLS switched on; the existing CronJob gains the files.
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 	spec = reconcileAndGet()
 	vol := findVolumeByName(spec.Volumes, "db-tls")
 	g.Expect(vol).NotTo(BeNil())
@@ -188,6 +189,7 @@ func TestReconcileTrustFlush_FollowsDatabaseTLS(t *testing.T) {
 
 	// Pass 3: mode disabled with both references still set; the files go.
 	ks.Spec.Database.TLS.Mode = "disabled"
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 	spec = reconcileAndGet()
 	g.Expect(findVolumeByName(spec.Volumes, "db-tls")).To(BeNil())
 	g.Expect(findVolumeMountByName(spec.Containers[0].VolumeMounts, "db-tls")).To(BeNil())
@@ -448,8 +450,8 @@ func TestTrustFlushCronJob_ActiveJobDoesNotBlockLaterFirings(t *testing.T) {
 		{name: "without database TLS"},
 		{name: "with database TLS", tls: &commonv1.DatabaseTLSSpec{
 			Mode:                "require",
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+			CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+			ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -459,6 +461,7 @@ func TestTrustFlushCronJob_ActiveJobDoesNotBlockLaterFirings(t *testing.T) {
 				Schedule: keystonev1alpha1.DefaultTrustFlushSchedule,
 			}
 			ks.Spec.Database.TLS = tc.tls
+			ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 			cronJob := trustFlushCronJob(ks, "test-keystone-config-abc123", "")
 

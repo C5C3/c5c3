@@ -805,7 +805,8 @@ func TestValidateCreate_AcceptsQuorumSafeDatabaseReplicas(t *testing.T) {
 
 // TestValidateCreate_RejectsDatabaseTLS verifies the webhook twin of the schema
 // rules on a database tls block, for the shared block and a dedicated one: the
-// mode enum, and both reference names while TLS is enabled.
+// mode enum, a CA bundle for an enabled block on a host database, and a name in
+// every reference that is present.
 func TestValidateCreate_RejectsDatabaseTLS(t *testing.T) {
 	w := &ControlPlaneWebhook{}
 
@@ -818,15 +819,33 @@ func TestValidateCreate_RejectsDatabaseTLS(t *testing.T) {
 		g.Expect(err).To(MatchError(ContainSubstring(`spec.infrastructure.database.tls.mode: Unsupported value: "bogus"`)))
 	})
 
-	t.Run("shared tls enabled without a CA bundle name", func(t *testing.T) {
+	t.Run("shared tls with an empty CA bundle name", func(t *testing.T) {
 		g := NewGomegaWithT(t)
-		cp := validControlPlane()
+		cp := managedControlPlane()
 		cp.Spec.Infrastructure.Database.TLS = databaseTLS("require")
 		cp.Spec.Infrastructure.Database.TLS.CABundleSecretRef.Name = ""
 
 		_, err := w.ValidateCreate(context.Background(), cp)
 		g.Expect(err).To(MatchError(ContainSubstring("spec.infrastructure.database.tls.caBundleSecretRef.name: " +
-			"Required value: must be set when spec.infrastructure.database.tls is enabled")))
+			"Required value: must be set when the reference is present")))
+	})
+
+	t.Run("dedicated Glance host database without a CA bundle", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := glanceControlPlane()
+		cp.Spec.Services.Glance.DedicatedBackingServices = &GlanceDedicatedBackingServicesSpec{
+			Database: &commonv1.DatabaseSpec{
+				Host:      "glance-db.example.com",
+				Database:  "glance",
+				SecretRef: commonv1.SecretRefSpec{Name: "glance-db"},
+				TLS:       &commonv1.DatabaseTLSSpec{Mode: "require"},
+			},
+		}
+
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(MatchError(ContainSubstring(
+			"spec.services.glance.dedicatedBackingServices.database.tls.caBundleSecretRef.name: Required value: " +
+				"must be set when spec.services.glance.dedicatedBackingServices.database.tls is enabled on a host database")))
 	})
 
 	t.Run("dedicated Glance mode outside the enum", func(t *testing.T) {
@@ -844,6 +863,69 @@ func TestValidateCreate_RejectsDatabaseTLS(t *testing.T) {
 		_, err := w.ValidateCreate(context.Background(), cp)
 		g.Expect(err).To(MatchError(ContainSubstring(
 			`spec.services.glance.dedicatedBackingServices.database.tls.mode: Unsupported value: "bogus"`)))
+	})
+}
+
+// TestValidateCreate_AcceptsDatabaseTLSWithoutReferences verifies that a managed
+// database block may carry a tls mode alone, or a mode and the CA bundle.
+func TestValidateCreate_AcceptsDatabaseTLSWithoutReferences(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+	for name, tls := range map[string]*commonv1.DatabaseTLSSpec{
+		"mode alone":         {Mode: "verify-full"},
+		"mode and CA bundle": {Mode: "verify-ca", CABundleSecretRef: &commonv1.SecretRefSpec{Name: "db-ca"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := managedControlPlane()
+			cp.Spec.Infrastructure.Database.TLS = tls
+
+			_, err := w.ValidateCreate(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+}
+
+// TestControlPlane_DatabaseClearText pins the default of
+// spec.infrastructure.databaseClearText and the webhook twin of its enum, in
+// both keystone modes.
+func TestControlPlane_DatabaseClearText(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+
+	t.Run("an absent value becomes WaitForOrders", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := &ControlPlane{Spec: ControlPlaneSpec{OpenStackRelease: "2026.1"}}
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.DatabaseClearText).To(Equal(DatabaseClearTextPolicyWaitForOrders))
+
+		external := adoptingExternalControlPlane(t)
+		g.Expect(external.Spec.Infrastructure.DatabaseClearText).To(Equal(DatabaseClearTextPolicyWaitForOrders))
+	})
+
+	t.Run("an explicit value stays", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedControlPlane()
+		cp.Spec.Infrastructure.DatabaseClearText = DatabaseClearTextPolicyRefuse
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.DatabaseClearText).To(Equal(DatabaseClearTextPolicyRefuse))
+	})
+
+	for _, value := range []DatabaseClearTextPolicy{"", DatabaseClearTextPolicyWaitForOrders, DatabaseClearTextPolicyRefuse} {
+		t.Run(fmt.Sprintf("%q is admitted", value), func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := managedControlPlane()
+			cp.Spec.Infrastructure.DatabaseClearText = value
+			_, err := w.ValidateCreate(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+
+	t.Run("another value is rejected", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedControlPlane()
+		cp.Spec.Infrastructure.DatabaseClearText = "Never"
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(MatchError(ContainSubstring(
+			`spec.infrastructure.databaseClearText: Unsupported value: "Never"`)))
 	})
 }
 
@@ -4126,8 +4208,8 @@ func TestDefault_GlanceBrownfieldDedicatedNotCoercedIntoManaged(t *testing.T) {
 func databaseTLS(mode string) *commonv1.DatabaseTLSSpec {
 	return &commonv1.DatabaseTLSSpec{
 		Mode:                mode,
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 }
 

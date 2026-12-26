@@ -14,7 +14,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -84,9 +83,9 @@ const (
 	blockCell
 )
 
-// The pod volume names the two db-tls client keypairs are projected through
-// into the migration Jobs and the workloads. Each schema carries its own
-// certificate references, so each gets its own volume.
+// The pod volumes that carry the database TLS files into the migration Jobs and
+// the workloads. Each schema can name its own MariaDB and its own certificates,
+// so each gets its own volume.
 const (
 	apiDBTLSVolumeName  = "api-db-tls"
 	cellDBTLSVolumeName = "cell-db-tls"
@@ -559,10 +558,10 @@ func novaWorkloadEnv(nova *novav1alpha1.Nova, role workloadRole) []corev1.EnvVar
 
 	env := []corev1.EnvVar{
 		messaging.TransportURLEnvVar(nova.Name),
-		database.ConnectionEnvVar(nova.Name),
+		database.ConnectionEnvVar(nova.Name, nova.Status.DatabaseTLS),
 	}
 	if role != roleConsoleProxy {
-		env = append(env, database.ConnectionEnvVarForSection(apiInstanceName(nova), apiDatabaseSection))
+		env = append(env, database.ConnectionEnvVarForSection(apiInstanceName(nova), apiDatabaseSection, nova.Status.APIDatabaseTLS))
 	}
 	env = append(env,
 		keystoneauth.PasswordEnvVar(secretName, key),
@@ -629,68 +628,15 @@ func metadataSharedSecretEnvVar(nova *novav1alpha1.Nova) corev1.EnvVar {
 	}
 }
 
-// novaDBTLSVolumeAndMount builds the Volume + VolumeMount pair projecting one
-// block's client TLS material (ca.crt from caBundleSecretRef; tls.crt + tls.key
-// from clientCertSecretRef) at that block's mount path, so the
-// ssl_ca/ssl_cert/ssl_key DSN paths derived from that mount point stay a single
-// source of truth. Callers must only invoke it while the block's tls is enabled.
-// DefaultMode 0o400 lets the openstack UID read the material while group and
-// world have no access.
-func novaDBTLSVolumeAndMount(nova *novav1alpha1.Nova, block dbBlock) (corev1.Volume, corev1.VolumeMount) {
-	name, mountPath := cellDBTLSVolumeName, cellDBTLSMountPath
-	if block == blockAPI {
-		name, mountPath = apiDBTLSVolumeName, apiDBTLSMountPath
-	}
-	tlsSpec := blockDatabase(nova, block).TLS
-
-	volume := corev1.Volume{
-		Name: name,
-		VolumeSource: corev1.VolumeSource{
-			Projected: &corev1.ProjectedVolumeSource{
-				DefaultMode: ptr.To(int32(0o400)),
-				Sources: []corev1.VolumeProjection{
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.CABundleSecretRef.Name,
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCAFileName, Path: database.TLSCAFileName},
-							},
-						},
-					},
-					{
-						Secret: &corev1.SecretProjection{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: tlsSpec.ClientCertSecretRef.Name,
-							},
-							Items: []corev1.KeyToPath{
-								{Key: database.TLSCertFileName, Path: database.TLSCertFileName},
-								{Key: database.TLSKeyFileName, Path: database.TLSKeyFileName},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      name,
-		MountPath: mountPath,
-		ReadOnly:  true,
-	}
-	return volume, mount
-}
-
-// novaDBTLSVolumesAndMounts projects the client TLS material of every block that
-// enables it, nova_api first. A process reads both schemas, and each DSN names
-// ssl_ca/ssl_cert/ssl_key paths under its own mount point, so a missing half
-// leaves every connection to that schema unopenable.
+// novaDBTLSVolumesAndMounts projects the TLS files of every block that connects
+// with TLS, nova_api first. A process reads both schemas, and each DSN names
+// ssl_* paths under its own mount point, so a missing half leaves every
+// connection to that schema unopenable.
 func novaDBTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []corev1.VolumeMount) {
 	var volumes []corev1.Volume
 	var mounts []corev1.VolumeMount
 	for _, block := range []dbBlock{blockAPI, blockCell} {
-		if !blockDatabase(nova, block).TLS.IsEnabled() {
+		if !blockDatabaseTLS(nova, block).IsEnabled() {
 			continue
 		}
 		volume, mount := novaDBTLSVolumeAndMount(nova, block)
@@ -701,7 +647,7 @@ func novaDBTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []core
 }
 
 // novaTLSVolumesAndMounts returns the TLS projections every pod that mounts the
-// rendered config carries, in this order: the per-schema db-tls keypairs of
+// rendered config carries, in this order: the per-schema database TLS files of
 // novaDBTLSVolumesAndMounts and, while spec.messaging.tls is set, the broker CA
 // bundle [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
 // migration Jobs, the discover-hosts Job and the db-archive CronJob all take
@@ -726,7 +672,7 @@ func novaJobPod(nova *novav1alpha1.Nova) job.PodSettings {
 }
 
 // novaJobSetParams derives the shared migration-Job inputs from the Nova CR: the
-// config mount, the two db-tls keypairs, the broker CA bundle, the nova-manage
+// config mount, the database TLS files of both schemas, the broker CA bundle, the nova-manage
 // environment, the Job pod settings, and the db-sync script. The steady-state
 // sync flow (database.ReconcileSyncJobs) and the upgrade-phase builders
 // (upgradeFlowParams.BuildPhaseJob) both consume it, so a seeded Job carries the

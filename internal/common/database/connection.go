@@ -5,8 +5,11 @@
 package database
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strings"
@@ -28,11 +31,17 @@ import (
 )
 
 const (
-	// ConnectionSecretKey is the only Data key in the derived
-	// <instance>-db-connection Secret. It mirrors the env override key used at
-	// runtime (OS_DATABASE__CONNECTION) to keep the wiring obvious for the
-	// deployment reconciler that consumes it.
+	// ConnectionSecretKey is the key of the derived <instance>-db-connection
+	// Secret for pods that mount no database TLS files. It mirrors the env
+	// override key used at runtime (OS_DATABASE__CONNECTION) to keep the wiring
+	// obvious for the deployment reconciler that consumes it. ConnectionKey
+	// returns the key a pod template reads.
 	ConnectionSecretKey = "connection"
+	// ConnectionTLSSecretKey is the key for pods that mount the CA bundle.
+	ConnectionTLSSecretKey = "connection-tls"
+	// ConnectionMTLSSecretKey is the key for pods that mount the CA bundle and
+	// a client certificate.
+	ConnectionMTLSSecretKey = "connection-mtls"
 
 	// ConnectionEnvVarName is the oslo.config env override key for
 	// [database].connection. The OS_<GROUP>__<OPTION> form wins over the
@@ -69,13 +78,29 @@ func ConnectionSecretName(instanceName string) string {
 	return instanceName + "-db-connection"
 }
 
+// ConnectionKey returns the key of the derived Secret that holds the DSN for pods
+// built from tls. Each set of files TLSVolumeAndMount projects has a key of its own,
+// because the DSN names those files: a pod of an earlier template that starts while
+// a rollout is under way reads its own key and never a DSN with a file it does not
+// mount.
+func ConnectionKey(tls *commonv1.DatabaseTLSStatus) string {
+	switch {
+	case !tls.IsEnabled():
+		return ConnectionSecretKey
+	case tls.ClientCertSecretName == "":
+		return ConnectionTLSSecretKey
+	default:
+		return ConnectionMTLSSecretKey
+	}
+}
+
 // ConnectionEnvVar returns the EnvVar that overrides [database].connection by
 // sourcing the URL from the derived <instanceName>-db-connection Secret produced
 // by ReconcileConnectionSecret. Every pod-spec builder that needs database
 // access uses this helper to avoid string duplication. It is the "database"
 // specialisation of ConnectionEnvVarForSection.
-func ConnectionEnvVar(instanceName string) corev1.EnvVar {
-	return ConnectionEnvVarForSection(instanceName, "database")
+func ConnectionEnvVar(instanceName string, tls *commonv1.DatabaseTLSStatus) corev1.EnvVar {
+	return ConnectionEnvVarForSection(instanceName, "database", tls)
 }
 
 // ConnectionEnvVarForSection returns the EnvVar that overrides
@@ -84,8 +109,9 @@ func ConnectionEnvVar(instanceName string) corev1.EnvVar {
 // OS_<GROUP>__<OPTION> override form with the group upper-cased, so section
 // "placement_database" yields OS_PLACEMENT_DATABASE__CONNECTION. The URL is
 // sourced from the derived <instanceName>-db-connection Secret produced by
-// ReconcileConnectionSecret, so the section only selects the override name.
-func ConnectionEnvVarForSection(instanceName, section string) corev1.EnvVar {
+// ReconcileConnectionSecret, so the section only selects the override name. tls is
+// the resolved TLS the pod's volumes are built from; it selects the key.
+func ConnectionEnvVarForSection(instanceName, section string, tls *commonv1.DatabaseTLSStatus) corev1.EnvVar {
 	return corev1.EnvVar{
 		Name: "OS_" + strings.ToUpper(section) + "__CONNECTION",
 		ValueFrom: &corev1.EnvVarSource{
@@ -93,7 +119,7 @@ func ConnectionEnvVarForSection(instanceName, section string) corev1.EnvVar {
 				LocalObjectReference: corev1.LocalObjectReference{
 					Name: ConnectionSecretName(instanceName),
 				},
-				Key: ConnectionSecretKey,
+				Key: ConnectionKey(tls),
 			},
 		},
 	}
@@ -241,16 +267,16 @@ func ApplyKeepaliveSysctls(ps *corev1.PodSpec) {
 	}
 }
 
-// TLSFilePaths returns the in-pod file paths consumed by the ssl_ca/ssl_cert/
-// ssl_key DSN parameters when the db-tls Secret is mounted at mountPath.
-// Centralising the layout here keeps the DSN assembly and the workload mount
-// points in lockstep.
-func TLSFilePaths(mountPath string) TLSPaths {
-	return TLSPaths{
-		CA:   mountPath + TLSCAFileName,
-		Cert: mountPath + TLSCertFileName,
-		Key:  mountPath + TLSKeyFileName,
+// TLSFilePaths returns the in-pod paths of the files TLSVolumeAndMount projects
+// for tls at mountPath. Cert and Key are empty when no client certificate is
+// resolved.
+func TLSFilePaths(mountPath string, tls *commonv1.DatabaseTLSStatus) TLSPaths {
+	paths := TLSPaths{CA: mountPath + TLSCAFileName}
+	if tls.ClientCertSecretName != "" {
+		paths.Cert = mountPath + TLSCertFileName
+		paths.Key = mountPath + TLSKeyFileName
 	}
+	return paths
 }
 
 // ConnectionSecretFlowParams carries everything ReconcileConnectionSecret needs.
@@ -276,10 +302,14 @@ type ConnectionSecretFlowParams struct {
 	InstanceName string
 	// Namespace is the namespace of both the upstream and derived Secrets.
 	Namespace string
-	// Database is the shared DatabaseSpec (credentials Secret ref, host, TLS).
+	// Database is the shared DatabaseSpec (credentials Secret ref, host).
 	Database *commonv1.DatabaseSpec
-	// TLSMountPath is the in-pod directory the db-tls keypair is projected under;
-	// the ssl_* DSN parameters reference files inside it.
+	// TLS is the TLS ReconcileTLS resolved for the block, or DeclaredTLS for a
+	// block with a host. Nil is an error: a caller that skipped the resolution
+	// must not get a clear-text connection string.
+	TLS *commonv1.DatabaseTLSStatus
+	// TLSMountPath is the in-pod directory the caller mounts TLSVolumeAndMount
+	// at; the ssl_* DSN parameters reference files inside it.
 	TLSMountPath string
 	// Conditions is the CR's condition slice, mutated in place.
 	Conditions *[]metav1.Condition
@@ -305,12 +335,19 @@ type ConnectionSecretFlowParams struct {
 // through, the flow records a DatabaseMaxScaleBypassed Warning on the owner.
 // A resolver error returns before the derived Secret is read or written.
 //
+// The DSN goes under ConnectionKey(p.TLS). A key of another set of TLS files that
+// the Secret already has stays, for the pods of an earlier template: it follows the
+// credentials and the host, and keeps its own query parameters.
+//
 // It returns the SHA-256 digest of the assembled DSN so the deployment step can
 // roll the Pods when a Dynamic (engine-issued) credential rotates or the
 // database route changes, without reading the Secret content itself; the
 // digest is empty on the requeue/error paths where no derived Secret was
 // materialised.
 func ReconcileConnectionSecret(ctx context.Context, p ConnectionSecretFlowParams) (ctrl.Result, string, error) {
+	if p.TLS == nil {
+		return ctrl.Result{}, "", errors.New("database TLS is not resolved; refusing to assemble a connection string")
+	}
 	upstreamKey := client.ObjectKey{
 		Namespace: p.Namespace,
 		Name:      p.Database.SecretRef.Name,
@@ -379,7 +416,7 @@ func ReconcileConnectionSecret(ctx context.Context, p ConnectionSecretFlowParams
 	// reconciles.
 	query := url.Values{}
 	query.Set("charset", "utf8")
-	if err := AppendTLSParams(p.Database.TLS, TLSFilePaths(p.TLSMountPath), query); err != nil {
+	if err := AppendTLSParams(p.TLS, TLSFilePaths(p.TLSMountPath, p.TLS), query); err != nil {
 		return ctrl.Result{}, "", fmt.Errorf("assembling database TLS DSN parameters: %w", err)
 	}
 	// BuildDSN assembles the pymysql URL (RFC 3986 userinfo encoding, literal "/"
@@ -388,6 +425,7 @@ func ReconcileConnectionSecret(ctx context.Context, p ConnectionSecretFlowParams
 	connStr, digest := BuildDSN(username, password,
 		ep.HostPort(), p.Database.Database, query)
 
+	key := ConnectionKey(p.TLS)
 	derivedKey := client.ObjectKey{
 		Namespace: p.Namespace,
 		Name:      ConnectionSecretName(p.InstanceName),
@@ -406,9 +444,7 @@ func ReconcileConnectionSecret(ctx context.Context, p ConnectionSecretFlowParams
 				Namespace: derivedKey.Namespace,
 			},
 			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{
-				ConnectionSecretKey: []byte(connStr),
-			},
+			Data: map[string][]byte{key: []byte(connStr)},
 		}
 		claim := p.Claim
 		if claim == nil {
@@ -430,13 +466,23 @@ func ReconcileConnectionSecret(ctx context.Context, p ConnectionSecretFlowParams
 			derivedKey.Namespace, derivedKey.Name, err)
 	}
 
-	// The derived Secret must contain exactly the one "connection" key; replace
-	// Data wholesale on any drift (value change OR extra keys present).
-	current, ok := existing.Data[ConnectionSecretKey]
-	if len(existing.Data) != 1 || !ok || string(current) != connStr {
-		existing.Data = map[string][]byte{
-			ConnectionSecretKey: []byte(connStr),
+	// The derived Secret contains the current DSN and those of earlier pod
+	// templates, and nothing else; replace Data wholesale on any drift (value
+	// change OR unknown keys present).
+	data := map[string][]byte{key: []byte(connStr)}
+	for _, other := range []string{ConnectionSecretKey, ConnectionTLSSecretKey, ConnectionMTLSSecretKey} {
+		earlier, ok := existing.Data[other]
+		if !ok || other == key {
+			continue
 		}
+		// A value that is no URL was not written here, so no pod can use it.
+		if u, err := url.Parse(string(earlier)); err == nil {
+			dsn, _ := BuildDSN(username, password, ep.HostPort(), p.Database.Database, u.Query())
+			data[other] = []byte(dsn)
+		}
+	}
+	if !maps.EqualFunc(existing.Data, data, bytes.Equal) {
+		existing.Data = data
 		if err := p.Client.Update(ctx, existing); err != nil {
 			return ctrl.Result{}, "", fmt.Errorf("updating derived Secret %s/%s: %w",
 				existing.Namespace, existing.Name, err)

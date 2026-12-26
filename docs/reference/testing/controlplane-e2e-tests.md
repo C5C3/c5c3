@@ -106,7 +106,7 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [keystone-service-foreign-namespace](#keystone-service-foreign-namespace) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `outsider` | Cross-namespace registration: an allowlisted namespace registers and authenticates with its consumer Secret, an unlisted one holds at `NamespaceNotAllowed`, de-listing freezes instead of tearing down, and a namespace assignment's role allowlist refuses and freezes the account |
 | [keystone-service](#keystone-service) | `cp` (ephemeral namespace) + `KeystoneService` `workflow` / `legacy` + `CredentialRotation` `rotate-workflow` | Own-namespace registration: the round-trip authenticates through the materialized clouds.yaml, an injected terminal K-ORC error holds the account at `ServiceAccountsFailed` for a 409 and is cleared for a transport failure, a CredentialRotation rotates the password, a registration colliding with pre-existing rows holds at `ServiceCollision` / `ServiceAccountCollision` until adopt takes them over, and deletion leaves no residue |
 | [healthcheck](#healthcheck) | `cp` (ephemeral namespace) | The plane holds `KeystoneReady` at `WaitingForKeystone` until the Keystone child's API probe passes, never reports `KeystoneReady` or `Ready` ahead of it, and Keystone `/v3` answers 200 on a single attempt when the plane first reports `Ready`, with the reasons and the `lastTransitionTime` order to match |
-| [certificate-authority](#certificate-authority) | `controlplane` (ephemeral namespace) | The certificate authority of a plane from inside its Keystone pod: `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in every container, endpoints of the internal CA, of an additional CA bundle and of a named issuer trusted by `urllib`, `requests` and `keystoneauth1`, a CA outside the bundle refused, both CAs trusted after a change of `issuerRef`, and `IssuerNotFound` leaving the last bundle in place |
+| [certificate-authority](#certificate-authority) | `controlplane` (ephemeral namespace) | The certificate authority of a plane from inside its Keystone pod: `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in every container, endpoints of the internal CA, of an additional CA bundle and of a named issuer trusted by `urllib`, `requests` and `keystoneauth1`, a CA outside the bundle refused, both CAs trusted after a change of `issuerRef`, and `IssuerNotFound` leaving the last bundle in place; the owned MariaDB takes its certificate from the same CA, refuses clear text with error 3159, and trusts both CAs before it follows the change |
 | [pod-security-restricted](#pod-security-restricted) | `cp` (ephemeral namespace) | A managed plane in a namespace labelled `enforce=restricted`, `enforce-version=latest` reaches `Ready=True/AllReady`: the owned MariaDB and Memcached carry the projected restricted security contexts, their pods run, and no event carries a PodSecurity violation |
 | [keystone-user](#keystone-user) | `cp` (ephemeral namespace) + `KeystoneUser` `workflow` / `outsider` + `KeystoneProject` `workflow-project` + `KeystoneRoleAssignment` `workflow-member` + `KeystoneCatalogEntry` `workflow-dns` + `KeystoneApplicationCredential` `workflow-appcred` + `MariaDBDatabase` `workflow-db` | Keystone and database orders: a user order from an assigned namespace gets its Secret beside it with nothing that reaches OpenBao there, and a Job authenticates with it; an edited or deleted Secret returns, raising `passwordGeneration` rotates and a one-minute schedule rotates once more before it is turned off; a project is provisioned, a role and a catalog entry are refused until the entry admits them, a Job scopes a token to the project and reads the entry out of the catalog, a duplicate assignment and a colliding entry are refused; an application credential is refused without the role, then created as the user and delivered, rotated on its schedule and by hand, and the superseded credential stops working after its grace period; a database order gets its Secret, a Job writes a row with it, and a forced ESO refresh delivers a new user; an unassigned namespace holds at `NamespaceNotAssigned`, withdrawing the assignment freezes every order, and deletion revokes the database order's leases and keeps or drops its schema by `deletionPolicy`, holds the assignment on the credential order and the user on the assignment, and removes everything down to the OpenBao paths |
 | [orders-target-cluster](#orders-target-cluster) | `cp` (ephemeral namespace) + the seven orders `workflow`, `workflow-project`, `workflow-member`, `workflow-dns`, `workflow-appcred`, `workflow-db`, `workflow-bus` in `orders-tenant` and `unassigned` in `orders-outsider` on the registered target `cobaltcore-target` | Orders from a namespace on a target cluster: the plane publishes Keystone, the database and the bus on NodePorts of the management node, each order on the target is delivered beside it with those addresses and nothing on the management cluster, and Jobs on the target issue a token, scope one to the project and read the catalog entry, authenticate with the application credential, write a row and open an AMQP connection; an order no entry assigns holds at `NamespaceNotAssigned`, a database order without a published address at `DatabaseNotPublished`, and the teardown follows the holds |
@@ -662,7 +662,9 @@ Proves the External-mode adoption contract against a Keystone the operator does
 the Kolla images of OpenStack 2026.1, configured from Kolla-Ansible
 `stable/2026.1` at `e772aec2`, with no operator. The suite seeds it with the
 identity data the [brownfield Kolla suite](brownfield-kolla-e2e-tests.md) seeds
-(`01-fixture-seed-job.yaml`). The setup Job
+(`01-fixture-seed-job.yaml`). The MariaDB serves TLS with a certificate of the CA
+`brownfield-ca`, which cert-manager issues in that namespace, and still accepts
+clear text. The setup Job
 (`01-fixture-catalog-setup-job.yaml`) adds a non-default admin identity (domain
 `heimdall`, project `platform-admin`, user `brownfield-admin`), a duplicate
 identity service, and a second region `RegionTwo` with a `public` and an
@@ -795,8 +797,12 @@ in one consolidated script:
       operator creates `brownfield-takeover-identity` with its ownership labels
       and reports `AttachInputsMissing` for the Fernet import Secret there. The
       suite then creates the database Secret, the Fernet keys and the second
-      copy of the admin password in that namespace. With a wrong database
-      password the attach check fails, `KORCReady`, `AdminCredentialReady` and
+      copy of the admin password in that namespace. The attach waits at
+      `WaitingForCABundle` without a Job for the Secret `takeover-db-ca` that
+      `spec.infrastructure.database.tls` names. With a foreign CA in it the check
+      fails with `CERTIFICATE_VERIFY_FAILED`, and with the CA of the fixture and a
+      wrong database password with `Access denied`. Meanwhile
+      `KORCReady`, `AdminCredentialReady` and
       `CatalogReady` stay `True`, and the switch to Managed is rejected until
       the repaired check reports `AttachValidated`. No Job runs in
       `brownfield-takeover` (11b);
@@ -854,16 +860,20 @@ in one consolidated script:
       `galera.cnf` carries them, and stops `mariadbd` with
       `mariadb-admin shutdown`. The container restarts once in the same pod,
       both variables read `1`, and the check passes. For `DumpRestore` the
-      check passes on the unchanged fixture (12b);
+      check passes on the unchanged fixture (12b). The declare moves the `tls`
+      block to `databaseMove.source.tls`, so the Jobs verify the fixture and the
+      target;
     - the load is ready on its four streams (12c);
     - `DatabaseMoveReady` reports `True/ReadyForCutover` while the child still
       carries `spec.database.host`, with `seededAt` set for `Replication` and
-      unset for `DumpRestore` (12d);
+      unset for `DumpRestore` (12d). The replication channel verifies the source
+      against `/etc/pki/ca.crt`, and the child keeps the `tls` block of the
+      source;
     - `cutover: Proceed` ends at `True/Completed` with the status times in
       order (`seededAt < sourceFrozenAt < switchedAt < completedAt`, or
       `sourceFrozenAt <= seededAt <= switchedAt < completedAt` for
       `DumpRestore`), the child on `spec.database.clusterRef`
-      `takeover-mariadb`, a `SELECT`-only grant of `keystone@%` on the
+      `takeover-mariadb` without a `tls` block, a `SELECT`-only grant of `keystone@%` on the
       fixture's `keystone` database, an empty `SHOW ALL SLAVES STATUS` on the
       target and, within 60 s, no Job with the label `c5c3.io/adoption-check`
       in the namespace (12e);
@@ -1179,6 +1189,9 @@ the placement and lifecycle contract on a live cluster:
   the ControlPlane's namespace, the Secret `cp-internal-ca` and an Issuer
   `cp-internal-ca` with `Ready=True`, all with the ownership labels and no owner
   reference;
+- the Placement namespace has a long name in every run, so the DNS name of its
+  MariaDB exceeds the common name cert-manager accepts. The MariaDB gets `Ready` with
+  the Certificate `openstack-db-server-cert` that the c5c3-operator requested;
 - a `KeystoneService` placed in the `Managed` Keystone namespace is admitted
   without an allowlist entry and parks at
   `AccountReady=False/WaitingForAdminCredential`, since the suite never seeds
@@ -1540,8 +1553,8 @@ itself, as the foreign-namespace suite does, and runs eleven steps:
    with it.
 7. **Database**: `workflow-db` with `deletionPolicy: Retain` reads
    `Ready=True` within 10 min with `DatabaseReady=True/DatabaseProvisioned` and
-   `DeliveryReady=True/Delivered`, `status.databaseName` `workflow_db`, the five
-   keys in `status.secretKeys`, a `status.roleName` matching
+   `DeliveryReady=True/Delivered`, `status.databaseName` `workflow_db`, the six
+   keys in `status.secretKeys`, a `ca.crt` equal to the CA bundle of the MariaDB, a `status.roleName` matching
    `^order\.<namespace>\.workflow-db-[0-9a-f]{8}-database$`, and the host
    `openstack-db.<namespace>.svc` on port 3306. One labelled Database CR with
    `spec.name` `workflow_db` and `cleanupPolicy` `Skip`, one labelled
@@ -1551,12 +1564,15 @@ itself, as the foreign-namespace suite does, and runs eleven steps:
    `order-db-creds` logged in as `order-db` reads the order's creds path and is
    denied with `permission denied` on `order.<namespace>-b.probe` and
    `order.kube-system.probe`; the operator's ServiceAccount logged in as
-   `c5c3-operator` reads the order role and is denied on
-   `database/mariadb/config/keystone-<namespace>` and on the built-in role
-   `keystone-<namespace>`. Both tokens are revoked afterwards. The owner's
+   `c5c3-operator` reads the order role and the connection
+   `database/mariadb/config/keystone-<namespace>`, whose `tls_ca` is the same CA
+   bundle. It is denied a write of `allowed_roles` on that connection, its
+   deletion, and the built-in role `keystone-<namespace>`. Both tokens are revoked
+   afterwards. The owner's
    namespace holds no store, certificate or ESO object and no ServiceAccount
    besides `default`, and the delivered Secret is owned by the order and
-   carries a `v-` username. A Job there creates a table in `workflow_db`,
+   carries a `v-` username. A Job there connects with the delivered `ca.crt`,
+   which verifies the server and its name, creates a table in `workflow_db`,
    writes and reads a row, and cannot reach the `keystone` schema. A patched
    and a deleted Secret come back within 120 s, and a `force-sync` annotation on
    the ExternalSecret delivers a new username within 5 min, moves
@@ -1668,15 +1684,23 @@ namespace, with the presence guard, the seeding and the waits of
    `REQUESTS_CA_BUNDLE` to `/etc/c5c3/trust/ca-bundle.crt`.
 3. The bundle in the Keystone pod holds at least 50 certificates and the one
    anchor that the status lists.
-4. An HTTPS endpoint whose certificate the internal CA signed answers `urllib`,
+4. `DatabaseTLSReady` is `True` with reason `Enforced`. `spec.tls` of the owned
+   MariaDB `openstack-db` names the internal CA for its certificates, the Secret
+   `openstack-db-ca-trust` for its CA certificates, and `required: true`. Keystone
+   reports `verify-full` with a client certificate. A connection from the Keystone
+   pod verifies the server against `controlplane-trust-bundle` alone, and the
+   issuer of the certificate is the internal CA. A login without TLS fails with
+   `ERROR 3159 (08004): Connections using insecure transport are prohibited while --require_secure_transport=ON.`
+5. An HTTPS endpoint whose certificate the internal CA signed answers `urllib`,
    `requests` and `keystoneauth1` with 200.
-5. An endpoint of a CA that is not in the bundle is refused by the three
+6. An endpoint of a CA that is not in the bundle is refused by the three
    clients with `unable to get local issuer certificate`. After a patch adds
    that CA to `additionalTrustBundleSecretRefs`, the same endpoint answers 200.
-6. A patch sets `issuerRef` to a ClusterIssuer. The status lists two anchors, of
+7. A patch sets `issuerRef` to a ClusterIssuer. The status lists two anchors, of
    which only the internal CA has `retiresAt`, and an endpoint of each of the
-   two CAs answers 200.
-7. A patch sets `issuerRef` to a ClusterIssuer that does not exist.
+   two CAs answers 200. The MariaDB goes back to the phase `TrustRollout`: its
+   trust Secret holds both CAs, and it keeps the certificate of the internal CA.
+8. A patch sets `issuerRef` to a ClusterIssuer that does not exist.
    `CertificateAuthorityReady` turns `False` with reason `IssuerNotFound`. After
    30 s the bundle and the pod template of the Deployment are unchanged, and the
    endpoint of the named issuer still answers 200.

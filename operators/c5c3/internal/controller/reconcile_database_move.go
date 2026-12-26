@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -46,6 +47,19 @@ const (
 // databaseMoveChannel is the connection name of the replication channel of a
 // Replication move on the target.
 const databaseMoveChannel = "keystone-move"
+
+// The move Jobs mount the CA bundle of the target MariaDB, and the TLS files
+// source.tls names, below these paths.
+const (
+	databaseMoveTargetTLSVolume    = "target-db-tls"
+	databaseMoveTargetTLSMountPath = "/etc/c5c3/target-db-tls/"
+	databaseMoveSourceTLSVolume    = "source-db-tls"
+	databaseMoveSourceTLSMountPath = "/etc/c5c3/source-db-tls/"
+)
+
+// databaseMoveSourceTLSPath is the field a message names a TLS Secret of the
+// source by.
+const databaseMoveSourceTLSPath = "services.keystone.adoption.databaseMove.source.tls"
 
 // databaseMoveSteps lists every step in the order a move runs them.
 var databaseMoveSteps = []string{
@@ -109,35 +123,64 @@ func databaseMoveSourceNodes(src *c5c3v1alpha1.KeystoneDatabaseMoveSourceSpec) s
 	return strings.Join(src.Nodes, ",")
 }
 
-// databaseMoveInputs is everything a move Job is built from: the move block,
-// the database name, the target MariaDB, its image and the Secret key of its
-// root password, and the base of every rerun key.
+// databaseMoveInputs is everything a move Job is built from: the move block and
+// the TLS material it names, the database name, the target MariaDB with its CA
+// bundle, its image and the Secret key of its root password, and the base of
+// every rerun key.
 type databaseMoveInputs struct {
 	move           *c5c3v1alpha1.KeystoneDatabaseMoveSpec
+	sourceTLS      *commonv1.DatabaseTLSStatus
 	database       string
 	target         string
+	targetTLS      *commonv1.DatabaseTLSStatus
+	targetSteady   bool
 	targetReplicas int32
 	image          string
 	pullPolicy     corev1.PullPolicy
 	rootSecret     string
 	rootKey        string
 	baseKey        string
+	// targetReadySince is when the Ready condition of the target last changed, which a
+	// restart of its pods brings about. It is empty without that condition.
+	targetReadySince string
 }
 
 // databaseMoveTargetInputs returns the inputs a move Job takes from the target
-// MariaDB mdb: its name, replica count, image and pull policy, and the Secret
-// key of its root password, spec.rootPasswordSecretKeyRef or, where that is
-// unset, the mariadb-operator's default <name>-root, key password.
+// MariaDB mdb: its name, the CA bundle the mariadb-operator keeps beside one that
+// serves TLS, whether it is steady and since when it is Ready, its replica count, image
+// and pull policy, and the Secret key of its root password,
+// spec.rootPasswordSecretKeyRef or, where that is unset, the mariadb-operator's default
+// <name>-root, key password.
 func databaseMoveTargetInputs(mdb *mariadbv1alpha1.MariaDB) *databaseMoveInputs {
 	root, def := mdb.Spec.RootPasswordSecretKeyRef, mdb.RootPasswordSecretKeyRef()
-	return &databaseMoveInputs{
+	tls := &commonv1.DatabaseTLSStatus{Mode: commonv1.DisabledDatabaseTLSMode}
+	if mariaDBServesTLS(mdb) {
+		tls = &commonv1.DatabaseTLSStatus{
+			Mode:               commonv1.DerivedDatabaseTLSMode,
+			CABundleSecretName: mdb.TLSCABundleSecretKeyRef().Name,
+		}
+	}
+	in := &databaseMoveInputs{
 		target:         mdb.Name,
+		targetTLS:      tls,
+		targetSteady:   mariaDBSteady(mdb),
 		targetReplicas: max(mdb.Spec.Replicas, 1),
 		image:          mdb.Spec.Image,
 		pullPolicy:     cmp.Or(mdb.Spec.ImagePullPolicy, corev1.PullIfNotPresent),
 		rootSecret:     cmp.Or(root.Name, def.Name),
 		rootKey:        cmp.Or(root.Key, def.Key),
 	}
+	if ready := conditions.GetCondition(mdb.Status.Conditions, mariadbv1alpha1.ConditionTypeReady); ready != nil {
+		in.targetReadySince = ready.LastTransitionTime.UTC().Format(time.RFC3339)
+	}
+	return in
+}
+
+// missingTargetCA says why no Job can verify the target MariaDB yet, and nothing
+// once its CA bundle is there or when it serves no TLS.
+func (in *databaseMoveInputs) missingTargetCA(ctx context.Context, site adoptionSite) (string, error) {
+	_, missing, err := databaseTLSSecretVersions(ctx, site, "the CA bundle of the target MariaDB "+in.target, in.targetTLS)
+	return missing, err
 }
 
 // key returns the rerun key of step: a digest over the base key, the step and
@@ -168,8 +211,9 @@ func (in *databaseMoveInputs) key(step string, parts ...string) string {
 //     the latch; a failed catchup stays while a freeze is recorded, until the
 //     unfreeze saw it. At Proceed, the reason CutoverFailed or a failed
 //     cutover Job holds the move in the latch.
-//   - Otherwise it reads both source Secrets and the target MariaDB and runs the
-//     Jobs of the hold, the cutover or, after a failed cutover, the latch.
+//   - Otherwise it reads the source Secrets, the target MariaDB and its CA bundle
+//     and runs the Jobs of the hold, the cutover or, after a failed cutover, the
+//     latch.
 func (r *ControlPlaneReconciler) reconcileDatabaseMove(ctx context.Context, cp *c5c3v1alpha1.ControlPlane) (ctrl.Result, error) {
 	move := cp.KeystoneDatabaseMove()
 	st := cp.KeystoneDatabaseMoveStatus()
@@ -290,17 +334,19 @@ func databaseMoveCompletedMessage(cp *c5c3v1alpha1.ControlPlane, st *c5c3v1alpha
 
 // databaseMoveFinding is a condition that holds the move before any Job: a
 // source Secret that is missing or incomplete, or a target MariaDB that has no
-// image yet.
+// image or no CA bundle yet.
 type databaseMoveFinding struct {
 	reason  string
 	message string
 }
 
-// databaseMoveInputsFor reads both source Secrets and the target MariaDB at site
-// and returns the inputs of the move Jobs. A missing Secret, a Secret without a
-// usable username or password, and a target without spec.image are returned
-// as a finding; any other read failure is returned as an error and leaves the
-// condition as it was.
+// databaseMoveInputsFor reads the source Secrets, the target MariaDB and its CA
+// bundle at site and returns the inputs of the move Jobs. A missing Secret, a
+// Secret without a key the Jobs read, and a target without spec.image are
+// returned as a finding; any other read failure is returned as an error and
+// leaves the condition as it was. The CA bundle of the target is no part of the
+// rerun keys: the mariadb-operator rewrites it on its own, and a freeze or a
+// copy that runs would start over.
 func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 	site adoptionSite, move *c5c3v1alpha1.KeystoneDatabaseMoveSpec, target string,
 ) (*databaseMoveInputs, *databaseMoveFinding, error) {
@@ -334,8 +380,17 @@ func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *
 		versions = append(versions, ref.name, s.ResourceVersion)
 	}
 
+	sourceTLS := database.DeclaredTLS(&commonv1.DatabaseSpec{TLS: move.Source.TLS})
+	tlsVersions, missing, err := databaseTLSSecretVersions(ctx, site, databaseMoveSourceTLSPath, sourceTLS)
+	if err != nil {
+		return nil, nil, err
+	}
+	if missing != "" {
+		return nil, waitingForDatabaseMoveCA(missing), nil
+	}
+
 	mdb := &mariadbv1alpha1.MariaDB{}
-	err := site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: target}, mdb)
+	err = site.client.Get(ctx, client.ObjectKey{Namespace: site.namespace, Name: target}, mdb)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil, &databaseMoveFinding{
@@ -353,7 +408,23 @@ func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *
 	}
 
 	in := databaseMoveTargetInputs(mdb)
+	if st := cp.KeystoneDatabaseMoveStatus(); !in.targetTLS.IsEnabled() && !databaseTLSDisabled(&cp.Spec.Infrastructure.Database) &&
+		(st == nil || st.SourceFrozenAt == nil) {
+		// A source that is frozen already needs its Jobs, so they run in clear text.
+		return nil, &databaseMoveFinding{
+			reason: c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase,
+			message: fmt.Sprintf("the target MariaDB %s/%s%s serves no TLS; set its spec.tls.enabled to true, or tls.mode of "+
+				"spec.infrastructure.database to %s for a move in clear text",
+				site.namespace, target, site.onCluster(), commonv1.DisabledDatabaseTLSMode),
+		}, nil
+	}
+	if missing, err := in.missingTargetCA(ctx, site); err != nil {
+		return nil, nil, err
+	} else if missing != "" {
+		return nil, waitingForDatabaseMoveCA(missing), nil
+	}
 	in.move = move
+	in.sourceTLS = sourceTLS
 	in.database = cp.Spec.Infrastructure.Database.Database
 	parts := []string{
 		string(move.Method),
@@ -363,8 +434,73 @@ func (r *ControlPlaneReconciler) databaseMoveInputsFor(ctx context.Context, cp *
 	}
 	parts = append(parts, versions...)
 	parts = append(parts, target, in.image)
+	parts = append(parts, tlsVersions...)
 	in.baseKey = checkInputsDigest(parts...)
 	return in, nil, nil
+}
+
+// waitingForDatabaseMoveCA holds the move while missing names a TLS Secret its Jobs
+// could not mount.
+func waitingForDatabaseMoveCA(missing string) *databaseMoveFinding {
+	return &databaseMoveFinding{
+		reason:  c5c3v1alpha1.DatabaseMoveReasonWaitingForCABundle,
+		message: missing + "; no Job of the move runs until it is there",
+	}
+}
+
+// databaseMoveSourceCAs returns the CA certificates of the source of a declared move
+// into the instance, read through c. The replication channel verifies the source
+// with them. It is empty for every other instance, for a source without TLS, and
+// while the Secret is missing, which reconcileDatabaseMove reports.
+func databaseMoveSourceCAs(
+	ctx context.Context, c client.Reader, cp *c5c3v1alpha1.ControlPlane, instance types.NamespacedName,
+) (databaseTrustAnchors, error) {
+	move, infra := cp.KeystoneDatabaseMove(), cp.Spec.Infrastructure
+	if move == nil || !move.Source.TLS.IsEnabled() || infra == nil || infra.Database.ClusterRef == nil ||
+		instance != (types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: infra.Database.ClusterRef.Name}) {
+		return nil, nil
+	}
+	key := client.ObjectKey{Namespace: instance.Namespace, Name: move.Source.TLS.CABundleSecretName()}
+	bundle, err := readSecretKey(ctx, c, key, database.TLSCAFileName)
+	if err != nil {
+		return nil, err
+	}
+	certs, _ := decodeCertificates(bundle)
+	return certs, nil
+}
+
+// untrustedSourceMessage says why the replication channel could not verify the source
+// yet: the CA bundle the target MariaDB mounts lacks a CA certificate of the source, or
+// the target serves no TLS and mounts none. It is empty for a source without TLS.
+func (in *databaseMoveInputs) untrustedSourceMessage(
+	ctx context.Context, site adoptionSite, cp *c5c3v1alpha1.ControlPlane, now time.Time,
+) (string, error) {
+	if !in.sourceTLS.IsEnabled() {
+		return "", nil
+	}
+	if !in.targetTLS.IsEnabled() {
+		return fmt.Sprintf("the target MariaDB %s/%s%s serves no TLS, so its pods mount no CA to verify the source with; "+
+			"set its spec.tls.enabled to true", site.namespace, in.target, site.onCluster()), nil
+	}
+	source, err := databaseMoveSourceCAs(ctx, site.client, cp,
+		types.NamespacedName{Namespace: site.namespace, Name: in.target})
+	if err != nil {
+		return "", err
+	}
+	if len(source) == 0 {
+		return fmt.Sprintf("Secret %s/%s%s (%s) holds no PEM certificate in the key %q", site.namespace,
+			in.sourceTLS.CABundleSecretName, site.onCluster(), databaseMoveSourceTLSPath, database.TLSCAFileName), nil
+	}
+	bundle, err := readSecretKey(ctx, site.client,
+		client.ObjectKey{Namespace: site.namespace, Name: in.targetTLS.CABundleSecretName}, database.TLSCAFileName)
+	if err != nil {
+		return "", err
+	}
+	if source.missingIn(bundle, now) > 0 {
+		return fmt.Sprintf("the CA bundle %s/%s%s of the target MariaDB does not hold the CA of the source yet",
+			site.namespace, in.targetTLS.CABundleSecretName, site.onCluster()), nil
+	}
+	return "", nil
 }
 
 // reconcileDatabaseMoveHold runs the move while cutover is Hold. A source the
@@ -435,8 +571,9 @@ const databaseMoveMaxChannelLagSeconds = 30
 
 // prepareDatabaseMove runs the steps both cutover settings share before the
 // freeze: the prerequisites check, and for Replication the seed while
-// seededAt is unset. done is true once both passed; otherwise the condition
-// is set and the result is the one to return.
+// seededAt is unset, which waits until the target trusts the CA of the source.
+// done is true once both passed; otherwise the condition is set and the result
+// is the one to return.
 func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 	site adoptionSite, st *c5c3v1alpha1.KeystoneDatabaseMoveStatus, in *databaseMoveInputs,
 ) (ctrl.Result, bool, error) {
@@ -460,6 +597,16 @@ func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5
 		return ctrl.Result{}, true, nil
 	}
 
+	untrusted, err := in.untrustedSourceMessage(ctx, site, cp, r.databaseMoveNow().Time)
+	if err != nil {
+		return ctrl.Result{}, false, err
+	}
+	if untrusted != "" {
+		setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonWaitingForCABundle,
+			untrusted+"; the seed starts once the replication channel can verify the source")
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, false, nil
+	}
+
 	j = r.databaseMoveJob(cp, in, databaseMoveStepSeed)
 	outcome, err = r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepSeed), databaseMoveRetryDelay)
 	if err != nil {
@@ -481,7 +628,8 @@ func (r *ControlPlaneReconciler) prepareDatabaseMove(ctx context.Context, cp *c5
 
 // reconcileDatabaseMoveCutover runs the cutover once cutover is Proceed. The
 // prerequisites (and for Replication the seed and a channel check of this
-// generation) pass first. The pass that would freeze records sourceFrozenAt
+// generation) pass first, and no change of its TLS settings may restart the target
+// (databaseMoveTargetRestarts). The pass that would freeze records sourceFrozenAt
 // and creates no Job, so the record of a freeze always precedes the freeze.
 // Then the freeze runs, and for Replication the catch-up, for DumpRestore the
 // copy. Their success records switchedAt; a failure enters the latch. A freeze
@@ -496,10 +644,22 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 		if res, done, err := r.prepareDatabaseMove(ctx, cp, site, st, in); err != nil || !done {
 			return res, err
 		}
+		tls := recordedDatabaseTLS(cp, &databaseInstance{
+			NamespacedName: types.NamespacedName{Namespace: site.namespace, Name: in.target},
+		})
+		if restarts := databaseMoveTargetRestarts(in, tls.Phase); restarts != "" {
+			setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase,
+				restarts+"; the source is not frozen before that ends")
+			return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+		}
 		if replication {
+			// A restart of the target loses the filter of the channel, which the check
+			// sets again. So a check from before a change of the TLS phase, or from
+			// before the target last became Ready, does not count.
 			j := r.databaseMoveJob(cp, in, databaseMoveStepChannelCheck)
 			outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j,
-				in.key(databaseMoveStepChannelCheck, "cutover", strconv.FormatInt(cp.Generation, 10)), databaseMoveRetryDelay)
+				in.key(databaseMoveStepChannelCheck, "cutover", strconv.FormatInt(cp.Generation, 10),
+					string(tls.Phase), tls.Since.UTC().Format(time.RFC3339), in.targetReadySince), databaseMoveRetryDelay)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -581,6 +741,19 @@ func (r *ControlPlaneReconciler) reconcileDatabaseMoveCutover(ctx context.Contex
 		fmt.Sprintf("The source is frozen and MariaDB %s holds database %s; the Keystone %s switches to "+
 			"spec.database.clusterRef", in.target, in.database, keystoneName(cp)))
 	return ctrl.Result{RequeueAfter: adoptionPollInterval}, nil
+}
+
+// databaseMoveTargetRestarts says why the pods of the target may restart, and nothing
+// when they stay up. phase is the recorded phase of the target in status.databaseTLS. A
+// restart would fail the catch-up, which runs once.
+func databaseMoveTargetRestarts(in *databaseMoveInputs, phase c5c3v1alpha1.DatabaseTLSPhase) string {
+	switch {
+	case isDatabaseRollout(phase):
+		return fmt.Sprintf("the pods of MariaDB %s restart for phase %s of status.databaseTLS", in.target, phase)
+	case !in.targetSteady:
+		return fmt.Sprintf("MariaDB %s is not Ready, or an update of its pods runs", in.target)
+	}
+	return ""
 }
 
 // enterDatabaseMoveLatch reports False/CutoverFailed after a cutover Job
@@ -949,6 +1122,13 @@ func (r *ControlPlaneReconciler) removeDatabaseMoveChannel(ctx context.Context, 
 	if cleared, err := r.databaseMoveRemovalRan(ctx, cp, site, j); err != nil || cleared {
 		return ctrl.Result{}, cleared, err
 	}
+	if missing, err := in.missingTargetCA(ctx, site); err != nil {
+		return ctrl.Result{}, false, err
+	} else if missing != "" {
+		setDatabaseMoveCondition(cp, metav1.ConditionFalse, c5c3v1alpha1.DatabaseMoveReasonRemovingReplication,
+			fmt.Sprintf("%s; Job %s waits for it to remove the channel %s", missing, j.Name, databaseMoveChannel))
+		return ctrl.Result{RequeueAfter: adoptionPollInterval}, false, nil
+	}
 	outcome, err := r.runAdoptionCheckJob(ctx, cp, site, j, in.key(databaseMoveStepChannelRemove), databaseMoveRetryDelay)
 	if err != nil {
 		return ctrl.Result{}, false, err
@@ -1031,9 +1211,23 @@ const (
 // Jobs carry a deadline: databaseMoveCutoverDeadlineSeconds for freeze,
 // databaseMoveCopyDeadlineSeconds for catchup and the seed of DumpRestore.
 // Every step's script opens a MariaDB connection, so every pod carries the
-// keepalive sysctls of a pod with a database connection.
+// keepalive sysctls of a pod with a database connection and, for each side with
+// TLS, the files that verify it.
 func (r *ControlPlaneReconciler) databaseMoveJob(cp *c5c3v1alpha1.ControlPlane, in *databaseMoveInputs, step string) *batchv1.Job {
 	script, env := databaseMoveScriptAndEnv(cp, in, step)
+	if in.targetTLS.IsEnabled() {
+		env = append(env, corev1.EnvVar{
+			Name: "TARGET_CA", Value: database.TLSFilePaths(databaseMoveTargetTLSMountPath, in.targetTLS).CA,
+		})
+	}
+	if in.sourceTLS.IsEnabled() {
+		files := database.TLSFilePaths(databaseMoveSourceTLSMountPath, in.sourceTLS)
+		env = append(env, corev1.EnvVar{Name: "SOURCE_CA", Value: files.CA})
+		if files.Cert != "" {
+			env = append(env, corev1.EnvVar{Name: "SOURCE_CERT", Value: files.Cert},
+				corev1.EnvVar{Name: "SOURCE_KEY", Value: files.Key})
+		}
+	}
 	backoff := attachCheckBackoffLimit
 	if step == databaseMoveStepFreeze || step == databaseMoveStepCatchup {
 		backoff = 0
@@ -1047,7 +1241,10 @@ func (r *ControlPlaneReconciler) databaseMoveJob(cp *c5c3v1alpha1.ControlPlane, 
 		step == databaseMoveStepSeed && in.move.Method == c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore:
 		j.Spec.ActiveDeadlineSeconds = ptr.To(databaseMoveCopyDeadlineSeconds)
 	}
-	database.ApplyKeepaliveSysctls(&j.Spec.Template.Spec)
+	pod := &j.Spec.Template.Spec
+	mountDatabaseTLS(pod, databaseMoveTargetTLSVolume, databaseMoveTargetTLSMountPath, in.targetTLS)
+	mountDatabaseTLS(pod, databaseMoveSourceTLSVolume, databaseMoveSourceTLSMountPath, in.sourceTLS)
+	database.ApplyKeepaliveSysctls(pod)
 	return j
 }
 
@@ -1114,13 +1311,29 @@ func secretKeyEnv(name, secret, key string) corev1.EnvVar {
 // databaseMoveScriptPrelude is shared by every script of a move. Passwords
 // reach the clients only as MYSQL_PWD in the environment of one command, or
 // inside SQL piped from printf, a builtin; no argument and no printed line
-// carries one. Every client that talks to the source passes --skip-ssl: a
-// client of MariaDB 11.4 or later fails against a source without TLS
-// otherwise. The target is reached as root on its pod 0 through the
-// <name>-internal Service.
+// carries one. The target is reached as root on its pod 0 through the
+// <name>-internal Service, whose names its certificate carries.
+//
+// Every client verifies the server it talks to, chain and host name, against
+// TARGET_CA or SOURCE_CA. The client knows no check of the chain alone, so every
+// mode of source.tls gets the full one. A client of a side without that variable
+// passes --skip-ssl: one of MariaDB 11.4 or later fails against a server without
+// TLS otherwise.
 const databaseMoveScriptPrelude = `set -euo pipefail
 channel=` + databaseMoveChannel + `
 bt='` + "`" + `'
+
+tgt_tls=(--skip-ssl)
+if [ -n "${TARGET_CA:-}" ]; then
+  tgt_tls=("--ssl-ca=$TARGET_CA" --ssl-verify-server-cert)
+fi
+src_tls=(--skip-ssl)
+if [ -n "${SOURCE_CA:-}" ]; then
+  src_tls=("--ssl-ca=$SOURCE_CA" --ssl-verify-server-cert)
+  if [ -n "${SOURCE_CERT:-}" ]; then
+    src_tls+=("--ssl-cert=$SOURCE_CERT" "--ssl-key=$SOURCE_KEY")
+  fi
+fi
 
 # sql_str prints $1 as an SQL string literal: backslashes and single quotes
 # are doubled. The value reaches sed on stdin, never as an argument.
@@ -1136,7 +1349,7 @@ sql_id() {
 # src_sql NODE SQL runs SQL as the admin account on the source node NODE
 # (host:port) and prints the rows tab-separated.
 src_sql() {
-  MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb --skip-ssl -h "${1%:*}" -P "${1##*:}" \
+  MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb "${src_tls[@]}" -h "${1%:*}" -P "${1##*:}" \
     -u "$SOURCE_ADMIN_USER" -N -B -e "$2"
 }
 
@@ -1166,30 +1379,27 @@ need_source_position() {
 
 # ks_sql SQL runs SQL as the Keystone account on the source address.
 ks_sql() {
-  MYSQL_PWD=$KEYSTONE_DB_PASSWORD mariadb --skip-ssl -h "$SOURCE_HOST" -P "$SOURCE_PORT" \
+  MYSQL_PWD=$KEYSTONE_DB_PASSWORD mariadb "${src_tls[@]}" -h "$SOURCE_HOST" -P "$SOURCE_PORT" \
     -u "$KEYSTONE_DB_USER" -N -B -e "$1"
 }
 
 # src_dump ARGS... runs mariadb-dump as the admin account on the source address.
 src_dump() {
-  MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb-dump --skip-ssl -h "$SOURCE_HOST" -P "$SOURCE_PORT" \
+  MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb-dump "${src_tls[@]}" -h "$SOURCE_HOST" -P "$SOURCE_PORT" \
     -u "$SOURCE_ADMIN_USER" "$@"
 }
 
 # tgt_sql HOST ARGS... runs the SQL of ARGS (-e SQL) or of stdin as root on
-# the target pod HOST and prints the rows tab-separated. The target speaks
-# TLS. A client that reads its password from MYSQL_PWD cannot verify the
-# certificate by the password's fingerprint and turns the verification off
-# with a warning; --skip-ssl-verify-server-cert says so up front.
+# the target pod HOST and prints the rows tab-separated.
 tgt_sql() {
   local host=$1
   shift
-  MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb --skip-ssl-verify-server-cert -h "$host" -P 3306 -u root -N -B "$@"
+  MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb "${tgt_tls[@]}" -h "$host" -P 3306 -u root -N -B "$@"
 }
 
 # tgt_dump ARGS... runs mariadb-dump as root on TARGET_HOST.
 tgt_dump() {
-  MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb-dump --skip-ssl-verify-server-cert -h "$TARGET_HOST" -P 3306 -u root "$@"
+  MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb-dump "${tgt_tls[@]}" -h "$TARGET_HOST" -P 3306 -u root "$@"
 }
 
 # channel_status FIELD... prints the value of each FIELD of the channel on
@@ -1197,7 +1407,7 @@ tgt_dump() {
 # fails, with a FAIL: line on stderr, when TARGET_HOST cannot be read.
 channel_status() {
   local out
-  if ! out=$(MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb --skip-ssl-verify-server-cert -h "$TARGET_HOST" -P 3306 -u root -B \
+  if ! out=$(MYSQL_PWD=$TARGET_ROOT_PASSWORD mariadb "${tgt_tls[@]}" -h "$TARGET_HOST" -P 3306 -u root -B \
     -e 'SHOW ALL SLAVES STATUS'); then
     echo "FAIL: cannot read the channels of $TARGET_HOST" >&2
     return 1
@@ -1431,7 +1641,10 @@ echo "the prerequisites check passed on $SOURCE_NODES"
 // target. It removes a channel left on the target and drops the target
 // database, so a second run starts over. For Replication the dump carries the
 // GTID position, its CHANGE MASTER line is dropped, and the channel starts
-// from that position with master_ssl=0, restricted to the database.
+// from that position, restricted to the database. With SOURCE_CA it verifies the
+// source against the CA bundle the mariadb-operator mounts into the target pod,
+// which holds the CA of the source too, and without it it runs with master_ssl=0.
+// It presents no client certificate.
 const databaseMoveSeedScript = `
 if [ "$MOVE_METHOD" = Replication ]; then
   check_target_options
@@ -1445,9 +1658,13 @@ fi
 src_dump "${args[@]}" --databases "$SOURCE_DATABASE" | sed '/^CHANGE MASTER TO /d' | tgt_sql "$TARGET_HOST"
 echo "copied database $SOURCE_DATABASE into $TARGET_HOST"
 if [ "$MOVE_METHOD" = Replication ]; then
-  printf "CHANGE MASTER '%s' TO master_host=%s, master_port=%s, master_user=%s, master_password=%s, master_use_gtid=slave_pos, master_ssl=0;\nSET GLOBAL %s.replicate_do_db=%s;\nSTART SLAVE '%s';\n" \
+  master_tls=master_ssl=0
+  if [ -n "${SOURCE_CA:-}" ]; then
+    master_tls="master_ssl=1, master_ssl_ca='/etc/pki/ca.crt', master_ssl_verify_server_cert=1"
+  fi
+  printf "CHANGE MASTER '%s' TO master_host=%s, master_port=%s, master_user=%s, master_password=%s, master_use_gtid=slave_pos, %s;\nSET GLOBAL %s.replicate_do_db=%s;\nSTART SLAVE '%s';\n" \
     "$channel" "$(sql_str "$SOURCE_HOST")" "$SOURCE_PORT" "$(sql_str "$SOURCE_ADMIN_USER")" \
-    "$(sql_str "$SOURCE_ADMIN_PASSWORD")" "$(sql_id "$channel")" "$(sql_str "$SOURCE_DATABASE")" "$channel" |
+    "$(sql_str "$SOURCE_ADMIN_PASSWORD")" "$master_tls" "$(sql_id "$channel")" "$(sql_str "$SOURCE_DATABASE")" "$channel" |
     tgt_sql "$TARGET_HOST"
   echo "started the channel $channel on $TARGET_HOST"
 fi
@@ -1556,7 +1773,7 @@ end_session() {
   local idle ended
   idle="(SELECT COUNT(*) FROM information_schema.INNODB_TRX t WHERE t.trx_mysql_thread_id = $2) = 0"
   idle="$idle AND (SELECT COUNT(*) FROM information_schema.PROCESSLIST p WHERE p.ID = $2 AND p.COMMAND = 'Sleep' AND p.TIME_MS >= 200) = 1"
-  ended=$(MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb --skip-ssl -h "${1%:*}" -P "${1##*:}" \
+  ended=$(MYSQL_PWD=$SOURCE_ADMIN_PASSWORD mariadb "${src_tls[@]}" -h "${1%:*}" -P "${1##*:}" \
     -u "$SOURCE_ADMIN_USER" -N -B --delimiter=// \
     -e "BEGIN NOT ATOMIC DECLARE EXIT HANDLER FOR 1094 BEGIN END; IF $3 = 1 OR ($idle) THEN KILL CONNECTION $2; SELECT $2; END IF; END//")
   if [ -n "$ended" ]; then

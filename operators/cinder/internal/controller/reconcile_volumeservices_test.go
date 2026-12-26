@@ -687,7 +687,7 @@ func TestReconcileVolumeServices_DetachJobFailed(t *testing.T) {
 
 // TestBuildServiceRemoveJob_MountsTheDatabaseTLSKeypair covers the optional
 // projection: the Job talks to the same database the volume service does, so
-// without the keypair the DSN's ssl_* paths name files that are not there.
+// without the files the DSN's ssl_* paths name files that are not there.
 func TestBuildServiceRemoveJob_MountsTheDatabaseTLSKeypair(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := workloadCinder()
@@ -697,9 +697,10 @@ func TestBuildServiceRemoveJob_MountsTheDatabaseTLSKeypair(t *testing.T) {
 
 	cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
+	cinder.Status.DatabaseTLS = database.DeclaredTLS(&cinder.Spec.Database)
 	withTLS := buildServiceRemoveJob(cinder, "nfs", workloadArtifacts())
 	g.Expect(withTLS.Spec.Template.Spec.Volumes).To(HaveLen(2))
 	g.Expect(withTLS.Spec.Template.Spec.Volumes[1].Name).To(Equal(dbTLSVolumeName))
@@ -734,16 +735,17 @@ func TestBuildServiceRemoveJob_MountsTheBrokerCA(t *testing.T) {
 // TestBuildServiceRemoveJob_SetsTheKeepaliveSysctls covers the dead-peer bound:
 // the Job keeps its backend's finalizer until cinder-manage returns, so a read
 // on a connection whose database peer vanished has to fail after 120 s, with
-// and without the database TLS keypair, instead of after the kernel's 7875 s.
+// and without the database TLS files, instead of after the kernel's 7875 s.
 // The sysctls sit beside the fsGroup the shared builder sets.
 func TestBuildServiceRemoveJob_SetsTheKeepaliveSysctls(t *testing.T) {
 	cinder := workloadCinder()
 	withTLS := workloadCinder()
 	withTLS.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
+	withTLS.Status.DatabaseTLS = database.DeclaredTLS(&withTLS.Spec.Database)
 
 	for _, tc := range []struct {
 		name   string

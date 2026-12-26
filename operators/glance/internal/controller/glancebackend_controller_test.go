@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"testing"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	. "github.com/onsi/gomega"
@@ -55,6 +56,7 @@ func testScheme() *runtime.Scheme {
 	// steps exercise.
 	_ = gatewayv1.Install(s)
 	_ = mariadbv1alpha1.AddToScheme(s)
+	_ = certmanagerv1.AddToScheme(s)
 	_ = vpav1.AddToScheme(s)
 	return s
 }
@@ -156,6 +158,7 @@ func testGlance() *glancev1alpha1.Glance {
 			KeystoneEndpoint: "http://keystone.default.svc:5000",
 			ServiceUser:      glancev1alpha1.ServiceUserSpec{SecretRef: commonv1.SecretRefSpec{Name: "glance-service-user"}},
 		},
+		Status: glancev1alpha1.GlanceStatus{DatabaseTLS: &commonv1.DatabaseTLSStatus{Mode: "disabled"}},
 	}
 }
 

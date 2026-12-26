@@ -392,7 +392,7 @@ func TestBuildPlacementDeployment_ConfigVolume(t *testing.T) {
 }
 
 // TestBuildPlacementDeployment_DBTLSVolume pins that the client keypair is
-// projected only when spec.database.tls asks for it, and that it lands outside
+// projected only when status.databaseTLS asks for it, and that it lands outside
 // /etc/placement: that path is the read-only ConfigMap mount, and the runtime
 // cannot create a mountpoint directory inside a read-only tmpfs.
 func TestBuildPlacementDeployment_DBTLSVolume(t *testing.T) {
@@ -407,9 +407,10 @@ func TestBuildPlacementDeployment_DBTLSVolume(t *testing.T) {
 	placement := testPlacement()
 	placement.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "placement-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "placement-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "placement-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "placement-db-client"},
 	}
+	placement.Status.DatabaseTLS = database.DeclaredTLS(&placement.Spec.Database)
 	deploy := buildPlacementDeployment(placement, testConfigMapName, "", "", nil)
 
 	var tlsVolume *corev1.Volume

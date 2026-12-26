@@ -432,17 +432,18 @@ func TestCinderWorkloadEnv_ErrorTracking(t *testing.T) {
 }
 
 // TestCinderJobSetParams_DatabaseTLS covers the encrypted database connection:
-// the DSN names ssl_ca/ssl_cert/ssl_key paths under the mount point, so without
-// the projected keypair cinder-manage cannot open them and every migration
+// the DSN names ssl_* paths under the mount point, so without
+// the projected files cinder-manage cannot open them and every migration
 // fails.
 func TestCinderJobSetParams_DatabaseTLS(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
 	cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
+	cinder.Status.DatabaseTLS = database.DeclaredTLS(&cinder.Spec.Database)
 
 	params := cinderJobSetParams(cinder, testConfigMapName)
 
@@ -454,6 +455,7 @@ func TestCinderJobSetParams_DatabaseTLS(t *testing.T) {
 	// A disabled block projects nothing, so a Cinder that keeps the certificate
 	// references while turning verification off does not mount them.
 	cinder.Spec.Database.TLS.Mode = "disabled"
+	cinder.Status.DatabaseTLS = database.DeclaredTLS(&cinder.Spec.Database)
 	g.Expect(cinderJobSetParams(cinder, testConfigMapName).ExtraVolumes).To(BeEmpty())
 }
 

@@ -261,6 +261,20 @@ type CertificateAuthoritySpec struct {
 	AdditionalTrustBundleSecretRefs []commonv1.SecretRefSpec `json:"additionalTrustBundleSecretRefs,omitempty"`
 }
 
+// DatabaseClearTextPolicy decides when an existing managed MariaDB starts to
+// refuse clear-text connections.
+// +kubebuilder:validation:Enum=WaitForOrders;Refuse
+type DatabaseClearTextPolicy string
+
+const (
+	// DatabaseClearTextPolicyWaitForOrders keeps accepting clear text while a
+	// MariaDBDatabase order of the ControlPlane exists on the MariaDB.
+	DatabaseClearTextPolicyWaitForOrders DatabaseClearTextPolicy = "WaitForOrders"
+	// DatabaseClearTextPolicyRefuse refuses clear text with orders on the
+	// MariaDB, once the services and OpenBao connect with TLS.
+	DatabaseClearTextPolicyRefuse DatabaseClearTextPolicy = "Refuse"
+)
+
 // InfrastructureSpec declares the shared backing services for the control
 // plane. The three service fields reuse the canonical commonv1 shapes so the
 // ControlPlane and the per-service CRs validate the database, cache, and
@@ -301,6 +315,19 @@ type InfrastructureSpec struct {
 	// embedded commonv1.MessagingSpec, as for database and cache.
 	// +optional
 	Messaging *commonv1.MessagingSpec `json:"messaging,omitempty"`
+
+	// DatabaseClearText decides when a managed MariaDB that an earlier version
+	// of the operator created starts to refuse clear-text connections. The
+	// operator first moves the MariaDB to certificates of the ControlPlane's CA,
+	// then waits until every service and OpenBao connect with TLS. WaitForOrders
+	// also waits until no MariaDBDatabase order is left on the MariaDB, because
+	// the operator cannot tell whether the consumers of an order use TLS. Set
+	// Refuse once they do. A MariaDB created by this version refuses clear text
+	// from the start, whatever the value. The switch that turns encryption off is
+	// tls.mode disabled on the database block.
+	// +optional
+	// +kubebuilder:default=WaitForOrders
+	DatabaseClearText DatabaseClearTextPolicy `json:"databaseClearText,omitempty"`
 
 	// PublishedDatabaseEndpoint is the host:port a consumer on another cluster
 	// than the MariaDB's reaches the shared database at. The operator publishes
@@ -1218,6 +1245,15 @@ type KeystoneDatabaseMoveSourceSpec struct {
 	// on the cluster services.keystone places the Keystone in. Keys username
 	// and password.
 	SecretRef commonv1.SecretRefSpec `json:"secretRef"`
+
+	// TLS repeats the former spec.infrastructure.database.tls. Without it, or
+	// with mode disabled, the move Jobs connect to the source in clear text. With
+	// any other mode caBundleSecretRef is required, and the Jobs and the
+	// replication channel verify the certificate of the source, its host name
+	// included. The Jobs present the certificate of clientCertSecretRef, the
+	// channel presents none. The Secrets are read beside the one of secretRef.
+	// +optional
+	TLS *commonv1.DatabaseTLSSpec `json:"tls,omitempty"`
 
 	// AdminSecretRef names the Secret of the account that checks, freezes and
 	// unfreezes the source, beside the Secret of secretRef. Keys username and
@@ -3725,6 +3761,87 @@ type ControlPlaneStatus struct {
 	// External keystone mode.
 	// +optional
 	CertificateAuthority *CertificateAuthorityStatus `json:"certificateAuthority,omitempty"`
+
+	// DatabaseTLS reports how far each managed MariaDB of the ControlPlane has
+	// come on the way to certificates of the ControlPlane's CA and to refusing
+	// clear text, one entry per MariaDB. It is empty without a managed database.
+	// +optional
+	// +listType=map
+	// +listMapKey=namespace
+	// +listMapKey=name
+	DatabaseTLS []DatabaseInstanceTLSStatus `json:"databaseTLS,omitempty"`
+}
+
+// DatabaseTLSPhase is the step a managed MariaDB is at on the way to
+// certificates of the ControlPlane's CA and to refusing clear text.
+type DatabaseTLSPhase string
+
+const (
+	// DatabaseTLSPhaseTrustRollout adds the ControlPlane's CA to the trust
+	// bundle of the MariaDB and waits until every pod of it and every client
+	// reads the new bundle. The MariaDB keeps its certificates.
+	DatabaseTLSPhaseTrustRollout DatabaseTLSPhase = "TrustRollout"
+	// DatabaseTLSPhaseCertificateRollout moves the certificates of the MariaDB
+	// to the ControlPlane's issuer.
+	DatabaseTLSPhaseCertificateRollout DatabaseTLSPhase = "CertificateRollout"
+	// DatabaseTLSPhaseWaitingForServices waits until every service on the
+	// MariaDB is Ready and connects with TLS.
+	DatabaseTLSPhaseWaitingForServices DatabaseTLSPhase = "WaitingForServices"
+	// DatabaseTLSPhaseWaitingForEngineConnection waits until the connections of
+	// the OpenBao database engine verify the MariaDB.
+	DatabaseTLSPhaseWaitingForEngineConnection DatabaseTLSPhase = "WaitingForEngineConnection"
+	// DatabaseTLSPhaseWaitingForOrderRelease waits until no MariaDBDatabase
+	// order is left on the MariaDB or spec.infrastructure.databaseClearText is
+	// Refuse.
+	DatabaseTLSPhaseWaitingForOrderRelease DatabaseTLSPhase = "WaitingForOrderRelease"
+	// DatabaseTLSPhaseEnforcementRollout makes the MariaDB refuse clear text.
+	DatabaseTLSPhaseEnforcementRollout DatabaseTLSPhase = "EnforcementRollout"
+	// DatabaseTLSPhaseStateTransferPreparation hands the running nodes of a
+	// Galera cluster the settings of encrypted state transfers. No pod restarts.
+	DatabaseTLSPhaseStateTransferPreparation DatabaseTLSPhase = "StateTransferPreparation"
+	// DatabaseTLSPhaseStateTransferRollout encrypts the state transfers between
+	// the nodes of a Galera cluster.
+	DatabaseTLSPhaseStateTransferRollout DatabaseTLSPhase = "StateTransferRollout"
+	// DatabaseTLSPhaseEnforced reports a MariaDB with certificates of the
+	// ControlPlane's CA that refuses clear text.
+	DatabaseTLSPhaseEnforced DatabaseTLSPhase = "Enforced"
+	// DatabaseTLSPhaseDisabled reports a MariaDB that accepts clear text because
+	// its database block says tls.mode disabled.
+	DatabaseTLSPhaseDisabled DatabaseTLSPhase = "Disabled"
+	// DatabaseTLSPhaseAdopted reports a MariaDB the ControlPlane uses and does
+	// not own. The operator never writes it.
+	DatabaseTLSPhaseAdopted DatabaseTLSPhase = "Adopted"
+	// DatabaseTLSPhaseIssuerNotRoot reports a Galera cluster that keeps its
+	// certificates because the ControlPlane's issuer is an intermediate CA,
+	// whose certificates Galera does not accept.
+	DatabaseTLSPhaseIssuerNotRoot DatabaseTLSPhase = "IssuerNotRoot"
+)
+
+// DatabaseInstanceTLSStatus reports the TLS state of one managed MariaDB.
+type DatabaseInstanceTLSStatus struct {
+	// Namespace is the namespace of the MariaDB.
+	Namespace string `json:"namespace"`
+
+	// Name is the name of the MariaDB.
+	Name string `json:"name"`
+
+	// Phase is the step the MariaDB is at: TrustRollout, CertificateRollout,
+	// WaitingForServices, WaitingForEngineConnection, WaitingForOrderRelease,
+	// EnforcementRollout, StateTransferPreparation, StateTransferRollout,
+	// Enforced, Disabled, Adopted or IssuerNotRoot. Later versions may add
+	// phases.
+	Phase DatabaseTLSPhase `json:"phase"`
+
+	// Since is the time the MariaDB entered the phase. In a rollout phase it moves
+	// on while spec.updateStrategy.type Never of the MariaDB keeps the rollout
+	// from starting.
+	Since metav1.Time `json:"since"`
+
+	// TrustedSince is the time from which every pod of the MariaDB trusted the
+	// ControlPlane's CA. It is set in TrustRollout only, which ends five minutes
+	// later, when the services read the new trust bundle too.
+	// +optional
+	TrustedSince *metav1.Time `json:"trustedSince,omitempty"`
 }
 
 // CertificateAuthorityStatus reports the certificate authority of a ControlPlane.
@@ -3920,8 +4037,8 @@ type KeystoneAdoptionStatus struct {
 	Placement *KeystoneAdoptionPlacementStatus `json:"placement,omitempty"`
 
 	// AttachCheckedInputs is the digest of the inputs the last successful
-	// attach check ran with: the database spec, the resourceVersion of the
-	// database Secret, the cache servers and the Keystone image.
+	// attach check ran with: the database spec, the resourceVersions of the
+	// Secrets it names, the cache servers and the Keystone image.
 	// +optional
 	// +kubebuilder:validation:MaxLength=64
 	AttachCheckedInputs string `json:"attachCheckedInputs,omitempty"`
@@ -4104,6 +4221,7 @@ const ConditionTypeDatabaseMoveReady = "DatabaseMoveReady"
 const (
 	DatabaseMoveReasonNotMoving                    = "NotMoving"
 	DatabaseMoveReasonSourceSecretMissing          = "SourceSecretMissing"
+	DatabaseMoveReasonWaitingForCABundle           = "WaitingForCABundle"
 	DatabaseMoveReasonWaitingForTargetDatabase     = "WaitingForTargetDatabase"
 	DatabaseMoveReasonPrerequisitesCheckInProgress = "PrerequisitesCheckInProgress"
 	DatabaseMoveReasonPrerequisitesCheckFailed     = "PrerequisitesCheckFailed"

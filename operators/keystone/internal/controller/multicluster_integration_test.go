@@ -62,6 +62,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	commontestutil "github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonenvtest "github.com/c5c3/cobaltcore/internal/common/testutil/envtest"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
@@ -309,6 +310,8 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 		})).To(Succeed(), "create the MariaDB cluster CR on the target cluster")
 		g.Expect(simulators.SimulateMariaDBReady(ctx, targetClient, mariadbKey, 1)).
 			To(Succeed(), "simulate the MariaDB cluster ready")
+		g.Expect(targetClient.Create(ctx, commontestutil.DatabaseTLSCABundle(mariadbKey.Namespace, mariadbKey.Name))).
+			To(Succeed(), "create the MariaDB's CA bundle on the target cluster")
 
 		// A Service as the operator wrote it before ownership moved to the
 		// labels: claimed by a controller owner reference to a Keystone UID this
@@ -648,6 +651,8 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 		})).To(Succeed(), "create the MariaDB cluster CR on the target cluster")
 		g.Expect(simulators.SimulateMariaDBReady(ctx, targetClient, mariadbKey, 1)).
 			To(Succeed(), "simulate the MariaDB cluster ready")
+		g.Expect(targetClient.Create(ctx, commontestutil.DatabaseTLSCABundle(mariadbKey.Namespace, mariadbKey.Name))).
+			To(Succeed(), "create the MariaDB's CA bundle on the target cluster")
 
 		ks := integrationManagedKeystone(teardownKeystone, teardownNamespace)
 		ks.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: targetClusterName}
@@ -806,6 +811,8 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 		})).To(Succeed(), "create the MariaDB cluster CR on the target cluster")
 		g.Expect(simulators.SimulateMariaDBReady(ctx, targetClient, mariadbKey, 1)).
 			To(Succeed(), "simulate the MariaDB cluster ready")
+		g.Expect(targetClient.Create(ctx, commontestutil.DatabaseTLSCABundle(mariadbKey.Namespace, mariadbKey.Name))).
+			To(Succeed(), "create the MariaDB's CA bundle on the target cluster")
 
 		ks := integrationManagedKeystone(driftKeystone, driftNamespace)
 		ks.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: targetClusterName}
@@ -914,7 +921,7 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 		derived := &corev1.Secret{}
 		g.Expect(targetClient.Get(ctx, dbConnectionKey, derived)).To(Succeed(),
 			"the derived db-connection Secret should exist on the target cluster")
-		g.Expect(string(derived.Data[database.ConnectionSecretKey])).To(ContainSubstring(":secret@"),
+		g.Expect(string(derived.Data[database.ConnectionTLSSecretKey])).To(ContainSubstring(":secret@"),
 			"the DSN should carry the password the input fixture was seeded with")
 
 		input := &corev1.Secret{}
@@ -927,7 +934,7 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 		g.Eventually(func(ig Gomega) {
 			rerendered := &corev1.Secret{}
 			ig.Expect(targetClient.Get(ctx, dbConnectionKey, rerendered)).To(Succeed())
-			dsn := string(rerendered.Data[database.ConnectionSecretKey])
+			dsn := string(rerendered.Data[database.ConnectionTLSSecretKey])
 			ig.Expect(dsn).To(ContainSubstring(":" + rotatedPassword + "@"))
 			ig.Expect(dsn).NotTo(ContainSubstring(":secret@"))
 		}, eventuallyTimeout, pollInterval).Should(Succeed(),
@@ -954,6 +961,8 @@ func TestIntegration_Multicluster_KeystoneTargetCluster(t *testing.T) {
 		})).To(Succeed(), "create the MariaDB cluster CR on the target cluster")
 		g.Expect(simulators.SimulateMariaDBReady(ctx, targetClient, mariadbKey, 1)).
 			To(Succeed(), "simulate the MariaDB cluster ready")
+		g.Expect(targetClient.Create(ctx, commontestutil.DatabaseTLSCABundle(mariadbKey.Namespace, mariadbKey.Name))).
+			To(Succeed(), "create the MariaDB's CA bundle on the target cluster")
 
 		ks := integrationManagedKeystone(gatewayKeystone, gatewayNamespace)
 		ks.Spec.TargetClusterRef = &commonv1.TargetClusterRefSpec{Name: targetClusterName}

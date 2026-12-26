@@ -245,7 +245,7 @@ namespace-scoped List, mirroring the keystone operator's
 | Aspect | Value |
 | --- | --- |
 | Index key | `ControlPlaneSecretNameIndexKey = "spec.korc.adminCredential.passwordSecretRef.name"` (exported package-level constant in `operators/c5c3/internal/controller/controlplane_controller.go`) |
-| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set its `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, the error tracking DSN Secret of every deployed service outside the ControlPlane's namespace (`errorTrackingTargets` and `errorTrackingSource`; for a co-located service its own operator watches that Secret), and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, and the Secrets `spec.certificateAuthority.additionalTrustBundleSecretRefs` names, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
+| Indexed fields | `spec.korc.adminCredential.passwordSecretRef.name` (the effective admin-password Secret), the CA bundle of the Keystone endpoint K-ORC dials, while `spec.services.nova.remoteCompute` is set its `transportURLSecretRef.name` and the `endpointCABundleSecretRef.name` it may carry, the hypervisor operator's consumer Secret while `spec.services.nova.hypervisorOperator` is set, the error tracking DSN Secret of every deployed service outside the ControlPlane's namespace (`errorTrackingTargets` and `errorTrackingSource`; for a co-located service its own operator watches that Secret), and while `spec.services.keystone.adoption` is set the Secrets the adoption reads: both import Secrets, the database Secret `spec.infrastructure.database.secretRef.name` and the Secrets of the `tls` block beside it, the Secrets of `databaseMove.source.tls`, the user's admin password Secret and the operator's `{name}-keystone-admin-credentials`, and the Secrets `spec.certificateAuthority.additionalTrustBundleSecretRefs` names, deduplicated. The extractor (`controlPlaneSecretNameExtractor`) returns an empty slice when the name is unset so an unset field does not pollute the index, and returns `nil` if invoked with the wrong type rather than panicking. |
 | Registration site | `SetupWithManager` → `registerControlPlaneSecretNameIndex(ctx, local.GetFieldIndexer())`, invoked **before** the `Watches(Secret, …)` chain. It goes on the **local** field indexer rather than the multicluster manager's: with a provider configured, that one registers its indexes against the target clusters, which hold no `ControlPlane` CR, and applying it while engaging a cluster would fail that engagement. Every request the legs emit is pinned to the management cluster, so a remote event still resolves its CR through this index. Any error from `IndexField` is wrapped with the index key and propagated, so manager startup aborts loudly if registration fails. |
 | Lookup site | `secretToControlPlaneMapper(local.GetClient())` — performs a namespace-scoped `client.List` with `client.MatchingFields{ControlPlaneSecretNameIndexKey: secret.Name}`. On List error the error is logged via `log.FromContext` and the mapper returns `nil` per the `handler.MapFunc` contract (it must not return errors). |
 | Result | Each matching ControlPlane in the Secret's namespace is enqueued as a `reconcile.Request`; an event matching no ControlPlane returns `nil`. |
@@ -335,6 +335,7 @@ RBAC markers on the two reconcilers generate the required ClusterRole. The
 | `generators.external-secrets.io` | `vaultdynamicsecrets`, `passwords` | get, list, watch, create, update, patch, delete |
 | `core` | `secrets` | get, list, watch, create, update, patch, delete |
 | `core` | `events` | create, patch |
+| `core` | `pods` | list |
 | `batch` | `jobs` | get, list, watch, create, delete |
 
 The `sizingprofiles` grant serves the `Sizing` step's read of the referenced
@@ -350,6 +351,10 @@ The `batch/jobs` grant serves `reconcileAdoption`: it runs the check Jobs of
 `services.keystone.adoption` in the Keystone namespace and deletes a failed one
 before it runs the check again. On a target cluster the registered kubeconfig
 grants the same verbs. A ControlPlane without an adoption never creates a Job.
+
+The `pods` grant serves [`reconcileDatabaseTLS`](#reconciledatabasetls), which reads
+from the annotations of a MariaDB's pods whether they have loaded a new CA bundle.
+It lists them in the phase `TrustRollout` only, past the cache.
 
 The `issuers` and `clusterissuers` grants serve `reconcileCertificateAuthority`:
 it creates the Issuers of the internal CA, deletes them once
@@ -414,7 +419,7 @@ validating webhook reads it as the gate of the switch to Managed (see
 `DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
 [reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady belongs to neither group: its step runs on every pass after both groups, waits for CertificateAuthorityReady, and does not count into Ready.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -474,13 +479,16 @@ One pass, in order:
 7. Runs the tail group through `RunSequentialGroup`, rows 9 to 24. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
-8. Calls `updateStatus()` on every exit path of steps 6 and 7: it recomputes the
+8. Runs `reconcileDatabaseTLS`, row 25, whether steps 6 and 7 converged or not.
+   The shorter requeue wins and errors are joined, as in the tail group.
+9. Calls `updateStatus()` with the outcome of steps 6 to 8: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 24 sub-reconcilers, in call order. The Gate column names the conditions a
+The 25 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
-runs only after the step before it has converged.
+runs only after the step before it has converged. The condition of row 25 is
+the only one the aggregate `Ready` leaves out.
 
 | # | Step | Sets | Gate | Does | Requeue |
 | --- | --- | --- | --- | --- | --- |
@@ -508,6 +516,7 @@ runs only after the step before it has converged.
 | 22 | `reconcileServiceAccounts` | `ServiceAccountsReady` | nothing | Folds the `Ready` of the registrations the legs projected, up to eight | 10s while one is not Ready |
 | 23 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
 | 24 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
+| 25 | `reconcileDatabaseTLS` | `DatabaseTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed MariaDB | Moves an owned MariaDB to the ControlPlane's CA and to the refusal of clear text, one change of `spec.tls` at a time, and writes the CA of a managed MariaDB into the OpenBao engine connections of its `Dynamic` services. `True/NoManagedDatabase` when there is none | 15s in a rollout, 1m while a service, a connection or a release is missing, 10m to read a connection again |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -519,8 +528,8 @@ A service whose block is not set reports its condition `True` with a
 
 The chain runs in **two phases** over the shared scaffolding in
 `internal/common/reconcile` (the same building blocks the keystone controller
-uses). Every step is a `commonreconcile.Step`, and the whole table is driven by
-one `commonreconcile.RunPipeline` call:
+uses), and one step follows both. Every step is a `commonreconcile.Step`, and
+one `commonreconcile.RunPipeline` call drives rows 1 to 24:
 
 **Phase 1 — the blocking prefix.** Sizing → Namespaces → CertificateAuthority →
 Infrastructure → ESOTenantStore → DBCredentials → AdminPassword → Keystone run as
@@ -573,6 +582,13 @@ replaced trust anchor leaves the bundle, up to 24 hours ahead.
 `reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
 that requeues ends the pass there.
 
+**DatabaseTLS, after both phases.** The pipeline and this step are the two
+members of an outer `RunSequentialGroup`, so the step also runs in a pass the
+prefix ended. DBCredentials waits for a credential that OpenBao reads from the
+MariaDB, and a MariaDB that refuses clear text answers OpenBao only once this
+step has written the CA into the connection. Inside the pipeline the two would
+wait for each other.
+
 ```go
 pipeline := []commonreconcile.Step{
     {Name: "Sizing", Fn: func(ctx context.Context) (ctrl.Result, error) {
@@ -600,7 +616,15 @@ pipeline := []commonreconcile.Step{
             })
     }},
 }
-result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument,
+    []commonreconcile.Step{
+        {Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+        }},
+        {Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return r.reconcileDatabaseTLS(ctx, &cp)
+        }},
+    })
 return r.updateStatus(ctx, &cp, statusBefore, result, err)
 ```
 
@@ -1412,7 +1436,9 @@ describes for the sizing overlay.
 `mariaDBMyCnf` as `[mariadb]` followed by `max_connections=<n>`. It writes that
 string into `spec.myCnf` of a MariaDB it creates, and in the owned re-assert it
 treats any other `spec.myCnf` as drift and replaces it, so a `myCnf` written by
-hand on an owned MariaDB does not survive a sizing with a limit. A resolved
+hand on an owned MariaDB does not survive a sizing with a limit. The `[sst]`
+section that [`reconcileDatabaseTLS`](#reconciledatabasetls) added to a Galera
+cluster stays. A resolved
 sizing without a limit, `Minimal` for one, leaves `spec.myCnf` as it is, unless
 it carries the options of a former move target (below).
 `spec.myCnfConfigMapKeyRef`, which the mariadb-operator fills in, is never
@@ -1446,7 +1472,8 @@ channel without it; the channel check starts it again with the filter. For
 options. The same line marks a former target: once the block is gone,
 an owned MariaDB whose `spec.myCnf` still carries it gets the sizing-only value
 back, or no `spec.myCnf` and no `spec.myCnfConfigMapKeyRef` to the ConfigMap the
-mariadb-operator rendered it into, and the mariadb-operator rolls it once.
+mariadb-operator rendered it into, and the mariadb-operator rolls it once. The
+`[sst]` section of [reconcileDatabaseTLS](#reconciledatabasetls) stays.
 
 **The message bus stays home.** `addMessaging` is called once, at
 `childNamespace(cp)` with the declared-at path `spec.infrastructure.messaging`,
@@ -1508,6 +1535,33 @@ and the finalizer-driven teardown deletes it (see
 form (`isControlPlaneChild`). A CR under that name that carries neither is
 **adopted read-only**: never reshaped, never GC-claimed.
 
+**Database TLS.** `ensureMariaDB` creates a MariaDB with TLS from the first
+start. It writes the CA certificates of the ControlPlane into the Secret
+`{mariadb}-ca-trust` and names that Secret and the ControlPlane's issuer in
+`spec.tls`:
+
+| Field of `spec.tls` | Value |
+| --- | --- |
+| `enabled` | `true` |
+| `required` | `true`; `false` when the database block says `tls.mode: disabled` |
+| `serverCASecretRef`, `clientCASecretRef` | `{mariadb}-ca-trust` |
+| `serverCertIssuerRef`, `clientCertIssuerRef` | the issuer in `status.certificateAuthority.issuerRef` |
+| `galeraSSTEnabled` | `true` on a Galera cluster, unset otherwise |
+
+The Secret holds the CA certificates that `status.certificateAuthority.anchors`
+lists and, while a move into this MariaDB is declared, the CA of its source. The
+public roots and the additional bundles stay out of it, because the MariaDB accepts
+client certificates of every CA in it. An existing MariaDB keeps its `spec.tls` in
+this step; [`reconcileDatabaseTLS`](#reconciledatabasetls) changes it.
+
+The mariadb-operator requests the server certificate with the common name
+`{mariadb}.{namespace}.svc.cluster.local`, and cert-manager refuses one of more than
+64 bytes. When the names of the MariaDB and its namespace have more than 45
+characters together, the c5c3-operator therefore creates the Certificate
+`{mariadb}-server-cert` itself, before the MariaDB. It requests the same DNS names
+and takes the first one that fits as the common name. `spec.tls` of such a MariaDB
+names the Secret in `serverCertSecretRef` and leaves `serverCertIssuerRef` unset.
+
 `ensureRabbitMQ` is the twin of `ensureMemcached`: read-modify-write on an
 `*unstructured.Unstructured` carrying `rabbitmqClusterGVK`. On
 `NotFound` it creates the CR with `spec.replicas` and a controller owner
@@ -1548,7 +1602,7 @@ cluster's.
 
 Image, resources, persistence, and `spec.tls` stay at the
 RabbitMQ Cluster Operator's defaults, or at whatever the platform set on the
-adopted CR, the posture `ensureMariaDB` takes on TLS and issuer refs. A bypassed
+adopted CR. A bypassed
 `replicas: 0` is floored to `infraRabbitMQReplicasDefault` (3) so the broker
 never comes up with no pods.
 
@@ -1576,6 +1630,8 @@ pointer.
 | MariaDB create/update fails | False | `MariaDBError` | returns the error (controller-runtime backoff) |
 | Memcached create/update fails | False | `MemcachedError` | returns the error |
 | MariaDB not yet Ready | False | `WaitingForDatabase` | requeue 15s |
+| MariaDB does not exist, no CA certificates to create it with | False | `WaitingForCertificateAuthority` | requeue 15s |
+| Galera MariaDB does not exist, the issuer is an intermediate CA | False | `DatabaseIssuerNotRoot` | requeue 15s; the message names the issuer |
 | Memcached not yet Ready | False | `WaitingForCache` | requeue 15s |
 | Managed-bus PodDisruptionBudget get, claim, create, update or delete fails | False | `RabbitMQError` | returns the error (`getting`, `claiming ownership of`, `creating`, `updating` or `deleting PodDisruptionBudget "<name>"`); the next pass retries |
 | RabbitmqCluster create/update fails | False | `RabbitMQError` | returns the error; a cluster that does not serve `rabbitmqclusters.rabbitmq.com` lands here with the `RESTMapper`'s `no matches for kind` |
@@ -1962,8 +2018,8 @@ the ControlPlane provisioned:
 - **Database move:** while `services.keystone.adoption.databaseMove` is
   declared and `status.adoption.databaseMove.switchedAt` is unset,
   `keystoneChildDatabase` holds the child on the move source: `spec.database`
-  is the brownfield form of `source.host`, `source.port` and
-  `source.secretRef` with the effective database name, so the child keeps
+  is the brownfield form of `source.host`, `source.port`, `source.secretRef`
+  and `source.tls` with the effective database name, so the child keeps
   reading and writing the source while the managed MariaDB is prepared. Once
   `switchedAt` is set, the child gets the effective `clusterRef` database. The
   live child is read through the cache while a move block exists, and a
@@ -2069,7 +2125,9 @@ In External mode:
    and the takeover read the copy beside the Keystone. A missing copy, or two
    that hold different values, reports `AttachInputsMissing` too. The message
    names both Secrets and neither password.
-2. `database.ReconcileConnectionSecret` derives the connection Secret of
+2. With an enabled `spec.infrastructure.database.tls`, the Secrets it names must
+   exist and hold `ca.crt`, and `tls.crt` and `tls.key` for a client certificate
+   (`WaitingForCABundle`). `database.ReconcileConnectionSecret` then derives the connection Secret of
    instance `{name}-keystone-attach` from `spec.infrastructure.database`, an
    instance name the Keystone child never uses. A missing database Secret
    reports `WaitingForDBCredentials`. At a placement a Secret of the derived name
@@ -2077,12 +2135,15 @@ In External mode:
    its data.
 3. `{name}-keystone-attach-db-check` runs `keystone-manage db_sync --check`,
    which exits 0 only for a reachable database that accepts the credentials
-   and sits at the schema head of the image's release.
+   and sits at the schema head of the image's release. With an enabled `tls`
+   block its pod mounts the CA and the client key pair at `/etc/c5c3/db-tls/`, so
+   a server whose certificate the CA does not verify fails the Job with
+   `CERTIFICATE_VERIFY_FAILED` in its log.
    `{name}-keystone-attach-cache-check` asks every cache server for its
    memcached version. Both have `backoffLimit` 2 and share one rerun key, a
-   SHA-256 digest over the database spec, the `resourceVersion` of the
-   database Secret, the cache servers and the image, so a changed host, a
-   rotated database password or a moved cache server runs both again.
+   SHA-256 digest over the database spec, the `resourceVersion` of each Secret
+   it names, the cache servers and the image, so a changed host, a rotated
+   database password, another CA or a moved cache server runs both again.
 4. Both complete: `status.adoption.attachCheckedInputs` records the digest and
    the condition turns `True/AttachValidated` at `cp.Generation`. The
    validating webhook admits the switch to Managed only for that reason at the
@@ -2138,6 +2199,7 @@ reads the Keystone child and mirrors its `spec.adoption.keyRotation` into
 | `False` | `NamespaceNotFound`, `NamespaceNotOwned`, `NamespaceTerminating`, `NamespaceError` | The messages of [reconcileNamespaces](#reconcilenamespaces) for the Keystone namespace of a placed adoption | 15s |
 | `False` | `AttachInputsMissing` | Names the import Secret that does not exist or holds no key, or both copies of the admin password Secret of a placed adoption | 10s |
 | `False` | `WaitingForDBCredentials` | The database Secret of `spec.infrastructure.database.secretRef` does not exist | 10s |
+| `False` | `WaitingForCABundle` | "Secret {ns}/{name} (spec.infrastructure.database.tls) does not exist", or "lacks the key {key}" | 10s |
 | `False` | `AttachCheckInProgress` | "Attach check Job(s) {names} running", or "Recorded namespace {ns} of the adopted Keystone; the attach check starts there on the next pass" | 10s |
 | `False` | `AttachCheckFailed` | "Job {name} failed; inspect it with kubectl logs -n {ns} job/{name}", followed by "on target cluster {cluster}" when the Job runs there; or the foreign Secret at a placement | the rest of 5m, then the Job is deleted and the check runs again |
 | `True` | `AttachValidated` | "The database {host} and the cache servers {servers} of the existing Keystone are reachable, and the database is at the schema head of {release}; switch services.keystone.mode to Managed to take it over" | — |
@@ -2185,17 +2247,29 @@ and runs through `runAdoptionCheckJob`. The image and the pull policy are
 mariadb-operator fills in. The scripts are Bash constants in the same file,
 and each of them can run twice to the same end. They read every password from
 an environment variable bound by `secretKeyRef`, hand it to the client as
-`MYSQL_PWD` or inside SQL piped from `printf`, and never print one. Every
-client of the source passes `--skip-ssl`. The target is reached as `root` with
-the Secret and key that `spec.rootPasswordSecretKeyRef` of the target MariaDB
-names, `{target}-root` (key `password`) when it is unset, on
-`{target}-0.{target}-internal.{namespace}.svc:3306`, with
-`--skip-ssl-verify-server-cert`.
+`MYSQL_PWD` or inside SQL piped from `printf`, and never print one. The target
+is reached as `root` with the Secret and key that `spec.rootPasswordSecretKeyRef`
+of the target MariaDB names, `{target}-root` (key `password`) when it is unset,
+on `{target}-0.{target}-internal.{namespace}.svc:3306`.
+
+**TLS.** Every Job mounts `ca.crt` of `{target}-ca-bundle` at
+`/etc/c5c3/target-db-tls/`, and every client of the target passes `--ssl-ca` and
+`--ssl-verify-server-cert`. With
+[`source.tls`](./controlplane-crd.md#the-database-move) enabled, the Jobs that
+read the source mount its CA and the client key pair it may name at
+`/etc/c5c3/source-db-tls/`, and every client of the source passes the same flags,
+with `--ssl-cert` and `--ssl-key` for a key pair. A client of a side without TLS
+passes `--skip-ssl`.
+
+A target with `spec.tls.enabled: false` has no CA bundle. The move waits for TLS
+there, unless `spec.infrastructure.database.tls.mode` is `disabled`. While the
+source is frozen, and for `channel-remove`, the Jobs reach such a target in clear
+text without a wait, so a move that already runs can end.
 
 | Job | Runs | `backoffLimit` |
 | --- | --- | --- |
 | `prereq` | On every source node, with the admin account: its grants, a base table in the database, every `user@host` entry of the Keystone account with `ALL PRIVILEGES` on the database, no `GRANT OPTION`, no table or column grant, no database grant by pattern that covers the database, no role and no global privilege beyond `USAGE`; on a Galera node no more nodes in the cluster (`wsrep_cluster_size`) than distinct members (`wsrep_gcomm_uuid`) the nodes of `source.nodes` reach, and every address of `source.nodes` answers from the same member in five connections; for `Replication` `log_bin=ON`, `binlog_format=ROW`, a `server_id` other than 4201 and, on a Galera node, `wsrep_gtid_mode=ON` and `log_slave_updates=ON`. One `FAIL: <node>: <finding>` line per finding | 2 |
-| `seed` | For `Replication` first checks that every target pod runs with `server_id=4201` and, on a Galera target, `log_bin` and `log_slave_updates`. Removes a channel `keystone-move` left on the target, drops the target database and pipes `mariadb-dump --single-transaction` of the database into it. For `Replication` the dump carries the GTID position, and the channel starts from it with `master_ssl=0`, restricted to the database | 2 |
+| `seed` | For `Replication` first checks that every target pod runs with `server_id=4201` and, on a Galera target, `log_bin` and `log_slave_updates`. Removes a channel `keystone-move` left on the target, drops the target database and pipes `mariadb-dump --single-transaction` of the database into it. For `Replication` the dump carries the GTID position, and the channel starts from it, restricted to the database. With `source.tls` the channel carries `master_ssl=1`, `master_ssl_ca='/etc/pki/ca.crt'`, the CA bundle inside the target pod, and `master_ssl_verify_server_cert=1`; without it `master_ssl=0` | 2 |
 | `channel-check` | `Replication`: the channel exists and is restricted to the database, both threads run and `Seconds_Behind_Master` is at most 30. A channel that stopped without an error, as after a restart of target pod 0, gets its filter back and starts again, and the check fails for that round. Then, with the admin account, it reads the current position of the source under `wsrep_sync_wait=1`, or without it on a server that has no such variable, and `MASTER_GTID_WAIT` for it returns 0 on the target within 30 s. A position that cannot be read or is empty fails the check: a Galera node that left its cluster keeps the channel running without lag | 2 |
 | `freeze` | For every entry of the Keystone account `REVOKE ALL PRIVILEGES` and `GRANT SELECT` on the database; a fresh session of the account must get `ERROR 1142` for a write. Then on every source node it ends the account's sessions from before the revoke: one that has been idle for 200 ms without a transaction at once, the rest once 30 s passed, one grace for all nodes; a session still open after 60 s fails the Job. The check and the `KILL` of a session are one statement, so a session Keystone took from its pool since the listing stays until it is idle again | 0 |
 | `catchup` | `Replication`: the target options as in `seed` and the filter of the channel, then `MASTER_GTID_WAIT` for the current source position (120 s), read as in `channel-check`, no channel error, and the same rows on both sides, compared as `mariadb-dump` prints them, then `STOP SLAVE` and `RESET SLAVE ... ALL`, and no channel left on any target pod; a target pod it cannot read fails the Job | 0 |
@@ -2210,7 +2284,9 @@ ends a `catchup` before its deadline.
 
 **Rerun keys.** The base key is a digest over the method, the source host,
 port and nodes, the names and `resourceVersion`s of both source Secrets, the
-target and its image. `prereq` and the `Replication` seed use it.
+target and its image, and the `resourceVersion`s of the Secrets `source.tls`
+names. The CA bundle of the target is no part of it, because the mariadb-operator
+rewrites it on its own and a `freeze` that runs would start over. `prereq` and the `Replication` seed use it.
 `channel-check` adds the five-minute bucket of the reconciler's clock while
 the move waits at `ReadyForCutover`, and the generation once `cutover` is
 `Proceed`. `freeze`, `catchup`, the `DumpRestore` copy and `unfreeze` add
@@ -2222,12 +2298,18 @@ the move waits at `ReadyForCutover`, and the generation once `cutover` is
    `status.adoption.databaseMove.targetCluster` and creates no Job, so no move
    Job exists before the status block does.
 2. Both source Secrets must exist in the Keystone namespace and hold a
-   `username` and a `password` key (`SourceSecretMissing`); the target MariaDB
-   must exist there and carry `spec.image` (`WaitingForTargetDatabase`). Any other
-   read error is returned and leaves the condition as it was.
+   `username` and a `password` key (`SourceSecretMissing`), and the Secrets
+   `source.tls` names their files (`WaitingForCABundle`); the target MariaDB
+   must exist there, carry `spec.image` and serve TLS
+   (`WaitingForTargetDatabase`), with its CA bundle beside it
+   (`WaitingForCABundle`). Any other read error is returned
+   and leaves the condition as it was.
 3. `prereq` runs; for `Replication` then `seed` while `seededAt` is unset,
-   which records `seededAt`, and the channel check. The move reports
-   `True/ReadyForCutover`; for `DumpRestore` right after `prereq`.
+   which records `seededAt`, and the channel check. With `source.tls` the seed
+   waits until the CA bundle of the target holds the CA of the source, which
+   `ensureDatabaseTrust` writes into `{target}-ca-trust` (`WaitingForCABundle`).
+   The move reports `True/ReadyForCutover`; for `DumpRestore` right after
+   `prereq`.
 4. With `sourceFrozenAt` set, a pass at `Hold` waits until no `freeze` or
    copy Job runs, then runs `unfreeze` and clears `sourceFrozenAt`, for
    `DumpRestore` also `seededAt`. It does not wait for a `catchup` that still
@@ -2240,15 +2322,21 @@ the move waits at `ReadyForCutover`, and the generation once `cutover` is
 
 **Cutover.** Once `cutover` is `Proceed`:
 
-1. For `Replication` the channel check runs again under the generation. A
-   failure reports `ReplicationNotHealthy` and the source is not frozen.
-2. One pass records `sourceFrozenAt` and creates no Job, so the record of a
+1. The target has to stay up. While its entry in `status.databaseTLS` is in a
+   rollout phase, it is not `Ready`, or an update of its pods runs, the move
+   reports `WaitingForTargetDatabase` and the source is not frozen.
+2. For `Replication` the channel check runs again under the generation, the
+   phase and `since` of that entry, and the time the target last became `Ready`.
+   A restart of the target loses the filter of the channel, so a check from
+   before it does not count. A failure reports `ReplicationNotHealthy` and the
+   source is not frozen.
+3. One pass records `sourceFrozenAt` and creates no Job, so the record of a
    freeze always precedes the freeze.
-3. `freeze` runs, then `catchup` for `Replication` or the copy (`seed`) for
+4. `freeze` runs, then `catchup` for `Replication` or the copy (`seed`) for
    `DumpRestore`. Their success records `switchedAt`, for `DumpRestore` also
    `seededAt`, and the next pass of `reconcileKeystone` projects
    `spec.database.clusterRef` onto the child.
-4. Once the child is `Ready` at its generation and its
+5. Once the child is `Ready` at its generation and its
    `status.adoptedDatabaseRoute` is `cluster/{target}/{database}`, the move
    records `completedAt`, deletes its Jobs and reports `True/Completed`. A
    `Ready` from before the switch never completes it.
@@ -2272,7 +2360,7 @@ would lose the latch and freeze the source again once the cluster is back.
 `switchedAt` is unset, the step waits until no `seed` Job runs, then runs
 `channel-remove` against `targetCluster` while that MariaDB exists with an
 image, seeded or not: a seed starts the channel before a later pass records
-`seededAt`. Then it deletes the Jobs and clears the status block. The MariaDB
+`seededAt`. The Job waits for the CA bundle of that MariaDB when it serves TLS. Then it deletes the Jobs and clears the status block. The MariaDB
 and its volume stay for a person to delete. Once `switchedAt` is set it clears
 the status block without a Job. Once the adoption is gone, `reconcileAdoption`
 also deletes the Jobs.
@@ -2282,7 +2370,8 @@ also deletes the Jobs.
 | `True` | `NotMoving` | "services.keystone.adoption.databaseMove is not set; the Keystone database stays where spec.infrastructure.database names it" | none |
 | `False` | `TargetClusterUnavailable` | The resolver's error for the cluster of the placed Keystone. No Job is created or deleted. After a failed cutover the reason stays `CutoverFailed` | 10s |
 | `False` | `SourceSecretMissing` | Names the Secret `{ns}/{name}` and its field, or the key it lacks | 10s |
-| `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, or has no `spec.image` yet | 10s |
+| `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, has no `spec.image` yet, or serves no TLS; at `Proceed`, its pods restart or it is not `Ready` | 10s |
+| `False` | `WaitingForCABundle` | Names the TLS Secret `{ns}/{name}` that is missing or lacks a key, or the CA bundle of the target that does not hold the CA of the source yet | 10s |
 | `False` | `PrerequisitesCheckInProgress` | The target is recorded, or Job `prereq` runs | 10s |
 | `False` | `PrerequisitesCheckFailed` | "Job {name} failed; inspect it with kubectl logs -n {ns} job/{name}" | the rest of 1m, then the check runs again |
 | `False` | `SeedInProgress` | Job `seed` runs, or the first channel check after it | 10s |
@@ -2294,7 +2383,7 @@ also deletes the Jobs.
 | `False` | `CutoverFailed` | The failed cutover Job and its `kubectl logs` command; the source is unfrozen; set `cutover` to `Hold`, then to `Proceed` | 10s while `unfreeze` runs, none after |
 | `False` | `SwitchingKeystone` | Waiting for the Keystone child to be `Ready` on the target | 10s |
 | `True` | `Completed` | The Keystone reads and writes the target since `completedAt`; remove the block | none |
-| `False` | `RemovingReplication` | A `seed` Job still runs, or Job `channel-remove` runs, after a revert | 10s |
+| `False` | `RemovingReplication` | After a revert: a `seed` Job still runs, the CA bundle of the target is missing, or Job `channel-remove` runs | 10s |
 
 **Recovery from a lost status.** A pass that finds the child already on
 `spec.database.clusterRef` records `switchedAt` and runs no Job: the child's
@@ -4632,6 +4721,112 @@ A False condition turns the aggregate `Ready` False, also when the cluster only
 serves tenants. See
 [NamespaceAssignmentsReady](./controlplane-crd.md#namespaceassignmentsready).
 
+### reconcileDatabaseTLS
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_database_tls.go`, `database_tls_gate.go`, `database_trust.go`, `database_server_certificate.go`, `database_engine_connections.go`, `database_instances.go`, `openbao_login.go` |
+| Condition | `DatabaseTLSReady` ([every reason](./controlplane-crd.md#databasetlsready)), not in the aggregate `Ready` |
+| Gate | `CertificateAuthorityReady` at the current generation |
+| Projects / Owns | The Secret `{mariadb}-ca-trust` beside each owned MariaDB, the Certificate `{mariadb}-server-cert` of one with a long name, `spec.tls` of that MariaDB, and `tls_ca` of its connections in the OpenBao database engine. It writes `status.databaseTLS` |
+| Requeue | **15s** in a rollout, **1m** while a service, a connection or a release is missing, **10m** to read a connection again |
+
+The step runs for the shared MariaDB and for every dedicated one, in the
+namespace and on the cluster of each. It moves an owned MariaDB towards
+`Enforced`, the state in which `ensureMariaDB` creates a new one: certificates of
+the ControlPlane's CA, and no clear text. A MariaDB that the ControlPlane does not
+own reports `Adopted`, and the step never writes it.
+
+| Phase | The step waits for | Then it writes |
+| --- | --- | --- |
+| `TrustRollout` | Every pod has loaded a CA bundle with all CA certificates of the ControlPlane, and five minutes have passed since | both certificate issuers |
+| `CertificateRollout` | The Secrets of both certificates name the ControlPlane's issuer, the certificates verify against its CA, and the pods have loaded them | nothing |
+| `WaitingForServices` | Every service on the MariaDB is `Ready`, reports `DatabaseTLSReady` at its current generation and connects with TLS | nothing |
+| `WaitingForEngineConnection` | Every OpenBao connection to the MariaDB carries its CA | nothing |
+| `WaitingForOrderRelease` | No `MariaDBDatabase` order is left, or `spec.infrastructure.databaseClearText` is `Refuse` | `required: true` |
+| `EnforcementRollout` | The pods have loaded the setting | on a Galera cluster, an `[sst]` section in `spec.myCnf` and `updateStrategy.type: Never` |
+| `StateTransferPreparation` | Five minutes have passed | `galeraSSTEnabled: true` and `updateStrategy.type: ReplicasFirstPrimaryLast` |
+| `StateTransferRollout` | The pods have loaded the setting | nothing |
+| `Enforced` | Nothing | |
+| `Disabled` | Nothing; the database block says `tls.mode: disabled` | `required: false` on entry |
+| `IssuerNotRoot` | An issuer that is a root CA, on a Galera cluster | |
+
+A phase follows from the live `spec.tls` and from what it waits for. The recorded
+status only dates it and tells which rollout runs, so a restart of the operator
+costs a wait and no step. One pass changes `spec.tls` at most once, and only while
+the MariaDB is `Ready` and the mariadb-operator reports no update of its pods. The
+target of a [database move](#reconciledatabasemove) is also left alone
+between the freeze of the source and the switch of the Keystone, its trust Secret
+included. The MariaDB keeps its UID, its pods' volumes and its Service.
+
+An `updateStrategy.type: Never` that the step did not set belongs to an
+administrator. The mariadb-operator then brings no change to the pods, so the step
+writes nothing and no rollout ends until the type is another one.
+
+**Why the certificates wait for the trust.** A Galera node that restarts with a
+certificate of a new CA cannot join nodes that do not trust that CA. The first
+change therefore adds the CA to the bundle and pins the certificates the MariaDB
+has. In a second rolling restart, the MariaDB changes to certificates of that CA.
+The step compares the annotation `k8s.mariadb.com/ca` of each pod with the bundle,
+which is what its `list` on pods is for. The five minutes afterwards
+(`databaseTrustSettle`) let the kubelet refresh the bundle in the service pods.
+When somebody turned TLS off on the MariaDB, no client depends on a former
+certificate. The step then turns TLS on and names the issuer in one change, and the
+MariaDB enters at `CertificateRollout`.
+
+Two clients may verify the MariaDB with another copy of the CA, so `TrustRollout`
+waits for them too. The services verify the MariaDB with the Secret that
+`caBundleSecretRef` of the database block names, and the five minutes start once
+it holds the CA certificates of the ControlPlane. OpenBao logs in over TLS on a
+MariaDB that refuses clear text. Its certificate changes once every OpenBao
+connection carries the new CA. A server certificate that has expired, or whose CA
+has expired, changes without that wait, because OpenBao refuses it with every CA.
+
+**The Secrets of the certificates.** cert-manager writes the new certificates into
+the Secrets the mariadb-operator filled, `{mariadb}-server-cert` and
+`{mariadb}-client-cert`. It keeps a certificate whose Secret names no issuer, so the
+step first names the MariaDB as the issuer in the three `cert-manager.io/issuer-*`
+annotations. cert-manager then replaces the certificate, because its issuer is
+another one. For a MariaDB with a long name the step requests the server certificate
+itself, as [`ensureMariaDB`](#reconcileinfrastructure) does for a new one. It changes
+the issuer in that Certificate when it reaches `CertificateRollout`.
+
+**The state transfers of Galera.** A node reads `galeraSSTEnabled` from its next
+restart on. After that it expects its data encrypted, and a donor that has not
+restarted yet sends clear text, so the node could not rejoin. The step therefore
+gives the running nodes the same settings first, in `spec.myCnf`. The kubelet
+refreshes that file in the pods, a donor reads it again for every transfer, and
+`updateStrategy.type: Never` keeps the change from restarting them. A pod mounts
+the file only when it started with one, so `EnforcementRollout` creates it where
+the sizing sets nothing. The section stays in `spec.myCnf` afterwards.
+
+**The end of a rollout.** The mariadb-operator reports a rolling update only after
+it has read the change. A rollout therefore counts as finished once an update that
+ended after the change is reported, or once two minutes (`databaseRolloutDwell`)
+have passed without one. A rollout older than 30 minutes adds a sentence to the
+message, in `StateTransferRollout` with the way out for a node that cannot rejoin
+([A Galera node does not rejoin](../../guides/keystone/enable-keystone-database-tls.md#a-galera-node-does-not-rejoin-in-statetransferrollout)).
+
+**A change of the CA.** When `CertificateAuthorityReady` reports a new CA
+certificate, the trust Secret grows by it. With a new issuer the MariaDB goes
+through `TrustRollout` and `CertificateRollout` again, and it refuses clear text
+all the time. A CA that is replaced under the same issuer name follows the renewal
+of the certificates, which cert-manager times.
+
+**The OpenBao connections.** For every service with `credentialsMode: Dynamic`, the
+step reads the connection `database/mariadb/config/{role}-{namespace}`
+and writes the content of `{mariadb}-ca-bundle` into `tls_ca` when it differs. It
+logs in as `c5c3-operator` with the client certificate of the service's generator.
+OpenBao connects to the MariaDB with the new CA before it stores it, so a CA that
+does not verify the server changes nothing. A connection that carries the CA is
+read again after ten minutes. A check that failed is made again after one minute.
+Until then the passes report what it found. A login or a read that failed holds the
+connections of every MariaDB of the ControlPlane. A write that got no answer within
+five seconds (`engineConnectionWriteTimeout`) holds those of its MariaDB alone,
+because OpenBao may not have reached that one. The step does all this for an adopted
+MariaDB that serves TLS too. The connections themselves come from
+[`setup-database-tenant.sh`](../infrastructure/openbao-bootstrap.md#setup-database-tenant-sh).
+
 ### CredentialRotation reconciler
 
 | Aspect | Value |
@@ -5655,6 +5850,12 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `sizing_projection_test.go` | The shared projection helpers: spread completion against the child's selector, the placement fallback, the replica default, uWSGI, Jobs, and the Glance `apiServer` block |
 | `reconcile_infrastructure_test.go` | Managed/brownfield MariaDB + Memcached, unstructured readiness, condition contract, `ObservedGeneration`, the backing-service sizing of `ensureMariaDB` / `ensureMemcached` / `ensureRabbitMQ` |
 | `infra_availability_test.go` | `resolveBackingAvailability`, and the anti-affinity and budget of `ensureMariaDB`, `ensureMemcached` and `ensureRabbitMQ`: create, owned convergence, adoption, the malformed live field, and the wrapped budget errors |
+| `reconcile_database_tls_test.go` | `reconcileDatabaseTLS`: every phase and its waits, one change per pass, a conflicting write, a lost status, the rollout that is not visible, the stall sentence, `Disabled` and the way back, a changed issuer, adopted and missing instances |
+| `reconcile_database_tls_integration_test.go` | On envtest: the walk of an existing MariaDB from the first change to `Enforced`, and the `spec.tls` of a new one with a short and with a long name |
+| `database_tls_gate_test.go` | What holds a MariaDB back from refusing clear text: each service, a missing or old status, the engine connections, the orders on both clusters and their release |
+| `database_trust_test.go` | The trust anchors, the trust Secret with the CA of a move source, the intermediate issuer, and the `spec.tls` of a new MariaDB |
+| `database_server_certificate_test.go` | The server certificate of a MariaDB with a long name: the limit of the common name, the Certificate, the walk of an existing MariaDB, a changed issuer |
+| `database_engine_connections_test.go` | The CA in the engine connections: a write only on a difference, the ten-minute recheck, a missing connection, a denied policy, an OpenBao that does not answer |
 | `trust_bundle_test.go` | The composed bundle: order, deduplication, stable bytes, the size cap, the system roots with an unreadable block; the anchors: retired, current again, dropped after 24 hours or once expired; their Secret, their status and the requeue for the next retirement |
 | `trust_bundle_fuzz_test.go` | `FuzzDecodeCertificates`: arbitrary input of an additional bundle never panics, and what it accepts is certificates alone |
 | `reconcile_certificate_authority_test.go` | `reconcileCertificateAuthority`: the internal CA, the probe of a named issuer, both switches, a renewed CA, the additional bundles, every reason of the condition, the last bundle kept on every wait, External mode; `distributeTrustBundle` for a dedicated and a placed namespace, the named issuer without a copy, foreign objects refused, and a second pass without a write |
@@ -5665,9 +5866,9 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_error_tracking_test.go` | The DSN delivery: no read without a setting, the user's Secret for a co-located service, the copy in a service namespace and on a target, a changed DSN, the wait for a missing Secret or key, the read and write errors, a foreign Secret of the copy's name, and the reap. The copy, the waits and the failures run for the target of every service, `TestErrorTrackingTargets` pins which services have one, and `testServiceErrorTracking` holds the cases `TestReconcile<Service>_ErrorTracking` runs against each service reconciler |
 | `reconcile_adoption_test.go` | `reconcileAdoption`: `NotAdopting` and the artifact cleanup, the attach inputs, both attach-check Jobs and their rerun key, the failed-Job retry, `AttachValidated`, the Managed-mode waits, the stop check, the admin password takeover and its recovery from a lost status |
 | `reconcile_adoption_placement_test.go` | The [adoption site](#where-the-adoption-runs) in a service namespace and on a target cluster: the recorded placement before the first object, the namespace under both lifecycles, the attach inputs and the two copies of the admin password, a foreign Secret or Job, the marks of every object, an unresolved cluster, the stop check and the takeover there, a lost record, and the release of a placement that left the spec |
-| `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a running catch-up ended at `Hold`, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
+| `reconcile_database_move_test.go` | `reconcileDatabaseMove`: `NotMoving` before any call, the recorded target, missing and unreadable source Secrets, the target wait, the missing TLS Secrets, the seed that waits for the CA of the source, a changed TLS Secret, the node list, the failed checks and their retry, `ReadyForCutover` and the channel check per bucket, both cutovers, the `CutoverFailed` latch after a failed freeze, catch-up or copy, the unfreeze at `Hold` and the seed again after a catch-up that ended, a running catch-up ended at `Hold`, a failed catch-up kept until the unfreeze saw it, a failed freeze or copy deleted at `Hold` while the latch unfreezes, an unfreeze or a seed the cache has not seen yet, a failed unfreeze and its retry, an undone freeze at `Proceed`, `Completed`, a stale `Ready`, a lost status, the revert during a seed, of a frozen source, with a failed `channel-remove` and a stale read after it, the Job shape and deadlines, the root password Secret of the target, and the cleanup of the move Jobs |
 | `reconcile_database_move_placement_test.go` | The move of a placed adoption: the source Secrets and the target MariaDB in the Keystone namespace, every Job there, an unresolved cluster, and the `CutoverFailed` latch while it does not resolve |
-| `reconcile_database_move_script_test.go` | The Bash scripts of the move Jobs against stub `mariadb` and `mariadb-dump` functions: they parse, no password reaches an argument or the output, each client gets the password of its own account, a source client passes `--skip-ssl`, and each check, freeze, catch-up, unfreeze and removal path runs, the `FAIL:` lines of `prereq` included: pattern grants, a Galera cluster behind fewer listed nodes, a node listed twice or an address that balances connections, the target options, the channel filter and its repair, a source position that is empty, refused or not reached, a source without `wsrep_sync_wait`, rows that differ from the source or cannot be read, sessions that end on their own or at the deadline on every node, and an unreachable target |
+| `reconcile_database_move_script_test.go` | The Bash scripts of the move Jobs against stub `mariadb` and `mariadb-dump` functions: they parse, no password reaches an argument or the output, each client gets the password of its own account, every client verifies a side that serves TLS and passes `--skip-ssl` to one that does not, and each check, freeze, catch-up, unfreeze and removal path runs, the `FAIL:` lines of `prereq` included: pattern grants, a Galera cluster behind fewer listed nodes, a node listed twice or an address that balances connections, the target options, the channel filter and its repair, a source position that is empty, refused or not reached, a source without `wsrep_sync_wait`, rows that differ from the source or cannot be read, sessions that end on their own or at the deadline on every node, and an unreachable target |
 | `reconcile_catalog_promotion_test.go` | The promotion of an adopted catalog: the hold on an unresolved import, the snapshot, the import deletion order, the detach CRs, the Region description, a terminal error, a lost snapshot rebuilt from the managed CRs, and `isManagedORCChild` on detach catalog CRs |
 | `reconcile_korc_test.go` | AC mint, restricted↔unrestricted inversion, hash annotation/re-mint, missing-CRD safety, admin-credential push, catalog, condition contract |
 | `reconcile_projected_children_test.go` | Prune and sweep of projected satellite children: ownership, name prefix, the `Keep` set, an absent CRD, the wrapped errors |
@@ -5731,6 +5932,15 @@ operators/c5c3/
     │   │                                        issuer, distribution of the trust bundle)
     │   ├── trust_bundle.go                     The composed bundle and its anchors, the names of
     │   │                                        the trust Secrets, trustBundleSecretRef
+    │   ├── database_instances.go               The managed MariaDBs and the services on each
+    │   ├── database_trust.go                   The trust Secret of a MariaDB and its spec.tls
+    │   ├── database_server_certificate.go      The server certificate of a MariaDB with a
+    │   │                                        long name
+    │   ├── reconcile_database_tls.go           reconcileDatabaseTLS (the phases of an owned
+    │   │                                        MariaDB)
+    │   ├── database_tls_gate.go                What has to use TLS before clear text is refused
+    │   ├── database_engine_connections.go      The CA in the OpenBao engine connections
+    │   ├── openbao_login.go                    The login of the operator on OpenBao
     │   ├── reconcile_infrastructure.go         reconcileInfrastructure (MariaDB + Memcached),
     │   │                                        childNamespace, memcachedGVK
     │   ├── infra_availability.go               backing-service anti-affinity and budget,
@@ -5811,6 +6021,12 @@ operators/c5c3/
     │   ├── instrumentation_test.go             Metrics instrumentation + drift guards
     │   ├── korc_cloudsyaml_test.go             clouds.yaml builder tests
     │   ├── korc_unlatch_test.go                transport-error unlatch tests
+    │   ├── reconcile_database_tls_test.go      Phase tests of an owned MariaDB
+    │   ├── reconcile_database_tls_integration_test.go envtest walk to Enforced
+    │   ├── database_tls_gate_test.go           Gate tests
+    │   ├── database_trust_test.go              Trust Secret and spec.tls tests
+    │   ├── database_server_certificate_test.go Server certificate tests
+    │   ├── database_engine_connections_test.go Engine connection tests
     │   ├── reconcile_certificate_authority_test.go Certificate authority tests
     │   ├── trust_bundle_test.go                Trust bundle and anchor tests
     │   ├── certificate_authority_integration_test.go Certificate authority envtest (tag: integration)

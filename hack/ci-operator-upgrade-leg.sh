@@ -80,6 +80,7 @@ with_ovn_kernel_modules=""
 sibling_crds=""
 with_chaos_mesh=""
 pod_kill_suite=""
+galera_suite=""
 
 for op in "${operators[@]}"; do
   refs+=("${op}-operator:dev")
@@ -88,7 +89,10 @@ for op in "${operators[@]}"; do
     refs+=("${op}:${RELEASE}")
   fi
   case "$op" in
-    c5c3) sibling_crds=true ;;
+    c5c3)
+      sibling_crds=true
+      galera_suite=true
+      ;;
     keystone)
       refs+=("tempest:${RELEASE}")
       with_chaos_mesh=true
@@ -124,4 +128,5 @@ done
   echo "sibling-crds=${sibling_crds}"
   echo "with-chaos-mesh=${with_chaos_mesh}"
   echo "pod-kill-suite=${pod_kill_suite}"
+  echo "galera-suite=${galera_suite}"
 } | tee -a "${GITHUB_OUTPUT}"

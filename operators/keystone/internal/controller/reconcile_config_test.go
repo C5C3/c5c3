@@ -83,6 +83,9 @@ func configTestKeystone() *keystonev1alpha1.Keystone {
 				Region:                 "RegionOne",
 			},
 		},
+		Status: keystonev1alpha1.KeystoneStatus{
+			DatabaseTLS: &commonv1.DatabaseTLSStatus{Mode: "disabled"},
+		},
 	}
 }
 

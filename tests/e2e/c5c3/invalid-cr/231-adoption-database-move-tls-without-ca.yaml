@@ -1,0 +1,53 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# An enabled services.keystone.adoption.databaseMove.source.tls without a CA
+# reference is rejected by the webhook: the move Jobs and the replication channel
+# verify the source, and no MariaDB CR names a CA for it.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-adoption-database-move-no-ca
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      clusterRef:
+        name: takeover-mariadb
+      database: openstack
+      secretRef:
+        name: db-creds
+      replicas: 1
+      storageSize: 512Mi
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+      - mc:11211
+  services:
+    keystone:
+      mode: Managed
+      adoption:
+        installedRelease: "2026.1"
+        fernetKeysSecretRef:
+          name: kolla-fernet-keys
+        keyRotation: Released
+        existingBackends:
+        - keystone.kolla:5000
+        databaseMove:
+          method: Replication
+          source:
+            host: db.example.com
+            secretRef:
+              name: db-creds
+            adminSecretRef:
+              name: db-admin
+            tls:
+              mode: verify-full
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+      passwordSecretRef:
+        name: external-admin
+        key: password

@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -427,7 +428,7 @@ spec:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
             secretKeyRef:
-              key: connection
+              key: connection-mtls
               name: test-keystone-db-connection
         - name: OS_DATABASE__CONNECTION_PARAMETERS
           value: connect_timeout=5&read_timeout=10&write_timeout=10
@@ -1070,9 +1071,10 @@ func TestPinKeystoneDeployment(t *testing.T) {
 				ks := testKeystone()
 				ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 					Mode:                "verify-ca",
-					CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-					ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
+				ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 				return ks
 			},
 			configMapName:     "test-keystone-config",

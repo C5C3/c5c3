@@ -55,6 +55,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/apply"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -8590,8 +8591,8 @@ func TestIntegration_DatabaseTLS_Defaulting(t *testing.T) {
 
 	cp := integrationManagedControlPlane("cp", ns.Name)
 	cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	g.Expect(c.Create(ctx, cp)).To(Succeed(), "a tls block without a mode must be admitted")
 
@@ -8600,8 +8601,8 @@ func TestIntegration_DatabaseTLS_Defaulting(t *testing.T) {
 		To(Succeed(), "re-fetch the defaulted ControlPlane")
 	g.Expect(defaulted.Spec.Infrastructure.Database.TLS).To(Equal(&commonv1.DatabaseTLSSpec{
 		Mode:                commonv1.DefaultDatabaseTLSMode,
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}), "the defaulting webhook must store mode require and keep both references")
 }
 
@@ -9535,7 +9536,8 @@ func declareDatabaseMove(
 	})).To(Succeed(), "the declare of a %s move is admitted on a released adoption", method)
 
 	// The prefix provisions the target: the MariaDB turns Ready with the image
-	// the mariadb-operator fills in, and the managed DB credential syncs.
+	// and the CA bundle of the mariadb-operator, and the managed DB credential
+	// syncs.
 	targetKey := client.ObjectKey{Namespace: cp.KeystoneNamespace(), Name: moveIntegrationTarget}
 	simulateMariaDBReadyWhenPresent(t, ctx, c, targetKey)
 	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -9546,6 +9548,13 @@ func declareDatabaseMove(
 		mdb.Spec.Image = "docker-registry1.mariadb.com/library/mariadb:12.3.3"
 		return c.Update(ctx, mdb)
 	})).To(Succeed(), "the mariadb-operator defaults spec.image")
+	bundle := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: targetKey.Name + database.CABundleSecretSuffix, Namespace: targetKey.Namespace},
+		Data:       map[string][]byte{database.TLSCAFileName: newTestCA(t, "target").certPEM},
+	}
+	if err := c.Create(ctx, bundle); !apierrors.IsAlreadyExists(err) {
+		g.Expect(err).NotTo(HaveOccurred(), "the mariadb-operator writes the CA bundle of the target")
+	}
 	g.Eventually(func() error {
 		return simulators.SimulateExternalSecretSync(ctx, c,
 			client.ObjectKey{Namespace: cp.Namespace, Name: dbCredentialSecretName(cp)})

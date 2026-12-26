@@ -181,7 +181,7 @@ scripts it calls. Nothing runs because Go code changed somewhere else.
 | `tests_chaos_random` | `tests/chaos-random/**`, `hack/chaos-random.sh`, `hack/dizzy-soak.sh`, `hack/dizzy-soak-runner.sh`, `deploy/overlays/metal-stack/dizzy-soak/**`, `tests/e2e-chaos/lib/consistency.sh` | `e2e-chaos-random` |
 | `tests_brownfield_kolla` | `tests/e2e-brownfield-kolla/**`, `.github/workflows/ci-e2e-brownfield-kolla.yaml`, `hack/ci-kolla-*` (the Kolla scripts and their two pin files), `.github/actions/tests/deploy-keystone-controlplane-operators/**` | `e2e-brownfield-kolla`. A `c5c3` change and `ci:controlplane` do not schedule it |
 | `tests_operator_upgrade` | the inputs every operator upgrade suite shares: `tests/e2e-operator-upgrade/chainsaw-config.yaml`, `hack/ci-fetch-released-operator.sh`, `hack/ci-read-chart-version.sh`, `hack/ci-operator-upgrade-leg.sh`, `hack/ci-run-operator-upgrade.sh`, `hack/ci-deploy-operator.sh`, `.github/workflows/e2e-operator-upgrade.yaml`, `hack/install-test-deps.sh` (the `KIND_VERSION` every job creates its cluster with) | every `e2e-operator-upgrade` job |
-| `tests_operator_upgrade_<op>` (one per operator) | `tests/e2e-operator-upgrade/<op>-helm-upgrade/**`; cinder and nova also `tests/e2e/cinder/broker-vhost.sh`; keystone also `hack/ci-operator-upgrade-crd-window.sh`, which its suite calls, and `tests/e2e-operator-upgrade/keystone-helm-upgrade-pod-kill/**` with the `tests/e2e-chaos/lib/workload.sh` and `workload.py` that suite calls | that operator's `e2e-operator-upgrade` job |
+| `tests_operator_upgrade_<op>` (one per operator) | `tests/e2e-operator-upgrade/<op>-helm-upgrade/**`; cinder and nova also `tests/e2e/cinder/broker-vhost.sh`; keystone also `hack/ci-operator-upgrade-crd-window.sh`, which its suite calls, and `tests/e2e-operator-upgrade/keystone-helm-upgrade-pod-kill/**` with the `tests/e2e-chaos/lib/workload.sh` and `workload.py` that suite calls; c5c3 also `tests/e2e-operator-upgrade/c5c3-helm-upgrade-galera/**` | that operator's `e2e-operator-upgrade` job |
 | `tests_bgp_fabric` | `tests/e2e-bgp-fabric/**`, `deploy/overlays/kind/frr-k8s/**` | `e2e-bgp-fabric` |
 | `e2e_infra` | `tests/e2e/infrastructure/**` | `e2e-infra` |
 | `e2e_shared`, `e2e_openbao`, `ci_plumbing`, `makefile` | the deploy stack, the infra scripts, the shared composite actions, the workflow file, the remaining CI helpers | the canary: `e2e-infra` plus the keystone `e2e-operator` leg. `deploy/bases/shared-openbao/**` adds the barbican leg |
@@ -1468,8 +1468,10 @@ Keystone while the released operator still runs it (the
 [CRD window](../testing/operator-upgrade-e2e-tests.md#the-crd-window)). The keystone
 job then runs a second pass: it installs the baseline again and runs
 `keystone-helm-upgrade-pod-kill`, which kills every operator pod in the middle of the
-upgrade. See [Operator Upgrade E2E Tests](../testing/operator-upgrade-e2e-tests.md)
-for the suites.
+upgrade. The c5c3 job has a second pass too: `c5c3-helm-upgrade-galera` moves a
+three-node Galera cluster to TLS without an outage. See
+[Operator Upgrade E2E Tests](../testing/operator-upgrade-e2e-tests.md) for the
+suites.
 
 **Dependencies:** `needs: [changes, build-e2e-images]`
 **Condition:** Runs on `pull_request` from this repository (not a fork) when
@@ -1503,7 +1505,7 @@ runs on `self-hosted` with `fail-fast: false` and a 68-minute timeout:
 | 1 | `actions/checkout@v7` | Checks out `ref` |
 | 2 | `azure/setup-helm@v5` | Installs Helm CLI `HELM_VERSION` for the registry login and the chart pull |
 | 3 | `create-kind-cluster` composite action | Creates the kind cluster |
-| 4 | `Resolve the upgrade leg` | `hack/ci-operator-upgrade-leg.sh` writes the ordered suite names, their combined image refs and infrastructure flags, any sibling operators or watched CRDs, and the `with-chaos-mesh` and `pod-kill-suite` outputs for Keystone's second pass |
+| 4 | `Resolve the upgrade leg` | `hack/ci-operator-upgrade-leg.sh` writes the ordered suite names, their combined image refs and infrastructure flags, any sibling operators or watched CRDs, the `with-chaos-mesh` and `pod-kill-suite` outputs for Keystone's second pass, and the `galera-suite` output for that of c5c3 |
 | 5 | `load-e2e-images` composite action | Pulls the refs of step 4 through `image-map` |
 | 6 | `Load images into kind` | Loads all refs in one `kind load docker-image` call |
 | 7 | `Log in to GHCR for Helm` | `helm registry login` with the job's token |
@@ -1520,8 +1522,9 @@ Each suite's step 3 except keystone's upgrades the release through
 `hack/ci-deploy-operator.sh` with `HELM_UPGRADE=true`, so the upgrade passes the
 values the baseline install passed. The keystone suite runs its own `helm upgrade`
 with its own `--set` list.
-If Keystone's first pass succeeds, the runner reinstalls the pinned release
-and runs the pod-kill suite with a separate JUnit report. Both passes block CI.
+If the first pass of Keystone or c5c3 succeeds, the runner reinstalls the pinned
+release and runs the second suite with a separate JUnit report. Both passes block
+CI.
 
 The same workflow runs after every publish on `main`.
 `.github/workflows/operator-upgrade.yaml`, named `Operator Upgrade`, triggers on
@@ -2104,15 +2107,16 @@ prerequisites are missing. See the
 [suite inventory](../testing/controlplane-e2e-tests.md#test-suite-inventory)
 for what each suite verifies.
 
-The 590-minute job timeout leaves room for setup, serial suites and a stalled
+The 450-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 190 for the full-chain ceiling, 243 for other passing suites and up
-to 110 for one other stalled suite, 588 in total. Of the 243, the
-certificate-authority suite takes 8: a run on a 16-core workstation passed in 4,
-and no CI run has measured it yet. Recheck these estimates against CI runs when
-changing the suite list or timeouts. The suite budget test checks that
-catch and finally scripts pin their timeouts and each suite's ceiling fits
-within the job timeout.
+for setup, 190 for the full-chain ceiling, 75 for the other passing suites and up
+to 110 for one other stalled suite, 420 in total. Two CI runs in December 2026
+spent 28 minutes on setup and 65 on the ten other suites, before the suites
+verified database TLS. With those checks, the ten suites took 63 minutes on a
+16-core workstation and the full chain, which had no Link 7f yet, 17. Recheck
+these estimates against CI runs when changing the suite list or timeouts. The
+suite budget test checks that catch and finally scripts pin their timeouts and
+each suite's ceiling fits within the job timeout.
 
 The `e2e-controlplane-junit-report` artifact contains the suite results.
 `rbac-usage-e2e-controlplane` covers the ControlPlane reconciler against live

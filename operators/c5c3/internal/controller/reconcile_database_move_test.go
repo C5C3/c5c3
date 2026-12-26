@@ -7,6 +7,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -81,12 +83,30 @@ func moveSourceSecrets(cp *c5c3v1alpha1.ControlPlane) []client.Object {
 	}
 }
 
-// moveTarget returns the target MariaDB of cp with image (empty for one the
+// moveTarget returns the target MariaDB of cp, Ready, with image (empty for one the
 // mariadb-operator has not defaulted yet).
 func moveTarget(cp *c5c3v1alpha1.ControlPlane, image string) *mariadbv1alpha1.MariaDB {
 	return &mariadbv1alpha1.MariaDB{
 		ObjectMeta: metav1.ObjectMeta{Name: "takeover-mariadb", Namespace: cp.KeystoneNamespace()},
 		Spec:       mariadbv1alpha1.MariaDBSpec{Replicas: 1, Image: image},
+		Status: mariadbv1alpha1.MariaDBStatus{Conditions: []metav1.Condition{
+			trueCondition(mariadbv1alpha1.ConditionTypeReady),
+		}},
+	}
+}
+
+// moveTargetBundle returns the CA bundle the mariadb-operator keeps beside the target
+// MariaDB of cp, with content as its ca.crt.
+func moveTargetBundle(cp *c5c3v1alpha1.ControlPlane, content string) *corev1.Secret {
+	return adoptionSecret(cp, "takeover-mariadb-ca-bundle", map[string]string{"ca.crt": content})
+}
+
+// moveSourceTLSSecrets returns the TLS Secrets moveSourceTLS names, with ca as the CA
+// of the source.
+func moveSourceTLSSecrets(cp *c5c3v1alpha1.ControlPlane, ca testCA) []client.Object {
+	return []client.Object{
+		adoptionSecret(cp, "kolla-db-ca", map[string]string{"ca.crt": string(ca.certPEM)}),
+		adoptionSecret(cp, "kolla-db-client", map[string]string{"tls.crt": "certificate", "tls.key": "key"}),
 	}
 }
 
@@ -99,9 +119,10 @@ func moveSourceChild(cp *c5c3v1alpha1.ControlPlane) *keystonev1alpha1.Keystone {
 }
 
 // moveInputs returns the objects a move of cp reads: both source Secrets, a
-// target with an image, and the child on the source.
+// target with an image and a CA bundle, and the child on the source.
 func moveInputs(cp *c5c3v1alpha1.ControlPlane) []client.Object {
-	return append(moveSourceSecrets(cp), moveTarget(cp, "mariadb:12.3.3"), moveSourceChild(cp))
+	return append(moveSourceSecrets(cp), moveTarget(cp, "mariadb:12.3.3"),
+		moveTargetBundle(cp, "ca of the target"), moveSourceChild(cp))
 }
 
 // newMoveTestReconciler returns a reconciler on a fake client holding objs,
@@ -358,6 +379,142 @@ func TestReconcileDatabaseMove_SecretReadError(t *testing.T) {
 	g.Expect(cond.ObservedGeneration).To(Equal(cp.Generation - 1))
 }
 
+// TestReconcileDatabaseMove_WaitingForCABundle pins False/WaitingForCABundle
+// without a Job while a Secret the Jobs mount is missing or lacks a key: the CA
+// bundle of the target, and the Secrets source.tls names.
+func TestReconcileDatabaseMove_WaitingForCABundle(t *testing.T) {
+	const field = " (services.keystone.adoption.databaseMove.source.tls) "
+	for _, tc := range []struct {
+		name    string
+		drop    string
+		replace func(cp *c5c3v1alpha1.ControlPlane) client.Object
+		want    string
+	}{
+		{
+			name: "no bundle beside the target", drop: "takeover-mariadb-ca-bundle",
+			want: "Secret default/takeover-mariadb-ca-bundle (the CA bundle of the target MariaDB takeover-mariadb) does not exist; " +
+				"no Job of the move runs until it is there",
+		},
+		{
+			name: "empty bundle beside the target", drop: "takeover-mariadb-ca-bundle",
+			replace: func(cp *c5c3v1alpha1.ControlPlane) client.Object { return moveTargetBundle(cp, "") },
+			want:    `(the CA bundle of the target MariaDB takeover-mariadb) lacks the key "ca.crt"`,
+		},
+		{name: "no CA of the source", drop: "kolla-db-ca", want: "Secret default/kolla-db-ca" + field + "does not exist"},
+		{
+			name: "CA Secret of the source without ca.crt", drop: "kolla-db-ca",
+			replace: func(cp *c5c3v1alpha1.ControlPlane) client.Object {
+				return adoptionSecret(cp, "kolla-db-ca", map[string]string{"tls.crt": "certificate"})
+			},
+			want: "Secret default/kolla-db-ca" + field + `lacks the key "ca.crt"`,
+		},
+		{
+			name: "no client certificate for the source", drop: "kolla-db-client",
+			want: "Secret default/kolla-db-client" + field + "does not exist",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+			cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = moveSourceTLS()
+			objs := slices.DeleteFunc(append(moveInputs(cp), moveSourceTLSSecrets(cp, newTestCA(t, "kolla"))...),
+				func(obj client.Object) bool { return obj.GetName() == tc.drop })
+			if tc.replace != nil {
+				objs = append(objs, tc.replace(cp))
+			}
+			r, c := newMoveTestReconciler(t, objs...)
+			moveOnce(t, r, cp)
+			cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForCABundle)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Message).To(ContainSubstring(tc.want))
+			g.Expect(moveJobs(t, c, cp)).To(BeEmpty())
+		})
+	}
+}
+
+// TestReconcileDatabaseMove_SeedWaitsForTheCAOfTheSource pins that the seed of
+// Replication, which starts the channel, runs only once the target trusts the CA of
+// the source, and that DumpRestore, which starts none, does not wait for it.
+func TestReconcileDatabaseMove_SeedWaitsForTheCAOfTheSource(t *testing.T) {
+	target, source := newTestCA(t, "target"), newTestCA(t, "kolla")
+	start := func(t *testing.T, method c5c3v1alpha1.KeystoneDatabaseMoveMethod, sourceCA testCA) (
+		*c5c3v1alpha1.ControlPlane, *ControlPlaneReconciler, client.Client,
+	) {
+		t.Helper()
+		cp := movingControlPlane(method)
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = moveSourceTLS()
+		r, c := newMoveTestReconciler(t, append(moveInputs(cp), moveSourceTLSSecrets(cp, sourceCA)...)...)
+		writeSecretKey(t, c, "takeover-mariadb-ca-bundle", "ca.crt", target.certPEM)
+		moveOnce(t, r, cp)
+		moveOnce(t, r, cp)
+		markMoveJob(t, c, cp, databaseMoveStepPrereq, batchv1.JobComplete, time.Now())
+		return cp, r, c
+	}
+
+	t.Run("Replication", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp, r, c := start(t, c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication, source)
+		cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForCABundle)
+		g.Expect(cond.Message).To(HavePrefix("the CA bundle default/takeover-mariadb-ca-bundle of the target MariaDB " +
+			"does not hold the CA of the source yet"))
+		g.Expect(moveJobs(t, c, cp)).To(Equal([]string{databaseMoveStepPrereq}))
+
+		writeSecretKey(t, c, "takeover-mariadb-ca-bundle", "ca.crt", slices.Concat(target.certPEM, source.certPEM))
+		expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonSeedInProgress)
+		g.Expect(moveJobs(t, c, cp)).To(Equal([]string{databaseMoveStepPrereq, databaseMoveStepSeed}),
+			"the prerequisites check keeps its verdict when the bundle of the target changes")
+	})
+	t.Run("a CA Secret without a certificate", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp, r, c := start(t, c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication, testCA{certPEM: []byte("not PEM")})
+		cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForCABundle)
+		g.Expect(cond.Message).To(HavePrefix(`Secret default/kolla-db-ca (services.keystone.adoption.databaseMove.source.tls) ` +
+			`holds no PEM certificate in the key "ca.crt"`))
+		g.Expect(moveJobs(t, c, cp)).To(Equal([]string{databaseMoveStepPrereq}))
+	})
+	t.Run("DumpRestore", func(t *testing.T) {
+		cp, r, _ := start(t, c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore, source)
+		expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonReadyForCutover)
+	})
+}
+
+// TestReconcileDatabaseMove_SourceTLSChangeRunsTheChecksAgain pins the versions of the
+// source's TLS Secrets as part of the rerun key.
+func TestReconcileDatabaseMove_SourceTLSChangeRunsTheChecksAgain(t *testing.T) {
+	for name, changed := range map[string]struct{ secret, key string }{
+		"another CA":                 {secret: "kolla-db-ca", key: "ca.crt"},
+		"another client certificate": {secret: "kolla-db-client", key: "tls.crt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore)
+			cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = moveSourceTLS()
+			r, c := newMoveTestReconciler(t, append(moveInputs(cp), moveSourceTLSSecrets(cp, newTestCA(t, "kolla"))...)...)
+			moveOnce(t, r, cp)
+			moveOnce(t, r, cp)
+			markMoveJob(t, c, cp, databaseMoveStepPrereq, batchv1.JobComplete, time.Now())
+			expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonReadyForCutover)
+
+			writeSecretKey(t, c, changed.secret, changed.key, newTestCA(t, "replaced").certPEM)
+			moveOnce(t, r, cp)
+			g.Expect(moveCondition(t, cp).Reason).To(Equal(c5c3v1alpha1.DatabaseMoveReasonPrerequisitesCheckInProgress))
+		})
+	}
+}
+
+// writeSecretKey replaces the value of key in the Secret name of the namespace default.
+func writeSecretKey(t *testing.T, c client.Client, name, key string, value []byte) {
+	t.Helper()
+	s := &corev1.Secret{}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "default", Name: name}, s); err != nil {
+		t.Fatalf("reading Secret %s: %v", name, err)
+	}
+	s.Data[key] = value
+	if err := c.Update(t.Context(), s); err != nil {
+		t.Fatalf("writing Secret %s: %v", name, err)
+	}
+}
+
 // TestReconcileDatabaseMove_WaitingForTargetDatabase pins
 // False/WaitingForTargetDatabase without a Job while the target MariaDB is
 // absent or has no spec.image.
@@ -395,6 +552,67 @@ func TestReconcileDatabaseMove_WaitingForTargetDatabase(t *testing.T) {
 			g.Expect(moveJobs(t, c, cp)).To(BeEmpty())
 		})
 	}
+}
+
+// moveTargetWithoutTLS returns the target MariaDB of cp with TLS turned off. The
+// mariadb-operator keeps no CA bundle beside it.
+func moveTargetWithoutTLS(cp *c5c3v1alpha1.ControlPlane) *mariadbv1alpha1.MariaDB {
+	mdb := moveTarget(cp, "mariadb:12.3.3")
+	mdb.Spec.TLS = &mariadbv1alpha1.TLS{Enabled: false}
+	return mdb
+}
+
+// TestReconcileDatabaseMove_TargetWithoutTLS pins that a move into a MariaDB with TLS
+// turned off names the setting while spec.infrastructure asks for TLS, and runs in clear
+// text once it does not, or while the source is frozen.
+func TestReconcileDatabaseMove_TargetWithoutTLS(t *testing.T) {
+	setup := func(t *testing.T) (*c5c3v1alpha1.ControlPlane, *ControlPlaneReconciler, client.Client) {
+		t.Helper()
+		cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+		r, c := newMoveTestReconciler(t, append(moveSourceSecrets(cp), moveTargetWithoutTLS(cp), moveSourceChild(cp))...)
+		moveOnce(t, r, cp)
+		return cp, r, c
+	}
+	expectClearText := func(t *testing.T, c client.Client, cp *c5c3v1alpha1.ControlPlane, step string) {
+		t.Helper()
+		g := NewWithT(t)
+		pod := getAdoptionJob(t, c, cp, databaseMoveJobName(cp, step)).Spec.Template.Spec
+		g.Expect(pod.Containers[0].Env).NotTo(ContainElement(HaveField("Name", "TARGET_CA")))
+		g.Expect(mountedTLSFiles(&pod)).To(BeEmpty())
+	}
+
+	t.Run("TLS declared", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp, r, c := setup(t)
+		cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase)
+		g.Expect(cond.Message).To(ContainSubstring("MariaDB default/takeover-mariadb serves no TLS; set its spec.tls.enabled to true"))
+		g.Expect(moveJobs(t, c, cp)).To(BeEmpty())
+	})
+	t.Run("TLS disabled in spec.infrastructure", func(t *testing.T) {
+		cp, r, c := setup(t)
+		cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: commonv1.DisabledDatabaseTLSMode}
+		expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonPrerequisitesCheckInProgress)
+		expectClearText(t, c, cp, databaseMoveStepPrereq)
+	})
+	t.Run("source frozen", func(t *testing.T) {
+		cp, r, c := setup(t)
+		cp.KeystoneDatabaseMoveStatus().SourceFrozenAt = &metav1.Time{Time: moveTestClock}
+		expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+		expectClearText(t, c, cp, databaseMoveStepUnfreeze)
+	})
+	t.Run("source with TLS", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp, r, c := setup(t)
+		cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: commonv1.DisabledDatabaseTLSMode}
+		cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = moveSourceTLS()
+		for _, secret := range moveSourceTLSSecrets(cp, newTestCA(t, "kolla")) {
+			g.Expect(c.Create(t.Context(), secret)).To(Succeed())
+		}
+		expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonPrerequisitesCheckInProgress)
+		markMoveJob(t, c, cp, databaseMoveStepPrereq, batchv1.JobComplete, time.Now())
+		cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForCABundle)
+		g.Expect(cond.Message).To(ContainSubstring("mount no CA to verify the source with"))
+	})
 }
 
 // TestDatabaseMoveSourceNodes pins SOURCE_NODES: the one address host:port
@@ -513,6 +731,98 @@ func TestReconcileDatabaseMove_NoFreezeFromAnUnhealthyChannel(t *testing.T) {
 	expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonReplicationNotHealthy)
 	g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil())
 	g.Expect(moveJobs(t, c, cp)).NotTo(ContainElement(databaseMoveStepFreeze))
+}
+
+// TestReconcileDatabaseMove_NoFreezeWhileTheTargetRestarts pins that a cutover does not
+// freeze the source while a change of the TLS settings or an update restarts the pods of
+// the target, and that Replication checks the channel after it.
+func TestReconcileDatabaseMove_NoFreezeWhileTheTargetRestarts(t *testing.T) {
+	record := func(cp *c5c3v1alpha1.ControlPlane, phase c5c3v1alpha1.DatabaseTLSPhase, since time.Time) {
+		cp.Status.DatabaseTLS = []c5c3v1alpha1.DatabaseInstanceTLSStatus{{
+			Namespace: cp.KeystoneNamespace(), Name: "takeover-mariadb", Phase: phase, Since: metav1.NewTime(since),
+		}}
+	}
+	for _, method := range []c5c3v1alpha1.KeystoneDatabaseMoveMethod{
+		c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication, c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore,
+	} {
+		t.Run(string(method), func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := movingControlPlane(method)
+			r, c := readyForCutover(t, cp)
+			proceed(cp)
+			if method == c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication {
+				// The check of the cutover passes before the rollout starts.
+				expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+				markMoveJob(t, c, cp, databaseMoveStepChannelCheck, batchv1.JobComplete, time.Now())
+			}
+
+			record(cp, c5c3v1alpha1.DatabaseTLSPhaseCertificateRollout, moveTestClock)
+			cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase)
+			g.Expect(cond.Message).To(ContainSubstring("restart for phase CertificateRollout"))
+			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil())
+
+			record(cp, c5c3v1alpha1.DatabaseTLSPhaseWaitingForServices, moveTestClock.Add(time.Minute))
+			target := moveTarget(cp, "")
+			g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(target), target)).To(Succeed())
+			target.Status.Conditions[0].Status = metav1.ConditionFalse
+			g.Expect(c.Update(t.Context(), target)).To(Succeed())
+			cond = expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase)
+			g.Expect(cond.Message).To(ContainSubstring("is not Ready"))
+			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil())
+
+			target.Status.Conditions[0].Status = metav1.ConditionTrue
+			g.Expect(c.Update(t.Context(), target)).To(Succeed())
+			if method == c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication {
+				expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+				g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil(), "the check from before the rollout does not count")
+				markMoveJob(t, c, cp, databaseMoveStepChannelCheck, batchv1.JobComplete, time.Now())
+			}
+			expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).NotTo(BeNil())
+		})
+	}
+}
+
+// TestReconcileDatabaseMove_NoFreezeOnACheckFromBeforeARestart pins that a channel check
+// does not count once the target became Ready again after it, whether or not a pass saw
+// the target down. The phase of the target in status.databaseTLS stays the same.
+func TestReconcileDatabaseMove_NoFreezeOnACheckFromBeforeARestart(t *testing.T) {
+	for name, seen := range map[string]bool{"a pass sees the target down": true, "no pass sees the target down": false} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+			cp.Status.DatabaseTLS = []c5c3v1alpha1.DatabaseInstanceTLSStatus{{
+				Namespace: cp.KeystoneNamespace(), Name: "takeover-mariadb",
+				Phase: c5c3v1alpha1.DatabaseTLSPhaseEnforced, Since: metav1.NewTime(moveTestClock),
+			}}
+			r, c := readyForCutover(t, cp)
+			target := moveTarget(cp, "")
+			g.Expect(c.Get(t.Context(), client.ObjectKeyFromObject(target), target)).To(Succeed())
+			setReady := func(status metav1.ConditionStatus, at time.Time) {
+				target.Status.Conditions[0].Status = status
+				target.Status.Conditions[0].LastTransitionTime = metav1.NewTime(at)
+				g.Expect(c.Update(t.Context(), target)).To(Succeed())
+			}
+			setReady(metav1.ConditionTrue, moveTestClock)
+			proceed(cp)
+			expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+			markMoveJob(t, c, cp, databaseMoveStepChannelCheck, batchv1.JobComplete, time.Now())
+
+			if seen {
+				setReady(metav1.ConditionFalse, moveTestClock.Add(5*time.Second))
+				expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonWaitingForTargetDatabase)
+			}
+			setReady(metav1.ConditionTrue, moveTestClock.Add(30*time.Second))
+			expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).To(BeNil(), "the restart lost the filter of the channel")
+			g.Expect(getAdoptionJob(t, c, cp, databaseMoveJobName(cp, databaseMoveStepChannelCheck)).Status.Conditions).
+				To(BeEmpty(), "the check runs again")
+
+			markMoveJob(t, c, cp, databaseMoveStepChannelCheck, batchv1.JobComplete, time.Now())
+			expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonFreezeInProgress)
+			g.Expect(cp.KeystoneDatabaseMoveStatus().SourceFrozenAt).NotTo(BeNil())
+		})
+	}
 }
 
 // TestReconcileDatabaseMove_ReplicationCutover pins the order of a
@@ -1220,6 +1530,37 @@ func TestReconcileDatabaseMove_Revert(t *testing.T) {
 		g.Expect(cp.KeystoneDatabaseMoveStatus()).To(BeNil())
 		g.Expect(moveJobs(t, c, cp)).To(BeEmpty(), "a cache that missed the cleared status runs no channel-remove again")
 	})
+	t.Run("target without a CA bundle", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+		cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{DatabaseMove: &c5c3v1alpha1.KeystoneDatabaseMoveStatus{
+			TargetCluster: "takeover-mariadb",
+		}}
+		revert(cp)
+		r, c := newMoveTestReconciler(t, moveTarget(cp, "mariadb:12.3.3"))
+		storeControlPlane(t, c, cp)
+		cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonRemovingReplication)
+		g.Expect(cond.Message).To(HavePrefix("Secret default/takeover-mariadb-ca-bundle " +
+			"(the CA bundle of the target MariaDB takeover-mariadb) does not exist"))
+		g.Expect(moveJobs(t, c, cp)).To(BeEmpty())
+		g.Expect(cp.KeystoneDatabaseMoveStatus()).NotTo(BeNil())
+	})
+	t.Run("target without TLS", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+		cp.Status.Adoption = &c5c3v1alpha1.KeystoneAdoptionStatus{DatabaseMove: &c5c3v1alpha1.KeystoneDatabaseMoveStatus{
+			TargetCluster: "takeover-mariadb", SeededAt: &metav1.Time{Time: moveTestClock},
+		}}
+		revert(cp)
+		r, c := newMoveTestReconciler(t, moveTargetWithoutTLS(cp))
+		storeControlPlane(t, c, cp)
+		expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonRemovingReplication)
+		remove := getAdoptionJob(t, c, cp, databaseMoveJobName(cp, databaseMoveStepChannelRemove))
+		g.Expect(remove.Spec.Template.Spec.Containers[0].Env).NotTo(ContainElement(HaveField("Name", "TARGET_CA")))
+		markMoveJob(t, c, cp, databaseMoveStepChannelRemove, batchv1.JobComplete, time.Now())
+		expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonNotMoving)
+		g.Expect(cp.KeystoneDatabaseMoveStatus()).To(BeNil())
+	})
 	t.Run("target gone", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
@@ -1241,7 +1582,7 @@ func TestReconcileDatabaseMove_Revert(t *testing.T) {
 			TargetCluster: "takeover-mariadb",
 		}}
 		revert(cp)
-		r, c := newMoveTestReconciler(t, moveTarget(cp, "mariadb:12.3.3"))
+		r, c := newMoveTestReconciler(t, moveTarget(cp, "mariadb:12.3.3"), moveTargetBundle(cp, "ca of the target"))
 		storeControlPlane(t, c, cp)
 		cond := expectMoveReason(t, r, cp, c5c3v1alpha1.DatabaseMoveReasonRemovingReplication)
 		g.Expect(cond.Message).To(ContainSubstring(databaseMoveJobName(cp, databaseMoveStepChannelRemove)))
@@ -1358,16 +1699,16 @@ func TestReconcileDatabaseMove_Revert(t *testing.T) {
 // TestDatabaseMoveJob_Shape pins every Job of a move: the adoption-check
 // label, the target's image and pull policy, the restricted security context,
 // the keepalive sysctls on the pod, no service account token, backoffLimit 0
-// for freeze and catchup, the deadline of the cutover Jobs, and every password
-// bound through a secretKeyRef.
+// for freeze and catchup, the deadline of the cutover Jobs, every password bound
+// through a secretKeyRef, and the CA bundle of the target in every Job.
 func TestDatabaseMoveJob_Shape(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
-	in := &databaseMoveInputs{
-		move: cp.KeystoneDatabaseMove(), database: "keystone", target: "takeover-mariadb", targetReplicas: 3,
-		image: "registry.example/mariadb:12.3.3", pullPolicy: corev1.PullAlways,
-		rootSecret: "takeover-mariadb-root", rootKey: "password",
-	}
+	mdb := moveTarget(cp, "registry.example/mariadb:12.3.3")
+	mdb.Spec.Replicas = 3
+	mdb.Spec.ImagePullPolicy = corev1.PullAlways
+	in := databaseMoveTargetInputs(mdb)
+	in.move, in.database = cp.KeystoneDatabaseMove(), "keystone"
 	r := &ControlPlaneReconciler{}
 	for _, step := range databaseMoveSteps {
 		j := r.databaseMoveJob(cp, in, step)
@@ -1377,9 +1718,14 @@ func TestDatabaseMoveJob_Shape(t *testing.T) {
 		g.Expect(AdoptionCheckJobSelector().Matches(labels.Set(j.Labels))).To(BeTrue())
 		pod := j.Spec.Template.Spec
 		g.Expect(*pod.AutomountServiceAccountToken).To(BeFalse())
-		g.Expect(pod.SecurityContext).To(Equal(
-			&corev1.PodSecurityContext{Sysctls: database.KeepaliveSysctls()}), step)
+		g.Expect(pod.SecurityContext).To(Equal(&corev1.PodSecurityContext{
+			FSGroup: ptr.To(deployment.OpenStackUID), Sysctls: database.KeepaliveSysctls(),
+		}), step)
 		ctr := pod.Containers[0]
+		g.Expect(mountedTLSFiles(&pod)).To(Equal(map[string][]string{
+			"/etc/c5c3/target-db-tls/": {"takeover-mariadb-ca-bundle/ca.crt"},
+		}), step)
+		g.Expect(ctr.Env).To(ContainElement(corev1.EnvVar{Name: "TARGET_CA", Value: "/etc/c5c3/target-db-tls/ca.crt"}), step)
 		g.Expect(ctr.Image).To(Equal(in.image))
 		g.Expect(ctr.ImagePullPolicy).To(Equal(corev1.PullAlways))
 		g.Expect(ctr.Command[:2]).To(Equal([]string{"bash", "-c"}))
@@ -1425,12 +1771,92 @@ func TestDatabaseMoveJob_Shape(t *testing.T) {
 		secretKeyEnv("SOURCE_ADMIN_PASSWORD", src.AdminSecretRef.Name, "password"),
 		corev1.EnvVar{Name: "TARGET_HOST", Value: "takeover-mariadb-0.takeover-mariadb-internal.default.svc"},
 		secretKeyEnv("TARGET_ROOT_PASSWORD", "takeover-mariadb-root", "password"),
+		corev1.EnvVar{Name: "TARGET_CA", Value: "/etc/c5c3/target-db-tls/ca.crt"},
 	))
 
 	dump := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodDumpRestore)
 	in.move = dump.KeystoneDatabaseMove()
 	g.Expect(r.databaseMoveJob(dump, in, databaseMoveStepSeed).Spec.ActiveDeadlineSeconds).
 		To(HaveValue(Equal(databaseMoveCopyDeadlineSeconds)), "the copy of DumpRestore is a cutover Job")
+}
+
+// mountedTLSFiles returns the Secret keys each projected volume of pod mounts, as
+// <Secret>/<key> by the mount path in the first container.
+func mountedTLSFiles(pod *corev1.PodSpec) map[string][]string {
+	files := map[string][]string{}
+	for _, volume := range pod.Volumes {
+		if volume.Projected == nil {
+			continue
+		}
+		var keys []string
+		for _, source := range volume.Projected.Sources {
+			for _, item := range source.Secret.Items {
+				keys = append(keys, source.Secret.Name+"/"+item.Path)
+			}
+		}
+		for _, mount := range pod.Containers[0].VolumeMounts {
+			if mount.Name == volume.Name {
+				files[mount.MountPath] = keys
+			}
+		}
+	}
+	return files
+}
+
+// TestDatabaseMoveJob_SourceTLS pins the TLS files and variables of a source with TLS
+// on every Job that reads the source, with and without a client certificate.
+func TestDatabaseMoveJob_SourceTLS(t *testing.T) {
+	target := []string{"takeover-mariadb-ca-bundle/ca.crt"}
+	for _, tc := range []struct {
+		name       string
+		clientCert bool
+		wantFiles  []string
+		wantEnv    map[string]string
+	}{
+		{
+			name: "CA", wantFiles: []string{"kolla-db-ca/ca.crt"},
+			wantEnv: map[string]string{"SOURCE_CA": "/etc/c5c3/source-db-tls/ca.crt"},
+		},
+		{
+			name: "CA and client key pair", clientCert: true,
+			wantFiles: []string{"kolla-db-ca/ca.crt", "kolla-db-client/tls.crt", "kolla-db-client/tls.key"},
+			wantEnv: map[string]string{
+				"SOURCE_CA":   "/etc/c5c3/source-db-tls/ca.crt",
+				"SOURCE_CERT": "/etc/c5c3/source-db-tls/tls.crt",
+				"SOURCE_KEY":  "/etc/c5c3/source-db-tls/tls.key",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := movingControlPlane(c5c3v1alpha1.KeystoneDatabaseMoveMethodReplication)
+			tls := moveSourceTLS()
+			if !tc.clientCert {
+				tls.ClientCertSecretRef = nil
+			}
+			cp.Spec.Services.Keystone.Adoption.DatabaseMove.Source.TLS = tls
+			r, _ := newMoveTestReconciler(t, append(moveInputs(cp), moveSourceTLSSecrets(cp, newTestCA(t, "kolla"))...)...)
+			in, finding, err := r.databaseMoveInputsFor(t.Context(), cp, r.homeSite(cp), cp.KeystoneDatabaseMove(), "takeover-mariadb")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(finding).To(BeNil())
+			for _, step := range databaseMoveSteps {
+				if step == databaseMoveStepChannelRemove {
+					continue
+				}
+				pod := r.databaseMoveJob(cp, in, step).Spec.Template.Spec
+				g.Expect(mountedTLSFiles(&pod)).To(Equal(map[string][]string{
+					"/etc/c5c3/target-db-tls/": target, "/etc/c5c3/source-db-tls/": tc.wantFiles,
+				}), step)
+				env := map[string]string{}
+				for _, e := range pod.Containers[0].Env {
+					if strings.HasPrefix(e.Name, "SOURCE_C") || e.Name == "SOURCE_KEY" {
+						env[e.Name] = e.Value
+					}
+				}
+				g.Expect(env).To(Equal(tc.wantEnv), step)
+			}
+		})
+	}
 }
 
 // TestDatabaseMoveTargetInputs_RootPassword pins the root password of the

@@ -51,6 +51,10 @@
 #     admitted under PSS. Mirrors the manual-rotate pattern from
 #     `tests/e2e/keystone/fernet-rotation/chainsaw-test.yaml`.
 #
+#   - Database TLS: openstack-db refuses clear text, and a host database names
+#     its CA in a Secret of the CR's own namespace. The Step-1 script copies
+#     openstack-db-ca-bundle there (tests/e2e/lib/copy-database-ca.sh).
+#
 #   - Zero-PSS-violation event scan (Step 5): the parent controller emits a
 #     `FailedCreate` event with the violation listed verbatim when PSS rejects
 #     a Pod, so a zero-match scan on `violates PodSecurity "restricted:latest"`
@@ -128,6 +132,7 @@ spec:
           bao_exec bao kv put -mount=kv-v2 "bootstrap/${TENANT_NS}/pss/admin" \
             password="${ADMIN_PASS}" >/dev/null
           ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "${TENANT_NS}"
+          ../../lib/copy-database-ca.sh "${TENANT_NS}"
     - assert:
         resource:
           apiVersion: v1

@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/c5c3/cobaltcore/internal/common v0.0.0
+	github.com/cert-manager/cert-manager v1.21.3
 	github.com/external-secrets/external-secrets/apis v0.0.0-20261021124231-db95fe1c087b
 	github.com/mariadb-operator/mariadb-operator/v26 v26.10.2
 	github.com/onsi/gomega v1.46.0
@@ -23,7 +24,6 @@ require (
 require (
 	github.com/Masterminds/semver/v3 v3.5.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
-	github.com/cert-manager/cert-manager v1.21.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/distribution/reference v0.6.0 // indirect

@@ -149,7 +149,11 @@ const (
 	// c5c3v1alpha1.ConditionTypeDatabaseMoveReady;
 	// TestConditionTypeDatabaseMoveReady_MatchesAPI pins the two to one value.
 	conditionTypeDatabaseMoveReady = "DatabaseMoveReady"
-	conditionTypeReady             = "Ready"
+	// conditionTypeDatabaseTLSReady reports the TLS state of the MariaDBs the
+	// services of the ControlPlane connect to. It is not in subConditionTypes: a
+	// database that waits for a human keeps serving, so it does not hold Ready.
+	conditionTypeDatabaseTLSReady = "DatabaseTLSReady"
+	conditionTypeReady            = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -231,9 +235,16 @@ type ControlPlaneReconciler struct {
 	MaxConcurrentReconciles int
 
 	// Now is the clock the Keystone database move reads for the times it
-	// records and the bucket of its channel check, and the clock a replaced
-	// trust anchor retires by; nil means time.Now.
+	// records and the bucket of its channel check, the clock a replaced trust
+	// anchor retires by, and the clock of the database TLS step; nil means
+	// time.Now.
 	Now func() time.Time
+
+	// OpenBao is how the database TLS step logs in on OpenBao; main.go leaves it
+	// zero.
+	OpenBao OpenBaoLogin
+	// engineConnections spares the passes between two checks the OpenBao calls.
+	engineConnections engineConnectionLog
 
 	// SystemTrustBundlePath is the PEM file with the public roots the trust bundle
 	// of every ControlPlane starts with. main.go sets it from the SSL_CERT_FILE of
@@ -580,6 +591,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // name, no list or watch, the uncached reader.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
+// Required so reconcileDatabaseTLS can tell from the annotations of the pods of a
+// MariaDB whether all of them have loaded a new CA bundle. It lists them through the
+// uncached reader, and only while a change of the CA rolls out.
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=list
 // Required so reconcileAdoption can run the check Jobs of
 // services.keystone.adoption (the attach checks in External mode, the stop
 // check before the key rotation is released) and delete a failed one before it
@@ -761,6 +776,8 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// as an exemption from that rule: it consumes no condition this chain
 	// produces, because the tenant-store trio depends on cert-manager and OpenBao
 	// alone.
+	//
+	// DatabaseTLS follows both phases, outside the pipeline: see its call below.
 	//
 	// Either phase's outcome funnels through updateStatus, so conditions and
 	// the requeue/error are persisted by construction on every exit path. Every
@@ -951,7 +968,18 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 	}
 
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+	// DatabaseTLS runs on every pass, also on one the pipeline ended early. A
+	// member of the tail group would never run on a new ControlPlane whose OpenBao
+	// connection lacks the CA of its MariaDB: DBCredentials, in the prefix, waits
+	// for the credential that only a connection with the CA can issue.
+	result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument, []commonreconcile.Step{
+		{Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
+		}},
+		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileDatabaseTLS(ctx, &cp)
+		}},
+	})
 	return r.updateStatus(ctx, &cp, statusBefore, result, err)
 }
 
@@ -1333,9 +1361,10 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 		}
 	}
 	// The Secrets an adoption reads: both import Secrets, whose arrival
-	// completes the attach check's inputs, the database Secret, whose change
-	// runs the check again, and on both sides of the admin password takeover
-	// the user's Secret and the operator's.
+	// completes the attach check's inputs, the database Secret and the TLS Secrets
+	// beside it, whose change runs the check again, the TLS Secrets of the source of
+	// a database move, and on both sides of the admin password takeover the user's
+	// Secret and the operator's.
 	if ks := cp.Spec.Services.Keystone; ks != nil && ks.Adoption != nil {
 		adoptionNames := []string{
 			ks.Adoption.FernetKeysSecretRef.Name,
@@ -1346,7 +1375,12 @@ func controlPlaneSecretNameExtractor(obj client.Object) []string {
 			adoptionNames = append(adoptionNames, ref.Name)
 		}
 		if infra := cp.Spec.Infrastructure; infra != nil {
-			adoptionNames = append(adoptionNames, infra.Database.SecretRef.Name)
+			adoptionNames = append(adoptionNames, infra.Database.SecretRef.Name,
+				infra.Database.TLS.CABundleSecretName(), infra.Database.TLS.ClientCertSecretName())
+		}
+		if move := ks.Adoption.DatabaseMove; move != nil {
+			adoptionNames = append(adoptionNames,
+				move.Source.TLS.CABundleSecretName(), move.Source.TLS.ClientCertSecretName())
 		}
 		for _, name := range adoptionNames {
 			if name != "" && !slices.Contains(names, name) {

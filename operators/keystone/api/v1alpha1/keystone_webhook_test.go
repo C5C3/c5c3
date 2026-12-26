@@ -1733,12 +1733,14 @@ func TestValidateCreate_RunsAllValidations(t *testing.T) {
 	// Break database mutual-exclusivity — set both clusterRef and host.
 	k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
 	// Break database TLS — out-of-enum mode and enabled
-	// with both certificate secret refs missing. Every new TLS validation
+	// with two references that carry no name. Every new TLS validation
 	// hook must participate in the aggregated error, matching the
 	///-style regression guard so a future short-circuit before
 	// reaching k.Spec.Database.TLS is caught here rather than only at e2e time.
 	k.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
-		Mode: "bogus",
+		Mode:                "bogus",
+		CABundleSecretRef:   &commonv1.SecretRefSpec{},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{},
 	}
 	// Break autoscaling — set out-of-range utilization target.
 	invalidCPU := int32(0)
@@ -3592,8 +3594,8 @@ func TestValidate_StrategyNilAccepted(t *testing.T) {
 func validDatabaseTLS() *commonv1.DatabaseTLSSpec {
 	return &commonv1.DatabaseTLSSpec{
 		Mode:                "require",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca-bundle", Key: "ca.crt"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "keystone-db-client", Key: "tls.crt"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca-bundle", Key: "ca.crt"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "keystone-db-client", Key: "tls.crt"},
 	}
 }
 
@@ -3736,7 +3738,7 @@ func TestValidate_TLSDisabledWithoutSecretRefsAccepted(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &KeystoneWebhook{}
 	k := validKeystone()
-	// mode: "disabled" means TLS is off, so the secret refs are not required;
+	// mode: "disabled" means TLS is off, so no reference is required;
 	// the disabled block is accepted with no cert references.
 	k.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "disabled"}
 
@@ -3770,43 +3772,74 @@ func TestValidate_RejectsOutOfEnumTLSMode(t *testing.T) {
 	g.Expect(err.Error()).To(ContainSubstring("bogus"))
 }
 
-func TestValidate_RejectsEnabledWithoutSecretRef(t *testing.T) {
-	g := NewGomegaWithT(t)
+// TestValidate_TLSSecretReferences pins which references an enabled tls block
+// needs: a host database needs the CA bundle and never the client certificate, a
+// clusterRef database needs neither, and a reference that is present needs a
+// name.
+func TestValidate_TLSSecretReferences(t *testing.T) {
+	const (
+		caField = "spec.database.tls.caBundleSecretRef.name: Required value: "
+		onHost  = "must be set when spec.database.tls is enabled on a host database"
+		present = "must be set when the reference is present"
+	)
+	for _, tc := range []struct {
+		name    string
+		managed bool
+		mutate  func(tls *commonv1.DatabaseTLSSpec)
+		wantSub string // empty: the CR must be admitted
+	}{
+		{
+			name:   "host with the CA bundle alone",
+			mutate: func(tls *commonv1.DatabaseTLSSpec) { tls.ClientCertSecretRef = nil },
+		},
+		{
+			name:    "clusterRef with a mode alone",
+			managed: true,
+			mutate: func(tls *commonv1.DatabaseTLSSpec) {
+				tls.CABundleSecretRef, tls.ClientCertSecretRef = nil, nil
+			},
+		},
+		{
+			name:    "host without a CA bundle",
+			mutate:  func(tls *commonv1.DatabaseTLSSpec) { tls.CABundleSecretRef = nil },
+			wantSub: caField + onHost,
+		},
+		{
+			name:    "host with an empty CA bundle name",
+			mutate:  func(tls *commonv1.DatabaseTLSSpec) { tls.CABundleSecretRef.Name = "" },
+			wantSub: caField + onHost,
+		},
+		{
+			name:    "clusterRef with an empty CA bundle name",
+			managed: true,
+			mutate:  func(tls *commonv1.DatabaseTLSSpec) { tls.CABundleSecretRef.Name = "" },
+			wantSub: caField + present,
+		},
+		{
+			name:    "empty client certificate name",
+			mutate:  func(tls *commonv1.DatabaseTLSSpec) { tls.ClientCertSecretRef.Name = "" },
+			wantSub: "spec.database.tls.clientCertSecretRef.name: Required value: " + present,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &KeystoneWebhook{}
+			k := validKeystone()
+			if tc.managed {
+				k.Spec.Database.Host, k.Spec.Database.Port = "", 0
+				k.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
+			}
+			k.Spec.Database.TLS = validDatabaseTLS()
+			tc.mutate(k.Spec.Database.TLS)
 
-	t.Run("missing caBundleSecretRef", func(t *testing.T) {
-		w := &KeystoneWebhook{}
-		k := validKeystone()
-		k.Spec.Database.TLS = validDatabaseTLS()
-		k.Spec.Database.TLS.CABundleSecretRef.Name = ""
-
-		_, err := w.ValidateCreate(context.Background(), k)
-		g.Expect(err).To(HaveOccurred())
-		g.Expect(err.Error()).To(ContainSubstring("spec.database.tls.caBundleSecretRef.name"))
-	})
-
-	t.Run("missing clientCertSecretRef", func(t *testing.T) {
-		w := &KeystoneWebhook{}
-		k := validKeystone()
-		k.Spec.Database.TLS = validDatabaseTLS()
-		k.Spec.Database.TLS.ClientCertSecretRef.Name = ""
-
-		_, err := w.ValidateCreate(context.Background(), k)
-		g.Expect(err).To(HaveOccurred())
-		g.Expect(err.Error()).To(ContainSubstring("spec.database.tls.clientCertSecretRef.name"))
-	})
-
-	t.Run("both refs missing reports both errors", func(t *testing.T) {
-		w := &KeystoneWebhook{}
-		k := validKeystone()
-		k.Spec.Database.TLS = validDatabaseTLS()
-		k.Spec.Database.TLS.CABundleSecretRef.Name = ""
-		k.Spec.Database.TLS.ClientCertSecretRef.Name = ""
-
-		_, err := w.ValidateCreate(context.Background(), k)
-		g.Expect(err).To(HaveOccurred())
-		g.Expect(err.Error()).To(ContainSubstring("caBundleSecretRef.name"))
-		g.Expect(err.Error()).To(ContainSubstring("clientCertSecretRef.name"))
-	})
+			_, err := w.ValidateCreate(context.Background(), k)
+			if tc.wantSub == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				return
+			}
+			g.Expect(err).To(MatchError(ContainSubstring(tc.wantSub)))
+		})
+	}
 }
 
 func TestDefault_DoesNotMaterializeTLSBlock(t *testing.T) {

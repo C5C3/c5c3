@@ -358,17 +358,18 @@ func TestReconcileDatabase_SyncJobCommandEnvAndMounts(t *testing.T) {
 }
 
 // TestReconcileDatabase_SyncJobProjectsDBTLSKeypair covers the conditional
-// mount: the DSN in the derived Secret names ssl_ca/ssl_cert/ssl_key paths under
-// dbTLSMountPath, so without the keypair every migration fails on an unopenable
+// mount: the DSN in the derived Secret names ssl_* paths under
+// dbTLSMountPath, so without the files every migration fails on an unopenable
 // file.
 func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := validNeutron()
 	neutron.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "neutron-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "neutron-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "neutron-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "neutron-db-client"},
 	}
+	neutron.Status.DatabaseTLS = database.DeclaredTLS(&neutron.Spec.Database)
 	r := newNeutronTestReconciler(neutron)
 
 	_, err := r.reconcileDatabase(context.Background(), r.Client, neutron, dbConfigMapName)

@@ -279,7 +279,7 @@ func dbPurgeCronJob(glance *glancev1alpha1.Glance, configMapName string) *batchv
 								// Override [database].connection via the oslo.config env-var so
 								// the purge reads the DB URL from the derived Secret instead of
 								// the ConfigMap.
-								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name)}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
+								Env: append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name, glance.Status.DatabaseTLS)}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
 								VolumeMounts: []corev1.VolumeMount{
 									{Name: "config", MountPath: glanceConfigDir, ReadOnly: true},
 								},
@@ -299,12 +299,12 @@ func dbPurgeCronJob(glance *glancev1alpha1.Glance, configMapName string) *batchv
 		},
 	}
 
-	// Project the db-tls client keypair when database TLS is enabled: the DSN the
-	// purge injects then names ssl_ca/ssl_cert/ssl_key paths under dbTLSMountPath,
+	// Project the database TLS files when database TLS is enabled: the DSN the
+	// purge injects then names ssl_* paths under dbTLSMountPath,
 	// so without the mount glance-manage fails to open them on every run. The gate
-	// is the same glanceDBTLSEnabled the Deployment uses, so both decide
+	// is the same status.databaseTLS the Deployment uses, so both decide
 	// identically.
-	if glanceDBTLSEnabled(glance) {
+	if glance.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := glanceDBTLSVolumeAndMount(glance)
 		podSpec := &cronJob.Spec.JobTemplate.Spec.Template.Spec
 		podSpec.Volumes = append(podSpec.Volumes, tlsVol)

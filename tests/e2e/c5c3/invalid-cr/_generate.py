@@ -390,6 +390,23 @@ VALID_DATABASE_MOVE = (
     "              name: db-admin\n"
 )
 
+# VALID_DATABASE_MOVE whose source.tls repeats DATABASE_TLS.
+DATABASE_MOVE_FROM_TLS = (
+    VALID_DATABASE_MOVE
+    + "            tls:\n"
+    + "              mode: verify-full\n"
+    + "              caBundleSecretRef:\n"
+    + "                name: db-ca\n"
+)
+
+# An enabled tls block of a host database (indent 6).
+DATABASE_TLS = (
+    "      tls:\n"
+    "        mode: verify-full\n"
+    "        caBundleSecretRef:\n"
+    "          name: db-ca\n"
+)
+
 # The released key rotation a database move requires (indent 8).
 RELEASED_KEY_ROTATION = (
     "        keyRotation: Released\n"
@@ -3985,34 +4002,6 @@ FIXTURES: tuple[Fixture, ...] = (
         ),
         infrastructure=MANAGED_INFRA,
     ),
-    Fixture(
-        filename="195-adoption-database-tls.yaml",
-        comment=(
-            "spec.infrastructure.database.tls beside an External-mode adoption is rejected\n"
-            "by the webhook: the attach check connects with the DSN alone and mounts no TLS\n"
-            "material."
-        ),
-        name="cp-adoption-database-tls",
-        keystone=ADOPTING_EXTERNAL_KEYSTONE,
-        infrastructure=(
-            "  infrastructure:\n"
-            "    database:\n"
-            "      host: db.example.com\n"
-            "      database: openstack\n"
-            "      secretRef:\n"
-            "        name: db-creds\n"
-            "      tls:\n"
-            "        mode: require\n"
-            "        caBundleSecretRef:\n"
-            "          name: db-ca\n"
-            "        clientCertSecretRef:\n"
-            "          name: db-client\n"
-            "    cache:\n"
-            "      backend: dogpile.cache.pymemcache\n"
-            "      servers:\n"
-            "      - mc:11211\n"
-        ),
-    ),
     # --- transition wave J: the gated External to Managed flip
     #     (Test: c5c3-invalid-cr-adoption-flip) ---
     Fixture(
@@ -4215,6 +4204,47 @@ FIXTURES: tuple[Fixture, ...] = (
             "      key: ca.crt\n"
         ),
     ),
+    Fixture(
+        filename="229-database-clear-text-unknown.yaml",
+        comment=(
+            "infrastructure.databaseClearText must be WaitForOrders or Refuse, so the enum of\n"
+            "the schema rejects any other value."
+        ),
+        name="cp-database-clear-text-unknown",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA + "    databaseClearText: Never\n",
+    ),
+    Fixture(
+        filename="230-database-tls-host-without-ca.yaml",
+        comment=(
+            "An enabled tls block on a host database must name the CA the server certificate\n"
+            "is verified against: the operator derives one only from a MariaDB CR. The webhook\n"
+            "answers, because the schema leaves caBundleSecretRef optional."
+        ),
+        name="cp-database-tls-without-ca",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA.replace(
+            "        name: db-creds\n",
+            "        name: db-creds\n      tls:\n        mode: verify-full\n",
+        ),
+    ),
+    Fixture(
+        filename="231-adoption-database-move-tls-without-ca.yaml",
+        comment=(
+            "An enabled services.keystone.adoption.databaseMove.source.tls without a CA\n"
+            "reference is rejected by the webhook: the move Jobs and the replication channel\n"
+            "verify the source, and no MariaDB CR names a CA for it."
+        ),
+        name="cp-adoption-database-move-no-ca",
+        keystone=(
+            ADOPTING_MANAGED_KEYSTONE
+            + RELEASED_KEY_ROTATION
+            + VALID_DATABASE_MOVE
+            + "            tls:\n"
+            + "              mode: verify-full\n"
+        ),
+        infrastructure=DATABASE_MOVE_INFRA,
+    ),
     # --- transition wave K: the declare of a database move
     #     (Test: c5c3-invalid-cr-database-move) ---
     Fixture(
@@ -4263,6 +4293,42 @@ FIXTURES: tuple[Fixture, ...] = (
         name="cp-transition-k",
         keystone=ADOPTION_FLIP_KEYSTONE + VALID_DATABASE_MOVE,
         infrastructure=DATABASE_MOVE_INFRA_UPDATE.replace("      - mc:11211\n", "      - mc-2:11211\n"),
+    ),
+    Fixture(
+        filename="232-transition-database-move-tls-added.yaml",
+        comment=(
+            "UPDATE declaring a database move with source.tls enabled from a database without\n"
+            "tls is rejected by the webhook: the block repeats how Keystone reached the\n"
+            "database, and Keystone reached this one in clear text."
+        ),
+        name="cp-transition-k",
+        keystone=ADOPTION_FLIP_KEYSTONE + DATABASE_MOVE_FROM_TLS,
+        infrastructure=DATABASE_MOVE_INFRA_UPDATE,
+    ),
+    # --- transition wave L: the declare of a database move from a TLS database
+    #     (Test: c5c3-invalid-cr-database-move-tls) ---
+    Fixture(
+        filename="233-transition-base-database-move-tls.yaml",
+        comment=(
+            "Accepted base for the database-move-tls test: 207-transition-base-database-move.yaml\n"
+            "with an enabled tls block on the brownfield database."
+        ),
+        name="cp-transition-l",
+        keystone=ADOPTING_EXTERNAL_KEYSTONE,
+        infrastructure=MANAGED_INFRA.replace(
+            "        name: db-creds\n", "        name: db-creds\n" + DATABASE_TLS
+        ),
+    ),
+    Fixture(
+        filename="234-transition-database-move-tls-dropped.yaml",
+        comment=(
+            "UPDATE declaring a database move without source.tls from a database with tls\n"
+            "enabled is rejected by the webhook: the move would read the database in clear\n"
+            "text."
+        ),
+        name="cp-transition-l",
+        keystone=ADOPTION_FLIP_KEYSTONE + VALID_DATABASE_MOVE,
+        infrastructure=DATABASE_MOVE_INFRA_UPDATE.replace("      host: null\n", "      host: null\n      tls: null\n"),
     ),
     Fixture(
         filename="211-neutron-serviceplugins-operator-name.yaml",

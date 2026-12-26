@@ -52,7 +52,7 @@ _CHART_WEBHOOK_TEMPLATE = (
 # Number of fixtures emitted by _generate.py. Bumping this value requires adding
 # the matching Fixture entry AND the matching `file: <name>` line in
 # chainsaw-test.yaml.
-_EXPECTED_FIXTURE_COUNT = 229
+_EXPECTED_FIXTURE_COUNT = 234
 
 
 def _load_generator() -> types.ModuleType:
@@ -206,9 +206,9 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual((removed, added), expected, filename)
 
     def test_database_move_declares_change_one_aspect(self) -> None:
-        # c5c3-invalid-cr-database-move expects 209 and 210 to draw the rule under
-        # test on top of 208's mode change: each adds the move block to it and
-        # differs in exactly one further line.
+        # c5c3-invalid-cr-database-move expects 209, 210 and 232 to draw the rule
+        # under test on top of 208's mode change: each adds the move block to it and
+        # changes one further aspect. 234 does the same for the base with tls.
         by_name = {fixture.filename: fixture for fixture in self.generator.FIXTURES}
 
         def body(filename: str) -> list[str]:
@@ -222,6 +222,14 @@ class TestFixtures(unittest.TestCase):
                 ([], [line.replace("host: db.example.com", "host: db-other.example.com") for line in move]),
             ),
             ("210-transition-database-move-cache-changed.yaml", (["      - mc:11211"], move + ["      - mc-2:11211"])),
+            (
+                "232-transition-database-move-tls-added.yaml",
+                ([], self.generator.DATABASE_MOVE_FROM_TLS.splitlines()),
+            ),
+            (
+                "234-transition-database-move-tls-dropped.yaml",
+                (["  name: cp-transition-k"], ["  name: cp-transition-l", "      tls: null", *move]),
+            ),
         ):
             update = body(filename)
             removed = [line for line in plain if line not in update]

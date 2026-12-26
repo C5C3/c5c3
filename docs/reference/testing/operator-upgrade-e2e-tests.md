@@ -20,7 +20,8 @@ The suites live under `tests/e2e-operator-upgrade/<op>-helm-upgrade/`, outside
 `tests/e2e/`, because each manages its operator's Helm release itself. `make e2e`
 and the per-CR `e2e-operator` CI job both assume a single, already-deployed
 operator, so they must not pick these suites up. All ten, and the keystone
-pod-kill suite beside them, share `tests/e2e-operator-upgrade/chainsaw-config.yaml`:
+pod-kill and c5c3 Galera suites beside them, share
+`tests/e2e-operator-upgrade/chainsaw-config.yaml`:
 a 300-second assert timeout and `parallel: 1`, since a suite rewrites the
 cluster-wide operator Deployment and CRDs.
 
@@ -37,7 +38,9 @@ The flow is:
 
 The keystone job then runs a second suite,
 [keystone-helm-upgrade-pod-kill](#suite-keystone-helm-upgrade-pod-kill), on a
-reinstalled baseline: it kills every operator pod while the upgrade rolls.
+reinstalled baseline: it kills every operator pod while the upgrade rolls. The
+c5c3 job likewise runs [c5c3-helm-upgrade-galera](#suite-c5c3-helm-upgrade-galera),
+which moves a Galera cluster to TLS.
 
 ## Baseline
 
@@ -161,6 +164,12 @@ Notes on single suites:
   into the dedicated MariaDB's `spec.myCnf`, which the released operator never
   wrote. Step 6 polls for it before the UID check, and the UID check and the
   Ready wait then cover the roll of the instance inside the same 600 s.
+- c5c3 has a seventh step, `assert-database-tls`. It waits up to 1080 s until
+  `status.databaseTLS` reports `cp-keystone-db` at `WaitingForServices`, and fails
+  on every later phase: no Keystone runs here that could connect with TLS. The
+  MariaDB then has the UID of step 2 and a certificate that verifies against the
+  CA of the ControlPlane alone, and it still accepts clear text. The
+  `DatabaseTLSReady` condition names the Keystone it waits for.
 - The ovn fixture leaves `spec.image` unset, as a deployment does. When the
   baseline's default OVN image differs from the new one, the upgrade rolls the
   image. The database replicas are never patched: a CEL rule makes them immutable.
@@ -240,6 +249,28 @@ the workload dump. A `:dev` manager container in state running is the rollout st
 the kill waits on, so the kill meets both ReplicaSets. Recovery is gated on the
 UIDs: a Deployment that reads Ready again proves nothing while a pod the kill met
 is left.
+
+## Suite: c5c3-helm-upgrade-galera
+
+**File:** `tests/e2e-operator-upgrade/c5c3-helm-upgrade-galera/chainsaw-test.yaml`
+
+The second pass of the c5c3 job takes a three-node Galera cluster through every
+phase of [database TLS](../c5c3/controlplane-reconciler.md#reconciledatabasetls)
+while a client writes to it. The released operator writes no `spec.tls`, so the
+cluster starts with certificates from a CA of the mariadb-operator and accepts
+clear text.
+
+The ControlPlane `cp-galera` declares no service and takes its credentials from a
+Secret. No service operator runs in the job, so a Keystone would hold the
+MariaDB at `WaitingForServices`, where the first pass ends.
+
+| # | Step | Details |
+| --- | --- | --- |
+| 1 | `deploy-cr-on-released-operator` | Applies the ControlPlane, waits up to 900 seconds for MariaDB `cp-galera-db` to be Ready, and fails when the baseline already names an issuer or refuses clear text |
+| 2 | `start-writer` | Stashes the UID of the MariaDB, creates the table `walk.writes` and starts the pod `galera-writer`. It inserts a row every second through the Service `cp-galera-db-primary` and verifies the server against the mounted CA bundle |
+| 3 | `helm-upgrade-operator` | As step 3 of the [suite contract](#suite-contract) |
+| 4 | `walk-to-enforced` | Polls every 5 seconds, for up to 1980 seconds, until the phase is `Enforced`. It fails when the UID changes, when `GaleraReady` is not `True` at a poll, or when the four rollouts do not come in order. The log of the writer then has to hold a row from before the upgrade, one from each rollout and one from after them, no certificate error, and no gap of more than 120 seconds |
+| 5 | `assert-enforced` | Compares `spec.tls` with the issuer of the ControlPlane. Each of the three nodes serves a certificate that verifies against the CA of the ControlPlane alone, belongs to a primary component of three, refuses clear text with error 3159 and carries `encrypt=3` in the `[sst]` section |
 
 ## The CRD window
 
@@ -385,7 +416,8 @@ images to `2026.1`, except for OVN, whose version comes from
 
 The keystone row alone prints `with-chaos-mesh=true` and `pod-kill-suite=true`
 for the [second pass](#suite-keystone-helm-upgrade-pod-kill) of its job, whose
-workload pod runs on the Tempest image. Every other row prints both empty.
+workload pod runs on the Tempest image. Every other row prints both empty. The
+c5c3 row alone prints `galera-suite=true`, for [its own](#suite-c5c3-helm-upgrade-galera).
 
 The OVN version comes from `hack/ci-resolve-ovn-version.sh`. An operator without a
 row fails the script, and `tests/unit/hack/ci_operator_upgrade_leg.bats` fails
@@ -419,7 +451,9 @@ job:
 To include Keystone's second pass, run
 `make e2e-operator-upgrade OPERATOR=keystone POD_KILL_SUITE=true`. After the
 first suite passes, the runner reinstalls the same baseline and runs
-`keystone-helm-upgrade-pod-kill` with a separate JUnit report.
+`keystone-helm-upgrade-pod-kill` with a separate JUnit report. The second pass of
+c5c3 works the same way:
+`make e2e-operator-upgrade OPERATOR=c5c3 GALERA_SUITE=true`.
 
 ## Running in CI
 
@@ -448,7 +482,7 @@ A change to Glance and Placement runs `glance+placement` without Cinder's
 NFS or RabbitMQ. Cinder and Nova run last on separate brokers because
 vhost cleanup is best effort. Barbican runs alone because its
 [baseline](#choosing-a-baseline) is not published yet, and a failed fetch
-stops every suite of a shared cluster. Keystone alone runs the second pass.
+stops every suite of a shared cluster. Keystone and C5C3 run a second pass.
 
 Each suite gets its own release, CRDs, fixtures, database schemas and JUnit
 report. Before reusing a cluster, `hack/ci-run-operator-upgrade.sh` collects

@@ -23,6 +23,9 @@
 //   - ReconcileUpgrade drives the expand-migrate-contract release upgrades
 //     shared by keystone and glance: it detects the upgrade, runs the phased
 //     migration Jobs, and aborts a reverted upgrade.
+//   - ReconcileTLS decides per database block whether and how the connection
+//     uses TLS, issues the client certificate, and records the result in the
+//     CR's status, which the connection Secret and every pod builder read.
 //   - ReconcileConnectionSecret reads the ESO-synced credentials Secret,
 //     resolves the endpoint through ResolveEndpoint (a single-writer MaxScale,
 //     <name>-primary, or <name>), assembles the DSN, materialises the derived

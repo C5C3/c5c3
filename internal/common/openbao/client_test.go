@@ -320,6 +320,95 @@ func TestWriteDatabaseRole_403IsPermissionDenied(t *testing.T) {
 	}
 }
 
+func TestReadDatabaseConnection(t *testing.T) {
+	const path = "GET /v1/database/mariadb/config/keystone-identity"
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{
+			name: "with a CA",
+			body: `{"data":{"allowed_roles":["keystone-identity"],"connection_details":{` +
+				`"connection_url":"{{username}}:{{password}}@tcp(openstack-db.identity.svc:3306)/","tls_ca":"PEM","username":"root"},` +
+				`"plugin_name":"mysql-database-plugin"}}`,
+			want: "PEM",
+		},
+		{
+			name: "without a CA",
+			body: `{"data":{"connection_details":{"username":"root"},"plugin_name":"mysql-database-plugin"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, srv := newFakeServer(t, map[string]func(http.ResponseWriter){path: status(http.StatusOK, tc.body)})
+
+			got, ok, err := login(t, srv).ReadDatabaseConnection(context.Background(), "database/mariadb", "keystone-identity")
+
+			if err != nil || !ok {
+				t.Fatalf("ReadDatabaseConnection = (%v, %v, %v)", got, ok, err)
+			}
+			if got.CACert != tc.want {
+				t.Errorf("CACert = %q, want %q", got.CACert, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadDatabaseConnection_AbsentAndDenied(t *testing.T) {
+	_, srv := newFakeServer(t, map[string]func(http.ResponseWriter){
+		"GET /v1/database/mariadb/config/absent": status(http.StatusNotFound, `{"errors":[]}`),
+		"GET /v1/database/mariadb/config/denied": status(http.StatusForbidden, `{"errors":["permission denied"]}`),
+	})
+	c := login(t, srv)
+
+	if got, ok, err := c.ReadDatabaseConnection(context.Background(), "database/mariadb", "absent"); got != nil || ok || err != nil {
+		t.Errorf("absent connection = (%v, %v, %v), want (nil, false, nil)", got, ok, err)
+	}
+	if _, ok, err := c.ReadDatabaseConnection(context.Background(), "database/mariadb", "denied"); ok || !IsPermissionDenied(err) {
+		t.Errorf("denied connection = (%v, %v), want a permission denial", ok, err)
+	}
+}
+
+// TestWriteDatabaseConnectionCA_SendsTheCAAlone pins the two fields of the
+// request: another one would overwrite the stored connection, the root password
+// among it, and the policy of the c5c3-operator refuses it.
+func TestWriteDatabaseConnectionCA_SendsTheCAAlone(t *testing.T) {
+	f, srv := newFakeServer(t, nil)
+	if err := login(t, srv).WriteDatabaseConnectionCA(context.Background(), "database/mariadb", "keystone-identity", "PEM"); err != nil {
+		t.Fatalf("WriteDatabaseConnectionCA: %v", err)
+	}
+
+	got := f.requests()[1]
+	if got.Method != http.MethodPost || got.Path != "/v1/database/mariadb/config/keystone-identity" {
+		t.Fatalf("write went to %s %s", got.Method, got.Path)
+	}
+	want := map[string]any{"tls_ca": "PEM", "verify_connection": true}
+	if !reflect.DeepEqual(got.Body, want) {
+		t.Errorf("write body = %v, want %v", got.Body, want)
+	}
+}
+
+// TestWriteDatabaseConnectionCA_KeepsTheVerificationError covers the answer
+// OpenBao gives when the server certificate does not chain to the new bundle.
+func TestWriteDatabaseConnectionCA_KeepsTheVerificationError(t *testing.T) {
+	const text = "error creating database object: error verifying - ping: tls: failed to verify certificate: " +
+		"x509: certificate signed by unknown authority"
+	_, srv := newFakeServer(t, map[string]func(http.ResponseWriter){
+		"POST /v1/database/mariadb/config/keystone-identity": status(http.StatusBadRequest, `{"errors":["`+text+`"]}`),
+	})
+
+	err := login(t, srv).WriteDatabaseConnectionCA(context.Background(), "database/mariadb", "keystone-identity", "PEM")
+
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("err = %#v, want an APIError with 400", err)
+	}
+	if !strings.Contains(err.Error(), text) {
+		t.Errorf("err = %q, want OpenBao's text in it", err)
+	}
+}
+
 func TestDeleteAndRevoke_HitTheirPathsAndTreat404AsSuccess(t *testing.T) {
 	cases := []struct {
 		name string

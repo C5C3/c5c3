@@ -3618,9 +3618,10 @@ func dbTLSManagedKeystoneForJobs() *keystonev1alpha1.Keystone {
 	ks := managedKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 	return ks
 }
 
@@ -3706,9 +3707,10 @@ func TestBuildDBJobVariants_DBTLSVolume_UsesUserSuppliedSecretNames(t *testing.T
 	ks := managedKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	cases := []struct {
 		name string
@@ -3782,9 +3784,10 @@ func TestBuildDBJobVariants_DBTLSVolumeAbsent_WhenDisabled(t *testing.T) {
 	ks := managedKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "disabled",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	cases := []struct {
 		name          string

@@ -54,6 +54,14 @@ type DatabaseRole struct {
 	MaxTTL               time.Duration
 }
 
+// DatabaseConnection is what a session reads of a connection of the OpenBao
+// database secrets engine.
+type DatabaseConnection struct {
+	// CACert is the PEM bundle the engine verifies the database server against.
+	// Empty means the engine connects in clear text.
+	CACert string
+}
+
 // Client is an authenticated OpenBao session.
 type Client interface {
 	// ReadDatabaseRole reads the role name of the database engine at mount. An
@@ -64,6 +72,14 @@ type Client interface {
 	// DeleteDatabaseRole deletes the role name at mount. An absent role is not
 	// an error.
 	DeleteDatabaseRole(ctx context.Context, mount, name string) error
+	// ReadDatabaseConnection reads the connection name of the database engine at
+	// mount. An absent connection returns (nil, false, nil).
+	ReadDatabaseConnection(ctx context.Context, mount, name string) (*DatabaseConnection, bool, error)
+	// WriteDatabaseConnectionCA sets the PEM bundle the existing connection name
+	// at mount verifies the server against, and leaves the rest of it as stored.
+	// OpenBao opens a connection with the new bundle first; when that fails it
+	// stores nothing and the error carries its text.
+	WriteDatabaseConnectionCA(ctx context.Context, mount, name, caPEM string) error
 	// RevokeLeasePrefix revokes every lease whose path starts with prefix.
 	RevokeLeasePrefix(ctx context.Context, prefix string) error
 	// Close revokes the session's token and releases its connections.
@@ -271,6 +287,36 @@ func (c *client) WriteDatabaseRole(ctx context.Context, mount, name string, role
 
 func (c *client) DeleteDatabaseRole(ctx context.Context, mount, name string) error {
 	return ignoreNotFound(c.do(ctx, http.MethodDelete, rolePath(mount, name), nil, nil))
+}
+
+// connectionPath is the API path of the connection name of the database engine
+// at mount.
+func connectionPath(mount, name string) string {
+	return "/v1/" + mount + "/config/" + name
+}
+
+func (c *client) ReadDatabaseConnection(ctx context.Context, mount, name string) (*DatabaseConnection, bool, error) {
+	var resp struct {
+		Data struct {
+			ConnectionDetails struct {
+				TLSCA string `json:"tls_ca"`
+			} `json:"connection_details"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, connectionPath(mount, name), nil, &resp); err != nil {
+		if hasStatus(err, http.StatusNotFound) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return &DatabaseConnection{CACert: resp.Data.ConnectionDetails.TLSCA}, true, nil
+}
+
+func (c *client) WriteDatabaseConnectionCA(ctx context.Context, mount, name, caPEM string) error {
+	// Any further field would be stored as well, and the policy of the
+	// c5c3-operator refuses a request that carries one.
+	body := map[string]any{"tls_ca": caPEM, "verify_connection": true}
+	return c.do(ctx, http.MethodPost, connectionPath(mount, name), body, nil)
 }
 
 func (c *client) RevokeLeasePrefix(ctx context.Context, prefix string) error {

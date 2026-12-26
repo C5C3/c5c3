@@ -29,14 +29,9 @@ import (
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
 
-// dbTLSMountPath is the in-pod directory where the db-tls Secret (the client
-// TLS keypair "<keystone.Name>-db-client") is projected; the ssl_ca/ssl_cert/
-// ssl_key DSN parameters reference files inside this directory so the keypair
-// bytes never enter the operator process. The matching VolumeMount is built by
-// dbTLSVolumeAndMount in reconcile_databasetls.go, and the file names inside it
-// come from database.TLSCAFileName / TLSCertFileName / TLSKeyFileName (see
-// database.TLSFilePaths), so the DSN paths and the workload mount layout stay in
-// lockstep.
+// dbTLSMountPath is the in-pod directory of the database TLS files. The ssl_*
+// DSN parameters name files inside it (database.TLSFilePaths), and
+// dbTLSVolumeAndMount mounts them there.
 const dbTLSMountPath = "/etc/keystone/db-tls/"
 
 // reconcileDBConnectionSecret derives the database connection URL from the
@@ -59,6 +54,7 @@ func (r *KeystoneReconciler) reconcileDBConnectionSecret(ctx context.Context, ch
 		InstanceName:  keystone.Name,
 		Namespace:     keystone.Namespace,
 		Database:      &keystone.Spec.Database,
+		TLS:           keystone.Status.DatabaseTLS,
 		TLSMountPath:  dbTLSMountPath,
 		Conditions:    &keystone.Status.Conditions,
 		Generation:    keystone.Generation,

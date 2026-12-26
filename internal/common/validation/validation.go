@@ -166,13 +166,15 @@ func DynamicCredentialsRequireClusterRef(fldPath *field.Path, db *commonv1.Datab
 // of its +kubebuilder:validation:Enum marker.
 var databaseTLSModes = []string{"disabled", "prefer", "require", "verify-ca", "verify-full"}
 
-// DatabaseTLS is the webhook twin of the schema rules on db.TLS: the Enum
-// marker on DatabaseTLSSpec.Mode and MinLength=1 on the SecretRefSpec.Name of
-// both required certificate references. fldPath is the path of the database
-// block. A nil db or an absent tls block passes. An empty mode passes too: it
-// reaches the validator only when the defaulting webhook, which fills it with
-// commonv1.DefaultDatabaseTLSMode, was bypassed. While the block is enabled,
-// both reference names must be set.
+// DatabaseTLS is the webhook twin of the schema rules on db.TLS (the Enum
+// marker on DatabaseTLSSpec.Mode and MinLength=1 on SecretRefSpec.Name) and the
+// home of the one rule the shared schema does not carry: an enabled block on a
+// host database must name its CA bundle, because no MariaDB CR supplies one.
+// fldPath is the path of the database block. A nil db or an absent tls block
+// passes. An empty mode passes too: it reaches the validator only when the
+// defaulting webhook, which fills it with commonv1.DefaultDatabaseTLSMode, was
+// bypassed. While the block is enabled, a reference that is present must carry
+// a name. No rule demands clientCertSecretRef.
 func DatabaseTLS(fldPath *field.Path, db *commonv1.DatabaseSpec) field.ErrorList {
 	if db == nil || db.TLS == nil {
 		return nil
@@ -183,14 +185,21 @@ func DatabaseTLS(fldPath *field.Path, db *commonv1.DatabaseSpec) field.ErrorList
 	if tls.Mode != "" && !slices.Contains(databaseTLSModes, tls.Mode) {
 		allErrs = append(allErrs, field.NotSupported(tlsPath.Child("mode"), tls.Mode, databaseTLSModes))
 	}
-	if tls.IsEnabled() {
-		detail := "must be set when " + tlsPath.String() + " is enabled"
-		if tls.CABundleSecretRef.Name == "" {
-			allErrs = append(allErrs, field.Required(tlsPath.Child("caBundleSecretRef", "name"), detail))
-		}
-		if tls.ClientCertSecretRef.Name == "" {
-			allErrs = append(allErrs, field.Required(tlsPath.Child("clientCertSecretRef", "name"), detail))
-		}
+	if !tls.IsEnabled() {
+		return allErrs
+	}
+	caPath := tlsPath.Child("caBundleSecretRef", "name")
+	switch {
+	case tls.CABundleSecretName() != "":
+	case db.ClusterRef == nil:
+		allErrs = append(allErrs, field.Required(caPath,
+			"must be set when "+tlsPath.String()+" is enabled on a host database"))
+	case tls.CABundleSecretRef != nil:
+		allErrs = append(allErrs, field.Required(caPath, "must be set when the reference is present"))
+	}
+	if tls.ClientCertSecretRef != nil && tls.ClientCertSecretRef.Name == "" {
+		allErrs = append(allErrs, field.Required(tlsPath.Child("clientCertSecretRef", "name"),
+			"must be set when the reference is present"))
 	}
 	return allErrs
 }

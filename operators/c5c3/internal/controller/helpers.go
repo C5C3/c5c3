@@ -55,8 +55,8 @@ func effectiveKeystoneDatabase(cp *c5c3v1alpha1.ControlPlane) *commonv1.Database
 // services.keystone.adoption.databaseMove is declared, the move has not
 // switched (status.adoption.databaseMove.switchedAt unset) and the live child
 // does not already carry spec.database.clusterRef, the child stays on the move
-// source: the brownfield form of source.host, source.port and source.secretRef
-// with the database name of the effective database. In every other case it is
+// source: the brownfield form of source.host, source.port, source.secretRef and
+// source.tls with the database name of the effective database. In every other case it is
 // effectiveKeystoneDatabase(cp). live is the live child, nil when it does not
 // exist. Reading the child makes its own mode the durable record of the
 // switch: a ControlPlane whose status was lost never projects the source onto
@@ -79,6 +79,7 @@ func keystoneChildDatabase(cp *c5c3v1alpha1.ControlPlane, live *keystonev1alpha1
 		Port:      move.Source.Port,
 		Database:  effective.Database,
 		SecretRef: move.Source.SecretRef,
+		TLS:       move.Source.TLS.DeepCopy(),
 	}
 }
 

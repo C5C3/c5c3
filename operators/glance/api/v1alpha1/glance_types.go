@@ -840,6 +840,12 @@ type GlanceStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// DatabaseTLS is the TLS the operator resolved for spec.database, from the
+	// MariaDB that clusterRef names or from the tls block of a host database.
+	// The connection string and every pod that connects follow it.
+	// +optional
+	DatabaseTLS *commonv1.DatabaseTLSStatus `json:"databaseTLS,omitempty"`
+
 	// Endpoint is the Glance API endpoint URL clients use.
 	Endpoint string `json:"endpoint,omitempty"`
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
@@ -65,6 +66,7 @@ var subConditionTypes = []string{
 	conditionTypeBackendsReady,
 	conditionTypeBackupBackendReady,
 	"DatabaseReady",
+	conditionTypeDatabaseTLSReady,
 	"SchedulerReady",
 	"VolumeServicesReady",
 	"BackupServiceReady",
@@ -184,6 +186,13 @@ type CinderReconciler struct {
 	// name until a Memcached publishes a list.
 	memcachedAvailable bool
 
+	// certManagerAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the cert-manager
+	// Certificate kind. It gates the local Certificate watch, and it tells
+	// reconcileDatabaseTLS whether a client certificate can exist there. Only a
+	// MariaDB that names a client issuer needs one.
+	certManagerAvailable bool
+
 	// healthProbeCache memoizes the last successful Cinder API probe per CR
 	// (shared TTL probe cache) so a steady-state reconcile does not fire a
 	// synchronous HTTP GET on every pass. The cache's internal mutex guards
@@ -262,6 +271,7 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	database.CertificateGVK,
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
 	mariadbv1alpha1.GroupVersion.WithKind("User"),
 	mariadbv1alpha1.GroupVersion.WithKind("Grant"),
@@ -308,6 +318,11 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // Required to read status.serverList of the Memcached spec.cache.clusterRef
 // names (an uncached Get) and to re-render cinder.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
+// Required so the operator can issue the client Certificate Cinder presents to a
+// MariaDB that names a client issuer, and delete it when the connection no
+// longer needs it.
+// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_databasetls.go:28 (reconcileDatabaseTLS) to update and delete certificates.
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // In managed messaging mode the transport URL is derived from the named
 // RabbitmqCluster instead of read from a Secret, so the operator reads the
 // cluster. It reads it as an unstructured object, which the manager client
@@ -499,6 +514,14 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 			// it is gone by now, the next pass stops there and names the reason.
 			state.errorTracking, err = errortracking.DSNHash(ctx, children, cinder.Namespace, cinder.Spec.ErrorTracking)
 			return res, err
+		}},
+		// reconcileDatabaseTLS resolves how Cinder connects to its database into
+		// status.databaseTLS and issues the client certificate. It runs after
+		// Secrets and before DBConnectionSecret, the first step that renders from
+		// that status; a database that is not ready for the connection stops the
+		// pipeline here.
+		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileDatabaseTLS(ctx, children, cinder)
 		}},
 		// reconcileDBConnectionSecret materialises the DB URL into the derived
 		// <cinder.Name>-db-connection Secret. It runs after Secrets (upstream
@@ -740,6 +763,19 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 		setupLog.Info("Memcached CRD not installed; Memcached watch disabled, managed caches render the Service name")
 	}
 
+	// Detect cert-manager: the operator issues a certificate only for a MariaDB
+	// that names a client issuer, so it must run on clusters without it, where an
+	// unconditional watch would fail the controller at Start.
+	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
+	if err != nil {
+		return err
+	}
+	if r.certManagerAvailable {
+		setupLog.Info("cert-manager detected; enabling the Certificate watch")
+	} else {
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate can be issued")
+	}
+
 	// Register the field indexers before Watches so the Secret mapper and the two
 	// satellite fan-outs can rely on them for their MatchingFields lookups. This
 	// is the single registration site for all three controllers of the operator.
@@ -787,6 +823,10 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.certManagerAvailable {
+		b = b.Owns(&certmanagerv1.Certificate{}, engageLocal, engageNoProviders)
 	}
 
 	b = vpawatch.WatchLocal(b, r.vpaAvailable)

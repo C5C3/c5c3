@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -47,8 +49,8 @@ func mdbTLSControlPlane() *c5c3v1alpha1.ControlPlane {
 	cp := mdbControlPlane("")
 	cp.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "require",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 	}
 	return cp
 }
@@ -75,7 +77,7 @@ func TestMariaDBDatabase_Delivery_WritesTheKeys(t *testing.T) {
 	expectMDBCondition(t, got, conditionTypeMariaDBDatabaseDatabaseReady, metav1.ConditionTrue, reasonMariaDBDatabaseProvisioned)
 	cond := expectMDBCondition(t, got, conditionTypeMariaDBDatabaseDeliveryReady, metav1.ConditionTrue, reasonMariaDBDatabaseDelivered)
 	g.Expect(cond.Message).To(Equal(`credentials are delivered in Secret "app-db-credentials" (keys host, port, ` +
-		`database, username, password) in namespace "tenant-a" on the management cluster`))
+		`database, username, password, ca.crt) in namespace "tenant-a" on the management cluster`))
 	g.Expect(conditions.AllTrue(got.Status.Conditions, "Ready")).To(BeTrue())
 
 	secret := mdbDelivered(t, h)
@@ -91,10 +93,11 @@ func TestMariaDBDatabase_Delivery_WritesTheKeys(t *testing.T) {
 		"database": []byte("app_db"),
 		"username": []byte("v-order-app-db-1"),
 		"password": []byte("pw-1"),
-	}), "no ca.crt without a tls block")
+		"ca.crt":   []byte("openstack-db-ca"),
+	}))
 
 	g.Expect(got.Status.SecretName).To(Equal("app-db-credentials"))
-	g.Expect(got.Status.SecretKeys).To(Equal([]string{"host", "port", "database", "username", "password"}))
+	g.Expect(got.Status.SecretKeys).To(Equal([]string{"host", "port", "database", "username", "password", "ca.crt"}))
 	g.Expect(got.Status.Host).To(Equal("openstack-db.default.svc"))
 	g.Expect(got.Status.Port).To(Equal(int32(3306)))
 	g.Expect(got.Status.DatabaseName).To(Equal("app_db"))
@@ -102,14 +105,75 @@ func TestMariaDBDatabase_Delivery_WritesTheKeys(t *testing.T) {
 	g.Expect(got.Status.CredentialsRefreshedAt.Equal(&mdbTestRefresh)).To(BeTrue())
 }
 
-// TestMariaDBDatabase_Delivery_CarriesTheCABundleUnderTLS waits for the CA
-// bundle, delivers it under ca.crt, and drops it once TLS is turned off.
-func TestMariaDBDatabase_Delivery_CarriesTheCABundleUnderTLS(t *testing.T) {
+// TestMariaDBDatabase_Delivery_CarriesTheCAOfTheServer delivers the CA of the server the
+// delivered address reaches, or the one the database block names, and none while the
+// server serves no TLS.
+func TestMariaDBDatabase_Delivery_CarriesTheCAOfTheServer(t *testing.T) {
+	withTLS := func(tls mariadbv1alpha1.TLS) *mariadbv1alpha1.MariaDB {
+		mdb := mdbReadyMariaDB()
+		mdb.Spec.TLS = &tls
+		return mdb
+	}
+	clearText := mdbControlPlane("")
+	clearText.Spec.Infrastructure.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "disabled"}
+	maxScale := mdbMaxScale("0")
+	maxScale.Spec.TLS = &mariadbv1alpha1.MaxScaleTLS{Enabled: true}
+
+	for _, tc := range []struct {
+		name  string
+		plane *c5c3v1alpha1.ControlPlane
+		mdb   *mariadbv1alpha1.MariaDB
+		extra []client.Object
+		want  string
+	}{
+		{name: "no tls block", plane: mdbControlPlane(""), mdb: mdbReadyMariaDB(), want: "openstack-db-ca"},
+		{
+			name: "a MariaDB that refuses clear text", plane: mdbControlPlane(""),
+			mdb: withTLS(mariadbv1alpha1.TLS{Enabled: true, Required: ptr.To(true)}), want: "openstack-db-ca",
+		},
+		{
+			name: "a tls block with a CA", plane: mdbTLSControlPlane(), mdb: mdbReadyMariaDB(),
+			extra: []client.Object{mdbCABundle()}, want: "database-ca",
+		},
+		{name: "services in clear text on a MariaDB with TLS", plane: clearText, mdb: mdbReadyMariaDB(), want: "openstack-db-ca"},
+		{
+			name: "a MaxScale", plane: mdbControlPlane(""), mdb: mdbGaleraMariaDB("openstack-db-maxscale"),
+			extra: []client.Object{maxScale, mdbServerCABundle("openstack-db-maxscale")}, want: "openstack-db-maxscale-ca",
+		},
+		{name: "a MariaDB without TLS", plane: mdbControlPlane(""), mdb: withTLS(mariadbv1alpha1.TLS{})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			order := mariaDBDatabaseCR()
+			h := newMDBHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil,
+				append([]client.Object{order, tc.plane}, mdbConvergedWith(order, "", tc.mdb, tc.extra...)...)...)
+
+			_, err := h.reconcile(context.Background())
+
+			g.Expect(err).NotTo(HaveOccurred())
+			got := mdbGet(t, h)
+			expectMDBCondition(t, got, conditionTypeMariaDBDatabaseDeliveryReady, metav1.ConditionTrue, reasonMariaDBDatabaseDelivered)
+			keys := []string{"host", "port", "database", "username", "password"}
+			if tc.want == "" {
+				g.Expect(mdbDelivered(t, h).Data).NotTo(HaveKey("ca.crt"))
+				g.Expect(got.Status.SecretKeys).To(Equal(keys))
+				return
+			}
+			g.Expect(mdbDelivered(t, h).Data).To(HaveKeyWithValue("ca.crt", []byte(tc.want)))
+			g.Expect(got.Status.SecretKeys).To(Equal(append(keys, "ca.crt")))
+		})
+	}
+}
+
+// TestMariaDBDatabase_Delivery_FollowsTheCABundle waits for the CA bundle, delivers a
+// changed one again, and drops ca.crt once the server serves no TLS.
+func TestMariaDBDatabase_Delivery_FollowsTheCABundle(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	order := mariaDBDatabaseCR()
-	cp := mdbTLSControlPlane()
-	h := newMDBHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil, append([]client.Object{order, cp}, mdbConverged(order, "")...)...)
+	bundle := mdbServerCABundle("openstack-db")
+	objs := slices.DeleteFunc(mdbConverged(order, ""), func(obj client.Object) bool { return obj.GetName() == bundle.Name })
+	h := newMDBHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil, append(objs, order, mdbControlPlane(""))...)
 
 	result, err := h.reconcile(context.Background())
 
@@ -117,24 +181,25 @@ func TestMariaDBDatabase_Delivery_CarriesTheCABundleUnderTLS(t *testing.T) {
 	g.Expect(result.RequeueAfter).To(Equal(dbCredentialsRequeueAfter))
 	cond := expectMDBCondition(t, mdbGet(t, h), conditionTypeMariaDBDatabaseDeliveryReady, metav1.ConditionFalse,
 		reasonMariaDBDatabaseWaitingForCABundle)
-	g.Expect(cond.Message).To(Equal("the database CA bundle Secret default/db-ca does not carry ca.crt yet"))
+	g.Expect(cond.Message).To(Equal("the database CA bundle Secret default/openstack-db-ca-bundle does not carry ca.crt yet"))
 	g.Expect(mdbDelivered(t, h)).To(BeNil(), "nothing is delivered without the CA")
 
-	g.Expect(h.mgmt.Create(context.Background(), mdbCABundle())).To(Succeed())
+	g.Expect(h.mgmt.Create(context.Background(), bundle)).To(Succeed())
 	_, err = h.reconcile(context.Background())
-
 	g.Expect(err).NotTo(HaveOccurred())
-	got := mdbGet(t, h)
-	expectMDBCondition(t, got, conditionTypeMariaDBDatabaseDeliveryReady, metav1.ConditionTrue, reasonMariaDBDatabaseDelivered)
-	g.Expect(mdbDelivered(t, h).Data).To(HaveKeyWithValue("ca.crt", []byte("database-ca")))
-	g.Expect(got.Status.SecretKeys).To(Equal([]string{"host", "port", "database", "username", "password", "ca.crt"}))
+	g.Expect(mdbDelivered(t, h).Data).To(HaveKeyWithValue("ca.crt", []byte("openstack-db-ca")))
 
-	live := &c5c3v1alpha1.ControlPlane{}
-	g.Expect(h.mgmt.Get(context.Background(), client.ObjectKeyFromObject(cp), live)).To(Succeed())
-	live.Spec.Infrastructure.Database.TLS = nil
+	bundle.Data["ca.crt"] = []byte("openstack-db-ca\nnext-ca")
+	g.Expect(h.mgmt.Update(context.Background(), bundle)).To(Succeed())
+	_, err = h.reconcile(context.Background())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(mdbDelivered(t, h).Data).To(HaveKeyWithValue("ca.crt", []byte("openstack-db-ca\nnext-ca")))
+
+	live := &mariadbv1alpha1.MariaDB{}
+	g.Expect(h.mgmt.Get(context.Background(), client.ObjectKeyFromObject(mdbReadyMariaDB()), live)).To(Succeed())
+	live.Spec.TLS = &mariadbv1alpha1.TLS{}
 	g.Expect(h.mgmt.Update(context.Background(), live)).To(Succeed())
 	_, err = h.reconcile(context.Background())
-
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(mdbDelivered(t, h).Data).NotTo(HaveKey("ca.crt"), "the field manager drops the key it owned")
 	g.Expect(mdbGet(t, h).Status.SecretKeys).NotTo(ContainElement("ca.crt"))
@@ -506,7 +571,7 @@ func TestMariaDBDatabase_Delivery_BypassNamesTheMaxScale(t *testing.T) {
 	cond := expectMDBCondition(t, got, conditionTypeMariaDBDatabaseDeliveryReady, metav1.ConditionTrue,
 		reasonMariaDBDatabaseDelivered)
 	g.Expect(cond.Message).To(Equal(`credentials are delivered in Secret "app-db-credentials" (keys host, port, ` +
-		`database, username, password) in namespace "tenant-a" on the management cluster. MariaDB ` +
+		`database, username, password, ca.crt) in namespace "tenant-a" on the management cluster. MariaDB ` +
 		`default/openstack-db names MaxScale openstack-db-maxscale, which the operator does not route through ` +
 		`(MaxScaleNotSingleWriter).`))
 	g.Expect(string(mdbDelivered(t, h).Data["host"])).To(Equal("openstack-db-primary.default.svc"))

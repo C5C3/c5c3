@@ -1130,10 +1130,11 @@ issuer. The kind overlay also uses the self-signed issuer directly for the
 Gateway listener certificates. It requires cert-manager CRDs (`cert-manager.io/v1`)
 which are installed by the cert-manager HelmRelease.
 
-The figure shows the four CAs with their leaves. The CAs are separate because
-each server accepts every client certificate of its own CA.
+The figure shows these four CAs with their leaves, and the CA of a
+ControlPlane, which signs the certificates of its database. The CAs are separate because each server
+accepts every client certificate of its own CA.
 
-![Issuer chains as four trust domains under the ClusterIssuer selfsigned-cluster-issuer, which signs the four CA certificates. Database: openstack-db-ca signs the MariaDB and MaxScale certificates and the Keystone database client certificate. OVN: openstack-ovn-ca signs the Northbound and Southbound server certificates, one shared client certificate and the relay certificate. OpenBao: openbao-ca signs the server certificate openbao-tls and every client certificate the listener requires, for the OpenBao pods, both ESO stores and the database credential generators. Lab only: libvirt-migration-ca signs one certificate per hypervisor node for libvirt and QEMU migration. A server accepts any client certificate of its own CA, so a certificate of one domain opens nothing in another.](../../diagrams/secrets-issuer-chains.svg)
+![Issuer chains as five trust domains. The ClusterIssuer selfsigned-cluster-issuer signs four CA certificates. Standalone database: openstack-db-ca signs the MariaDB and MaxScale certificates and one database client certificate per service resource, two for a Nova. OVN: openstack-ovn-ca signs the Northbound and Southbound server certificates, one shared client certificate and the relay certificate. OpenBao: openbao-ca signs the server certificate openbao-tls and every client certificate the listener requires, for the OpenBao pods, both ESO stores and the database credential generators. Lab only: libvirt-migration-ca signs one certificate per hypervisor node for libvirt and QEMU migration. The database of a ControlPlane has a CA in the namespace of the ControlPlane, which a self-signed issuer there signs. It signs the certificates of the MariaDB and one client certificate per service resource, two for a Nova, unless the ControlPlane names another issuer. A server accepts any client certificate of its own CA, so a certificate of one domain opens nothing in another.](../../diagrams/secrets-issuer-chains.svg)
 
 ### OpenStack DB CA Issuer
 
@@ -1157,11 +1158,14 @@ the OpenStack DB trust domain:
 - MariaDB Galera server TLS material (`spec.tls.serverCertIssuerRef`, see below).
 - MaxScale listener and admin API TLS material (`spec.tls.listenerCertIssuerRef`
   and `spec.tls.adminCertIssuerRef` of the MaxScale CR, see below).
-- The Keystone DB-client keypair issued by the keystone-operator's
-  `reconcileDatabaseTLS` sub-reconciler — the constant
-  [`dbCAIssuerName`](https://github.com/c5c3/cobaltcore/blob/main/operators/keystone/internal/controller/reconcile_databasetls.go)
-  hard-codes the same string (`"openstack-db-ca-issuer"`), so a rename here MUST be
-  matched in the operator.
+- The client certificate each service operator requests for a service resource on
+  this MariaDB, such as `keystone-db-client`. The operators read the issuer from
+  `spec.tls.clientCertIssuerRef` of the MariaDB
+  ([Resolution](../keystone/keystone-crd.md#database-tls-resolution)).
+
+The MariaDB that a ControlPlane creates does not use this CA. It takes its
+certificates from the
+[certificate authority of the ControlPlane](../c5c3/controlplane-crd.md#certificateauthorityspec).
 
 **Apply ordering.** This manifest is also applied out-of-band from the infrastructure
 kustomization by `hack/deploy-infra.sh` (Phase 2 of its Step 4, alongside
@@ -1169,8 +1173,8 @@ kustomization by `hack/deploy-infra.sh` (Phase 2 of its Step 4, alongside
 to render its server certificate. The infrastructure kustomization still references
 `db-ca-issuer.yaml` so subsequent `kubectl apply -k` runs are idempotent.
 
-For the end-to-end TLS path the issuer participates in, see the
-[Enable Keystone Database TLS](../../guides/keystone/enable-keystone-database-tls.md) how-to.
+The guide [Manage Database TLS](../../guides/keystone/enable-keystone-database-tls.md)
+describes the connections these certificates secure.
 
 ### OVN CA Issuer
 
@@ -1291,7 +1295,7 @@ self-contained.
 **Monitoring:** Prometheus metrics are enabled (`spec.metrics.enabled: true`).
 
 **TLS.** Galera inter-node replication, the MaxScale client
-listener and admin API, and every Keystone-to-database connection all sit inside the
+listener and admin API, and every connection of a service to this database all sit inside the
 OpenStack DB trust domain rooted at the `openstack-db-ca-issuer` ClusterIssuer
 documented above. The MariaDB CR enables TLS in `spec.tls`. The MaxScale CR takes its
 listener and admin certificates from `openstack-db-ca-issuer`, and its server CA and
@@ -1300,9 +1304,9 @@ client certificate from the referenced MariaDB:
 | Field | Value | Purpose |
 | --- | --- | --- |
 | `spec.tls.enabled` | `true` | Turn on TLS for the MariaDB cluster |
-| `spec.tls.required` | `true` | Reject any non-TLS connection at the transport layer (verified by the chainsaw plaintext-rejection probe in `tests/e2e/keystone/database-tls/chainsaw-test.yaml`) |
+| `spec.tls.required` | `true` | Refuse every connection without TLS (`tests/e2e/keystone/database-tls/chainsaw-test.yaml` asserts error 3159) |
 | `spec.tls.serverCertIssuerRef` | `openstack-db-ca-issuer` (ClusterIssuer, `cert-manager.io`) | Issue the Galera server certificates from the shared DB CA |
-| `spec.tls.clientCertIssuerRef` | `openstack-db-ca-issuer` (ClusterIssuer, `cert-manager.io`) | Trust client certs minted by the same DB CA (the Keystone operator issues its DB-client keypair from this issuer; see [reconcile_databasetls.go](https://github.com/c5c3/cobaltcore/blob/main/operators/keystone/internal/controller/reconcile_databasetls.go)) |
+| `spec.tls.clientCertIssuerRef` | `openstack-db-ca-issuer` (ClusterIssuer, `cert-manager.io`) | Sign the client certificates of the MariaDB, and those the service operators request for the services on it (see [tls.go](https://github.com/c5c3/cobaltcore/blob/main/internal/common/database/tls.go)) |
 | `spec.tls.enabled` (MaxScale CR) | `true` | MaxScale terminates TLS on its client listener (proxy-side); explicit block documents intent even where MaxScale would enable it on its own because the MariaDB requires TLS |
 | `spec.tls.listenerCertIssuerRef` (MaxScale CR) | `openstack-db-ca-issuer` (ClusterIssuer, `cert-manager.io`) | Issue the client-listener certificate from the shared DB CA. Without the ref, mariadb-operator provisions the self-signed CA `openstack-db-maxscale-ca` and signs the listener certificate with it |
 | `spec.tls.adminCertIssuerRef` (MaxScale CR) | `openstack-db-ca-issuer` (ClusterIssuer, `cert-manager.io`) | Issue the admin REST API and GUI certificate from the shared DB CA |
@@ -1374,8 +1378,10 @@ kubectl -n openstack delete certificate \
   openstack-db-maxscale-listener-cert openstack-db-maxscale-admin-cert
 ```
 
-To turn the path on for a `Keystone` CR, follow the
-[Enable Keystone Database TLS](../../guides/keystone/enable-keystone-database-tls.md) guide.
+A service resource that names this MariaDB in `database.clusterRef` connects with TLS
+without further settings
+([Manage Database TLS](../../guides/keystone/enable-keystone-database-tls.md)).
+The devstack overlays keep the TLS of this manifest on their single replica.
 
 ### Memcached Cluster
 

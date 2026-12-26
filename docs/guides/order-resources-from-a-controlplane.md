@@ -650,8 +650,9 @@ The schema is `workflow_db`, the order's name with its dash as an underscore;
 set `spec.databaseName` to name it yourself. The operator writes an OpenBao
 role for the order, the mariadb-operator creates the schema, and ESO reads the
 first credential from the role. The Secret `workflow-db-credentials` then
-carries `host`, `port`, `database`, `username` and `password`, and `ca.crt`
-when the ControlPlane's database runs TLS:
+carries `host`, `port`, `database`, `username`, `password` and `ca.crt`, the CA
+bundle that verifies the server. The MariaDB of a ControlPlane refuses clear
+text, so connect with TLS and pass `ca.crt` as the CA:
 
 ```bash
 kubectl get secret workflow-db-credentials -n workflow \

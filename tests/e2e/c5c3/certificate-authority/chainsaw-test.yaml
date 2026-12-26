@@ -12,14 +12,19 @@
 #   2. Every container of the Keystone Deployment and of the finished db-sync
 #      Job has SSL_CERT_FILE and REQUESTS_CA_BUNDLE on the mounted bundle.
 #   3. The bundle in the pod holds the public roots and the internal CA.
-#   4. urllib, requests and keystoneauth1 trust an endpoint the internal CA
+#   4. The owned MariaDB openstack-db takes its certificates from the internal
+#      CA: spec.tls names the Issuer, the certificate the server presents
+#      verifies against the trust bundle, a connection without TLS is refused
+#      with ERROR 3159, and DatabaseTLSReady is True with Enforced.
+#   5. urllib, requests and keystoneauth1 trust an endpoint the internal CA
 #      signed.
-#   5. They refuse an endpoint from a CA outside the bundle, and trust it once
+#   6. They refuse an endpoint from a CA outside the bundle, and trust it once
 #      additionalTrustBundleSecretRefs names a Secret with that CA.
-#   6. After a change of issuerRef the bundle holds the old and the new CA:
+#   7. After a change of issuerRef the bundle holds the old and the new CA:
 #      the endpoint of the internal CA and one of the named issuer both answer,
-#      and the status gives the old anchor a retiresAt.
-#   7. An issuerRef that names nothing reports IssuerNotFound and leaves the
+#      and the status gives the old anchor a retiresAt. The MariaDB goes back to
+#      TrustRollout: it gains the new CA and keeps its certificates.
+#   8. An issuerRef that names nothing reports IssuerNotFound and leaves the
 #      bundle and the Keystone pods alone.
 #
 # clients.py makes every call and prints one line per client. The checks compare
@@ -422,11 +427,76 @@ spec:
           fi
           echo "OK: the bundle in the pod holds ${count} certificates and the internal CA."
 
-          # ── 4. An endpoint of the internal CA ─────────────────────────────
+          # ── 4. The owned MariaDB ──────────────────────────────────────────
+          # db_issuer prints the issuer the MariaDB takes its server certificate
+          # from.
+          db_issuer() {
+            kubectl get mariadb openstack-db -n "${CP_NS}" -o json \
+              | jq -r '.spec.tls.serverCertIssuerRef | "\(.kind)/\(.name)"'
+          }
+          db_phase_is() { # <phase>
+            [ "$(cp_status '[.databaseTLS[] | "\(.name) \(.phase)"]')" = "[\"openstack-db $1\"]" ]
+          }
+          # db_anchors prints the SHA-256 of every certificate in the Secret that
+          # adds the ControlPlane's CA to the trust bundle of the MariaDB, sorted.
+          db_anchors() {
+            kubectl get secret openstack-db-ca-trust -n "${CP_NS}" -o json \
+              | jq -r '.data["ca.crt"] | @base64d' | python3 -c '
+          import hashlib, re, ssl, sys
+          pem = re.findall("-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", sys.stdin.read(), re.S)
+          print(" ".join(sorted(hashlib.sha256(ssl.PEM_cert_to_DER_cert(c)).hexdigest() for c in pem)))
+          '
+          }
+          status_anchors() {
+            cp_status '[.certificateAuthority.anchors[].sha256] | sort | join(" ")' | tr -d '"'
+          }
+          anchors_follow() {
+            local want got
+            want="$(status_anchors)" && got="$(db_anchors)" && [ "${got}" = "${want}" ]
+          }
+          wait_cp_condition DatabaseTLSReady 300
+          assert_eq "the reason of DatabaseTLSReady is Enforced" '["Enforced"]' \
+            "$(cp_status '[.conditions[] | select(.type == "DatabaseTLSReady") | .reason]')"
+          wait_until "the status lists openstack-db as Enforced" 60 db_phase_is Enforced
+          assert_eq "spec.tls of the MariaDB names the internal CA and refuses clear text" \
+            "$(jq -cnS --arg ca "${INTERNAL_CA}" '
+              {name: "openstack-db-ca-trust"} as $trust
+              | {group: "cert-manager.io", kind: "Issuer", name: $ca} as $issuer
+              | {enabled: true, required: true, serverCASecretRef: $trust, clientCASecretRef: $trust,
+                 serverCertIssuerRef: $issuer, clientCertIssuerRef: $issuer}')" \
+            "$(kubectl get mariadb openstack-db -n "${CP_NS}" -o json | jq -cS .spec.tls)"
+          assert_eq "the trust Secret of the MariaDB holds the anchors of the ControlPlane" \
+            "$(status_anchors)" "$(db_anchors)"
+          assert_eq "Keystone presents a client certificate and verifies the server" \
+            "verify-full openstack-db-ca-bundle ${KEYSTONE_CR}-db-client" \
+            "$(kubectl get keystone "${KEYSTONE_CR}" -n "${CP_NS}" -o json \
+              | jq -r '.status.databaseTLS | "\(.mode) \(.caBundleSecretName) \(.clientCertSecretName)"')"
+          # The Keystone pod holds the trust bundle of the ControlPlane beside the
+          # CA bundle of the MariaDB. The context reads the first one alone.
+          assert_eq "the server certificate verifies against ${BUNDLE}" "${INTERNAL_CA}" \
+            "$(kubectl exec -n "${CP_NS}" "$(keystone_pod)" -c keystone -- python -c '
+          import os, ssl
+          import pymysql, sqlalchemy
+          url = sqlalchemy.make_url(os.environ["OS_DATABASE__CONNECTION"])
+          conn = pymysql.connect(host=url.host, port=url.port, user=url.username, password=url.password,
+                                 ssl=ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"]),
+                                 connect_timeout=10)
+          print(dict(pair[0] for pair in conn._sock.getpeercert()["issuer"])["commonName"])
+          ')"
+          # The root password stays in the container's environment.
+          out="$(kubectl exec -n "${CP_NS}" openstack-db-0 -c mariadb -- bash -c \
+            'MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" mariadb -uroot -hopenstack-db --skip-ssl -e "SELECT 1"' 2>&1 || true)"
+          if ! grep -qF 'ERROR 3159 (08004): Connections using insecure transport are prohibited while --require_secure_transport=ON.' <<<"${out}"; then
+            echo "FAIL: a connection without TLS printed: ${out}"
+            exit 1
+          fi
+          echo "OK: the MariaDB refuses a connection without TLS."
+
+          # ── 5. An endpoint of the internal CA ─────────────────────────────
           start_endpoint ca-endpoint-internal "${INTERNAL_CA}" Issuer
           assert_clients ca-endpoint-internal 200
 
-          # ── 5. An endpoint from outside, then an additional bundle ────────
+          # ── 6. An endpoint from outside, then an additional bundle ────────
           make_ca "${CP_NS}" ca-outside Issuer
           start_endpoint ca-endpoint-outside ca-outside Issuer
           assert_clients ca-endpoint-outside "${REFUSED}"
@@ -439,7 +509,7 @@ spec:
           wait_bundle_rollout "${before}"
           assert_clients ca-endpoint-outside 200
 
-          # ── 6. A named issuer, and the overlap of the two CAs ─────────────
+          # ── 7. A named issuer, and the overlap of the two CAs ─────────────
           make_ca cert-manager "${NAMED_CA}" ClusterIssuer
           before="$(bundle_hash)"
           kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge -p \
@@ -452,8 +522,13 @@ spec:
           start_endpoint ca-endpoint-named "${NAMED_CA}" ClusterIssuer
           assert_clients ca-endpoint-named 200
           assert_clients ca-endpoint-internal 200
+          # The MariaDB trusts both CAs before it takes a certificate of the new
+          # one, five minutes at the earliest, so the old issuer is still named.
+          wait_until "the MariaDB is back at TrustRollout" 300 db_phase_is TrustRollout
+          wait_until "the trust Secret of the MariaDB holds both anchors" 60 anchors_follow
+          assert_eq "the MariaDB keeps the certificates of the internal CA" "Issuer/${INTERNAL_CA}" "$(db_issuer)"
 
-          # ── 7. An issuer that does not exist ──────────────────────────────
+          # ── 8. An issuer that does not exist ──────────────────────────────
           bundle_before="$(bundle_hash)"
           template_before="$(template_hash)"
           assert_eq "the Keystone pod template carries the hash of the bundle" "${bundle_before}" "${template_before}"
@@ -478,6 +553,8 @@ spec:
         content: |
           echo "=== ControlPlane ==="
           kubectl get controlplane controlplane -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== MariaDB ==="
+          kubectl get mariadb openstack-db -n "${NAMESPACE}" -o yaml 2>&1 || true
           echo "=== ControlPlane conditions ==="
           kubectl get controlplane controlplane -n "${NAMESPACE}" \
             -o jsonpath='{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}' 2>&1 || true

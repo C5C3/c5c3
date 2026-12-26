@@ -10,7 +10,9 @@
 #   - MariaDB galera-route-db (three members) reaches Ready=True and has the
 #     Service galera-route-db-primary.
 #   - Keystone keystone-galera-route reaches Ready=True and its derived
-#     connection Secret names galera-route-db-primary.openstack.svc:3306.
+#     connection Secret names galera-route-db-primary.openstack.svc:3306. The
+#     connection verifies the server against galera-route-db-ca-bundle, so the
+#     certificate of every member has to carry the name of that Service.
 #   - A password auth as admin returns 201, and information_schema.processlist
 #     shows the connections of user keystone-galera-route on the member
 #     status.currentPrimary names and on no other member.
@@ -118,6 +120,12 @@ spec:
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
+            (conditions[?type == 'DatabaseTLSReady']):
+            - status: "True"
+              reason: ServerVerified
+            databaseTLS:
+              mode: verify-full
+              caBundleSecretName: galera-route-db-ca-bundle
     catch:
     - script:
         content: |
@@ -136,7 +144,7 @@ spec:
         content: |
           set -euo pipefail
           CONN=$(kubectl get secret keystone-galera-route-db-connection -n openstack \
-            -o jsonpath='{.data.connection}' | base64 -d)
+            -o jsonpath='{.data.connection-tls}' | base64 -d)
           case "$CONN" in
             *"@galera-route-db-primary.openstack.svc:3306/"*)
               echo "OK: the connection names galera-route-db-primary.openstack.svc:3306" ;;
@@ -270,7 +278,7 @@ spec:
           echo "OK: $USER_NAME connects to member $OLD, the current primary, only"
 
           echo "=== phase C: switch the primary ==="
-          CONN_BEFORE=$(kubectl get secret keystone-galera-route-db-connection -n "$NS" -o jsonpath='{.data.connection}')
+          CONN_BEFORE=$(kubectl get secret keystone-galera-route-db-connection -n "$NS" -o jsonpath='{.data.connection-tls}')
           GEN_BEFORE=$(kubectl get deployment keystone-galera-route -n "$NS" -o jsonpath='{.metadata.generation}')
           NEW=$(((OLD + 1) % 3))
           kubectl patch mariadb "$DB" -n "$NS" --type merge \
@@ -333,7 +341,7 @@ spec:
           echo "OK: all three members answer; $USER_NAME connects to member $NEW only"
 
           echo "=== phase G: no new DSN, no rollout ==="
-          CONN_AFTER=$(kubectl get secret keystone-galera-route-db-connection -n "$NS" -o jsonpath='{.data.connection}')
+          CONN_AFTER=$(kubectl get secret keystone-galera-route-db-connection -n "$NS" -o jsonpath='{.data.connection-tls}')
           GEN_AFTER=$(kubectl get deployment keystone-galera-route -n "$NS" -o jsonpath='{.metadata.generation}')
           if [ "$CONN_AFTER" != "$CONN_BEFORE" ]; then
             echo "FAIL: the connection value changed across the switch"

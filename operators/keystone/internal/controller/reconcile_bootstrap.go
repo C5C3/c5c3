@@ -411,16 +411,9 @@ func keystoneManagePodTemplate(keystone *keystonev1alpha1.Keystone, p keystoneMa
 			},
 		},
 	}
-	// when DB TLS is enabled, mount the client-cert Secret
-	// produced by reconcile_databasetls.go at /etc/keystone/db-tls/ so the
-	// pre-insert pymysql call can read the ssl_ca/ssl_cert/ssl_key file paths
-	// the DSN carries as query parameters (mirrors the dbtls_mode.dbTLSPaths
-	// canonical layout). The volume is omitted entirely for the plaintext path
-	// so the bootstrap Job is unchanged for pre-existing CRs. The
-	// dbTLSEnabled/dbTLSVolumeAndMount helpers are owned by
-	// reconcile_databasetls.go so the Deployment and the
-	// bootstrap Job stay in lockstep.
-	if dbTLSEnabled(keystone) {
+	// The pre-insert pymysql call opens the files that the DSN's ssl_*
+	// parameters name.
+	if keystone.Status.DatabaseTLS.IsEnabled() {
 		vol, mount := dbTLSVolumeAndMount(keystone)
 		volumes = append(volumes, vol)
 		volumeMounts = append(volumeMounts, mount)

@@ -364,6 +364,13 @@ itself. A deployment onboarded before the order kind existed re-runs the script
 once before its first database order; until then the operator's role write is
 refused.
 
+The script writes no `tls_ca`. The c5c3-operator sets it on every connection to the
+MariaDB of a ControlPlane, from the CA bundle of that MariaDB, and OpenBao verifies
+the server with it from then on
+([reconcileDatabaseTLS](../c5c3/controlplane-reconciler.md#reconciledatabasetls)).
+A MariaDB that refuses clear text answers OpenBao only after that. A re-run of the
+script keeps the field.
+
 `default_ttl` (48h) and `max_ttl` (72h) are tunable via `DB_CREDS_DEFAULT_TTL`
 / `DB_CREDS_MAX_TTL`; `default_ttl` stays a full day above the operator's
 ExternalSecret refresh interval (24h), so the operator has a wide window to roll
@@ -480,7 +487,9 @@ bound to its one ServiceAccount in its one namespace (`c5c3-operator` in
 `C5C3_OPERATOR_NAMESPACE`) and to the `c5c3-operator` policy. Its token creates
 no lease, so its TTL is 15 minutes, and the operator revokes it after each use.
 A deployment brought up before the order kind existed re-runs `setup-auth.sh`
-and `setup-policies.sh` once before its first database order.
+and `setup-policies.sh` once before its first database order, and one whose
+policy does not grant the engine connections yet re-runs `setup-policies.sh`
+before its ControlPlanes can require TLS on their MariaDB.
 
 The two Nova roles stay dormant until a ControlPlane projects a Nova: without a
 `nova-api-db-creds` or a `nova-cell-db-creds` ServiceAccount nothing
@@ -821,7 +830,7 @@ ESO policies and leaves the two roles and `read-ceph-client-cinder` in OpenBao.
 | `nova-api-db-dynamic` | <code v-pre>database/mariadb/creds/nova-api-{{identity.entity.aliases.KUBERNETES_MANAGEMENT_ACCESSOR.metadata.service_account_namespace}}</code> | `read` | Per-tenant dynamic Nova API DB credential reads (bound to the `nova-api-db` role), on the same terms as the Cinder policy. The path is scoped by ACL identity templating to the caller's own service-account namespace (exact match, no wildcard). The `nova-api-db-creds` SA name is what keeps the Nova API generator off the cell creds path, and off every other service's path, when those services share a namespace. Read-only: a dynamic engine has no static password to push. |
 | `nova-cell-db-dynamic` | <code v-pre>database/mariadb/creds/nova-cell-{{identity.entity.aliases.KUBERNETES_MANAGEMENT_ACCESSOR.metadata.service_account_namespace}}</code> | `read` | Per-tenant dynamic Nova cell DB credential reads (bound to the `nova-cell-db` role), covering the cell database and its `nova_cell0` schema on the same terms as the Nova API policy. The `nova-cell-db-creds` SA name keeps the cell generator off the API creds path, and the role name `nova-cell` is prefix-free against `nova-api`, so the two creds paths never coincide in any namespace. Read-only: a dynamic engine has no static password to push. |
 | `order-db-dynamic` | <code v-pre>database/mariadb/creds/order.{{identity.entity.aliases.KUBERNETES_MANAGEMENT_ACCESSOR.metadata.service_account_namespace}}.*</code> | `read` | Dynamic credential reads of the [MariaDBDatabase](../c5c3/mariadbdatabase-crd.md) orders (bound to the `order-db` role). The operator names each order role `order.{controlplane namespace}.{order}`, with dots as the separators: a namespace cannot contain a dot, so the templated segment matches the caller's own namespace and no namespace that merely starts with it. Read-only. |
-| `c5c3-operator` | `database/mariadb/roles/order.*`, `sys/leases/revoke-prefix/database/mariadb/creds/order.*` | `create`, `read`, `update`, `delete` on the roles; `update`, `sudo` on the revocation | The c5c3-operator's own identity (bound to the `c5c3-operator` role). It writes and deletes the order roles and revokes their leases on an order's teardown; `revoke-prefix` is root-protected and needs `sudo`. Nothing under `database/mariadb/config` is granted, so the MariaDB root password stays with `setup-database-tenant.sh`. |
+| `c5c3-operator` | `database/mariadb/roles/order.*`, `sys/leases/revoke-prefix/database/mariadb/creds/order.*`, `database/mariadb/config/*` | `create`, `read`, `update`, `delete` on the roles; `update`, `sudo` on the revocation; `read`, `update` on the connections | The c5c3-operator's own identity (bound to the `c5c3-operator` role). It writes and deletes the order roles and revokes their leases on an order's teardown; `revoke-prefix` is root-protected and needs `sudo`. On a connection it sets the CA the engine verifies the MariaDB against: `allowed_parameters` admits `tls_ca` and `verify_connection` alone, so the token cannot change the server, the user or the root password that `setup-database-tenant.sh` wrote. |
 
 **Note:** `ci-cd-provisioner` intentionally lacks `delete` capability. The CI/CD
 pipeline can create, update, and read secrets but cannot delete them, preventing
@@ -1042,9 +1051,9 @@ is bootstrapped by `selfsigned-cluster-issuer` in
 cannot sign leaves for a separate trust chain, so the openbao trust domain owns
 its own CA (mirrors the `openstack-db-ca` precedent).
 
-The figure shows the OpenBao trust domain beside the other three.
+The figure shows the OpenBao trust domain beside the other four.
 
-![Issuer chains as four trust domains under the ClusterIssuer selfsigned-cluster-issuer, which signs the four CA certificates. Database: openstack-db-ca signs the MariaDB and MaxScale certificates and the Keystone database client certificate. OVN: openstack-ovn-ca signs the Northbound and Southbound server certificates, one shared client certificate and the relay certificate. OpenBao: openbao-ca signs the server certificate openbao-tls and every client certificate the listener requires, for the OpenBao pods, both ESO stores and the database credential generators. Lab only: libvirt-migration-ca signs one certificate per hypervisor node for libvirt and QEMU migration. A server accepts any client certificate of its own CA, so a certificate of one domain opens nothing in another.](../../diagrams/secrets-issuer-chains.svg)
+![Issuer chains as five trust domains. The ClusterIssuer selfsigned-cluster-issuer signs four CA certificates. Standalone database: openstack-db-ca signs the MariaDB and MaxScale certificates and one database client certificate per service resource, two for a Nova. OVN: openstack-ovn-ca signs the Northbound and Southbound server certificates, one shared client certificate and the relay certificate. OpenBao: openbao-ca signs the server certificate openbao-tls and every client certificate the listener requires, for the OpenBao pods, both ESO stores and the database credential generators. Lab only: libvirt-migration-ca signs one certificate per hypervisor node for libvirt and QEMU migration. The database of a ControlPlane has a CA in the namespace of the ControlPlane, which a self-signed issuer there signs. It signs the certificates of the MariaDB and one client certificate per service resource, two for a Nova, unless the ControlPlane names another issuer. A server accepts any client certificate of its own CA, so a certificate of one domain opens nothing in another.](../../diagrams/secrets-issuer-chains.svg)
 
 **Client certificates.** Two additional `cert-manager.io/v1` Certificates
 issue *client*-auth keypairs from the same `openbao-ca-issuer`, both

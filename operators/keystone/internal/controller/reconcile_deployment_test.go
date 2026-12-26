@@ -2542,9 +2542,10 @@ func TestBuildKeystoneDeployment_DBTLSVolumeAndMount_WhenEnabled(t *testing.T) {
 	ks := deployTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil, nil)
 
@@ -2597,9 +2598,10 @@ func TestBuildKeystoneDeployment_DBTLSVolume_UsesUserSuppliedSecretNames(t *test
 	ks := deployTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "enterprise-root-ca-bundle"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "site-specific-client-keypair"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil, nil)
 
@@ -2643,9 +2645,10 @@ func TestBuildKeystoneDeployment_DBTLSVolumeAbsent_WhenDisabled(t *testing.T) {
 	ks := deployTestKeystone()
 	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "disabled",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-server-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
 	}
+	ks.Status.DatabaseTLS = database.DeclaredTLS(&ks.Spec.Database)
 
 	deploy := buildKeystoneDeployment(ks, "keystone-config-abc123", "", "", nil, nil)
 
@@ -3146,30 +3149,21 @@ func TestKeystoneWorkloads_ImagePullPolicy(t *testing.T) {
 }
 
 // TestKeystoneWorkloads_MountTheDBTLSMaterial guards the database TLS files.
-// While database TLS is enabled, the connection string in
-// OS_DATABASE__CONNECTION names ca.crt, tls.crt and tls.key under
-// /etc/keystone/db-tls/, so every pod with a container that carries the
-// variable has exactly one db-tls volume, and every such container mounts it
-// read-only there. The guard asserts how many pods that is, so a pod that
-// stops receiving the variable, or a new one that receives it, needs a
-// decision here. Each such pod also carries the fsGroup that lets the
-// openstack UID read the 0400 files. Without database TLS no pod carries the
-// volume or the mount.
+// policy-validation and admin-password-rotation do not connect to the database.
 func TestKeystoneWorkloads_MountTheDBTLSMaterial(t *testing.T) {
 	const cm, domainsSecret = "keystone-config-abc123", "test-keystone-domains-abcd1234"
-	dbTLSMount := corev1.VolumeMount{Name: "db-tls", MountPath: "/etc/keystone/db-tls/", ReadOnly: true}
+	testutil.DatabaseTLSMountGuard(t,
+		testutil.DatabaseTLSMount{EnvVar: database.ConnectionEnvVarName, Volume: "db-tls", Path: "/etc/keystone/db-tls/"},
+		func(tls *commonv1.DatabaseTLSStatus) map[string]testutil.PodTemplate {
+			ks := managedKeystone()
+			ks.Status.DatabaseTLS = tls
+			templates := keystonePodTemplates(ks, pinFederationProjection(), nil)
+			NewGomegaWithT(t).Expect(templates).To(HaveLen(14))
+			return templates
+		},
+		"api", "db-sync", "schema-check", "adoption-schema-check", "db-expand", "db-migrate", "db-contract",
+		"bootstrap", "admin-password", "fernet-rotate", "credential-rotate", "trust-flush")
 
-	containersOf := func(spec corev1.PodSpec) []corev1.Container {
-		return append(append([]corev1.Container{}, spec.InitContainers...), spec.Containers...)
-	}
-	carriesConn := func(c corev1.Container) bool {
-		for _, e := range c.Env {
-			if e.Name == database.ConnectionEnvVarName {
-				return true
-			}
-		}
-		return false
-	}
 	volumesNamed := func(spec corev1.PodSpec, name string) int {
 		n := 0
 		for _, v := range spec.Volumes {
@@ -3188,80 +3182,6 @@ func TestKeystoneWorkloads_MountTheDBTLSMaterial(t *testing.T) {
 		}
 		return n
 	}
-	tlsSpec := func(mode string) *commonv1.DatabaseTLSSpec {
-		return &commonv1.DatabaseTLSSpec{
-			Mode:                mode,
-			CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-server-ca"},
-			ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
-		}
-	}
-
-	for _, mode := range []string{"prefer", "require", "verify-ca", "verify-full"} {
-		t.Run("enabled/"+mode, func(t *testing.T) {
-			g := NewGomegaWithT(t)
-			ks := dbTLSManagedKeystoneForJobs()
-			ks.Spec.Database.TLS.Mode = mode
-
-			specs := keystoneWorkloadPodSpecs(ks, pinFederationProjection())
-			g.Expect(specs).To(HaveLen(14))
-			var connecting, others []string
-			for name, spec := range specs {
-				carries := false
-				for _, c := range containersOf(spec) {
-					carries = carries || carriesConn(c)
-				}
-				if !carries {
-					others = append(others, name)
-					g.Expect(volumesNamed(spec, "db-tls")).To(BeZero(), name)
-					continue
-				}
-				connecting = append(connecting, name)
-				t.Run(name, func(t *testing.T) {
-					g := NewGomegaWithT(t)
-					g.Expect(spec.SecurityContext).NotTo(BeNil(), "pod securityContext")
-					g.Expect(spec.SecurityContext.FSGroup).To(HaveValue(Equal(deployment.OpenStackUID)), "fsGroup")
-					g.Expect(volumesNamed(spec, "db-tls")).To(Equal(1), "db-tls volumes")
-					if vol := findVolumeByName(spec.Volumes, "db-tls"); vol != nil {
-						expectDBTLSProjection(g, vol.Projected, "db-server-ca", "test-keystone-db-client")
-					}
-					for _, c := range containersOf(spec) {
-						if carriesConn(c) {
-							g.Expect(c.VolumeMounts).To(ContainElement(dbTLSMount), c.Name)
-						}
-					}
-				})
-			}
-			g.Expect(connecting).To(HaveLen(12), "pods with a container that carries %s", database.ConnectionEnvVarName)
-			g.Expect(others).To(ConsistOf("policy-validation", "admin-password-rotation"))
-		})
-	}
-
-	for _, tc := range []struct {
-		name string
-		tls  *commonv1.DatabaseTLSSpec
-	}{
-		{name: "no tls block", tls: nil},
-		{name: "mode disabled", tls: tlsSpec("disabled")},
-		// IsEnabled reads an empty mode as disabled; the webhook fills it
-		// with require before a CR reaches the reconciler.
-		{name: "empty mode", tls: tlsSpec("")},
-	} {
-		t.Run("disabled/"+tc.name, func(t *testing.T) {
-			g := NewGomegaWithT(t)
-			ks := managedKeystone()
-			ks.Spec.Database.TLS = tc.tls
-
-			specs := keystoneWorkloadPodSpecs(ks, pinFederationProjection())
-			g.Expect(specs).To(HaveLen(14))
-			for name, spec := range specs {
-				g.Expect(volumesNamed(spec, "db-tls")).To(BeZero(), name)
-				for _, c := range containersOf(spec) {
-					g.Expect(mountsNamed(c, "db-tls")).To(BeZero(), "%s/%s", name, c.Name)
-				}
-			}
-		})
-	}
-
 	t.Run("with an identity backend", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		ks := dbTLSManagedKeystoneForJobs()

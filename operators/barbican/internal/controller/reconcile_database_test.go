@@ -406,7 +406,7 @@ func TestReconcileDatabase_SyncJobCommandAndMounts(t *testing.T) {
 
 // TestReconcileDatabase_SyncJobProjectsDBTLSKeypair pins the db-sync Job against
 // the DSN the same CR derives: with database TLS enabled, the
-// <name>-db-connection Secret carries ssl_ca/ssl_cert/ssl_key paths under
+// <name>-db-connection Secret carries ssl_* paths under
 // dbTLSMountPath, so a Job pod without that mount cannot open them and
 // barbican-manage fails every migration until the backoff limit is burned.
 func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
@@ -421,9 +421,10 @@ func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
 	barbican := testBarbican()
 	barbican.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "barbican-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "barbican-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "barbican-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "barbican-db-client"},
 	}
+	barbican.Status.DatabaseTLS = database.DeclaredTLS(&barbican.Spec.Database)
 	r := newBarbicanTestReconciler(barbican)
 
 	_, err := r.reconcileDatabase(context.Background(), r.Client, barbican, dbConfigSecretName)

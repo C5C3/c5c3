@@ -36,6 +36,10 @@
 #     shared standalone values, then provisions this namespace's per-tenant
 #     store via setup-eso-tenant.sh.
 #
+#   - Database TLS: openstack-db refuses clear text, and a host database names
+#     its CA in a Secret of the CR's own namespace. The Step-1 script copies
+#     openstack-db-ca-bundle there (tests/e2e/lib/copy-database-ca.sh).
+#
 #   - Zero-PSS-violation event scan (Step 5): the parent controller emits a
 #     `FailedCreate` event with the violation listed verbatim when PSS rejects
 #     a Pod, so a zero-match scan on `violates PodSecurity "restricted:latest"`
@@ -105,6 +109,7 @@ spec:
               username="${DB_USER}" password="${DB_PASS}" >/dev/null
           done
           ../../../../deploy/bases/shared-openbao/bootstrap/setup-eso-tenant.sh "${TENANT_NS}"
+          ../../lib/copy-database-ca.sh "${TENANT_NS}"
     # One vhost per suite: nova's RPC topics are named after the service rather
     # than after the CR, so two suites on one vhost would share the scheduler
     # and conductor queues. See ../../cinder/broker-vhost.sh. The Secret lands

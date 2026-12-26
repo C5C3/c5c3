@@ -511,16 +511,17 @@ func TestReconcileDBPurge_AppliesForAnOverlongCinderName(t *testing.T) {
 }
 
 // The purge pod injects the same DSN the API pods use; when database TLS is on
-// that DSN names ssl_ca/ssl_cert/ssl_key paths under the db-tls mount, so a
+// that DSN names ssl_* paths under the db-tls mount, so a
 // purge without the mount fails to open them on every single run.
 func TestReconcileDBPurge_ProjectsDBTLSMaterialWhenEnabled(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
 	cinder.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "cinder-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "cinder-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cinder-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cinder-db-client"},
 	}
+	cinder.Status.DatabaseTLS = database.DeclaredTLS(&cinder.Spec.Database)
 	r := newCinderTestReconciler(cinder)
 
 	_, err := r.reconcileDBPurge(context.Background(), r.Client, cinder, workloadArtifacts())

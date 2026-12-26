@@ -374,7 +374,7 @@ func TestEnsureMemcached_Availability(t *testing.T) {
 			s := infraTestScheme(t)
 			cp := managedInfraControlPlane()
 			cp.Spec.Infrastructure.Cache.Replicas = tc.replicas
-			c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+			c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 			r := &ControlPlaneReconciler{Client: c, Scheme: s}
 
 			_, err := r.ensureMemcached(context.Background(), c, cp, &cp.Spec.Infrastructure.Cache, tc.sizing, cp.Namespace)

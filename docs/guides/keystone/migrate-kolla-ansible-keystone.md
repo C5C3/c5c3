@@ -333,6 +333,34 @@ kubectl apply -f tests/e2e-brownfield-kolla/07-controlplane-kolla-attach.yaml
 The operator checks the schema, the credentials and the cache. Wait for
 `AdoptionReady` with status `True` and reason `AttachValidated`.
 
+#### When your MariaDB serves TLS
+
+The manifests of this guide reach the MariaDB of Kolla-Ansible in clear text. If
+yours serves TLS, let the operator verify it. Put the CA certificate that signed
+the server certificate into a Secret:
+
+```bash
+kubectl create secret generic kolla-db-ca -n brownfield-kolla \
+  --from-file=ca.crt=<CA certificate of the MariaDB>
+```
+
+Name it in `spec.infrastructure.database` of the manifests of this step and of
+step 5:
+
+```yaml
+infrastructure:
+  database:
+    tls:
+      mode: verify-full
+      caBundleSecretRef:
+        name: kolla-db-ca
+```
+
+The check and the managed Keystone then verify the server and its name, so the
+certificate has to carry the `host` of the manifest. Use `verify-ca` when it does
+not. `AdoptionReady` reports `WaitingForCABundle` while the Secret is missing, and
+`AttachCheckFailed` when the certificate does not verify.
+
 #### Run the managed Keystone in another namespace or cluster
 
 The managed Keystone runs in the namespace of the ControlPlane unless this step
@@ -359,11 +387,10 @@ waits with reason `AttachInputsMissing` for the Secrets of this step. Create
 the operator copies no password. The place needs a network path to MariaDB and
 Memcached, which the check proves.
 
-The check, the managed Keystone and the database move of step 9 reach the
-MariaDB of Kolla-Ansible without TLS. With a `targetClusterRef` the contents of
-the Keystone database, password hashes included, cross the network between the
-two clusters unencrypted. Choose a target cluster only when you trust that
-network or encrypt it.
+With a `targetClusterRef` the contents of the Keystone database, password hashes
+included, cross the network between the two clusters. They do so unencrypted,
+unless your MariaDB [serves TLS](#when-your-mariadb-serves-tls). Choose a target
+cluster only when you trust that network, encrypt it, or verify the MariaDB.
 
 The later steps change in these points:
 
@@ -580,6 +607,31 @@ With more than one MariaDB node, the source is the listener of step 2, and
 
 <<< ../../../tests/e2e-brownfield-kolla/three-controllers/database-move.yaml#database-move
 
+When step 4 named the CA of your MariaDB, move that `tls` block to the source and
+remove it from the database. A block that stays would make Keystone verify the
+managed MariaDB against the CA of the old one:
+
+```yaml
+spec:
+  infrastructure:
+    database:
+      tls: null
+  services:
+    keystone:
+      adoption:
+        databaseMove:
+          source:
+            tls:
+              mode: verify-full
+              caBundleSecretRef:
+                name: kolla-db-ca
+```
+
+The copy and the replication verify the source by chain and name in every mode, so
+its certificate has to carry `source.host` and each host of `source.nodes`. A
+MariaDB that demands a client certificate can be moved with the method
+`DumpRestore` only, because the replication presents none.
+
 ```bash
 kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type merge \
   --patch-file tests/e2e-brownfield-kolla/13-database-move.yaml
@@ -678,6 +730,8 @@ kubectl patch controlplane controlplane-kolla -n brownfield-kolla --type json -p
   {"op": "remove", "path": "/spec/services/keystone/adoption/databaseMove"}
 ]'
 ```
+
+Add the `tls` block of step 4 to that value when you had one.
 
 The managed MariaDB and its volume stay until you delete them. During the
 cutover, set `cutover` back to `Hold`, and the operator gives the source its write

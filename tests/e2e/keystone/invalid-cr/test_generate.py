@@ -48,7 +48,7 @@ _CHAINSAW_TEST = _HERE / "chainsaw-test.yaml"
 # (00-, 01-) predate the generator and are intentionally NOT generated.
 # Bumping this value requires adding the matching Fixture entry AND the
 # matching `file: <name>` line in chainsaw-test.yaml.
-_EXPECTED_FIXTURE_COUNT = 60
+_EXPECTED_FIXTURE_COUNT = 61
 
 
 def _load_generator() -> types.ModuleType:

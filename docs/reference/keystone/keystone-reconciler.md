@@ -319,7 +319,7 @@ A pass runs the pipeline one entry after another. The figure draws the order,
 the two groups whose members all run, and the one exit every pass takes to the
 status write.
 
-![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. Secrets hands the trust bundle and DBConnectionSecret the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
+![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. Secrets hands the trust bundle and DBConnectionSecret the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
 
 The pass around the pipeline runs on `lifecycle.Service`
 (`internal/common/lifecycle`), the shared driver of the service controllers;
@@ -391,7 +391,7 @@ member, and the group returns the shortest requeue of its members.
 | Step | Function | Runs | Sets | Hands on | Requeue |
 | --- | --- | --- | --- | --- | --- |
 | `Secrets` | `reconcileSecrets` | in order | `SecretsReady` | `trust`, the bundle of `spec.trustBundleSecretRef` with its hash, to `Deployment` | 15s while the secret store, a credential Secret or the trust bundle is not ready |
-| `DatabaseTLS` | `reconcileDatabaseTLS` | in order | `DatabaseTLSReady` | nothing | 15s while the client Certificate is pending |
+| `DatabaseTLS` | `reconcileDatabaseTLS` | in order | `DatabaseTLSReady` | `status.databaseTLS`, which `DBConnectionSecret` and every pod builder read | 15s while the MariaDB, its CA bundle or the client Certificate is missing, or the MariaDB serves no TLS |
 | `DBConnectionSecret` | `reconcileDBConnectionSecret` | in order | `SecretsReady` | `dbConnectionHash`, the SHA-256 of the DSN, to `Deployment` | 15s while the database credentials are not synced |
 | `IdentityBackends` | `reconcileIdentityBackends` | in order | `IdentityBackendsReady` | `domainsSecretName` and `federation` to `Config` and to every later entry that builds a pod | never |
 | `Config` | `reconcileConfig` | in order | `SecretsReady`, only on failure (`ConfigError`) | `configMapName` to every later entry that builds a pod | never |
@@ -574,7 +574,7 @@ output (other than conditions merged after the group completes).
 | Sub-Reconciler | Inputs | Condition Type | Dependencies | Parallel |
 | --- | --- | --- | --- | --- |
 | `reconcileSecrets` | CR spec | `SecretsReady` | none | no (must run first) |
-| `reconcileDatabaseTLS` | CR spec | `DatabaseTLSReady` | Secrets | no |
+| `reconcileDatabaseTLS` | CR spec, MariaDB, MaxScale, CA bundle Secret | `DatabaseTLSReady` (*writes status.databaseTLS*) | Secrets | no |
 | `reconcileDBConnectionSecret` | database credentials Secret | `SecretsReady` (*returns dbConnectionHash*) | Secrets, DatabaseTLS | no |
 | `reconcileIdentityBackends` | backend CRs + bind/client Secrets + provider metadata | `IdentityBackendsReady` | DBConnectionSecret (position only — it must run before Config, whose `[identity]` options it drives) | no (never requeues: waiting states are watch-driven) |
 | `reconcileConfig` | CR spec, DB secret | `SecretsReady` (False on failure; *returns configMapName*) | Secrets | no (produces configMapName) |
@@ -1492,7 +1492,7 @@ after a full reconcile loop, every condition in the status carries the correct
 | --- | --- | --- |
 | `SecretsReady` | `reconcileSecrets`, `reconcileDBConnectionSecret`, and on failure `reconcileConfig` and the prune step | ESO-provided credentials are synced |
 | `DatabaseReady` | `reconcileDatabase` | MariaDB CRs ready and db_sync complete |
-| `DatabaseTLSReady` | `reconcileDatabaseTLS` | Client certificate for the database issued (`CertificateIssued`), supplied by the user (`ExternallyManaged`) or not required (`NotRequired`) |
+| `DatabaseTLSReady` | `reconcileDatabaseTLS` | The TLS of the database connection is resolved into `status.databaseTLS`. [DatabaseTLSSpec](./keystone-crd.md#database-tls-resolution) lists the rules and the reasons |
 | `FernetKeysReady` | `reconcileFernetKeys` | Fernet Secret, script ConfigMap, CronJob, and PushSecret ensured |
 | `CredentialKeysReady` | `reconcileCredentialKeys` | Credential keys Secret, script ConfigMap, CronJob, and PushSecret ensured |
 | `NetworkPolicyReady` | `reconcileNetworkPolicy` | NetworkPolicy configured or not required |
@@ -1825,7 +1825,7 @@ again rather than generated.
 | Volume `fernet-keys` | emptyDir (writable working copy; the rotate script writes files with `install -m 0400`) |
 | Volume `credential-keys` | Secret `{name}-credential-keys` (read-only, required by config, `defaultMode: 0400`) |
 | Volume `config` | ConfigMap `{configMapName}` |
-| Volume `db-tls` | Projected `ca.crt` from `spec.database.tls.caBundleSecretRef` and `tls.crt`, `tls.key` from `spec.database.tls.clientCertSecretRef` (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
+| Volume `db-tls` | Projected `ca.crt` from the CA Secret in `status.databaseTLS`, with `tls.crt` and `tls.key` from the client certificate Secret when it names one (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
 | Volume `domains` | Content-hashed domain configuration Secret, mounted at `/etc/keystone/domains` when identity backends are projected |
 | Volume `scripts` | ConfigMap `{name}-fernet-rotate-script-{hash}` (`defaultMode: 0555`) |
 | Volume `rotation-state` | emptyDir at `/rotation-state` in the rotate container; holds the rotated key set and the digest of the production keys it came from across container restarts |
@@ -2050,7 +2050,7 @@ and generated when it does not.
 | Volume `credential-keys` | emptyDir (writable working copy; the rotate script writes files with `install -m 0400`) |
 | Volume `fernet-keys` | Secret `{name}-fernet-keys` (read-only, required by config, `defaultMode: 0400`) |
 | Volume `config` | ConfigMap `{configMapName}` |
-| Volume `db-tls` | Projected `ca.crt` from `spec.database.tls.caBundleSecretRef` and `tls.crt`, `tls.key` from `spec.database.tls.clientCertSecretRef` (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
+| Volume `db-tls` | Projected `ca.crt` from the CA Secret in `status.databaseTLS`, with `tls.crt` and `tls.key` from the client certificate Secret when it names one (`defaultMode: 0400`); mounted read-only at `/etc/keystone/db-tls/` when database TLS is enabled, because the container receives the connection string that names these files |
 | Volume `domains` | Content-hashed domain configuration Secret, mounted at `/etc/keystone/domains` when identity backends are projected |
 | Volume `scripts` | ConfigMap `{name}-credential-rotate-script-{hash}` (`defaultMode: 0555`) |
 | Volume `rotation-state` | emptyDir at `/rotation-state` in the rotate container; holds the rotated key set and the digest of the production keys it came from across container restarts |
@@ -2553,7 +2553,7 @@ its readiness probe, which traverses Apache and uWSGI, carries an explicit
 | `config` | `/etc/keystone/keystone.conf.d/` | ConfigMap `{configMapName}` | Yes |
 | `fernet-keys` | `/etc/keystone/fernet-keys/` | Secret `keystone-fernet-keys` (`defaultMode: 0400`) | Yes |
 | `credential-keys` | `/etc/keystone/credential-keys/` | Secret `keystone-credential-keys` (`defaultMode: 0400`) | Yes |
-| `db-tls` | `/etc/keystone/db-tls/` | Projected CA bundle and client keypair Secrets (`defaultMode: 0400`), when database TLS is enabled | Yes |
+| `db-tls` | `/etc/keystone/db-tls/` | Projected CA bundle Secret, with the client keypair Secret when `status.databaseTLS` names one (`defaultMode: 0400`), when database TLS is enabled | Yes |
 | `domains` | `/etc/keystone/domains` | Content-hashed domain configuration Secret (`defaultMode: 0400`), when identity backends are projected | Yes |
 
 When federation is active, the `federation-proxy` sidecar has separate mounts:
@@ -3416,7 +3416,7 @@ delegations from the Keystone database. Three lifecycle paths:
 | `config` | `/etc/keystone/keystone.conf.d/` | ConfigMap `{configMapName}` | Yes |
 | `fernet-keys` | `/etc/keystone/fernet-keys` | Secret `{name}-fernet-keys` | Yes |
 | `credential-keys` | `/etc/keystone/credential-keys` | Secret `{name}-credential-keys` | Yes |
-| `db-tls` | `/etc/keystone/db-tls/` | Projected CA bundle and client keypair Secrets (`defaultMode: 0400`), when database TLS is enabled | Yes |
+| `db-tls` | `/etc/keystone/db-tls/` | Projected CA bundle Secret, with the client keypair Secret when `status.databaseTLS` names one (`defaultMode: 0400`), when database TLS is enabled | Yes |
 | `domains` | `/etc/keystone/domains` | Content-hashed domain configuration Secret, when identity backends are projected | Yes |
 
 When a Secret the pod mounts, or a key it projects from one, is missing at the
@@ -3425,8 +3425,8 @@ the database TLS Secrets and for the key Secrets `{name}-fernet-keys` and
 `{name}-credential-keys`. The CronJob keeps the default `Allow` concurrency
 policy and sets no `activeDeadlineSeconds`, so each firing adds one waiting
 pod, and each starts once the Secret it names exists. A firing after a change
-to `spec.database.tls` uses the new Secret names. A pod that waits for a name
-the spec no longer holds stays until its Job is deleted.
+of `status.databaseTLS` uses the new Secret names. A pod that waits for a name
+the status no longer holds stays until its Job is deleted.
 
 **Deletion Helper (`deleteCronJob`):**
 
@@ -3887,7 +3887,7 @@ keystone-pipeline-scoped (the guard tests require map values to be members of
 | Sub-Reconciler | Transient State | RequeueAfter | Permanent Failure |
 | --- | --- | --- | --- |
 | `reconcileSecrets` | ESO not synced, trust bundle missing | 15s | API error → exponential backoff |
-| `reconcileDatabaseTLS` | Client Certificate pending | 15s | Missing certificate refs set `DatabaseTLSReady=False/MissingCertificateRefs` and return an error |
+| `reconcileDatabaseTLS` | MariaDB, CA bundle or client Certificate missing, or MariaDB without TLS | 15s | Missing CA name on a `host` database, failed API read, or failed Certificate write → exponential backoff |
 | `reconcileDBConnectionSecret` | Database credentials not synced | 15s | API error → exponential backoff |
 | `reconcileIdentityBackends` | None: waiting states never requeue | — | List, render or create failure → exponential backoff |
 | `reconcileDatabase` | MariaDB CRs not ready | 30s | `ErrJobFailed` from db_sync |
@@ -3922,7 +3922,7 @@ owner reference can point at the CR: they carry ownership labels, and the
 `openstack.c5c3.io/remote-children` finalizer sweeps them. The figure groups
 the objects and draws who mounts what.
 
-![What one Keystone resource creates, in four groups inside a frame of owned objects, and what it only reads. Serving: the Deployment, the Service and the PodDisruptionBudget, and with their spec fields a HorizontalPodAutoscaler, a VerticalPodAutoscaler, a NetworkPolicy and an HTTPRoute. Config and Secrets: the immutable config ConfigMap, the Fernet and credential key Secrets with a PushSecret each, the db-connection Secret, and with their spec fields the domains Secret, the federation Secret, the database client Certificate with its Secret, and the MariaDB Database, User and Grant. One-shot Jobs: db-sync, schema-check and bootstrap, the policy validation Job, and the three Jobs of a release upgrade. CronJobs: the two key rotations with a ServiceAccount, a Role, a RoleBinding and a staging Secret each, the trust flush, and with its spec field the admin password rotation with its staging Secret, its push source Secret and its PushSecret. The Deployment mounts the ConfigMap and the key Secrets and reads the database URL from the db-connection Secret. Every Job mounts the ConfigMap, the keystone-manage CronJobs mount the ConfigMap and the key Secrets, and each rotation CronJob patches only its staging Secret. Read and not owned: the database credentials Secret, the admin password Secret, the trust bundle Secret, which the Deployment and every Job and CronJob mount, the policy ConfigMap, the MariaDB cluster, the secret store, the Gateway, the ClusterIssuer of the database CA and the identity backends. Every owned object carries an owner reference to the Keystone; on a target cluster ownership labels take its place.](../../diagrams/service-owned-resources.svg)
+![What one Keystone resource creates, in four groups inside a frame of owned objects, and what it only reads. Serving: the Deployment, the Service and the PodDisruptionBudget, and with their spec fields a HorizontalPodAutoscaler, a VerticalPodAutoscaler, a NetworkPolicy and an HTTPRoute. Config and Secrets: the immutable config ConfigMap, the Fernet and credential key Secrets with a PushSecret each, the db-connection Secret, and, where they apply, the domains Secret, the federation Secret, the database client Certificate with its Secret, and the MariaDB Database, User and Grant. One-shot Jobs: db-sync, schema-check and bootstrap, the policy validation Job, and the three Jobs of a release upgrade. CronJobs: the two key rotations with a ServiceAccount, a Role, a RoleBinding and a staging Secret each, the trust flush, and with its spec field the admin password rotation with its staging Secret, its push source Secret and its PushSecret. The Deployment mounts the ConfigMap and the key Secrets and reads the database URL from the db-connection Secret. Every Job mounts the ConfigMap, the keystone-manage CronJobs mount the ConfigMap and the key Secrets, and each rotation CronJob patches only its staging Secret. Read and not owned: the database credentials Secret, the admin password Secret, the trust bundle Secret, which the Deployment and every Job and CronJob mount, the policy ConfigMap, the MariaDB cluster, its CA bundle Secret, which every pod that reads the database URL mounts, and its client issuer, the secret store, the Gateway and the identity backends. Every owned object carries an owner reference to the Keystone; on a target cluster ownership labels take its place.](../../diagrams/service-owned-resources.svg)
 
 For a Keystone CR named `{name}` the operator manages:
 
@@ -3946,7 +3946,7 @@ For a Keystone CR named `{name}` the operator manages:
 | Secret | `{name}-oidc-crypto-passphrase` | Created with the first OIDC backend and kept afterwards |
 | Secret | `{name}-saml-sp` | Created with a SAML backend that names no certificate Secret of its own, and kept afterwards |
 | Secret | `{name}-saml-sp-metadata` | Only while a SAML backend is projected |
-| Certificate | `{name}-db-client` | Only with `spec.database.tls` and `spec.database.clusterRef`. cert-manager writes the Secret of the same name |
+| Certificate | `{name}-db-client` | Only while the MariaDB of `spec.database.clusterRef` names a client issuer and `spec.database.tls` neither disables TLS nor names another client certificate. cert-manager writes the Secret of the same name |
 | Database | `{name}` | Only with `spec.database.clusterRef`; additionally cleaned up by the finalizer |
 | User | `{name}` | Only with `spec.database.clusterRef` and a credentials mode other than `Dynamic`; additionally cleaned up by the finalizer |
 | Grant | `{name}` | Only with `spec.database.clusterRef` and a credentials mode other than `Dynamic`; additionally cleaned up by the finalizer |
@@ -4024,15 +4024,31 @@ between `reconcileSecrets` and `reconcileConfig`. On every reconcile it:
    resolution, and `?charset=utf8` as the fixed query string. The URL scheme is
    `mysql+pymysql`.
 3. Writes the URL to a derived `Secret` named `<keystone.Name>-db-connection`
-   in the Keystone namespace under the single data key `connection`. The
-   derived Secret carries a controller owner reference to the Keystone CR so
-   Kubernetes garbage collection deletes it when the Keystone CR is deleted.
+   in the Keystone namespace, under the key for the TLS files the pods mount
+   (see the table below). The derived Secret carries a controller owner
+   reference to the Keystone CR so Kubernetes garbage collection deletes it when
+   the Keystone CR is deleted.
+
+The URL names the TLS files by path, so each set of files has a key of its own.
+`database.ConnectionKey()` picks it from `status.databaseTLS`:
+
+| Key | The pods mount |
+| --- | --- |
+| `connection` | No TLS files |
+| `connection-tls` | The CA bundle |
+| `connection-mtls` | The CA bundle and a client certificate |
+
+When the set of files changes, for example in the upgrade that turns TLS on, the
+operator adds the new key and keeps the earlier one. A pod of the old template that
+starts during the rollout therefore reads a URL whose files it has. An earlier key
+follows a rotated password and a new host, keeps its own query parameters, and stays
+in the Secret after the rollout.
 
 **Important contracts:**
 
 | Contract | Enforcement |
 | --- | --- |
-| Exactly one data key (`connection`) | `reconcileDBConnectionSecret` replaces `Data` wholesale on any drift (extra keys removed, stale values rewritten) |
+| No data keys but the three above | `reconcileDBConnectionSecret` replaces `Data` wholesale on any drift (unknown keys removed, stale values rewritten) |
 | Owner reference to the Keystone CR | Set on create via `controllerutil.SetControllerReference`; re-enqueues on change via the existing `secretToKeystoneMapper` |
 | Upstream Secret missing or missing `username`/`password` key | Sets `SecretsReady=False` with reason `WaitingForDBCredentials`, requeues after `RequeueSecretPolling`, does NOT create an invalid derived Secret |
 | Password rotation | Upstream password change triggers an in-place `Update` of the derived Secret — `Name`/`UID` remain stable so Pod env consumers pick up the new value without restart churn |
@@ -4084,7 +4100,7 @@ env:
     valueFrom:
       secretKeyRef:
         name: <keystone.Name>-db-connection
-        key: connection
+        key: connection-mtls # connection or connection-tls with fewer TLS files
 ```
 
 The helper `buildDBConnectionEnvVar()` in `reconcile_deployment.go` constructs

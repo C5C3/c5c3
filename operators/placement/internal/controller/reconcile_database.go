@@ -321,20 +321,20 @@ func placementJobPod(placement *placementv1alpha1.Placement) job.PodSettings {
 }
 
 // placementJobSetParams derives the shared migration-Job inputs from the
-// Placement CR: the config mount, the db-tls keypair, the [placement_database]
+// Placement CR: the config mount, the database TLS files, the [placement_database]
 // connection override, the Job pod settings, and the db-sync command. reconcileDatabase and the unit
 // tests build the Job from this one source, so a seeded Job carries the same pod
 // spec as the desired one.
 func placementJobSetParams(placement *placementv1alpha1.Placement, configMapName string) database.JobSetParams {
-	// Project the db-tls client keypair into the db-sync Job when database TLS is
-	// enabled; the gate is centralised in placementDBTLSEnabled so the Job and the
+	// Project the database TLS files into the db-sync Job when database TLS is
+	// enabled; the gate is status.databaseTLS, so the Job and the
 	// deployment builders decide identically. The DSN in the derived
-	// <name>-db-connection Secret carries ssl_ca/ssl_cert/ssl_key paths under
+	// <name>-db-connection Secret carries ssl_* paths under
 	// dbTLSMountPath, so without the mount placement-manage cannot open them and
 	// every migration fails.
 	var extraVolumes []corev1.Volume
 	var extraMounts []corev1.VolumeMount
-	if placementDBTLSEnabled(placement) {
+	if placement.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := placementDBTLSVolumeAndMount(placement)
 		extraVolumes = append(extraVolumes, tlsVol)
 		extraMounts = append(extraMounts, tlsMount)
@@ -353,7 +353,7 @@ func placementJobSetParams(placement *placementv1alpha1.Placement, configMapName
 		// Override [placement_database] connection via the oslo.config env var so
 		// the Job reads the DB URL from the derived Secret instead of the
 		// placeholder in the rendered config.
-		Env: append([]corev1.EnvVar{database.ConnectionEnvVarForSection(placement.Name, "placement_database")},
+		Env: append([]corev1.EnvVar{database.ConnectionEnvVarForSection(placement.Name, "placement_database", placement.Status.DatabaseTLS)},
 			errortracking.EnvVars(placement.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,

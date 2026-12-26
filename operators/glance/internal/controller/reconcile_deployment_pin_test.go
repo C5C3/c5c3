@@ -17,6 +17,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/yaml"
 
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
 )
@@ -513,7 +514,7 @@ spec:
         - name: OS_DATABASE__CONNECTION
           valueFrom:
             secretKeyRef:
-              key: connection
+              key: connection-mtls
               name: test-glance-db-connection
         - name: OS_KEYSTONE_AUTHTOKEN__PASSWORD
           valueFrom:
@@ -1042,9 +1043,10 @@ func TestPinGlanceDeployment(t *testing.T) {
 				gl := testGlance()
 				gl.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 					Mode:                "verify-ca",
-					CABundleSecretRef:   commonv1.SecretRefSpec{Name: "db-ca"},
-					ClientCertSecretRef: commonv1.SecretRefSpec{Name: "db-client"},
+					CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "db-ca"},
+					ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "db-client"},
 				}
+				gl.Status.DatabaseTLS = database.DeclaredTLS(&gl.Spec.Database)
 				return gl
 			},
 			golden: pinGlanceDeploymentDBTLSGolden,

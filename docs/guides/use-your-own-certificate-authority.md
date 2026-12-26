@@ -16,6 +16,8 @@ before a service can get a certificate that all others trust. An organization
 that runs its own CA can name it instead, and can add the CA certificates of
 servers that others operate, such as an LDAP server or an S3 store.
 
+The MariaDB of the ControlPlane takes its certificates from the same CA.
+
 This guide reads the state of the internal CA, switches the ControlPlane to a CA
 of your own, and adds a private CA bundle. Both settings live in
 `spec.certificateAuthority`, which
@@ -123,6 +125,12 @@ kubectl wait controlplane/controlplane -n openstack --timeout=2m \
   --for=jsonpath='{.status.certificateAuthority.issuerRef.name}'=example-org-ca
 ```
 
+With a Galera MariaDB, the CA certificate of the issuer has to be self-signed.
+Galera refuses the node certificates of an intermediate CA, and the database then
+keeps its certificates and reports the phase
+[`IssuerNotRoot`](./keystone/enable-keystone-database-tls.md#a-galera-cluster-stops-at-issuernotroot).
+A single replica takes them from an intermediate CA too.
+
 The operator uses the issuer where it is and copies neither the issuer nor its key.
 With services on a [target cluster](./deploy-to-a-target-cluster.md), a
 `ClusterIssuer` of that name has to exist there too, for the same CA.
@@ -143,6 +151,14 @@ The bundle holds both CA certificates. The replaced one stays for 24 hours, unti
 its `retiresAt`, and then leaves the bundle, which restarts the pods once more.
 Use this time to request every certificate that the old CA signed again from the
 new issuer.
+
+The operator does this for each MariaDB it owns. The database first learns the new
+CA and then changes its certificates, with one rolling restart for each of the two.
+It accepts no clear text in between. The phases are in the status:
+
+```bash
+kubectl get controlplane controlplane -n openstack -o json | jq .status.databaseTLS
+```
 
 The new issuer has issued a probe certificate at this point, because the operator
 reads the CA certificate from it. Once the bundle with that CA is in every
@@ -312,6 +328,8 @@ changes.
   the fields, the trust bundle and who holds the CA key
 - [reconcileCertificateAuthority](../reference/c5c3/controlplane-reconciler.md#reconcilecertificateauthority):
   the objects, their life cycle and what restarts the pods
+- [Manage Database TLS](./keystone/enable-keystone-database-tls.md): the
+  connections to the MariaDB and the phases of a change
 - [The certificate authority on a target cluster](../reference/target-clusters.md#the-certificate-authority-on-a-target-cluster)
 - [Add a Private CA to an OpenStack Service Image](./add-a-private-ca-to-a-service-image.md):
   for a service resource that names no trust bundle

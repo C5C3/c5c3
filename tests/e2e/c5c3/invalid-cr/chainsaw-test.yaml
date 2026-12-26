@@ -1761,16 +1761,6 @@ spec:
             (contains($error, 'services.keystone.external.caBundleSecretRef cannot be combined with services.keystone.adoption')): true
             (contains($error, 'admission webhook')): false
             (contains($error, 'vcontrolplane.kb.io')): false
-  # spec.infrastructure.database.tls beside an External-mode adoption must be
-  # rejected (webhook, cross-field).
-  - try:
-    - apply:
-        file: 195-adoption-database-tls.yaml
-        expect:
-        - check:
-            ($error != null): true
-            (contains($error, 'spec.infrastructure.database.tls')): true
-            (contains($error, 'the attach check connects with the DSN alone')): true
   # ── Database move (services.keystone.adoption.databaseMove, #1950) ─────
   # A database move in External mode must be rejected (webhook).
   - try:
@@ -1819,6 +1809,16 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.glance')): true
             (contains($error, 'services.glance shares spec.infrastructure.database')): true
+  # A database move with source.tls enabled and no CA reference must be rejected
+  # (webhook).
+  - try:
+    - apply:
+        file: 231-adoption-database-move-tls-without-ca.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.databaseMove.source.tls.caBundleSecretRef.name')): true
+            (contains($error, 'must be set when spec.services.keystone.adoption.databaseMove.source.tls is enabled on a host database')): true
   # An empty issuer name must be rejected (schema).
   - try:
     - apply:
@@ -1846,6 +1846,25 @@ spec:
             ($error != null): true
             (contains($error, 'spec.certificateAuthority.additionalTrustBundleSecretRefs[1]')): true
             (contains($error, 'Duplicate value')): true
+  # A databaseClearText outside the enum must be rejected (schema enum).
+  - try:
+    - apply:
+        file: 229-database-clear-text-unknown.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.databaseClearText')): true
+            (contains($error, 'Unsupported value')): true
+  # An enabled tls block on a host database without a CA must be rejected
+  # (webhook).
+  - try:
+    - apply:
+        file: 230-database-tls-host-without-ca.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.database.tls.caBundleSecretRef.name')): true
+            (contains($error, 'must be set when spec.infrastructure.database.tls is enabled on a host database')): true
   # ── Error tracking (spec.errorTracking and services.keystone.errorTracking) ─
   # spec.errorTracking.environment outside the environment pattern must be rejected
   # (schema).
@@ -2336,3 +2355,34 @@ spec:
             ($error != null): true
             (contains($error, 'spec.infrastructure.database')): true
             (contains($error, 'the update that declares a database move changes nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove')): true
+    # A declare that adds tls the former database did not have is rejected
+    # (webhook).
+    - apply:
+        file: 232-transition-database-move-tls-added.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.databaseMove.source.tls')): true
+            (contains($error, 'the former spec.infrastructure.database had no tls enabled')): true
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  # Own ephemeral namespace so the accepted base persists (see the sibling
+  # transition waves).
+  name: c5c3-invalid-cr-database-move-tls
+spec:
+  steps:
+  - try:
+    # Base CR (as 207, with tls on the brownfield database) must be admitted. Its
+    # attach check waits on AttachInputsMissing, as for 207.
+    - apply:
+        file: 233-transition-base-database-move-tls.yaml
+    # A declare that drops the tls of the former database is rejected (webhook).
+    - apply:
+        file: 234-transition-database-move-tls-dropped.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.services.keystone.adoption.databaseMove.source.tls')): true
+            (contains($error, 'must repeat the former spec.infrastructure.database.tls unchanged')): true

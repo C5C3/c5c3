@@ -294,6 +294,7 @@ notes](#infrastructurespec) below.
 | `database` | [`commonv1.DatabaseSpec`](../keystone/keystone-crd.md#databasespec) | No | managed `clusterRef: openstack-db`, `database: keystone`, `secretRef.name: keystone-db` | MariaDB connection parameters shared by the control plane. Supports managed (`clusterRef`) and brownfield (`host`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook — see [Validation Rules](#validation-rules)). Optional because the defaulting webhook materializes a managed-mode block when omitted. **`database.secretRef` ownership:** in managed mode this reference is **operator-owned** — `reconcileDBCredentials` materialises a per-ControlPlane DB-credential Secret and the reconciler overrides the projected Keystone CR's `spec.database.secretRef` to point at it, so the `keystone-db` default `secretRef.name` is only a managed-mode convenience name (it is **not** what Keystone consumes and no longer resolves to a cluster Secret). A **brownfield** ControlPlane (`database.host` set, no `clusterRef`) **MUST supply** its own `database.secretRef` Secret out-of-band — the operator projects no ExternalSecret in brownfield mode. See [managed-mode provisioning](#infrastructurespec) below. |
 | `cache` | [`commonv1.CacheSpec`](../keystone/keystone-crd.md#cachespec) | No | managed `clusterRef: openstack-memcached`, `backend: dogpile.cache.pymemcache` | Memcached configuration shared by the control plane. Supports managed (`clusterRef`) and brownfield (`servers`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook). Optional because the defaulting webhook materializes a managed-mode block when omitted. |
 | `messaging` | [`*commonv1.MessagingSpec`](#messagingspec) | No | `nil` (the defaulting webhook never materializes the block) | The shared RabbitMQ message bus. **Opt-in**: a ControlPlane that omits the block provisions no broker, and the webhook invents nothing for it, unlike `database` and `cache`. In managed mode (`clusterRef`) the reconciler provisions **one** `RabbitmqCluster` in the ControlPlane's own namespace whether or not a service consumes it: a bus is shared across services by nature, so declaring it is what asks for it. Brownfield mode (`secretRef`) attaches to an existing broker and provisions nothing. Adding the block to a live ControlPlane is allowed; removing it is rejected in **both** modes. See [MessagingSpec](#messagingspec). |
+| `databaseClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed MariaDB that an earlier version of the operator created starts to refuse clear text. The operator first moves it to certificates of the ControlPlane's CA and waits until every service and OpenBao connect with TLS. `WaitForOrders` then also waits until no [`MariaDBDatabase`](./mariadbdatabase-crd.md) order is left on the MariaDB, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait. Setting the field back does not make a MariaDB accept clear text again. A MariaDB that this version creates refuses clear text from the start, whatever the value. `database.tls.mode: disabled` turns the encryption off instead. See [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls). |
 | `publishedDatabaseEndpoint` | `string` | No | `""` | The `host:port` a consumer on another cluster than the MariaDB's reaches the shared database at (`MaxLength=262`, and a pattern that admits a host of `[a-zA-Z0-9._-]` characters or a bracketed IPv6 literal, a colon, and a port from 1 to 65535 without a leading zero). The operator publishes nothing itself: the platform operator exposes the port by their own means, for example a LoadBalancer Service or a TCPRoute. Only [`MariaDBDatabase`](./mariadbdatabase-crd.md#orders-on-a-target-cluster) orders read it: an order on a cluster other than Keystone's receives this address, and without it reports `DatabaseNotPublished`. Under `tls.mode: verify-full` the MariaDB server certificate must carry the host as a subject alternative name. No webhook rule applies. |
 | `publishedMessagingEndpoint` | `string` | No | `""` | The AMQP address, `host:port`, a consumer on another cluster than the broker's reaches the managed bus at (`MaxLength=262`, pattern `^([a-zA-Z0-9._-]+\|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`, an IPv6 host in brackets). The operator publishes nothing itself: the platform operator exposes the broker port by their own means and records the address here. [RabbitMQVhost](./rabbitmqvhost-crd.md#orders-on-a-target-cluster) orders on a target cluster alone read it; without it they report `MessagingNotPublished`. No webhook rule. |
 
@@ -794,8 +795,8 @@ reported on [`AdoptionReady`](#adoptionready):
 
 1. **Attach.** An External-mode ControlPlane gains `services.keystone.adoption`
    and `spec.infrastructure`, which names the existing database (`host`, no
-   `clusterRef`, no `tls`) and cache (`servers`, no `clusterRef`) and no
-   `messaging`. Both can be added, changed and removed together while the mode
+   `clusterRef`, and `tls` when the database serves TLS) and cache (`servers`, no
+   `clusterRef`) and no `messaging`. Both can be added, changed and removed together while the mode
    stays External. The attach check runs two Jobs in the Keystone image of
    `spec.openStackRelease`: `keystone-manage db_sync --check` against the
    database, and a memcached `version` request to every cache server.
@@ -878,7 +879,8 @@ password to another namespace or cluster. It reads these Secrets:
 | --- | --- |
 | `adoption.fernetKeysSecretRef`, `adoption.credentialKeysSecretRef` | the Keystone namespace on the Keystone's cluster |
 | `spec.infrastructure.database.secretRef` | the same |
-| `databaseMove.source.secretRef`, `databaseMove.source.adminSecretRef` | the same |
+| `spec.infrastructure.database.tls.caBundleSecretRef`, `.clientCertSecretRef` | the same |
+| `databaseMove.source.secretRef`, `databaseMove.source.adminSecretRef`, `databaseMove.source.tls.caBundleSecretRef`, `.clientCertSecretRef` | the same |
 | `spec.korc.adminCredential.passwordSecretRef` | the ControlPlane's namespace on the management cluster, and a second copy in the Keystone namespace on the Keystone's cluster |
 
 Both copies of the admin password must hold the same value. The attach check
@@ -893,11 +895,12 @@ in it. With `External` you create the namespace yourself, and
 External a problem with the namespace or the cluster shows on `AdoptionReady`
 alone, so K-ORC and the catalog imports keep working.
 
-**The network path is not encrypted.** The attach check and a database move
-reach the existing MariaDB without TLS, and so does the adopted Keystone while
-`spec.infrastructure.database.tls` is unset. On a target cluster this traffic
-crosses the cluster boundary, and it carries the contents of the Keystone
-database, password hashes included. Use a trusted or encrypted network between
+**The network path can be unencrypted.** The attach check and the adopted
+Keystone connect with TLS when `spec.infrastructure.database.tls` is enabled, and
+in clear text without it. A database move reads the existing MariaDB over TLS when
+`databaseMove.source.tls` is enabled, and in clear text without it. On a target
+cluster this traffic crosses the cluster boundary, and it carries the contents of
+the Keystone database, password hashes included. Use a trusted or encrypted network between
 the target cluster and MariaDB. Admission answers such a placement with a
 warning.
 
@@ -940,15 +943,16 @@ under `services.keystone.adoption.databaseMove`.
 ### KeystoneDatabaseMoveSourceSpec
 
 Names the existing MariaDB a database move reads from and the accounts the move
-Jobs use on it. Both Secrets live in the namespace and on the cluster of the
-adopted Keystone and hold the keys `username` and `password`; the `key` field of
-each ref is ignored.
+Jobs use on it. Every Secret lives in the namespace and on the cluster of the
+adopted Keystone. Those of the accounts hold the keys `username` and `password`;
+the `key` field of each ref is ignored.
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `host` | `string` | Yes | none | The address Keystone reached the existing database on, the former `spec.infrastructure.database.host`, which the declare requires (webhook). MinLength 1, Pattern `^[a-zA-Z0-9._:-]+$`. |
 | `port` | `int32` | No | `0` (3306) | The former `spec.infrastructure.database.port`, which the declare requires (webhook). Minimum 1, Maximum 65535. |
 | `secretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | none | The Secret of Keystone's own account on the source, the former `spec.infrastructure.database.secretRef`, which the declare requires (webhook). The freeze takes the write access of this account. |
+| `tls` | [`*commonv1.DatabaseTLSSpec`](../keystone/keystone-crd.md#databasetlsspec) | No | `nil` (clear text) | The former `spec.infrastructure.database.tls`, which the declare requires (webhook). When enabled, `caBundleSecretRef` is required (webhook), and the move Jobs and the replication channel verify the certificate of the source. The Jobs present the certificate of `clientCertSecretRef`; the channel presents none. See [The database move](#the-database-move). |
 | `adminSecretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | none | The Secret of the account that checks, freezes and unfreezes the source. The replication channel of `Replication` connects as this account too. See [The source account](#the-source-account). |
 | `nodes` | `[]string` | No | `nil` (the one address `host:port`) | The `host:port` address of every source node. The freeze ends sessions and the prerequisites check reads options per node, so a Galera source behind a virtual address lists each node; the prerequisites check fails when a Galera node reports a larger cluster than the list reaches as distinct members (`wsrep_gcomm_uuid`), so a node listed twice counts once. It also fails when one address answers from more than one member in five connections, as an address that balances connections does. Item Pattern `^[A-Za-z0-9.-]+:[0-9]{1,5}$`, item MaxLength 261, MaxItems 16, `listType=atomic`. |
 
@@ -961,12 +965,12 @@ spec changes, reported on [`DatabaseMoveReady`](#databasemoveready):
 1. **Declare.** One update replaces `host` and `port` of
    `spec.infrastructure.database` with `clusterRef`, may set `replicas` and
    `storageSize` of the new MariaDB, and adds `databaseMove`, whose `source`
-   repeats the `host`, `port` and `secretRef` that left. The database name
+   repeats the `host`, `port`, `secretRef` and `tls` that left. The database name
    stays, and nothing else changes in that update. The webhook admits it
    only on a Managed adoption whose `AdoptionReady` is
-   `True/KeyRotationReleased` at the old generation, from a database without
-   `tls`, and only when every other declared service has a dedicated database
-   of its own, since only Keystone's data moves.
+   `True/KeyRotationReleased` at the old generation, and only when every other
+   declared service has a dedicated database of its own, since only Keystone's
+   data moves.
 2. **Prepare.** The prefix provisions the managed MariaDB and the managed
    database credential. In `Dynamic` mode, the default, the credential needs
    the tenant onboarding of `setup-database-tenant.sh` for the new MariaDB; in
@@ -996,7 +1000,9 @@ spec changes, reported on [`DatabaseMoveReady`](#databasemoveready):
 `spec.database.clusterRef` on an adopted Keystone and writes
 `status.adoptedDatabaseRoute`. A keystone-operator chart older than the
 c5c3-operator chart rejects the switch after the source froze, so roll the two
-charts together before `cutover: Proceed`.
+charts together before `cutover: Proceed`. An upgrade that changes the
+certificates of the target restarts it. A cutover waits with
+`WaitingForTargetDatabase` until that has ended, and freezes the source after it.
 
 A declare of a `Replication` move reads like this:
 
@@ -1024,6 +1030,34 @@ spec:
               name: keystone-db-move
 ```
 
+**TLS.** The Jobs of a move verify the target against its CA bundle
+`{target}-ca-bundle`. A target with `spec.tls.enabled: false` has none and holds
+the move, unless `spec.infrastructure.database.tls.mode` is `disabled`: the Jobs
+then reach the target in clear text. How they reach the source follows from `source.tls`, which
+repeats the block `spec.infrastructure.database.tls` had before the move:
+
+- **Enabled:** the Jobs and the replication channel verify the certificate of the
+  source, chain and host name. The MariaDB client has no check of the chain
+  alone, so this holds for the modes `prefer`, `require` and `verify-ca` too.
+  The certificate has to carry `source.host` and the host of every entry in
+  `source.nodes`.
+- **Absent or `disabled`:** the Jobs and the channel read the source in clear
+  text. For an adoption placed on a target cluster the webhook warns about it.
+
+The channel runs inside the target MariaDB and reads the CA of the source from
+the CA bundle of that server. While the move is declared, the operator therefore
+adds the CA of the source to the Secret `{target}-ca-trust`, which the
+mariadb-operator merges into the bundle, and the seed of `Replication` starts
+once the bundle holds it. The channel presents no client certificate, so a
+source that requires one from its replication account needs `DumpRestore`. After
+the move the CA stays in the bundle of the target until it expires, because the
+mariadb-operator only drops expired certificates.
+
+The Keystone keeps its TLS settings for the source until the switch. After it,
+`spec.infrastructure.database` decides: remove `caBundleSecretRef` of the source
+from that block in the declaring update, because a CA it names wins over the one
+of the managed MariaDB.
+
 **A Galera source.** `source.host` and `source.port` must lead to one node of
 the cluster at a time: Keystone writes there and the channel of `Replication`
 reads the binary log there. An address in front of the nodes, such as a TCP
@@ -1049,7 +1083,7 @@ differ. It reads both databases in full, which adds to the time writes are
 refused.
 
 **Go back before the switch.** While `cutover` is `Hold`, one update returns
-`spec.infrastructure.database` to the `host`, `port` and `secretRef` of the
+`spec.infrastructure.database` to the `host`, `port`, `secretRef` and `tls` of the
 source and removes the block. The webhook admits it when the old object carries
 no `status.adoption.databaseMove`, or when `DatabaseMoveReady` reports the old
 generation and neither `sourceFrozenAt` nor `switchedAt` is set. The reconciler
@@ -1063,8 +1097,9 @@ failed may have removed the channel, so after its unfreeze the seed runs again
 at `Hold`.
 
 **Leave the source Secrets alone during a cutover.** The Jobs of the move are
-keyed on the `resourceVersion` of both Secrets, so an edit while
-`sourceFrozenAt` is set starts the Jobs of the cutover again.
+keyed on the `resourceVersion` of both Secrets and of those `source.tls` names,
+so an edit or a renewed certificate while `sourceFrozenAt` is set starts the Jobs
+of the cutover again.
 
 ### The source account
 
@@ -1109,7 +1144,6 @@ GRANT REPLICATION SLAVE, BINLOG MONITOR, CONNECTION ADMIN, PROCESS ON *.* TO 'c5
 | `services.keystone.dedicatedBackingServices` | Forbidden (CEL + webhook) | The adopted Keystone uses the existing database and cache that `spec.infrastructure` names, and the database move reads and writes the same block. |
 | `services.keystone.publicEndpoint`, `gateway` | Forbidden in External mode (CEL + webhook) | No Keystone workload is published before the switch to Managed. A Keystone placed on a target cluster gets one of them in the update that switches the mode. |
 | `services.keystone.external.caBundleSecretRef` | Forbidden (CEL + webhook) | After the switch to Managed the K-ORC credentials carry no CA bundle for the catalog's identity endpoint, so an existing Keystone published behind a private CA would lose its trust anchor at the switch. |
-| `spec.infrastructure.database.tls` | Forbidden in External mode (webhook) | The attach check connects with the DSN alone and mounts no TLS material, so it cannot validate a database that requires TLS. |
 | `spec.infrastructure.database.clusterRef`, `cache.clusterRef` | Forbidden in External mode (webhook) | The existing Keystone's database and cache are brownfield; a `clusterRef` would provision a new, empty instance. |
 | `spec.infrastructure.messaging` | Forbidden in External mode (webhook) | Keystone consumes no message bus. |
 | `services.keystone.image` | Forbidden while `keyRotation` is `Paused` (CEL + webhook) | The adopted Keystone runs the image of `installedRelease` until the release; an upgrade waits until the existing Keystone has stopped. |
@@ -3620,6 +3654,7 @@ the kind/name and applies it.
 | `catalog` | [`*CatalogStatus`](#catalogstatus) | Observed state of the catalog imports of an External-mode or adopting ControlPlane, and the snapshot an adopting one promotes from. Nil in Managed mode without an adoption, where the control plane creates the catalog entries rather than importing them. See [CatalogStatus](#catalogstatus). |
 | `adoption` | [`*KeystoneAdoptionStatus`](#keystoneadoptionstatus) | Progress of `services.keystone.adoption`. Nil without an adoption block. |
 | `certificateAuthority` | [`*CertificateAuthorityStatus`](#certificateauthoritystatus) | The issuer in use, the Secret of the trust bundle, and the CA certificates of the issuer the bundle holds. Nil in External mode. A pass that waits or fails keeps the values of the last good one. |
+| `databaseTLS` | [`[]DatabaseInstanceTLSStatus`](#databaseinstancetlsstatus) | The TLS state of each managed MariaDB, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. See [DatabaseTLSReady](#databasetlsready). |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
 
 > **`updatePhase` vs the Keystone CRD's `upgradePhase`.** These field names are
@@ -3708,7 +3743,7 @@ import is reported as `resolved: false` rather than omitted.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `placement` | [`*KeystoneAdoptionPlacementStatus`](#keystoneadoptionplacementstatus) | No | Where the adoption created its objects. Unset means the ControlPlane's namespace. |
-| `attachCheckedInputs` | `string` | No | The SHA-256 digest of the inputs the last successful attach check ran with: the database spec, the `resourceVersion` of the database Secret, the cache servers and the Keystone image. MaxLength 64. |
+| `attachCheckedInputs` | `string` | No | The SHA-256 digest of the inputs the last successful attach check ran with: the database spec, the `resourceVersion` of each Secret it names, the cache servers and the Keystone image. MaxLength 64. |
 | `keyRotation` | `string` (`Paused` \| `Released`) | No | Mirrors `spec.adoption.keyRotation` of the Keystone child. |
 | `existingKeystoneStoppedAt` | `*metav1.Time` | No | The time the stop check found every `existingBackends` entry silent. The Keystone child is released only after it is set. |
 | `adminPasswordInOpenBao` | `bool` | No | The admin password moved into OpenBao: the operator's `{name}-keystone-admin-credentials` Secret, synced from OpenBao, replaced the user's Secret as the source for K-ORC and the Keystone child. |
@@ -3756,6 +3791,15 @@ it after a return to the source and after the block is removed.
 | `subject` | `string` | The distinguished name of the certificate. |
 | `notAfter` | `metav1.Time` | When the certificate expires. |
 | `retiresAt` | `*metav1.Time` | When the certificate leaves the bundle. Set only on an anchor the issuer no longer uses. |
+
+### DatabaseInstanceTLSStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `namespace`, `name` | `string` | The MariaDB. |
+| `phase` | `string` | `TrustRollout`, `CertificateRollout`, `WaitingForServices`, `WaitingForEngineConnection`, `WaitingForOrderRelease`, `EnforcementRollout`, `StateTransferPreparation`, `StateTransferRollout`, `Enforced`, `Disabled`, `Adopted` or `IssuerNotRoot`. The schema has no enum, because later versions may add phases. [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls) describes each. |
+| `since` | `metav1.Time` | When the MariaDB entered the phase. In a rollout phase it moves on while `spec.updateStrategy.type: Never` of the MariaDB keeps the rollout from starting. |
+| `trustedSince` | `*metav1.Time` | From when on every pod of the MariaDB trusted the CA certificates of the ControlPlane. Set in `TrustRollout` only, which ends five minutes later. |
 
 ### NamespaceAssignmentStatus
 
@@ -3892,18 +3936,23 @@ source of truth.
 > Those fields are part of the reused struct and are validated by the API server.
 > The ControlPlane webhook fills an empty `tls.mode` with `require` in
 > `spec.infrastructure.database` and in every dedicated database block, and
-> checks the mode and both reference names (see
+> checks the mode and the reference names (see
 > [Validation Rules](#validation-rules)). The reconciler projects the shared
 > block, or a service's dedicated block, verbatim onto every service child:
 > Keystone, Glance, Placement, Barbican, Neutron, Cinder, and both Nova blocks.
-> TLS behavior is therefore governed by the
-> [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) on each child,
-> not re-implemented in the aggregate. The ControlPlane applies every child on
+> The operator of each child reads the TLS of a managed database from its MariaDB,
+> as [DatabaseTLSSpec](../keystone/keystone-crd.md#databasetlsspec) describes, so
+> a `clusterRef` block needs no `tls`. The ControlPlane writes `spec.tls` of every
+> MariaDB it owns
+> ([reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls)). A
+> `tls` block here overrides the clients, and only `mode: disabled` also reaches
+> the MariaDB. The ControlPlane applies every child on
 > each pass, and the child's own defaulting webhook runs on that apply. A child
 > of a ControlPlane stored with a `tls` block and no `mode` therefore takes
 > `require` at the first pass after its operator's upgrade, without a write to
-> the ControlPlane. The ControlPlane keeps the empty mode, and reads it as
-> disabled, until its own next write. An explicit `mode: disabled` in a
+> the ControlPlane. The ControlPlane keeps the empty mode until its own next write.
+> Until then it reads it as `require` beside a `clusterRef` and as `disabled`
+> beside a `host`. An explicit `mode: disabled` in a
 > ControlPlane block reaches every child that block feeds: written before the
 > service operators' upgrade, it keeps them in clear text, and written after
 > it, it turns TLS off again. On the shared block it also turns TLS off for the
@@ -4046,6 +4095,7 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.korc.adminCredential.applicationCredential.rotation.mode` | Enum: `PasswordDriven`, `Scheduled`, `Manual` |
 | `spec.infrastructure.database.replicas` | Minimum: 1, no schema default (the defaulting webhook fills it from the sizing). The webhook additionally rejects exactly `2` (Galera quorum — see below). |
 | `spec.infrastructure.database.storageSize` | Pattern `^[0-9]+(Mi\|Gi\|Ti)$`, no schema default (the defaulting webhook fills it from the sizing) |
+| `spec.infrastructure.databaseClearText` | Enum: `WaitForOrders`, `Refuse`; schema default `WaitForOrders` |
 | `spec.infrastructure.cache.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
 | `spec.infrastructure.messaging.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
 | `spec.sizing` (CEL) | `!(has(self.profile) && has(self.profileRef))` → "profile and profileRef are mutually exclusive" |
@@ -4137,7 +4187,7 @@ short-circuit on the first error.
 | Additional trust bundle duplicates | `spec.certificateAuthority.additionalTrustBundleSecretRefs[i]` | `field.Duplicate` | The entry repeats the Secret name and key of an earlier one; the value reads `<name>/<key>`. An entry without a key counts as `ca.crt`. **Webhook-only.** |
 | Messaging CA bundle name required | `spec.infrastructure.messaging.tls.caBundleSecretRef.name` | `field.Required` | A `tls` block with an empty `caBundleSecretRef.name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
 | Messaging TLS is brownfield-only | `spec.infrastructure.messaging.tls` | `field.Invalid` | A `tls` block beside a managed `clusterRef`. `ensureRabbitMQ` projects the replica count and the sizing but no listener, so the owned `RabbitmqCluster` comes up on the operator's default, plaintext listener and the requested client trust would never be honoured. **Webhook-only**: the shared `commonv1.MessagingSpec` must not carry a c5c3-specific CEL rule the keystone operator would inherit. |
-| Database TLS mode and certificate references | `spec.infrastructure.database.tls.{mode,caBundleSecretRef.name,clientCertSecretRef.name}`, and the same leaves under `spec.services.<service>.dedicatedBackingServices.database.tls` | `field.NotSupported` / `field.Required` | A `mode` outside `disabled`, `prefer`, `require`, `verify-ca` and `verify-full` (`NotSupported`), or, while TLS is enabled, an empty reference name (`Required`: `must be set when <path>.tls is enabled`). An empty `mode` passes, because the defaulting webhook fills it first. Checked by the shared `validation.DatabaseTLS`, the twin of the `Enum` marker on `mode` and of `MinLength=1` on the reference names. |
+| Database TLS mode and certificate references | `spec.infrastructure.database.tls.{mode,caBundleSecretRef.name,clientCertSecretRef.name}`, and the same leaves under `spec.services.<service>.dedicatedBackingServices.database.tls` | `field.NotSupported` / `field.Required` | A `mode` outside `disabled`, `prefer`, `require`, `verify-ca` and `verify-full` (`NotSupported`), or, while TLS is enabled, a reference without a name (`Required`: `must be set when the reference is present`) or a `host` database without `caBundleSecretRef` (`Required`: `must be set when <path>.tls is enabled on a host database`). Both references are optional on a `clusterRef` database. An empty `mode` passes, because the defaulting webhook fills it first. Checked by the shared `validation.DatabaseTLS`, the twin of the `Enum` marker on `mode` and of `MinLength=1` on the reference names. |
 | Database replicas quorum | `spec.infrastructure.database.replicas` | `field.Invalid` | Value is exactly `2`. The managed-mode projection turns any `replicas > 1` into a Galera cluster, and a two-node Galera cluster cannot hold a majority — a single pod disruption then loses quorum. Replicas must be 1 (standalone) or >=3. The CRD marker enforces only `Minimum=1` (the shared `commonv1.DatabaseSpec` must not carry a c5c3-specific CEL rule the keystone operator, which ignores `replicas`, would inherit), so this check is **webhook-only**; a zero value (defaulting bypassed) is left to the reconciler's floor. |
 | Sizing forbidden in External mode | `spec.sizing` | `field.Forbidden` | `spec.sizing` is set while `services.keystone.mode` is `External`. Message: `forbidden when services.keystone.mode is External (no workload is deployed)`. **Webhook-only.** |
 | Sizing requests within limits | `spec.sizing[.<component>].resources.requests.<resource>` | `field.Invalid` | A request exceeds the limit of the same resource. Checked on the values as written and, on create and on an update that changes `spec.sizing`, on the merged sizing, where a profile's request can meet the ControlPlane's limit. An error the written values already produced is not repeated for the merged ones. The merged checks (this row and the three below) are skipped while the `SizingProfile` `spec.sizing.profileRef` names does not exist, because the merge is unknown; restoring the profile runs them (see [SizingProfile](#sizingprofile)). **Webhook-only.** |
@@ -4278,7 +4328,7 @@ short-circuit on the first error.
 | Placed catalog service needs a public address | `spec.services.{keystone,glance,placement,barbican,neutron,cinder,nova}.publicEndpoint` | `field.Required` | The service is placed with neither a `publicEndpoint` nor a `gateway`. The catalog would then advertise the in-cluster Service DNS name, which resolves nowhere outside the cluster that service runs on, so every client reading the catalog from elsewhere gets an address it cannot connect to. An External-mode Keystone with an `adoption` is exempt until the switch to Managed, because External mode forbids both fields. Horizon is exempt: the dashboard is reached by a browser rather than looked up in the catalog. **Cross-field, webhook-only.** |
 | Co-located services agree on the target cluster | `spec.services.{keystone,horizon,glance,placement,barbican,neutron,cinder,nova}.targetClusterRef` | `field.Invalid` | Two services declare the same `namespace.name` but do not name the same cluster — an unplaced service counts as naming the local one. The namespace exists on exactly one cluster, together with the backing services, the tenant store, and the credential material scoped to it. The co-location rule of the `namespace` assignment, one level out. **Cross-item, webhook-only.** |
 | Placement in External mode needs an adoption | `spec.services.keystone.namespace`, `.targetClusterRef` | `field.Forbidden` | One of them is set while `mode: External` and `adoption` is unset, so the ControlPlane will never deploy a Keystone: "services.keystone.{field} is forbidden when services.keystone.mode is External unless services.keystone.adoption is set". Defense-in-depth mirror of the per-field CEL rules. |
-| Placed adoption reaches MariaDB without TLS | `spec.services.keystone.targetClusterRef` | admission **warning** | The ref is set with an `adoption`, and `spec.infrastructure.database` names the existing database without `tls` or a `databaseMove` is declared. The attach check, the adopted Keystone and the move then reach that MariaDB from the target cluster in cleartext. **Webhook-only.** |
+| Placed adoption reaches MariaDB without TLS | `spec.services.keystone.targetClusterRef` | admission **warning** | The ref is set with an `adoption`, and `spec.infrastructure.database` names the existing database without an enabled `tls` block, or a `databaseMove` is declared without an enabled `source.tls`. The attach check, the adopted Keystone and the move then reach that MariaDB from the target cluster in cleartext. **Webhook-only.** |
 | Placed service needs a published Keystone | `spec.services.keystone.publicEndpoint` | `field.Required` | Another service is placed on a target cluster while Keystone advertises neither a `publicEndpoint` nor a `gateway`. That service validates its tokens against Keystone and cannot resolve Keystone's in-cluster Service DNS name from another cluster, so the operator would project an empty `spec.keystoneEndpoint` onto the placed child — which the child's own CRD refuses (`MinLength=1`, `^https?://`) on every pass. The rule above only reaches a service carrying a ref of its own, so an unplaced Keystone falls outside it. **Cross-field, webhook-only.** |
 | Keystone endpoint must use https across a cluster boundary | `spec.services.keystone.publicEndpoint` | `field.Invalid` | The endpoint's scheme is `http` while Keystone carries a `targetClusterRef` **or** another service is placed away from an unplaced Keystone. Either way that URL is the `auth_url` the operator renders the admin password and every service-account password next to, and those credentials cross a cluster boundary to reach it — K-ORC dials it from the management cluster when Keystone moves, a placed service dials it from the target when the service moves. The `^https?://` pattern admits `http://` for the all-local case, where the URL feeds only the bootstrap and the catalog. **Cross-field, webhook-only.** |
 | Keystone CA bundle needs a placement | `spec.services.keystone.caBundleSecretRef` | `field.Forbidden` | The bundle is set while `targetClusterRef` is not. A co-located Keystone is reached over its in-cluster Service URL, which performs no TLS handshake the bundle could verify, so accepting the pair would report trust that nothing enforces — the hazard the External-mode plaintext rule rejects from the other side. **Cross-field, webhook-only.** |
@@ -4316,7 +4366,7 @@ which CEL on the Keystone block cannot read. The suffix `{attached}` stands for
 | Adoption starts in External mode | `spec.services.keystone.adoption` | `field.Forbidden` | **Create only.** The adoption is set on a ControlPlane created outside External mode: "an adoption starts in External mode; create the ControlPlane with services.keystone.mode External and switch to Managed once AdoptionReady is True with reason AttachValidated". **Webhook-only.** |
 | Installed release equals the release | `spec.services.keystone.adoption.installedRelease` | `field.Invalid` | In External mode, `installedRelease` differs from `spec.openStackRelease`: "must equal spec.openStackRelease \"{release}\" when services.keystone.mode is External". **Webhook-only.** |
 | Release frozen while Paused | `spec.openStackRelease` | `field.Invalid` | Outside External mode with `keyRotation` `Paused`, the release differs from `installedRelease`: "must equal services.keystone.adoption.installedRelease \"{release}\" while services.keystone.adoption.keyRotation is Paused". **Webhook-only.** |
-| Existing database | `spec.infrastructure.database.host`, `.clusterRef`, `.tls` | `field.Required` / `field.Forbidden` | In External mode: `host` empty ("is required{attached}: it names the existing Keystone's database"), `clusterRef` set ("forbidden{attached}: the existing Keystone's database is brownfield"), or `tls` set ("spec.infrastructure.database.tls is not supported{attached}: the attach check connects with the DSN alone and mounts no TLS material"). **Webhook-only.** |
+| Existing database | `spec.infrastructure.database.host`, `.clusterRef` | `field.Required` / `field.Forbidden` | In External mode: `host` empty ("is required{attached}: it names the existing Keystone's database"), or `clusterRef` set ("forbidden{attached}: the existing Keystone's database is brownfield"). **Webhook-only.** |
 | Existing cache | `spec.infrastructure.cache.servers`, `.clusterRef` | `field.Required` / `field.Forbidden` | In External mode: no `servers` ("is required{attached}: it names the existing Keystone's cache"), or `clusterRef` set ("forbidden{attached}: the existing Keystone's cache is brownfield"). **Webhook-only.** |
 | No message bus | `spec.infrastructure.messaging` | `field.Forbidden` | In External mode the block is set: "forbidden{attached}: Keystone consumes no message bus". **Webhook-only.** |
 | Field shapes | `spec.services.keystone.adoption.{installedRelease,fernetKeysSecretRef.name,credentialKeysSecretRef.name,existingBackends,identityServiceName}` | `field.Invalid` / `field.Required` / `field.TooMany` | Defense-in-depth twins of the markers: the release pattern, a non-empty Fernet import name and, when the ref is set, credential import name, at most 16 `host:port` backends, and no comma in `identityServiceName`. |
@@ -4326,6 +4376,7 @@ which CEL on the Keystone block cannot read. The suffix `{attached}` stands for
 | Move into a managed database | `spec.infrastructure.database.clusterRef` | `field.Required` | The block is set without `clusterRef`: "services.keystone.adoption.databaseMove requires spec.infrastructure.database.clusterRef, the managed MariaDB the data moves into". **Webhook-only.** |
 | Only Keystone's data moves | `spec.services.{glance,placement,barbican,neutron,cinder,nova}` | `field.Forbidden` | The block is set while a declared service shares `spec.infrastructure.database`: "services.{svc} shares spec.infrastructure.database; declare services.{svc}.dedicatedBackingServices.database before a database move, because only Keystone's data moves". **Webhook-only.** |
 | Move source shapes | `spec.services.keystone.adoption.databaseMove.source.{host,secretRef.name,adminSecretRef.name,nodes}` | `field.Required` / `field.TooMany` / `field.Invalid` | Defense-in-depth twins of the markers: a non-empty `host` and Secret names, and at most 16 `host:port` nodes. |
+| Move source TLS names its CA | `spec.services.keystone.adoption.databaseMove.source.tls` | `field.Required` / `field.NotSupported` | The block is enabled without `caBundleSecretRef.name`: "must be set when spec.services.keystone.adoption.databaseMove.source.tls is enabled on a host database". The rules are those of a `tls` block on a host database. **Webhook-only.** |
 
 ### ExtraConfig admission checks
 
@@ -4635,8 +4686,8 @@ added, removed or renamed entry passes.
 | Adoption frozen once Managed | `spec.services.keystone.adoption` and its `installedRelease`, `fernetKeysSecretRef`, `credentialKeysSecretRef`, `endpointType`, `identityServiceName` | The old object is Managed and the block was added or removed, or one of these fields changed. CEL-backed, webhook twin |
 | Adopting Keystone block kept once Managed | `spec.services.keystone` | The old object is Managed with an adoption and the new object drops `services.keystone`: "services.keystone cannot be removed while services.keystone.adoption is set and services.keystone.mode is Managed" (`field.Required`). CEL-backed on `spec.services`, webhook twin |
 | Infrastructure presence immutable | `spec.infrastructure` | The block was added or removed (presence flip) while the mode is unchanged and the old object is not External |
-| Database move declared | `spec.infrastructure.database` | `host` to `clusterRef` with `databaseMove` added. Admitted only on a ControlPlane that adopts its Keystone in Managed mode ("a database move is declared only on a ControlPlane that adopts its Keystone in Managed mode"), at `AdoptionReady=True/KeyRotationReleased` for the old generation ("declaring a database move requires AdoptionReady=True/KeyRotationReleased for generation {n}: …"), from a database without enabled `tls` (a `tls` block stored without a `mode` counts as enabled, because the defaulting webhook fills it with `require`), with `source.host`, `.port` and `.secretRef` equal to the old database ("must equal the former spec.infrastructure.database.host \"{host}\"" and likewise), the same database name, and no other change ("the update that declares a database move changes nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove"). The comparison reads the stored object with the `tls` mode the defaulting webhook writes into each database block, so that mode alone is no change |
-| Database move reverted | `spec.infrastructure.database` | `clusterRef` to `host` with `databaseMove` removed. The new `host`, `port` and `secretRef` must equal the old `source` ("must equal services.keystone.adoption.databaseMove.source.host \"{host}\" to revert the move" and likewise), the old `cutover` must be `Hold`, the database name stays, and either the old object carries no `status.adoption.databaseMove`, or its `DatabaseMoveReady` reports the old generation ("DatabaseMoveReady has not observed generation {n}; wait for it before the revert") and neither `sourceFrozenAt` nor `switchedAt` is set |
+| Database move declared | `spec.infrastructure.database` | `host` to `clusterRef` with `databaseMove` added. Admitted only on a ControlPlane that adopts its Keystone in Managed mode ("a database move is declared only on a ControlPlane that adopts its Keystone in Managed mode"), at `AdoptionReady=True/KeyRotationReleased` for the old generation ("declaring a database move requires AdoptionReady=True/KeyRotationReleased for generation {n}: …"), with `source.host`, `.port` and `.secretRef` equal to the old database ("must equal the former spec.infrastructure.database.host \"{host}\"" and likewise), `source.tls` equal to an enabled `tls` block of the old database ("must repeat the former spec.infrastructure.database.tls unchanged") and not enabled without one ("must not be enabled: the former spec.infrastructure.database had no tls enabled"), the same database name, and no other change ("the update that declares a database move changes nothing but spec.infrastructure.database and services.keystone.adoption.databaseMove"). The comparison reads the stored object with the `tls` mode the defaulting webhook writes into each database block, so that mode alone is no change |
+| Database move reverted | `spec.infrastructure.database` | `clusterRef` to `host` with `databaseMove` removed. The new `host`, `port`, `secretRef` and `tls` must equal the old `source` ("must equal services.keystone.adoption.databaseMove.source.host \"{host}\" to revert the move" and likewise); an absent `tls` block and a disabled one are equal, the old `cutover` must be `Hold`, the database name stays, and either the old object carries no `status.adoption.databaseMove`, or its `DatabaseMoveReady` reports the old generation ("DatabaseMoveReady has not observed generation {n}; wait for it before the revert") and neither `sourceFrozenAt` nor `switchedAt` is set |
 | Database move block | `spec.services.keystone.adoption.databaseMove` and its `method`, `source`, `cutover` | The block is added to a database that is already managed; `method` or `source` changes while the block exists ("… is immutable while the block exists"); `cutover` returns from `Proceed` to `Hold` once `switchedAt` is set; the block leaves a managed database before `completedAt` is set ("services.keystone.adoption.databaseMove can be removed from a managed database only after status.adoption.databaseMove.completedAt is set; …") |
 | Database mode immutable | `spec.infrastructure.database` | `clusterRef` nil-ness changed (managed ↔ brownfield) outside the declare and the revert of a database move |
 | Database clusterRef.name immutable | `spec.infrastructure.database.clusterRef.name` | Both managed, but the name changed |
@@ -4721,9 +4772,9 @@ with an empty mode), then branches on the mode:
   external block's own `endpointType` (→ `public`) and `caBundleSecretRef.key`
   (→ `ca.crt`, when the ref is set). The `spec.infrastructure` block of an
   adoption takes the mode-neutral leaves (`database.database`,
-  `database.secretRef.name`, `cache.backend`) and the resolved database sizing,
-  never a `clusterRef`, so the Managed defaulting adds nothing to it at the
-  switch to Managed.
+  `database.secretRef.name`, `cache.backend`), the resolved database sizing, and
+  the default mode of a `database.tls` block, never a `clusterRef`, so the
+  Managed defaulting adds nothing to it at the switch to Managed.
 - In **both** modes an `adoption` block takes `keyRotation` → `Paused`,
   `catalogManagement` → `Imported` and `endpointType` → `public`, and a
   `certificateAuthority` block takes `issuerRef.kind` → `ClusterIssuer` and the
@@ -4793,7 +4844,7 @@ markers' documented values where a marker also exists.
 | `spec.infrastructure.cache.clusterRef.name` | `len(servers) == 0` (managed mode) | `"openstack-memcached"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.database.replicas`, and the same field of every dedicated database | `== 0`, non-External mode or an adoption's block | the resolved sizing's `database.replicas` (`3` under `Standard`) | Webhook-only |
 | `spec.infrastructure.database.storageSize`, and the same field of every dedicated database | `== ""`, non-External mode or an adoption's block | the resolved sizing's `database.storageSize` (`100Gi` under `Standard`) | Webhook-only |
-| `spec.infrastructure.database.tls.mode`, and the same field of every dedicated database | `tls` present, `mode == ""`, non-External mode | `"require"` (`commonv1.DefaultDatabaseTLSMode`) | Webhook-only |
+| `spec.infrastructure.database.tls.mode`, and the same field of every dedicated database | `tls` present, `mode == ""` | `"require"` (`commonv1.DefaultDatabaseTLSMode`) | Webhook-only |
 | `spec.infrastructure.messaging.clusterRef.name` | messaging block present, `secretRef == nil` (managed mode) | `"openstack-rabbitmq"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.messaging.secretRef.key` | messaging block present, `secretRef` set, `key == ""` | `"transport_url"` | Webhook-only |
 | `spec.infrastructure.messaging.tls.caBundleSecretRef.key` | messaging block present, `tls` set, `key == ""` | `"ca.crt"` | Webhook-only |
@@ -4914,12 +4965,14 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-four sub-reconcilers, one condition
-type each. An aggregate `Ready` condition comes on top. The condition-type
-constants in `controlplane_controller.go` (`subConditionTypes`) are the single
-source of truth; call sites reference the constants rather than inline literals.
+The ControlPlane status is driven by twenty-five sub-reconcilers, one condition
+type each. An aggregate `Ready` condition over twenty-four of them comes on top:
+[`DatabaseTLSReady`](#databasetlsready) does not count into it. The
+condition-type constants in `controlplane_controller.go` (`subConditionTypes`
+for the aggregate) are the single source of truth; call sites reference the
+constants rather than inline literals.
 
-The sub-reconcilers run in two phases. The first eight are a blocking prefix: a
+The sub-reconcilers of the aggregate run in two phases. The first eight are a blocking prefix: a
 step that has not converged requeues and ends the pass. The other sixteen run
 as one group on every pass, and none of them stops another. Ten steps gate
 **explicitly** on an earlier condition being `True` (`reconcileKeystone` on
@@ -4940,7 +4993,7 @@ for [`AdoptionReady`](#adoptionready) or
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another and ends the pass at the first step that is not done: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady belongs to neither group: its step runs on every pass after both groups, waits for CertificateAuthorityReady, and does not count into Ready.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `CertificateAuthorityReady`, `InfrastructureReady`, `ESOTenantStoreReady`,
@@ -4948,7 +5001,8 @@ In call order the condition types are `SizingReady`, `NamespacesReady`,
 `DatabaseMoveReady`, `HorizonReady`, `KORCReady`, `AdminCredentialReady`,
 `CatalogReady`, `GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`,
 `NeutronReady`, `CinderReady`, `NovaReady`, `ServiceAccountsReady`,
-`RegistrationTenantStoresReady` and `NamespaceAssignmentsReady`.
+`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady` and
+`DatabaseTLSReady`.
 
 `SizingReady` runs first because every later stage projects its children from
 the resolved sizing: a `SizingProfile` that cannot be read stops the pass before
@@ -5037,6 +5091,8 @@ Set by `reconcileInfrastructure`.
 | --- | --- | --- |
 | `True` | `InfrastructureReady` | All managed backing services are ensured and report Ready (or the control plane uses only brownfield infra, so there is nothing to provision). |
 | `False` | `WaitingForDatabase` | Managed MariaDB is ensured but not yet Ready. |
+| `False` | `WaitingForCertificateAuthority` | The managed MariaDB does not exist, and the ControlPlane has no CA certificates to create it with. |
+| `False` | `DatabaseIssuerNotRoot` | The managed MariaDB is a Galera cluster that does not exist yet, and `spec.certificateAuthority.issuerRef` names an issuer that signs with an intermediate CA. Galera rejects such certificates, so the operator does not create the cluster. |
 | `False` | `WaitingForCache` | Managed Memcached is ensured but not yet Ready. |
 | `False` | `MariaDBError` | Error create-or-updating the MariaDB child. |
 | `False` | `MemcachedError` | Error create-or-updating the Memcached child. |
@@ -5542,6 +5598,7 @@ the Jobs and the requeue intervals.
 | `False` | `TargetClusterUnavailable` | The target cluster of a placed adoption, or of a recorded placement that is being released, does not resolve. The operator writes nothing there and keeps `status.adoption`. In External mode a declared placement is recorded only once its cluster resolves. |
 | `False` | `AttachInputsMissing` | External mode: the Fernet import Secret does not exist or holds no key, or a named credential import Secret does not exist. For a placed adoption also a copy of the admin password Secret that is absent or lacks its key, or two copies that differ. The message names the Secrets and no password. |
 | `False` | `WaitingForDBCredentials` | External mode: the database Secret of `spec.infrastructure.database.secretRef` does not exist. |
+| `False` | `WaitingForCABundle` | External mode: a Secret that `spec.infrastructure.database.tls` names does not exist or lacks a key, `ca.crt` for the CA. No check runs until it is there. |
 | `False` | `AttachCheckInProgress` | External mode: an attach-check Job runs, or the placement was recorded on this pass and the check starts on the next one. |
 | `False` | `AttachCheckFailed` | External mode: an attach-check Job failed. The message names it and the `kubectl logs` command that shows why; the check runs again 5 minutes after the failure, or at once when an input changes. For a placed adoption also a Secret with the name of the derived connection Secret that the operator did not create. |
 | `True` | `AttachValidated` | External mode: the database is reachable with the credentials and at the schema head of `spec.openStackRelease`, and every cache server answers. The switch to Managed is admitted for this generation. |
@@ -5566,7 +5623,8 @@ names the Jobs and the requeue intervals.
 | `True` | `NotMoving` | `databaseMove` is unset and `status.adoption.databaseMove` is cleared. |
 | `False` | `TargetClusterUnavailable` | The target cluster of the adopted Keystone does not resolve. No Job is created or deleted. A move that reported `CutoverFailed` keeps that reason, and its message carries the resolver's error. |
 | `False` | `SourceSecretMissing` | A source Secret does not exist, or lacks the `username` or `password` key. The message names the Secret and the key. |
-| `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, or has no `spec.image` yet. |
+| `False` | `WaitingForTargetDatabase` | The target MariaDB does not exist yet, has no `spec.image` yet, or serves no TLS although the database block asks for it. At `cutover: Proceed` also while the pods of the target restart, or it is not `Ready`. |
+| `False` | `WaitingForCABundle` | A TLS Secret the Jobs mount does not exist or lacks a key: the CA bundle of the target MariaDB, or a Secret of `source.tls`. For `Replication` also while the CA bundle of the target does not hold the CA of the source. The message names the Secret. |
 | `False` | `PrerequisitesCheckInProgress` | The target is recorded, or the prerequisites check runs. |
 | `False` | `PrerequisitesCheckFailed` | The prerequisites check failed. The message names the Job and the `kubectl logs` command; each `FAIL:` line of the log names a node and a finding. The check runs again after 1 minute. |
 | `False` | `SeedInProgress` | The seed copies the database into the target, or the first channel check after it runs. |
@@ -5579,6 +5637,35 @@ names the Jobs and the requeue intervals.
 | `False` | `SwitchingKeystone` | `switchedAt` is set, and the Keystone child is not `Ready` on the target yet. |
 | `True` | `Completed` | `completedAt` is set. The block can be removed. |
 | `False` | `RemovingReplication` | The block was removed before the switch, and the channel is removed from the target once no seed runs. |
+
+### DatabaseTLSReady
+
+Set by `reconcileDatabaseTLS` on every pass, also when the blocking prefix ended
+it. The aggregate `Ready` does not include this condition.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NoManagedDatabase` | The ControlPlane owns no MariaDB: no database block names a `clusterRef`, Keystone runs in `External` mode, or every MariaDB it names belongs to somebody else (phase `Adopted`). |
+| `True` | `Enforced` | Every MariaDB the ControlPlane owns is in phase `Enforced` or `Disabled`. |
+| `False` | `TrustRollout` | The MariaDB gets the CA certificates of the ControlPlane beside its own. The phase ends five minutes after every pod has loaded them. It also waits for a CA Secret that the `tls` block of the database names and that lacks them. |
+| `False` | `CertificateRollout` | The MariaDB requests its certificates from the ControlPlane's issuer, and its pods load them. |
+| `False` | `WaitingForServices` | A service of the ControlPlane does not connect with TLS yet, or is not `Ready`. The message names it. |
+| `False` | `WaitingForEngineConnection` | A connection is missing, OpenBao denied the operator access, or OpenBao cannot connect to the MariaDB with the CA. The message names the script to run or quotes OpenBao. |
+| `False` | `WaitingForOrderRelease` | `MariaDBDatabase` orders exist on the MariaDB, and `spec.infrastructure.databaseClearText` is `WaitForOrders`. |
+| `False` | `EnforcementRollout` | The MariaDB turns to `required: true`, and its pods load the setting. |
+| `False` | `StateTransferPreparation` | The running nodes of the Galera cluster read the settings of encrypted state transfers. The phase lasts five minutes. |
+| `False` | `StateTransferRollout` | The Galera cluster turns to encrypted state transfers. |
+| `False` | `IssuerNotRoot` | The issuer signs with an intermediate CA, whose certificates Galera rejects. The MariaDB keeps the certificates it has. |
+| `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
+| `False` | `WaitingForDatabase` | A managed MariaDB does not exist yet. |
+| `False` | `TargetClusterUnavailable` | The operator has no client for the cluster the MariaDB runs on. |
+| `False` | `DatabaseTLSError` | A Kubernetes or OpenBao request failed. The pass returns the error. |
+
+The reason comes from the first MariaDB that is not where it should be, and the
+message lists every MariaDB with its phase. A rollout that has not finished after
+30 minutes adds a sentence with the time it started. A MariaDB with
+`spec.updateStrategy.type: Never` that somebody else set stays in its phase, and
+the message names the field.
 
 ### Ready (aggregate)
 

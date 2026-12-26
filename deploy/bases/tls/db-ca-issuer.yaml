@@ -2,13 +2,14 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Dedicated cert-manager CA for the OpenStack database trust domain
-# One self-signed CA keypair backs three concerns:
-#   1. The "openstack-db-ca-issuer" ClusterIssuer that signs leaf
-#      certificates for MariaDB/MaxScale TLS material and for the
-#      Keystone DB-client mTLS keypair.
-#   2. mariadb-operator's server-side TLS (Galera + MaxScale terminate TLS on certs minted by this issuer).
-#   3. Keystone's client-side mTLS (Keystone presents a client cert minted by this issuer; MariaDB trusts it because it is signed by the same CA).
+# Dedicated cert-manager CA of the standalone database (mariadb.yaml).
+# The "openstack-db-ca-issuer" ClusterIssuer signs with its keypair:
+#   1. the server certificates of the MariaDB and the MaxScale;
+#   2. the client certificates the service operators have issued for their
+#      database connections.
+# A ControlPlane issues the certificates of the MariaDBs it owns from its own
+# CA (operators/c5c3/internal/controller/reconcile_database_tls.go) and does
+# not use this issuer.
 #
 # DECISION: separate CA from selfsigned-cluster-issuer — Chose to
 # bootstrap a dedicated CA keypair (Certificate + CA ClusterIssuer)
@@ -32,7 +33,7 @@
 # leaf certs in this trust domain target ~1y (mirroring openbao-tls-
 # cert.yaml). A 3y CA balances rotation cost against the operational
 # burden of re-distributing the trust bundle to MariaDB/MaxScale and
-# all Keystone workloads each rotation.
+# the workloads of every service on each rotation.
 #
 ---
 # Bootstrap CA keypair Secret. Issued in the cert-manager namespace
@@ -60,13 +61,11 @@ spec:
     kind: ClusterIssuer
     group: cert-manager.io
 ---
-# CA-type ClusterIssuer signing leaf certs for MariaDB, MaxScale, and
-# Keystone DB-client mTLS. The name "openstack-db-ca-issuer" is the
-# source-of-truth referenced by operators/keystone/internal/controller/
-# reconcile_databasetls.go (const dbCAIssuerName), by the MariaDB's
-# spec.tls.serverCertIssuerRef / clientCertIssuerRef, and by the MaxScale
-# CR's spec.tls.listenerCertIssuerRef / adminCertIssuerRef, both in
-# mariadb.yaml. A rename must change all of them.
+# CA-type ClusterIssuer signing leaf certs for MariaDB, MaxScale, and the
+# database clients. The MariaDB's spec.tls.serverCertIssuerRef /
+# clientCertIssuerRef and the MaxScale CR's spec.tls.listenerCertIssuerRef /
+# adminCertIssuerRef, all in mariadb.yaml, name it. The service operators
+# read the issuer from the MariaDB, so a rename changes mariadb.yaml only.
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
 metadata:

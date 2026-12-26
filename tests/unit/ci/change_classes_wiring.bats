@@ -520,7 +520,8 @@ dangerous-triggers commented ignore: - operator-upgrade.yaml"
   local sha
   sha=$(grep -oE 'ZIZMOR_SHA256: [0-9a-f]+' "$CI_YAML" | awk '{print $2}')
   assert_eq "the checksum is a full sha256" "64" "${#sha}"
-  assert_contains "a failed download fails the step" "$block" "curl -fsSL -o /tmp/zizmor.tar.gz"
+  assert_contains "a failed download is repeated, then fails the step" "$block" \
+    "curl -fsSL --retry 6 --retry-all-errors -o /tmp/zizmor.tar.gz"
   assert_contains "and exits 1 with an error" "$block" \
     '{ echo "::error::the download of zizmor ${ZIZMOR_VERSION} failed"; exit 1; }'
   assert_contains "the binary is unpacked from the archive root" "$block" \

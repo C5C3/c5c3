@@ -21,6 +21,7 @@ import (
 	"time"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
@@ -126,6 +127,8 @@ func setupEnvTestWithControllerAndIdentity(t testing.TB, opts ...func(*KeystoneR
 				// The fake VerticalPodAutoscaler CRD loads into every envtest
 				// too, so the VPA latch is true as it would be at startup.
 				vpaAvailable: true,
+				// So does the fake cert-manager Certificate CRD.
+				certManagerAvailable: true,
 			}
 			for _, opt := range opts {
 				opt(r)
@@ -157,6 +160,9 @@ func setupEnvTestWithControllerAndIdentity(t testing.TB, opts ...func(*KeystoneR
 				)).
 				Watches(&keystonev1alpha1.KeystoneIdentityBackend{}, handler.EnqueueRequestsFromMapFunc(
 					identityBackendToKeystoneMapper(),
+				)).
+				Watches(&mariadbv1alpha1.MariaDB{}, handler.EnqueueRequestsFromMapFunc(
+					mariaDBToKeystoneMapper(mgr.GetClient()),
 				)).
 				WithOptions(controller.Options{SkipNameValidation: ptr.To(true)}).
 				Complete(r); err != nil {
@@ -765,6 +771,7 @@ func TestIntegration_FullReconcile_Managed(t *testing.T) {
 	g.Expect(c.Create(ctx, mdbCluster)).To(Succeed(), "create MariaDB cluster CR")
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, client.ObjectKey{Namespace: ns.Name, Name: "mariadb"}, 1)).
 		To(Succeed(), "simulate MariaDB cluster ready")
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns.Name, "mariadb"))).To(Succeed(), "create the MariaDB's CA bundle")
 
 	// Create managed-mode Keystone CR (uses spec.database.clusterRef).
 	ks := integrationManagedKeystone("test-keystone", ns.Name)
@@ -2925,6 +2932,7 @@ func TestIntegration_FinalizerLifecycle_AddAndRemove(t *testing.T) {
 	g.Expect(c.Create(ctx, mdbCluster)).To(Succeed(), "create MariaDB cluster CR")
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, client.ObjectKey{Namespace: ns.Name, Name: "mariadb"}, 1)).
 		To(Succeed(), "simulate MariaDB cluster ready")
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns.Name, "mariadb"))).To(Succeed(), "create the MariaDB's CA bundle")
 
 	// Create managed-mode Keystone CR.
 	ks := integrationManagedKeystone("test-keystone", ns.Name)
@@ -3640,6 +3648,7 @@ func TestIntegration_OpenBaoFinalizerLifecycle_AddAndRemove(t *testing.T) {
 	g.Expect(c.Create(ctx, mdbCluster)).To(Succeed(), "create MariaDB cluster CR")
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, client.ObjectKey{Namespace: ns.Name, Name: "mariadb"}, 1)).
 		To(Succeed(), "simulate MariaDB cluster ready")
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns.Name, "mariadb"))).To(Succeed(), "create the MariaDB's CA bundle")
 
 	ks := integrationManagedKeystone("test-keystone", ns.Name)
 	g.Expect(c.Create(ctx, ks)).To(Succeed())
@@ -3740,6 +3749,7 @@ func TestIntegration_OpenBaoFinalizer_BlockedWhenPushSecretStuck(t *testing.T) {
 	g.Expect(c.Create(ctx, mdbCluster)).To(Succeed(), "create MariaDB cluster CR")
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, client.ObjectKey{Namespace: ns.Name, Name: "mariadb"}, 1)).
 		To(Succeed(), "simulate MariaDB cluster ready")
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns.Name, "mariadb"))).To(Succeed(), "create the MariaDB's CA bundle")
 
 	ks := integrationManagedKeystone("test-keystone", ns.Name)
 	g.Expect(c.Create(ctx, ks)).To(Succeed())
@@ -3846,6 +3856,7 @@ func TestIntegrationKeystone_DeleteRacingESOAdoption(t *testing.T) {
 	g.Expect(c.Create(ctx, mdbCluster)).To(Succeed(), "create MariaDB cluster CR")
 	g.Expect(simulators.SimulateMariaDBReady(ctx, c, client.ObjectKey{Namespace: ns.Name, Name: "mariadb"}, 1)).
 		To(Succeed(), "simulate MariaDB cluster ready")
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns.Name, "mariadb"))).To(Succeed(), "create the MariaDB's CA bundle")
 
 	ks := integrationManagedKeystone("test-keystone", ns.Name)
 	g.Expect(c.Create(ctx, ks)).To(Succeed())
@@ -4824,13 +4835,10 @@ func TestIntegration_LoggingNoOpReconcileDoesNotRollDeployment(t *testing.T) {
 		"no-op spec reconcile must be idempotent on the Deployment pod template")
 }
 
-// TestIntegration_DatabaseTLS_CertificateLifecycle verifies:
-// applying a managed-mode Keystone CR with spec.database.tls.enabled=true
-// causes the reconciler to issue a cert-manager Certificate named
-// "<name>-db-client" owned by the Keystone CR. cert-manager itself is not
-// running in envtest, so the Certificate never becomes Ready — the test
-// therefore asserts that DatabaseTLSReady reaches False/CertificatePending
-// (the well-defined waiting state), not the eventual Issued state.
+// TestIntegration_DatabaseTLS_CertificateLifecycle: a CR without a tls block on a
+// MariaDB that names a client issuer gets a Certificate from that issuer, owned
+// by the CR. No cert-manager runs in envtest, so DatabaseTLSReady stays at
+// CertificatePending. mode disabled deletes the Certificate again.
 func TestIntegration_DatabaseTLS_CertificateLifecycle(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	g := NewGomegaWithT(t)
@@ -4839,45 +4847,60 @@ func TestIntegration_DatabaseTLS_CertificateLifecycle(t *testing.T) {
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dbtls-lifecycle"}}
 	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create namespace")
 	createPrerequisites(t, ctx, c, ns.Name)
+	issuer := cmmeta.IssuerReference{Group: "cert-manager.io", Kind: "Issuer", Name: "openstack-ca"}
+	g.Expect(c.Create(ctx, &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: ns.Name},
+		Spec:       mariadbv1alpha1.MariaDBSpec{TLS: &mariadbv1alpha1.TLS{Enabled: true, ClientCertIssuerRef: &issuer}},
+	})).To(Succeed())
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns.Name, "mariadb"))).To(Succeed())
 
-	// Managed-mode CR with DB TLS enabled. The CRD CEL rule + admission
-	// webhook (/) require both *SecretRef.Name fields
-	// to be set when tls.enabled is true; the *Secret objects themselves do
-	// not need to exist for reconcileDatabaseTLS, which only emits the
-	// Certificate spec and never reads the Secret bytes.
 	ks := integrationManagedKeystone("test-keystone", ns.Name)
-	ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
-		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "openstack-db-server-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "test-keystone-db-client"},
-	}
-	g.Expect(c.Create(ctx, ks)).To(Succeed(), "create TLS-enabled Keystone CR")
-	key := types.NamespacedName{Namespace: ns.Name, Name: "test-keystone"}
-
-	// 1. The cert-manager Certificate must appear and be controller-owned by
-	//    the Keystone CR.
+	g.Expect(c.Create(ctx, ks)).To(Succeed())
+	key := client.ObjectKeyFromObject(ks)
 	certKey := types.NamespacedName{Namespace: ns.Name, Name: "test-keystone-db-client"}
 	g.Eventually(func(ig Gomega) {
 		cert := &certmanagerv1.Certificate{}
 		ig.Expect(c.Get(ctx, certKey, cert)).To(Succeed())
 		ig.Expect(cert.Spec.SecretName).To(Equal("test-keystone-db-client"))
-		ig.Expect(cert.Spec.IssuerRef.Name).To(Equal(dbCAIssuerName))
-		ig.Expect(cert.Spec.IssuerRef.Kind).To(Equal("ClusterIssuer"))
+		ig.Expect(cert.Spec.IssuerRef).To(Equal(issuer))
 		ig.Expect(cert.Spec.Usages).To(ContainElement(certmanagerv1.UsageClientAuth))
 		owner := metav1.GetControllerOf(cert)
 		ig.Expect(owner).NotTo(BeNil(), "Certificate must have a controller ownerRef")
 		ig.Expect(owner.Name).To(Equal("test-keystone"))
 		ig.Expect(owner.Kind).To(Equal("Keystone"))
-	}, eventuallyTimeout, pollInterval).Should(Succeed(),
-		"cert-manager Certificate must be created and owned by the Keystone CR")
-
-	// 2. DatabaseTLSReady must reach False with reason CertificatePending —
-	//    cert-manager is not running in envtest so the Certificate never
-	//    becomes Ready; the operator must report the pending state honestly.
+	}, eventuallyTimeout, pollInterval).Should(Succeed())
 	cond := waitForCondition(t, ctx, c, key, conditionTypeDatabaseTLSReady, metav1.ConditionFalse, eventuallyTimeout)
-	g.Expect(cond).NotTo(BeNil())
-	g.Expect(cond.Reason).To(Equal(reasonCertificatePending),
-		"DatabaseTLSReady reason must be CertificatePending while the Certificate has no Ready=True status")
+	g.Expect(cond.Reason).To(Equal(database.ReasonCertificatePending))
+
+	g.Eventually(func() error {
+		if err := c.Get(ctx, key, ks); err != nil {
+			return err
+		}
+		ks.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{Mode: "disabled"}
+		return c.Update(ctx, ks)
+	}, eventuallyTimeout, pollInterval).Should(Succeed())
+	cond = waitForCondition(t, ctx, c, key, conditionTypeDatabaseTLSReady, metav1.ConditionTrue, eventuallyTimeout)
+	g.Expect(cond.Reason).To(Equal(database.ReasonTLSNotRequired))
+	g.Eventually(func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, certKey, &certmanagerv1.Certificate{}))
+	}, eventuallyTimeout, pollInterval).Should(BeTrue(), "the Certificate must be deleted")
+}
+
+func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "dbtls-follows-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed(), "create namespace")
+	createPrerequisites(t, ctx, c, ns.Name)
+	g.Expect(c.Create(ctx, &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "mariadb", Namespace: ns.Name},
+		Spec:       mariadbv1alpha1.MariaDBSpec{TLS: &mariadbv1alpha1.TLS{Enabled: true}},
+	})).To(Succeed())
+	g.Expect(c.Create(ctx, commontestutil.DatabaseTLSCABundle(ns.Name, "mariadb"))).To(Succeed())
+
+	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, integrationManagedKeystone("test-keystone", ns.Name), "mariadb")
 }
 
 // --- Task 3.1 admin-password rotation cutover ---

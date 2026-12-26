@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# ControlPlane fixture for the c5c3-helm-upgrade-galera suite: a managed
+# three-replica Galera MariaDB and nothing else.
+#
+# It must stay valid under the baseline's older CRD, so it sets no field the
+# in-repo ControlPlane gained after that release.
+#
+# services is empty. The job runs no service operator, so a declared Keystone
+# would never report a TLS connection and would hold the MariaDB at the phase
+# WaitingForServices, where ../c5c3-helm-upgrade/ ends. The operator provisions
+# the shared MariaDB without a service too, and with no client to wait for it
+# takes the instance through every phase.
+#
+# The credentials are Static, so no connection of the OpenBao database engine
+# holds the walk either. The cache is brownfield and never dialed. antiAffinity
+# is Off, because the three replicas share the one node of the kind cluster.
+#
+# The fixture carries no metadata.namespace: chainsaw runs the suite in an
+# ephemeral namespace, and one ControlPlane is permitted per namespace.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp-galera
+spec:
+  openStackRelease: "2026.1"
+  infrastructure:
+    database:
+      clusterRef:
+        name: cp-galera-db
+      credentialsMode: Static
+      database: openstack
+      secretRef:
+        name: cp-galera-db-creds
+      replicas: 3
+      storageSize: 512Mi
+    cache:
+      backend: dogpile.cache.pymemcache
+      servers:
+        - shared-memcached.invalid:11211
+  services: {}
+  sizing:
+    profile: Minimal
+    database:
+      antiAffinity: "Off"

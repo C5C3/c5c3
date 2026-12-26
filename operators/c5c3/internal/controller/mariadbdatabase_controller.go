@@ -9,8 +9,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +39,6 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
-	"github.com/c5c3/cobaltcore/internal/common/openbao"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -149,9 +148,6 @@ const (
 	// orderDBDynamicVaultRole is the Kubernetes-auth role the generators log in
 	// with (setup-auth.sh, the order-db role).
 	orderDBDynamicVaultRole = "order-db"
-	// openBaoOperatorAuthRole is the Kubernetes-auth role the operator logs in
-	// with (setup-auth.sh, the c5c3-operator role).
-	openBaoOperatorAuthRole = "c5c3-operator"
 	// dbEngineMount is the mount of the MariaDB database engine
 	// (setup-secret-engines.sh), which the built-in roles share.
 	dbEngineMount = "database/mariadb"
@@ -161,9 +157,6 @@ const (
 	// order-db auth role's 72h tokens are sized for.
 	orderDBCredentialDefaultTTL = 48 * time.Hour
 	orderDBCredentialMaxTTL     = 72 * time.Hour
-	// operatorServiceAccountTokenPath is where the kubelet projects the
-	// operator's own ServiceAccount token.
-	operatorServiceAccountTokenPath = "/var/run/secrets/kubernetes.io/serviceaccount/token" //nolint:gosec // G101 false positive: a file path, not a credential.
 )
 
 // dbEngineCredsPath is the engine path the credentials of role are read from,
@@ -219,12 +212,8 @@ type MariaDBDatabaseReconciler struct {
 	// MariaDB runs on; nil resolves every request to the management cluster.
 	Resolver                commonmulticluster.ClusterResolver
 	MaxConcurrentReconciles int
-	// OpenBaoDial logs in on OpenBao; nil means openbao.Login.
-	OpenBaoDial func(context.Context, openbao.Config) (openbao.Client, error)
-	// ServiceAccountToken returns the token the operator logs in with; nil reads
-	// operatorServiceAccountTokenPath on every call, because the kubelet rotates
-	// the projected token in place.
-	ServiceAccountToken func() (string, error)
+	// OpenBao is how the reconciler logs in on OpenBao; main.go leaves it zero.
+	OpenBao OpenBaoLogin
 }
 
 // RBAC for the MariaDBDatabase kind: the controller reads the orders and
@@ -253,71 +242,6 @@ func (r *MariaDBDatabaseReconciler) Reconcile(ctx context.Context, req mcreconci
 			},
 			updateStatus: r.updateStatus,
 		})
-}
-
-// openBaoDial logs in on OpenBao through OpenBaoDial, or openbao.Login when it
-// is nil.
-func (r *MariaDBDatabaseReconciler) openBaoDial(ctx context.Context, cfg openbao.Config) (openbao.Client, error) {
-	if r.OpenBaoDial != nil {
-		return r.OpenBaoDial(ctx, cfg)
-	}
-	return openbao.Login(ctx, cfg)
-}
-
-// serviceAccountToken returns the operator's ServiceAccount token through
-// ServiceAccountToken, or read from operatorServiceAccountTokenPath when it is
-// nil.
-func (r *MariaDBDatabaseReconciler) serviceAccountToken() (string, error) {
-	if r.ServiceAccountToken != nil {
-		return r.ServiceAccountToken()
-	}
-	token, err := os.ReadFile(operatorServiceAccountTokenPath)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(token)), nil
-}
-
-// loginOpenBao logs the operator in on OpenBao with its own ServiceAccount
-// token and the client keypair certSecret carries. The server and the
-// Kubernetes-auth mount come from storeRef, a namespaced store resolved in
-// namespace, the way the generators' connection does.
-func (r *MariaDBDatabaseReconciler) loginOpenBao(
-	ctx context.Context, namespace string, storeRef commonv1.SecretStoreRefSpec, certSecret *corev1.Secret,
-) (openbao.Client, error) {
-	jwt, err := r.serviceAccountToken()
-	if err != nil {
-		return nil, fmt.Errorf("reading the operator's ServiceAccount token: %w", err)
-	}
-	server, mount := openBaoConnectionFor(ctx, r.Client, namespace, storeRef)
-	return r.openBaoDial(ctx, openbao.Config{
-		Server:          server,
-		KubernetesMount: mount,
-		Role:            openBaoOperatorAuthRole,
-		JWT:             jwt,
-		CACert:          certSecret.Data[database.TLSCAFileName],
-		ClientCert:      certSecret.Data[database.TLSCertFileName],
-		ClientKey:       certSecret.Data[database.TLSKeyFileName],
-	})
-}
-
-// closeOpenBao revokes the session's token. A failure is logged and dropped:
-// the token expires within the c5c3-operator role's 15 minutes anyway.
-func closeOpenBao(ctx context.Context, bao openbao.Client) {
-	if err := bao.Close(ctx); err != nil {
-		log.FromContext(ctx).V(1).Info("revoking the operator's OpenBao token failed", "error", err.Error())
-	}
-}
-
-// openBaoClientCertIssued reports whether the client-certificate Secret carries
-// the keypair and the CA a login needs.
-func openBaoClientCertIssued(secret *corev1.Secret) bool {
-	for _, key := range []string{database.TLSCertFileName, database.TLSKeyFileName, database.TLSCAFileName} {
-		if len(secret.Data[key]) == 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // reconcileNormal runs the gates, then the provision and the delivery.
@@ -657,7 +581,7 @@ func (r *MariaDBDatabaseReconciler) removeOpenBaoRole(
 	if cp != nil {
 		storeRef = effectiveControlPlaneStoreRef(cp)
 	}
-	bao, err := r.loginOpenBao(ctx, childNS, storeRef, certSecret)
+	bao, err := r.OpenBao.login(ctx, r.Client, childNS, storeRef, certSecret)
 	if err != nil {
 		return err
 	}
@@ -758,6 +682,56 @@ func databaseChildRequests(c client.Reader) mchandler.TypedEventHandlerFunc[clie
 	}
 }
 
+// databaseCABundleToMariaDBDatabaseRequests maps an event of a CA bundle on
+// clusterName to every order whose delivered Secret carries it: the orders with a
+// Database CR beside the bundle, wherever they live themselves. db reads that
+// cluster. A List failure is logged and maps to nothing.
+func databaseCABundleToMariaDBDatabaseRequests(
+	c client.Reader, clusterName mcruntime.ClusterName, db client.Reader,
+) func(context.Context, client.Object) []mcreconcile.Request {
+	toOrder := orderChildToRequests(mariaDBDatabaseLabelKeys)
+	return func(ctx context.Context, obj client.Object) []mcreconcile.Request {
+		// The items are only read, so the cache's objects are listed without a copy.
+		var planes c5c3v1alpha1.ControlPlaneList
+		if err := c.List(ctx, &planes, client.UnsafeDisableDeepCopy); err != nil {
+			log.FromContext(ctx).Error(err, "listing ControlPlanes for the database CA bundle watch")
+			return nil
+		}
+		if !slices.ContainsFunc(planes.Items, func(cp c5c3v1alpha1.ControlPlane) bool {
+			return clusterNameOf(cp.KeystoneTargetClusterRef()) == string(clusterName) &&
+				cp.KeystoneNamespace() == obj.GetNamespace() &&
+				isDatabaseCABundle(obj.GetName(), effectiveKeystoneDatabase(&cp))
+		}) {
+			return nil
+		}
+		var databases mariadbv1alpha1.DatabaseList
+		if err := db.List(ctx, &databases, client.InNamespace(obj.GetNamespace()), client.UnsafeDisableDeepCopy); err != nil {
+			log.FromContext(ctx).Error(err, "listing Databases for the database CA bundle watch")
+			return nil
+		}
+		var requests []mcreconcile.Request
+		for i := range databases.Items {
+			requests = append(requests, toOrder(ctx, &databases.Items[i])...)
+		}
+		return requests
+	}
+}
+
+// isDatabaseCABundle reports whether the Secret of that name can hold the CA that
+// deliverCredentials reads for db.
+func isDatabaseCABundle(name string, db *commonv1.DatabaseSpec) bool {
+	return db != nil && (strings.HasSuffix(name, database.CABundleSecretSuffix) || name == db.TLS.CABundleSecretName())
+}
+
+// databaseCABundleRequests is the event-handler factory of the CA bundle leg, as
+// databaseChildRequests is of the Database leg.
+func databaseCABundleRequests(c client.Reader) mchandler.TypedEventHandlerFunc[client.Object, mcreconcile.Request] {
+	return func(clusterName mcruntime.ClusterName, cl cluster.Cluster) handler.TypedEventHandler[client.Object, mcreconcile.Request] {
+		return mchandler.TypedEnqueueRequestsFromMapFuncWithClusterPreservation(
+			databaseCABundleToMariaDBDatabaseRequests(c, clusterName, cl.GetClient()))
+	}
+}
+
 // SetupWithManager registers the MariaDBDatabaseReconciler with the
 // multicluster manager.
 func (r *MariaDBDatabaseReconciler) SetupWithManager(mgr mcmanager.Manager) error {
@@ -779,6 +753,9 @@ func (r *MariaDBDatabaseReconciler) SetupWithManager(mgr mcmanager.Manager) erro
 //   - The Database CR, on every cluster that serves the kind: it lives on
 //     Keystone's cluster while its cluster label names the order's. Only one in
 //     Keystone's namespace maps back (databaseToMariaDBDatabaseRequests).
+//   - The CA bundle of the MariaDB in Keystone's namespace, on the same clusters:
+//     every order carries its content, and the server presents a certificate of a
+//     new CA minutes after the bundle got it.
 //   - ControlPlane: the orders on the management cluster that reference it, on
 //     a spec change, a deletion and a flip of DBCredentialsReady.
 func (r *MariaDBDatabaseReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontroller.TypedOptions[mcreconcile.Request]) error {
@@ -790,6 +767,7 @@ func (r *MariaDBDatabaseReconciler) setupWithOptions(mgr mcmanager.Manager, opts
 	engageNoProviders := commonmulticluster.EngageNoProviderClusters
 	engageProviders := mcbuilder.WithEngageWithProviderClusters(true)
 	servesKind := mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(mariaDBDatabaseGVK))
+	runsDatabases := mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(mariadbv1alpha1.GroupVersion.WithKind("Database")))
 	children := orderChildRequests(mariaDBDatabaseLabelKeys)
 
 	return mcbuilder.ControllerManagedBy(mgr).
@@ -801,7 +779,8 @@ func (r *MariaDBDatabaseReconciler) setupWithOptions(mgr mcmanager.Manager, opts
 		Watches(&esov1.ExternalSecret{}, children, engageLocal, engageNoProviders).
 		Watches(&esgenv1alpha1.VaultDynamicSecret{}, children, engageLocal, engageNoProviders).
 		Watches(&mariadbv1alpha1.Database{}, databaseChildRequests(local.GetClient()), engageLocal, engageProviders,
-			mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(mariadbv1alpha1.GroupVersion.WithKind("Database")))).
+			runsDatabases).
+		Watches(&corev1.Secret{}, databaseCABundleRequests(local.GetClient()), engageLocal, engageProviders, runsDatabases).
 		Watches(&c5c3v1alpha1.ControlPlane{},
 			commonmulticluster.LocalRequests(controlPlaneToMariaDBDatabasesMapper(local.GetClient())),
 			mcbuilder.WithPredicates(orderControlPlanePredicateFor(conditionTypeDBCredentialsReady)),

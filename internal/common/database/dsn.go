@@ -14,16 +14,27 @@ import (
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
-// TLSPaths carries the in-pod file paths of the projected DB-TLS material —
-// the CA bundle plus the client certificate and key presented for mutual TLS.
+// TLSPaths carries the in-pod file paths of the projected DB-TLS material: the
+// CA bundle and, when a client certificate is mounted, the certificate and key
+// presented to the server. Cert and Key are both set or both empty.
 type TLSPaths struct {
 	CA   string
 	Cert string
 	Key  string
 }
 
-// SSLParams maps a database TLS mode to the pymysql ssl_* DSN query
-// parameters, using the given in-pod file paths.
+// SSLParams maps a database TLS mode to the ssl_* DSN query parameters of the
+// mysql+pymysql dialect, using the given in-pod file paths. ssl_ca is always
+// set. ssl_cert and ssl_key are set when paths.Cert is non-empty.
+//
+// ssl_ca alone selects the verification: PyMySQL requires a certificate that
+// chains to the CA and matches the host name. prefer, require and verify-full
+// therefore render the same parameters, and verify-ca adds
+// ssl_check_hostname=false. SQLAlchemy moves these four parameters into
+// PyMySQL's ssl dict and passes any other ssl_* parameter as a top-level
+// keyword. A top-level ssl_verify_cert or ssl_verify_identity makes PyMySQL
+// build a second dict without the CA and the client key pair, which fails
+// against every private CA, so neither is ever rendered.
 //
 // Any mode outside prefer/require/verify-ca/verify-full (including the empty
 // string) returns a non-nil error and nil url.Values, so the caller never
@@ -42,27 +53,20 @@ func SSLParams(mode string, paths TLSPaths) (url.Values, error) {
 
 	params := url.Values{}
 	params.Set("ssl_ca", paths.CA)
-	params.Set("ssl_cert", paths.Cert)
-	params.Set("ssl_key", paths.Key)
-
-	switch mode {
-	case "verify-ca":
-		params.Set("ssl_verify_cert", "true")
-	case "verify-full":
-		params.Set("ssl_verify_cert", "true")
-		params.Set("ssl_verify_identity", "true")
+	if paths.Cert != "" {
+		params.Set("ssl_cert", paths.Cert)
+		params.Set("ssl_key", paths.Key)
 	}
-
+	if mode == "verify-ca" {
+		params.Set("ssl_check_hostname", "false")
+	}
 	return params, nil
 }
 
-// AppendTLSParams merges the pymysql ssl_* DSN parameters into query when the
-// given database TLS block is enabled. It is a no-op when TLS is nil, its
-// mode is empty, or its mode is "disabled" (DatabaseTLSSpec.IsEnabled),
-// preserving the plaintext DSN. The mode is validated by SSLParams; an
-// unknown mode (which the webhooks + CRD enum reject earlier) is surfaced as
-// an error rather than silently producing a partial DSN.
-func AppendTLSParams(tls *commonv1.DatabaseTLSSpec, paths TLSPaths, query url.Values) error {
+// AppendTLSParams merges the ssl_* DSN parameters into query when tls is
+// enabled, and leaves query unchanged otherwise. An unknown mode, which the
+// CRD enum and the webhooks reject earlier, is an error.
+func AppendTLSParams(tls *commonv1.DatabaseTLSStatus, paths TLSPaths, query url.Values) error {
 	if !tls.IsEnabled() {
 		return nil
 	}

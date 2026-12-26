@@ -261,19 +261,19 @@ func glanceJobPod(glance *glancev1alpha1.Glance) job.PodSettings {
 }
 
 // glanceJobSetParams derives the shared migration-Job inputs from the Glance CR:
-// the config mount, the db-tls keypair, the DB-connection env override, the Job
+// the config mount, the database TLS files, the DB-connection env override, the Job
 // pod settings, and the glance-manage db sync command. The steady-state sync
 // flow (database.ReconcileSyncJobs) and the upgrade-phase builders
 // (upgradeFlowParams.BuildPhaseJob) both consume it; centralising it here lets
 // tests build the identical Job.
 func glanceJobSetParams(glance *glancev1alpha1.Glance, configMapName string) database.JobSetParams {
-	// Project the db-tls client keypair into the database Jobs when database TLS
+	// Project the database TLS files into the database Jobs when database TLS
 	// is enabled. The connection string in the derived <name>-db-connection Secret
-	// names ssl_ca/ssl_cert/ssl_key paths under dbTLSMountPath, so without the
+	// names ssl_* paths under dbTLSMountPath, so without the
 	// mount glance-manage cannot open them and every migration fails.
 	var extraVolumes []corev1.Volume
 	var extraMounts []corev1.VolumeMount
-	if glanceDBTLSEnabled(glance) {
+	if glance.Status.DatabaseTLS.IsEnabled() {
 		tlsVol, tlsMount := glanceDBTLSVolumeAndMount(glance)
 		extraVolumes = append(extraVolumes, tlsVol)
 		extraMounts = append(extraMounts, tlsMount)
@@ -287,7 +287,7 @@ func glanceJobSetParams(glance *glancev1alpha1.Glance, configMapName string) dat
 		ConfigMountPath: glanceConfigDir,
 		// Override [database].connection via the oslo.config env-var so db-sync
 		// reads the DB URL from the derived Secret instead of the ConfigMap.
-		Env:               append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name)}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
+		Env:               append([]corev1.EnvVar{database.ConnectionEnvVar(glance.Name, glance.Status.DatabaseTLS)}, errortracking.EnvVars(glance.Spec.ErrorTracking)...),
 		ExtraVolumes:      extraVolumes,
 		ExtraVolumeMounts: extraMounts,
 		Pod:               glanceJobPod(glance),

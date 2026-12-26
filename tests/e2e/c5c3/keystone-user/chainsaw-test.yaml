@@ -47,9 +47,10 @@
 #             period and stops working after it, and raising
 #             credentialGeneration rotates it once more.
 #   DATABASE  a MariaDBDatabase is delivered with host, port, database,
-#             username and password; its OpenBao role, Database CR and ESO
-#             objects sit in the plane's namespace and nothing in the owner's; a
-#             Job writes and reads a row; an edited and a deleted Secret come
+#             username, password and ca.crt; its OpenBao role, Database CR and
+#             ESO objects sit in the plane's namespace and nothing in the
+#             owner's; the engine connection verifies the MariaDB; a Job writes
+#             and reads a row over TLS; an edited and a deleted Secret come
 #             back; a forced ESO refresh delivers a new user that works too.
 #   PIECES-FREEZE  taking the role off the list and clearing the catalog flag
 #             freeze the two orders without revoking anything.
@@ -672,18 +673,24 @@ spec:
           }
           # Runs a throwaway pod beside the MariaDB with the Keystone image's
           # pymysql. The script reads its secrets from stdin, so no password
-          # reaches the pod spec or the API server's audit log.
+          # reaches the pod spec or the API server's audit log. The MariaDB
+          # refuses clear text, so the script connects with ssl=tls, a context
+          # that verifies the server against the CA bundle of the MariaDB.
           mysql_pod() { # <python script>
+            local ca
+            ca="$(base64 -d <<<"$(secret_key openstack-db-ca-bundle "${CP_NS}" 'ca\.crt')")"
             kubectl run "mariadb-probe-$(date +%s%N)" --image=ghcr.io/c5c3/keystone:2026.1 \
-              --image-pull-policy=IfNotPresent --rm -i --quiet --restart=Never -n "${CP_NS}" --command -- \
-              python3 -c "$1"
+              --image-pull-policy=IfNotPresent --env "DB_CA=${ca}" --rm -i --quiet --restart=Never -n "${CP_NS}" --command -- \
+              python3 -c "import os, ssl
+          tls = ssl.create_default_context(cadata=os.environ['DB_CA'])
+          $1"
           }
           # Exits 0 iff the credential authenticates against the shared MariaDB.
           db_login_probe() { # <username> <password>
             printf '%s\n%s' "$1" "$2" | mysql_pod "import sys, pymysql
           user, password = sys.stdin.read().split('\n', 1)
           pymysql.connect(host='openstack-db.${CP_NS}.svc', port=3306, user=user, password=password,
-                          connect_timeout=10).close()"
+                          ssl=tls, connect_timeout=10).close()"
           }
           # Prints schema-present or schema-absent for the schema, read as root.
           # The root password is read the way setup-database-tenant.sh reads it.
@@ -694,7 +701,7 @@ spec:
             pw="$(base64 -d <<<"$(secret_key "${secret}" "${CP_NS}" "${key:-password}")")"
             printf '%s' "${pw}" | mysql_pod "import sys, pymysql
           conn = pymysql.connect(host='openstack-db.${CP_NS}.svc', port=3306, user='root',
-                                 password=sys.stdin.read(), connect_timeout=10)
+                                 password=sys.stdin.read(), ssl=tls, connect_timeout=10)
           with conn.cursor() as cur:
               cur.execute('SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %s', ('$1',))
               print('schema-present' if cur.fetchone() else 'schema-absent')"
@@ -1044,10 +1051,13 @@ spec:
           assert_eq "the credentials are delivered" "Delivered" \
             "$(condition_reason mariadbdatabase "${DB_ORDER}" "${TENANT_NS}" DeliveryReady)"
           assert_eq "status names the schema" "workflow_db" "$(db_status databaseName)"
-          assert_eq "status names the five keys" "host port database username password" "$(db_status 'secretKeys[*]')"
+          assert_eq "status names the six keys" "host port database username password ca.crt" "$(db_status 'secretKeys[*]')"
           assert_eq "status reports the in-cluster host" "openstack-db.${CP_NS}.svc" "$(db_status host)"
           assert_eq "status reports the port" "3306" "$(db_status port)"
           assert_nonempty "status reports the credential's refresh time" "$(db_status credentialsRefreshedAt)"
+          DB_BUNDLE="$(secret_key openstack-db-ca-bundle "${CP_NS}" 'ca\.crt')"
+          assert_nonempty "the MariaDB publishes its CA bundle" "${DB_BUNDLE}"
+          wait_secret_key "${DB_SECRET}" "${TENANT_NS}" 'ca\.crt' = "${DB_BUNDLE}" 60
           DB_ROLE="$(db_status roleName)"
           if ! grep -qE "^order\.${CP_NS}\.${DB_ORDER}-[0-9a-f]{8}-database\$" <<<"${DB_ROLE}"; then
             echo "ERROR: the OpenBao role '${DB_ROLE}' does not have the documented shape"; exit 1
@@ -1079,11 +1089,12 @@ spec:
 
           # The two policies hold on the live OpenBao. A token of the plane's
           # order-db-creds ServiceAccount reads the order roles of its own
-          # namespace and of no other, and the operator's own token reaches the
-          # order roles but neither the engine connection nor a built-in role.
-          # Each allowed read runs first, so a denial cannot pass on a broken
-          # login. The tokens reach openbao-0 on stdin, never in argv, and are
-          # revoked afterwards, which drops the user the allowed read issued.
+          # namespace and of no other. The operator's own token reaches the
+          # order roles and the CA of an engine connection, but no other field of
+          # the connection and no built-in role. Each allowed read runs first, so
+          # a denial cannot pass on a broken login. The tokens reach openbao-0 on
+          # stdin, never in argv, and are revoked afterwards, which drops the
+          # user the allowed read issued.
           bao_login() { # <auth role> <ServiceAccount token>: prints the client token
             printf '%s' "$2" | kubectl exec -i -n shared-services openbao-0 -- \
               env BAO_ADDR=https://127.0.0.1:8200 \
@@ -1137,8 +1148,18 @@ spec:
             echo "ERROR: the c5c3-operator token cannot read the order role ${DB_ROLE}"; exit 1
           fi
           echo "OK: the c5c3-operator token reads the order role."
-          expect_denied "a c5c3-operator read of the engine connection" "${OPERATOR_TOKEN}" \
-            bao read "database/mariadb/config/keystone-${CP_NS}"
+          # The MariaDB refuses clear text, so the engine issued the credentials
+          # above over TLS. The operator wrote the CA it verifies them with.
+          if ! DB_ENGINE_CA="$(bao_as "${OPERATOR_TOKEN}" bao read -format=json "database/mariadb/config/keystone-${CP_NS}" \
+            | jq -r '.data.connection_details.tls_ca // ""')"; then
+            echo "ERROR: the c5c3-operator token cannot read the engine connection"; exit 1
+          fi
+          assert_eq "the engine connection verifies the MariaDB against its CA bundle" \
+            "$(base64 -d <<<"${DB_BUNDLE}" | grep -v '^$' | sha256sum)" "$(grep -v '^$' <<<"${DB_ENGINE_CA}" | sha256sum)"
+          expect_denied "a c5c3-operator write of another field of the engine connection" "${OPERATOR_TOKEN}" \
+            bao write "database/mariadb/config/keystone-${CP_NS}" "allowed_roles=*"
+          expect_denied "a c5c3-operator delete of the engine connection" "${OPERATOR_TOKEN}" \
+            bao delete "database/mariadb/config/keystone-${CP_NS}"
           expect_denied "a c5c3-operator read of the built-in Keystone role" "${OPERATOR_TOKEN}" \
             bao read "database/mariadb/roles/keystone-${CP_NS}"
           bao_as "${OPERATOR_TOKEN}" bao token revoke -self >/dev/null

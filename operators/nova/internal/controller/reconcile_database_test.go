@@ -881,14 +881,16 @@ func TestNovaJobSetParams_DatabaseTLS(t *testing.T) {
 	nova := validNova()
 	nova.Spec.APIDatabase.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "api-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "api-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "api-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "api-db-client"},
 	}
+	nova.Status.APIDatabaseTLS = database.DeclaredTLS(&nova.Spec.APIDatabase)
 	nova.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 		Mode:                "verify-full",
-		CABundleSecretRef:   commonv1.SecretRefSpec{Name: "cell-db-ca"},
-		ClientCertSecretRef: commonv1.SecretRefSpec{Name: "cell-db-client"},
+		CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cell-db-ca"},
+		ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cell-db-client"},
 	}
+	nova.Status.DatabaseTLS = database.DeclaredTLS(&nova.Spec.Database)
 
 	params := novaJobSetParams(nova, testConfigMapName)
 
@@ -911,7 +913,9 @@ func TestNovaJobSetParams_DatabaseTLS(t *testing.T) {
 	// A disabled block projects nothing, so a Nova that keeps the certificate
 	// references while turning verification off does not mount them.
 	nova.Spec.APIDatabase.TLS.Mode = "disabled"
+	nova.Status.APIDatabaseTLS = database.DeclaredTLS(&nova.Spec.APIDatabase)
 	nova.Spec.Database.TLS.Mode = "disabled"
+	nova.Status.DatabaseTLS = database.DeclaredTLS(&nova.Spec.Database)
 	g.Expect(novaJobSetParams(nova, testConfigMapName).ExtraVolumes).To(BeEmpty())
 }
 
@@ -958,14 +962,16 @@ func TestNovaJobSetParams_DatabaseTLSPerBlock(t *testing.T) {
 			nova := validNova()
 			nova.Spec.APIDatabase.TLS = &commonv1.DatabaseTLSSpec{
 				Mode:                tc.apiMode,
-				CABundleSecretRef:   commonv1.SecretRefSpec{Name: "api-db-ca"},
-				ClientCertSecretRef: commonv1.SecretRefSpec{Name: "api-db-client"},
+				CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "api-db-ca"},
+				ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "api-db-client"},
 			}
+			nova.Status.APIDatabaseTLS = database.DeclaredTLS(&nova.Spec.APIDatabase)
 			nova.Spec.Database.TLS = &commonv1.DatabaseTLSSpec{
 				Mode:                tc.cellMode,
-				CABundleSecretRef:   commonv1.SecretRefSpec{Name: "cell-db-ca"},
-				ClientCertSecretRef: commonv1.SecretRefSpec{Name: "cell-db-client"},
+				CABundleSecretRef:   &commonv1.SecretRefSpec{Name: "cell-db-ca"},
+				ClientCertSecretRef: &commonv1.SecretRefSpec{Name: "cell-db-client"},
 			}
+			nova.Status.DatabaseTLS = database.DeclaredTLS(&nova.Spec.Database)
 
 			params := novaJobSetParams(nova, testConfigMapName)
 

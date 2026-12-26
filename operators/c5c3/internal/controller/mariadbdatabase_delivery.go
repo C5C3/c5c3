@@ -75,9 +75,16 @@ func (r *MariaDBDatabaseReconciler) deliverCredentials(
 		return ctrl.Result{}, nil
 	}
 
+	// The CA goes with every order whose server serves TLS, because the server may
+	// refuse clear text at any time.
+	caName, err := database.ServerCABundle(ctx, dbClient, db, cp.KeystoneNamespace())
+	if err != nil {
+		fail(reasonMariaDBDatabaseDeliveryError, err.Error())
+		return ctrl.Result{}, fmt.Errorf("looking up the CA of the database: %w", err)
+	}
 	var caBundle []byte
-	if db.TLS.IsEnabled() {
-		caKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: db.TLS.CABundleSecretRef.Name}
+	if caName != "" {
+		caKey := types.NamespacedName{Namespace: cp.KeystoneNamespace(), Name: caName}
 		caSecret := &corev1.Secret{}
 		if err := dbClient.Get(ctx, caKey, caSecret); client.IgnoreNotFound(err) != nil {
 			fail(reasonMariaDBDatabaseDeliveryError, err.Error())

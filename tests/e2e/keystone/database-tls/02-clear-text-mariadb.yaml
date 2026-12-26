@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A MariaDB that serves no TLS, for the last step of the database-tls E2E
+# test. The probe thresholds are those of openstack-db in
+# deploy/bases/devstack/infrastructure/kustomization.yaml: the defaults
+# restart a server that answers its probe slowly on a busy node. The memory
+# request takes mariadbd out of BestEffort for the same reason as there.
+apiVersion: k8s.mariadb.com/v1alpha1
+kind: MariaDB
+metadata:
+  name: keystone-dbtls-clear-db
+  namespace: openstack
+spec:
+  replicas: 1
+  rootPasswordSecretKeyRef:
+    name: keystone-dbtls-clear-db-root
+    key: password
+    generate: true
+  storage:
+    size: 512Mi
+    storageClassName: standard
+  livenessProbe:
+    timeoutSeconds: 10
+    failureThreshold: 6
+  readinessProbe:
+    timeoutSeconds: 10
+  resources:
+    requests:
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+  tls:
+    enabled: false

@@ -520,6 +520,11 @@ func (in *CinderStatus) DeepCopyInto(out *CinderStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	if in.DatabaseTLS != nil {
+		in, out := &in.DatabaseTLS, &out.DatabaseTLS
+		*out = new(types.DatabaseTLSStatus)
+		**out = **in
+	}
 	if in.VolumeServices != nil {
 		in, out := &in.VolumeServices, &out.VolumeServices
 		*out = make([]VolumeServiceStatus, len(*in))

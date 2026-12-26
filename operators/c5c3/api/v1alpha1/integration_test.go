@@ -330,6 +330,15 @@ func TestIntegration_CRD_CELOnly_KeystoneDatabaseMove(t *testing.T) {
 			mutate:  func(mv *KeystoneDatabaseMoveSpec) { mv.Source.Port = 65536 },
 			wantSub: "spec.services.keystone.adoption.databaseMove.source.port",
 		},
+		{
+			name:   "source-tls",
+			mutate: func(mv *KeystoneDatabaseMoveSpec) { mv.Source.TLS = databaseTLS("verify-full") },
+		},
+		{
+			name:    "unknown-source-tls-mode",
+			mutate:  func(mv *KeystoneDatabaseMoveSpec) { mv.Source.TLS = databaseTLS("strict") },
+			wantSub: "spec.services.keystone.adoption.databaseMove.source.tls.mode: Unsupported value",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cp := stamp(moving(), "cp", newNamespace(t, ctx, c, "celonly-dbmove-"))
@@ -1200,6 +1209,83 @@ func TestIntegration_CRD_CELOnly_ControlPlaneErrorTracking(t *testing.T) {
 	}
 }
 
+// TestIntegration_CRD_CELOnly_ControlPlaneDatabaseTLS pins that the schema
+// admits a tls block of the shared database with a mode alone and with a mode
+// and the CA bundle, and rejects a reference without a name.
+func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseTLS(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for _, tc := range []struct {
+		name    string
+		tls     *commonv1.DatabaseTLSSpec
+		wantSub string // empty: the object must be admitted
+	}{
+		{name: "mode-only", tls: &commonv1.DatabaseTLSSpec{Mode: "verify-full"}},
+		{name: "mode-and-ca", tls: &commonv1.DatabaseTLSSpec{
+			Mode: "verify-ca", CABundleSecretRef: &commonv1.SecretRefSpec{Name: "db-ca"},
+		}},
+		{
+			name:    "empty-ca-name",
+			tls:     &commonv1.DatabaseTLSSpec{Mode: "require", CABundleSecretRef: &commonv1.SecretRefSpec{}},
+			wantSub: "spec.infrastructure.database.tls.caBundleSecretRef.name",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-db-tls-"))
+			cp.Spec.Infrastructure.Database.TLS = tc.tls
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+		})
+	}
+}
+
+// TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText pins the enum of
+// spec.infrastructure.databaseClearText, its schema default, and the keys of
+// status.databaseTLS.
+func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+
+	for _, tc := range []struct {
+		name    string
+		value   DatabaseClearTextPolicy
+		want    DatabaseClearTextPolicy
+		wantSub string // empty: the object must be admitted
+	}{
+		{name: "absent", want: DatabaseClearTextPolicyWaitForOrders},
+		{name: "wait-for-orders", value: DatabaseClearTextPolicyWaitForOrders, want: DatabaseClearTextPolicyWaitForOrders},
+		{name: "refuse", value: DatabaseClearTextPolicyRefuse, want: DatabaseClearTextPolicyRefuse},
+		{name: "unknown", value: "Never", wantSub: "spec.infrastructure.databaseClearText: Unsupported value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-cleartext-"))
+			cp.Spec.Infrastructure.DatabaseClearText = tc.value
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+			if tc.wantSub == "" {
+				g.Expect(cp.Spec.Infrastructure.DatabaseClearText).To(Equal(tc.want))
+			}
+		})
+	}
+
+	t.Run("two instances of one name in the status", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-dbtls-status-"))
+		g.Expect(c.Create(ctx, cp)).To(Succeed())
+
+		entry := func(ns string) DatabaseInstanceTLSStatus {
+			return DatabaseInstanceTLSStatus{
+				Namespace: ns, Name: "openstack-db", Phase: DatabaseTLSPhaseEnforced, Since: metav1.Now(),
+			}
+		}
+		cp.Status.DatabaseTLS = []DatabaseInstanceTLSStatus{entry("a"), entry("b")}
+		g.Expect(c.Status().Update(ctx, cp)).To(Succeed())
+
+		cp.Status.DatabaseTLS = []DatabaseInstanceTLSStatus{entry("a"), entry("a")}
+		g.Expect(c.Status().Update(ctx, cp)).To(MatchError(ContainSubstring("status.databaseTLS[1]: Duplicate value")))
+	})
+}
+
 // TestIntegration_CRD_CELOnly_ControlPlaneNeutronBGPAndMTU pins the markers the
 // ControlPlane's schema copies from the Neutron bgp and mtu types: the VRF-id
 // defaults 42 and 10, and the id and MTU bounds of the child's schema. Without
@@ -1532,7 +1618,8 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDefaultedBlocks(t *testing.T) {
 			check: func(g Gomega, spec map[string]any) {
 				infra := nested(g, spec, "infrastructure")
 				g.Expect(infra).To(HaveKey("messaging"))
-				g.Expect(infra).To(HaveLen(1))
+				g.Expect(infra).To(HaveKeyWithValue("databaseClearText", "WaitForOrders"))
+				g.Expect(infra).To(HaveLen(2))
 			},
 		},
 		{
@@ -1540,7 +1627,7 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDefaultedBlocks(t *testing.T) {
 			field: "infrastructure",
 			value: map[string]any{},
 			check: func(g Gomega, spec map[string]any) {
-				g.Expect(nested(g, spec, "infrastructure")).To(BeEmpty())
+				g.Expect(nested(g, spec, "infrastructure")).To(Equal(map[string]any{"databaseClearText": "WaitForOrders"}))
 			},
 		},
 		{
