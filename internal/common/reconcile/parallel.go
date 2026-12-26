@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -48,6 +49,10 @@ func MergeCondition(dst *[]metav1.Condition, src []metav1.Condition, conditionTy
 // in status, along with the metadata a member persisted on its copy (see
 // adoptMetadataWrites). On success the shortest non-zero RequeueAfter is
 // returned.
+//
+// A panic in a member calls the functions in utilruntime.PanicHandlers and then
+// ends the process: the recovery of controller-runtime covers the goroutine of
+// the reconcile pass only, not the ones started here.
 func RunParallelGroup[T interface {
 	client.Object
 	DeepCopy() T
@@ -73,6 +78,7 @@ func RunParallelGroup[T interface {
 		outcomes[i].condType = sub.ConditionType
 		outcomes[i].copy = crCopy
 		g.Go(func() error {
+			defer utilruntime.HandleCrashWithContext(gctx)
 			// Route through the instrument function so each parallel member
 			// emits its own duration sample and — on failure — its own error
 			// counter tagged with sub.Name.

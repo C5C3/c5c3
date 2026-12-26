@@ -6,7 +6,10 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
@@ -179,6 +183,45 @@ func TestRunParallelGroup_ErrorCancelsPeers(t *testing.T) {
 	_, err := RunParallelGroup(context.Background(), cr, fakeConditions, noopInstrument, steps)
 
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("boom")))
+}
+
+// A panicking member has to reach the process-wide panic handlers, which is
+// where an error reporter sees it, and still end the process. The panic runs in
+// a second process of this test binary, because nothing can recover it.
+func TestRunParallelGroup_PanicCallsHandlersAndEndsTheProcess(t *testing.T) {
+	const child = "PARALLEL_GROUP_PANIC_CHILD"
+	if os.Getenv(child) != "" {
+		utilruntime.PanicHandlers = append(utilruntime.PanicHandlers, func(_ context.Context, value any) {
+			fmt.Printf("handler saw: %v\n", value)
+		})
+		_, _ = RunParallelGroup(t.Context(), &fakeCR{}, fakeConditions, noopInstrument, []ParallelStep[*fakeCR]{
+			{Name: "ok", ConditionType: "OKReady", Fn: func(context.Context, *fakeCR) (ctrl.Result, error) {
+				return ctrl.Result{}, nil
+			}},
+			{Name: "panics", ConditionType: "PanicsReady", Fn: func(context.Context, *fakeCR) (ctrl.Result, error) {
+				panic("boom in a member")
+			}},
+		})
+		// The group can return in the instant between the deferred calls of the
+		// panicking member and the end of the process. Wait, so that this process
+		// exits with 0 only when the panic did not end it.
+		time.Sleep(10 * time.Second)
+		return
+	}
+
+	g := gomega.NewWithT(t)
+	self, err := os.Executable()
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	cmd := exec.Cmd{
+		Path: self,
+		Args: []string{self, "-test.run=^" + t.Name() + "$"},
+		Env:  append(os.Environ(), child+"=1"),
+	}
+	out, err := cmd.CombinedOutput()
+
+	var exit *exec.ExitError
+	g.Expect(errors.As(err, &exit)).To(gomega.BeTrue(), "the process must end with an error, got %v:\n%s", err, out)
+	g.Expect(string(out)).To(gomega.ContainSubstring("handler saw: boom in a member"))
 }
 
 func TestMergeCondition_CopiesRequestedType(t *testing.T) {
