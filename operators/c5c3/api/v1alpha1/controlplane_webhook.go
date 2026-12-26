@@ -2104,9 +2104,10 @@ func validateNovaDependencies(cp *ControlPlane) field.ErrorList {
 // crosses a cluster boundary, so each rule names an address a compute cluster
 // would otherwise not reach, or reach without transport security:
 //
-//   - The bus must be brownfield with tls. A managed RabbitmqCluster is
-//     provisioned without a TLS listener, and the remote contract carries the
-//     messaging CA bundle as its only trust anchor for the broker. A missing
+//   - The bus must be brownfield with a CA bundle and without tls.mode
+//     disabled, because the remote contract carries that bundle as its only
+//     trust anchor for the broker. A ControlPlane does not hand the address and
+//     the CA of its managed RabbitmqCluster to a compute cluster. A missing
 //     messaging block is left to validateMessagingConsumers.
 //   - Keystone must be published, over https. Every compute cluster
 //     authenticates against the public Keystone URL and sends the nova
@@ -2133,12 +2134,16 @@ func validateNovaRemoteCompute(cp *ControlPlane) field.ErrorList {
 			case m.ClusterRef != nil:
 				allErrs = append(allErrs, field.Forbidden(field.NewPath("spec", "services", "nova", "remoteCompute"),
 					"requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and "+
-						"spec.infrastructure.messaging.tls): a managed RabbitmqCluster is provisioned without a TLS "+
-						"listener, and a compute cluster reaches the bus across a cluster boundary"))
+						"spec.infrastructure.messaging.tls): a ControlPlane does not hand the address and the CA of "+
+						"its managed RabbitmqCluster to a compute cluster"))
 			case m.SecretRef != nil && m.TLS == nil:
 				allErrs = append(allErrs, field.Required(field.NewPath("spec", "infrastructure", "messaging", "tls"),
 					"is required when services.nova.remoteCompute is set: a compute cluster reaches the bus across a "+
 						"cluster boundary and verifies the broker against this CA bundle"))
+			case m.SecretRef != nil && m.TLS.IsDisabled():
+				allErrs = append(allErrs, field.Invalid(field.NewPath("spec", "infrastructure", "messaging", "tls", "mode"),
+					m.TLS.Mode, "must not be disabled when services.nova.remoteCompute is set: a compute cluster "+
+						"reaches the bus across a cluster boundary"))
 			}
 		}
 	}
@@ -2892,6 +2897,13 @@ func defaultDatabaseClearText(infra *InfrastructureSpec) {
 	}
 }
 
+// defaultMessagingClearText is defaultDatabaseClearText for messagingClearText.
+func defaultMessagingClearText(infra *InfrastructureSpec) {
+	if infra.MessagingClearText == "" {
+		infra.MessagingClearText = MessagingClearTextPolicyWaitForOrders
+	}
+}
+
 // defaultCacheLeaves materializes the well-known leaves of a CacheSpec — the
 // oslo.cache backend and, in MANAGED mode only, the clusterRef naming the
 // Memcached CR — with the same brownfield-preserving discipline as
@@ -3101,6 +3113,7 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 				infra.Cache.Backend = DefaultCacheBackend
 			}
 			defaultDatabaseClearText(infra)
+			defaultMessagingClearText(infra)
 			if err := w.defaultDatabaseSizing(ctx, obj); err != nil {
 				return err
 			}
@@ -3129,6 +3142,7 @@ func (w *ControlPlaneWebhook) Default(ctx context.Context, obj *ControlPlane) er
 		}
 		defaultDatabaseLeaves(&obj.Spec.Infrastructure.Database, DefaultDatabaseClusterRefName)
 		defaultDatabaseClearText(obj.Spec.Infrastructure)
+		defaultMessagingClearText(obj.Spec.Infrastructure)
 		defaultCacheLeaves(&obj.Spec.Infrastructure.Cache, DefaultCacheClusterRefName)
 
 		// Messaging is opt-in: the block is never materialized, only its leaves
@@ -3551,6 +3565,15 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 				[]DatabaseClearTextPolicy{DatabaseClearTextPolicyWaitForOrders, DatabaseClearTextPolicyRefuse}))
 		}
 
+		// The same twin for the marker on MessagingClearTextPolicy.
+		switch infra.MessagingClearText {
+		case "", MessagingClearTextPolicyWaitForOrders, MessagingClearTextPolicyRefuse:
+		default:
+			allErrs = append(allErrs, field.NotSupported(specPath.Child("infrastructure", "messagingClearText"),
+				infra.MessagingClearText,
+				[]MessagingClearTextPolicy{MessagingClearTextPolicyWaitForOrders, MessagingClearTextPolicyRefuse}))
+		}
+
 		allErrs = append(allErrs, validateDatabaseReplicas(specPath.Child("infrastructure", "database"), &db)...)
 
 		// cache must use exactly one of clusterRef or servers — the shared
@@ -3575,21 +3598,6 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 			if m.SecretRef != nil && m.SecretRef.Name == "" {
 				allErrs = append(allErrs, field.Required(mPath.Child("secretRef", "name"),
 					"must be set when messaging is brownfield (secretRef)"))
-			}
-			if m.TLS != nil {
-				// tls carries CLIENT trust only, and ensureRabbitMQ projects the replica
-				// count and the sizing but no listener — a managed broker therefore
-				// comes up on the RabbitMQ Cluster Operator's default, plaintext
-				// listener.
-				// Admitting tls beside a clusterRef would promise an encrypted
-				// connection nothing provisions, and the mismatch would only surface
-				// when the first consumer renders ssl = true against a broker that
-				// never had a TLS listener.
-				if m.ClusterRef != nil {
-					allErrs = append(allErrs, field.Invalid(mPath.Child("tls"), *m.TLS,
-						"messaging.tls configures client trust only; a managed RabbitmqCluster is "+
-							"provisioned without a TLS listener, so tls is supported in brownfield mode only"))
-				}
 			}
 		}
 	}
