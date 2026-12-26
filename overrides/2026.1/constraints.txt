@@ -28,3 +28,10 @@ lhafile===0.4.1
 # nix/lib/sentry/cobaltcore_sentry.py passes to its init (data_collection, for
 # one) have names that only the 3.x releases know.
 sentry-sdk===3.1.0
+
+# oslo.messaging 17.3.1 brought [oslo_messaging_rabbit]
+# ssl_enforce_hostname_verification to the 2026.1 series. The Cinder, Neutron and
+# Nova operators set it, so that the consumers verify the host name of the message
+# broker as those of 2026.2 do by default. upper-constraints.txt pins 17.3.0, which
+# does not know the option. 17.3.2 is what upstream stable/2026.1 constrains.
+oslo.messaging===17.3.2

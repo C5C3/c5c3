@@ -182,7 +182,6 @@ constraint-dependencies = [
     "pyudev==0.24.4",
     "eventlet==0.40.4",
     "openstack-doc-tools==4.0.1",
-    "oslo.messaging==17.3.0",
     "jira==3.10.5",
     "PyJWT==2.11.0",
     "typing_extensions==4.15.0",
@@ -593,6 +592,7 @@ constraint-dependencies = [
     "scikit-learn==1.7.2",
     "lhafile==0.4.1",
     "sentry-sdk==3.1.0",
+    "oslo.messaging==17.3.2",
 ]
 
 [tool.uv.sources]

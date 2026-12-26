@@ -97,9 +97,10 @@ filters name. They name `tests/lib/pymemcache.sh` as well, the pymemcache checks
 the keystone and nova verify scripts source, which the `svc_keystone` and `svc_nova`
 filters name, and `tests/lib/castellan.sh`, the castellan session bound check the nova,
 nova-compute and cinder verify scripts source, which the `svc_nova` and `svc_cinder`
-filters name. They name `tests/lib/policy_enforcer.sh`, the policy enforcer check the
-cinder, neutron and nova verify scripts source, which the `svc_cinder`, `svc_neutron`
-and `svc_nova` filters name. They name
+filters name. They name `tests/lib/policy_enforcer.sh`, the policy enforcer check, and
+`tests/lib/oslo_messaging.sh`, the check of the oslo.messaging version and its host name
+option. The cinder, neutron and nova verify scripts source both, and the `svc_cinder`,
+`svc_neutron` and `svc_nova` filters name both. They name
 `tests/lib/uwsgi.sh`, and so does the `base` filter: the
 uWSGI import and graceful-shutdown checks that the verify scripts of keystone,
 glance, placement, barbican, neutron, cinder, nova and horizon source. Both lists and

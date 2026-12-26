@@ -26,6 +26,8 @@ source "$SCRIPT_DIR/../lib/glitchtip.sh"
 source "$SCRIPT_DIR/../lib/castellan.sh"
 # shellcheck source=tests/lib/ceph_bindings.sh
 source "$SCRIPT_DIR/../lib/ceph_bindings.sh"
+# shellcheck source=tests/lib/oslo_messaging.sh
+source "$SCRIPT_DIR/../lib/oslo_messaging.sh"
 # shellcheck source=tests/lib/policy_enforcer.sh
 source "$SCRIPT_DIR/../lib/policy_enforcer.sh"
 # shellcheck source=tests/lib/uwsgi.sh
@@ -1036,6 +1038,13 @@ test_error_tracking() {
     --job "OS_DATABASE__CONNECTION=sqlite:////nonexistent/x.db cinder-manage db sync"
 }
 
+# --- Test 20: oslo.messaging can verify the host name of the broker ---
+test_rabbit_hostname_verification_option() {
+  echo "Test: oslo.messaging has the option that verifies the host name of the broker"
+  # The cinder-operator renders the option on 2026.1 for a bus with TLS.
+  assert_rabbit_hostname_verification_option
+}
+
 # --- Run all tests ---
 echo "=== cinder container verification tests ==="
 echo "Image: $IMAGE"
@@ -1089,6 +1098,8 @@ echo ""
 test_policy_enforcer_published_patch_applied
 echo ""
 test_error_tracking
+echo ""
+test_rabbit_hostname_verification_option
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

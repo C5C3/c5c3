@@ -253,7 +253,7 @@ constraints = [
     { name = "oslo-i18n", specifier = "==6.7.2" },
     { name = "oslo-limit", specifier = "==2.10.0" },
     { name = "oslo-log", specifier = "==8.1.0" },
-    { name = "oslo-messaging", specifier = "==17.3.0" },
+    { name = "oslo-messaging", specifier = "==17.3.2" },
     { name = "oslo-metrics", specifier = "==0.15.1" },
     { name = "oslo-middleware", specifier = "==8.0.0" },
     { name = "oslo-policy", specifier = "==5.0.0" },
