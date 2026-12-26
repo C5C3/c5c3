@@ -12,11 +12,10 @@
 #
 # Claim, phase by phase:
 #   expand    Once the expand Job's pod runs, upgradePhase stays Expanding and
-#             the Job does not succeed for 90 s (EXPAND-HELD-OK). One attempt
-#             against an unreachable database takes about three and a half
-#             minutes, the oslo.db connect-retry span, so the attempt that
-#             waits connects once the policy goes, and the Job's four retries
-#             are the margin.
+#             the Job does not succeed for 90 s (EXPAND-HELD-OK). The pod
+#             repeats its connect every 20 s without a limit (the operator's
+#             max_retries = -1), so the pod that waited connects once the
+#             policy goes.
 #   contract  The same for the contract Job, after Migrating and RollingUpdate
 #             ran with no fault (CONTRACT-HELD-OK).
 #   settle    The upgrade finishes once: upgradePhase empty, installedRelease
