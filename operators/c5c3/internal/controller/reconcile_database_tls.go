@@ -340,7 +340,7 @@ func (s *instanceTLSStep) advance(ctx context.Context) (databaseTLSReport, error
 	}
 
 	s.now = orderClockNow(s.r.Now)
-	s.issuer = databaseIssuerRef(s.cp)
+	s.issuer = controlPlaneIssuerRef(s.cp)
 	s.tls = ptr.Deref(s.mariadb.Spec.TLS, mariadbv1alpha1.TLS{})
 	switch {
 	case cutover:
@@ -646,9 +646,9 @@ func databaseTLSDisabled(db *commonv1.DatabaseSpec) bool {
 	return db.TLS != nil && db.TLS.Mode == commonv1.DisabledDatabaseTLSMode
 }
 
-// databaseIssuerRef is the issuer of the ControlPlane in the form a MariaDB names
-// it. An Issuer of that name exists in the namespace of every instance.
-func databaseIssuerRef(cp *c5c3v1alpha1.ControlPlane) cmmeta.IssuerReference {
+// controlPlaneIssuerRef is the issuer of the ControlPlane in the form a MariaDB and a
+// Certificate name it. An Issuer of that name exists in the namespace of every instance.
+func controlPlaneIssuerRef(cp *c5c3v1alpha1.ControlPlane) cmmeta.IssuerReference {
 	ref := cmmeta.IssuerReference{Group: certificateGVK.Group}
 	if ca := cp.Status.CertificateAuthority; ca != nil && ca.IssuerRef != nil {
 		ref.Kind, ref.Name = ca.IssuerRef.Kind, ca.IssuerRef.Name
@@ -724,7 +724,7 @@ func ownedMariaDBTLS(
 		ServerCASecretRef: &mariadbv1alpha1.LocalObjectReference{Name: trust},
 		ClientCASecretRef: &mariadbv1alpha1.LocalObjectReference{Name: trust},
 	}
-	requestDatabaseCertificates(instance, databaseIssuerRef(cp), tls)
+	requestDatabaseCertificates(instance, controlPlaneIssuerRef(cp), tls)
 	if galera {
 		tls.GaleraSSTEnabled = ptr.To(true)
 	}
