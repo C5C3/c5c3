@@ -24,7 +24,7 @@ workload suites use suite-specific Keystone CRs. Chainsaw runs up to 4 suites co
 by default; suites that need exclusive cluster resources disable concurrency.
 
 `tests/e2e/keystone/` holds **62 suites**. The [Test Suite Inventory](#test-suite-inventory)
-also includes the three operator-level suites under `tests/e2e/keystone-operator/`.
+also includes the four operator-level suites under `tests/e2e/keystone-operator/`.
 The [Test Suite Details](#test-suite-details) sections walk through a representative
 subset step by step.
 
@@ -32,8 +32,10 @@ Most suites run in the `openstack` namespace; `pod-security-restricted` creates
 its own `keystone-pss-restricted-test` namespace, and `multi-namespace` creates
 `keystone-mns-a`, `keystone-mns-b` and `keystone-mns-c`. The `metrics` and
 `prometheus-stack` suites exercise the keystone-operator Helm deployment in
-`keystone-system`. The three suites under `tests/e2e/keystone-operator/` check
-operator process environment, leader election, and egress NetworkPolicy.
+`keystone-system`. The four suites under `tests/e2e/keystone-operator/` check
+operator process environment, leader election, egress NetworkPolicy, and the
+error events of the operator. The last one, `keystone-operator/error-tracking`,
+runs in its own namespace `operator-error-tracking`.
 The operator-level suite `namespace-scoped-rbac` installs a namespace-scoped
 release and a standalone webhook release of the chart into `openstack`. The
 operator-level suite `keystone-operator/leader-election` deletes the operator's
@@ -138,6 +140,7 @@ Deployment rollout, bootstrap Job).
 | [db-expand-failure](#db-expand-failure) | `keystone-db-expand-failure` | A 2026.1 → 2026.2 upgrade whose expand Job is OOM-killed until `BackoffLimitExceeded`: `DatabaseReady=False/ExpandFailed` naming the failed Job while `upgradePhase` stays `Expanding`, a Warning `ExpandFailed` event, the `keystone_operator_db_sync_total{result="failed"}` sample, and the Deployment still on 2026.1 |
 | env-key-material | — (operator-level) | The keystone-operator pod in `keystone-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container on the `keystone:2026.1` image by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no variable named like key material and no value such as a PEM block; a finding names the variable, never its value |
 | [error-tracking](#error-tracking) | `keystone-error-tracking` | `spec.errorTracking` against a GlitchTip of the suite: `WaitingForErrorTrackingDSN` until the DSN Secret exists, then Ready; an error of an API pod is stored with the environment of the CR, one of an ignored logger is not, and the exception that ends a trust-flush Job is |
+| [error-tracking (operator-level)](#error-tracking-operator-level) | `keystone-reported` | A second, namespace-scoped keystone-operator release with `errorTracking` and `reportAfter: 60s` against a GlitchTip of the suite: a failure that ends before that leaves no event, one that lasts leaves a single event with the environment, the release and the resource |
 | gateway-quick-start | `keystone-gateway-qs` | Envoy Gateway quick-start wiring: GatewayClass/Gateway Programmed, HTTPRoute attached, endpoint reachable |
 | gateway-quick-start-smoke | `keystone-smoke` | `curl https://keystone.127-0-0-1.nip.io/v3` returns HTTP 200 with a Keystone v3 JSON body |
 | httproute | `keystone-httproute` | `spec.gateway` lifecycle: HTTPRoute created, updated, and removed with the spec block |
@@ -1309,6 +1312,52 @@ namespace, the GlitchTip log and the events.
 
 ---
 
+### error-tracking (operator-level)
+
+**File:** `tests/e2e/keystone-operator/error-tracking/chainsaw-test.yaml`
+
+**Purpose:** Proves that an error the keystone-operator itself keeps returning
+reaches the backend that the `errorTracking` value of its chart names, and that a
+short one does not, as [Error events](../operator-contracts.md#error-events)
+describes.
+
+**Steps:**
+
+| # | Step Name | Type | Details |
+| --- | --- | --- | --- |
+| 1 | `namespace` | `apply` + `script` (2m) + `assert` (5m) | `00-namespace.yaml` creates `operator-error-tracking`. The script runs `setup-eso-tenant.sh`, creates the Secrets `keystone-db` and `keystone-admin` with random values, and applies the GlitchTip of `keystone/error-tracking` in this namespace. The SecretStore is Ready and GlitchTip has one available replica |
+| 2 | `dsn-secret` | `script` (60s) | Creates the Secret `error-tracking` from the `DSN: ` line of the GlitchTip log |
+| 3 | `install-operator` | `script` (120s, 60s) | Installs the release `keystone-operator-reporting` with `01-install-operator.yaml`. Its log holds `error tracking enabled` |
+| 4 | `keystone` | `apply` | `02-keystone-cr.yaml`, Keystone CR `keystone-reported`, whose `database.clusterRef` names no existing MariaDB |
+| 5 | `error-events` | `script` (10m) | Waits until a pass of the second release reaches the `Database` step. Takes `get` and `patch` on the Fernet CronJob from the Role of the release, waits for a failed pass, gives both back and waits for a pass without an error: GlitchTip has no event. Takes them again, waits up to 180s for an event and then for one more failed pass: GlitchTip has one event. Its title contains `ensuring fernet rotation cronjob`, and it has the environment `e2e-operator`, the release `keystone-operator@dev` and the tags `controller=Keystone`, `namespace` and `name` |
+
+**Fixtures:** `00-namespace.yaml`, `01-install-operator.yaml`, `02-keystone-cr.yaml`
+
+**Cleanup:** Chainsaw deletes the CR, uninstalls the release and deletes the
+namespace, in this order and also after a failed step. The Secrets, the tenant
+store and GlitchTip go with the namespace.
+
+**Catch blocks:** Every step prints the time and the title of all events in
+GlitchTip, the log of the second release, its rule for CronJobs, the CR status, the
+pods, the GlitchTip log and the Kubernetes events.
+
+**Design notes:**
+
+- The operator in `keystone-system` reconciles this CR as well, with its own
+  ClusterRole and without error tracking. The status of the CR does not tell the
+  two apart, so step 5 reads the counters of the second release through the API
+  server's pod proxy.
+- Without a MariaDB, every pass of a healthy operator ends at the `Database` step
+  with a requeue after 30 seconds and no error, and no Keystone pod starts.
+- Both verbs have to go. `EnsureCronJob` reads the CronJob and applies it only when
+  it differs. With `get` alone it finds no difference and returns no error.
+- The Role keeps both verbs on the CronJob `keystone-reported-credential-rotate`,
+  so the pass fails at one step only and every failed pass returns the same error.
+- After the event the step counts all events, whatever their title. An event of the
+  short failure that arrives late fails the suite there.
+
+---
+
 ### rapid-spec-changes
 
 **File:** `tests/e2e/keystone/rapid-spec-changes/chainsaw-test.yaml`
@@ -1720,6 +1769,11 @@ tests/e2e/keystone/
 tests/e2e/keystone-operator/
 ├── env-key-material/
 │   └── chainsaw-test.yaml              Operator process environment check
+├── error-tracking/
+│   ├── chainsaw-test.yaml              Error events of the operator
+│   ├── 00-namespace.yaml               Namespace operator-error-tracking
+│   ├── 01-install-operator.yaml        Operator chart values
+│   └── 02-keystone-cr.yaml             Keystone CR without a MariaDB
 ├── leader-election/
 │   ├── chainsaw-test.yaml              Lease deletion and re-election
 │   ├── 00-keystone-cr.yaml             Keystone CR

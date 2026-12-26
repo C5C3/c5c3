@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Helm values for the second keystone-operator release of the error-tracking
+# E2E test. The install step passes image.repository, which depends on the
+# registry of the CI run.
+#
+# rbac.namespaceScoped=true gives the release a Role of its own, which the test
+# edits to make one step of the reconciler fail. It needs webhook.enabled=false.
+# The admission webhooks of the primary release admit the Keystone CR.
+#
+# replicas=1, because the test reads the metrics of one pod, and with two only
+# the leader counts passes.
+#
+# The step "dsn-secret" creates the Secret error-tracking before the install.
+image:
+  tag: dev
+  pullPolicy: Never
+replicas: 1
+controller:
+  defaultImagePullPolicy: IfNotPresent
+rbac:
+  namespaceScoped: true
+webhook:
+  enabled: false
+errorTracking:
+  dsnSecretRef:
+    name: error-tracking
+  environment: e2e-operator
+  reportAfter: 60s
