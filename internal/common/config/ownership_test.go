@@ -10,6 +10,7 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/record"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
@@ -138,6 +139,57 @@ func TestFindOwnedSettingOverrides(t *testing.T) {
 			g.Expect(FindOwnedSettingOverrides(tt.settingNames, registry)).To(Equal(tt.want))
 		})
 	}
+}
+
+func TestCarriedOver(t *testing.T) {
+	stored := map[string]map[string]string{"oslo_messaging_rabbit": {"ssl": "false"}}
+	cases := []struct {
+		name                string
+		carried             map[string]map[string]string
+		section, key, value string
+		want                bool
+	}{
+		{"same value", stored, "oslo_messaging_rabbit", "ssl", "false", true},
+		{"changed value", stored, "oslo_messaging_rabbit", "ssl", "true", false},
+		{"key the object never held", stored, "oslo_messaging_rabbit", "ssl_ca_file", "", false},
+		{"section the object never held", stored, "database", "ssl", "false", false},
+		{"nothing stored, as on create", nil, "oslo_messaging_rabbit", "ssl", "false", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(CarriedOver(tc.carried, tc.section, tc.key, tc.value)).To(Equal(tc.want))
+		})
+	}
+}
+
+func TestCarriedRejectedKeyWarnings(t *testing.T) {
+	registry := []OwnedKey{
+		{Section: "oslo_messaging_rabbit", Key: "ssl", OwnedBy: "spec.messaging.tls", Rejected: true},
+		{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", OwnedBy: "spec.messaging.tls", Rejected: true},
+		{Section: "DEFAULT", Key: "debug", OwnedBy: "spec.logging.debug"},
+	}
+	stored := map[string]map[string]string{
+		"oslo_messaging_rabbit": {"ssl": "false", "ssl_ca_file": "/old"},
+		"DEFAULT":               {"debug": "true"},
+	}
+	specPath := field.NewPath("spec")
+
+	t.Run("a carried Rejected key is reported, a changed one and a reported key are not", func(t *testing.T) {
+		g := NewWithT(t)
+		warnings := CarriedRejectedKeyWarnings(specPath, map[string]map[string]string{
+			"oslo_messaging_rabbit": {"ssl": "false", "ssl_ca_file": "/new"},
+			"DEFAULT":               {"debug": "true"},
+		}, stored, registry)
+		g.Expect(warnings).To(HaveLen(1))
+		g.Expect(warnings[0]).To(HavePrefix("spec.extraConfig[oslo_messaging_rabbit][ssl]: ssl is managed via spec.messaging.tls"))
+	})
+
+	t.Run("nothing to report", func(t *testing.T) {
+		g := NewWithT(t)
+		g.Expect(CarriedRejectedKeyWarnings(specPath, nil, stored, registry)).To(BeEmpty())
+		g.Expect(CarriedRejectedKeyWarnings(specPath, stored, nil, registry)).To(BeEmpty())
+	})
 }
 
 func TestOwnedSections(t *testing.T) {

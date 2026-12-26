@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/record"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
@@ -96,6 +97,37 @@ func FindOwnedSettingOverrides(settingNames []string, registry []OwnedKey) []Own
 	}
 	sortOwnedKeys(matched)
 	return matched
+}
+
+// CarriedOver reports whether carried, the extraConfig of the stored object, already
+// holds section/key with this same value. The webhooks admit such a value on an
+// update although the key is Rejected.
+func CarriedOver(carried map[string]map[string]string, section, key, value string) bool {
+	stored, ok := carried[section][key]
+	return ok && stored == value
+}
+
+// CarriedRejectedKeyWarnings returns one admission warning for every Rejected key of
+// registry that extraConfig holds with the value carried already had. A key becomes
+// Rejected when an operator starts to own it, and refusing it on every update would
+// leave an object admitted with it no update to remove it through. The warning keeps
+// the override visible to whoever applies the object. specPath is the path of the
+// spec that holds the extraConfig field.
+func CarriedRejectedKeyWarnings(
+	specPath *field.Path, extraConfig, carried map[string]map[string]string, registry []OwnedKey,
+) []string {
+	var warnings []string
+	for _, e := range registry {
+		value, ok := extraConfig[e.Section][e.Key]
+		if !e.Rejected || !ok || !CarriedOver(carried, e.Section, e.Key, value) {
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("%s: %s is managed via %s and is no longer accepted in "+
+			"extraConfig; the value this object was admitted with is kept so the object stays updatable, but "+
+			"a new or changed value is rejected, so move it to %s and remove the override",
+			specPath.Child("extraConfig").Key(e.Section).Key(e.Key), e.Key, e.OwnedBy, e.OwnedBy))
+	}
+	return warnings
 }
 
 // OwnedSections returns the set of non-empty Section values present in the

@@ -93,7 +93,7 @@ func ExtraConfigShape(
 		if !e.Rejected || !ok {
 			continue
 		}
-		if stored, held := carried[e.Section][e.Key]; held && stored == value {
+		if config.CarriedOver(carried, e.Section, e.Key, value) {
 			continue
 		}
 		msg := fmt.Sprintf("%s is managed via %s and must not be set in extraConfig", e.Key, e.OwnedBy)
