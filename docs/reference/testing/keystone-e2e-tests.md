@@ -119,7 +119,7 @@ Deployment rollout, bootstrap Job).
 | [config-pruning](#config-pruning) | `keystone-pruning` | Immutable ConfigMap pruning — stale ConfigMaps removed after multiple config changes, retain+1 cap, Ready=True preserved |
 | [events](#events) | `keystone-events` | Kubernetes event emission for BootstrapComplete, DatabaseSynced, FernetKeysGenerated, CredentialKeysGenerated |
 | [graceful-shutdown](#graceful-shutdown) | `keystone-graceful-shutdown` | Deployment configured with `terminationGracePeriodSeconds=30`, preStop sleep hook, startup probe; an in-flight slow token request answers 401 across SIGTERM and uWSGI exits with `goodbye to uWSGI.` |
-| [cache-ring](#cache-ring) | `keystone-cache-ring` | Three Keystone API pods on a three-pod Memcached: `memcache_servers` lists the per-pod `status.serverList` entries in index order, a revoked token answers 404 on 24 of 24 validations at once and 20 s later, a cache pod restart rolls nothing, and a scale-down to two cache pods mounts the two-entry list within 120 s |
+| [cache-ring](#cache-ring) | `keystone-cache-ring` | Three Keystone API pods on a three-pod Memcached: `memcache_servers` lists the per-pod `status.serverList` entries in index order, a revoked token answers 404 on 24 of 24 validations at once and 20 s later, a cache pod restart rolls nothing, services deleted during a cache pod restart answer 404 on every API pod 65 s after the last delete, and a scale-down to two cache pods mounts the two-entry list within 120 s |
 | [healthcheck](#healthcheck) | `keystone-healthcheck` | Post-Deployment HTTP health check gates `KeystoneAPIReady=True` with reason `APIHealthy` before aggregate `Ready` flips |
 | [policy-validation](#policy-validation) | `keystone-policy-validation` | `PolicyValidReady` gates the Deployment; validation Job lifecycle on `policyOverrides` add/remove |
 | [priority-class](#priority-class) | `keystone-pc` | `spec.deployment.priorityClassName` propagation: unset → empty, set → applied to the Deployment, the db-sync Job and the fernet-rotate CronJob, `spec.jobs.priorityClassName: ""` → removed from the Jobs only, patched empty → removed |
@@ -749,11 +749,12 @@ finishes it before it exits
 **File:** `tests/e2e/keystone/cache-ring/chainsaw-test.yaml`
 
 **Purpose:** Proves that Keystone renders the per-pod server list of its
-Memcached and that a token revocation then reaches every Keystone process
-([CacheSpec](../keystone/keystone-crd.md#cachespec)). With one Service name in
+Memcached, that a token revocation then reaches every Keystone process, and
+that a deleted service does not come back from the cache when a cache pod
+restarts ([CacheSpec](../keystone/keystone-crd.md#cachespec)). With one Service name in
 `memcache_servers`, each process spreads its connections over the cache pods,
 and a revoke invalidates the entry on one of them only. Every request of steps
-3 to 6 runs inside a Keystone API pod; the admin password crosses into the pod
+3 to 7 runs inside a Keystone API pod; the admin password crosses into the pod
 over stdin, and the tokens never leave it.
 
 **Steps:**
@@ -765,7 +766,8 @@ over stdin, and the tokens never leave it.
 | 3 | keystone.conf renders the three entries | `script` (30s) | Reads the ConfigMap the Deployment mounts as volume `config`; `memcache_servers` must equal the three entries, comma-joined in index order |
 | 4 | A revoked token fails on every Keystone process | `script` (3m) | A Python program in one API pod issues the admin token A and the token T, then sends `GET /v3/auth/tokens` with A and T eight times to each API pod IP on port 5000 (24 times `200`). `DELETE /v3/auth/tokens` must answer `204`; the 24 validations then answer `404` at once and again after 20 s |
 | 5 | A cache pod restart keeps the config | `script` (4m) | Records the mounted ConfigMap name and the Deployment generation, deletes pod `keystone-cache-ring-memcached-1`, waits until a pod of that name with a new UID is back, the Memcached is `Ready` and three cache pods are `Ready`, waits 30 s, and requires both values unchanged |
-| 6 | A scale-down mounts the shorter list | `script` (3m) + `assert` (5m) | Patches the Memcached to `replicas: 2`; within 120 s the mounted ConfigMap must render the entries of index 0 and 1, and the Keystone must report `Ready=True` |
+| 6 | A service deleted during a cache pod restart stays deleted | `script` (5m) | A Python program in one API pod runs for 90 s. About once a second it creates a service through one API pod (`201`), reads it twice through each pod (`200`), deletes it through another pod (`204`) and reads it four times through each pod (`200` or `404`). After 10 s the step deletes pod `keystone-cache-ring-memcached-2` and waits as in step 5. 65 s after the last delete the program reads every deleted service twice through each pod, and each read must answer `404` |
+| 7 | A scale-down mounts the shorter list | `script` (3m) + `assert` (5m) | Patches the Memcached to `replicas: 2`; within 120 s the mounted ConfigMap must render the entries of index 0 and 1, and the Keystone must report `Ready=True` |
 
 **Fixtures:** `00-memcached.yaml`, `01-keystone-cr.yaml`.
 
@@ -782,7 +784,15 @@ over stdin, and the tokens never leave it.
 - Step 5 holds the consumer side of the list contract: memcached-operator
   keeps a restarted pod's entry, so a cache pod restart must not roll the
   API pods.
-- Step 6 verifies the re-render and `Ready=True`. The health re-probe requeues a
+- Step 6 waits 65 s because the operator renders a `cache_time` of 60 s in
+  `[catalog]`. It prints how many reads right after a delete answered `200` and
+  accepts any number: a Keystone thread can resolve the old address of
+  the restarted cache pod for as long as the cluster DNS caches it. A cache pod
+  restart on kind takes seconds, too short for the Keystone threads to disagree
+  about the servers, so the step also passes on an image without the patches of
+  #2118. `test_region_id_patch_applied` in
+  `tests/container-images/verify_keystone.sh` tests those.
+- Step 7 verifies the re-render and `Ready=True`. The health re-probe requeues a
   Ready Keystone every 30 s and reads the list on each pass, so the 120 s bound
   holds without the watch. The keystone-operator's multicluster envtest
   (`TestIntegration_Multicluster_KeystoneTargetCluster`) verifies the watch with
@@ -1474,7 +1484,7 @@ tests/e2e/keystone/
 │   ├── 00-brownfield-db-setup.yaml     External database setup
 │   └── 00-keystone-cr.yaml             Keystone CR with database.host
 ├── cache-ring/
-│   ├── chainsaw-test.yaml              Token revocation across a three-pod cache
+│   ├── chainsaw-test.yaml              Revocations and deletes across a three-pod cache
 │   ├── 00-memcached.yaml               Memcached with three replicas
 │   └── 01-keystone-cr.yaml             Keystone CR with three API replicas
 ├── concurrent-cr-conflicts/

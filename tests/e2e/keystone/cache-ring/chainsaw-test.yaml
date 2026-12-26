@@ -13,6 +13,9 @@
 #     invalidated;
 #   - a cache pod restart leaves the mounted config ConfigMap and the
 #     Deployment generation alone, so the list does not follow readiness;
+#   - services deleted while a cache pod restarts answer 404 on every API pod
+#     65 s after the last delete, five seconds past the cache_time the
+#     operator renders for [catalog] (issue #2118);
 #   - a scale-down to two cache pods mounts a two-entry list within 120 s,
 #     and Keystone reports Ready=True again.
 # Every request runs inside a Keystone API pod. The admin password crosses
@@ -248,7 +251,152 @@ spec:
           fi
           echo "OK: ConfigMap $CM_AFTER and generation $GEN_AFTER are unchanged"
     catch: *dump
-  # ── Step 6: A scale-down mounts the shorter list ───────────────────────
+  # ── Step 6: A service deleted during a cache pod restart stays deleted ──
+  # The program runs in one API pod and sends every request to the pod IPs on
+  # port 5000. For 90 s it creates a service through one pod, reads it through
+  # all three, deletes it through another pod and reads it again. The cache
+  # pod is deleted 10 s after the start, so the deletes meet a server that is
+  # gone, on its way back and back. 65 s after the last delete no pod may
+  # answer a read of a deleted service from the cache. The reads before a delete
+  # must answer 200, since they put the service into the cache. The step prints
+  # the 200 answers right after a delete and accepts them: a Keystone thread
+  # can resolve the old address of the restarted pod for as long as the cluster
+  # DNS caches it, and its delete then misses that pod. The restart takes
+  # seconds on kind, too short for the threads to disagree about the servers,
+  # so the step passes without the patches of #2118 as well.
+  # test_region_id_patch_applied in tests/container-images/verify_keystone.sh
+  # tests those.
+  - name: keystone-cache-ring-deleted-service-stays-deleted
+    try:
+    - script:
+        timeout: 5m
+        shell: bash
+        content: |
+          set -euo pipefail
+          ADMIN_PASS=$(kubectl get secret keystone-admin -n openstack \
+            -o jsonpath='{.data.password}' | base64 -d)
+          if [ -z "$ADMIN_PASS" ]; then
+            echo "FAIL: keystone-admin Secret has empty or missing password field"
+            exit 1
+          fi
+          PODS=$(kubectl get pods -n openstack \
+            -l app.kubernetes.io/name=keystone,app.kubernetes.io/instance=keystone-cache-ring,app.kubernetes.io/component=api \
+            -o json \
+            | jq -r '.items[] | select(.metadata.deletionTimestamp == null)
+                | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))
+                | "\(.metadata.name) \(.status.podIP)"')
+          if [ "$(wc -l <<<"$PODS")" -ne 3 ]; then
+            echo "FAIL: want three Ready API pods, have:"
+            echo "${PODS:-<none>}"
+            exit 1
+          fi
+          POD=$(head -n1 <<<"$PODS" | cut -d' ' -f1)
+          read -r -a IPS <<<"$(cut -d' ' -f2 <<<"$PODS" | tr '\n' ' ')"
+          echo "Requests from $POD to ${IPS[*]}"
+          PROG=$(cat <<'PY'
+          import json, sys, time, urllib.error, urllib.request
+
+          password = sys.stdin.read()
+          ips = sys.argv[1:]
+          result = {"create": {}, "before": {}, "delete": {}, "after": {}, "late": {}}
+
+          def call(method, url, headers, body=None):
+              data = None if body is None else json.dumps(body).encode()
+              req = urllib.request.Request(url, data=data, method=method,
+                                           headers={"Content-Type": "application/json", **headers})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return r.status, r.headers, r.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.headers, e.read()
+              except OSError as e:
+                  return repr(e), {}, b""
+
+          def count(kind, status):
+              result[kind][str(status)] = result[kind].get(str(status), 0) + 1
+              return status
+
+          status, headers, _ = call("POST", "http://localhost:5000/v3/auth/tokens", {}, {"auth": {
+              "identity": {"methods": ["password"], "password": {"user": {
+                  "name": "admin", "domain": {"id": "default"}, "password": password}}},
+              "scope": {"project": {"name": "admin", "domain": {"id": "default"}}}}})
+          if status != 201:
+              sys.exit("issuing a token answered %s" % status)
+          auth = {"X-Auth-Token": headers["X-Subject-Token"]}
+
+          def url(ip, service=""):
+              return "http://%s:5000/v3/services%s" % (ip, service and "/" + service)
+
+          def read_everywhere(kind, service, times):
+              for ip in ips:
+                  for _ in range(times):
+                      count(kind, call("GET", url(ip, service), auth)[0])
+
+          deleted = []
+          start = time.monotonic()
+          while time.monotonic() < start + 90:
+              i, started = len(deleted), time.monotonic()
+              status, _, body = call("POST", url(ips[i % len(ips)]), auth, {"service": {
+                  "name": "cache-ring-%d" % i, "type": "cache-ring"}})
+              if count("create", status) != 201:
+                  break
+              service = json.loads(body)["service"]["id"]
+              read_everywhere("before", service, 2)
+              count("delete", call("DELETE", url(ips[(i + 1) % len(ips)], service), auth)[0])
+              deleted.append(service)
+              read_everywhere("after", service, 4)
+              time.sleep(max(0, started + 1 - time.monotonic()))
+          time.sleep(65)
+          for service in deleted:
+              read_everywhere("late", service, 2)
+          print(json.dumps(result, sort_keys=True))
+          PY
+          )
+          OUT=$(mktemp)
+          printf '%s' "$ADMIN_PASS" \
+            | kubectl exec -i -n openstack "$POD" -c keystone -- python3 -c "$PROG" "${IPS[@]}" >"$OUT" &
+          PROGRAM=$!
+          trap 'kill "$PROGRAM" 2>/dev/null || true; rm -f "$OUT"' EXIT
+          sleep 10
+          UID_BEFORE=$(kubectl get pod keystone-cache-ring-memcached-2 -n openstack -o jsonpath='{.metadata.uid}')
+          kubectl delete pod keystone-cache-ring-memcached-2 -n openstack --wait=false
+          DEADLINE=$((SECONDS + 150))
+          while :; do
+            UID_NOW=$(kubectl get pod keystone-cache-ring-memcached-2 -n openstack \
+              -o jsonpath='{.metadata.uid}' 2>/dev/null || true)
+            MC_READY=$(kubectl get memcached keystone-cache-ring-memcached -n openstack \
+              -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+            PODS_READY=$(kubectl get pods -n openstack \
+              -l app.kubernetes.io/name=memcached,app.kubernetes.io/instance=keystone-cache-ring-memcached \
+              -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' \
+              | grep -c '^True$' || true)
+            if [ -n "$UID_NOW" ] && [ "$UID_NOW" != "$UID_BEFORE" ] && [ "$MC_READY" = "True" ] \
+                && [ "$PODS_READY" -eq 3 ]; then
+              break
+            fi
+            if [ "$SECONDS" -ge "$DEADLINE" ]; then
+              echo "FAIL: the cache pod did not come back Ready within 150 s (uid ${UID_NOW:-<none>}, Memcached Ready ${MC_READY:-<none>})"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "Cache pod keystone-cache-ring-memcached-2 is back as $UID_NOW"
+          if ! wait "$PROGRAM"; then
+            echo "FAIL: the program did not finish"
+            exit 1
+          fi
+          RESULT=$(cat "$OUT")
+          echo "Result: $RESULT"
+          echo "Reads right after a delete that answered 200: $(jq '.after["200"] // 0' <<<"$RESULT")"
+          if ! jq -e '(.create | keys) == ["201"] and (.before | keys) == ["200"]
+              and (.delete | keys) == ["204"] and (.after | keys) - ["200", "404"] == []
+              and (.late | keys) == ["404"]' <<<"$RESULT" >/dev/null; then
+            echo "FAIL: want 201 for every create, 200 for every read before a delete, 204 for every delete, 200 or 404 for every read right after it, and 404 for every read 65 s after the last delete"
+            exit 1
+          fi
+          echo "OK: every deleted service answers 404 on every API pod"
+    catch: *dump
+  # ── Step 7: A scale-down mounts the shorter list ───────────────────────
   # The step proves the re-render and Ready=True, not the Memcached watch: the
   # health re-probe requeues a Ready Keystone every 30 s and every pass reads
   # the list, so the 120 s bound holds without the watch. The keystone-operator
