@@ -36,6 +36,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
@@ -870,5 +871,5 @@ func (r *CinderReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcontro
 		// so the wrapper stays off and the error semantics remain byte-identical to
 		// the classic builder's.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("Cinder", commonmulticluster.LocalReconciler(r)))
 }

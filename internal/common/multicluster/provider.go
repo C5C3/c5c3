@@ -29,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 )
 
 // This file is derived from the kubeconfig provider of
@@ -228,7 +230,7 @@ func (p *KubeconfigProvider) SetupWithManager(ctx context.Context, mgr mcmanager
 			},
 		))).
 		Named("kubeconfig-provider").
-		Complete(p)
+		Complete(errorreport.Reconciler("KubeconfigSecret", p))
 	if err != nil {
 		return fmt.Errorf("creating the registration Secret controller: %w", err)
 	}

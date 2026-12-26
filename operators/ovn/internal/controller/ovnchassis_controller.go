@@ -31,6 +31,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -564,5 +565,5 @@ func (r *OVNChassisReconciler) setupWithOptions(mgr mcmanager.Manager, opts crco
 		// requeues, so the wrapper stays off and the error semantics remain
 		// byte-identical to the classic builder's.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("OVNChassis", commonmulticluster.LocalReconciler(r)))
 }

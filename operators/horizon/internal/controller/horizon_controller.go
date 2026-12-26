@@ -38,6 +38,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
@@ -610,5 +611,5 @@ func (r *HorizonReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		// off and the error semantics remain byte-identical to the classic
 		// builder's.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("Horizon", commonmulticluster.LocalReconciler(r)))
 }
