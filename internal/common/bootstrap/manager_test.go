@@ -5,7 +5,14 @@
 package bootstrap
 
 import (
+	"errors"
 	"flag"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -128,6 +135,9 @@ func TestParseRunOptions_defaults(t *testing.T) {
 	if opts.defaultImagePullPolicy != "" {
 		t.Fatalf("defaultImagePullPolicy = %q, want the empty string", opts.defaultImagePullPolicy)
 	}
+	if opts.errorTrackingReportAfter != 5*time.Minute {
+		t.Fatalf("errorTrackingReportAfter = %v, want 5m", opts.errorTrackingReportAfter)
+	}
 }
 
 // TestParseRunOptions_defaultImagePullPolicy pins the values the
@@ -159,6 +169,97 @@ func TestParseRunOptions_defaultImagePullPolicy(t *testing.T) {
 				t.Fatalf("error = %q, want it to contain %q", err, want)
 			}
 		})
+	}
+}
+
+// TestParseRunOptions_errorTrackingReportAfter pins the durations the
+// --error-tracking-report-after flag accepts and that the error for any other
+// value names the flag.
+func TestParseRunOptions_errorTrackingReportAfter(t *testing.T) {
+	cfg := ManagerConfig{Scheme: runtime.NewScheme(), LeaderElectionID: "test.c5c3.io"}
+
+	for v, want := range map[string]time.Duration{"90s": 90 * time.Second, "0": 0} {
+		t.Run("accepts "+v, func(t *testing.T) {
+			opts, err := parseRunOptions(cfg, []string{"--error-tracking-report-after=" + v})
+			if err != nil {
+				t.Fatalf("expected no error, got: %v", err)
+			}
+			if opts.errorTrackingReportAfter != want {
+				t.Fatalf("errorTrackingReportAfter = %v, want %v", opts.errorTrackingReportAfter, want)
+			}
+		})
+	}
+
+	for _, v := range []string{"-1s", "soon"} {
+		t.Run("rejects "+v, func(t *testing.T) {
+			_, err := parseRunOptions(cfg, []string{"--error-tracking-report-after=" + v})
+			if err == nil {
+				t.Fatalf("expected an error for %q, got nil", v)
+			}
+			if !strings.Contains(err.Error(), "-error-tracking-report-after") {
+				t.Fatalf("error = %q, want it to name the flag", err)
+			}
+		})
+	}
+}
+
+// TestRun_reportsTheErrorThatEndsIt verifies that run hands the error it returns
+// to the error tracking backend. run installs the signal handler, which works
+// once per process, so it runs in a second process of this test binary.
+func TestRun_reportsTheErrorThatEndsIt(t *testing.T) {
+	const child = "BOOTSTRAP_RUN_CHILD"
+	if os.Getenv(child) != "" {
+		cfg := ManagerConfig{
+			Scheme:           runtime.NewScheme(),
+			LeaderElectionID: "test.c5c3.io",
+			SetupFunc:        func(mcmanager.Manager, SetupOptions) error { return errors.New("no such kind") },
+		}
+		opts, err := parseRunOptions(cfg, []string{"--metrics-bind-address=0", "--health-probe-bind-address=0"})
+		if err != nil {
+			t.Fatalf("parsing the flags: %v", err)
+		}
+		if err := run(cfg, opts); err == nil {
+			t.Fatal("expected run to return an error, got nil")
+		}
+		return
+	}
+
+	bodies := make(chan string, 1)
+	backend := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading the event: %v", err)
+		}
+		bodies <- string(body)
+	}))
+	defer backend.Close()
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kubeconfig, []byte(`{"apiVersion":"v1","kind":"Config","current-context":"test",`+
+		`"contexts":[{"name":"test","context":{"cluster":"test"}}],`+
+		`"clusters":[{"name":"test","cluster":{"server":"http://127.0.0.1:1"}}]}`), 0o600); err != nil {
+		t.Fatalf("writing the kubeconfig: %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatalf("finding the test binary: %v", err)
+	}
+	cmd := exec.Cmd{
+		Path: self,
+		Args: []string{self, "-test.run=^" + t.Name() + "$"},
+		Env: append(os.Environ(), child+"=1", "KUBECONFIG="+kubeconfig,
+			"SENTRY_DSN="+strings.Replace(backend.URL, "http://", "http://key@", 1)+"/1"),
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the second process failed: %v\n%s", err, out)
+	}
+
+	select {
+	case body := <-bodies:
+		if want := `"type":"Manager","value":"unable to set up controllers: no such kind"`; !strings.Contains(body, want) {
+			t.Fatalf("event = %s, want it to contain %s", body, want)
+		}
+	default:
+		t.Fatal("the process ended without an event")
 	}
 }
 
