@@ -7,8 +7,8 @@ Consuming charts render it with a one-line template that passes the root context
 
 All settings (image, replicas, resources, nodeSelector, tolerations,
 priorityClassName, webhook, leaderElection, metrics, rbac.namespaceScoped,
-logging, extraArgs, extraEnv, extraVolumes, extraVolumeMounts) are read from
-the consuming chart's .Values.
+logging, errorTracking, extraArgs, extraEnv, extraVolumes, extraVolumeMounts)
+are read from the consuming chart's .Values.
 What only the chart knows — an operator-specific flag derived
 from its own values, an environment variable — comes through the
 "operator-library.chart.args" and "operator-library.chart.env" hooks (see
@@ -65,6 +65,7 @@ spec:
         - name: manager
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- $errorTrackingEnv := include "operator-library.errorTrackingEnv" . | trim }}
           args:
             {{- if and .Values.leaderElection.enabled (not .Values.webhook.standalone) }}
             - --leader-elect
@@ -110,13 +111,23 @@ spec:
             {{- with .Values.logging.encoder }}
             - --zap-encoder={{ . }}
             {{- end }}
+            {{- /* An operator image older than the flag exits on it, so it is
+                 rendered only when error tracking is on. */}}
+            {{- if $errorTrackingEnv }}
+            {{- with .Values.errorTracking.reportAfter }}
+            - --error-tracking-report-after={{ . }}
+            {{- end }}
+            {{- end }}
             {{- with .Values.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- $chartEnv := include "operator-library.chart.env" . | trim }}
-          {{- if or $chartEnv .Values.extraEnv }}
+          {{- if or $chartEnv $errorTrackingEnv .Values.extraEnv }}
           env:
             {{- with $chartEnv }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $errorTrackingEnv }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- with .Values.extraEnv }}
@@ -175,4 +186,32 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
       {{- end }}
+{{- end }}
+
+{{/*
+Environment variables that switch on error tracking in the manager: nothing
+unless errorTracking.dsnSecretRef.name is set. The block can be missing: helm
+upgrade --reuse-values keeps the values of an older chart version.
+*/}}
+{{- define "operator-library.errorTrackingEnv" -}}
+{{- with .Values.errorTracking }}
+{{- $environment := .environment }}
+{{- with .dsnSecretRef }}
+{{- if .name }}
+- name: SENTRY_DSN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .name | quote }}
+      key: {{ .key | default "dsn" | quote }}
+- name: SENTRY_RELEASE
+  value: {{ printf "%s@%s" $.Chart.Name ($.Values.image.tag | default $.Chart.AppVersion) | quote }}
+{{- with $environment }}
+{{- /* The kubelet replaces $(NAME) in a value with the variable NAME, also with
+     one a Secret fills. "$$" is its escape for "$". */}}
+- name: SENTRY_ENVIRONMENT
+  value: {{ . | replace "$" "$$" | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

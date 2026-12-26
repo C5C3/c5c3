@@ -17,6 +17,7 @@ an extra egress rule (barbican-operator's OpenBao port) overrides it.
     - Egress to kube-apiserver (required; configured via networkPolicy.kubeApiServer)
     - Egress to DNS (UDP+TCP/53; configured via networkPolicy.dns)
     - Chart-specific egress from the operator-library.chart.networkPolicyEgress hook
+    - Egress of the installation, verbatim from networkPolicy.additionalEgress
     - Ingress to the webhook port 9443 from API server CIDRs (when webhook.enabled)
     - Ingress to the metrics port from explicit peers (when networkPolicy.allowMetricsFrom is non-empty)
 
@@ -91,6 +92,10 @@ spec:
     {{- /* Chart-specific egress rules, if the chart overrides the hook. */}}
     {{- with include "operator-library.chart.networkPolicyEgress" . }}
     {{- . | trim | nindent 4 }}
+    {{- end }}
+    {{- /* Egress rules of the installation, such as one for the backend of errorTracking. */}}
+    {{- with .Values.networkPolicy.additionalEgress }}
+    {{- toYaml . | nindent 4 }}
     {{- end }}
   ingress:
     {{- /*

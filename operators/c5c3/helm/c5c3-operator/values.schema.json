@@ -338,6 +338,42 @@
         }
       }
     },
+    "errorTracking": {
+      "type": "object",
+      "description": "Sends the errors of the operator to a Sentry-compatible backend. Off unless dsnSecretRef.name is set",
+      "additionalProperties": false,
+      "properties": {
+        "dsnSecretRef": {
+          "type": "object",
+          "description": "Secret in the release namespace that holds the DSN",
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Name of the Secret; empty turns error tracking off",
+              "default": ""
+            },
+            "key": {
+              "type": "string",
+              "description": "Key of the DSN in the Secret",
+              "default": "dsn"
+            }
+          }
+        },
+        "environment": {
+          "type": "string",
+          "description": "Environment of every event: 1 to 64 characters without whitespace and '/'. Empty sends production",
+          "default": "",
+          "pattern": "^([^\\s/]{1,64})?$"
+        },
+        "reportAfter": {
+          "type": "string",
+          "description": "How long a resource has to fail without a success before its errors are sent (Go duration: e.g., 90s, 5m), rendered as --error-tracking-report-after. 0s sends the first failure",
+          "default": "5m",
+          "pattern": "^([0-9]+(\\.[0-9]+)?(ms|s|m|h))+$"
+        }
+      }
+    },
     "monitoring": {
       "type": "object",
       "description": "Observability integration configuration",
