@@ -36,10 +36,10 @@ once, and with `socket_timeout = 0` every call misses at once. The
 `MemcacheUnexpectedCloseError` that a restarted Memcached caused on the
 first read of each open connection (a 500 in Keystone) becomes one miss.
 
-A failed `set` or `delete` is dropped the same way, and dogpile ignores
-the result of both. An invalidation that a worker issues while it
-cannot reach Memcached therefore does not reach the other workers, and
-they serve the old entry until it expires.
+A failed `set` is dropped the same way, and dogpile ignores its result:
+the value is not cached, and the next read misses. For `delete` see
+dogpile-cache-1.5.0-pymemcache-delete-on-every-server.patch, which is
+applied after this one and sends it to every server.
 
 oslo.cache has no option for `ignore_exc`, and
 `[cache] backend_argument` would pass the string "false", which is

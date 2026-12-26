@@ -57,20 +57,20 @@ differences aspect by aspect.
 
 ![The image build workflow on its two paths. On every run, nix-flake-check runs nix flake check, the Nix lint and the checks of the flake, and nix-lock-check runs hack/nix-lock.sh --check to compare the locks and the image pins with their inputs. On every run but a manual run on a ref other than main or stable/**, generate-matrix works out the services, releases and platforms. build-service-images waits for all three, test-service-images for nix-lock-check and generate-matrix. On a pull request, build-service-images builds each service image with nix build for linux/amd64 only, scans its store paths with vulnix and uploads the report as an artifact, loads the image into the local Docker daemon, scans it with Grype without a report upload, runs tests/container-images/verify_{service}.sh and checks the option catalog of the services that have one. test-service-images runs the upstream unit tests as the Nix build .#{service}-{release_}-test-run and its check. The run ends there, and no service image is pushed. On a push or a manual run on main or stable/**, build-service-images builds for amd64 and arm64, each on its own runner, scans the store paths with vulnix, pushes by digest with skopeo and exports the digest as one artifact per platform. merge-service-images creates and pushes the manifest with the tags of the Tag Schema, generates a CycloneDX SBOM, scans the SBOM with Grype and uploads the report to the Security tab, attests the SBOM and the build provenance, and signs the image with cosign. verify-service-images pulls the image from ghcr.io and runs the verify script and the option catalog check once merge-service-images and test-service-images have passed. ghcr.io holds {service} alone, pushed on a push. No base image exists: a build reads nothing from ghcr.io, and the Cachix cache c5c3 serves store paths when it is reachable. A manual run, workflow_dispatch, on main or stable/** takes the push path; on any other ref generate-matrix and every image job are skipped. The workflow has no tag trigger.](../../diagrams/ci-image-publish.svg)
 
-**Library patch:** every service image, nova-compute and tempest included,
-carries `nix/lib/patches/dogpile-cache-1.5.0-pymemcache-timeouts.patch`, which
-`nix/lib/python-env.nix` applies to the dogpile.cache 1.5.0 of every lock
+**Library patches:** every service image, nova-compute and tempest included,
+carries `nix/lib/patches/dogpile-cache-1.5.0-pymemcache-timeouts.patch` and
+`nix/lib/patches/dogpile-cache-1.5.0-pymemcache-delete-on-every-server.patch`,
+which `nix/lib/python-env.nix` applies in this order to the dogpile.cache 1.5.0
+of every lock
 ([Nix Image Build](./nix-image-build.md#python-environments-and-locks)).
 dogpile.cache's `PyMemcacheBackend` drops the `socket_timeout` that oslo.cache
-passes it, so without the patch a cache call against a Memcached that stops
-answering blocks for as long as TCP does: one Keystone read took 213 s under a
-120 s partition (#1560). With the patch, `[cache] socket_timeout` (default
-1.0 s; the keystone and nova operators render 0.25 s) bounds every cache call
-of Keystone and of nova-api, nova-metadata and nova-conductor, and every
-pymemcache error is a cache miss. A failed `set` or
-`delete` is dropped the same way: an invalidation a worker issues while it
-cannot reach Memcached does not reach the other workers, and they serve the old
-entry until it expires. A `socket_timeout` of `0` turns the cache off, because
+passes it, so without the first patch a cache call against a Memcached that
+stops answering blocks for as long as TCP does: one Keystone read took 213 s
+under a 120 s partition (#1560). With the patch, `[cache] socket_timeout`
+(default 1.0 s; the keystone and nova operators render 0.25 s) bounds every
+cache call of Keystone and of nova-api, nova-metadata and nova-conductor, and
+every pymemcache error is a cache miss. A failed `set` is dropped the same way.
+A `socket_timeout` of `0` turns the cache off, because
 every call then misses at once. `[cache] enable_retry_client` retries no network
 error: the client returns a miss before the retrying wrapper sees an exception.
 With
@@ -78,13 +78,28 @@ With
 they do upstream, bounded by the timeouts: dogpile's `MemcachedLock` loops until
 `add()` succeeds, and a miss there would hold every cache fill until Memcached
 answers again.
+The second patch sends a `delete` to every configured server (#2118). Each
+thread keeps its own list of failed and dead servers, so after a Memcached pod
+went away or came back two threads can look up one key on different servers.
+Upstream's `delete` asks only the server the deleting thread would read, and the
+other thread then serves the deleted entry until it expires. A server that
+timed out or whose name does not resolve is left alone for one second per thread
+and cache region, so a dead server costs a burst of deletes one timeout, or two
+where the thread had a connection to it open. A server that a delete does not
+reach keeps the entry, and the service logs
+`delete of a cache key did not reach` with the server's name at INFO, for each
+delete it skips in that second as well. With `distributed_lock`, `delete` stays
+upstream's.
 `test_pymemcache_backend_bounded` in `verify_keystone.sh` and `verify_nova.sh`
-checks both timeouts, `ignore_exc` and the misses in the built image. Horizon
+checks both timeouts, `ignore_exc` and the misses in the built image, and
+`test_pymemcache_delete_on_every_server` deletes keys from three small Memcached
+servers there, with one of them out of the thread's ring, restarted, refusing,
+silent or without an address. Horizon
 uses pymemcache through Django instead of dogpile.cache, and the
 horizon-operator renders the same bound as cache `OPTIONS`;
 `test_django_pymemcache_bounded` in `verify_horizon.sh` checks those option
 names against the image's Django. Upstream status: not reported; #1562 tracks
-the patch.
+both patches.
 
 **Library patch:** the barbican, cinder, glance and nova images, nova-compute
 included, carry the castellan row of `nix/lib/python-env.nix`, which edits the
