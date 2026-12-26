@@ -443,7 +443,7 @@ func TestIntegration_CRD_CELOnly_RemoteComputeRequiresMessagingTLS(t *testing.T)
 	verified := plaintext.DeepCopy()
 	verified.Name = "nova-verified"
 	verified.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 	}
 	NewGomegaWithT(t).Expect(c.Create(ctx, verified)).To(Succeed(),
 		"the same remote block on a verified bus is admitted")
@@ -461,7 +461,7 @@ func TestIntegration_CRD_CELOnly_RemoteComputeFieldMarkers(t *testing.T) {
 	remote := func(name string) *Nova {
 		nova := integrationNova(name, ns)
 		nova.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 		}
 		nova.Spec.RemoteCompute = &NovaRemoteComputeSpec{
 			KeystoneEndpoint:      "https://keystone.example.com/v3",

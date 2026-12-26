@@ -66,7 +66,7 @@ func novaSecretNameExtractor(obj client.Object) []string {
 	if nova.Spec.Messaging.SecretRef != nil {
 		referenced = append(referenced, nova.Spec.Messaging.SecretRef.Name)
 	}
-	if nova.Spec.Messaging.TLS != nil {
+	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
 		referenced = append(referenced, nova.Spec.Messaging.TLS.CABundleSecretRef.Name)
 	}
 	if nova.Spec.TrustBundleSecretRef != nil {

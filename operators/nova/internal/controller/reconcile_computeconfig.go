@@ -460,7 +460,7 @@ func (r *NovaReconciler) applyComputeContract(ctx context.Context, children clie
 	// The bundle ships only for a bus the CR asked to verify. On a plaintext bus
 	// the fragment names no ssl_ca_file, so a key carrying an empty value would
 	// be a file the compute mounts and nothing reads.
-	if nova.Spec.Messaging.TLS != nil {
+	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
 		data[caBundleKey] = []byte(values.messagingCA)
 	}
 	if len(endpointCA) > 0 {

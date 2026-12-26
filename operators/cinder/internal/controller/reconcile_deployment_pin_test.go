@@ -664,7 +664,7 @@ func TestPinCinderDeployment(t *testing.T) {
 				}
 				cinder.Status.DatabaseTLS = database.DeclaredTLS(&cinder.Spec.Database)
 				cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-					CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+					CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
 				}
 				return cinder
 			},

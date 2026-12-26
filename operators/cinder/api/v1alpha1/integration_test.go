@@ -135,6 +135,55 @@ func expectRejected(t testing.TB, err error, want string) {
 
 // --- CRD-level CEL / schema enforcement (no validating webhook installed) ---
 
+// TestIntegration_CRD_CELOnly_MessagingTLSBundleRequired pins the shared
+// MessagingSpec rule on the CA bundle at the schema layer: with no webhook
+// installed, only the CRD can answer. A brownfield bus with a tls block has to name
+// the bundle, while the operator derives it for a clusterRef bus.
+func TestIntegration_CRD_CELOnly_MessagingTLSBundleRequired(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+	ns := newNamespace(t, ctx, c, "cinder-messaging-tls-")
+
+	for i, tc := range []struct {
+		name      string
+		messaging commonv1.MessagingSpec
+		wantErr   bool
+	}{
+		{
+			name: "secretRef with an empty tls block",
+			messaging: commonv1.MessagingSpec{
+				SecretRef: &commonv1.SecretRefSpec{Name: "cinder-transport-url"},
+				TLS:       &commonv1.MessagingTLSSpec{},
+			},
+			wantErr: true,
+		},
+		{
+			name: "secretRef with tls.mode disabled",
+			messaging: commonv1.MessagingSpec{
+				SecretRef: &commonv1.SecretRefSpec{Name: "cinder-transport-url"},
+				TLS:       &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled},
+			},
+		},
+		{
+			name: "clusterRef with an empty tls block",
+			messaging: commonv1.MessagingSpec{
+				ClusterRef: &corev1.LocalObjectReference{Name: "openstack-rabbitmq"},
+				TLS:        &commonv1.MessagingTLSSpec{},
+			},
+		},
+	} {
+		cinder := integrationCinder(fmt.Sprintf("cel-bus-tls-%d", i), ns)
+		cinder.Spec.Messaging = tc.messaging
+		err := c.Create(ctx, cinder)
+		if tc.wantErr {
+			expectRejected(t, err, "tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled")
+			continue
+		}
+		g.Expect(err).NotTo(HaveOccurred(), tc.name)
+	}
+}
+
 // TestIntegration_CRD_CELOnly_RejectsCinderRefChange pins the cinderRef
 // immutability transition rule on both satellites: re-pointing an attachment at a
 // different Cinder would strand the volumes or backups the old deployment created

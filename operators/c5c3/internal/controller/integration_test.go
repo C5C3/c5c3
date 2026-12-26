@@ -4795,7 +4795,7 @@ func TestIntegration_ControlPlane_ValidationMarkers(t *testing.T) {
 			cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
 				SecretRef: &commonv1.SecretRefSpec{Name: "cp-bus-url"},
 				TLS: &commonv1.MessagingTLSSpec{
-					CABundleSecretRef: commonv1.SecretRefSpec{Name: "cp-bus-ca"},
+					CABundleSecretRef: &commonv1.SecretRefSpec{Name: "cp-bus-ca"},
 				},
 			}
 			cp.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"

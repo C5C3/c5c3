@@ -219,7 +219,7 @@ func TestRabbitSection(t *testing.T) {
 	}))
 
 	withTLS := RabbitSection(&commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
 	}, "/etc/rabbitmq-ca/ca.crt")
 	g.Expect(withTLS).To(HaveKeyWithValue("ssl", "true"))
 	g.Expect(withTLS).To(HaveKeyWithValue("ssl_ca_file", "/etc/rabbitmq-ca/ca.crt"))

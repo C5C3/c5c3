@@ -44,7 +44,7 @@ func callerDir() string {
 // the others admit the boundary of a single rule. A subtest fails when a rule
 // of the CRD has no reject case.
 //
-// Rules: types.go:72, 156, 157, 295, 296, 322, 455, 456
+// Rules: types.go:74, 158, 159, 369, 370, 398, 399, 649, 650
 // Rules: workload.go:133, 240, 241, 296, 297, 330, 413, 482, 483
 // Rules: uwsgi.go:15
 func TestIntegration_CRD_CELOnly_SharedTypes(t *testing.T) {
@@ -57,6 +57,7 @@ func TestIntegration_CRD_CELOnly_SharedTypes(t *testing.T) {
 		databaseExactlyOne  = "exactly one of clusterRef or host must be set"
 		cacheExactlyOne     = "exactly one of clusterRef or servers must be set"
 		messagingExactlyOne = "exactly one of clusterRef or secretRef must be set"
+		messagingNeedsCA    = "tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled"
 		preStopBeforeGrace  = "preStopSleepSeconds must be strictly less than terminationGracePeriodSeconds"
 		budgetExactlyOne    = "exactly one of minAvailable or maxUnavailable must be set"
 	)
@@ -132,6 +133,25 @@ func TestIntegration_CRD_CELOnly_SharedTypes(t *testing.T) {
 			name:    "messaging-neither",
 			spec:    CELHostSpec{Messaging: &commonv1.MessagingSpec{}},
 			wantSub: messagingExactlyOne,
+		},
+		{
+			name: "messaging-secret-ref-tls-without-ca-bundle",
+			spec: CELHostSpec{Messaging: &commonv1.MessagingSpec{
+				SecretRef: &secret, TLS: &commonv1.MessagingTLSSpec{},
+			}},
+			wantSub: messagingNeedsCA,
+		},
+		{
+			name: "messaging-secret-ref-tls-disabled",
+			spec: CELHostSpec{Messaging: &commonv1.MessagingSpec{
+				SecretRef: &secret, TLS: &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled},
+			}},
+		},
+		{
+			name: "messaging-cluster-ref-tls-without-ca-bundle",
+			spec: CELHostSpec{Messaging: &commonv1.MessagingSpec{
+				ClusterRef: ref("rabbitmq"), TLS: &commonv1.MessagingTLSSpec{},
+			}},
 		},
 		{
 			name:    "policy-empty-rule-name",

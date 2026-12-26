@@ -417,7 +417,7 @@ func TestNeutronWorkloadVolumes(t *testing.T) {
 		g := NewGomegaWithT(t)
 		neutron := validNeutron()
 		neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
 		}
 		volumes, mounts := neutronWorkloadVolumes(neutron, deploymentConfigMapName)
 
@@ -807,7 +807,7 @@ func TestNeutronWorkloads_MountTheBrokerCA(t *testing.T) {
 		g := NewWithT(t)
 		o := validNeutron()
 		o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
 		}
 
 		specs := neutronWorkloadPodSpecs(o)

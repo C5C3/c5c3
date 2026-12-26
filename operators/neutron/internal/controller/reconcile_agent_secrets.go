@@ -257,8 +257,8 @@ func agentNovaMetadataCAKey(cr *neutronv1alpha1.NeutronMetadataAgent) string {
 // agent verifies the message bus with, or nil when spec.messaging or its tls
 // block is unset.
 func agentMessagingCARef(cr *neutronv1alpha1.NeutronMetadataAgent) *commonv1.SecretRefSpec {
-	if cr.Spec.Messaging == nil || cr.Spec.Messaging.TLS == nil {
+	if cr.Spec.Messaging == nil {
 		return nil
 	}
-	return &cr.Spec.Messaging.TLS.CABundleSecretRef
+	return cr.Spec.Messaging.TLS.CABundleRef()
 }

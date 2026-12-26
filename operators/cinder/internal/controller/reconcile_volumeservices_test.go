@@ -724,7 +724,7 @@ func TestBuildServiceRemoveJob_MountsTheBrokerCA(t *testing.T) {
 	}
 
 	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
 	}
 	withTLS := buildServiceRemoveJob(cinder, "nfs", workloadArtifacts()).Spec.Template.Spec
 	caVol, caMount := rabbitmqCAVolumeAndMount(cinder)

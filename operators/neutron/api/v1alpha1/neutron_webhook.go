@@ -143,8 +143,8 @@ func (w *NeutronWebhook) Default(_ context.Context, obj *Neutron) error {
 	if obj.Spec.Messaging.SecretRef != nil && obj.Spec.Messaging.SecretRef.Key == "" {
 		obj.Spec.Messaging.SecretRef.Key = commonv1.DefaultTransportURLSecretKey
 	}
-	if obj.Spec.Messaging.TLS != nil && obj.Spec.Messaging.TLS.CABundleSecretRef.Key == "" {
-		obj.Spec.Messaging.TLS.CABundleSecretRef.Key = defaultMessagingCABundleKey
+	if ref := obj.Spec.Messaging.TLS.CABundleRef(); ref != nil && ref.Key == "" {
+		ref.Key = defaultMessagingCABundleKey
 	}
 
 	// The VRF ids of a present spec.bgp block. The schema default fills an
@@ -300,18 +300,9 @@ func (w *NeutronWebhook) validate(
 	// commonv1.CacheSpec carries, for objects that bypass schema validation.
 	allErrs = append(allErrs, validation.CacheNoControlChars(specPath.Child("cache"), &n.Spec.Cache)...)
 	allErrs = append(allErrs, validation.MessagingXOR(specPath.Child("messaging"), &n.Spec.Messaging)...)
+	allErrs = append(allErrs, validation.MessagingTLS(specPath.Child("messaging"), &n.Spec.Messaging)...)
 	allErrs = append(allErrs, validation.SecretStoreRef(specPath.Child("secretStoreRef"), n.Spec.SecretStoreRef)...)
 	allErrs = append(allErrs, validation.TargetClusterRef(specPath.Child("targetClusterRef"), n.Spec.TargetClusterRef)...)
-
-	// A TLS block with no CA bundle name has nothing to verify the broker
-	// against. The MinLength marker on the shared SecretRefSpec covers the same
-	// case at the schema layer; this is its webhook twin.
-	if n.Spec.Messaging.TLS != nil && n.Spec.Messaging.TLS.CABundleSecretRef.Name == "" {
-		allErrs = append(allErrs, field.Required(
-			specPath.Child("messaging", "tls", "caBundleSecretRef", "name"),
-			"caBundleSecretRef.name must be set when spec.messaging.tls is configured",
-		))
-	}
 
 	allErrs = append(allErrs, ValidateBGP(specPath, n.Spec.OpenStackRelease, n.Spec.BGP, n.Spec.MTU)...)
 	allErrs = append(allErrs, ValidateServicePlugins(specPath, n.Spec.ServicePlugins)...)

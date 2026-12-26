@@ -2925,8 +2925,8 @@ func defaultMessagingLeaves(m *commonv1.MessagingSpec, clusterRefName string) {
 	} else if m.SecretRef.Key == "" {
 		m.SecretRef.Key = commonv1.DefaultTransportURLSecretKey
 	}
-	if m.TLS != nil && m.TLS.CABundleSecretRef.Key == "" {
-		m.TLS.CABundleSecretRef.Key = DefaultCABundleSecretKey
+	if ref := m.TLS.CABundleRef(); ref != nil && ref.Key == "" {
+		ref.Key = DefaultCABundleSecretKey
 	}
 }
 
@@ -3571,15 +3571,12 @@ func (w *ControlPlaneWebhook) validate(cp *ControlPlane) field.ErrorList {
 		if m := infra.Messaging; m != nil {
 			mPath := specPath.Child("infrastructure", "messaging")
 			allErrs = append(allErrs, validation.MessagingXOR(mPath, m)...)
+			allErrs = append(allErrs, validation.MessagingTLS(mPath, m)...)
 			if m.SecretRef != nil && m.SecretRef.Name == "" {
 				allErrs = append(allErrs, field.Required(mPath.Child("secretRef", "name"),
 					"must be set when messaging is brownfield (secretRef)"))
 			}
 			if m.TLS != nil {
-				if m.TLS.CABundleSecretRef.Name == "" {
-					allErrs = append(allErrs, field.Required(mPath.Child("tls", "caBundleSecretRef", "name"),
-						"must be set when messaging.tls is configured"))
-				}
 				// tls carries CLIENT trust only, and ensureRabbitMQ projects the replica
 				// count and the sizing but no listener — a managed broker therefore
 				// comes up on the RabbitMQ Cluster Operator's default, plaintext

@@ -621,7 +621,7 @@ func TestReconcileNova_UnsetDeletesChildWithOptIn(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := endpointCANovaControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
 	}
 	busCA := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: cp.Namespace},
@@ -1906,7 +1906,7 @@ func TestReconcileNova_ProjectsTLSMirrorWhenSharedBusHasTLS(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := novaControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
 	}
 	bundle := []byte("-----BEGIN CERTIFICATE-----\nbus\n-----END CERTIFICATE-----\n")
 	busCA := &corev1.Secret{
@@ -1921,7 +1921,7 @@ func TestReconcileNova_ProjectsTLSMirrorWhenSharedBusHasTLS(t *testing.T) {
 
 	nv := getProjectedNova(t, r.Client, cp)
 	g.Expect(nv.Spec.Messaging.TLS).NotTo(BeNil())
-	g.Expect(nv.Spec.Messaging.TLS.CABundleSecretRef).To(Equal(commonv1.SecretRefSpec{
+	g.Expect(nv.Spec.Messaging.TLS.CABundleSecretRef).To(Equal(&commonv1.SecretRefSpec{
 		Name: "cp-nova-messaging-ca", Key: serviceMessagingCAKey,
 	}))
 
@@ -1959,7 +1959,7 @@ func TestReconcileNova_KeepsTheCAMirrorUntilTheChildHasConvergedOnTheDrop(t *tes
 	ctx := context.Background()
 	cp := novaControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
 	}
 	busCA := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: cp.Namespace},
@@ -2004,7 +2004,7 @@ func TestReconcileNova_KeepsTheCAMirrorWhileTheChildStillNamesIt(t *testing.T) {
 	ctx := context.Background()
 	cp := novaControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca", Key: "ca.crt"},
 	}
 	busCA := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: cp.Namespace},

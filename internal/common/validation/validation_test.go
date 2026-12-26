@@ -155,6 +155,73 @@ func TestDynamicCredentialsRequireClusterRef(t *testing.T) {
 	g.Expect(DynamicCredentialsRequireClusterRef(testPath, &staticBrownfield)).To(gomega.BeEmpty())
 }
 
+// TestMessagingTLS backs the shared webhook twin of the CEL rule on MessagingSpec: a
+// clusterRef needs no CA bundle, a secretRef needs one unless the mode is disabled, and
+// a reference that is present needs a name.
+func TestMessagingTLS(t *testing.T) {
+	const (
+		refField  = "spec.test.tls.caBundleSecretRef"
+		nameField = refField + ".name"
+	)
+	managed := func(tls *commonv1.MessagingTLSSpec) *commonv1.MessagingSpec {
+		return &commonv1.MessagingSpec{ClusterRef: &corev1.LocalObjectReference{Name: "rabbitmq"}, TLS: tls}
+	}
+	brownfield := func(tls *commonv1.MessagingTLSSpec) *commonv1.MessagingSpec {
+		return &commonv1.MessagingSpec{SecretRef: &commonv1.SecretRefSpec{Name: "transport-url"}, TLS: tls}
+	}
+	bundle := func(mode commonv1.MessagingTLSMode, name string) *commonv1.MessagingTLSSpec {
+		return &commonv1.MessagingTLSSpec{Mode: mode, CABundleSecretRef: &commonv1.SecretRefSpec{Name: name}}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		messaging *commonv1.MessagingSpec
+		// wantField is the field of the one Required error, empty when none is due.
+		wantField string
+	}{
+		{name: "nil messaging"},
+		{name: "clusterRef without a block", messaging: managed(nil)},
+		{name: "clusterRef with an empty block", messaging: managed(&commonv1.MessagingTLSSpec{})},
+		{name: "clusterRef disabled", messaging: managed(&commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled})},
+		{name: "clusterRef with a bundle", messaging: managed(bundle("", "bus-ca"))},
+		{name: "clusterRef with a nameless bundle", messaging: managed(bundle("", "")), wantField: nameField},
+		{name: "secretRef without a block", messaging: brownfield(nil)},
+		{name: "secretRef with a bundle", messaging: brownfield(bundle("", "bus-ca"))},
+		{
+			name:      "secretRef with a bundle and verify-full",
+			messaging: brownfield(bundle(commonv1.MessagingTLSModeVerifyFull, "bus-ca")),
+		},
+		{
+			name:      "secretRef disabled without a bundle",
+			messaging: brownfield(&commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled}),
+		},
+		{name: "secretRef with an empty block", messaging: brownfield(&commonv1.MessagingTLSSpec{}), wantField: refField},
+		{
+			name:      "secretRef with verify-full and no bundle",
+			messaging: brownfield(&commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeVerifyFull}),
+			wantField: refField,
+		},
+		{name: "secretRef with a nameless bundle", messaging: brownfield(bundle("", "")), wantField: nameField},
+		{
+			name:      "secretRef disabled with a nameless bundle",
+			messaging: brownfield(bundle(commonv1.MessagingTLSModeDisabled, "")),
+			wantField: nameField,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			errs := MessagingTLS(testPath, tc.messaging)
+			if tc.wantField == "" {
+				g.Expect(errs).To(gomega.BeEmpty())
+				return
+			}
+			g.Expect(errs).To(gomega.HaveLen(1))
+			g.Expect(errs[0].Type).To(gomega.Equal(field.ErrorTypeRequired))
+			g.Expect(errs[0].Field).To(gomega.Equal(tc.wantField))
+		})
+	}
+}
+
 // TestDatabaseTLS backs the shared webhook twin of the DatabaseTLSSpec schema
 // rules: an absent block and an empty mode pass, an out-of-enum mode is
 // NotSupported, an enabled block needs a CA bundle name on a host database

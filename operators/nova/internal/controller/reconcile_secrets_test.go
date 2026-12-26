@@ -281,7 +281,7 @@ func TestEffectiveKeys(t *testing.T) {
 	// their fallbacks; validNova went through the defaulter.
 	bypassed := novaMinimal()
 	bypassed.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: testMessagingCASecret},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: testMessagingCASecret},
 	}
 	g.Expect(effectiveServiceUserKey(bypassed)).To(Equal("password"))
 	g.Expect(effectiveSharedSecretKey(bypassed)).To(Equal(novav1alpha1.DefaultSharedSecretKey))

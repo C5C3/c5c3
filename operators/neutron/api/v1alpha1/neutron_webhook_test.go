@@ -227,7 +227,7 @@ func TestNeutronDefault_MessagingSecretKeys(t *testing.T) {
 	brownfield := validNeutron()
 	brownfield.Spec.Messaging = commonv1.MessagingSpec{
 		SecretRef: &commonv1.SecretRefSpec{Name: "neutron-transport-url"},
-		TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
+		TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
 	}
 	g.Expect(w.Default(context.Background(), brownfield)).To(gomega.Succeed())
 	g.Expect(brownfield.Spec.Messaging.SecretRef.Key).To(gomega.Equal(commonv1.DefaultTransportURLSecretKey))
@@ -236,7 +236,7 @@ func TestNeutronDefault_MessagingSecretKeys(t *testing.T) {
 	explicit := validNeutron()
 	explicit.Spec.Messaging = commonv1.MessagingSpec{
 		SecretRef: &commonv1.SecretRefSpec{Name: "neutron-transport-url", Key: "url"},
-		TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"}},
+		TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"}},
 	}
 	g.Expect(w.Default(context.Background(), explicit)).To(gomega.Succeed())
 	g.Expect(explicit.Spec.Messaging.SecretRef.Key).To(gomega.Equal("url"))
@@ -365,9 +365,19 @@ func TestNeutronValidateCreate_RejectionTable(t *testing.T) {
 		{
 			name: "messaging tls without a CA bundle name rejected",
 			mutate: func(o *Neutron) {
-				o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{}
+				o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Key: "ca.crt"}}
 			},
-			wantSub: "caBundleSecretRef.name must be set when spec.messaging.tls is configured",
+			wantSub: "spec.messaging.tls.caBundleSecretRef.name: Required value: must be set when the reference is present",
+		},
+		{
+			name: "brownfield messaging tls without a CA bundle rejected",
+			mutate: func(o *Neutron) {
+				o.Spec.Messaging = commonv1.MessagingSpec{
+					SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
+					TLS:       &commonv1.MessagingTLSSpec{},
+				}
+			},
+			wantSub: "spec.messaging.tls.caBundleSecretRef: Required value",
 		},
 		{
 			name:    "empty ovn centralRef name rejected",

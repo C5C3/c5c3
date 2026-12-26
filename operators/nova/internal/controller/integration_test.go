@@ -1037,7 +1037,7 @@ const (
 // compute contract on, the shape the remote-compute CEL rule admits.
 func withRemoteCompute(nova *novav1alpha1.Nova) *novav1alpha1.Nova {
 	nova.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: integrationMessagingCASecretName, Key: "ca.crt"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: integrationMessagingCASecretName, Key: "ca.crt"},
 	}
 	nova.Spec.RemoteCompute = &novav1alpha1.NovaRemoteComputeSpec{
 		KeystoneEndpoint:      "https://keystone.example.test/v3",

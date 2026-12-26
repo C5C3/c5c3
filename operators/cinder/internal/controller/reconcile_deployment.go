@@ -499,7 +499,7 @@ func cinderTLSVolumesAndMounts(cinder *cinderv1alpha1.Cinder) ([]corev1.Volume, 
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)
 	}
-	if cinder.Spec.Messaging.TLS != nil {
+	if cinder.Spec.Messaging.TLS.CABundleRef() != nil {
 		caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)

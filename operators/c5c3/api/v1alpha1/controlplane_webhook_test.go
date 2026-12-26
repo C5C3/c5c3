@@ -8310,7 +8310,7 @@ func TestDefault_MessagingLeaves(t *testing.T) {
 			name: "explicit clusterRef is preserved and the tls key is filled",
 			in: &commonv1.MessagingSpec{
 				ClusterRef: &corev1.LocalObjectReference{Name: "x"},
-				TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "ca"}},
+				TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "ca"}},
 			},
 			wantClusterRefName: "x",
 			wantCABundleKey:    DefaultCABundleSecretKey,
@@ -8319,7 +8319,7 @@ func TestDefault_MessagingLeaves(t *testing.T) {
 			name: "explicit keys are never overwritten",
 			in: &commonv1.MessagingSpec{
 				SecretRef: &commonv1.SecretRefSpec{Name: "bus-url", Key: "url"},
-				TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Name: "ca", Key: "bundle.pem"}},
+				TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "ca", Key: "bundle.pem"}},
 			},
 			wantSecretKey:   "url",
 			wantCABundleKey: "bundle.pem",
@@ -8416,7 +8416,7 @@ func TestValidateCreate_RejectsMessagingEmptyNames(t *testing.T) {
 			name: "tls without a CA bundle Secret name",
 			in: &commonv1.MessagingSpec{
 				SecretRef: &commonv1.SecretRefSpec{Name: "bus-url", Key: commonv1.DefaultTransportURLSecretKey},
-				TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: commonv1.SecretRefSpec{Key: DefaultCABundleSecretKey}},
+				TLS:       &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Key: DefaultCABundleSecretKey}},
 			},
 			wantPath: "spec.infrastructure.messaging.tls.caBundleSecretRef.name",
 		},
@@ -8448,7 +8448,7 @@ func TestValidateCreate_RejectsMessagingTLSInManagedMode(t *testing.T) {
 	cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
 		ClusterRef: &corev1.LocalObjectReference{Name: DefaultMessagingClusterRefName},
 		TLS: &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: DefaultCABundleSecretKey},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: DefaultCABundleSecretKey},
 		},
 	}
 
@@ -8467,7 +8467,7 @@ func TestValidateCreate_AcceptsMessagingTLSInBrownfield(t *testing.T) {
 	cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
 		SecretRef: &commonv1.SecretRefSpec{Name: "bus-url", Key: commonv1.DefaultTransportURLSecretKey},
 		TLS: &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: DefaultCABundleSecretKey},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: DefaultCABundleSecretKey},
 		},
 	}
 
@@ -8617,7 +8617,7 @@ func TestValidateUpdate_AcceptsMessagingMutableLeaves(t *testing.T) {
 		newCP := managedControlPlane()
 		newCP.Spec.Infrastructure.Messaging = brownfield()
 		newCP.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: DefaultCABundleSecretKey},
+			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: DefaultCABundleSecretKey},
 		}
 
 		_, err := w.ValidateUpdate(context.Background(), oldCP, newCP)
@@ -11630,7 +11630,7 @@ func TestValidateNova_LeavesTheBusToMessagingConsumers(t *testing.T) {
 func remoteComputeNovaControlPlane() *ControlPlane {
 	cp := novaControlPlane()
 	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: commonv1.SecretRefSpec{Name: "bus-ca"},
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca"},
 	}
 	cp.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"
 	cp.Spec.Services.Glance.PublicEndpoint = "https://glance.example.com"
