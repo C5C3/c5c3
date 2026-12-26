@@ -87,7 +87,8 @@ as in `tests/e2e/README.md`. Chaos-specific rules:
   (`cinder-upgrade-db-partition`, `cinder-upgrade-broker-pod-kill`), the only
   leg that loads a 2026.2 image, with the cinder-operator, `WITH_NFS=true` and
   `WITH_MESSAGING=true`, within a wall of 80 minutes. Its partitions are
-  NetworkPolicies that rest on kindnet's enforcement. The `pod` leg runs the
+  NetworkPolicies that rest on kindnet's enforcement, like the one in Step 7 of
+  `cinder-mariadb-outage` on the `cinder` leg. The `pod` leg runs the
   eight platform suites of #1390 that need only the standalone stack and
   `fernet-rotation-operator-outage` on top of its own, within 135 minutes.
   The `multinode` leg runs the six suites of #1392 on

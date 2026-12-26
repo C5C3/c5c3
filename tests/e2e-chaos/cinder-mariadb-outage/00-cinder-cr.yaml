@@ -29,12 +29,12 @@
 # uWSGI respawns a killed worker, the worker loads the application again
 # (--lazy-apps), and cinder 28.0.0 reads the database while it loads (the
 # volume controller builds cinder.volume.api.API, whose scheduler and volume
-# RPC clients read the minimum service versions in cinder/rpc.py) with
-# oslo.db's default max_retries = 10, which the operator leaves in place.
-# Under the partition the respawned workers spend minutes in connect
-# attempts; the HTTP liveness probe of that time then restarted the
-# container, and the new one hung the same way until the partition ended
-# (network leg of CI run 38864239649).
+# RPC clients read the minimum service versions in cinder/rpc.py) with the
+# operator's max_retries = -1. Under the partition the respawned worker waits
+# until the partition ends. In CI run 38864239649 (network leg), with oslo.db's
+# default of ten attempts, the respawned workers spent minutes in connect
+# attempts; the HTTP liveness probe of that time then restarted the container,
+# and the new one hung the same way until the partition ended.
 # The bound is on the connection instead: pymysql's connect_timeout,
 # read_timeout and write_timeout. The operator sets all three on the API
 # container by default (OS_DATABASE__CONNECTION_PARAMETERS valued

@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The cut of step 7: an egress NetworkPolicy on the scheduler and volume pods
+# of cinder-db-chaos, which reach nothing but the cluster DNS while it exists.
+#
+# A NetworkPolicy and not a NetworkChaos: a NetworkChaos selects only pods that
+# exist when it is injected, and the step needs the cut in place before the new
+# pods start. A podSelector also covers pods created after the policy. kindnet
+# drops the SYN of a denied connection
+# (tests/e2e/lib/assert-networkpolicy-enforced.sh), so the MariaDB connect of
+# the new process times out. The one rule admits DNS to the kube-dns pods, so
+# the name of the database still resolves.
+#
+# The rule cuts the broker off too. That does not change what the step reads:
+# both processes connect to the database before they connect to the broker.
+#
+# Blast radius: the scheduler and the one volume service of cinder-db-chaos.
+# The API keeps its database, and the kubelet mounts the NFS export from the
+# node, where the policy does not apply.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cinder-db-chaos-cut-start
+  namespace: openstack
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: cinder-db-chaos
+    matchExpressions:
+    - key: app.kubernetes.io/component
+      operator: In
+      values: [scheduler, volume-db-chaos-nfs1]
+  policyTypes:
+  - Egress
+  egress:
+  - to:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: kube-system
+      podSelector:
+        matchLabels:
+          k8s-app: kube-dns
+    ports:
+    - protocol: UDP
+      port: 53
+    - protocol: TCP
+      port: 53
