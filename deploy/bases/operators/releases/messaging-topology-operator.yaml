@@ -37,6 +37,17 @@
 # `op: add` on a member of requests sets that one member and leaves the rest
 # of the resources block alone, the rule the sizing overlay example documents.
 #
+# Trust: the operator reaches the management API of a RabbitmqCluster with
+# spec.tls over HTTPS and verifies it with the system trust store of its
+# container, which it reads once per process. The volume below adds the CA
+# certificates of every ControlPlane to that store: the c5c3-operator keeps
+# them in the Secret c5c3-messaging-trust and deletes the pods of this
+# operator when they change. SSL_CERT_DIR lists the directory of the image
+# first, so the public roots stay trusted. optional: true lets the operator
+# start before the first ControlPlane exists. The c5c3-operator finds the pods
+# by the label app.kubernetes.io/name: messaging-topology-operator of the
+# upstream base and looks for the mount of this Secret on them.
+#
 # POSTURE: upstream is maintained (VMware/Broadcom, Mozilla Public License 2.0)
 # and publishes no cosign signature, so both halves are pinned by content: the
 # Git commit in the source, the image digest below.
@@ -89,5 +100,31 @@ spec:
         - op: add
           path: /spec/template/spec/containers/0/resources/requests/memory
           value: 64Mi
+    # A strategic merge patch, because the base has no env list yet: `op: add`
+    # would replace the list a later version brings along.
+    - target:
+        kind: Deployment
+      patch: |
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: messaging-topology-operator
+        spec:
+          template:
+            spec:
+              containers:
+                - name: manager
+                  env:
+                    - name: SSL_CERT_DIR
+                      value: /etc/ssl/certs:/etc/c5c3/messaging-trust
+                  volumeMounts:
+                    - name: c5c3-messaging-trust
+                      mountPath: /etc/c5c3/messaging-trust
+                      readOnly: true
+              volumes:
+                - name: c5c3-messaging-trust
+                  secret:
+                    secretName: c5c3-messaging-trust
+                    optional: true
   prune: true
   wait: true

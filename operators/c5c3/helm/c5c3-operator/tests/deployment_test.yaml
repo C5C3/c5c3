@@ -30,8 +30,9 @@ tests:
           path: spec.template.spec.containers[0].image
           value: "ghcr.io/c5c3/c5c3-operator:latest@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-  # barbican-operator identity and openbao-operator namespace environment tests.
-  - it: should render the barbican-operator identity and openbao-operator namespace env from the defaults
+  # barbican-operator identity, openbao-operator and Messaging Topology Operator
+  # namespace environment tests.
+  - it: should render the env of the sibling operators from the defaults
     asserts:
       - equal:
           path: spec.template.spec.containers[0].env
@@ -42,6 +43,8 @@ tests:
               value: barbican-operator
             - name: OPENBAO_OPERATOR_NAMESPACE
               value: openbao-operator-system
+            - name: MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE
+              value: rabbitmq-system
 
   - it: should render the error tracking variables after the env of the chart
     set:
@@ -58,6 +61,8 @@ tests:
               value: barbican-operator
             - name: OPENBAO_OPERATOR_NAMESPACE
               value: openbao-operator-system
+            - name: MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE
+              value: rabbitmq-system
             - name: SENTRY_DSN
               valueFrom:
                 secretKeyRef:
@@ -94,13 +99,26 @@ tests:
             name: OPENBAO_OPERATOR_NAMESPACE
             value: bao-system
 
-  # Each env entry is gated on its whole key (barbicanOperator,
-  # openbaoOperator) so the sibling operator charts, which never set them, keep
-  # rendering an env-less container. Nulling both here reproduces that render.
-  - it: should render no env block when barbicanOperator and openbaoOperator are unset
+  - it: should render an overridden Messaging Topology Operator namespace
+    set:
+      messagingTopologyOperator:
+        namespace: rabbitmq
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE
+            value: rabbitmq
+
+  # Each env entry is gated on its whole key (barbicanOperator, openbaoOperator,
+  # messagingTopologyOperator) so the sibling operator charts, which never set
+  # them, keep rendering an env-less container. Nulling all three here reproduces
+  # that render.
+  - it: should render no env block when the sibling operators are unset
     set:
       barbicanOperator: null
       openbaoOperator: null
+      messagingTopologyOperator: null
     asserts:
       - isNull:
           path: spec.template.spec.containers[0].env

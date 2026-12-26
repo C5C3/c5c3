@@ -13,7 +13,9 @@ of the barbican-operator, rendered as BARBICAN_OPERATOR_NAMESPACE and
 BARBICAN_OPERATOR_SERVICE_ACCOUNT, is the subject of the TokenRequest grant this
 operator projects next to every dedicated OpenBao instance. The namespace of the
 openbao-operator, rendered as OPENBAO_OPERATOR_NAMESPACE, is where it creates the
-OpenBaoTenant that admits that instance's namespace.
+OpenBaoTenant that admits that instance's namespace. The namespace of the RabbitMQ
+Messaging Topology Operator, rendered as MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE, is
+where it keeps the CA certificates that operator verifies a message bus with.
 */}}
 {{- define "operator-library.chart.env" -}}
 {{- with .Values.barbicanOperator }}
@@ -24,6 +26,10 @@ OpenBaoTenant that admits that instance's namespace.
 {{- end }}
 {{- with .Values.openbaoOperator }}
 - name: OPENBAO_OPERATOR_NAMESPACE
+  value: {{ .namespace | quote }}
+{{- end }}
+{{- with .Values.messagingTopologyOperator }}
+- name: MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE
   value: {{ .namespace | quote }}
 {{- end }}
 {{- end }}
