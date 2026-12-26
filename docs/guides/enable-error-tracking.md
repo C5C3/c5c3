@@ -20,6 +20,9 @@ the events.
 [Error tracking](../reference/ci-cd/container-images.md#error-tracking) lists what
 an event holds and which errors leave none.
 
+The operators can report their own errors too. That is a value of each operator
+chart, described under [Errors of the operators](#errors-of-the-operators).
+
 ## Prerequisites
 
 ::: info Devstack
@@ -260,6 +263,160 @@ enabled the setting. Delete the Secret last, because a service that still names 
 waits for it. A NetworkPolicy rule from step 4 and the blocks from step 5 stay
 until you remove them.
 
+## Errors of the operators
+
+An operator sends an event for an error that a resource keeps failing with, for a
+panic, and for an error that ends the operator. The setting is the value
+`errorTracking` of the operator chart. It is separate from `spec.errorTracking`
+and off by default. [Error events](../reference/operator-contracts.md#error-events)
+lists which errors become an event and which do not.
+
+An event holds the same error text as the pod log. Nothing in it is masked, so
+choose a backend that may store what the log of the operator holds.
+
+The value exists from these chart versions on:
+
+| Chart | Version |
+| --- | --- |
+| c5c3-operator | 0.23.0 |
+| keystone-operator | 0.17.0 |
+| barbican-operator, horizon-operator | 0.10.0 |
+| glance-operator, neutron-operator, placement-operator | 0.9.0 |
+| cinder-operator, nova-operator, ovn-operator | 0.8.0 |
+
+Use the operator image of the same release. An older image does not know the flag
+`--error-tracking-report-after`, which the chart sets with the value, and exits
+at its start.
+
+The commands below set up the keystone-operator. For another operator, replace
+the name and the namespace, such as `glance-operator` in `glance-system`. Each
+operator needs a Secret in its own namespace.
+
+### Turn it on
+
+Create the Secret first. The variable that reads it is not optional, so a new pod
+waits with `CreateContainerConfigError` until the Secret and its key exist. The
+old pods keep running in the meantime:
+
+```bash
+DSN='https://<public-key>@sentry.example.com/<project>'
+kubectl create secret generic error-tracking -n keystone-system --from-literal=dsn="$DSN"
+```
+
+On the devstack, Flux owns the release and reverts a manual `helm upgrade`. Set
+the value on the HelmRelease:
+
+```bash
+kubectl patch helmrelease keystone-operator -n keystone-system --type merge -p \
+  '{"spec":{"values":{"errorTracking":{"dsnSecretRef":{"name":"error-tracking"},"environment":"production"}}}}'
+kubectl wait helmrelease/keystone-operator -n keystone-system \
+  --for=condition=Ready --timeout=5m
+```
+
+Without Flux, put the same block into the values file of the release:
+
+```yaml
+errorTracking:
+  dsnSecretRef:
+    name: error-tracking
+    key: dsn
+  environment: production
+  reportAfter: 5m
+```
+
+`reportAfter` is how long a resource has to fail without a success before its
+errors are sent. The default of five minutes leaves out errors that a retry
+clears, such as those of an API server that restarts. `0s` sends the first
+failure.
+
+### Check the log
+
+```bash
+kubectl logs -n keystone-system -l app.kubernetes.io/name=keystone-operator \
+  --tail=-1 --prefix | grep -F 'error track'
+```
+
+Each pod logs one of these lines at its start:
+
+- `error tracking enabled`, with the environment, the release and `reportAfter`.
+- `error tracking is off: SENTRY_DSN is not a valid DSN`. The operator runs and
+  sends nothing until you [write a valid DSN](#write-a-new-dsn) into the Secret and
+  restart it.
+
+For every event it sends, the operator logs
+`error sent to the error tracking backend` with the ID of the event and the
+resource. A line `the error tracking backend did not take an event` follows when
+the event was lost. It names the host of the backend, and the HTTP status or the
+connection error. If the operator cannot connect, look at the next two sections.
+
+### Open the NetworkPolicy of the operator
+
+This applies only to a release with `networkPolicy.enabled`. The chart derives no
+rule from the DSN, so the policy drops the events. Add the backend to
+`networkPolicy.additionalEgress`, a list of `NetworkPolicyEgressRule` objects:
+
+```bash
+kubectl patch helmrelease keystone-operator -n keystone-system --type merge -p \
+  '{"spec":{"values":{"networkPolicy":{"additionalEgress":[{"to":[{"ipBlock":{"cidr":"203.0.113.10/32"}}],"ports":[{"protocol":"TCP","port":443}]}]}}}}'
+```
+
+The rule for a backend behind a Service of the cluster has the form shown in
+[step 4](#_4-open-the-networkpolicy-of-a-service). The c5c3-operator chart has no
+NetworkPolicy.
+
+### Trust a private CA
+
+The operator verifies the certificate of the backend with the public CAs in its
+image. For a backend with a private CA, store the CA certificate as
+`error-tracking-ca` in the namespace of the operator:
+
+```bash
+kubectl create configmap error-tracking-ca -n keystone-system --from-file=ca.crt
+```
+
+Mount it, and name the file in `SSL_CERT_FILE`:
+
+```yaml
+extraVolumes:
+  - name: error-tracking-ca
+    configMap:
+      name: error-tracking-ca
+extraVolumeMounts:
+  - name: error-tracking-ca
+    mountPath: /etc/error-tracking
+    readOnly: true
+extraEnv:
+  - name: SSL_CERT_FILE
+    value: /etc/error-tracking/ca.crt
+```
+
+The file replaces the public CAs for every HTTPS connection of the operator.
+The keystone-operator also fetches the metadata of identity providers over HTTPS.
+If one of them has a public certificate, append the public CAs to `ca.crt`.
+
+### Write a new DSN
+
+The operator reads the DSN once, at its start. Write the new one into the Secret
+and restart the operator:
+
+```bash
+kubectl create secret generic error-tracking -n keystone-system --from-literal=dsn="$DSN" \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl rollout restart deployment/keystone-operator -n keystone-system
+```
+
+### Turn it off
+
+Remove the block, and delete the Secret once the release is ready again:
+
+```bash
+kubectl patch helmrelease keystone-operator -n keystone-system --type merge -p \
+  '{"spec":{"values":{"errorTracking":null}}}'
+kubectl wait helmrelease/keystone-operator -n keystone-system \
+  --for=condition=Ready --timeout=5m
+kubectl delete secret error-tracking -n keystone-system
+```
+
 ## Standalone Keystone, without a ControlPlane
 
 A Keystone CR you own has the same block. With the `keystone` CR of the
@@ -280,15 +437,19 @@ namespace of the CR.
 - [Rollouts and Jobs](../reference/keystone/keystone-crd.md#rollouts-and-jobs) of
   Keystone. The CRD page of every service has the same table
 - [Error tracking in the service images](../reference/ci-cd/container-images.md#error-tracking)
+- [Error events](../reference/operator-contracts.md#error-events) of the operators
 
 ## Tested by
 
 The flow above mirrors the following end-to-end suites. The first enables the
 setting on a ControlPlane with eight services and a metadata agent, finds an error
 of each in a GlitchTip, and opens a NetworkPolicy for Placement. The second covers
-a Keystone CR of its own:
+a Keystone CR of its own. The third installs a keystone-operator with
+`errorTracking` and finds the event of an error that lasts longer than
+`reportAfter`:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
 chainsaw test --test-dir tests/e2e/keystone/error-tracking
+chainsaw test --test-dir tests/e2e/keystone-operator/error-tracking
 ```
