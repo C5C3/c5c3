@@ -285,6 +285,51 @@ func TestReconcileConfig_CacheSocketTimeout(t *testing.T) {
 	g.Expect(cm.Data["keystone.conf"]).To(MatchRegexp(`(?m)^\[cache\]\n(?:[^\[\n].*\n)*socket_timeout = 0\.25$`))
 }
 
+// cacheTimeOf returns the cache_time of a keystone.conf section, or "" when the
+// section is absent or does not set it.
+func cacheTimeOf(keystoneConf, section string) string {
+	m := regexp.MustCompile(`(?m)^\[` + section + `\]\n(?:[^\[\n].*\n)*?cache_time = (.*)$`).
+		FindStringSubmatch(keystoneConf)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// TestReconcileConfig_ResourceCacheTime pins the 60 s that bound how long a
+// deleted resource can answer GET from the cache, for every release, and that
+// the sections the bound leaves out keep Keystone's default.
+func TestReconcileConfig_ResourceCacheTime(t *testing.T) {
+	for _, tag := range []string{"2026.1", "2026.2"} {
+		t.Run(tag, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := configTestScheme()
+
+			ks := configTestKeystone()
+			ks.Spec.Image.Tag = tag
+			secret := dbCredentialsSecret("default", "keystone-db-credentials", "keystone", "pass")
+			r := newConfigTestReconciler(s, ks, secret)
+
+			configMapName, err := r.reconcileConfig(context.Background(), r.Client, ks, false, nil)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			cm, err := getCreatedConfigMap(context.Background(), r.Client, "default", configMapName)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			for _, section := range []string{"catalog", "identity", "resource", "application_credential"} {
+				g.Expect(cacheTimeOf(cm.Data["keystone.conf"], section)).To(Equal("60"), section)
+			}
+			for _, section := range []string{"token", "role", "revoke"} {
+				g.Expect(cacheTimeOf(cm.Data["keystone.conf"], section)).To(BeEmpty(), section)
+			}
+
+			cond := meta.FindStatusCondition(ks.Status.Conditions, config.ConditionTypeExtraConfigHealthy)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+		})
+	}
+}
+
 func TestReconcileConfig_ManagedCacheCustomReplicas(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := configTestScheme()
@@ -1478,6 +1523,35 @@ func TestReconcileConfig_SAMLRendersPerProtocolRemoteID(t *testing.T) {
 	g.Expect(cm.Data).To(HaveKey("sso_callback_template.html"))
 }
 
+// TestReconcileConfig_SAMLProtocolIDJoinsOwnedSection verifies that a SAML
+// backend stored with the name of an operator-owned section as its protocolID
+// gets its remote_id_attribute without dropping the operator's keys.
+func TestReconcileConfig_SAMLProtocolIDJoinsOwnedSection(t *testing.T) {
+	for _, tc := range []struct{ section, ownedLine string }{
+		{section: "catalog", ownedLine: "cache_time = 60"},
+		{section: "memcache", ownedLine: "servers = mc-0:11211,mc-1:11211"},
+	} {
+		t.Run(tc.section, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			s := configTestScheme()
+			ks := configTestKeystone()
+			secret := dbCredentialsSecret("default", "keystone-db-credentials", "keystone", "pass")
+			r := newConfigTestReconciler(s, ks, secret)
+
+			fed := &federationProjection{SAMLProtocolID: tc.section, SAMLRemoteIDAttribute: "HTTP_MELLON_IDP"}
+			configMapName, err := r.reconcileConfig(context.Background(), r.Client, ks, false, fed)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			cm, err := getCreatedConfigMap(context.Background(), r.Client, "default", configMapName)
+			g.Expect(err).NotTo(HaveOccurred())
+			for _, line := range []string{tc.ownedLine, "remote_id_attribute = HTTP_MELLON_IDP"} {
+				g.Expect(cm.Data["keystone.conf"]).To(MatchRegexp(
+					`(?m)^\[%s\]\n(?:[^\[\n].*\n)*%s$`, tc.section, regexp.QuoteMeta(line)))
+			}
+		})
+	}
+}
+
 // TestReconcileConfig_CacheInvalidatesOnSAMLState pins that a SAML
 // attach/detach (which flips the [<protocolID>] section without bumping the
 // Keystone generation) invalidates the config-render cache.
@@ -1723,6 +1797,34 @@ func TestReconcileConfig_OwnedKeyOverrideReportOnly(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(cm.Data["keystone.conf"]).To(ContainSubstring("use_stderr = false"))
 	})
+
+	t.Run("catalog cache_time", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := configTestScheme()
+
+		ks := configTestKeystone()
+		ks.Spec.ExtraConfig = map[string]map[string]string{
+			"catalog": {"cache_time": "300"},
+		}
+		secret := dbCredentialsSecret("default", "keystone-db-credentials", "keystone", "pass")
+		r := newConfigTestReconciler(s, ks, secret)
+
+		configMapName, err := r.reconcileConfig(context.Background(), r.Client, ks, false, nil)
+		g.Expect(err).NotTo(HaveOccurred())
+
+		cond := meta.FindStatusCondition(ks.Status.Conditions, config.ConditionTypeExtraConfigHealthy)
+		g.Expect(cond).NotTo(BeNil())
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Message).To(ContainSubstring("[catalog] cache_time"))
+		expectEvent(g, r, "[catalog] cache_time")
+
+		cm, err := getCreatedConfigMap(context.Background(), r.Client, "default", configMapName)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(cacheTimeOf(cm.Data["keystone.conf"], "catalog")).To(Equal("300"))
+		for _, section := range []string{"identity", "resource", "application_credential"} {
+			g.Expect(cacheTimeOf(cm.Data["keystone.conf"], section)).To(Equal("60"), section)
+		}
+	})
 }
 
 // TestReconcileConfig_ExtraConfigHealthyTrueOnDefaults verifies that a CR whose
@@ -1911,16 +2013,17 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	}
 }
 
-// TestOwnedSectionsMatchPreviousSAMLReservedSections pins the exact set of
-// operator-owned INI sections the registry declares, guarding against a
-// section being added or dropped without review.
-func TestOwnedSectionsMatchPreviousSAMLReservedSections(t *testing.T) {
+// TestOwnedSectionsPinned pins the exact set of operator-owned INI sections the
+// registry declares, which are also the reserved SAML protocolIDs, guarding
+// against a section being added or dropped without review.
+func TestOwnedSectionsPinned(t *testing.T) {
 	g := NewGomegaWithT(t)
 	sections := config.OwnedSections(keystonev1alpha1.OwnedConfigKeys)
 	want := []string{
 		"DEFAULT", "database", "cache", "memcache", "identity", "token",
 		"fernet_tokens", "credential", "auth", "federation", "openid",
 		"paste_deploy", "oslo_middleware", "oslo_policy",
+		"catalog", "resource", "application_credential",
 	}
 	g.Expect(sections).To(HaveLen(len(want)))
 	for _, name := range want {

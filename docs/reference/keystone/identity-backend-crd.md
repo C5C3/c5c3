@@ -311,7 +311,7 @@ All URL fields share the `^https?://` scheme guard.
 | `idpEntityID` | `string` | Yes | — | The SAML IdP's entityID exactly as the IdP asserts it (1–512 chars; entityIDs may be URNs, so no scheme pattern). Registered as the keystone identity provider's remote ID and cross-checked against the entityID inside the IdP metadata. |
 | `idpMetadata` | [`SAMLIdPMetadataSpec`](#samlidpmetadataspec) | Yes | — | The IdP's EntityDescriptor metadata; exactly one of `inline` / `secretRef` / `url` (CEL rule plus webhook defense-in-depth). |
 | `sp` | [`SAMLSPSpec`](#samlspspec) | No | — | The service-provider signing key/certificate. When omitted, the operator generates a self-signed keypair once and never rotates it. |
-| `protocolID` | `string` | No | `mapped` | Keystone federation protocol ID the websso/auth URLs embed (pattern `^[A-Za-z0-9_-]+$`, ≤64). Must not collide with an operator-owned keystone.conf section (webhook-enforced). |
+| `protocolID` | `string` | No | `mapped` | Keystone federation protocol ID the websso/auth URLs embed (pattern `^[A-Za-z0-9_-]+$`, ≤64). Must not collide with an operator-owned keystone.conf section (webhook-enforced; an update that keeps a stored value other than `openid` is admitted with a warning). |
 | `identityProviderName` | `string` | No | CR name | Keystone identity provider ID this backend provisions (pattern `^[A-Za-z0-9_-]+$`, ≤64). Unique across every federation backend (OIDC and SAML) of one Keystone (webhook-enforced). |
 | `remoteIDAttribute` | `string` | No | `HTTP_MELLON_IDP` | The WSGI environ key keystone reads the asserted IdP entityID from (the per-protocol `[<protocolID>]` `remote_id_attribute`). Must keep the `HTTP_` prefix — it is conveyed to keystone as a request header across the sidecar hop (webhook-enforced, ≤128). |
 | `forwardAttributes` | `[]string` | No | — | SAML assertion attribute names the proxy forwards to keystone as `MELLON-<attr>` request headers (items pattern `^[A-Za-z0-9_]+$`, max 32, unique). Case-sensitive; the header hop uppercases them, so mapping rules reference `HTTP_MELLON_<ATTR>`. |
@@ -550,12 +550,15 @@ SAML-specific webhook rules: the fixed data-key contracts on the
 (`tls.crt` / `tls.key`) references, the exactly-one metadata source, the
 metadata URL scheme, the `HTTP_`-prefixed `remoteIDAttribute` (it must be
 header-conveyable across the sidecar hop), the `protocolID` section-collision
-guard (it becomes a `[<protocolID>]` keystone.conf section), the
-`forwardAttributes` charset/uniqueness, inline-metadata entityID matching,
-the identity-provider-name uniqueness **across every federation sibling**
-(OIDC and SAML), and the at-most-one-SAML-backend-per-Keystone rule. The SAML
-render re-validates the config-embedded values and re-checks the resolved
-IdP-metadata entityID as the last line of defense.
+guard (it becomes a `[<protocolID>]` keystone.conf section; an update that keeps
+a stored value is admitted with a warning, because a later operator can own more
+sections, but `openid` is always rejected, because the SAML `remote_id_attribute`
+would replace the one of the OIDC backend), the `forwardAttributes`
+charset/uniqueness, inline-metadata entityID matching, the
+identity-provider-name uniqueness **across every federation sibling** (OIDC and
+SAML), and the at-most-one-SAML-backend-per-Keystone rule. The SAML render
+re-validates the config-embedded values and re-checks the resolved IdP-metadata
+entityID as the last line of defense.
 
 ## Chainsaw E2E Tests
 

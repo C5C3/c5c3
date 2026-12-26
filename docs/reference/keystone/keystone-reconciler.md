@@ -2237,6 +2237,10 @@ The following INI sections are generated from CRD spec fields:
 | `memcache` | `servers` | Same as `cache.memcache_servers` |
 | `oslo_middleware` | `enable_proxy_headers_parsing` | `true` (hardcoded) |
 | `identity` | `default_domain_id` | `default` (hardcoded) |
+| `identity` | `cache_time` | `60` (hardcoded). Bounds how long a deleted resource can answer `GET` from the cache after a Memcached server was unreachable during the delete, see [CacheSpec](keystone-crd.md#cachespec) |
+| `catalog` | `cache_time` | `60` (hardcoded), same bound |
+| `resource` | `cache_time` | `60` (hardcoded), same bound |
+| `application_credential` | `cache_time` | `60` (hardcoded), same bound |
 | `database` | `connection` | Resolved connection string (see below) |
 | `database` | `max_retries` | `-1` (hardcoded) |
 | `database` | `connection_recycle_time` | `600` (hardcoded) |

@@ -2131,9 +2131,34 @@ copy of an entry and an invalidation reaches one of them.
 
 The per-pod list keeps the clients consistent while every cache pod answers.
 While a cache pod fails or comes back, each pymemcache client tracks dead
-servers on its own and drops a `set` or `delete` it cannot deliver, so a
-revoked token can keep validating on some requests until its cache entry
-expires (`[cache] expiration_time`, 600 s by default).
+servers on its own, and two threads can look up one entry on different pods.
+A Keystone thread that deletes a resource or revokes a token therefore removes
+the entry from every cache pod it can reach, under every key another thread may
+use for it. The published Keystone images carry the two patches this needs
+([Container Images](../ci-cd/container-images.md#service-images)).
+
+A cache pod the thread cannot reach keeps the old entry: during a network
+partition, for one second after a timeout or a failed name lookup, or while the
+thread still resolves the old address of a restarted pod. Keystone then logs
+`delete of a cache key did not reach` with the name of the pod, or
+`get of a cache key did not reach` when it could not ask the pod which keys
+other threads use. Once other threads read that pod again, `GET` for the deleted
+resource can answer 200. The operator bounds that time. It renders
+`cache_time = 60` in `[catalog]`, `[identity]`, `[resource]` and
+`[application_credential]`, so Keystone reads each cached resource of these
+sections again at most 60 s later. `[token]` keeps Keystone's 600 s, and a token
+whose revocation was lost this way can stay accepted for up to 10 minutes.
+
+An `extraConfig` value such as `catalog: {cache_time: "300"}` wins over the
+operator's. Admission of the ControlPlane answers it with a warning, and the
+Keystone reports it as `ExtraConfigHealthy=False`. The deprecated
+`[assignment] cache_time` has no effect, because Keystone reads it only while
+`[resource] cache_time` is absent. Set `[resource] cache_time` instead. The
+upgrade to the first keystone-operator that renders these keys rolls the API
+pods of every Keystone once. From then on admission refuses `catalog`,
+`resource` and `application_credential` as the `spec.saml.protocolID` of a new
+KeystoneIdentityBackend. A stored backend keeps such an ID, and each update of
+it is answered with a warning.
 
 > **Warning — one memcached per Keystone.** Keystone instances backed by
 > *different* databases must not share a memcached: oslo.cache/dogpile keys

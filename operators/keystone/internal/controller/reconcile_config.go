@@ -288,11 +288,21 @@ func (r *KeystoneReconciler) reconcileConfig(ctx context.Context, children clien
 	return configMapName, nil
 }
 
+// resourceCacheTime is the cache_time, in seconds, of the sections whose
+// resources K-ORC reads back by ID after it deleted them. An invalidation
+// reaches every Memcached server the deleting thread can reach. A server that
+// is unreachable at that moment and returns with its data still holds the old
+// entry, and GET answers 200 for the deleted resource until the entry expires,
+// after 600 s by default. 60 s is also how long a pymemcache client counts a
+// server as dead. The price is one read from the database, or from LDAP, per
+// cached resource and minute instead of one in ten minutes.
+const resourceCacheTime = "60"
+
 // operatorDefaults builds the operator-owned keystone.conf sections from the
 // CRD spec: the static [DEFAULT]/[token]/… scaffolding plus the
-// domain-projection, federation, per-logger-level, json-logging, and cache
-// server conditionals. It is a pure function of the spec and cacheServers, the
-// list cache.ResolveServers returned (no cluster access), so the registry
+// domain-projection, federation, per-logger-level, and json-logging
+// conditionals. It is a pure function of the spec and cacheServers, the list
+// cache.ResolveServers returned (no cluster access), so the registry
 // drift-guard test can call it directly to assert the rendered defaults stay
 // in lockstep with keystonev1alpha1.OwnedConfigKeys.
 func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool, fed *federationProjection, cacheServers string) map[string]map[string]string {
@@ -327,7 +337,11 @@ func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool
 			"backend": keystone.Spec.Cache.Backend,
 			// Bounds each cache call; see cache.SocketTimeout for why 1.0 s
 			// is too long at four uWSGI threads.
-			"socket_timeout": cache.SocketTimeout,
+			"socket_timeout":   cache.SocketTimeout,
+			"memcache_servers": cacheServers,
+		},
+		"memcache": {
+			"servers": cacheServers,
 		},
 		"paste_deploy": {
 			"config_file": "/etc/keystone/keystone.conf.d/api-paste.ini",
@@ -340,6 +354,16 @@ func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool
 		},
 		"identity": {
 			"default_domain_id": "default",
+			"cache_time":        resourceCacheTime,
+		},
+		"catalog": {
+			"cache_time": resourceCacheTime,
+		},
+		"resource": {
+			"cache_time": resourceCacheTime,
+		},
+		"application_credential": {
+			"cache_time": resourceCacheTime,
 		},
 		"database": {
 			"max_retries":             "-1",
@@ -390,10 +414,15 @@ func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool
 		// [<protocolID>] remote_id_attribute section (keystone registers the
 		// group dynamically — the same per-protocol-beats-[federation] mechanism
 		// as [openid]); rendered only when a SAML backend is projected. The
-		// webhook rejects a protocolID that collides with an operator-owned
-		// section, so this can never clobber one.
+		// webhook rejects a new protocolID that names an operator-owned section,
+		// but a backend stored before the operator owned the section keeps it, so
+		// the key joins the section instead of replacing it. Assign every owned
+		// section above this block: a later assignment would drop the key.
 		if fed.SAMLProtocolID != "" {
-			defaults[fed.SAMLProtocolID] = map[string]string{"remote_id_attribute": fed.SAMLRemoteIDAttribute}
+			if defaults[fed.SAMLProtocolID] == nil {
+				defaults[fed.SAMLProtocolID] = map[string]string{}
+			}
+			defaults[fed.SAMLProtocolID]["remote_id_attribute"] = fed.SAMLRemoteIDAttribute
 		}
 	}
 
@@ -410,11 +439,6 @@ func operatorDefaults(keystone *keystonev1alpha1.Keystone, domainsProjected bool
 	// path via spec.extraConfig if they ship their own logging.conf alongside.
 	if logging.Format == "json" {
 		defaults["DEFAULT"]["log_config_append"] = loggingConfFilePath
-	}
-
-	defaults["cache"]["memcache_servers"] = cacheServers
-	defaults["memcache"] = map[string]string{
-		"servers": cacheServers,
 	}
 
 	return defaults
