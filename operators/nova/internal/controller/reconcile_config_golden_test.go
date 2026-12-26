@@ -38,6 +38,7 @@ local_metadata_per_cell = false
 
 [api_database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [barbican]
 auth_endpoint = http://keystone.openstack.svc.cluster.local:5000
@@ -65,6 +66,7 @@ username = nova
 
 [database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [filter_scheduler]
 build_failure_weight_multiplier = 0
@@ -161,6 +163,7 @@ local_metadata_per_cell = false
 
 [api_database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [cache]
 backend = dogpile.cache.pymemcache
@@ -170,6 +173,7 @@ socket_timeout = 0.25
 
 [database]
 connection = mysql+pymysql://placeholder
+max_retries = -1
 
 [filter_scheduler]
 build_failure_weight_multiplier = 0
@@ -314,6 +318,7 @@ func TestPinNovaOverlays(t *testing.T) {
 	g.Expect(metadataOverlay).To(Equal("[neutron]\nservice_metadata_proxy = true\n"))
 	g.Expect(novncproxyOverlay).To(Equal(
 		"[DEFAULT]\nweb = /usr/share/novnc\n\n[api_database]\nconnection =\n\n" +
+			"[database]\nmax_retries = 10\n\n" +
 			"[vnc]\nnovncproxy_host = 0.0.0.0\nnovncproxy_port = 6080\n"))
 
 	g.Expect(schedulerOverlay(2)).To(Equal("[scheduler]\nworkers = 2\n"))
@@ -337,6 +342,22 @@ func TestConsoleProxyReachesNoAPIDatabase(t *testing.T) {
 		ContainElement("OS_API_DATABASE__CONNECTION"), "the proxy gets no override for it")
 	g.Expect(novncproxyOverlay).To(ContainSubstring("[api_database]\nconnection =\n"),
 		"so the overlay, which oslo.config reads after the shared document, blanks it")
+}
+
+// TestConsoleProxyLimitsItsConnectionAttempts covers the two halves that have to
+// agree. The shared document lifts oslo.db's limit on connection attempts for
+// every process. The console proxy opens the cell schema in one child per console
+// connection, so its overlay has to put a limit back: without one, each connect
+// during an outage leaves a child that stays until the database returns.
+func TestConsoleProxyLimitsItsConnectionAttempts(t *testing.T) {
+	g := NewGomegaWithT(t)
+	nova := validNova()
+
+	g.Expect(operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, nil))["database"]).To(
+		HaveKeyWithValue("max_retries", "-1"), "the shared document lifts the limit")
+	g.Expect(parseOverlaySections(t, novncproxyOverlay)).To(
+		HaveKeyWithValue("database", HaveKeyWithValue("max_retries", "10")),
+		"so the overlay, which oslo.config reads after the shared document, sets it again")
 }
 
 // TestOperatorDefaults_IsAPureFunction pins that the defaults depend on the spec

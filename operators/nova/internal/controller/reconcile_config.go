@@ -157,8 +157,15 @@ const metadataOverlay = "[neutron]\nservice_metadata_proxy = true\n"
 // the proxy builds for every token then looks the minimum compute version up
 // across all cells, on the host "placeholder", and no console ever connects.
 // Left empty, nova reads that version from the proxy's own cell schema.
+//
+// max_retries puts oslo.db's default of ten attempts back for the cell schema.
+// The proxy forks one child per console connection, without a cap, and only the
+// children open the schema, before they check the token. With the shared
+// document's -1 every connection made during an outage would leave a child that
+// stays until the database returns, even after its browser left.
 var novncproxyOverlay = fmt.Sprintf(
 	"[DEFAULT]\nweb = %s\n\n[api_database]\nconnection =\n\n"+
+		"[database]\nmax_retries = 10\n\n"+
 		"[vnc]\nnovncproxy_host = %s\nnovncproxy_port = %d\n",
 	novncWebPath, novncproxyListenAddress, novaConsolePort)
 
@@ -381,8 +388,19 @@ func operatorDefaults(nova *novav1alpha1.Nova, cacheServers string) map[string]m
 		// Both real URLs are materialized by reconcileDBConnectionSecrets into
 		// derived Secrets and injected at runtime via OS_API_DATABASE__CONNECTION
 		// and OS_DATABASE__CONNECTION.
-		"api_database":       {"connection": dbConnectionPlaceholder},
-		"database":           {"connection": dbConnectionPlaceholder},
+		//
+		// Without a limit in max_retries, a process that starts while a database
+		// is away waits for it. oslo.db's default of ten attempts ends the
+		// process. Nova builds the engine of every cell from the [database]
+		// options, so the two sections cover the API schema, cell0 and cell1.
+		"api_database": {
+			"connection":  dbConnectionPlaceholder,
+			"max_retries": "-1",
+		},
+		"database": {
+			"connection":  dbConnectionPlaceholder,
+			"max_retries": "-1",
+		},
 		"keystone_authtoken": keystoneauth.Section(tokenParams),
 		// The same account, sending a token of nova's own alongside the user's, so
 		// a boot that outlives the user token still reaches Placement, Neutron,

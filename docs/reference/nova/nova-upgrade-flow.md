@@ -133,11 +133,21 @@ reporting a finished rollout.
 | `Contracting` | `nova-manage --config-dir /etc/nova/nova.conf.d db online_data_migrations --max-count 1000` in a loop, first against the cell schema and then against cell0. The `online_migrations` tuple is unchanged at 34.0.0, so between 2026.1 and 2026.2 both loops finish on their first batch | `{name}-db-contract` |
 
 Every phase Job runs `spec.image`, the target-release image, with
-`backoffLimit: 4`, so a phase gets five tries before it fails. A try against a
-database the Job cannot reach is slow: `nova-manage api_db sync` retries its
-connection and exits 255 after 207 seconds (lab evidence in
-[#1015](https://github.com/C5C3/cobaltcore/issues/1015#issuecomment-5685726178)),
-so each such try costs about 3.5 minutes.
+`backoffLimit: 4`, so a phase gets five tries before it fails. A try that starts
+while the database is away does not fail: `nova.conf` sets
+[`max_retries = -1`](./nova-crd.md#rendered-configuration), so the pod waits for
+the database, and `DatabaseReady` keeps the phase's `ExpandInProgress`,
+`MigrateInProgress` or `ContractInProgress` meanwhile.
+
+A waiting pod keeps the addresses and the TLS Secrets it started with, and the
+operator does not replace a Job that is still running. After correcting the
+`host` of `spec.database` or `spec.apiDatabase`, or pointing its `tls` block at
+another Secret, delete the Job of the current phase (`{name}-db-expand`,
+`{name}-db-migrate` or `{name}-db-contract`); the operator creates it again from
+the current spec. Do not abort the upgrade for this during `Contracting`, where
+an abort is not safe. An alert on `ExpandFailed`, `MigrateFailed` or
+`ContractFailed` does not cover an unreachable database: alert on an in-progress
+reason that lasts as well.
 
 The figure draws the same four phases with what the table leaves out: the gate
 in front of them, the state a failed Job leaves, the hold on a changed target,

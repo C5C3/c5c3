@@ -288,6 +288,13 @@ it fired for. `nova_operator_db_sync_total` covers the steady-state `db-sync`
 and the three upgrade phases alike: they share the collector and differ in the
 Job the terminal state was read off.
 
+`NovaDBSyncFailed` does not fire for an unreachable database or a failed TLS
+handshake. The db-sync and upgrade-phase Jobs
+[wait for the database](./nova-reconciler.md#database) without a limit, so none
+of them fails and the counter records no failed result. Alert as well on a
+`DatabaseReady=False` that lasts under `DBSyncInProgress`, `ExpandInProgress`,
+`MigrateInProgress` or `ContractInProgress`.
+
 ---
 
 ## Event flow

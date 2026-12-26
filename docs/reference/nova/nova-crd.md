@@ -426,7 +426,7 @@ Every process reads the same `nova.conf`. These are its sections:
 | --- | --- |
 | `[DEFAULT]` | `use_stderr = true`, `debug` from `spec.logging.debug`, and `state_path = /var/lib/nova`. `default_log_levels` joins them while `spec.logging.perLoggerLevels` is non-empty, and `log_config_append` while the format is `json` |
 | `[api]` | `local_metadata_per_cell = false`: one global metadata front end instead of one per cell, so it resolves an instance through the API database |
-| `[api_database]`, `[database]` | `connection = mysql+pymysql://placeholder` in both. The real URLs arrive as environment overrides, and the placeholder is there so oslo.config parses the file before they apply |
+| `[api_database]`, `[database]` | `connection = mysql+pymysql://placeholder` and `max_retries = -1` in both. The real URLs arrive as environment overrides, and the placeholder is there so oslo.config parses the file before they apply. `max_retries` lifts oslo.db's default limit of ten connection attempts, after which a process exits: a process that starts while a database is away waits for it. The log counts downwards from `SQL connection failed. -1 attempts left.`. The startup probe restarts an API or metadata pod that waited 300 seconds; the scheduler and the conductor wait without a limit. The console proxy keeps the limit of ten through its overlay below. A refused login (error 1045) still ends the process |
 | `[keystone_authtoken]` | The token middleware: `auth_type`, `auth_url`, `www_authenticate_uri`, the four identity fields, `memcached_servers`, `http_connect_timeout = 10`, and `region_name` while `spec.region` is set. No password. The bound fails a validation against a Keystone that stops answering within 43.5 seconds: four attempts of 10 seconds, 0.5, 1 and 2 seconds apart |
 | `[service_user]` | The same identity plus `send_service_user_token = true`, which is what lets a call outlive the user token that started the request, and `timeout = 60` |
 | `[placement]` | The client credentials plus `valid_interfaces = internal`, `endpoint_override` when the block pins one, and `timeout = 60`. keystoneauth applies the timeout to every Placement request as both the connect and the read timeout, and openstacksdk retries a timed-out request once, so a build whose Placement call gets no answer fails with ERROR after about two minutes. Without it the scheduler waits out the kernel's retransmissions, about 15 minutes on an established connection, and logs nothing |
@@ -501,6 +501,15 @@ is reported from then on. On a compute the bound is raised through
 `NovaCompute.spec.extraConfig`, because `Nova.spec.extraConfig` does not reach
 the fragment.
 
+The operator upgrade that brings `max_retries` in `[api_database]` and
+`[database]` renders a new `nova.conf` for every Nova whose `extraConfig` does
+not set the key in both sections. The config ConfigMap rotates once, the same
+processes roll as above, and the db-sync Job runs once more. The compute
+contract Secrets do not change, because the fragment carries neither section.
+Nothing has to be set. A deployment that wants a limit sets `max_retries` under
+`api_database` or `database` in `extraConfig`, which is honored and reported
+like the bounds above.
+
 Four overlays ship beside `nova.conf` in the same ConfigMap, one per role that
 owns options the others must not read. They are assembled by string formatting
 instead of by the INI renderer, and a test pins them byte for byte.
@@ -530,7 +539,11 @@ workers = 2
 `novncproxy.conf`, the client directory the proxy serves and the address pair
 its Service routes to. The empty `[api_database]` connection blanks the
 placeholder of the shared document: the proxy gets no nova_api credentials, and
-nova reads a non-empty value as a reachable API database:
+nova reads a non-empty value as a reachable API database. `max_retries = 10`
+puts oslo.db's default back: the proxy forks one child process per console
+connection, without a cap, and a child that cannot reach the cell schema would
+otherwise stay until the database returns. The overlay is read after
+`nova.conf`, so a `max_retries` in `extraConfig` does not change the proxy:
 
 ```ini
 [DEFAULT]
@@ -538,6 +551,9 @@ web = /usr/share/novnc
 
 [api_database]
 connection =
+
+[database]
+max_retries = 10
 
 [vnc]
 novncproxy_host = 0.0.0.0
