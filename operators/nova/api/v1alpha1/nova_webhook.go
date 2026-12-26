@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
@@ -324,7 +325,7 @@ func (w *NovaWebhook) ValidateCreate(ctx context.Context, obj *Nova) (admission.
 	createErrs = append(createErrs, validateNameSuffix(obj.Name)...)
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	createErrs = append(createErrs, floorErrs...)
-	return warnings, w.validate(ctx, obj, createErrs)
+	return warnings, w.validate(ctx, obj, nil, createErrs)
 }
 
 // validateNameLength bounds metadata.name by the child object with the tightest
@@ -384,6 +385,10 @@ func validateNameSuffix(name string) field.ErrorList {
 // and the connection mode of both database blocks, the twins of the transition
 // rules on spec.apiDatabase and spec.database.
 //
+// A Rejected extraConfig key the update carries over unchanged is reported as a
+// warning rather than refused (see validation.ExtraConfigShape), so a CR admitted
+// before the operator started owning that key stays updatable.
+//
 // spec.openStackRelease is held to the release floor
 // (validation.OpenStackReleaseFloor): a change to a release below
 // release.MinimumSupported is rejected, and an unchanged value below it is
@@ -414,12 +419,14 @@ func (w *NovaWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Nova) 
 	updateErrs = append(updateErrs, validateDatabaseImmutable(
 		field.NewPath("spec", "database"), "database", &oldObj.Spec.Database, &newObj.Spec.Database,
 		"the cell mappings store the schema name")...)
+	warnings = append(warnings, config.CarriedRejectedKeyWarnings(
+		field.NewPath("spec"), newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig, OwnedConfigKeys)...)
 	warnings = append(warnings, warnDBArchiveRetention(oldObj.Spec.DBArchive, newObj.Spec.DBArchive)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
 	updateErrs = append(updateErrs, floorErrs...)
 	warnings = append(warnings, floorWarnings...)
-	return warnings, w.validate(ctx, newObj, updateErrs)
+	return warnings, w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, updateErrs)
 }
 
 // validateDatabaseImmutable is the webhook-layer twin of the two transition
@@ -445,11 +452,15 @@ func validateDatabaseImmutable(fldPath *field.Path, block string, oldDB, newDB *
 // validate runs all validation rules against the Nova spec, accumulating every
 // violation so users see the full list in one admission response.
 // ctx is required for cluster-scoped lookups (PriorityClass validation).
+// oldExtraConfig is the stored object's spec.extraConfig on update and nil on
+// create (see validation.ExtraConfigShape).
 // extra carries the errors accumulated by the caller (the extraConfig
 // option-catalog check, on create the metadata.name bound, and on update the
 // targetClusterRef immutability check) so they aggregate into the single Invalid
 // error alongside the rest.
-func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorList) error {
+func (w *NovaWebhook) validate(ctx context.Context, n *Nova, oldExtraConfig map[string]map[string]string,
+	extra field.ErrorList,
+) error {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -728,7 +739,7 @@ func (w *NovaWebhook) validate(ctx context.Context, n *Nova, extra field.ErrorLi
 	}
 
 	allErrs = append(allErrs, validateDBArchive(specPath.Child("dbArchive"), n.Spec.DBArchive)...)
-	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, n.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, n.Spec.ExtraConfig, oldExtraConfig, OwnedConfigKeys)...)
 
 	allErrs = append(allErrs, extra...)
 
@@ -956,8 +967,8 @@ func validateUWSGIHarakiri(fldPath *field.Path, u *commonv1.UWSGISpec, d *common
 // remote fragment through it. A well-formed Keystone URL must then use https,
 // the twin of the field's ^https:// pattern. The two Secret names are the
 // defense in depth behind the MinLength marker on commonv1.SecretRefSpec.Name,
-// and the TLS check is the twin of the remote-compute CEL rule on NovaSpec,
-// with the message repeating the rule's reason.
+// and the TLS checks are the twin of the remote-compute CEL rule on NovaSpec,
+// with the messages repeating the rule's reason.
 func validateRemoteCompute(specPath *field.Path, spec *NovaSpec) field.ErrorList {
 	rc := spec.RemoteCompute
 	if rc == nil {
@@ -981,10 +992,15 @@ func validateRemoteCompute(specPath *field.Path, spec *NovaSpec) field.ErrorList
 		errs = append(errs, field.Required(rcPath.Child("endpointCABundleSecretRef", "name"),
 			"endpointCABundleSecretRef.name must be set when spec.remoteCompute.endpointCABundleSecretRef is configured"))
 	}
-	if spec.Messaging.TLS == nil {
-		errs = append(errs, field.Required(specPath.Child("messaging", "tls"),
-			"is required when spec.remoteCompute is set: a compute on another cluster verifies the broker "+
-				"against this CA bundle"))
+	const reason = "when spec.remoteCompute is set: a compute on another cluster verifies the broker " +
+		"against this CA bundle"
+	switch tls, tlsPath := spec.Messaging.TLS, specPath.Child("messaging", "tls"); {
+	case tls == nil:
+		errs = append(errs, field.Required(tlsPath, "is required "+reason))
+	case tls.IsDisabled():
+		errs = append(errs, field.Invalid(tlsPath.Child("mode"), tls.Mode, "must not be disabled "+reason))
+	case tls.CABundleSecretRef == nil:
+		errs = append(errs, field.Required(tlsPath.Child("caBundleSecretRef"), "is required "+reason))
 	}
 	return errs
 }

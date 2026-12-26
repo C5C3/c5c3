@@ -220,6 +220,10 @@ type TransportURLSecretFlowParams struct {
 	// keeps its last content on every pass that does not get as far as writing the
 	// derived Secret.
 	TLSStatus **commonv1.MessagingTLSStatus
+	// CABundle, when set together with TLSStatus, receives the bundle derived from the
+	// RabbitmqCluster, for a caller that hands it on. It is nil when the block names a
+	// bundle of its own and when the connection is in clear text.
+	CABundle *[]byte
 	// Conditions is the CR's condition slice, mutated in place.
 	Conditions *[]metav1.Condition
 	// Generation is stamped onto every condition the flow writes.
@@ -350,6 +354,9 @@ func ReconcileTransportURLSecret(ctx context.Context, p TransportURLSecretFlowPa
 		return outcome, ctrl.Result{}, nil
 	}
 	*p.TLSStatus = tls.Status
+	if p.CABundle != nil {
+		*p.CABundle = tls.CABundle
+	}
 	if p.Messaging.ClusterRef != nil {
 		outcome.Recheck = TLSRecheckInterval
 	}

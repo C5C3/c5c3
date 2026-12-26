@@ -648,14 +648,14 @@ func novaDBTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []core
 
 // novaTLSVolumesAndMounts returns the TLS projections every pod that mounts the
 // rendered config carries, in this order: the per-schema database TLS files of
-// novaDBTLSVolumesAndMounts and, while spec.messaging.tls is set, the broker CA
+// novaDBTLSVolumesAndMounts and, while status.messagingTLS is enabled, the broker CA
 // bundle [oslo_messaging_rabbit] ssl_ca_file names. The workloads, the
 // migration Jobs, the discover-hosts Job and the db-archive CronJob all take
 // them from here, so no pod reads a config that names a file it does not carry.
 func novaTLSVolumesAndMounts(nova *novav1alpha1.Nova) ([]corev1.Volume, []corev1.VolumeMount) {
 	volumes, mounts := novaDBTLSVolumesAndMounts(nova)
-	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+	if nova.Status.MessagingTLS.IsEnabled() {
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, nova.Status.MessagingTLS)
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}

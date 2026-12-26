@@ -438,6 +438,10 @@ func TestValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable(t *testing.T) {
 			service: "neutron", key: "ssl", fixture: neutronControlPlane,
 			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Neutron.ExtraConfig },
 		},
+		{
+			service: "nova", key: "ssl_enforce_hostname_verification", fixture: novaControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Nova.ExtraConfig },
+		},
 	} {
 		t.Run(tc.service, func(t *testing.T) {
 			w := &ControlPlaneWebhook{}

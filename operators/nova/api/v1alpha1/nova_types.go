@@ -73,15 +73,15 @@ type NovaList struct {
 //
 // The remote-compute rule ties the second compute contract to a verified bus.
 // A compute on another cluster reaches the broker across a cluster boundary,
-// with the broker credentials in the URL, and the messaging CA bundle is the
-// only trust anchor either contract carries for the broker.
+// with the broker credentials in the URL, and the messaging CA bundle that
+// spec.messaging.tls names is the trust anchor it verifies the broker against.
 // +kubebuilder:validation:XValidation:rule="has(self.targetClusterRef) == has(oldSelf.targetClusterRef)",message="targetClusterRef is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.targetClusterRef) || !has(oldSelf.targetClusterRef) || self.targetClusterRef.name == oldSelf.targetClusterRef.name",message="targetClusterRef is immutable"
 // +kubebuilder:validation:XValidation:rule="self.apiDatabase.database != self.database.database",message="apiDatabase and database must name different schemas"
 // +kubebuilder:validation:XValidation:rule="self.apiDatabase.database != self.database.database + '_cell0'",message="apiDatabase must not name the cell0 schema derived from database"
 // +kubebuilder:validation:XValidation:rule="(has(self.apiDatabase.credentialsMode) ? self.apiDatabase.credentialsMode : 'Static') == (has(self.database.credentialsMode) ? self.database.credentialsMode : 'Static')",message="apiDatabase and database must use the same credentialsMode"
 // +kubebuilder:validation:XValidation:rule="!has(self.consoleProxy) || !has(self.consoleProxy.enabled) || self.consoleProxy.enabled || !has(self.consoleProxy.deployment)",message="consoleProxy.deployment must not be set when consoleProxy.enabled is false"
-// +kubebuilder:validation:XValidation:rule="!has(self.remoteCompute) || has(self.messaging.tls)",message="remoteCompute requires messaging.tls: a compute on another cluster verifies the broker against the messaging CA bundle"
+// +kubebuilder:validation:XValidation:rule="!has(self.remoteCompute) || (has(self.messaging.tls) && has(self.messaging.tls.caBundleSecretRef) && (!has(self.messaging.tls.mode) || self.messaging.tls.mode != 'disabled'))",message="remoteCompute requires messaging.tls with a caBundleSecretRef and a mode other than disabled: a compute on another cluster verifies the broker against the messaging CA bundle"
 // A VerticalPodAutoscaler beside the HPA would act on the utilization signal
 // the HPA scales on, so the two are rejected together.
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.api) && has(self.api.deployment) && has(self.api.deployment.verticalAutoscaling))",message="spec.api.deployment.verticalAutoscaling cannot be set while spec.autoscaling scales the same Deployment"
@@ -246,9 +246,9 @@ type NovaSpec struct {
 	// keeps reading it. When nil (the default) no remote contract is published,
 	// and one published earlier is deleted.
 	//
-	// It requires spec.messaging.tls (the rule on this spec): the remote compute
-	// verifies the broker against the same CA bundle the in-cluster contract
-	// carries.
+	// It requires spec.messaging.tls with a caBundleSecretRef and a mode other than
+	// disabled (the rule on this spec): the remote compute verifies the broker
+	// against the same CA bundle the in-cluster contract carries.
 	// +optional
 	RemoteCompute *NovaRemoteComputeSpec `json:"remoteCompute,omitempty"`
 
@@ -752,6 +752,13 @@ type NovaStatus struct {
 	// DatabaseTLS is the same for spec.database, the database of the cell.
 	// +optional
 	DatabaseTLS *commonv1.DatabaseTLSStatus `json:"databaseTLS,omitempty"`
+
+	// MessagingTLS is the TLS the operator resolved for spec.messaging, from the
+	// RabbitmqCluster that clusterRef names or from the tls block of a brownfield
+	// broker. The transport URL, [oslo_messaging_rabbit], the compute contract and
+	// every pod that mounts the config follow it.
+	// +optional
+	MessagingTLS *commonv1.MessagingTLSStatus `json:"messagingTLS,omitempty"`
 
 	// Endpoint is the Nova API endpoint URL clients use.
 	Endpoint string `json:"endpoint,omitempty"`

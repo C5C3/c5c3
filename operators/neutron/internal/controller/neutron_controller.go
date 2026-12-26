@@ -342,7 +342,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_config.go:212 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
-// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:338 (ReconcileTransportURLSecret) to delete secrets.
+// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:428 (ensureDerivedSecret) to delete secrets.
 // Unexercised by the e2e suites; used by operators/neutron/internal/controller/reconcile_ovn.go:240 (writeOVNClientSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
@@ -372,7 +372,7 @@ var NeutronRemoteChildKinds = []schema.GroupVersionKind{
 // RabbitmqCluster instead of read from a Secret, so the operator reads the
 // cluster. It reads it as an unstructured object, which the manager client
 // fetches uncached, so get suffices.
-// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:382 (resolveManaged) to get rabbitmqclusters.
+// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:440 (getRabbitmqCluster) to get rabbitmqclusters.
 // +kubebuilder:rbac:groups=rabbitmq.com,resources=rabbitmqclusters,verbs=get
 // The database, service-user and messaging credential Secrets are ESO-managed;
 // the operator only reads the ExternalSecrets to attribute a not-synced Secret

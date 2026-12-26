@@ -273,6 +273,26 @@ func TestReconcileNovaComputeConfig_ExtraConfigCAFileWins(t *testing.T) {
 	}
 }
 
+// TestReconcileNovaComputeConfig_BusTLSKeyIsNotRendered covers a pool that sets the TLS
+// keys of the message bus. nova-compute reads the pool file after the contract, so the
+// file holds none of them, and the override is reported.
+func TestReconcileNovaComputeConfig_BusTLSKeyIsNotRendered(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := validNovaCompute()
+	cr.Spec.ExtraConfig = map[string]map[string]string{"oslo_messaging_rabbit": {
+		"ssl": "false", "ssl_ca_file": "/x", "ssl_enforce_hostname_verification": "false", "heartbeat_rate": "3",
+	}}
+	r, pass := runPoolConfig(t, cr, computeContractSecret("pw"))
+
+	cm := &corev1.ConfigMap{}
+	g.Expect(r.Get(context.Background(), client.ObjectKey{Namespace: testNamespace, Name: pass.configMapName}, cm)).To(Succeed())
+	g.Expect(strings.TrimSpace(sectionOf(t, cm.Data[poolConfigFile], "oslo_messaging_rabbit"))).To(Equal("heartbeat_rate = 3"))
+	health := novaComputeCondition(cr, config.ConditionTypeExtraConfigHealthy)
+	g.Expect(health.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(health.Message).To(ContainSubstring("[oslo_messaging_rabbit] ssl_enforce_hostname_verification"))
+	g.Expect(health.Message).To(ContainSubstring("the override is not rendered"))
+}
+
 // TestReconcileNovaComputeConfig_WaitsForTheBundle covers the missing Secret of
 // a placed pool: the message names the Secret, the namespace and the cluster.
 func TestReconcileNovaComputeConfig_WaitsForTheBundle(t *testing.T) {

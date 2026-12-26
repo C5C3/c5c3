@@ -17,8 +17,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	"github.com/c5c3/cobaltcore/internal/common/networkpolicy"
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
 
@@ -286,15 +288,31 @@ func buildAutoEgressRules(nova *novav1alpha1.Nova, egressPort int32) []networkin
 	// The port is zero on the messaging step's waiting path, where no transport
 	// URL has been materialised.
 	if egressPort != 0 {
-		busPort := intstr.FromInt32(egressPort)
-		rules = append(rules, networkingv1.NetworkPolicyEgressRule{
-			Ports: []networkingv1.NetworkPolicyPort{
-				{Protocol: &tcp, Port: &busPort},
-			},
-		})
+		var ports []networkingv1.NetworkPolicyPort
+		for _, port := range busEgressPorts(nova, egressPort) {
+			busPort := intstr.FromInt32(port)
+			ports = append(ports, networkingv1.NetworkPolicyPort{Protocol: &tcp, Port: &busPort})
+		}
+		rules = append(rules, networkingv1.NetworkPolicyEgressRule{Ports: ports})
 	}
 
 	return rules
+}
+
+// busEgressPorts returns the broker ports the pods of nova dial: egressPort, and in
+// the RollingUpdate phase of a release upgrade the other listener of a RabbitmqCluster
+// as well. The workload steps roll one after another in that phase, so while a bus moves
+// between clear text and TLS, the pods of the later steps still dial the former port.
+func busEgressPorts(nova *novav1alpha1.Nova, egressPort int32) []int32 {
+	if nova.Status.UpgradePhase == commonv1.UpgradePhaseRollingUpdate {
+		switch egressPort {
+		case messaging.AMQPSPort:
+			return []int32{egressPort, messaging.AMQPPort}
+		case messaging.AMQPPort:
+			return []int32{egressPort, messaging.AMQPSPort}
+		}
+	}
+	return []int32{egressPort}
 }
 
 // siblingEgressURLs returns the endpoints of the OpenStack services Nova calls

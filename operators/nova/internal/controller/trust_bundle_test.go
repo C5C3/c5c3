@@ -63,7 +63,7 @@ func trustBundlePrerequisites() []client.Object {
 func runTrustBundleSteps(t *testing.T, r *NovaReconciler, nova *novav1alpha1.Nova) {
 	t.Helper()
 	steps := []string{"Secrets", "Conductor", "Scheduler", "Metadata", "ConsoleProxy", "Deployment"}
-	for _, step := range r.pipelineSteps(r.Client, nova, &pipelineState{art: workloadArtifacts(), egressPort: testEgressPort}) {
+	for _, step := range r.pipelineSteps(r.Client, nova, &pipelineState{art: workloadArtifacts(), bus: messageBus{egressPort: testEgressPort}}) {
 		if slices.Contains(steps, step.Name) {
 			if _, err := step.Fn(t.Context()); err != nil {
 				t.Fatalf("running step %s: %v", step.Name, err)

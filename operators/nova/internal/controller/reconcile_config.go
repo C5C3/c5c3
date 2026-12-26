@@ -243,8 +243,11 @@ func (r *NovaReconciler) reconcileConfig(ctx context.Context, children client.Cl
 
 	// extraConfig overrides the operator defaults (the true escape hatch); the
 	// ownership guard above reports what it took over.
-	merged := config.MergeDefaults(nova.Spec.ExtraConfig,
-		operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, managed)))
+	defaults := operatorDefaults(nova, cache.ResolveServers(&nova.Spec.Cache, managed))
+	merged := config.MergeDefaults(nova.Spec.ExtraConfig, defaults)
+	// The TLS of the message bus is not the user's to override. A CR stored before the
+	// webhook refused ssl_enforce_hostname_verification still carries it.
+	messaging.OwnRabbitTLSKeys(merged, defaults["oslo_messaging_rabbit"])
 
 	// Last line of defense behind the validating webhook: a newline in an option
 	// name or value injects further INI lines into the rendered section, and the
@@ -410,7 +413,7 @@ func operatorDefaults(nova *novav1alpha1.Nova, cacheServers string) map[string]m
 		"neutron":      catalogClientSection(params, spec.Endpoints.Neutron.Override),
 		"glance":       glanceSection(spec),
 		"oslo_messaging_rabbit": messaging.RabbitSection(
-			&commonv1.MessagingTLSStatus{Enabled: spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, spec.OpenStackRelease),
+			nova.Status.MessagingTLS, rabbitmqCAFilePath, spec.OpenStackRelease),
 		// Instance lifecycle notifications are not consumed by anything this
 		// deployment runs, so they are dropped at the source rather than published
 		// into a queue nothing drains.

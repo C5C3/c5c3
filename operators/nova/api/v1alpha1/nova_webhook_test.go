@@ -390,6 +390,25 @@ func TestNovaValidateCreate_RejectionTable(t *testing.T) {
 			wantSub:  "exactly one of clusterRef or secretRef must be set",
 		},
 		{
+			name: "messaging tls without a CA bundle name rejected",
+			mutate: func(o *Nova) {
+				o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Key: "ca.crt"}}
+			},
+			wantPath: "spec.messaging.tls.caBundleSecretRef.name",
+			wantSub:  "Required value: must be set when the reference is present",
+		},
+		{
+			name: "brownfield messaging tls without a CA bundle rejected",
+			mutate: func(o *Nova) {
+				o.Spec.Messaging = commonv1.MessagingSpec{
+					SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
+					TLS:       &commonv1.MessagingTLSSpec{},
+				}
+			},
+			wantPath: "spec.messaging.tls.caBundleSecretRef",
+			wantSub:  "Required value",
+		},
+		{
 			name:     "empty keystoneEndpoint rejected",
 			mutate:   func(o *Nova) { o.Spec.KeystoneEndpoint = "" },
 			wantPath: "spec.keystoneEndpoint",
@@ -1503,13 +1522,11 @@ func TestNovaValidateUpdate_DatabaseBlocksImmutable(t *testing.T) {
 }
 
 func TestNovaValidateUpdate_FinalizerRemovalOnADeletingCRSkipsValidation(t *testing.T) {
-	w := &NovaWebhook{}
+	w := &NovaWebhook{Client: fake.NewClientBuilder().WithScheme(clientgoscheme.Scheme).Build()}
 	stale := validNova()
-	stale.Spec.ExtraConfig = map[string]map[string]string{
-		"api_database": {"connection": "mysql+pymysql://root:pw@db/nova_api"},
-	}
+	stale.Spec.Jobs = &commonv1.JobSpec{JobBaseSpec: commonv1.JobBaseSpec{PriorityClassName: ptr.To("deleted-class")}}
 	testutil.AssertFinalizerRemoval(t, w, stale,
-		func(obj *Nova) { obj.Spec.API.Deployment.Replicas = 5 }, "connection is managed via spec.apiDatabase")
+		func(obj *Nova) { obj.Spec.API.Deployment.Replicas = 5 }, "spec.jobs.priorityClassName: Not found")
 }
 
 func TestNovaValidateUpdate_FinalizerRemovalWithNewSchedulerDefault(t *testing.T) {
@@ -2031,6 +2048,50 @@ func TestNovaValidate_TopologySpreadSelectorNamesTheComponent(t *testing.T) {
 	}
 }
 
+// TestNovaValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable covers a Nova stored
+// with a TLS key of the message bus before the operator refused it. An update that
+// carries the value over is admitted with a warning, or the finalizer removal on delete
+// would be refused too. A changed or a new value is refused.
+func TestNovaValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable(t *testing.T) {
+	w := &NovaWebhook{}
+	for _, key := range []string{"ssl", "ssl_ca_file", "ssl_enforce_hostname_verification"} {
+		t.Run(key, func(t *testing.T) {
+			stored := validNova()
+			stored.Spec.ExtraConfig = map[string]map[string]string{"oslo_messaging_rabbit": {key: "false"}}
+
+			t.Run("an unrelated edit carries it over", func(t *testing.T) {
+				g := gomega.NewWithT(t)
+				edited := stored.DeepCopy()
+				edited.Spec.API.Deployment.Replicas = 5
+
+				warnings, err := w.ValidateUpdate(context.Background(), stored, edited)
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				g.Expect(warnings).To(gomega.ContainElement(gomega.And(
+					gomega.ContainSubstring("spec.extraConfig[oslo_messaging_rabbit]["+key+"]"),
+					gomega.ContainSubstring(key+" is managed via spec.messaging.tls"),
+				)))
+			})
+
+			t.Run("a changed value is refused", func(t *testing.T) {
+				g := gomega.NewWithT(t)
+				edited := stored.DeepCopy()
+				edited.Spec.ExtraConfig["oslo_messaging_rabbit"][key] = "true"
+
+				_, err := w.ValidateUpdate(context.Background(), stored, edited)
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
+					key + " is managed via spec.messaging.tls and must not be set in extraConfig")))
+			})
+
+			t.Run("create refuses it", func(t *testing.T) {
+				g := gomega.NewWithT(t)
+				_, err := w.ValidateCreate(context.Background(), stored)
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
+					key + " is managed via spec.messaging.tls and must not be set in extraConfig")))
+			})
+		})
+	}
+}
+
 // remoteComputeNova returns validNova() on a verified bus with the remote
 // compute block set, the shape the remote-compute rules admit.
 func remoteComputeNova() *Nova {
@@ -2092,10 +2153,22 @@ func TestNovaValidateCreate_RemoteComputeRejections(t *testing.T) {
 		wantSub  string
 	}{
 		{
-			name:     "remote compute on a plaintext bus",
+			name:     "remote compute without a tls block",
 			mutate:   func(o *Nova) { o.Spec.Messaging.TLS = nil },
 			wantPath: "spec.messaging.tls: Required value",
 			wantSub:  "is required when spec.remoteCompute is set",
+		},
+		{
+			name:     "remote compute without a named broker CA",
+			mutate:   func(o *Nova) { o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{} },
+			wantPath: "spec.messaging.tls.caBundleSecretRef: Required value",
+			wantSub:  "is required when spec.remoteCompute is set",
+		},
+		{
+			name:     "remote compute on a bus in clear text",
+			mutate:   func(o *Nova) { o.Spec.Messaging.TLS.Mode = commonv1.MessagingTLSModeDisabled },
+			wantPath: "spec.messaging.tls.mode: Invalid value",
+			wantSub:  "must not be disabled when spec.remoteCompute is set",
 		},
 		{
 			name:     "keystone endpoint carrying a newline",

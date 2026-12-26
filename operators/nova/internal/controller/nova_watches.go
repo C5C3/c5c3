@@ -40,10 +40,10 @@ const NovaSecretNameIndexKey = "spec.secretRefs.name"
 //
 // spec.messaging.secretRef is nil in managed mode, where the transport URL is
 // derived from a RabbitmqCluster instead of read from a Secret, and
-// spec.messaging.tls is nil on a plaintext bus. spec.remoteCompute is nil on a
-// Nova that publishes no remote contract. While it is set, a rotated remote
-// URL or endpoint CA bundle, or a Secret that appears after the step waited for
-// it, enqueues the Nova.
+// spec.messaging.tls names no bundle where the operator derives it as well or the
+// bus is in clear text. spec.remoteCompute is nil on a Nova that publishes no remote
+// contract. While it is set, a rotated remote URL or endpoint CA bundle, or a Secret
+// that appears after the step waited for it, enqueues the Nova.
 func novaSecretNameExtractor(obj client.Object) []string {
 	nova, ok := obj.(*novav1alpha1.Nova)
 	if !ok {
@@ -66,8 +66,8 @@ func novaSecretNameExtractor(obj client.Object) []string {
 	if nova.Spec.Messaging.SecretRef != nil {
 		referenced = append(referenced, nova.Spec.Messaging.SecretRef.Name)
 	}
-	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
-		referenced = append(referenced, nova.Spec.Messaging.TLS.CABundleSecretRef.Name)
+	if ref := nova.Spec.Messaging.TLS.CABundleRef(); ref != nil {
+		referenced = append(referenced, ref.Name)
 	}
 	if nova.Spec.TrustBundleSecretRef != nil {
 		referenced = append(referenced, nova.Spec.TrustBundleSecretRef.Name)

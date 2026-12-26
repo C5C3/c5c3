@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/naming"
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
 
@@ -304,6 +305,37 @@ func TestBuildNovaNetworkPolicy_OptionalSiblingsAndBus(t *testing.T) {
 			np := buildNovaNetworkPolicy(nova, "", tc.egressPort)
 
 			g.Expect(egressPorts(np)).To(Equal(tc.wantPorts))
+		})
+	}
+}
+
+// The workload steps of a release upgrade roll one after another, so the pods of the
+// later ones dial the former port of a bus that moves between clear text and TLS while
+// the first ones dial the new one. Outside that phase the policy opens one port.
+func TestBuildNovaNetworkPolicy_BusPortsDuringAnUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		phase      commonv1.UpgradePhase
+		egressPort int32
+		want       []int
+	}{
+		{"rolling onto TLS", commonv1.UpgradePhaseRollingUpdate, 5671, []int{5671, 5672}},
+		{"rolling onto clear text", commonv1.UpgradePhaseRollingUpdate, 5672, []int{5672, 5671}},
+		{"rolling on a bus with a port of its own", commonv1.UpgradePhaseRollingUpdate, 15671, []int{15671}},
+		{"rolling without a transport URL", commonv1.UpgradePhaseRollingUpdate, 0, nil},
+		{"every role has rolled", commonv1.UpgradePhaseContracting, 5671, []int{5671}},
+		{"no upgrade", "", 5671, []int{5671}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			nova := novaMinimal()
+			nova.Spec.NetworkPolicy = novaNetworkPolicySpec()
+			withoutBus := egressPorts(buildNovaNetworkPolicy(nova, "", 0))
+			nova.Status.UpgradePhase = tc.phase
+
+			ports := egressPorts(buildNovaNetworkPolicy(nova, "", tc.egressPort))
+
+			g.Expect(ports).To(Equal(append(withoutBus, tc.want...)))
 		})
 	}
 }

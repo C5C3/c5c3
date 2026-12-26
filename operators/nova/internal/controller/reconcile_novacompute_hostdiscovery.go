@@ -60,7 +60,7 @@ func hostDiscoveryJobName(novaName string) string {
 //
 // The pod is the archive CronJob's nova-manage pod (dbArchiveCronJob): the
 // whole config ConfigMap the API Deployment mounts, /tmp, the database TLS
-// projections, the broker CA bundle while spec.messaging.tls is set, the
+// projections, the broker CA bundle while status.messagingTLS is enabled, the
 // nova-manage environment, FSGroup and the Job pod settings.
 // Its container runs image, the API Deployment's: that Deployment rolls to
 // spec.image only once the Nova has migrated its schemas, so the code, the

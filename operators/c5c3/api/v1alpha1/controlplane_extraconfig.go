@@ -363,23 +363,26 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 	if nv := cp.Spec.Services.Nova; nv != nil {
 		blocks := []iniBlock{{cp.Spec.GlobalExtraConfig, globalPath}, {nv.ExtraConfig, novaPath}}
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, nv.ExtraConfig)
+		var stored map[string]map[string]string
+		if old != nil && old.Spec.Services.Nova != nil {
+			stored = MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Nova.ExtraConfig)
+		}
 		for _, owned := range config.FindOwnedOverrides(merged, novav1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// Every Rejected nova key is always forbidden. [DEFAULT] transport_url,
+			// Every Rejected nova key is forbidden. [DEFAULT] transport_url,
 			// the two [database] / [api_database] connection strings, the five
 			// client passwords and the metadata shared secret arrive through env
 			// overrides at runtime, so rendering one is inert and only copies
 			// credential material into the config Secret every pod mounts. The
-			// [oslo_messaging_rabbit] TLS pair decides whether the bus that carries
-			// every RPC call is encrypted and where the broker certificate is
-			// verified against. [DEFAULT] web and the two [vnc] listen keys address
+			// [oslo_messaging_rabbit] TLS keys decide whether the bus that carries
+			// every RPC call is encrypted and against what the broker is verified.
+			// [DEFAULT] web and the two [vnc] listen keys address
 			// the console proxy: a directory the pod does not carry leaves the
 			// browser on a blank page, and a listen address the Service does not
 			// route to fails every console session while the Deployment stays Ready.
 			if owned.Rejected {
-				for _, p := range paths {
-					errs = append(errs, field.Forbidden(p, rejectedOwnedKeyMessage(owned)))
-				}
+				w, e := rejectedINIKey(owned, paths, merged, stored)
+				warnings, errs = append(warnings, w...), append(errs, e...)
 				continue
 			}
 			// The [cinder], [key_manager] and [barbican] keys are Reported in the

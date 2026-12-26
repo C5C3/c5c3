@@ -721,6 +721,11 @@ func (in *NovaStatus) DeepCopyInto(out *NovaStatus) {
 		*out = new(types.DatabaseTLSStatus)
 		**out = **in
 	}
+	if in.MessagingTLS != nil {
+		in, out := &in.MessagingTLS, &out.MessagingTLS
+		*out = new(types.MessagingTLSStatus)
+		**out = **in
+	}
 	if in.Cells != nil {
 		in, out := &in.Cells, &out.Cells
 		*out = make([]NovaCellStatus, len(*in))

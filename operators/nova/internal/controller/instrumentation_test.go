@@ -62,13 +62,13 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 
 	// The parallel-group step carries no name of its own by design: it
 	// self-instruments its members (see commonreconcile.Step), which are collected
-	// from parallelSteps below. The state both methods read is the outputs of
+	// from parallelSteps below. The state pipelineSteps reads is the outputs of
 	// earlier steps, and none of them is read here: only the step names and the
 	// members' condition types are.
 	for _, step := range r.pipelineSteps(r.Client, validNova(), state) {
 		add(step.Name)
 	}
-	for _, sub := range r.parallelSteps(r.Client, state) {
+	for _, sub := range r.parallelSteps(r.Client) {
 		add(sub.Name)
 		g.Expect(subReconcilerConditionTypes[sub.Name]).To(Equal(sub.ConditionType),
 			"parallel member %q reports condition %q but the metrics map says %q",
@@ -95,8 +95,9 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 // TestPipelineStepOrder pins the dependency order the steps are declared in. The
 // credential steps produce the digests and the transport URL the compute
 // contract and the workloads read, Config renders the ConfigMap the database and
-// every workload mount, and Database runs both migrations before a process that
-// queries a schema is started. A reordering that compiles would only surface as a
+// every workload mount, Database runs both migrations before a process that
+// queries a schema is started, and NetworkPolicy opens the broker port before the
+// first process that dials the bus. A reordering that compiles would only surface as a
 // pod crash-looping on a schema that does not exist yet.
 func TestPipelineStepOrder(t *testing.T) {
 	g := NewGomegaWithT(t)
@@ -110,18 +111,18 @@ func TestPipelineStepOrder(t *testing.T) {
 
 	g.Expect(names).To(Equal([]string{
 		"Secrets", "DatabaseTLS", "DBConnectionSecrets", "TransportURLSecret", "Config", "ComputeConfig",
-		"Database", "Conductor", "Scheduler", "Metadata", "ConsoleProxy", "Deployment", "DBArchive",
+		"Database", "NetworkPolicy", "Conductor", "Scheduler", "Metadata", "ConsoleProxy", "Deployment", "DBArchive",
 		// The trailing empty name is the parallel group, which self-instruments its
 		// members instead of reporting under one of its own.
 		"",
 	}))
 
 	var members []string
-	for _, sub := range r.parallelSteps(r.Client, state) {
+	for _, sub := range r.parallelSteps(r.Client) {
 		members = append(members, sub.Name)
 	}
 	g.Expect(members).To(Equal([]string{
-		"HTTPRoute", "MetadataHTTPRoute", "ConsoleHTTPRoute", "HealthCheck", "HPA", "VPA", "NetworkPolicy",
+		"HTTPRoute", "MetadataHTTPRoute", "ConsoleHTTPRoute", "HealthCheck", "HPA", "VPA",
 	}))
 }
 

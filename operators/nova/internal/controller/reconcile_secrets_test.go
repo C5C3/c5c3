@@ -27,7 +27,6 @@ import (
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
-	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
 
@@ -172,11 +171,10 @@ func TestReconcileSecrets_MessagingCAIsNotGatedOnAPlaintextBus(t *testing.T) {
 		readyClusterSecretStore(openBaoClusterStoreName),
 	}, allSecrets()...)...)
 
-	res, values, err := r.reconcileSecrets(context.Background(), r.Client, nova)
+	res, _, err := r.reconcileSecrets(context.Background(), r.Client, nova)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
-	g.Expect(values.messagingCA).To(BeEmpty())
 }
 
 // TestReconcileSecrets_ReadErrorAfterGateIsWrapped covers the read that happens
@@ -220,23 +218,21 @@ func TestReconcileSecrets_ReadErrorAfterGateIsWrapped(t *testing.T) {
 }
 
 // TestReconcileSecrets_AllPresentReturnsValuesAndStableDigests covers the ready
-// path on both bus postures: the values are the Secret contents, the digests the
-// pipeline derives from them are non-empty and stable across passes (they drive
-// the pod roll, so a value that moved on its own would roll every pass), and the
-// CA bundle is carried only for a bus the CR asked to verify.
+// path with and without a named CA bundle of the broker: the values are the Secret
+// contents, and the digests the pipeline derives from them are non-empty and stable
+// across passes (they drive the pod roll, so a value that moved on its own would roll
+// every pass).
 func TestReconcileSecrets_AllPresentReturnsValuesAndStableDigests(t *testing.T) {
 	tests := []struct {
-		name   string
-		nova   *novav1alpha1.Nova
-		extra  []client.Object
-		wantCA string
+		name  string
+		nova  *novav1alpha1.Nova
+		extra []client.Object
 	}{
-		{name: "plaintext bus", nova: validNova()},
+		{name: "no named broker CA", nova: validNova()},
 		{
-			name:   "verified bus",
-			nova:   novaWithMessagingTLS(),
-			extra:  []client.Object{novaMessagingCASecret()},
-			wantCA: "-----BEGIN CERTIFICATE-----",
+			name:  "a named broker CA",
+			nova:  novaWithMessagingTLS(),
+			extra: []client.Object{novaMessagingCASecret()},
 		},
 	}
 	for _, tc := range tests {
@@ -251,7 +247,6 @@ func TestReconcileSecrets_AllPresentReturnsValuesAndStableDigests(t *testing.T) 
 			g.Expect(res.IsZero()).To(BeTrue())
 			g.Expect(values.serviceUserPassword).To(Equal("svc-pw"))
 			g.Expect(values.metadataSharedSecret).To(Equal("meta-secret"))
-			g.Expect(values.messagingCA).To(Equal(tc.wantCA))
 
 			cond := novaCondition(tc.nova, "SecretsReady")
 			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
@@ -271,29 +266,23 @@ func TestReconcileSecrets_AllPresentReturnsValuesAndStableDigests(t *testing.T) 
 	}
 }
 
-// TestEffectiveKeys covers the three data-key resolvers on both inputs: a CR
+// TestEffectiveKeys covers the two data-key resolvers on both inputs: a CR
 // that carries the explicit key and one that bypassed the defaulting webhook and
 // left it empty.
 func TestEffectiveKeys(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	// novaMinimal skipped admission, so all three keys are empty and resolve to
-	// their fallbacks; validNova went through the defaulter.
+	// novaMinimal skipped admission, so both keys are empty and resolve to their
+	// fallbacks; validNova went through the defaulter.
 	bypassed := novaMinimal()
-	bypassed.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: testMessagingCASecret},
-	}
 	g.Expect(effectiveServiceUserKey(bypassed)).To(Equal("password"))
 	g.Expect(effectiveSharedSecretKey(bypassed)).To(Equal(novav1alpha1.DefaultSharedSecretKey))
-	g.Expect(effectiveMessagingCAKey(bypassed)).To(Equal("ca.crt"))
 
-	explicit := novaWithMessagingTLS()
+	explicit := validNova()
 	explicit.Spec.ServiceUser.SecretRef.Key = "nova-password"
 	explicit.Spec.Metadata.SharedSecretRef.Key = "metadata-proxy"
-	explicit.Spec.Messaging.TLS.CABundleSecretRef.Key = "bundle.pem"
 	g.Expect(effectiveServiceUserKey(explicit)).To(Equal("nova-password"))
 	g.Expect(effectiveSharedSecretKey(explicit)).To(Equal("metadata-proxy"))
-	g.Expect(effectiveMessagingCAKey(explicit)).To(Equal("bundle.pem"))
 }
 
 // TestReconcileSecrets_NamespaceScopedRefusesClusterStore pins the refusal a
