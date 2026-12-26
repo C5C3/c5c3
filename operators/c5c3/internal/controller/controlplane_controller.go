@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	barbicanv1alpha1 "github.com/c5c3/cobaltcore/operators/barbican/api/v1alpha1"
 	cinderv1alpha1 "github.com/c5c3/cobaltcore/operators/cinder/api/v1alpha1"
 	glancev1alpha1 "github.com/c5c3/cobaltcore/operators/glance/api/v1alpha1"
@@ -1614,7 +1615,7 @@ func (r *ControlPlaneReconciler) setupWithOptions(mgr mcmanager.Manager, opts cr
 	// semantics remain byte-identical to the classic builder's.
 	return b.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("ControlPlane", commonmulticluster.LocalReconciler(r)))
 }
 
 // buildControlPlaneController applies every watch leg to b and returns it ready

@@ -135,7 +135,7 @@ docker run --rm keystone-operator:dev --help
 | `name` | `keystone-operator` |
 | `description` | `A Helm chart for deploying the Keystone OpenStack operator` |
 | `type` | `application` |
-| `version` | `0.15.0` |
+| `version` | `0.17.0` |
 | `appVersion` | `0.1.0` |
 
 ### Shared Library Subchart
@@ -146,7 +146,7 @@ The chart depends on the `operator-library` library chart
 ```yaml
 dependencies:
   - name: operator-library
-    version: 0.12.0
+    version: 0.14.0
     repository: "file://../../../shared/helm/operator-library"
 ```
 
@@ -300,6 +300,19 @@ admits the CRs of every namespace-scoped install of the chart; see
 Each value maps to a controller-runtime `--zap-*` flag and is omitted from the
 operator args when left at its default.
 
+#### Error Tracking
+
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `errorTracking.dsnSecretRef.name` | `string` | `""` | Secret in the release namespace that holds the DSN of a Sentry-compatible backend. Empty turns error tracking off |
+| `errorTracking.dsnSecretRef.key` | `string` | `dsn` | Key of the DSN in the Secret |
+| `errorTracking.environment` | `string` | `""` | Environment of every event, 1 to 64 characters without whitespace and `/`. Empty sends `production` |
+| `errorTracking.reportAfter` | `string` | `5m` | How long a resource has to fail without a success before its errors are sent. `0s` sends the first failure |
+
+[Errors of the operators](../../guides/enable-error-tracking.md#errors-of-the-operators)
+sets the block up, and [Error events](../operator-contracts.md#error-events) lists
+what becomes an event.
+
 #### Additional Manager Inputs
 
 | Parameter | Type | Default | Description |
@@ -328,6 +341,7 @@ for the end-to-end scraping setup.
 | `networkPolicy.dns.enabled` | `boolean` | `true` | Enable DNS egress on UDP and TCP port 53 |
 | `networkPolicy.dns.namespaceSelector` | `object` | `kubernetes.io/metadata.name: kube-system` | Select the namespace containing the DNS pods |
 | `networkPolicy.dns.podSelector` | `object` | `k8s-app: kube-dns` | Select the DNS pods |
+| `networkPolicy.additionalEgress` | `list` | `[]` | `NetworkPolicyEgressRule` objects appended verbatim after the rules of the chart, such as one for the backend of `errorTracking` |
 | `networkPolicy.allowMetricsFrom` | `list` | `[]` | Ingress peers allowed to scrape metrics |
 | `networkPolicy.webhookClients.cidrs` | `list` | `[]` | Webhook ingress override; falls back to `kubeApiServer.cidrs` |
 
@@ -389,7 +403,7 @@ All resources rendered from chart templates include standard Helm labels via the
 
 | Label | Value |
 | --- | --- |
-| `helm.sh/chart` | `keystone-operator-0.15.0` |
+| `helm.sh/chart` | `keystone-operator-0.17.0` |
 | `app.kubernetes.io/name` | `keystone-operator` |
 | `app.kubernetes.io/instance` | `{release-name}` |
 | `app.kubernetes.io/version` | `0.1.0` |
@@ -422,8 +436,18 @@ omitted when their values are unset or disabled:
 | `--zap-devel` | Present when `logging.development=true` | Yes |
 | `--zap-log-level` | `logging.level` | Yes; omitted when empty |
 | `--zap-encoder` | `logging.encoder` | Yes; omitted when empty |
+| `--error-tracking-report-after` | `errorTracking.reportAfter` | Yes; present when `errorTracking.dsnSecretRef.name` is set |
 | Extra arguments | `extraArgs`, appended verbatim after chart-rendered flags | Yes |
 :::
+
+**Environment variables:**
+
+| Variable | Value | Present |
+| --- | --- | --- |
+| `SENTRY_DSN` | The key `errorTracking.dsnSecretRef.key` of the Secret `errorTracking.dsnSecretRef.name` | When the name is set |
+| `SENTRY_RELEASE` | `keystone-operator@<image.tag>`, with the `appVersion` for an empty tag | When the name is set |
+| `SENTRY_ENVIRONMENT` | `errorTracking.environment` | When the name and the environment are set |
+| Extra variables | `extraEnv`, appended verbatim | When the list is not empty |
 
 **Health probes:**
 

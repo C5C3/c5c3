@@ -24,6 +24,7 @@ import (
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
@@ -252,17 +253,18 @@ func zapOptions() zap.Options {
 // produced by parseRunOptions and consumed by run, keeping flag parsing
 // separate from manager construction so each can be tested in isolation.
 type runOptions struct {
-	metricsAddr             string
-	probeAddr               string
-	enableLeaderElection    bool
-	enableWebhooks          bool
-	enableControllers       bool
-	syncPeriod              time.Duration
-	namespace               string
-	clustersNamespace       string
-	maxConcurrentReconciles int
-	defaultImagePullPolicy  string
-	zapOpts                 zap.Options
+	metricsAddr              string
+	probeAddr                string
+	enableLeaderElection     bool
+	enableWebhooks           bool
+	enableControllers        bool
+	syncPeriod               time.Duration
+	namespace                string
+	clustersNamespace        string
+	maxConcurrentReconciles  int
+	defaultImagePullPolicy   string
+	errorTrackingReportAfter time.Duration
+	zapOpts                  zap.Options
 }
 
 // parseRunOptions registers the operator's flags on a fresh flag.FlagSet and
@@ -311,6 +313,10 @@ func parseRunOptions(cfg ManagerConfig, args []string) (runOptions, error) {
 		"imagePullPolicy of every rendered container whose image reference "+
 			"names no pullPolicy: Always, IfNotPresent or Never. Empty applies "+
 			"the rule: IfNotPresent for a digest, Always for a tag.")
+	fs.DurationVar(&o.errorTrackingReportAfter, "error-tracking-report-after", 5*time.Minute,
+		"How long a resource has to fail without a success before its errors are "+
+			"sent to the error tracking backend (e.g. 5m). 0 sends the first "+
+			"failure. Ignored unless SENTRY_DSN is set.")
 
 	o.zapOpts = zapOptions()
 	o.zapOpts.BindFlags(fs)
@@ -328,6 +334,11 @@ func parseRunOptions(cfg ManagerConfig, args []string) (runOptions, error) {
 		err := fmt.Errorf("invalid --default-image-pull-policy %q: must be one of Always, IfNotPresent, Never", v)
 		// The caller's logger does not exist yet, so print the error the way
 		// the flag package prints its own parse errors.
+		_, _ = fmt.Fprintln(fs.Output(), err)
+		return runOptions{}, err
+	}
+	if o.errorTrackingReportAfter < 0 {
+		err := fmt.Errorf("invalid --error-tracking-report-after %s: must not be negative", o.errorTrackingReportAfter)
 		_, _ = fmt.Fprintln(fs.Output(), err)
 		return runOptions{}, err
 	}
@@ -360,7 +371,7 @@ func Run(cfg ManagerConfig) error {
 // run constructs and starts the manager from already-parsed options. It is the
 // side-effecting core that Run wraps after flag parsing; splitting it out keeps
 // Run a thin, reentrant entry point.
-func run(cfg ManagerConfig, opts runOptions) error {
+func run(cfg ManagerConfig, opts runOptions) (err error) {
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts.zapOpts)))
 	setupLog := ctrl.Log.WithName("setup")
 	ctx := ctrl.SetupSignalHandler()
@@ -373,6 +384,14 @@ func run(cfg ManagerConfig, opts runOptions) error {
 		pullPolicy = "unset"
 	}
 	setupLog.Info("default image pull policy", "policy", pullPolicy)
+
+	// Started before any controller exists: a controller is wrapped for error
+	// tracking when it is registered.
+	reporter := errorreport.Start(errorreport.Options{
+		ReportAfter:       opts.errorTrackingReportAfter,
+		OperatorNamespace: DetectOperatorNamespace(),
+	})
+	defer func() { reporter.Close(err) }()
 
 	clustersNamespace := targetClustersNamespace(cfg, opts)
 

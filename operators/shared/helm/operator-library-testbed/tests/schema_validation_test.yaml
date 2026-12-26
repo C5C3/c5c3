@@ -803,3 +803,104 @@ tests:
     asserts:
       - isKind:
           of: Deployment
+
+  # ---------------------------------------------------------------------------
+  # errorTracking schema constraints
+  # ---------------------------------------------------------------------------
+  - it: should reject an errorTracking.reportAfter without a unit
+    set:
+      errorTracking:
+        reportAfter: "5"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking/reportAfter.*does not match pattern"
+
+  - it: should reject a negative errorTracking.reportAfter
+    set:
+      errorTracking:
+        reportAfter: "-5m"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking/reportAfter.*does not match pattern"
+
+  - it: should reject an empty errorTracking.reportAfter
+    set:
+      errorTracking:
+        reportAfter: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking/reportAfter.*does not match pattern"
+
+  - it: should reject whitespace in errorTracking.environment
+    set:
+      errorTracking:
+        environment: "a b"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking/environment.*does not match pattern"
+
+  - it: should reject a slash in errorTracking.environment
+    set:
+      errorTracking:
+        environment: "a/b"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking/environment.*does not match pattern"
+
+  - it: should reject an errorTracking.environment longer than 64 characters
+    set:
+      errorTracking:
+        environment: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking/environment.*does not match pattern"
+
+  - it: should reject an unknown key in errorTracking
+    set:
+      errorTracking:
+        unknown: 1
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking.*additional properties 'unknown' not allowed"
+
+  - it: should reject an unknown key in errorTracking.dsnSecretRef
+    set:
+      errorTracking:
+        dsnSecretRef:
+          optional: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "/errorTracking/dsnSecretRef.*additional properties 'optional' not allowed"
+
+  - it: should accept an errorTracking.environment of 64 characters
+    set:
+      errorTracking:
+        environment: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    asserts:
+      - isKind:
+          of: Deployment
+
+  - it: should accept an errorTracking.reportAfter of several units
+    set:
+      errorTracking:
+        reportAfter: 1h2.5m300ms
+    asserts:
+      - isKind:
+          of: Deployment
+
+  - it: should accept an errorTracking.reportAfter of 0s
+    set:
+      errorTracking:
+        reportAfter: 0s
+    asserts:
+      - isKind:
+          of: Deployment
+
+  - it: should reject a networkPolicy.additionalEgress that is not a list
+    set:
+      networkPolicy:
+        additionalEgress:
+          to: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "/networkPolicy/additionalEgress.*got object, want array"

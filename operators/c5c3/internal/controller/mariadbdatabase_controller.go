@@ -38,6 +38,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/openbao"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -809,5 +810,5 @@ func (r *MariaDBDatabaseReconciler) setupWithOptions(mgr mcmanager.Manager, opts
 		// Reconcile answers an unresolvable cluster itself, so the wrapper that
 		// would turn a cluster-not-found error into a success stays off.
 		WithClusterNotFoundWrapper(false).
-		Complete(r)
+		Complete(errorreport.Reconciler("MariaDBDatabase", r))
 }

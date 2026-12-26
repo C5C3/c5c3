@@ -5,6 +5,7 @@ go 1.27.5
 require (
 	github.com/cert-manager/cert-manager v1.21.3
 	github.com/external-secrets/external-secrets/apis v0.0.0-20261021124231-db95fe1c087b
+	github.com/getsentry/sentry-go v0.50.1
 	github.com/go-logr/logr v1.4.4
 	github.com/mariadb-operator/mariadb-operator/v26 v26.10.2
 	github.com/onsi/gomega v1.46.0

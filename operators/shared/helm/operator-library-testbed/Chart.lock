@@ -1,6 +1,6 @@
 dependencies:
 - name: operator-library
   repository: file://../operator-library
-  version: 0.13.0
-digest: sha256:bc438e9d2c387550d78b76c4f2fed1517a3ddd40113597cb3aa478d836df6f42
-generated: "2026-11-18T18:47:27.048675788Z"
+  version: 0.14.0
+digest: sha256:dcfe6a28800d6d9d6266a056c4957f52424e272ad881e5f4963cc183c8da09e9
+generated: "2026-12-26T16:47:53.292511889Z"

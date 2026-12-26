@@ -201,3 +201,10 @@ func TestCacheByObjectRestrictsJobsToTheAdoptionChecks(t *testing.T) {
 		g.Expect(byObject.Label.String()).To(Equal(controller.AdoptionCheckJobSelector().String()))
 	}
 }
+
+// TestControllersReportErrors checks that every controller of this operator is
+// registered through errorreport.Reconciler (see
+// testutil.AssertControllersReportErrors).
+func TestControllersReportErrors(t *testing.T) {
+	testutil.AssertControllersReportErrors(t, "internal/controller")
+}

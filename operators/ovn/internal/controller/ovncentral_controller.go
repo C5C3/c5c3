@@ -28,6 +28,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap/vpawatch"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
@@ -515,5 +516,5 @@ func (r *OVNCentralReconciler) setupWithOptions(mgr mcmanager.Manager, opts crco
 		// requeues, so the wrapper stays off and the error semantics remain
 		// byte-identical to the classic builder's.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("OVNCentral", commonmulticluster.LocalReconciler(r)))
 }

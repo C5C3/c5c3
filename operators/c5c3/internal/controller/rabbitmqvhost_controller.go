@@ -36,6 +36,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -729,5 +730,5 @@ func (r *RabbitMQVhostReconciler) setupWithOptions(
 		// Reconcile answers an unresolvable cluster itself, so the wrapper that
 		// would turn a cluster-not-found error into a success stays off.
 		WithClusterNotFoundWrapper(false).
-		Complete(r)
+		Complete(errorreport.Reconciler("RabbitMQVhost", r))
 }

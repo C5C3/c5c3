@@ -18,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/clientcmd"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -28,6 +29,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
+
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 )
 
 // This file is derived from the kubeconfig provider of
@@ -227,7 +230,7 @@ func (p *KubeconfigProvider) SetupWithManager(ctx context.Context, mgr mcmanager
 			},
 		))).
 		Named("kubeconfig-provider").
-		Complete(p)
+		Complete(errorreport.Reconciler("KubeconfigSecret", p))
 	if err != nil {
 		return fmt.Errorf("creating the registration Secret controller: %w", err)
 	}
@@ -595,6 +598,7 @@ func (p *KubeconfigProvider) createAndEngageCluster(
 	clusterCtx, cancel := context.WithCancel(ctx)
 
 	go func() {
+		defer utilruntime.HandleCrashWithContext(clusterCtx)
 		if err := cl.Start(clusterCtx); err != nil {
 			logger.Error(err, "cluster stopped with an error")
 		}

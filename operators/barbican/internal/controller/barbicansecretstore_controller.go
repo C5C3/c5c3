@@ -33,6 +33,7 @@ import (
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
@@ -1422,5 +1423,5 @@ func (r *BarbicanSecretStoreReconciler) SetupWithManager(mgr mcmanager.Manager) 
 		// controller: an unresolvable cluster is surfaced as a condition and
 		// requeued, not swallowed into a successful reconcile.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("BarbicanSecretStore", commonmulticluster.LocalReconciler(r)))
 }

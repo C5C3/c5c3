@@ -15,6 +15,15 @@ tests:
       - failedTemplate:
           errorPattern: "additional properties.*not allowed"
 
+  # The chart renders no NetworkPolicy, so it has no networkPolicy values.
+  - it: should reject networkPolicy.additionalEgress
+    set:
+      networkPolicy:
+        additionalEgress: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "additional properties 'networkPolicy' not allowed"
+
   # ---------------------------------------------------------------------------
   # barbicanOperator schema constraints
   # ---------------------------------------------------------------------------

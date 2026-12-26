@@ -33,9 +33,10 @@ When `networkPolicy.enabled=true`, the chart renders one `networking.k8s.io/v1`
    `app.kubernetes.io/name: keystone` and
    `app.kubernetes.io/managed-by: keystone-operator` in any namespace (see
    [Egress](#egress) for the other charts).
-5. When `webhook.enabled=true`, opens explicit ingress on TCP 9443 from the
+5. Appends the rules of `networkPolicy.additionalEgress`, none by default.
+6. When `webhook.enabled=true`, opens explicit ingress on TCP 9443 from the
    API-server CIDRs so admission webhooks are reachable.
-6. When `networkPolicy.allowMetricsFrom` is non-empty, opens explicit
+7. When `networkPolicy.allowMetricsFrom` is non-empty, opens explicit
    ingress on the metrics port from the listed peers (opt-in).
 
 Two failure modes are explicitly refused by the template at render time
@@ -76,6 +77,7 @@ All rules below are emitted on a single `NetworkPolicy` object named after
 | Egress | UDP 53 + TCP 53 | `namespaceSelector` + `podSelector` | `networkPolicy.dns.namespaceSelector`, `networkPolicy.dns.podSelector` | `kubernetes.io/metadata.name: kube-system` + `k8s-app: kube-dns` | `networkPolicy.dns.enabled` (default `true`) |
 | Egress | TCP `<ports[*]>` | `ipBlock[*]` | `networkPolicy.kubeApiServer.cidrs`, `networkPolicy.kubeApiServer.ports` | `[]` (must be set when `enabled=true`) | Always when `networkPolicy.enabled=true` |
 | Egress | TCP 5000, 5050 | `namespaceSelector: {}` + `podSelector` (`app.kubernetes.io/name: keystone`, `app.kubernetes.io/managed-by: keystone-operator`) | none | none | Always when `networkPolicy.enabled=true` |
+| Egress | as given | as given | `networkPolicy.additionalEgress`, a list of `NetworkPolicyEgressRule` objects rendered verbatim after the rules above, for example for the [backend of `errorTracking`](../../guides/enable-error-tracking.md#open-the-networkpolicy-of-the-operator) | `[]` | One entry or more |
 
 > **One rule, N×M tuples.** The kube-apiserver rule emits a **single**
 > `egress` entry with all CIDRs under `to:` and all ports under `ports:`. By
@@ -236,7 +238,7 @@ after setup. Either way the pod restarts until the rule admits the endpoint.
 
 | File | Scope |
 | --- | --- |
-| `operators/keystone/helm/keystone-operator/tests/networkpolicy_test.yaml` | helm-unittest suite: default-off, the Keystone API health-check egress rule (TCP 5000 and 5050) the chart adds through the hook, its position with DNS egress off, the `cidrs` fail-closed guard; the shared rules are pinned by `operators/shared/helm/operator-library-testbed/tests/networkpolicy_test.yaml` |
+| `operators/keystone/helm/keystone-operator/tests/networkpolicy_test.yaml` | helm-unittest suite: default-off, the Keystone API health-check egress rule (TCP 5000 and 5050) the chart adds through the hook, its position with DNS egress off, a rule of `additionalEgress` after it, the `cidrs` fail-closed guard; the shared rules are pinned by `operators/shared/helm/operator-library-testbed/tests/networkpolicy_test.yaml` |
 | `operators/keystone/helm/keystone-operator/tests/schema_validation_test.yaml` | Schema tests for `networkPolicy` (invalid CIDR, out-of-range port, non-boolean `enabled`) |
 | `tests/e2e/keystone-operator/network-policy-egress/chainsaw-test.yaml` | Chainsaw E2E: operator installed with `networkPolicy.enabled=true` on kind still reconciles a minimal Keystone CR to `Ready=True`, the operator's setup log reports the Gateway API as detected under the policy, and a probe pod the policy selects is dropped on the MariaDB port and reaches the Keystone API through its Service |
 

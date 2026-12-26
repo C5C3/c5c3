@@ -35,6 +35,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
@@ -816,5 +817,5 @@ func (r *BarbicanReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 		// requeues, so the wrapper stays off and the error semantics remain
 		// byte-identical to the classic builder's.
 		WithClusterNotFoundWrapper(false).
-		Complete(commonmulticluster.LocalReconciler(r))
+		Complete(errorreport.Reconciler("Barbican", commonmulticluster.LocalReconciler(r)))
 }
