@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 
 	. "github.com/onsi/gomega"
@@ -184,7 +185,8 @@ func TestReconcileAgentSecrets_WaitsForTheTransportURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
 	cr := withManagedMessaging()
-	r := newAgentTestReconciler(cr, rabbitmqCluster(testRabbitmqClusterName, testNamespace))
+	r := newAgentTestReconciler(cr, rabbitmqCluster(testRabbitmqClusterName, testNamespace),
+		rabbitmqServerSecret(testNamespace))
 
 	res, values, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
 
@@ -209,7 +211,7 @@ func TestReconcileAgentSecrets_DigestFromBothMessagingModes(t *testing.T) {
 		ctx := context.Background()
 		cr := withManagedMessaging()
 		cluster := rabbitmqCluster(testRabbitmqClusterName, testNamespace)
-		c := neutronFakeClientBuilder(cr, cluster, rabbitmqDefaultUserSecret("5672")).
+		c := neutronFakeClientBuilder(cr, cluster, rabbitmqServerSecret(testNamespace), rabbitmqDefaultUserSecret("5671")).
 			WithStatusSubresource(cluster).
 			Build()
 		r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
@@ -252,7 +254,106 @@ func TestReconcileAgentSecrets_DigestFromBothMessagingModes(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
 		g.Expect(values.transportDigest).NotTo(BeEmpty())
+		g.Expect(cr.Status.MessagingTLS).To(Equal(&commonv1.MessagingTLSStatus{}), "no tls block means clear text")
 	})
+}
+
+// TestReconcileAgentSecrets_TLSFollowsTheBus covers the connection an agent makes to a
+// managed bus. The broker it names decides on TLS, tls.mode disabled asks for the
+// clear-text listener, and a broker that cannot serve the connection holds SecretsReady
+// without a derived Secret.
+func TestReconcileAgentSecrets_TLSFollowsTheBus(t *testing.T) {
+	derivedTLS := &commonv1.MessagingTLSStatus{
+		Enabled: true, VerifyHostname: true,
+		CABundleSecretName: testAgentName + "-broker-ca", CABundleSecretKey: "ca.crt",
+	}
+	for _, tc := range []struct {
+		name string
+		mode commonv1.MessagingTLSMode
+		// mutate changes the bus that serves TLS on both listeners.
+		mutate     func(cluster *unstructured.Unstructured, server *corev1.Secret)
+		wantTLS    *commonv1.MessagingTLSStatus
+		wantPort   int
+		wantReason string
+	}{
+		{name: "a bus with TLS", wantTLS: derivedTLS, wantPort: 5671},
+		{
+			name: "tls.mode disabled", mode: commonv1.MessagingTLSModeDisabled,
+			wantTLS: &commonv1.MessagingTLSStatus{}, wantPort: 5672,
+		},
+		{
+			name: "a bus without TLS",
+			mutate: func(cluster *unstructured.Unstructured, _ *corev1.Secret) {
+				unstructured.RemoveNestedField(cluster.Object, "spec", "tls")
+			},
+			wantReason: messaging.ReasonMessagingServesNoTLS,
+		},
+		{
+			name:       "a bus without a CA",
+			mutate:     func(_ *unstructured.Unstructured, server *corev1.Secret) { delete(server.Data, "ca.crt") },
+			wantReason: messaging.ReasonMessagingCANotAvailable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := context.Background()
+			cr := withManagedMessaging()
+			if tc.mode != "" {
+				cr.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{Mode: tc.mode}
+			}
+			cluster, server := rabbitmqCluster(testRabbitmqClusterName, testNamespace), rabbitmqServerSecret(testNamespace)
+			if tc.mutate != nil {
+				tc.mutate(cluster, server)
+			}
+			c := neutronFakeClientBuilder(cr, cluster, server, rabbitmqDefaultUserSecret("5671")).
+				WithStatusSubresource(cluster).
+				Build()
+			r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
+			g.Expect(simulators.SimulateRabbitmqClusterReady(ctx, c,
+				client.ObjectKeyFromObject(cluster), testRabbitmqUserSecret)).To(Succeed())
+
+			res, values, err := r.reconcileAgentSecrets(ctx, r.Client, cr)
+
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(cr.Status.MessagingTLS).To(Equal(tc.wantTLS))
+			var url corev1.Secret
+			urlErr := r.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: messaging.TransportURLSecretName(cr.Name)}, &url)
+			cond := agentCondition(cr, "SecretsReady")
+			g.Expect(cond).NotTo(BeNil())
+			if tc.wantReason != "" {
+				g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
+				g.Expect(values.transportDigest).To(BeEmpty())
+				g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(cond.Reason).To(Equal(tc.wantReason))
+				g.Expect(apierrors.IsNotFound(urlErr)).To(BeTrue())
+				return
+			}
+
+			// The step completes, so the DaemonSet step runs. The recheck of the bus
+			// travels in the values instead of in the result that would end the pass.
+			g.Expect(res.IsZero()).To(BeTrue())
+			g.Expect(values.messagingPoll.RequeueAfter).To(Equal(messaging.TLSRecheckInterval))
+			g.Expect(values.transportDigest).NotTo(BeEmpty())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			g.Expect(urlErr).NotTo(HaveOccurred())
+			g.Expect(string(url.Data[commonv1.DefaultTransportURLSecretKey])).
+				To(HaveSuffix(fmt.Sprintf(":%d/", tc.wantPort)))
+		})
+	}
+}
+
+// An agent that stops naming a bus connects to none, so the status names no bundle
+// that the DaemonSet would mount.
+func TestReconcileAgentSecrets_RemovedMessagingClearsTheTLSStatus(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cr := validAgent()
+	cr.Status.MessagingTLS = &commonv1.MessagingTLSStatus{Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "ca.crt"}
+	r := newAgentTestReconciler(cr)
+
+	_, _, err := r.reconcileAgentSecrets(context.Background(), r.Client, cr)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(cr.Status.MessagingTLS).To(BeNil())
 }
 
 // A backend failure inside the shared flow surfaces as the error the flow
@@ -503,7 +604,7 @@ func TestReconcileAgentSecrets_MessagingCAEmptyKeyGatesOnCACrt(t *testing.T) {
 	g.Expect(res.IsZero()).To(BeTrue())
 	g.Expect(values.transportDigest).NotTo(BeEmpty())
 	g.Expect(agentCondition(cr, "SecretsReady").Reason).To(Equal("SecretsAvailable"))
-	g.Expect(rabbitmqCAKey(*agentMessagingCARef(cr))).To(Equal("ca.crt"))
+	g.Expect(cr.Status.MessagingTLS.CABundleSecretKey).To(Equal("ca.crt"), "the pods mount the key the gate checked")
 }
 
 // A backend failure reading the broker CA Secret fails the pass: the gate

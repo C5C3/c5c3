@@ -266,8 +266,8 @@ func TestReconcileAgentConfig_RabbitSectionFollowsTheMessagingBlock(t *testing.T
 	t.Run("a TLS block adds the two ssl keys", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cr := withManagedMessaging()
-		cr.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+		cr.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+			Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "ca.crt",
 		}
 		r, name := renderAgentConfig(t, cr)
 
@@ -491,7 +491,10 @@ func TestAgentOperatorDefaults_RenderEveryOwnedKey(t *testing.T) {
 	cr.Spec.NovaMetadata.CABundleSecretRef = &commonv1.SecretRefSpec{Name: "nova-metadata-ca"}
 	cr.Spec.Messaging = &commonv1.MessagingSpec{
 		ClusterRef: &corev1.LocalObjectReference{Name: testRabbitmqClusterName},
-		TLS:        &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"}},
+	}
+	cr.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, VerifyHostname: true,
+		CABundleSecretName: "neutron-metadata-broker-ca", CABundleSecretKey: "ca.crt",
 	}
 
 	// spec.bgp renders [agent] extensions and the Northbound half of [ovn].
@@ -709,4 +712,52 @@ func TestAgentCommand_FollowsSpecBGP(t *testing.T) {
 	g.Expect(agentCommand(cr)).To(Equal([]string{
 		"neutron-ovn-agent", "--config-file", "/etc/neutron/ovn_agent.ini",
 	}))
+}
+
+// TestReconcileAgentConfig_CarriedTLSKeyIsNotRendered covers an agent stored with the three TLS
+// keys of the message bus in extraConfig before the webhook refused them. The file
+// follows status.messagingTLS, and ExtraConfigHealthy still names the overrides.
+func TestReconcileAgentConfig_CarriedTLSKeyIsNotRendered(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.MessagingTLSStatus
+		want map[string]string
+	}{
+		{
+			name: "an encrypted connection",
+			tls: &commonv1.MessagingTLSStatus{
+				Enabled: true, VerifyHostname: true, CABundleSecretName: "neutron-metadata-broker-ca", CABundleSecretKey: "ca.crt",
+			},
+			want: map[string]string{
+				"ssl": "true", "ssl_ca_file": "/etc/rabbitmq-ca/ca.crt", "ssl_enforce_hostname_verification": "true",
+			},
+		},
+		{name: "a clear-text connection", tls: &commonv1.MessagingTLSStatus{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cr := withManagedMessaging()
+			cr.Status.MessagingTLS = tc.tls
+			cr.Spec.ExtraConfig = map[string]map[string]string{"oslo_messaging_rabbit": {
+				"ssl": "carried", "ssl_ca_file": "carried", "ssl_enforce_hostname_verification": "carried",
+				"heartbeat_rate": "3",
+			}}
+
+			r, name := renderAgentConfig(t, cr)
+			section := iniSection(renderedAgentConfigMap(t, r, name).Data[metadataAgentConfigFile], "oslo_messaging_rabbit")
+			cond := agentCondition(cr, config.ConditionTypeExtraConfigHealthy)
+
+			g.Expect(section).To(HaveKeyWithValue("heartbeat_rate", "3"))
+			for _, key := range []string{"ssl", "ssl_ca_file", "ssl_enforce_hostname_verification"} {
+				if want, ok := tc.want[key]; ok {
+					g.Expect(section).To(HaveKeyWithValue(key, want))
+				} else {
+					g.Expect(section).NotTo(HaveKey(key))
+				}
+			}
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Message).To(ContainSubstring("ssl_enforce_hostname_verification"))
+		})
+	}
 }

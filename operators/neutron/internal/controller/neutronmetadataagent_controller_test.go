@@ -20,11 +20,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -341,6 +345,27 @@ func TestReconcileAgent_MessagingCAWaitProjectsNothing(t *testing.T) {
 	g.Expect(daemonSets.Items).To(BeEmpty())
 }
 
+// TestReconcileAgent_ManagedBusIsCheckedAgain covers a converged agent on a managed bus.
+// Nothing watches the RabbitmqCluster, so the pass has to ask for the next one.
+func TestReconcileAgent_ManagedBusIsCheckedAgain(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	cr := withManagedMessaging()
+	cluster := rabbitmqCluster(testRabbitmqClusterName, testNamespace)
+	c := neutronFakeClientBuilder(cr, cluster, rabbitmqServerSecret(testNamespace), rabbitmqDefaultUserSecret("5671"),
+		readyOVNChassis(testOVNChassisName, testNamespace, testOVNCentralName), agentCentral()).
+		WithStatusSubresource(cluster).Build()
+	g.Expect(simulators.SimulateRabbitmqClusterReady(ctx, c,
+		client.ObjectKeyFromObject(cluster), testRabbitmqUserSecret)).To(Succeed())
+	r := &NeutronMetadataAgentReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
+
+	res, err := r.Reconcile(ctx, agentRequest)
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(agentCondition(getAgent(t, r.Client), "Ready").Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(res.RequeueAfter).To(Equal(messaging.TLSRecheckInterval))
+}
+
 // TestAgentPipelineSteps_OrderAndNames pins the pipeline: five named steps in
 // dependency order and no parallel group, because each step consumes what the
 // previous one resolved; the VPA step targets the DaemonSet the step before it
@@ -350,7 +375,7 @@ func TestAgentPipelineSteps_OrderAndNames(t *testing.T) {
 	r := &NeutronMetadataAgentReconciler{}
 
 	var named []string
-	for _, step := range r.pipelineSteps(nil, validAgent(), new(string)) {
+	for _, step := range r.pipelineSteps(nil, validAgent(), new(string), new(ctrl.Result)) {
 		named = append(named, step.Name)
 	}
 
@@ -508,6 +533,17 @@ func TestAgentSecretNameExtractor_IndexesTheErrorTrackingDSN(t *testing.T) {
 	// A Secret another field names already appears once.
 	agent.Spec.TrustBundleSecretRef = &commonv1.SecretRefSpec{Name: errorTrackingSecretName}
 	g.Expect(agentSecretNameExtractor(agent)).To(ConsistOf(errorTrackingSecretName))
+}
+
+func TestAgentSecretNameExtractor_IndexesTheBrokerCA(t *testing.T) {
+	g := NewGomegaWithT(t)
+	agent := withManagedMessaging()
+	g.Expect(agentSecretNameExtractor(agent)).To(BeEmpty())
+
+	agent.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: testAgentMessagingCASecretName, Key: "ca.crt"},
+	}
+	g.Expect(agentSecretNameExtractor(agent)).To(ConsistOf(testAgentMessagingCASecretName))
 }
 
 func TestAgentSecretNameExtractor_IndexesTheTrustBundle(t *testing.T) {

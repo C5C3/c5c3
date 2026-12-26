@@ -27,7 +27,7 @@ import (
 // spec.novaMetadata.caBundleSecretRef.name, spec.messaging.secretRef.name,
 // spec.messaging.tls.caBundleSecretRef.name), resolved through the
 // NeutronMetadataAgentSecretNameIndexKey field indexer, and the agents that own
-// it through an OwnerReference (the derived transport-URL Secret).
+// it through an OwnerReference (the derived transport-URL and broker CA Secrets).
 //
 // Both legs are namespace-scoped: an agent only ever references Secrets beside
 // itself, because its pods mount them.

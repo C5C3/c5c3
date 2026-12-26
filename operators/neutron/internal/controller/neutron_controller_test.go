@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -63,6 +64,17 @@ func TestNeutronSecretNameExtractor(t *testing.T) {
 			name: "a brownfield transport URL Secret is indexed too",
 			obj:  withMessagingSecret("neutron-transport"),
 			want: []string{"neutron-db", "neutron-service-user", "neutron-transport"},
+		},
+		{
+			name: "a named broker CA Secret is indexed",
+			obj: func() client.Object {
+				neutron := validNeutron()
+				neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+					CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+				}
+				return neutron
+			}(),
+			want: []string{"neutron-db", "neutron-service-user", "rabbitmq-ca"},
 		},
 		{
 			name: "the Nova notifier Secret is indexed while spec.nova is set",
@@ -692,9 +704,9 @@ func TestReconcile_RequeueingPassKeepsTheConfigHistory(t *testing.T) {
 	neutron.Spec.NetworkPolicy = neutronNetworkPolicySpec()
 	broker := rabbitmqCluster(testRabbitmqClusterName, testNamespace)
 	objs := append([]client.Object{
-		neutron, broker, buildNeutronNetworkPolicy(neutron, "", resolvedOVN(), testBusPort),
+		neutron, broker, buildNeutronNetworkPolicy(neutron, "", resolvedOVN(), messaging.AMQPPort),
 		readyClusterSecretStore(openBaoClusterStoreName), neutronDBSecret(), neutronServiceUserSecret("pw"),
-		rabbitmqDefaultUserSecret("5672"),
+		rabbitmqDefaultUserSecret("5671"), rabbitmqServerSecret(testNamespace),
 		readyOVNCentral(testOVNCentralName, testNamespace, testNorthboundAddress, testSouthboundAddress, "ovn-client"),
 		ovnClientSecret("ovn-client", testNamespace),
 	}, staleNeutronConfigMaps(neutron, 5)...)
@@ -715,6 +727,6 @@ func TestReconcile_RequeueingPassKeepsTheConfigHistory(t *testing.T) {
 	g.Expect(neutronCondition(got, "Ready").Status).To(Equal(metav1.ConditionFalse))
 	var np networkingv1.NetworkPolicy
 	g.Expect(r.Get(ctx, neutronKey(neutron), &np)).To(Succeed())
-	g.Expect(egressPorts(&np)).To(ContainElement(5672))
-	g.Expect(egressPorts(&np)).NotTo(ContainElement(int(testBusPort)))
+	g.Expect(egressPorts(&np)).To(ContainElement(int(testBusPort)))
+	g.Expect(egressPorts(&np)).NotTo(ContainElement(int(messaging.AMQPPort)))
 }

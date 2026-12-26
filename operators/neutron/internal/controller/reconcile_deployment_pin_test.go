@@ -1034,8 +1034,8 @@ func TestPinNeutronDeployment(t *testing.T) {
 			name: "rabbitmq-ca",
 			neutron: func() *neutronv1alpha1.Neutron {
 				n := validNeutron()
-				n.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-					CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+				n.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+					Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "ca.crt",
 				}
 				return n
 			},

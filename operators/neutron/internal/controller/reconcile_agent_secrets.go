@@ -5,6 +5,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +48,8 @@ type agentSecretValues struct {
 	errorTrackingDSNDigest string
 	// trustBundle is the CA trust bundle the pods mount, or nil.
 	trustBundle *commontls.TrustBundle
+	// messagingPoll is the recheck of a managed bus, zero without one.
+	messagingPoll ctrl.Result
 }
 
 // reconcileAgentSecrets gates on the credentials the agent pods consume and
@@ -63,10 +66,12 @@ type agentSecretValues struct {
 // Inside spec.novaMetadata it gates on the shared secret and then on the CA
 // bundle named by caBundleSecretRef, each only while it is referenced. It then
 // gates on the broker CA bundle named by spec.messaging.tls.caBundleSecretRef
-// while that block is set, and last on the DSN Secret of spec.errorTracking.
+// while the agent verifies the broker with it, and last on the DSN Secret of
+// spec.errorTracking.
 // After those it resolves the trust bundle, which it
 // waits for only while spec.trustBundleSecretRef names it, and only after every
-// gate passes does it derive the transport URL.
+// gate passes does it derive the transport URL and, with it, status.messagingTLS and
+// the CA bundle of a managed bus.
 //
 // The Secrets are read and written through the children client: they are
 // materialised beside the pods that consume them.
@@ -105,10 +110,9 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 		// The bundle the rendered ssl_ca_file names. The DaemonSet projects the
 		// key as a file, and a pod started without the Secret never leaves
 		// ContainerCreating; waiting here keeps the running pods on their
-		// current template instead. The volume resolves the key through the
-		// same rabbitmqCAKey, so a pod never projects a key this gate did not
-		// check.
-		key := rabbitmqCAKey(*ref)
+		// current template instead. The volume takes the key from
+		// status.messagingTLS, where an empty one means ca.crt as well.
+		key := cmp.Or(ref.Key, messaging.BrokerCASecretKey)
 		gates = append(gates, secrets.CredentialGateSpec{
 			Key:          client.ObjectKey{Namespace: cr.Namespace, Name: ref.Name},
 			Reason:       "WaitingForMessagingCA",
@@ -158,24 +162,28 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 		// The shared flow reads the RabbitmqCluster (managed mode) or the
 		// brownfield Secret and writes the derived <name>-transport-url Secret in
 		// the CR's own namespace. It reports its own waiting condition under
-		// SecretsReady, so a pass that returns a non-zero result leaves the
-		// condition it set in place.
-		bus, result, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
+		// SecretsReady, so a pass that stops here leaves the condition it set in
+		// place.
+		bus, res, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
 			Client:        children,
 			Scheme:        r.Scheme,
 			Owner:         cr,
 			InstanceName:  cr.Name,
 			Namespace:     cr.Namespace,
 			Messaging:     cr.Spec.Messaging,
+			TLSStatus:     &cr.Status.MessagingTLS,
 			Conditions:    &cr.Status.Conditions,
 			Generation:    cr.Generation,
 			ConditionType: "SecretsReady",
 			RequeueAfter:  commonreconcile.RequeueSecretPolling,
 		})
-		if err != nil || !result.IsZero() {
-			return result, values, err
+		if err != nil || !res.IsZero() {
+			return res, values, err
 		}
 		values.transportDigest = bus.Digest
+		values.messagingPoll = ctrl.Result{RequeueAfter: bus.Recheck}
+	} else {
+		cr.Status.MessagingTLS = nil
 	}
 
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{
@@ -253,11 +261,12 @@ func agentNovaMetadataCAKey(cr *neutronv1alpha1.NeutronMetadataAgent) string {
 	return agentCABundleDefaultKey
 }
 
-// agentMessagingCARef returns the Secret reference holding the CA bundle the
-// agent verifies the message bus with, or nil when spec.messaging or its tls
-// block is unset.
+// agentMessagingCARef returns the Secret reference of the CA bundle that
+// spec.messaging names for the verification of the broker, or nil when it names none
+// or tls.mode is disabled. The pods mount what status.messagingTLS names, which is
+// this Secret or the bundle derived from a managed bus.
 func agentMessagingCARef(cr *neutronv1alpha1.NeutronMetadataAgent) *commonv1.SecretRefSpec {
-	if cr.Spec.Messaging == nil {
+	if cr.Spec.Messaging == nil || cr.Spec.Messaging.TLS.IsDisabled() {
 		return nil
 	}
 	return cr.Spec.Messaging.TLS.CABundleRef()

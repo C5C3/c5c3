@@ -416,8 +416,8 @@ func TestNeutronWorkloadVolumes(t *testing.T) {
 	t.Run("with the broker CA", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		neutron := validNeutron()
-		neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		neutron.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+			Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 		}
 		volumes, mounts := neutronWorkloadVolumes(neutron, deploymentConfigMapName)
 
@@ -777,7 +777,7 @@ func TestNeutronWorkloads_ImagePullPolicy(t *testing.T) {
 }
 
 // TestNeutronWorkloads_MountTheBrokerCA guards the broker CA bundle. While
-// spec.messaging.tls is set, the rendered config's ssl_ca_file names
+// status.messagingTLS is enabled, the rendered config's ssl_ca_file names
 // /etc/rabbitmq-ca/ca.crt, so every pod that mounts the config carries exactly
 // one rabbitmq-ca volume and every container that mounts the config mounts it
 // read-only there. Without tls no pod carries it. A workload added later that
@@ -806,8 +806,8 @@ func TestNeutronWorkloads_MountTheBrokerCA(t *testing.T) {
 	t.Run("tls set", func(t *testing.T) {
 		g := NewWithT(t)
 		o := validNeutron()
-		o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+		o.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+			Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 		}
 
 		specs := neutronWorkloadPodSpecs(o)

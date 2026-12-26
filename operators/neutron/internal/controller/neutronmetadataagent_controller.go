@@ -327,13 +327,15 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgent(ctx context.Context, chi
 	cr *neutronv1alpha1.NeutronMetadataAgent,
 ) (ctrl.Result, error) {
 	var configMapName string
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, cr, &configMapName))
+	var messagingPoll ctrl.Result
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument,
+		r.pipelineSteps(children, cr, &configMapName, &messagingPoll))
 	if err == nil && result.IsZero() {
 		if err = r.pruneAgentConfigHistory(ctx, children, cr, configMapName); err != nil {
 			agentSkeleton.MarkFailed(cr, "SecretsReady", conditionReasonConfigError, err)
 		}
 	}
-	return result, err
+	return commonreconcile.ShortestRequeue(result, messagingPoll), err
 }
 
 // reconcileDeleteMirrors reaps the metadata shared-secret copies of a placed
@@ -363,12 +365,14 @@ func (r *NeutronMetadataAgentReconciler) reconcileDeleteMirrors(ctx context.Cont
 // chassis, the secret values and the ConfigMap name are threaded from the steps
 // that produce them to the steps that consume them. A closure keeps that
 // hand-off inside the pipeline instead of on the reconciler, where it would be
-// state shared by every CR the controller reconciles concurrently.
+// state shared by every CR the controller reconciles concurrently. messagingPoll
+// receives the recheck of a managed bus, which the Secrets step cannot return,
+// because a non-zero result stops the pipeline.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
 func (r *NeutronMetadataAgentReconciler) pipelineSteps(children client.Client,
-	cr *neutronv1alpha1.NeutronMetadataAgent, renderedConfig *string,
+	cr *neutronv1alpha1.NeutronMetadataAgent, renderedConfig *string, messagingPoll *ctrl.Result,
 ) []commonreconcile.Step {
 	var (
 		chassis       resolvedChassis
@@ -385,6 +389,7 @@ func (r *NeutronMetadataAgentReconciler) pipelineSteps(children client.Client,
 		}},
 		{Name: "Secrets", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
 			res, secretValues, err = r.reconcileAgentSecrets(ctx, children, cr)
+			*messagingPoll = secretValues.messagingPoll
 			return res, err
 		}},
 		{Name: "Config", Fn: func(ctx context.Context) (res ctrl.Result, err error) {

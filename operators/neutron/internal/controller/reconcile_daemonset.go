@@ -339,8 +339,8 @@ func buildAgentDaemonSet(cr *neutronv1alpha1.NeutronMetadataAgent, chassis resol
 	// container alone: the init container reads no config file. The volume
 	// carries no subPath, so a rotated bundle reaches the running pods without
 	// a rollout, and the pod template carries no digest of it.
-	if ref := agentMessagingCARef(cr); ref != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(*ref)
+	if tls := cr.Status.MessagingTLS; tls.IsEnabled() {
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, tls)
 		containers[0].VolumeMounts = append(containers[0].VolumeMounts, caMount)
 		volumes = append(volumes, caVol)
 	}

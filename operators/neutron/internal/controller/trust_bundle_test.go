@@ -16,6 +16,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	ctrl "sigs.k8s.io/controller-runtime"
+
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -53,7 +55,7 @@ func trustBundlePrerequisites() []client.Object {
 func runTrustBundleSteps(t *testing.T, r *NeutronReconciler, neutron *neutronv1alpha1.Neutron) {
 	t.Helper()
 	var configMapName string
-	for _, step := range r.pipelineSteps(r.Client, neutron, &configMapName) {
+	for _, step := range r.pipelineSteps(r.Client, neutron, &configMapName, new(ctrl.Result)) {
 		if slices.Contains([]string{"Secrets", "Deployment", "Workers"}, step.Name) {
 			if _, err := step.Fn(t.Context()); err != nil {
 				t.Fatalf("running step %s: %v", step.Name, err)

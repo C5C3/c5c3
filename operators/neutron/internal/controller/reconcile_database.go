@@ -411,7 +411,7 @@ func withTrustBundle(neutron *neutronv1alpha1.Neutron, settings job.PodSettings)
 // CR: the config mount, the two credential env overrides, the projected TLS
 // material (the OVN client keypair, the database TLS files while
 // status.databaseTLS is enabled, and the broker CA bundle while
-// spec.messaging.tls is set), the Job pod settings (spec.jobs, with
+// status.messagingTLS is enabled), the Job pod settings (spec.jobs, with
 // spec.deployment as the fallback, and the trust bundle), and the db-sync
 // command. The steady-state sync flow
 // (database.ReconcileSyncJobs) and the upgrade-phase builders
@@ -440,8 +440,8 @@ func neutronJobSetParams(neutron *neutronv1alpha1.Neutron, configMapName string)
 	// loads the whole file, whose [oslo_messaging_rabbit] ssl_ca_file names it,
 	// so a revision that opens a bus connection would otherwise fail
 	// certificate verification against a file the pod does not carry.
-	if ref := neutron.Spec.Messaging.TLS.CABundleRef(); ref != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(*ref)
+	if tls := neutron.Status.MessagingTLS; tls.IsEnabled() {
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, tls)
 		extraVolumes = append(extraVolumes, caVol)
 		extraMounts = append(extraMounts, caMount)
 	}
