@@ -19,6 +19,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/bootstrap"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/errorreport"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -348,5 +349,5 @@ func (r *GlanceBackendReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&glancev1alpha1.Glance{}, handler.EnqueueRequestsFromMapFunc(
 			glanceToGlanceBackendsMapper(mgr.GetClient()),
 		)).
-		Complete(r)
+		Complete(errorreport.Reconciler("GlanceBackend", r))
 }
