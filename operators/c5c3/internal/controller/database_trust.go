@@ -72,6 +72,13 @@ func (a databaseTrustAnchors) verify(chain []byte, now time.Time) (*x509.Certifi
 	return certs[0], err == nil
 }
 
+// bundle returns the anchors as one PEM document, sorted and each of them once, so
+// that the same set always gives the same bytes.
+func (a databaseTrustAnchors) bundle() []byte {
+	sorted := slices.SortedFunc(slices.Values(a), compareByFingerprint)
+	return encodeCertificates(slices.CompactFunc(sorted, (*x509.Certificate).Equal))
+}
+
 // trustAnchorCertificates returns the certificates status.certificateAuthority.anchors
 // lists: the CA certificates of the ControlPlane's issuer and those it replaced within
 // trustAnchorOverlap. It reads them from the trust-anchors Secret and waits while
@@ -123,8 +130,7 @@ func (r *ControlPlaneReconciler) ensureDatabaseTrust(
 	if err != nil {
 		return err
 	}
-	sorted := slices.SortedFunc(slices.Values(slices.Concat(anchors, source)), compareByFingerprint)
-	data := encodeCertificates(slices.CompactFunc(sorted, (*x509.Certificate).Equal))
+	data := slices.Concat(anchors, source).bundle()
 	name := databaseTrustSecretName(instance.Name)
 	if err := r.ensureOwnedSecret(ctx, c, cp, name, instance.Namespace, func(secret *corev1.Secret) error {
 		metav1.SetMetaDataLabel(&secret.ObjectMeta, metadata.WatchLabel, "")
@@ -189,7 +195,7 @@ func (r *ControlPlaneReconciler) prepareMariaDBTLS(
 		return nil, err
 	}
 	if databaseServerNameTooLong(instance) {
-		if err := r.ensureDatabaseServerCertificate(ctx, c, cp, mariadb, databaseIssuerRef(cp)); err != nil {
+		if err := r.ensureDatabaseServerCertificate(ctx, c, cp, mariadb, controlPlaneIssuerRef(cp)); err != nil {
 			return nil, err
 		}
 	}
