@@ -902,7 +902,7 @@ these lists fails the generator.
 | [korc-network-partition](#korc-network-partition) | — | `k-orc/keystone` | failures=0 recovery=0s | `korc-keystone-partition` |
 | [korc-provisioning-outage](#korc-provisioning-outage) | — | `controlplane/backend`, `k-orc/self` | failures=0 recovery=0s | `korc-pod-failure` |
 | [mariadb-network-latency](#mariadb-network-latency) | SC-CHAOS-007 | `keystone/database` | failures=0 recovery=30s | `keystone-mariadb-delay` |
-| [mariadb-network-partition](#mariadb-network-partition) | SC-CHAOS-006 | `keystone/database`, `mariadb/self` | failures=12 recovery=30s | `keystone-mariadb-partition` |
+| [mariadb-network-partition](#mariadb-network-partition) | SC-CHAOS-006 | `keystone/database`, `mariadb/self` | failures=36 recovery=30s | `keystone-mariadb-partition` |
 | [mariadb-operator-cascading-failure](#mariadb-operator-cascading-failure) | — | `keystone/database`, `mariadb/operator`, `mariadb/self` | failures=156 recovery=70s | `mariadb-pod-failure`, `mariadb-operator-pod-kill` |
 | [mariadb-pod-kill](#mariadb-pod-kill) | SC-CHAOS-001 | `keystone/database`, `mariadb/self` | failures=36 recovery=50s | `mariadb-pod-kill` |
 | [memcached-network-partition](#memcached-network-partition) | — | `keystone/cache`, `memcached/self` | failures=2 recovery=30s | `keystone-memcached-partition` |
@@ -1227,7 +1227,7 @@ Lifting the partition restores readiness and the CR returns to `Ready=True`.
 
 **Fixtures:** `00-keystone-cr.yaml`, `01-networkchaos.yaml`
 
-**Workload:** the `token` stream against `keystone-chaos-net-part`, started in step 2 and judged in step 8 against `failures=12 recovery=30s`. Every step from 2 to 8 also dumps the workload in its catch block.
+**Workload:** the `token` stream against `keystone-chaos-net-part`, started in step 2 and judged in step 8 against `failures=36 recovery=30s`. Every step from 2 to 8 also dumps the workload in its catch block.
 
 **Catch blocks:** Steps 2, 4, 5, and 7 include catch blocks. Step 4 dumps the NetworkChaos
 CR status for injection diagnosis. All catch blocks use `diagnostics.sh` with appropriate

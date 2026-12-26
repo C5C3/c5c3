@@ -17,13 +17,16 @@
 # Chaos scenario: SC-CHAOS-006
 #
 # Workload: the token stream of ../lib/workload.sh issues and validates tokens
-# against keystone-chaos-net-part through the fault. The budget is what three
-# kind runs measured.
+# against keystone-chaos-net-part through the fault. A request inside the
+# partition ends with a 503 after the API's connect_timeout of 5 s, or at the
+# 15 s timeout of the stream, and the count depends on how many end early. The
+# 25 CI runs from 2026-12-12 to 2026-12-26 measured 9 to 18 failures. The budget
+# is twice the largest count, and the measured line holds the last three runs.
 # Chaos matrix: keystone database partition
 # Chaos matrix: mariadb self partition
 # Chaos random: keystone-mariadb-partition
-# Chaos budget: failures=12 recovery=30s
-# Chaos budget measured: 2026-10-14, kind, failures 6/6/6, recovery 0/0/0 s
+# Chaos budget: failures=36 recovery=30s
+# Chaos budget measured: 2026-12-26, kind, failures 11/18/11, recovery 0/0/0 s
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
