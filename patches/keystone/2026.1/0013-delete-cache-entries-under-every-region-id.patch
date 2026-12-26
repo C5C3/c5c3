@@ -1,0 +1,277 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Delete cache entries under every region ID
+
+Keystone appends a region ID to every cache key (`key_mangler_factory` in
+keystone/common/cache/core.py), so that a new ID invalidates a whole region
+at once. The ID is itself an entry in the same Memcached. Every thread has
+Memcached clients of its own, and each of them keeps its own list of failed
+and dead servers. When the server that holds the ID goes away or comes back,
+two threads read or generate different IDs for a while. They then use
+different keys for one resource, and a delete under the ID of one thread
+leaves the entry of the other in place until it expires, 600 s by default.
+`invalidate_region` has the same gap: it sets a new ID on one server, and a
+thread that reads the ID from another server keeps the old one.
+
+A `GET` for a deleted user, project, service, endpoint or application
+credential then answers 200, and a revoked token stays accepted. K-ORC
+releases a deleted object only when `GET` answers 404, so the deletion of an
+order waited about 11 minutes in the worst case (#2118).
+
+nix/lib/patches/dogpile-cache-1.5.0-pymemcache-delete-on-every-server.patch
+sends a delete to every Memcached server. That alone does not help here,
+because the key is a different one. This patch closes the gap in three
+places:
+
+- `RegionInvalidationManager.region_ids` returns the ID of the thread and
+  the one each server holds, which it reads with `get_from_every_server` of
+  the patched dogpile.cache.
+- `delete_factory` replaces `delete` and `delete_multi` of a configured
+  region. They delete a key under each of those IDs. The `invalidate` of a
+  memoized function calls `delete` of its region and is covered as well.
+- `invalidate_region` deletes the ID on every server before it sets the new
+  one.
+
+An invalidation by key costs one get and one delete per server and region ID
+instead of one delete. Reads cost what they did.
+
+A backend without `get_from_every_server`, such as dogpile.cache.memory or a
+Memcached backend other than dogpile.cache.pymemcache, yields the thread's
+own ID alone, and the region deletes what it does upstream.
+
+What stays possible: a server the deleting thread cannot reach keeps its
+entries and its region ID. The keystone-operator therefore renders a
+`cache_time` of 60 s for the resources above.
+
+Tests: no existing upstream test moves. The class
+`TestRegionIdOnSeveralServers` in keystone/tests/unit/common/test_cache.py
+is new, with test_delete_covers_the_region_id_of_every_server,
+test_delete_multi_covers_the_region_id_of_every_server,
+test_invalidate_reaches_the_region_id_of_every_server and
+test_region_ids_without_a_read_from_every_server. All four fail without the
+change to core.py.
+
+Proof: test_region_id_patch_applied in
+tests/container-images/verify_keystone.sh runs two threads with different
+rings against three small Memcached servers in the built image. The reading
+thread must miss after the other one deleted an entry, revoked a token or
+invalidated a region. Without this patch 12 of its 20 cases read the old
+value, and 19 without the dogpile.cache patch as well.
+
+The twins under patches/keystone/2026.1/ and patches/keystone/2026.2/
+differ in their Applies-to line.
+
+Applies to keystone 29.1.0 (2026.1).
+
+Upstream status: not yet proposed.
+
+diff --git a/keystone/common/cache/core.py b/keystone/common/cache/core.py
+index 0d90275..b12fa1a 100644
+--- a/keystone/common/cache/core.py
++++ b/keystone/common/cache/core.py
+@@ -42,8 +42,25 @@ class RegionInvalidationManager:
+             self._region_key, self._generate_new_id, expiration_time=-1
+         )
+ 
++    def region_ids(self):
++        """Return this thread's region ID and the one each server holds.
++
++        The ID is an entry of the cache itself. Two threads whose clients
++        disagree about the servers that are up read it from different ones.
++        """
++        region = self._invalidation_region
++        region_ids = {self.region_id}
++        read = getattr(region.actual_backend, 'get_from_every_server', None)
++        if read is not None:
++            key = region.key_mangler(self._region_key)
++            region_ids.update(value.payload for value in read(key))
++        return region_ids
++
+     def invalidate_region(self):
+         new_region_id = self._generate_new_id()
++        # The set reaches one server. The delete before it removes the ID
++        # that another thread may read from a different one.
++        self._invalidation_region.delete(self._region_key)
+         self._invalidation_region.set(self._region_key, new_region_id)
+         return new_region_id
+ 
+@@ -89,6 +106,28 @@ def key_mangler_factory(invalidation_manager, orig_key_mangler):
+     return key_mangler
+ 
+ 
++def delete_factory(region, invalidation_manager, orig_key_mangler):
++    """Return delete and delete_multi for region.
++
++    They remove a key under every region ID another thread may read, where
++    those of dogpile.cache remove it under the ID this thread reads.
++    """
++
++    def delete_multi(keys):
++        region_ids = invalidation_manager.region_ids()
++        for key in keys:
++            for region_id in region_ids:
++                mangled_key = f'{key}:{region_id}'
++                if orig_key_mangler:
++                    mangled_key = orig_key_mangler(mangled_key)
++                region.backend.delete(mangled_key)
++
++    def delete(key):
++        delete_multi([key])
++
++    return delete, delete_multi
++
++
+ def create_region(name):
+     """Create a dopile region.
+ 
+@@ -129,8 +168,12 @@ def configure_cache(region=None):
+         region_manager = RegionInvalidationManager(
+             CACHE_INVALIDATION_REGION, region.name
+         )
++        orig_key_mangler = region.key_mangler
+         region.key_mangler = key_mangler_factory(
+-            region_manager, region.key_mangler
++            region_manager, orig_key_mangler
++        )
++        region.delete, region.delete_multi = delete_factory(
++            region, region_manager, orig_key_mangler
+         )
+         region.region_invalidator = DistributedInvalidationStrategy(
+             region_manager
+diff --git a/keystone/tests/unit/common/test_cache.py b/keystone/tests/unit/common/test_cache.py
+index e46b9a0..255bf4a 100644
+--- a/keystone/tests/unit/common/test_cache.py
++++ b/keystone/tests/unit/common/test_cache.py
+@@ -217,3 +217,131 @@ class TestRequestLocalCache(unit.BaseTestCase):
+         with mock.patch.object(oslo_context, 'get_current', return_value=None):
+             # Nothing to clear is not an error.
+             cache.clear_request_local_cache()
++
++
++class _TwoServersBackend(memory.MemoryBackend):
++    """Two servers, of which a thread reads and writes the current one."""
++
++    def __init__(self):
++        self.servers = ({}, {})
++        self.use(0)
++
++    def use(self, index):
++        self._cache = self.servers[index]
++
++    def delete(self, key):
++        for server in self.servers:
++            server.pop(key, None)
++
++    def get_from_every_server(self, key):
++        return [server[key] for server in self.servers if key in server]
++
++
++class TestRegionIdOnSeveralServers(unit.BaseTestCase):
++    """Two threads read the ID of one region from different servers."""
++
++    def setUp(self):
++        super().setUp()
++        self.config_fixture = self.useFixture(config_fixture.Config(CONF))
++        self.config_fixture.config(
++            group='cache', backend='dogpile.cache.memory'
++        )
++        cache.CACHE_INVALIDATION_REGION.configure(
++            backend='dogpile.cache.memory',
++            expiration_time=None,
++            replace_existing_backend=True,
++        )
++        self.id_servers = _TwoServersBackend()
++        self._use_id_backend(self.id_servers)
++
++        self.region = cache.create_region('test_region')
++        cache.configure_cache(region=self.region)
++        self.region.backend = memory.MemoryBackend({})
++
++    def _use_id_backend(self, backend):
++        # A region keeps its actual_backend once it was read.
++        patcher = mock.patch.multiple(
++            cache.CACHE_INVALIDATION_REGION,
++            backend=backend,
++            _actual_backend=None,
++            key_mangler=str,
++        )
++        patcher.start()
++        self.addCleanup(patcher.stop)
++
++    def _set_in_both_threads(self, key):
++        for index in (0, 1):
++            self.id_servers.use(index)
++            self.region.set(key, 'value')
++        self.id_servers.use(0)
++
++    def _get_in_both_threads(self, key):
++        values = []
++        for index in (0, 1):
++            self.id_servers.use(index)
++            values.append(self.region.get(key))
++        self.id_servers.use(0)
++        return values
++
++    def test_delete_covers_the_region_id_of_every_server(self):
++        self._set_in_both_threads('deleted')
++        self._set_in_both_threads('kept')
++
++        self.region.delete('deleted')
++
++        self.assertEqual(
++            [dogpile.NO_VALUE] * 2, self._get_in_both_threads('deleted')
++        )
++        self.assertEqual(['value'] * 2, self._get_in_both_threads('kept'))
++
++    def test_delete_multi_covers_the_region_id_of_every_server(self):
++        for key in ('one', 'two', 'kept'):
++            self._set_in_both_threads(key)
++
++        self.region.delete_multi([])
++        self.assertEqual(['value'] * 2, self._get_in_both_threads('one'))
++
++        self.region.delete_multi(['one', 'two'])
++        for key in ('one', 'two'):
++            self.assertEqual(
++                [dogpile.NO_VALUE] * 2, self._get_in_both_threads(key)
++            )
++        self.assertEqual(['value'] * 2, self._get_in_both_threads('kept'))
++
++    def test_invalidate_reaches_the_region_id_of_every_server(self):
++        memoize = cache.get_memoization_decorator('cache', region=self.region)
++
++        @memoize
++        def func(value):
++            return uuid.uuid4().hex
++
++        cached = []
++        for index in (0, 1):
++            self.id_servers.use(index)
++            cached.append(func('key'))
++        self.id_servers.use(0)
++        self.assertNotEqual(*cached)
++
++        # The invalidate of a memoized function deletes one key.
++        func.invalidate('key')
++        for index in (0, 1):
++            self.id_servers.use(index)
++            self.assertIs(dogpile.NO_VALUE, func.get('key'))
++
++        # The invalidate of the region gives it a new ID.
++        self._set_in_both_threads('key')
++        self.region.invalidate()
++        self.assertEqual(
++            [dogpile.NO_VALUE] * 2, self._get_in_both_threads('key')
++        )
++
++    def test_region_ids_without_a_read_from_every_server(self):
++        self._use_id_backend(memory.MemoryBackend({}))
++        manager = cache.RegionInvalidationManager(
++            cache.CACHE_INVALIDATION_REGION, self.region.name
++        )
++        self.assertEqual({manager.region_id}, manager.region_ids())
++
++        self.region.set('key', 'value')
++        self.region.delete('key')
++        self.assertIs(dogpile.NO_VALUE, self.region.get('key'))

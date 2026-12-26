@@ -1079,6 +1079,190 @@ test_pymemcache_delete_on_every_server() {
   assert_pymemcache_delete_on_every_server
 }
 
+# --- Test 20: an invalidation covers the region ID of every server ---
+test_region_id_patch_applied() {
+  echo "Test: an invalidation holds for a thread that reads another region ID"
+  # Proves the image build applied
+  # patches/keystone/<release>/0013-delete-cache-entries-under-every-region-id.patch
+  # (#2118). Keystone appends a region ID to every cache key and keeps the ID
+  # in the same Memcached, so two threads that disagree about the servers that
+  # are up use different keys for one resource. The program configures
+  # keystone.common.cache with three small Memcached servers
+  # (MINI_MEMCACHED_PY in tests/lib/pymemcache.sh). A reading thread caches a
+  # value, a deleting thread whose ring differs invalidates it, and the
+  # reading thread must miss three times. The rows are the deleted entry, with
+  # the server of the entry or of the region ID affected, a revoked token and
+  # an invalidated region. Each runs with that server gone, back for one of
+  # the threads alone, skipped after a failed call, and restarted under open
+  # connections. 19 of the 20 cases read the old value without the patches of
+  # #2118, and 12 with the dogpile.cache patch alone. Stderr names the cases.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" \
+    /var/lib/openstack/bin/python -c "$MINI_MEMCACHED_PY"'
+import itertools
+import signal
+import sys
+from concurrent import futures
+
+from dogpile.cache import api
+from oslo_context import context as oslo_context
+
+import keystone.conf
+from keystone.common import cache
+from keystone.token import provider
+
+
+def still_blocked(signum, frame):
+    sys.exit("a cache call was still blocked after 30 s")
+
+
+signal.signal(signal.SIGALRM, still_blocked)
+signal.alarm(30)
+
+servers = [Server() for _ in range(3)]
+CONF = keystone.conf.CONF
+keystone.conf.configure()
+CONF([], project="keystone", default_config_files=[], default_config_dirs=[])
+for name, value in (("enabled", True),
+                    ("backend", "dogpile.cache.pymemcache"),
+                    ("memcache_servers", [server.name for server in servers]),
+                    ("socket_timeout", 0.25)):
+    CONF.set_override(name, value, group="cache")
+IDS = cache.CACHE_INVALIDATION_REGION
+ENTRIES = cache.CACHE_REGION
+TOKENS = provider.TOKENS_REGION
+cache.configure_cache()
+cache.configure_cache(region=TOKENS)
+cache.configure_invalidation_region()
+
+
+@provider.MEMOIZE_TOKENS
+def validate(token_id):
+    return "cached"
+
+
+def clients():
+    return [region.actual_backend.client for region in (IDS, ENTRIES, TOKENS)]
+
+
+class Thread:
+    """A uWSGI thread: clients of its own, a new context per request."""
+
+    def __init__(self):
+        self.pool = futures.ThreadPoolExecutor(1)
+
+    def request(self, call, *args):
+        def run():
+            oslo_context.RequestContext(overwrite=True)
+            return call(*args)
+        return self.pool.submit(run).result()
+
+    def skip(self, server):
+        # The state of a HashClient after one failed call.
+        self.request(lambda: [client._mark_failed_server(server.address)
+                              for client in clients()])
+
+    def drop(self, server):
+        # The state of a HashClient that counts the server as dead.
+        self.skip(server)
+        self.request(lambda: [client.remove_server(server.address)
+                              for client in clients()])
+
+
+def owner(region, key):
+    # The server a thread asks for key while it has all three in its ring.
+    node = region.actual_backend.client.hasher.get_node(
+        region.key_mangler(key))
+    return next(server for server in servers if server.name == node)
+
+
+def id_key(region):
+    return "<<<region>>>:" + region.name
+
+
+def key_on(region, server):
+    return next(key for key in map(str, itertools.count())
+                if owner(region, key) is server)
+
+
+def gone(region, server, reader, deleter):
+    reader.drop(server)
+    server.stop()
+
+
+def back_for_reader(region, server, reader, deleter):
+    deleter.drop(server)
+
+
+def back_for_deleter(region, server, reader, deleter):
+    reader.drop(server)
+
+
+def skipped(region, server, reader, deleter):
+    deleter.skip(server)
+
+
+def restarted(region, server, reader, deleter):
+    deleter.request(lambda: [client.clients[each.name].get("any")
+                             for client in clients() for each in servers])
+    for each in servers:
+        each.stop()
+        each.start()
+    # The deleting thread reads the region ID again, so that only its
+    # connections for the entries are still the old ones.
+    deleter.request(IDS.get, id_key(region))
+
+
+STATES = (
+    ("is gone", gone),
+    ("is back for the reading thread alone", back_for_reader),
+    ("is back for the deleting thread alone", back_for_deleter),
+    ("is skipped by the deleting thread", skipped),
+    ("restarted with the others under the open connections of the deleting "
+     "thread", restarted),
+)
+ENTRY = (ENTRIES, lambda key: ENTRIES.set(key, "cached"), ENTRIES.get)
+ROWS = (
+    ("an entry is deleted and its server", False, *ENTRY, ENTRIES.delete),
+    ("an entry is deleted and the server of the region ID", True,
+     *ENTRY, ENTRIES.delete),
+    ("a token is revoked and the server of the region ID", True,
+     TOKENS, validate, validate.get, validate.invalidate),
+    ("a region is invalidated and the server of the region ID", True,
+     *ENTRY, lambda key: ENTRIES.invalidate()),
+)
+stale = []
+for row, state in itertools.product(ROWS, STATES):
+    what, of_id, region, write, read, invalidate = row
+    case = "%s %s" % (what, state[0])
+    for server in servers:
+        server.data.clear()
+    reader, deleter, other = Thread(), Thread(), Thread()
+    id_server = other.request(owner, IDS, id_key(region))
+    server = id_server if of_id else next(
+        each for each in servers if each is not id_server)
+    state[1](region, server, reader, deleter)
+    key = "key" if of_id else other.request(key_on, region, server)
+    reader.request(write, key)
+    if reader.request(read, key) != "cached":
+        sys.exit("%s: the reading thread cached nothing, so the case proves "
+                 "nothing" % case)
+    deleter.request(invalidate, key)
+    found = [reader.request(read, key) for _ in range(3)]
+    if found != [api.NO_VALUE] * 3:
+        stale.append(case)
+    if state[1] is gone:
+        server.start()
+if stale:
+    sys.exit("the reading thread still gets the old value in %d of %d "
+             "cases:\n      %s" % (len(stale), len(ROWS) * len(STATES),
+                                   "\n      ".join(stale)))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "no thread reads an invalidated entry under another region ID" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -1120,6 +1304,8 @@ echo ""
 test_error_tracking
 echo ""
 test_pymemcache_delete_on_every_server
+echo ""
+test_region_id_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

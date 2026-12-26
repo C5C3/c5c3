@@ -835,6 +835,35 @@ each method raise `DBDeadlock` in the built image and asserts that the method
 opens a second one. The patches need no operator configuration. Upstream status:
 not yet proposed.
 
+**Source patch:**
+`patches/keystone/2026.1/0013-delete-cache-entries-under-every-region-id.patch`
+and its 2026.2 twin
+`patches/keystone/2026.2/0013-delete-cache-entries-under-every-region-id.patch`
+make an invalidation hold for every thread (#2118). The twins differ in their
+`Applies to` line. Keystone appends a region ID to every cache key and keeps
+that ID in the same Memcached. When the server that holds the ID goes away or
+comes back, two threads read or generate different IDs for a while and use
+different keys for one resource. A delete under one ID leaves the entry of the
+other thread in place, even with the dogpile.cache patch above, which sends that
+delete to every server. `GET` then answers 200 for a deleted user, project,
+service, endpoint or application credential, a revoked token stays accepted, and
+K-ORC does not release the deleted object. The patches read the ID each server
+holds and delete an entry under all of them, and the invalidation of a whole
+region deletes its ID on every server before it sets the new one. An
+invalidation costs one `get` and one `delete` per server and region ID; reads
+cost what they did. A cache backend other than `dogpile.cache.pymemcache` keeps
+upstream's behavior. No existing upstream test moves; the patches add the class
+`TestRegionIdOnSeveralServers` with four tests to
+`keystone/tests/unit/common/test_cache.py`. `test_region_id_patch_applied` in
+`tests/container-images/verify_keystone.sh` runs two threads whose clients
+disagree about three small Memcached servers in the built image. It deletes an
+entry, revokes a token and invalidates a region in 20 cases, and the other
+thread must miss each time. Without the two patches of #2118 it still reads the
+old value in 19 of them. No patch reaches a server that is unreachable during
+the delete, so the keystone-operator also renders a `cache_time` of 60 s
+([CacheSpec](../keystone/keystone-crd.md#cachespec)). Upstream status: not yet
+proposed.
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock
