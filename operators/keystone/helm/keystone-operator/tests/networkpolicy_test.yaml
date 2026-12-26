@@ -59,6 +59,37 @@ tests:
             - protocol: TCP
               port: 5050
 
+  - it: should render networkPolicy.additionalEgress after the API rule
+    set:
+      networkPolicy:
+        enabled: true
+        kubeApiServer:
+          cidrs: ["172.18.0.2/32"]
+          ports: [6443]
+        additionalEgress:
+          - to:
+              - ipBlock:
+                  cidr: 203.0.113.10/32
+            ports:
+              - protocol: TCP
+                port: 443
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 4
+      - equal:
+          path: spec.egress[2].ports[0].port
+          value: 5000
+      - equal:
+          path: spec.egress[3]
+          value:
+            to:
+              - ipBlock:
+                  cidr: 203.0.113.10/32
+            ports:
+              - protocol: TCP
+                port: 443
+
   - it: should still fail the render when kubeApiServer.cidrs is empty
     set:
       networkPolicy:

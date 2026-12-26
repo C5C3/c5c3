@@ -228,6 +228,62 @@ tests:
           count: 1
 
   # ---------------------------------------------------------------------------
+  # Egress of the installation: additionalEgress rules rendered verbatim after
+  # the rules of the chart.
+  # ---------------------------------------------------------------------------
+  - it: should render only the DNS and kube-apiserver rules when additionalEgress is empty
+    set:
+      networkPolicy:
+        enabled: true
+        kubeApiServer:
+          cidrs: ["10.96.0.1/32"]
+          ports: [6443]
+        additionalEgress: []
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 2
+
+  - it: should render the additionalEgress rules verbatim after the rules of the chart
+    set:
+      networkPolicy:
+        enabled: true
+        kubeApiServer:
+          cidrs: ["10.96.0.1/32"]
+          ports: [6443]
+        additionalEgress:
+          - to:
+              - ipBlock:
+                  cidr: 203.0.113.10/32
+            ports:
+              - protocol: TCP
+                port: 443
+          - to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: error-tracking
+    asserts:
+      - lengthEqual:
+          path: spec.egress
+          count: 4
+      - equal:
+          path: spec.egress[2]
+          value:
+            to:
+              - ipBlock:
+                  cidr: 203.0.113.10/32
+            ports:
+              - protocol: TCP
+                port: 443
+      - equal:
+          path: spec.egress[3]
+          value:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: error-tracking
+
+  # ---------------------------------------------------------------------------
   # Webhook ingress — TCP 9443 from webhook clients or apiserver CIDRs.
   # ---------------------------------------------------------------------------
   - it: should render webhook ingress falling back to kubeApiServer.cidrs when webhookClients.cidrs is empty

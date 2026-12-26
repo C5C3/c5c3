@@ -43,6 +43,29 @@ tests:
             - name: OPENBAO_OPERATOR_NAMESPACE
               value: openbao-operator-system
 
+  - it: should render the error tracking variables after the env of the chart
+    set:
+      errorTracking:
+        dsnSecretRef:
+          name: error-tracking
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: BARBICAN_OPERATOR_NAMESPACE
+              value: barbican-system
+            - name: BARBICAN_OPERATOR_SERVICE_ACCOUNT
+              value: barbican-operator
+            - name: OPENBAO_OPERATOR_NAMESPACE
+              value: openbao-operator-system
+            - name: SENTRY_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: error-tracking
+                  key: dsn
+            - name: SENTRY_RELEASE
+              value: c5c3-operator@0.1.0
+
   - it: should render an overridden barbican-operator identity
     set:
       barbicanOperator:

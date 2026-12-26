@@ -472,6 +472,137 @@ tests:
                   name: s
                   key: k
 
+  # errorTracking: nothing without a Secret name, a flag and variables with one.
+  - it: should render no error tracking argument by default
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --error-tracking-report-after=5m
+
+  - it: should render the DSN, the release and the flag when errorTracking.dsnSecretRef.name is set
+    set:
+      errorTracking:
+        dsnSecretRef:
+          name: error-tracking
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: SENTRY_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: error-tracking
+                  key: dsn
+            - name: SENTRY_RELEASE
+              value: operator-library-testbed@0.1.0
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --error-tracking-report-after=5m
+
+  - it: should render the image tag, the Secret key, the environment and reportAfter of the values
+    set:
+      image:
+        tag: dev
+      errorTracking:
+        dsnSecretRef:
+          name: error-tracking
+          key: sentry
+        environment: region-one
+        reportAfter: 90s
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - name: SENTRY_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: error-tracking
+                  key: sentry
+            - name: SENTRY_RELEASE
+              value: operator-library-testbed@dev
+            - name: SENTRY_ENVIRONMENT
+              value: region-one
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --error-tracking-report-after=90s
+
+  # The kubelet replaces $(NAME) in a value; "$$" keeps the "$".
+  - it: should double each dollar sign in errorTracking.environment
+    set:
+      errorTracking:
+        dsnSecretRef:
+          name: error-tracking
+        environment: a$(B)
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[2]
+          value:
+            name: SENTRY_ENVIRONMENT
+            value: a$$(B)
+
+  - it: should render neither a variable nor the flag when only the environment is set
+    set:
+      errorTracking:
+        environment: region-one
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --error-tracking-report-after=5m
+
+  # helm upgrade --reuse-values keeps the values of a chart without the block.
+  - it: should render without the errorTracking block
+    set:
+      errorTracking: null
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env
+
+  - it: should render without the errorTracking.dsnSecretRef block
+    set:
+      errorTracking:
+        dsnSecretRef: null
+    asserts:
+      - notExists:
+          path: spec.template.spec.containers[0].env
+
+  - it: should render extraEnv after the error tracking variables
+    set:
+      errorTracking:
+        dsnSecretRef:
+          name: error-tracking
+      extraEnv:
+        - name: SSL_CERT_FILE
+          value: /etc/error-tracking/ca.crt
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env[0].name
+          value: SENTRY_DSN
+      - equal:
+          path: spec.template.spec.containers[0].env[1].name
+          value: SENTRY_RELEASE
+      - equal:
+          path: spec.template.spec.containers[0].env[2]
+          value:
+            name: SSL_CERT_FILE
+            value: /etc/error-tracking/ca.crt
+
+  - it: should render extraArgs after the error tracking flag
+    set:
+      errorTracking:
+        dsnSecretRef:
+          name: error-tracking
+      extraArgs:
+        - --some-flag=value
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args[-2]
+          value: --error-tracking-report-after=5m
+      - equal:
+          path: spec.template.spec.containers[0].args[-1]
+          value: --some-flag=value
+
   # extraVolumes / extraVolumeMounts: verbatim pass-through after webhook-certs.
   - it: should render only the webhook certificate volume and mount by default
     asserts:

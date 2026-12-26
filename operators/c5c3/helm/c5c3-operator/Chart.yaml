@@ -2,19 +2,21 @@ apiVersion: v2
 name: c5c3-operator
 description: A Helm chart for deploying the c5c3 ControlPlane operator
 type: application
-version: 0.22.0
+version: 0.23.0
 appVersion: "0.1.0"
 # The shared naming/label helpers and the Deployment skeleton live in the
 # operator-library library chart so they are defined once for both operator
 # charts. It is vendored into charts/ at package time (helm dependency build).
 dependencies:
   - name: operator-library
-    version: 0.13.0
+    version: 0.14.0
     repository: "file://../../../shared/helm/operator-library"
 # Helm validates values against values.schema.json automatically.
 annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
+    - kind: added
+      description: errorTracking.dsnSecretRef, errorTracking.environment and errorTracking.reportAfter send the errors of the operator to a Sentry-compatible backend (operator-library 0.14.0)
     - kind: changed
       description: "The dedicated OpenBao instance of a Barbican secret store moves to the kubebao.org API group, so this chart needs openbao-operator 0.7.0. New instances are created with controllerJWTMode Target and self-init OIDC; existing ones keep their mode. The ClusterRole gains get on openbaoclusters of the openbao.org group: while an instance that was not migrated is left there, BarbicanReady reports OpenBaoAPIGroupMigrationPending and no second instance is created. Migrate an existing installation first, as docs/guides/barbican/migrate-openbao-operator-to-kubebao.md describes"
     - kind: added
