@@ -42,6 +42,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -56,11 +57,11 @@ import (
 // NeutronSecretNameIndexKey is the field-indexer key under which Neutron CRs are
 // indexed by the union of their referenced Secret names
 // (spec.database.secretRef.name, spec.serviceUser.secretRef.name,
-// spec.messaging.secretRef.name, spec.nova.serviceUser.secretRef.name,
-// spec.trustBundleSecretRef.name and spec.errorTracking.dsnSecretRef.name). Used
-// by setupWithOptions to register the indexer and by the Secret watch mapper to
-// perform an O(1) reverse lookup instead of an unfiltered List of all Neutron CRs
-// in the namespace.
+// spec.messaging.secretRef.name, spec.messaging.tls.caBundleSecretRef.name,
+// spec.nova.serviceUser.secretRef.name, spec.trustBundleSecretRef.name and
+// spec.errorTracking.dsnSecretRef.name). Used by setupWithOptions to register the
+// indexer and by the Secret watch mapper to perform an O(1) reverse lookup instead of
+// an unfiltered List of all Neutron CRs in the namespace.
 // #nosec G101 -- field-indexer key (a JSONPath-like field selector), not a credential.
 const NeutronSecretNameIndexKey = "spec.secretRefs.name"
 
@@ -81,7 +82,8 @@ const NeutronOVNCentralRefIndexKey = "spec.ovn.centralRef"
 // spec.nova is nil while the port notifications are off. The notifier Secret
 // carries no Neutron owner reference, so without its entry here a rotated
 // notifier password would reach neither the digest nor the pods. The DSN Secret
-// of spec.errorTracking is listed for the same reason.
+// of spec.errorTracking is listed for the same reason. The CA bundle a messaging
+// block names is optional.
 func neutronSecretNameExtractor(obj client.Object) []string {
 	neutron, ok := obj.(*neutronv1alpha1.Neutron)
 	if !ok {
@@ -96,6 +98,9 @@ func neutronSecretNameExtractor(obj client.Object) []string {
 	}
 	if neutron.Spec.Messaging.SecretRef != nil {
 		referenced = append(referenced, neutron.Spec.Messaging.SecretRef.Name)
+	}
+	if ref := neutron.Spec.Messaging.TLS.CABundleRef(); ref != nil {
+		referenced = append(referenced, ref.Name)
 	}
 	if neutron.Spec.Nova != nil {
 		referenced = append(referenced, neutron.Spec.Nova.ServiceUser.SecretRef.Name)
@@ -445,7 +450,9 @@ func (r *NeutronReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // revision an old pod may still mount.
 func (r *NeutronReconciler) reconcileService(ctx context.Context, children client.Client, neutron *neutronv1alpha1.Neutron) (ctrl.Result, error) {
 	var configMapName string
-	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, r.pipelineSteps(children, neutron, &configMapName))
+	var messagingPoll ctrl.Result
+	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument,
+		r.pipelineSteps(children, neutron, &configMapName, &messagingPoll))
 	if err == nil && result.IsZero() {
 		if err = r.pruneConfigHistory(ctx, children, neutron, configMapName); err != nil {
 			markConfigFailed(neutron, err)
@@ -453,18 +460,22 @@ func (r *NeutronReconciler) reconcileService(ctx context.Context, children clien
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(neutron))
-	return result, err
+	return commonreconcile.ShortestRequeue(result, messagingPoll), err
 }
 
 // pipelineSteps returns the ordered sub-reconciler pipeline for one Neutron.
 // Each step runs in dependency order; the first to return a non-zero result or
 // an error short-circuits the chain and funnels through the lifecycle's status
 // write. renderedConfig receives the name of the config ConfigMap the Config
-// step rendered, which reconcileService prunes the history against.
+// step rendered, which reconcileService prunes the history against. messagingPoll
+// receives the recheck of a managed bus, which the step that resolves the bus cannot
+// return, because a non-zero result stops the pipeline.
 //
 // It is a method rather than a literal inside Reconcile so the drift guard can
 // enumerate the step names without running a reconcile.
-func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutronv1alpha1.Neutron, renderedConfig *string) []commonreconcile.Step {
+func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutronv1alpha1.Neutron,
+	renderedConfig *string, messagingPoll *ctrl.Result,
+) []commonreconcile.Step {
 	// The values one sub-reconciler hands to a later one within a single
 	// reconcile pass, captured by the step closures. values carries the digests of
 	// the service-user password and (while spec.nova is set) the Nova notifier
@@ -508,11 +519,17 @@ func (r *NeutronReconciler) pipelineSteps(children client.Client, neutron *neutr
 			return res, err
 		}},
 		// reconcileTransportURLSecret materialises the rabbit:// URL into the
-		// derived <neutron.Name>-transport-url Secret. It also reports the broker
-		// port the NetworkPolicy step opens as an egress peer.
-		{Name: "TransportURLSecret", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, transportDigest, egressPort, err = r.reconcileTransportURLSecret(ctx, children, neutron)
-			return res, err
+		// derived <neutron.Name>-transport-url Secret and the TLS of the bus into
+		// status.messagingTLS, before the first step that renders from that status. It
+		// also reports the broker port the NetworkPolicy step opens as an egress peer.
+		{Name: "TransportURLSecret", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			bus, res, err := r.reconcileTransportURLSecret(ctx, children, neutron)
+			if err != nil || !res.IsZero() {
+				return res, err
+			}
+			transportDigest, egressPort = bus.Digest, messaging.EgressPort(bus.URL)
+			*messagingPoll = ctrl.Result{RequeueAfter: bus.Recheck}
+			return ctrl.Result{}, nil
 		}},
 		// reconcileOVNEndpoints resolves the Northbound and Southbound addresses
 		// off the OVNCentral this Neutron drives. It reads the management cluster,

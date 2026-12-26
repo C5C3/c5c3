@@ -350,27 +350,36 @@ func TestBuildAgentDaemonSet_MountsTheBrokerCA(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name    string
-		key     string
-		wantKey string
+		name string
+		tls  *commonv1.MessagingTLSStatus
 	}{
-		{name: "a configured key is projected as ca.crt", key: "bundle.pem", wantKey: "bundle.pem"},
-		// A CR that bypassed the defaulting webhook: the gate checks ca.crt, so
-		// the volume projects the same key.
-		{name: "an empty key projects ca.crt", key: "", wantKey: "ca.crt"},
+		{
+			name: "the bundle spec.messaging.tls names",
+			tls: &commonv1.MessagingTLSStatus{
+				Enabled: true, CABundleSecretName: testAgentMessagingCASecretName, CABundleSecretKey: "bundle.pem",
+			},
+		},
+		{
+			name: "the bundle derived from the RabbitmqCluster",
+			tls: &commonv1.MessagingTLSStatus{
+				Enabled: true, VerifyHostname: true,
+				CABundleSecretName: "neutron-metadata-broker-ca", CABundleSecretKey: "ca.crt",
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
-			cr, _ := withMessagingCA(tc.key)
+			cr := withManagedMessaging()
+			cr.Status.MessagingTLS = tc.tls
 
 			ds := buildAgentDaemonSet(cr, resolvedForAgentConfig(), "rendered-config", agentSecretValues{})
 
 			volume := caVolume(ds)
 			g.Expect(volume).NotTo(BeNil())
 			g.Expect(volume.Secret).NotTo(BeNil())
-			g.Expect(volume.Secret.SecretName).To(Equal("rabbitmq-ca"))
+			g.Expect(volume.Secret.SecretName).To(Equal(tc.tls.CABundleSecretName))
 			g.Expect(volume.Secret.DefaultMode).To(HaveValue(Equal(int32(0o444))))
-			g.Expect(volume.Secret.Items).To(Equal([]corev1.KeyToPath{{Key: tc.wantKey, Path: "ca.crt"}}))
+			g.Expect(volume.Secret.Items).To(Equal([]corev1.KeyToPath{{Key: tc.tls.CABundleSecretKey, Path: "ca.crt"}}))
 
 			pod := ds.Spec.Template.Spec
 			g.Expect(pod.Containers).To(HaveLen(1))
@@ -384,12 +393,14 @@ func TestBuildAgentDaemonSet_MountsTheBrokerCA(t *testing.T) {
 		})
 	}
 
+	clearText := withManagedMessaging()
+	clearText.Status.MessagingTLS = &commonv1.MessagingTLSStatus{}
 	for _, tc := range []struct {
 		name string
 		cr   *neutronv1alpha1.NeutronMetadataAgent
 	}{
 		{name: "no bus carries no broker CA volume", cr: validAgent()},
-		{name: "a bus without tls carries no broker CA volume", cr: withManagedMessaging()},
+		{name: "a clear-text bus carries no broker CA volume", cr: clearText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)

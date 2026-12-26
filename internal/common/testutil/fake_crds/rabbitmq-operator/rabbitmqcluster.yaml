@@ -55,6 +55,17 @@ spec:
                 affinity:
                   type: object
                   x-kubernetes-preserve-unknown-fields: true
+                # tls carries the server certificate of the bus, which the
+                # service operators derive the TLS of their connection from.
+                tls:
+                  type: object
+                  properties:
+                    secretName:
+                      type: string
+                    caSecretName:
+                      type: string
+                    disableNonTLSListeners:
+                      type: boolean
             status:
               type: object
               properties:

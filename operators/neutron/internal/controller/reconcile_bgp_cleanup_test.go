@@ -25,6 +25,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	ctrl "sigs.k8s.io/controller-runtime"
+
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -576,7 +578,7 @@ func TestNeutronReconcile_BGPCleanupRunsAfterWorkers(t *testing.T) {
 	r := &NeutronReconciler{}
 
 	var names []string
-	for _, step := range r.pipelineSteps(nil, validNeutron(), new(string)) {
+	for _, step := range r.pipelineSteps(nil, validNeutron(), new(string), new(ctrl.Result)) {
 		names = append(names, step.Name)
 	}
 
@@ -595,7 +597,7 @@ func TestNeutronReconcile_WaitingCleanupRunsTheParallelGroup(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := detachedNeutron()
 	r := newNeutronTestReconciler(neutron)
-	steps := r.pipelineSteps(r.Client, neutron, new(string))
+	steps := r.pipelineSteps(r.Client, neutron, new(string), new(ctrl.Result))
 	cleanup := slices.IndexFunc(steps, func(s commonreconcile.Step) bool { return s.Name == "BGPCleanup" })
 	g.Expect(cleanup).To(BeNumerically(">=", 0))
 

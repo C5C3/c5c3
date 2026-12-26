@@ -85,6 +85,22 @@ func iniSections(rendered string) []string {
 	return names
 }
 
+// iniSection returns the options of one section of a rendered INI file.
+func iniSection(rendered, name string) map[string]string {
+	section := map[string]string{}
+	in := false
+	for _, line := range strings.Split(rendered, "\n") {
+		if strings.HasPrefix(line, "[") {
+			in = line == "["+name+"]"
+			continue
+		}
+		if key, value, ok := strings.Cut(line, " = "); in && ok {
+			section[key] = value
+		}
+	}
+	return section
+}
+
 // TestReconcileConfig_RendersTheConfigFiles pins the artefact the pods mount:
 // the data keys, the immutability that forces a new name instead of an in-place
 // edit the kubelet would propagate mid-request, and the keys each file carries.
@@ -280,8 +296,8 @@ func TestReconcileConfig_JSONLoggingShipsLoggingConf(t *testing.T) {
 func TestReconcileConfig_MessagingTLSRendersTheClientTrust(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := neutronForConfig()
-	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+	neutron.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "ca.crt",
 	}
 	r, name := renderConfig(t, neutron)
 
@@ -547,15 +563,15 @@ func TestReconcileConfig_ApplyFailureMarksSecretsReady(t *testing.T) {
 func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	neutron := neutronForConfig()
 	// neutronForConfig already sets Region (emits region_name) and validNeutron
-	// sets Cache.Servers (emits memcached_servers). Add the broker TLS block so
-	// [oslo_messaging_rabbit] ssl and ssl_ca_file render, json logging with
+	// sets Cache.Servers (emits memcached_servers). Add a verified broker
+	// connection so the three [oslo_messaging_rabbit] ssl keys render, json logging with
 	// per-logger levels so log_config_append and default_log_levels render too,
 	// spec.nova so every [nova] key the registry carries is rendered, both
 	// spec.mtu fields so global_physnet_mtu and path_mtu render, and spec.bgp so
 	// the [bgp] section renders.
 	neutron.Spec.Nova = novaNotifierSpec()
-	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
+	neutron.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, VerifyHostname: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "ca.crt",
 	}
 	neutron.Spec.Logging = &neutronv1alpha1.LoggingSpec{
 		Format:          "json",
@@ -1089,5 +1105,53 @@ func TestReconcileConfig_BGPVRFIDsRejectedInExtraConfig(t *testing.T) {
 			}
 		}
 		g.Expect(found).To(BeTrue(), "[bgp] %s is not registered", key)
+	}
+}
+
+// TestReconcileConfig_CarriedTLSKeyIsNotRendered covers a CR stored with the three TLS
+// keys of the message bus in extraConfig before the webhook refused them. The file
+// follows status.messagingTLS, and ExtraConfigHealthy still names the overrides.
+func TestReconcileConfig_CarriedTLSKeyIsNotRendered(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.MessagingTLSStatus
+		want map[string]string
+	}{
+		{
+			name: "an encrypted connection",
+			tls: &commonv1.MessagingTLSStatus{
+				Enabled: true, VerifyHostname: true, CABundleSecretName: "neutron-broker-ca", CABundleSecretKey: "ca.crt",
+			},
+			want: map[string]string{
+				"ssl": "true", "ssl_ca_file": "/etc/rabbitmq-ca/ca.crt", "ssl_enforce_hostname_verification": "true",
+			},
+		},
+		{name: "a clear-text connection", tls: &commonv1.MessagingTLSStatus{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			neutron := neutronForConfig()
+			neutron.Status.MessagingTLS = tc.tls
+			neutron.Spec.ExtraConfig = map[string]map[string]string{"oslo_messaging_rabbit": {
+				"ssl": "carried", "ssl_ca_file": "carried", "ssl_enforce_hostname_verification": "carried",
+				"heartbeat_rate": "3",
+			}}
+			r, name := renderConfig(t, neutron)
+
+			section := iniSection(renderedConfigMap(t, r, name).Data[neutronConfDataKey], "oslo_messaging_rabbit")
+			cond := neutronCondition(neutron, config.ConditionTypeExtraConfigHealthy)
+
+			g.Expect(section).To(HaveKeyWithValue("heartbeat_rate", "3"))
+			for _, key := range []string{"ssl", "ssl_ca_file", "ssl_enforce_hostname_verification"} {
+				if want, ok := tc.want[key]; ok {
+					g.Expect(section).To(HaveKeyWithValue(key, want))
+				} else {
+					g.Expect(section).NotTo(HaveKey(key))
+				}
+			}
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Message).To(ContainSubstring("ssl_enforce_hostname_verification"))
+		})
 	}
 }

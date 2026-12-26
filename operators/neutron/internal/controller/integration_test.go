@@ -83,7 +83,7 @@ const (
 
 	// integrationBrokerPort is the port of the bus, in the default-user Secret and
 	// in every address the operator derives from it.
-	integrationBrokerPort = "5672"
+	integrationBrokerPort = "5671"
 
 	// integrationChassisLabel selects the nodes an OVNChassis configures, and is
 	// what the metadata agent copies onto its own DaemonSet.
@@ -582,6 +582,7 @@ func TestIntegrationNeutron_ReachesReady(t *testing.T) {
 	// Cluster Operator leaves behind until the cluster's default user is created.
 	g.Expect(c.Create(ctx, rabbitmqCluster(integrationRabbitmqName, ns))).
 		To(Succeed(), "create the RabbitmqCluster")
+	g.Expect(c.Create(ctx, rabbitmqServerSecret(ns))).To(Succeed(), "create the broker's server Secret")
 
 	neutron := integrationNeutronCR(integrationNeutronName, ns, integrationCentralName, ovnNS, nil)
 	g.Expect(c.Create(ctx, neutron)).To(Succeed(), "create the Neutron CR")
@@ -624,7 +625,11 @@ func TestIntegrationNeutron_ReachesReady(t *testing.T) {
 	}, transportSecret, "derived transport-URL Secret", eventuallyTimeout)
 	g.Expect(string(transportSecret.Data[commonv1.DefaultTransportURLSecretKey])).
 		To(ContainSubstring(":"+integrationBrokerPort+"/"),
-			"the derived URL should carry the port the default-user Secret published")
+			"the derived URL should name the TLS listener of the broker")
+	brokerCA := &corev1.Secret{}
+	eventuallyExists(t, ctx, c, client.ObjectKey{Namespace: ns, Name: messaging.BrokerCASecretName(integrationNeutronName)},
+		brokerCA, "derived broker CA Secret", eventuallyTimeout)
+	g.Expect(brokerCA.Data).To(HaveKey(messaging.BrokerCASecretKey))
 
 	mirror := &corev1.Secret{}
 	eventuallyExists(t, ctx, c, client.ObjectKey{Namespace: ns, Name: integrationNeutronName + ovnClientSecretSuffix},
@@ -677,12 +682,18 @@ func TestIntegrationNeutron_ReachesReady(t *testing.T) {
 	g.Expect(configMap.Data[ml2ConfDataKey]).To(ContainSubstring(integrationNorthboundAddress))
 	g.Expect(configMap.Data[ml2ConfDataKey]).To(ContainSubstring(integrationSouthboundAddress))
 
+	g.Expect(ready.Status.MessagingTLS).To(Equal(&commonv1.MessagingTLSStatus{
+		Enabled: true, VerifyHostname: true,
+		CABundleSecretName: messaging.BrokerCASecretName(integrationNeutronName),
+		CABundleSecretKey:  messaging.BrokerCASecretKey,
+	}), "the status should record the connection to the broker")
+
 	// The NetworkPolicy opens the broker port the transport URL names. Nothing
-	// else in the CR carries it: the port arrives with the default-user Secret and
+	// else in the CR carries it: the port follows from the TLS of the broker and
 	// reaches the policy through the messaging step.
 	policy := &networkingv1.NetworkPolicy{}
 	g.Expect(c.Get(ctx, apiKey, policy)).To(Succeed(), "the NetworkPolicy should exist")
-	g.Expect(hasTCPEgressPort(policy, 5672)).To(BeTrue(),
+	g.Expect(hasTCPEgressPort(policy, 5671)).To(BeTrue(),
 		"the messaging egress rule should open the transport URL's port over TCP")
 
 	commontestutil.ExpectReprobeTracksAPI(t, doer, func(g Gomega) []metav1.Condition {

@@ -309,6 +309,13 @@ type NeutronMetadataAgentStatus struct {
 	// NumberReady is how many of those nodes have a ready agent pod.
 	// +optional
 	NumberReady int32 `json:"numberReady,omitempty"`
+
+	// MessagingTLS is the TLS the operator resolved for spec.messaging, from the
+	// RabbitmqCluster that clusterRef names or from the tls block of a brownfield
+	// broker. The transport URL, [oslo_messaging_rabbit] and the agent pods follow
+	// it. It is unset on an agent without spec.messaging.
+	// +optional
+	MessagingTLS *commonv1.MessagingTLSStatus `json:"messagingTLS,omitempty"`
 }
 
 func init() {

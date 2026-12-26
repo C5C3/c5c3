@@ -1539,6 +1539,50 @@ func TestNeutronValidateUpdate_CarriedRejectedKeyStaysUpdatable(t *testing.T) {
 	g.Expect(warnings).To(gomega.BeEmpty())
 }
 
+// TestNeutronValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable covers a Neutron stored
+// with a TLS key of the message bus before the operator owned it. An update that
+// carries the value over is admitted with a warning, or the finalizer removal on delete
+// would be refused too. A changed or a new value is refused.
+func TestNeutronValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable(t *testing.T) {
+	w := &NeutronWebhook{}
+	for _, key := range []string{"ssl", "ssl_ca_file", "ssl_enforce_hostname_verification"} {
+		t.Run(key, func(t *testing.T) {
+			stored := validNeutron()
+			stored.Spec.ExtraConfig = map[string]map[string]string{"oslo_messaging_rabbit": {key: "false"}}
+
+			t.Run("an unrelated edit carries it over", func(t *testing.T) {
+				g := gomega.NewWithT(t)
+				edited := stored.DeepCopy()
+				edited.Spec.Deployment.Replicas = 5
+
+				warnings, err := w.ValidateUpdate(context.Background(), stored, edited)
+				g.Expect(err).NotTo(gomega.HaveOccurred())
+				g.Expect(warnings).To(gomega.ContainElement(gomega.And(
+					gomega.ContainSubstring("spec.extraConfig[oslo_messaging_rabbit]["+key+"]"),
+					gomega.ContainSubstring(key+" is managed via spec.messaging.tls"),
+				)))
+			})
+
+			t.Run("a changed value is refused", func(t *testing.T) {
+				g := gomega.NewWithT(t)
+				edited := stored.DeepCopy()
+				edited.Spec.ExtraConfig["oslo_messaging_rabbit"][key] = "true"
+
+				_, err := w.ValidateUpdate(context.Background(), stored, edited)
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
+					key + " is managed via spec.messaging.tls and must not be set in extraConfig")))
+			})
+
+			t.Run("create refuses it", func(t *testing.T) {
+				g := gomega.NewWithT(t)
+				_, err := w.ValidateCreate(context.Background(), stored)
+				g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(
+					key + " is managed via spec.messaging.tls and must not be set in extraConfig")))
+			})
+		})
+	}
+}
+
 // --- spec.targetClusterRef (multicluster routing) ---
 
 // TestNeutronValidateUpdate_TargetClusterRefAddedRejected covers the presence

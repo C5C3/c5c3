@@ -24,6 +24,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/release"
@@ -465,8 +466,8 @@ func neutronPodAnnotations(
 // every Neutron workload carries: the rendered config, the OVN client identity
 // the mechanism driver presents to both databases, the writable state directory
 // [DEFAULT] state_path names, and the two TLS projections: the database files while
-// status.databaseTLS is enabled, the broker CA bundle while spec.messaging.tls is
-// set. The API Deployment, the two worker Deployments, and the ovn-db-sync CronJob
+// status.databaseTLS is enabled, the broker CA bundle while status.messagingTLS is
+// enabled. The API Deployment, the two worker Deployments, and the ovn-db-sync CronJob
 // share it, so the file layout a pod sees is the layout the rendered config
 // describes, whichever workload reads it.
 func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName string) ([]corev1.Volume, []corev1.VolumeMount) {
@@ -482,8 +483,8 @@ func neutronWorkloadVolumes(neutron *neutronv1alpha1.Neutron, configMapName stri
 		volumes = append(volumes, tlsVol)
 		mounts = append(mounts, tlsMount)
 	}
-	if ref := neutron.Spec.Messaging.TLS.CABundleRef(); ref != nil {
-		caVol, caMount := rabbitmqCAVolumeAndMount(*ref)
+	if tls := neutron.Status.MessagingTLS; tls.IsEnabled() {
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, tls)
 		volumes = append(volumes, caVol)
 		mounts = append(mounts, caMount)
 	}
@@ -561,44 +562,6 @@ func tmpVolumeAndMount() (corev1.Volume, corev1.VolumeMount) {
 	mount := corev1.VolumeMount{
 		Name:      tmpVolumeName,
 		MountPath: tmpMountPath,
-	}
-	return volume, mount
-}
-
-// rabbitmqCAKey returns the Secret data key the broker CA bundle is read from,
-// database.TLSCAFileName ("ca.crt") for an empty key.
-func rabbitmqCAKey(ref commonv1.SecretRefSpec) string {
-	if ref.Key == "" {
-		return database.TLSCAFileName
-	}
-	return ref.Key
-}
-
-// rabbitmqCAVolumeAndMount projects the broker's CA bundle named by ref, the
-// caBundleSecretRef of a spec.messaging.tls block, at rabbitmqCAMountPath under
-// the fixed file name rabbitmqCAFilePath ends in, which is what
-// [oslo_messaging_rabbit] ssl_ca_file points at. The projection renames the key
-// rabbitmqCAKey resolves to that file, so a bundle stored under any key lands
-// where the rendered config expects it. The Neutron workloads, the migration
-// Jobs and the NeutronMetadataAgent DaemonSet all mount it through this one
-// function.
-func rabbitmqCAVolumeAndMount(ref commonv1.SecretRefSpec) (corev1.Volume, corev1.VolumeMount) {
-	volume := corev1.Volume{
-		Name: rabbitmqCAVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  ref.Name,
-				DefaultMode: ptr.To(int32(0o444)),
-				Items: []corev1.KeyToPath{
-					{Key: rabbitmqCAKey(ref), Path: database.TLSCAFileName},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      rabbitmqCAVolumeName,
-		MountPath: rabbitmqCAMountPath,
-		ReadOnly:  true,
 	}
 	return volume, mount
 }

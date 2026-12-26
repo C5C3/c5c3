@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	. "github.com/onsi/gomega"
+
+	ctrl "sigs.k8s.io/controller-runtime"
 )
 
 // TestSubReconcilerConditionTypesCoversAllNames is one half of the drift guard:
@@ -64,7 +66,7 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 	// from parallelSteps below. The arguments of both methods are the outputs of
 	// earlier steps, and none of them is read here: only the step names and the
 	// members' condition types are.
-	for _, step := range r.pipelineSteps(r.Client, validNeutron(), new(string)) {
+	for _, step := range r.pipelineSteps(r.Client, validNeutron(), new(string), new(ctrl.Result)) {
 		add(step.Name)
 	}
 	for _, sub := range r.parallelSteps(r.Client) {
@@ -73,7 +75,7 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 			"parallel member %q reports condition %q but the metrics map says %q",
 			sub.Name, sub.ConditionType, subReconcilerConditionTypes[sub.Name])
 	}
-	for _, step := range agent.pipelineSteps(agent.Client, validAgent(), new(string)) {
+	for _, step := range agent.pipelineSteps(agent.Client, validAgent(), new(string), new(ctrl.Result)) {
 		add(step.Name)
 	}
 

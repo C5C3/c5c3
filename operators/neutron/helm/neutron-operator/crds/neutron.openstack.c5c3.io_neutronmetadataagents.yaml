@@ -762,6 +762,33 @@ spec:
                   from. It is what tells a rollout that has not reached the nodes yet from one
                   that has.
                 type: string
+              messagingTLS:
+                description: |-
+                  MessagingTLS is the TLS the operator resolved for spec.messaging, from the
+                  RabbitmqCluster that clusterRef names or from the tls block of a brownfield
+                  broker. The transport URL, [oslo_messaging_rabbit] and the agent pods follow
+                  it. It is unset on an agent without spec.messaging.
+                properties:
+                  caBundleSecretKey:
+                    description: CABundleSecretKey is the key of the bundle in that
+                      Secret.
+                    type: string
+                  caBundleSecretName:
+                    description: CABundleSecretName is the Secret with the CA bundle
+                      the pods mount.
+                    type: string
+                  enabled:
+                    description: Enabled reports whether the connection is encrypted.
+                    type: boolean
+                  verifyHostname:
+                    description: |-
+                      VerifyHostname reports whether the operator asks oslo.messaging to verify the
+                      host name of the broker. It is false for a SecretRef bus whose tls block sets
+                      no mode: the installed oslo.messaging decides there.
+                    type: boolean
+                required:
+                - enabled
+                type: object
               numberReady:
                 description: NumberReady is how many of those nodes have a ready agent
                   pod.

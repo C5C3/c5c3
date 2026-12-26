@@ -27,11 +27,12 @@ import (
 // requests for the Neutron CRs a Secret belongs to, over three legs:
 //
 //   - the CRs that reference it by name (spec.database.secretRef.name,
-//     spec.serviceUser.secretRef.name, spec.messaging.secretRef.name), resolved
-//     via the NeutronSecretNameIndexKey field indexer;
+//     spec.serviceUser.secretRef.name, spec.messaging.secretRef.name and the
+//     other names neutronSecretNameExtractor lists), resolved via the
+//     NeutronSecretNameIndexKey field indexer;
 //   - the CRs that own it through an OwnerReference with Kind=Neutron and an
 //     APIVersion in the Neutron API group (the derived db-connection,
-//     transport-url and OVN client Secrets);
+//     transport-url, broker-ca and OVN client Secrets);
 //   - the CRs driving an OVNCentral that published this Secret as its client
 //     identity (status.clientSecretName). That leg crosses namespaces: the OVN
 //     control plane commonly lives in the privileged networking namespace while

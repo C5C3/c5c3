@@ -122,12 +122,17 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "nova", Key: "password", Rejected: true, OwnedBy: "spec.nova.serviceUser.secretRef", Impact: "the notifier password is env-injected via OS_NOVA__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
 
 	// [oslo_messaging_notifications] / [oslo_messaging_rabbit]
+	//
+	// The three TLS keys are Rejected, because an override turns off the encryption or
+	// the verification of the broker. The renderer restores them in a CR that was
+	// stored with an override. The same holds for the agent's registry below.
 	{Section: "oslo_messaging_notifications", Key: "driver", OwnedBy: "operator-computed", Impact: "the driver decides whether oslo notifications are published; the Nova port events are REST calls to os-server-external-events and are governed by the two notify_nova_on_port_* switches"},
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_transient_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "use_queue_manager", OwnedBy: "operator-computed"},
-	{Section: "oslo_messaging_rabbit", Key: "ssl", OwnedBy: "spec.messaging.tls", Impact: "it follows the presence of the TLS block, so an override either drops the encryption or demands TLS the broker does not speak"},
-	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", OwnedBy: "spec.messaging.tls.caBundleSecretRef", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "it follows the TLS of the broker, so an override either drops the encryption or demands TLS the broker does not speak"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_enforce_hostname_verification", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "without the check every certificate of the CA passes for the broker"},
 
 	// [oslo_concurrency]
 	{Section: "oslo_concurrency", Key: "lock_path", OwnedBy: "operator-computed", Impact: "the operator mounts a writable volume at this path; another path names a directory the container cannot write"},
@@ -220,8 +225,9 @@ var MetadataAgentOwnedConfigKeys = []config.OwnedKey{
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_transient_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "use_queue_manager", OwnedBy: "operator-computed"},
-	{Section: "oslo_messaging_rabbit", Key: "ssl", OwnedBy: "spec.messaging.tls", Impact: "it follows the presence of the TLS block, so an override either drops the encryption or demands TLS the broker does not speak"},
-	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", OwnedBy: "spec.messaging.tls.caBundleSecretRef", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "it follows the TLS of the broker, so an override either drops the encryption or demands TLS the broker does not speak"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_enforce_hostname_verification", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "without the check every certificate of the CA passes for the broker"},
 
 	// [oslo_concurrency]
 	{Section: "oslo_concurrency", Key: "lock_path", OwnedBy: "operator-computed", Impact: "the operator mounts a writable volume at this path; another path names a directory the container cannot write"},

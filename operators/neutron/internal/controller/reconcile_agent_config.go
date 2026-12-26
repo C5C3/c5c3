@@ -76,9 +76,13 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentConfig(ctx context.Contex
 	// the logging.conf data-key decision below.
 	logging := commonv1.EffectiveLogging(cr.Spec.Logging)
 
-	// extraConfig overrides everything (the true escape hatch).
+	// extraConfig overrides everything (the true escape hatch), except for the TLS of
+	// the message bus. A CR stored before the webhook refused those keys still
+	// carries them.
 	if cr.Spec.ExtraConfig != nil {
+		busSection := merged["oslo_messaging_rabbit"]
 		merged = config.MergeDefaults(cr.Spec.ExtraConfig, merged)
+		messaging.OwnRabbitTLSKeys(merged, busSection)
 	}
 
 	data := map[string]string{agentConfigFile(cr): config.RenderINI(merged)}
@@ -115,9 +119,9 @@ func (r *NeutronMetadataAgentReconciler) pruneAgentConfigHistory(ctx context.Con
 }
 
 // agentOperatorDefaults builds the operator-owned sections of
-// neutron_ovn_metadata_agent.ini from the CRD spec and the resolved chassis. It
-// is a pure function of the two (no cluster access), so it can be called
-// directly to assert the rendered defaults stay in lockstep with
+// neutron_ovn_metadata_agent.ini from the CR (its spec and status.messagingTLS) and
+// the resolved chassis. It is a pure function of the two (no cluster access), so it
+// can be called directly to assert the rendered defaults stay in lockstep with
 // neutronv1alpha1.MetadataAgentOwnedConfigKeys.
 //
 // Two groups of keys are deliberately absent. metadata_proxy_shared_secret
@@ -212,8 +216,7 @@ func agentOperatorDefaults(cr *neutronv1alpha1.NeutronMetadataAgent, chassis res
 	// OS_DEFAULT__TRANSPORT_URL env override, so the broker password stays out of
 	// the ConfigMap.
 	if cr.Spec.Messaging != nil {
-		defaults["oslo_messaging_rabbit"] = messaging.RabbitSection(
-			&commonv1.MessagingTLSStatus{Enabled: cr.Spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, cr.Spec.OpenStackRelease)
+		defaults["oslo_messaging_rabbit"] = messaging.RabbitSection(cr.Status.MessagingTLS, rabbitmqCAFilePath, cr.Spec.OpenStackRelease)
 	}
 
 	// PerLoggerLevels render into oslo.log's default_log_levels CSV; empty omits

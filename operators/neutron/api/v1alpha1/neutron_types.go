@@ -669,6 +669,13 @@ type NeutronStatus struct {
 	// +optional
 	DatabaseTLS *commonv1.DatabaseTLSStatus `json:"databaseTLS,omitempty"`
 
+	// MessagingTLS is the TLS the operator resolved for spec.messaging, from the
+	// RabbitmqCluster that clusterRef names or from the tls block of a brownfield
+	// broker. The transport URL, [oslo_messaging_rabbit] and every pod that mounts
+	// the config follow it.
+	// +optional
+	MessagingTLS *commonv1.MessagingTLSStatus `json:"messagingTLS,omitempty"`
+
 	// Endpoint is the Neutron API endpoint URL clients use.
 	Endpoint string `json:"endpoint,omitempty"`
 

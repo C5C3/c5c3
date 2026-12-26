@@ -388,8 +388,8 @@ func TestReconcileDatabase_SyncJobProjectsDBTLSKeypair(t *testing.T) {
 func TestReconcileDatabase_SyncJobProjectsTheBrokerCA(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := validNeutron()
-	neutron.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "bundle.pem"},
+	neutron.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "bundle.pem",
 	}
 	r := newNeutronTestReconciler(neutron)
 
@@ -397,7 +397,7 @@ func TestReconcileDatabase_SyncJobProjectsTheBrokerCA(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 
 	syncJob := getJob(t, r, neutron, "db-sync")
-	caVol, caMount := rabbitmqCAVolumeAndMount(*neutron.Spec.Messaging.TLS.CABundleSecretRef)
+	caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, neutron.Status.MessagingTLS)
 	g.Expect(syncJob.Spec.Template.Spec.Volumes).To(ContainElement(caVol))
 	g.Expect(syncJob.Spec.Template.Spec.Containers[0].VolumeMounts).To(ContainElement(caMount))
 	g.Expect(caVol.Secret.Items).To(Equal([]corev1.KeyToPath{{Key: "bundle.pem", Path: "ca.crt"}}))

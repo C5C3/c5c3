@@ -41,11 +41,12 @@ import (
 // single-cluster control plane; the tests that need a second namespace or a
 // second cluster set them explicitly.
 const (
-	testNamespace           = "openstack"
-	testNeutronName         = "neutron"
-	testOVNCentralName      = "ovn"
-	testRabbitmqClusterName = "openstack-rabbitmq"
-	testRabbitmqUserSecret  = "openstack-rabbitmq-default-user"
+	testNamespace            = "openstack"
+	testNeutronName          = "neutron"
+	testOVNCentralName       = "ovn"
+	testRabbitmqClusterName  = "openstack-rabbitmq"
+	testRabbitmqUserSecret   = "openstack-rabbitmq-default-user"
+	testRabbitmqServerSecret = "openstack-rabbitmq-server-tls"
 )
 
 // The addresses the OVNCentral fixture publishes for its two databases.
@@ -285,14 +286,25 @@ func ovnClientSecret(name, namespace string) *corev1.Secret {
 }
 
 // rabbitmqCluster builds the unstructured RabbitmqCluster the managed messaging
-// flow reads. The kind is addressed unstructured, so no scheme registration is
-// involved, which is exactly how the operator reads it.
+// flow reads, serving TLS with the certificate of rabbitmqServerSecret. The kind is
+// addressed unstructured, so no scheme registration is involved, which is exactly how
+// the operator reads it.
 func rabbitmqCluster(name, namespace string) *unstructured.Unstructured {
-	u := &unstructured.Unstructured{}
+	u := &unstructured.Unstructured{Object: map[string]interface{}{
+		"spec": map[string]interface{}{"tls": map[string]interface{}{"secretName": testRabbitmqServerSecret}},
+	}}
 	u.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
 	u.SetName(name)
 	u.SetNamespace(namespace)
 	return u
+}
+
+// rabbitmqServerSecret returns the Secret with the server certificate of the broker.
+func rabbitmqServerSecret(namespace string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testRabbitmqServerSecret, Namespace: namespace},
+		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key"), "ca.crt": []byte("broker CA")},
+	}
 }
 
 // rabbitmqDefaultUserSecret returns the default-user Secret the RabbitMQ Cluster

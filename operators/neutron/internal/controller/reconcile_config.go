@@ -60,7 +60,7 @@ const (
 )
 
 // The CA bundle a TLS-secured broker connection is verified against: the
-// directory spec.messaging.tls.caBundleSecretRef is projected at, and the file
+// directory the Secret status.messagingTLS names is projected at, and the file
 // [oslo_messaging_rabbit] ssl_ca_file points at inside it.
 const (
 	rabbitmqCAMountPath = "/etc/rabbitmq-ca"
@@ -167,9 +167,13 @@ func (r *NeutronReconciler) reconcileConfig(ctx context.Context, children client
 	// logging.conf data-key decision below.
 	logging := commonv1.EffectiveLogging(neutron.Spec.Logging)
 
-	// extraConfig overrides everything (the true escape hatch).
+	// extraConfig overrides everything (the true escape hatch), except for the TLS of
+	// the message bus. A CR stored before the webhook refused those keys still
+	// carries them.
 	if neutron.Spec.ExtraConfig != nil {
+		busSection := merged["oslo_messaging_rabbit"]
 		merged = config.MergeDefaults(neutron.Spec.ExtraConfig, merged)
+		messaging.OwnRabbitTLSKeys(merged, busSection)
 	}
 
 	neutronConf, ml2Conf := splitML2Sections(merged)
@@ -239,14 +243,14 @@ func splitML2Sections(merged map[string]map[string]string) (neutronConf, ml2Conf
 }
 
 // operatorDefaults builds the operator-owned sections of both rendered files
-// from the CRD spec, the resolved OVN endpoints and cacheServers, the list
-// cache.ResolveServers returned. It is a pure function of the three (no cluster
-// access), so it can be called directly to assert the rendered defaults stay in
-// lockstep with neutronv1alpha1.OwnedConfigKeys.
+// from the CR (its spec and status.messagingTLS), the resolved OVN endpoints and
+// cacheServers, the list cache.ResolveServers returned. It is a pure function of the
+// three (no cluster access), so it can be called directly to assert the rendered
+// defaults stay in lockstep with neutronv1alpha1.OwnedConfigKeys.
 //
-// Nothing here depends on spec.openStackRelease: the option names neutron reads
-// have not moved across the supported releases, so two CRs differing only in
-// their release render byte-identical files.
+// Only the host name check of [oslo_messaging_rabbit] depends on
+// spec.openStackRelease. The option names neutron reads have not moved across the
+// supported releases.
 func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints, cacheServers string) map[string]map[string]string {
 	logging := commonv1.EffectiveLogging(neutron.Spec.Logging)
 	serviceUser := neutron.Spec.EffectiveServiceUser()
@@ -316,8 +320,7 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 		// The transport URL itself is never rendered: it arrives through the
 		// OS_DEFAULT__TRANSPORT_URL env override sourced from the derived
 		// transport-URL Secret, so the broker password stays out of the ConfigMap.
-		"oslo_messaging_rabbit": messaging.RabbitSection(
-			&commonv1.MessagingTLSStatus{Enabled: neutron.Spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, neutron.Spec.OpenStackRelease),
+		"oslo_messaging_rabbit": messaging.RabbitSection(neutron.Status.MessagingTLS, rabbitmqCAFilePath, neutron.Spec.OpenStackRelease),
 		"oslo_concurrency": {
 			"lock_path": neutronStatePath + "/lock",
 		},
