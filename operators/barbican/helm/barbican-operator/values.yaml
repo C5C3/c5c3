@@ -127,6 +127,26 @@ logging:
   # production).
   encoder: ""
 
+# Error tracking: with dsnSecretRef.name set, the operator sends its errors to a
+# Sentry-compatible backend. The Secret has to be in the release namespace.
+# While it or its key is missing, a new pod waits with
+# CreateContainerConfigError and the old pods keep running. The operator image
+# has to come from the same release as this chart: an older one exits on the
+# flag of reportAfter.
+errorTracking:
+  # Secret with the DSN. An empty name turns error tracking off. The operator
+  # reads the DSN at its start, so a new one needs a kubectl rollout restart.
+  dsnSecretRef:
+    name: ""
+    key: dsn
+  # Environment of every event: 1 to 64 characters without whitespace and "/".
+  # Empty sends "production".
+  environment: ""
+  # How long a resource has to fail without a success before its errors are
+  # sent (Go duration), rendered as --error-tracking-report-after. A panic, and
+  # an error that ends the operator, are sent at once.
+  reportAfter: 5m
+
 # Extra manager container arguments and environment variables, appended
 # verbatim after the flags the chart renders itself. For a flag the operator
 # binary accepts but the chart exposes no value for; leave empty otherwise.
@@ -199,6 +219,18 @@ networkPolicy:
       kubernetes.io/metadata.name: kube-system
     podSelector:
       k8s-app: kube-dns
+
+  # Further egress rules. Each list entry is a NetworkPolicyEgressRule rendered
+  # verbatim after the rules of the chart, for example one for the backend of
+  # errorTracking:
+  #   additionalEgress:
+  #     - to:
+  #         - ipBlock:
+  #             cidr: 203.0.113.10/32
+  #       ports:
+  #         - protocol: TCP
+  #           port: 443
+  additionalEgress: []
 
   # Prometheus metrics scraping. Opt-in — when empty (default), no
   # ingress rule is rendered for the metrics port. Each list entry is a

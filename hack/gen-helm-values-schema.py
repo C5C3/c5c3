@@ -9,8 +9,8 @@ The operator charts share the bulk of their Helm values schema: the
 resourceQuantity/cidr/stringMap/intOrPercent definitions, the image / replicas /
 podDisruptionBudget / resources / nodeSelector / tolerations /
 priorityClassName / rbac / leaderElection / controller / webhook / metrics /
-logging / monitoring / serviceAccount / extraArgs / extraEnv / name-override
-properties, the operator-library subchart-values property, the rbac->webhook
+logging / errorTracking / monitoring / serviceAccount / extraArgs / extraEnv /
+name-override properties, the operator-library subchart-values property, the rbac->webhook
 constraint, the webhook.standalone constraint (webhook.enabled=true and
 rbac.namespaceScoped=false), and —
 for every chart that ships templates/networkpolicy.yaml — the NetworkPolicy
@@ -329,6 +329,43 @@ LOGGING = {
     },
 }
 
+ERROR_TRACKING = {
+    "type": "object",
+    "description": "Sends the errors of the operator to a Sentry-compatible backend. Off unless dsnSecretRef.name is set",
+    "additionalProperties": False,
+    "properties": {
+        "dsnSecretRef": {
+            "type": "object",
+            "description": "Secret in the release namespace that holds the DSN",
+            "additionalProperties": False,
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Name of the Secret; empty turns error tracking off",
+                    "default": "",
+                },
+                "key": {
+                    "type": "string",
+                    "description": "Key of the DSN in the Secret",
+                    "default": "dsn",
+                },
+            },
+        },
+        "environment": {
+            "type": "string",
+            "description": "Environment of every event: 1 to 64 characters without whitespace and '/'. Empty sends production",
+            "default": "",
+            "pattern": r"^([^\s/]{1,64})?$",
+        },
+        "reportAfter": {
+            "type": "string",
+            "description": "How long a resource has to fail without a success before its errors are sent (Go duration: e.g., 90s, 5m), rendered as --error-tracking-report-after. 0s sends the first failure",
+            "default": "5m",
+            "pattern": r"^([0-9]+(\.[0-9]+)?(ms|s|m|h))+$",
+        },
+    },
+}
+
 MONITORING = {
     "type": "object",
     "description": "Observability integration configuration",
@@ -487,6 +524,12 @@ NETWORK_POLICY = {
                     "default": {"k8s-app": "kube-dns"},
                 },
             },
+        },
+        "additionalEgress": {
+            "type": "array",
+            "description": "List of NetworkPolicyEgressRule objects rendered verbatim after the rules of the chart",
+            "items": {"type": "object"},
+            "default": [],
         },
         "allowMetricsFrom": {
             "type": "array",
@@ -697,6 +740,7 @@ def build_schema(chart):
         "webhook": webhook_property(chart["webhook_kinds"]),
         "metrics": METRICS,
         "logging": LOGGING,
+        "errorTracking": ERROR_TRACKING,
         "monitoring": MONITORING,
         "serviceAccount": SERVICE_ACCOUNT,
         "extraArgs": EXTRA_ARGS,
