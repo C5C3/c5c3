@@ -5,9 +5,11 @@
 package messaging
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/release"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 )
 
@@ -56,14 +59,26 @@ const TransportURLEnvVarName = "OS_DEFAULT__TRANSPORT_URL"
 // materialised with partial credentials.
 const ReasonWaitingForMessagingCredentials = "WaitingForMessagingCredentials"
 
-// ReasonTransportURLRejected is the readiness-condition reason set while the
-// caller's TransportURLSecretFlowParams.CheckURL refuses the resolved URL, so the
-// derived Secret keeps the last URL the caller accepted.
+// ReasonTransportURLRejected is the readiness-condition reason set while
+// RejectTLSQuery or the caller's TransportURLSecretFlowParams.CheckURL refuses the
+// resolved URL, so the derived Secret keeps the last URL that was accepted.
 const ReasonTransportURLRejected = "TransportURLRejected"
 
-// defaultAMQPPort is the port an oslo.messaging consumer connects to when the
-// transport URL names none.
-const defaultAMQPPort int32 = 5672
+const (
+	// AMQPPort is the clear-text listener of a RabbitmqCluster, and the port an
+	// oslo.messaging consumer connects to when the transport URL names none.
+	AMQPPort int32 = 5672
+	// AMQPSPort is the TLS listener of a RabbitmqCluster.
+	AMQPSPort int32 = 5671
+)
+
+var (
+	errMessagingSpecNil = errors.New("messaging spec is nil")
+	// The XValidation rules of the CRD refuse both specs, so the two errors are only
+	// reachable when admission was bypassed.
+	errMessagingSpecEmpty  = errors.New("messaging spec sets neither clusterRef nor secretRef")
+	errBrownfieldCAMissing = errors.New("tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled")
+)
 
 // TransportURLSecretName returns the name of the derived transport-URL Secret for
 // the given instance ("<instanceName>-transport-url").
@@ -133,22 +148,29 @@ func digestOf(transportURL string) string {
 // alike, and the queue manager keeps their declaration in one place inside the
 // consumer.
 //
-// A non-nil tls block adds ssl = true and ssl_ca_file pointing at caFilePath, the
-// in-pod path the CA bundle is projected under. MessagingTLSSpec carries no mode,
-// so its mere presence enables the client trust.
+// An enabled tls adds ssl = true and ssl_ca_file pointing at caFilePath, the in-pod
+// path the CA bundle is projected under. tls.VerifyHostname adds
+// ssl_enforce_hostname_verification = true on a release before 2026.2:
+// oslo.messaging verifies the host name by default from 2026.2 on, where it reports
+// the option as deprecated. An openStackRelease that does not parse counts as an old
+// one.
 //
 // The map never contains a transport_url key: the URL arrives exclusively through
 // the TransportURLEnvVar env override, keeping the broker password out of the
 // rendered ConfigMap.
-func RabbitSection(tls *commonv1.MessagingTLSSpec, caFilePath string) map[string]string {
+func RabbitSection(tls *commonv1.MessagingTLSStatus, caFilePath, openStackRelease string) map[string]string {
 	section := map[string]string{
 		"rabbit_quorum_queue":           "true",
 		"rabbit_transient_quorum_queue": "true",
 		"use_queue_manager":             "true",
 	}
-	if tls != nil {
-		section["ssl"] = "true"
-		section["ssl_ca_file"] = caFilePath
+	if tls.IsEnabled() {
+		section[rabbitSSLKey] = "true"
+		section[rabbitSSLCAFileKey] = caFilePath
+		rel, _ := release.ParseRelease(openStackRelease)
+		if tls.VerifyHostname && !rel.AtLeast(2026, 2) {
+			section[rabbitVerifyHostnameKey] = "true"
+		}
 	}
 	return section
 }
@@ -161,7 +183,7 @@ func EgressPort(transportURL string) int32 {
 	const maxPort = 65535
 	u, err := url.Parse(transportURL)
 	if err != nil {
-		return defaultAMQPPort
+		return AMQPPort
 	}
 	if portStr := u.Port(); portStr != "" {
 		// ParseInt with bitSize 32 bounds the result to int32; the explicit
@@ -170,7 +192,7 @@ func EgressPort(transportURL string) int32 {
 			return int32(n)
 		}
 	}
-	return defaultAMQPPort
+	return AMQPPort
 }
 
 // TransportURLSecretFlowParams carries everything ReconcileTransportURLSecret
@@ -189,6 +211,15 @@ type TransportURLSecretFlowParams struct {
 	// Messaging is the shared MessagingSpec (RabbitmqCluster ref or brownfield
 	// Secret ref).
 	Messaging *commonv1.MessagingSpec
+	// TLS says that a managed bus is reached through its TLS listener.
+	// ReconcileTransportURLSecret sets it from the resolved TLS when TLSStatus is
+	// given. A brownfield URL is passed on as it is, whatever TLS says.
+	TLS bool
+	// TLSStatus is the status field of the CR that receives the resolved TLS. When
+	// it is set, ReconcileTransportURLSecret derives TLS from the bus. The field
+	// keeps its last content on every pass that does not get as far as writing the
+	// derived Secret.
+	TLSStatus **commonv1.MessagingTLSStatus
 	// Conditions is the CR's condition slice, mutated in place.
 	Conditions *[]metav1.Condition
 	// Generation is stamped onto every condition the flow writes.
@@ -199,23 +230,43 @@ type TransportURLSecretFlowParams struct {
 	// RequeueAfter is the polling interval while the broker credentials are not
 	// yet available.
 	RequeueAfter time.Duration
-	// CheckURL, when set, refuses a resolved URL before the derived Secret is
-	// written: every consumer pod reads that Secret on start, so a URL written and
-	// refused afterwards would still reach the next pod that restarts. Its error
-	// message becomes the condition message, so it must not quote the URL, which
-	// carries the broker password.
+	// CheckURL, when set, refuses a resolved URL that RejectTLSQuery let through,
+	// before the derived Secret is written: every consumer pod reads that Secret on
+	// start, so a URL written and refused afterwards would still reach the next pod
+	// that restarts. Its error message becomes the condition message, so it must not
+	// quote the URL, which carries the broker password.
 	CheckURL func(transportURL string) error
+
+	// cluster is the RabbitmqCluster of a managed bus once ResolveTLS has read it, so
+	// the TLS and the URL come from one version of it. Without it resolveManaged reads
+	// the RabbitmqCluster itself.
+	cluster *unstructured.Unstructured
+}
+
+// TransportURLOutcome is what a pass of ReconcileTransportURLSecret that wrote the
+// derived Secret resolved. It is zero on every other pass.
+type TransportURLOutcome struct {
+	// URL is the transport URL in the derived Secret. It carries the broker password.
+	URL string
+	// Digest is the SHA-256 of URL.
+	Digest string
+	// Recheck is how long until the caller has to look at a managed bus again, and
+	// zero for a brownfield one. It is no reason to stop the pass.
+	Recheck time.Duration
 }
 
 // ResolveTransportURL resolves the shared bus into the rabbit:// transport URL
 // and that URL's SHA-256 digest, in managed mode (clusterRef) as well as in
 // brownfield mode (secretRef). It writes nothing. Of the params it reads only
-// Client, Namespace and Messaging; the remaining fields may stay zero.
+// Client, Namespace, Messaging and TLS; the remaining fields may stay zero.
+//
+// TLS picks the port of a managed bus: AMQPSPort with it, and AMQPPort without,
+// whatever port the default-user Secret names.
 //
 // A non-empty waitMessage means an upstream object is not there yet: the
 // RabbitmqCluster, its default-user Secret, one of the four keys that Secret
-// carries, or the brownfield Secret and its key. The caller then requeues, and
-// transportURL and digest are empty.
+// carries, the TLS port in that Secret while TLS is set, or the brownfield Secret
+// and its key. The caller then requeues, and transportURL and digest are empty.
 //
 // It exists for a projector that hands a consumer in another namespace or on
 // another cluster a brownfield secretRef, such as reconcileNeutronMessaging in
@@ -223,7 +274,7 @@ type TransportURLSecretFlowParams struct {
 // consumer's Secret itself, on the consumer's own client.
 func ResolveTransportURL(ctx context.Context, p TransportURLSecretFlowParams) (transportURL, digest, waitMessage string, err error) {
 	if p.Messaging == nil {
-		return "", "", "", fmt.Errorf("messaging spec is nil")
+		return "", "", "", errMessagingSpecNil
 	}
 
 	switch {
@@ -232,55 +283,113 @@ func ResolveTransportURL(ctx context.Context, p TransportURLSecretFlowParams) (t
 	case p.Messaging.SecretRef != nil:
 		return resolveBrownfield(ctx, p)
 	default:
-		// The CRD's XValidation rule enforces the XOR, so this is only reachable
-		// when admission was bypassed. Fail rather than hand back an empty URL.
-		return "", "", "", fmt.Errorf("messaging spec sets neither clusterRef nor secretRef")
+		return "", "", "", errMessagingSpecEmpty
 	}
 }
 
 // ReconcileTransportURLSecret derives the rabbit:// transport URL from the
 // referenced RabbitmqCluster (managed mode) or from the referenced brownfield
 // Secret, and writes it to the derived <instance>-transport-url Secret under
-// commonv1.DefaultTransportURLSecretKey. When an upstream object or one of its
-// required keys is missing it sets the readiness condition False with reason
-// WaitingForMessagingCredentials and requeues; it never writes a derived Secret
-// with a partial URL. A URL the caller's CheckURL refuses sets the condition
-// False with reason TransportURLRejected and requeues the same way, leaving the
-// derived Secret untouched.
+// commonv1.DefaultTransportURLSecretKey.
 //
-// It returns the transport URL it materialised together with that URL's SHA-256
-// digest. The digest lets the deployment step roll the Pods when the broker
-// credential rotates without reading the Secret content itself; the URL saves the
-// caller a read-back when it needs a property of the URL, such as the broker port
-// its NetworkPolicy opens. Both are empty on the requeue/error paths where no
-// derived Secret was materialised. It never sets the condition True: the caller's
-// Secrets step reports readiness once all of its Secrets are in place.
-func ReconcileTransportURLSecret(ctx context.Context, p TransportURLSecretFlowParams) (ctrl.Result, string, string, error) {
+// With p.TLSStatus it first resolves the TLS of the bus (ResolveTLS) and takes the
+// port from the answer. A derived CA bundle goes into the <instance>-broker-ca
+// Secret, and the resolved TLS into the status field, once the URL is accepted: the
+// bundle, the status and the URL come from one resolution, and a pass that stops
+// before leaves all three as they were, so running pods keep running.
+//
+// A pass stops with the readiness condition False and a requeue when an upstream
+// object or one of its required keys is missing (WaitingForMessagingCredentials),
+// when the bus serves no TLS or publishes no CA (MessagingServesNoTLS,
+// MessagingCANotAvailable), and when RejectTLSQuery or the caller's CheckURL refuses
+// the URL (TransportURLRejected). RejectTLSQuery runs only for an encrypted
+// connection.
+//
+// A non-zero ctrl.Result always means that the pass has to stop, and the outcome is
+// zero then, as it is beside an error. The digest of the outcome lets the deployment
+// step roll the Pods when the broker credential rotates without reading the Secret
+// content itself; the URL saves the caller a read-back when it needs a property of the
+// URL, such as the broker port its NetworkPolicy opens. The flow never sets the
+// condition True: the caller's Secrets step reports readiness once all of its
+// Secrets are in place.
+func ReconcileTransportURLSecret(ctx context.Context, p TransportURLSecretFlowParams) (TransportURLOutcome, ctrl.Result, error) {
+	var tls TLSResolution
+	if p.TLSStatus != nil {
+		var err error
+		if tls, err = ResolveTLS(ctx, p.Client, p.Messaging, p.Namespace, p.InstanceName); err != nil {
+			return TransportURLOutcome{}, ctrl.Result{}, err
+		}
+		if tls.Reason != "" {
+			return TransportURLOutcome{}, p.notReady(tls.Reason, tls.Message), nil
+		}
+		p.TLS, p.cluster = tls.Status.IsEnabled(), tls.cluster
+	}
+
 	transportURL, digest, waitMsg, err := ResolveTransportURL(ctx, p)
 	if err != nil {
-		return ctrl.Result{}, "", "", err
+		return TransportURLOutcome{}, ctrl.Result{}, err
 	}
 	if waitMsg != "" {
-		conditions.SetCondition(p.Conditions, metav1.Condition{
-			Type:               p.ConditionType,
-			Status:             metav1.ConditionFalse,
-			ObservedGeneration: p.Generation,
-			Reason:             ReasonWaitingForMessagingCredentials,
-			Message:            waitMsg,
-		})
-		return ctrl.Result{RequeueAfter: p.RequeueAfter}, "", "", nil
+		return TransportURLOutcome{}, p.notReady(ReasonWaitingForMessagingCredentials, waitMsg), nil
 	}
-	if urlRejected(p, transportURL) {
-		return ctrl.Result{RequeueAfter: p.RequeueAfter}, "", "", nil
+	if err := p.checkURL(transportURL); err != nil {
+		return TransportURLOutcome{}, p.notReady(ReasonTransportURLRejected, err.Error()), nil
 	}
 
-	derivedKey := client.ObjectKey{
-		Namespace: p.Namespace,
-		Name:      TransportURLSecretName(p.InstanceName),
+	if tls.CABundle != nil {
+		if err := ensureDerivedSecret(ctx, p, tls.Status.CABundleSecretName, BrokerCASecretKey, tls.CABundle); err != nil {
+			return TransportURLOutcome{}, ctrl.Result{}, err
+		}
 	}
+	if err := ensureDerivedSecret(ctx, p, TransportURLSecretName(p.InstanceName),
+		commonv1.DefaultTransportURLSecretKey, []byte(transportURL)); err != nil {
+		return TransportURLOutcome{}, ctrl.Result{}, err
+	}
+	outcome := TransportURLOutcome{URL: transportURL, Digest: digest}
+	if p.TLSStatus == nil {
+		return outcome, ctrl.Result{}, nil
+	}
+	*p.TLSStatus = tls.Status
+	if p.Messaging.ClusterRef != nil {
+		outcome.Recheck = TLSRecheckInterval
+	}
+	return outcome, ctrl.Result{}, nil
+}
+
+// notReady sets the readiness condition False and returns the requeue of a pass that
+// waits.
+func (p TransportURLSecretFlowParams) notReady(reason, message string) ctrl.Result {
+	conditions.SetCondition(p.Conditions, metav1.Condition{
+		Type:               p.ConditionType,
+		Status:             metav1.ConditionFalse,
+		ObservedGeneration: p.Generation,
+		Reason:             reason,
+		Message:            message,
+	})
+	return ctrl.Result{RequeueAfter: p.RequeueAfter}
+}
+
+// checkURL returns why transportURL is refused: by RejectTLSQuery on an encrypted
+// connection, or by the caller's CheckURL.
+func (p TransportURLSecretFlowParams) checkURL(transportURL string) error {
+	if p.TLS {
+		if err := RejectTLSQuery(transportURL); err != nil {
+			return err
+		}
+	}
+	if p.CheckURL == nil {
+		return nil
+	}
+	return p.CheckURL(transportURL)
+}
+
+// ensureDerivedSecret writes the Secret name that holds value under key and nothing
+// else, owned by p.Owner.
+func ensureDerivedSecret(ctx context.Context, p TransportURLSecretFlowParams, name, key string, value []byte) error {
+	derivedKey := client.ObjectKey{Namespace: p.Namespace, Name: name}
 
 	existing := &corev1.Secret{}
-	err = p.Client.Get(ctx, derivedKey, existing)
+	err := p.Client.Get(ctx, derivedKey, existing)
 	if apierrors.IsNotFound(err) {
 		derived := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
@@ -288,27 +397,22 @@ func ReconcileTransportURLSecret(ctx context.Context, p TransportURLSecretFlowPa
 				Namespace: derivedKey.Namespace,
 			},
 			Type: corev1.SecretTypeOpaque,
-			Data: map[string][]byte{
-				commonv1.DefaultTransportURLSecretKey: []byte(transportURL),
-			},
+			Data: map[string][]byte{key: value},
 		}
 		if cerr := multicluster.Claim(p.Client, p.Scheme, p.Owner, derived); cerr != nil {
-			return ctrl.Result{}, "", "", fmt.Errorf("setting owner reference on derived Secret %s/%s: %w",
-				derived.Namespace, derived.Name, cerr)
+			return fmt.Errorf("setting owner reference on derived Secret %s: %w", derivedKey, cerr)
 		}
 		if cerr := p.Client.Create(ctx, derived); cerr != nil {
-			return ctrl.Result{}, "", "", fmt.Errorf("creating derived Secret %s/%s: %w",
-				derived.Namespace, derived.Name, cerr)
+			return fmt.Errorf("creating derived Secret %s: %w", derivedKey, cerr)
 		}
-		return ctrl.Result{}, transportURL, digest, nil
+		return nil
 	}
 	if err != nil {
-		return ctrl.Result{}, "", "", fmt.Errorf("getting derived Secret %s/%s: %w",
-			derivedKey.Namespace, derivedKey.Name, err)
+		return fmt.Errorf("getting derived Secret %s: %w", derivedKey, err)
 	}
 
 	// The same claim the create branch makes, on the object that is actually
-	// about to be rewritten. The derived name is <instance>-transport-url and the
+	// about to be rewritten. The derived name is <instance>-<suffix> and the
 	// instance is the owner's bare name, so two CRs of different kinds sharing a
 	// name in one namespace derive the same Secret: without this the two
 	// controllers would overwrite each other's URL on every pass, roll their
@@ -317,18 +421,15 @@ func ReconcileTransportURLSecret(ctx context.Context, p TransportURLSecretFlowPa
 	// picked up so the broker password is reaped with the CR that wrote it.
 	before := existing.DeepCopy()
 	if cerr := multicluster.Claim(p.Client, p.Scheme, p.Owner, existing); cerr != nil {
-		return ctrl.Result{}, "", "", fmt.Errorf("refusing to overwrite derived Secret %s/%s: %w",
-			existing.Namespace, existing.Name, cerr)
+		return fmt.Errorf("refusing to overwrite derived Secret %s: %w", derivedKey, cerr)
 	}
 
-	// The derived Secret must contain exactly the one transport_url key; replace
-	// Data wholesale on any drift (value change OR extra keys present).
-	current, ok := existing.Data[commonv1.DefaultTransportURLSecretKey]
-	drifted := len(existing.Data) != 1 || !ok || string(current) != transportURL
+	// The derived Secret must contain exactly the one key; replace Data wholesale
+	// on any drift (value change OR extra keys present).
+	current, ok := existing.Data[key]
+	drifted := len(existing.Data) != 1 || !ok || !bytes.Equal(current, value)
 	if drifted {
-		existing.Data = map[string][]byte{
-			commonv1.DefaultTransportURLSecretKey: []byte(transportURL),
-		}
+		existing.Data = map[string][]byte{key: value}
 	}
 
 	// The claim mutates metadata in place, and the Update below is the only thing
@@ -336,33 +437,28 @@ func ReconcileTransportURLSecret(ctx context.Context, p TransportURLSecretFlowPa
 	// recompute and throw away the ownership on every pass.
 	if drifted || !apiequality.Semantic.DeepEqual(before.ObjectMeta, existing.ObjectMeta) {
 		if uerr := p.Client.Update(ctx, existing); uerr != nil {
-			return ctrl.Result{}, "", "", fmt.Errorf("updating derived Secret %s/%s: %w",
-				existing.Namespace, existing.Name, uerr)
+			return fmt.Errorf("updating derived Secret %s: %w", derivedKey, uerr)
 		}
 	}
-
-	return ctrl.Result{}, transportURL, digest, nil
+	return nil
 }
 
-// urlRejected reports whether the caller's CheckURL refuses transportURL, and
-// flips the readiness condition False with reason TransportURLRejected when it
-// does. A nil CheckURL accepts every URL.
-func urlRejected(p TransportURLSecretFlowParams, transportURL string) bool {
-	if p.CheckURL == nil {
-		return false
+// getRabbitmqCluster reads the RabbitmqCluster key names, and returns nil when it does
+// not exist.
+func getRabbitmqCluster(ctx context.Context, c client.Reader, key client.ObjectKey) (*unstructured.Unstructured, error) {
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(RabbitmqClusterGVK)
+	if err := c.Get(ctx, key, cluster); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading RabbitmqCluster %s: %w", key, err)
 	}
-	err := p.CheckURL(transportURL)
-	if err == nil {
-		return false
-	}
-	conditions.SetCondition(p.Conditions, metav1.Condition{
-		Type:               p.ConditionType,
-		Status:             metav1.ConditionFalse,
-		ObservedGeneration: p.Generation,
-		Reason:             ReasonTransportURLRejected,
-		Message:            err.Error(),
-	})
-	return true
+	return cluster, nil
+}
+
+func clusterNotFoundMessage(key client.ObjectKey) string {
+	return fmt.Sprintf("RabbitmqCluster %s not found", key)
 }
 
 // resolveManaged assembles the transport URL from the referenced RabbitmqCluster:
@@ -377,15 +473,14 @@ func resolveManaged(ctx context.Context, p TransportURLSecretFlowParams) (transp
 		Name:      p.Messaging.ClusterRef.Name,
 	}
 
-	cluster := &unstructured.Unstructured{}
-	cluster.SetGroupVersionKind(RabbitmqClusterGVK)
-	if gerr := p.Client.Get(ctx, clusterKey, cluster); gerr != nil {
-		if apierrors.IsNotFound(gerr) {
-			return "", "", fmt.Sprintf("RabbitmqCluster %s/%s not found",
-				clusterKey.Namespace, clusterKey.Name), nil
+	cluster := p.cluster
+	if cluster == nil {
+		if cluster, err = getRabbitmqCluster(ctx, p.Client, clusterKey); err != nil {
+			return "", "", "", err
 		}
-		return "", "", "", fmt.Errorf("reading RabbitmqCluster %s/%s: %w",
-			clusterKey.Namespace, clusterKey.Name, gerr)
+	}
+	if cluster == nil {
+		return "", "", clusterNotFoundMessage(clusterKey), nil
 	}
 
 	// The operator fills status.defaultUser only once the cluster's default user
@@ -426,12 +521,20 @@ func resolveManaged(ctx context.Context, p TransportURLSecretFlowParams) (transp
 		values[key] = value
 	}
 
-	port, perr := strconv.ParseInt(values["port"], 10, 32)
-	if perr != nil {
-		return "", "", "", fmt.Errorf("parsing default-user port %q: %w", values["port"], perr)
+	// The operator writes the TLS port into the Secret as soon as the cluster has
+	// spec.tls.secretName, so with TLS the port shows that it has taken the field up.
+	// Without TLS the Secret may name either port: the clear-text listener stays open
+	// beside the TLS one until the cluster refuses clear text.
+	port := AMQPPort
+	if p.TLS {
+		port = AMQPSPort
+		if values["port"] != strconv.Itoa(int(AMQPSPort)) {
+			return "", "", fmt.Sprintf("default-user Secret %s/%s names port %s; waiting for the RabbitMQ Cluster "+
+				"Operator to publish the TLS port %d", secretKey.Namespace, secretKey.Name, values["port"], AMQPSPort), nil
+		}
 	}
 
-	transportURL, digest = BuildTransportURL(values["username"], values["password"], values["host"], int32(port))
+	transportURL, digest = BuildTransportURL(values["username"], values["password"], values["host"], port)
 	return transportURL, digest, "", nil
 }
 

@@ -365,7 +365,8 @@ func operatorDefaults(cinder *cinderv1alpha1.Cinder, cacheServers string) map[st
 			// waits for it. oslo.db's default of ten attempts ends the process.
 			"max_retries": "-1",
 		},
-		"oslo_messaging_rabbit": messaging.RabbitSection(cinder.Spec.Messaging.TLS, rabbitmqCAFilePath),
+		"oslo_messaging_rabbit": messaging.RabbitSection(
+			&commonv1.MessagingTLSStatus{Enabled: cinder.Spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, cinder.Spec.OpenStackRelease),
 		// Volume lifecycle notifications are not consumed by anything this
 		// deployment runs, so they are dropped at the source rather than published
 		// into a queue nothing drains.

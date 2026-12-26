@@ -7,6 +7,7 @@ package messaging
 import (
 	"context"
 	"errors"
+	"maps"
 	"regexp"
 	"testing"
 	"time"
@@ -209,26 +210,51 @@ func TestBuildTransportURLForVhost(t *testing.T) {
 }
 
 func TestRabbitSection(t *testing.T) {
-	g := NewWithT(t)
+	const caFile = "/etc/rabbitmq-ca/ca.crt"
 
-	plain := RabbitSection(nil, "")
-	g.Expect(plain).To(Equal(map[string]string{
-		"rabbit_quorum_queue":           "true",
-		"rabbit_transient_quorum_queue": "true",
-		"use_queue_manager":             "true",
-	}))
-
-	withTLS := RabbitSection(&commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: "ca.crt"},
-	}, "/etc/rabbitmq-ca/ca.crt")
-	g.Expect(withTLS).To(HaveKeyWithValue("ssl", "true"))
-	g.Expect(withTLS).To(HaveKeyWithValue("ssl_ca_file", "/etc/rabbitmq-ca/ca.crt"))
-	g.Expect(withTLS).To(HaveKeyWithValue("rabbit_quorum_queue", "true"))
-
-	// The URL carries the broker password, so it is delivered through the env
-	// override and never rendered into the ConfigMap section.
-	g.Expect(plain).NotTo(HaveKey("transport_url"))
-	g.Expect(withTLS).NotTo(HaveKey("transport_url"))
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.MessagingTLSStatus
+		rel  string
+		// want holds the TLS keys on top of the three quorum options.
+		want map[string]string
+	}{
+		{name: "no status", rel: "2026.1"},
+		{name: "clear text", tls: &commonv1.MessagingTLSStatus{VerifyHostname: true}, rel: "2026.1"},
+		{
+			name: "2026.1 without the host name check",
+			tls:  &commonv1.MessagingTLSStatus{Enabled: true}, rel: "2026.1",
+			want: map[string]string{"ssl": "true", "ssl_ca_file": caFile},
+		},
+		{
+			name: "2026.1 with the host name check",
+			tls:  &commonv1.MessagingTLSStatus{Enabled: true, VerifyHostname: true}, rel: "2026.1",
+			want: map[string]string{"ssl": "true", "ssl_ca_file": caFile, "ssl_enforce_hostname_verification": "true"},
+		},
+		{
+			name: "2026.2 checks the host name by default",
+			tls:  &commonv1.MessagingTLSStatus{Enabled: true, VerifyHostname: true}, rel: "2026.2",
+			want: map[string]string{"ssl": "true", "ssl_ca_file": caFile},
+		},
+		{
+			name: "a release that does not parse counts as an old one",
+			tls:  &commonv1.MessagingTLSStatus{Enabled: true, VerifyHostname: true}, rel: "latest",
+			want: map[string]string{"ssl": "true", "ssl_ca_file": caFile, "ssl_enforce_hostname_verification": "true"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			// The URL carries the broker password. It arrives through the env override,
+			// so the section never holds a transport_url.
+			want := map[string]string{
+				"rabbit_quorum_queue":           "true",
+				"rabbit_transient_quorum_queue": "true",
+				"use_queue_manager":             "true",
+			}
+			maps.Copy(want, tc.want)
+			g.Expect(RabbitSection(tc.tls, caFile, tc.rel)).To(Equal(want))
+		})
+	}
 }
 
 func TestEgressPort(t *testing.T) {
@@ -269,9 +295,9 @@ func TestReconcileTransportURLSecret_specShape(t *testing.T) {
 			var conds []metav1.Condition
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build()
 
-			_, _, digest, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, tc.spec, &conds))
+			outcome, _, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, tc.spec, &conds))
 			g.Expect(err).To(MatchError(tc.wantErr))
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(outcome.Digest).To(BeEmpty())
 			g.Expect(conds).To(BeEmpty(), "an unusable spec is an error, not a waiting condition")
 			expectNoDerivedSecret(g, c)
 		})
@@ -289,12 +315,12 @@ func TestReconcileTransportURLSecret_managedCreatesClaimedSecret(t *testing.T) {
 		WithObjects(owner, rabbitmqCluster(msgUserSecret, msgNamespace), defaultUserSecret(fullDefaultUserData())).
 		Build()
 
-	res, _, digest, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
+	outcome, res, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 
 	wantURL, wantDigest := BuildTransportURL("default_user_abc", "s3cr3t", "openstack-rabbitmq.openstack.svc", 5672)
-	g.Expect(digest).To(Equal(wantDigest))
+	g.Expect(outcome.Digest).To(Equal(wantDigest))
 
 	derived := &corev1.Secret{}
 	g.Expect(c.Get(context.Background(),
@@ -321,9 +347,9 @@ func TestReconcileTransportURLSecret_managedDefaultsSecretNamespace(t *testing.T
 		WithObjects(owner, rabbitmqCluster(msgUserSecret, ""), defaultUserSecret(fullDefaultUserData())).
 		Build()
 
-	_, _, digest, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
+	outcome, _, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(digest).NotTo(BeEmpty())
+	g.Expect(outcome.Digest).NotTo(BeEmpty())
 }
 
 func TestReconcileTransportURLSecret_managedRepairsDrift(t *testing.T) {
@@ -354,12 +380,12 @@ func TestReconcileTransportURLSecret_managedRepairsDrift(t *testing.T) {
 					defaultUserSecret(fullDefaultUserData())).
 				Build()
 
-			_, _, digest, err := ReconcileTransportURLSecret(context.Background(),
+			outcome, _, err := ReconcileTransportURLSecret(context.Background(),
 				msgParams(c, s, owner, managedSpec(), &conds))
 			g.Expect(err).NotTo(HaveOccurred())
 
 			wantURL, wantDigest := BuildTransportURL("default_user_abc", "s3cr3t", "openstack-rabbitmq.openstack.svc", 5672)
-			g.Expect(digest).To(Equal(wantDigest))
+			g.Expect(outcome.Digest).To(Equal(wantDigest))
 
 			derived := &corev1.Secret{}
 			g.Expect(c.Get(context.Background(),
@@ -411,12 +437,12 @@ func TestReconcileTransportURLSecret_refusesForeignSecret(t *testing.T) {
 			defaultUserSecret(fullDefaultUserData())).
 		Build()
 
-	_, url, digest, err := ReconcileTransportURLSecret(context.Background(),
+	outcome, _, err := ReconcileTransportURLSecret(context.Background(),
 		msgParams(c, s, owner, managedSpec(), &conds))
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("refusing to overwrite derived Secret openstack/neutron-transport-url"))
-	g.Expect(url).To(BeEmpty())
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(outcome.URL).To(BeEmpty())
+	g.Expect(outcome.Digest).To(BeEmpty())
 
 	kept := &corev1.Secret{}
 	g.Expect(c.Get(context.Background(),
@@ -445,7 +471,7 @@ func TestReconcileTransportURLSecret_claimsUnownedSecret(t *testing.T) {
 			defaultUserSecret(fullDefaultUserData())).
 		Build()
 
-	_, _, _, err := ReconcileTransportURLSecret(context.Background(),
+	_, _, err := ReconcileTransportURLSecret(context.Background(),
 		msgParams(c, s, owner, managedSpec(), &conds))
 	g.Expect(err).NotTo(HaveOccurred())
 
@@ -486,10 +512,10 @@ func TestReconcileTransportURLSecret_managedWaits(t *testing.T) {
 			objects := append([]client.Object{owner}, tc.objects...)
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build()
 
-			res, _, digest, err := ReconcileTransportURLSecret(context.Background(),
+			outcome, res, err := ReconcileTransportURLSecret(context.Background(),
 				msgParams(c, s, owner, managedSpec(), &conds))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(outcome.Digest).To(BeEmpty())
 			g.Expect(res.RequeueAfter).To(Equal(msgRequeue))
 
 			cond := findMsgCond(conds, msgCondition)
@@ -517,9 +543,9 @@ func TestReconcileTransportURLSecret_managedWaitsOnEmptySecretReferenceName(t *t
 		"status", "defaultUser", "secretReference", "name")).To(Succeed())
 	c := fake.NewClientBuilder().WithScheme(s).WithObjects(owner, cluster).Build()
 
-	res, _, digest, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
+	outcome, res, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(outcome.Digest).To(BeEmpty())
 	g.Expect(res.RequeueAfter).To(Equal(msgRequeue))
 	g.Expect(findMsgCond(conds, msgCondition).Message).
 		To(ContainSubstring("status.defaultUser.secretReference.name"))
@@ -550,10 +576,10 @@ func TestReconcileTransportURLSecret_managedWaitsOnIncompleteDefaultUser(t *test
 					WithObjects(owner, rabbitmqCluster(msgUserSecret, msgNamespace), defaultUserSecret(data)).
 					Build()
 
-				res, _, digest, err := ReconcileTransportURLSecret(context.Background(),
+				outcome, res, err := ReconcileTransportURLSecret(context.Background(),
 					msgParams(c, s, owner, managedSpec(), &conds))
 				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(digest).To(BeEmpty())
+				g.Expect(outcome.Digest).To(BeEmpty())
 				g.Expect(res.RequeueAfter).To(Equal(msgRequeue))
 
 				cond := findMsgCond(conds, msgCondition)
@@ -583,10 +609,10 @@ func TestReconcileTransportURLSecret_managedWrapsClusterReadError(t *testing.T) 
 			},
 		}).Build()
 
-	_, _, digest, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
+	outcome, _, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err.Error()).To(Equal("reading RabbitmqCluster openstack/openstack-rabbitmq: etcd unavailable"))
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(outcome.Digest).To(BeEmpty())
 	g.Expect(conds).To(BeEmpty())
 	expectNoDerivedSecret(g, c)
 }
@@ -608,31 +634,61 @@ func TestReconcileTransportURLSecret_managedWrapsSecretReadError(t *testing.T) {
 			},
 		}).Build()
 
-	_, _, digest, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
+	outcome, _, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err.Error()).
 		To(Equal("reading default-user Secret openstack/openstack-rabbitmq-default-user: etcd unavailable"))
-	g.Expect(digest).To(BeEmpty())
+	g.Expect(outcome.Digest).To(BeEmpty())
 	expectNoDerivedSecret(g, c)
 }
 
-func TestReconcileTransportURLSecret_managedRejectsNonIntegerPort(t *testing.T) {
-	g := NewWithT(t)
-	s := msgScheme()
-	owner := msgOwner()
-	var conds []metav1.Condition
-	data := fullDefaultUserData()
-	data["port"] = []byte("amqp")
-	c := fake.NewClientBuilder().WithScheme(s).
-		WithObjects(owner, rabbitmqCluster(msgUserSecret, msgNamespace), defaultUserSecret(data)).
-		Build()
+// TestResolveTransportURL_Ports pins which listener a URL names: the caller decides on
+// a managed bus, and the port in the default-user Secret only shows whether the TLS
+// listener is there. A brownfield URL is never changed.
+func TestResolveTransportURL_Ports(t *testing.T) {
+	const external = "rabbit://svc:pw@bus.example.com:5673/neutron?heartbeat_rate=3"
+	for _, tc := range []struct {
+		name              string
+		spec              *commonv1.MessagingSpec
+		tls               bool
+		secretPort        string
+		wantURL, wantWait string
+	}{
+		{
+			name: "TLS once the Secret names the TLS port", spec: managedSpec(), tls: true, secretPort: "5671",
+			wantURL: "rabbit://default_user_abc:s3cr3t@openstack-rabbitmq.openstack.svc:5671/",
+		},
+		{
+			name: "TLS waits while the Secret names the clear-text port", spec: managedSpec(), tls: true, secretPort: "5672",
+			wantWait: "names port 5672",
+		},
+		{
+			name: "clear text although the Secret names the TLS port", spec: managedSpec(), secretPort: "5671",
+			wantURL: "rabbit://default_user_abc:s3cr3t@openstack-rabbitmq.openstack.svc:5672/",
+		},
+		{name: "brownfield with TLS", spec: brownfieldSpec(""), tls: true, secretPort: "5672", wantURL: external},
+		{name: "brownfield without TLS", spec: brownfieldSpec(""), secretPort: "5672", wantURL: external},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			s := msgScheme()
+			data := fullDefaultUserData()
+			data["port"] = []byte(tc.secretPort)
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(
+				rabbitmqCluster(msgUserSecret, msgNamespace), defaultUserSecret(data),
+				brownfieldSecret(map[string][]byte{commonv1.DefaultTransportURLSecretKey: []byte(external)})).Build()
+			var conds []metav1.Condition
+			p := msgParams(c, s, msgOwner(), tc.spec, &conds)
+			p.TLS = tc.tls
 
-	_, _, digest, err := ReconcileTransportURLSecret(context.Background(), msgParams(c, s, owner, managedSpec(), &conds))
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(HavePrefix(`parsing default-user port "amqp": `))
-	g.Expect(digest).To(BeEmpty())
-	g.Expect(conds).To(BeEmpty())
-	expectNoDerivedSecret(g, c)
+			transportURL, digest, waitMsg, err := ResolveTransportURL(context.Background(), p)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(transportURL).To(Equal(tc.wantURL))
+			g.Expect(digest == "").To(Equal(tc.wantURL == ""))
+			g.Expect(waitMsg).To(ContainSubstring(tc.wantWait))
+			g.Expect(waitMsg == "").To(Equal(tc.wantWait == ""))
+		})
+	}
 }
 
 // --- brownfield mode ---
@@ -657,11 +713,11 @@ func TestReconcileTransportURLSecret_brownfieldCopiesVerbatim(t *testing.T) {
 				WithObjects(owner, brownfieldSecret(map[string][]byte{tc.dataKey: []byte(external)})).
 				Build()
 
-			res, _, digest, err := ReconcileTransportURLSecret(context.Background(),
+			outcome, res, err := ReconcileTransportURLSecret(context.Background(),
 				msgParams(c, s, owner, brownfieldSpec(tc.specKey), &conds))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.IsZero()).To(BeTrue())
-			g.Expect(digest).NotTo(BeEmpty())
+			g.Expect(outcome.Digest).NotTo(BeEmpty())
 
 			derived := &corev1.Secret{}
 			g.Expect(c.Get(context.Background(),
@@ -705,10 +761,10 @@ func TestReconcileTransportURLSecret_brownfieldWaits(t *testing.T) {
 			objects := append([]client.Object{owner}, tc.objects...)
 			c := fake.NewClientBuilder().WithScheme(s).WithObjects(objects...).Build()
 
-			res, _, digest, err := ReconcileTransportURLSecret(context.Background(),
+			outcome, res, err := ReconcileTransportURLSecret(context.Background(),
 				msgParams(c, s, owner, brownfieldSpec(""), &conds))
 			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(outcome.Digest).To(BeEmpty())
 			g.Expect(res.RequeueAfter).To(Equal(msgRequeue))
 
 			cond := findMsgCond(conds, msgCondition)
@@ -741,12 +797,12 @@ func TestReconcileTransportURLSecret_brownfieldRejectsForeignScheme(t *testing.T
 					commonv1.DefaultTransportURLSecretKey: []byte(tc.value),
 				})).Build()
 
-			_, _, digest, err := ReconcileTransportURLSecret(context.Background(),
+			outcome, _, err := ReconcileTransportURLSecret(context.Background(),
 				msgParams(c, s, owner, brownfieldSpec(""), &conds))
 			g.Expect(err).To(MatchError(
 				`brownfield transport URL in Secret openstack/external-bus key "transport_url": ` +
 					`scheme must be rabbit, got "` + tc.wantScheme + `"`))
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(outcome.Digest).To(BeEmpty())
 			g.Expect(conds).To(BeEmpty())
 			// The error never quotes the value itself: it carries the broker password.
 			g.Expect(err.Error()).NotTo(ContainSubstring("p@h"))
@@ -799,11 +855,11 @@ func TestReconcileTransportURLSecret_checkURLRefusesBeforeWriting(t *testing.T) 
 			p := msgParams(c, s, owner, brownfieldSpec(""), &conds)
 			p.CheckURL = checkURL
 
-			res, transportURL, digest, err := ReconcileTransportURLSecret(context.Background(), p)
+			outcome, res, err := ReconcileTransportURLSecret(context.Background(), p)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(msgRequeue))
-			g.Expect(transportURL).To(BeEmpty())
-			g.Expect(digest).To(BeEmpty())
+			g.Expect(outcome.URL).To(BeEmpty())
+			g.Expect(outcome.Digest).To(BeEmpty())
 
 			cond := findMsgCond(conds, msgCondition)
 			g.Expect(cond).NotTo(BeNil())
@@ -836,11 +892,12 @@ func TestReconcileTransportURLSecret_checkURLRefusesBeforeWriting(t *testing.T) 
 		p := msgParams(c, s, owner, brownfieldSpec(""), &conds)
 		p.CheckURL = checkURL
 
-		res, transportURL, digest, err := ReconcileTransportURLSecret(context.Background(), p)
+		outcome, res, err := ReconcileTransportURLSecret(context.Background(), p)
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.IsZero()).To(BeTrue())
-		g.Expect(transportURL).To(Equal(accepted))
-		g.Expect(digest).NotTo(BeEmpty())
+		g.Expect(outcome.URL).To(Equal(accepted))
+		g.Expect(outcome.Digest).NotTo(BeEmpty())
+		g.Expect(outcome.Recheck).To(BeZero(), "nothing in the cluster describes a brownfield broker")
 		g.Expect(conds).To(BeEmpty())
 	})
 }

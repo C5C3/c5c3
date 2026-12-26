@@ -160,7 +160,7 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 		// the CR's own namespace. It reports its own waiting condition under
 		// SecretsReady, so a pass that returns a non-zero result leaves the
 		// condition it set in place.
-		result, _, transportDigest, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
+		bus, result, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
 			Client:        children,
 			Scheme:        r.Scheme,
 			Owner:         cr,
@@ -175,7 +175,7 @@ func (r *NeutronMetadataAgentReconciler) reconcileAgentSecrets(ctx context.Conte
 		if err != nil || !result.IsZero() {
 			return result, values, err
 		}
-		values.transportDigest = transportDigest
+		values.transportDigest = bus.Digest
 	}
 
 	conditions.SetCondition(&cr.Status.Conditions, metav1.Condition{

@@ -205,12 +205,13 @@ func computeFragment(nova *novav1alpha1.Nova, remote bool) map[string]map[string
 			"use_stderr": "true",
 			"debug":      fmt.Sprintf("%t", logging.Debug != nil && *logging.Debug),
 		},
-		"keystone_authtoken":    keystoneauth.Section(tokenParams),
-		"service_user":          keystoneauth.ServiceUserSection(params),
-		"placement":             catalogClientSection(params, spec.Endpoints.Placement.Override),
-		"neutron":               catalogClientSection(params, spec.Endpoints.Neutron.Override),
-		"glance":                glanceSection(spec),
-		"oslo_messaging_rabbit": messaging.RabbitSection(spec.Messaging.TLS, computeConfigMountPath+"/"+caBundleKey),
+		"keystone_authtoken": keystoneauth.Section(tokenParams),
+		"service_user":       keystoneauth.ServiceUserSection(params),
+		"placement":          catalogClientSection(params, spec.Endpoints.Placement.Override),
+		"neutron":            catalogClientSection(params, spec.Endpoints.Neutron.Override),
+		"glance":             glanceSection(spec),
+		"oslo_messaging_rabbit": messaging.RabbitSection(
+			&commonv1.MessagingTLSStatus{Enabled: spec.Messaging.TLS.CABundleRef() != nil}, computeConfigMountPath+"/"+caBundleKey, spec.OpenStackRelease),
 		// The compute drops instance notifications at the source, like the
 		// control plane: nothing this deployment runs consumes them.
 		"oslo_messaging_notifications": {"driver": "noop"},

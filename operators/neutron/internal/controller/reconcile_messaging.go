@@ -34,7 +34,7 @@ import (
 func (r *NeutronReconciler) reconcileTransportURLSecret(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron,
 ) (ctrl.Result, string, int32, error) {
-	result, transportURL, digest, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
+	bus, result, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
 		Client:        children,
 		Scheme:        r.Scheme,
 		Owner:         neutron,
@@ -46,9 +46,9 @@ func (r *NeutronReconciler) reconcileTransportURLSecret(ctx context.Context, chi
 		ConditionType: "SecretsReady",
 		RequeueAfter:  commonreconcile.RequeueSecretPolling,
 	})
-	if err != nil || digest == "" {
-		return result, digest, 0, err
+	if err != nil || !result.IsZero() {
+		return result, "", 0, err
 	}
 
-	return result, digest, messaging.EgressPort(transportURL), nil
+	return result, bus.Digest, messaging.EgressPort(bus.URL), nil
 }

@@ -145,13 +145,13 @@ func TestReconcileTransportURLSecret_NonRabbitSchemeErrors(t *testing.T) {
 // TestReconcileTransportURLSecret_ManagedDerivesURLAndPort covers the ready
 // cluster: the derived Secret is materialised, the returned URL is the one it
 // carries (the compute contract hands that same URL to a nova-compute outside
-// this cluster), the digest is non-empty, and the egress port is the one the
-// broker published rather than the AMQP default.
+// this cluster), the digest is non-empty, and the egress port is the port of the
+// URL.
 func TestReconcileTransportURLSecret_ManagedDerivesURLAndPort(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
 	nova := validNova()
-	r := readyBrokerReconciler(t, nova, rabbitmqDefaultUserSecret("5671"))
+	r := readyBrokerReconciler(t, nova, rabbitmqDefaultUserSecret("5672"))
 
 	res, transportURL, digest, port, err := r.reconcileTransportURLSecret(ctx, r.Client, nova)
 
@@ -159,7 +159,7 @@ func TestReconcileTransportURLSecret_ManagedDerivesURLAndPort(t *testing.T) {
 	g.Expect(res.IsZero()).To(BeTrue())
 	g.Expect(transportURL).To(HavePrefix("rabbit://"))
 	g.Expect(digest).NotTo(BeEmpty())
-	g.Expect(port).To(Equal(int32(5671)), "the egress port is the transport URL's port")
+	g.Expect(port).To(Equal(messaging.AMQPPort), "the egress port is the transport URL's port")
 
 	var derived corev1.Secret
 	key := client.ObjectKey{Namespace: testNamespace, Name: messaging.TransportURLSecretName(nova.Name)}

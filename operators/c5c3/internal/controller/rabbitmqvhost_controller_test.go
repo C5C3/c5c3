@@ -404,19 +404,19 @@ func TestRabbitMQVhost_MessagingGate(t *testing.T) {
 		g.Expect(rvLabelled(t, h.mgmt)).To(BeZero())
 	})
 
-	t.Run("a default-user port that is no number is an error", func(t *testing.T) {
+	t.Run("the port in the default-user Secret does not decide the address", func(t *testing.T) {
 		g := NewGomegaWithT(t)
+		cp := rvControlPlane("")
 		infra := rvReadyInfra()
-		infra[1].(*corev1.Secret).Data["port"] = []byte("amqp")
-		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil,
-			append([]client.Object{rabbitMQVhostCR(), rvControlPlane("")}, infra...)...)
+		infra[1].(*corev1.Secret).Data["port"] = []byte("5671")
+		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil, append([]client.Object{cp}, infra...)...)
 
-		_, err := h.reconcile(context.Background())
+		_, port, _, ok, err := h.reconciler().rabbitMQVhostMessagingGate(context.Background(), cp,
+			func(reason, message string) { t.Fatalf("unexpected refusal %s: %s", reason, message) })
 
-		g.Expect(err).To(HaveOccurred())
-		expectRVConditions(t, rvGet(t, h), reasonRabbitMQVhostError)
-		g.Expect(rvCondition(rvGet(t, h), conditionTypeRabbitMQVhostVhostReady).Message).NotTo(ContainSubstring("admin-password"),
-			"a condition never quotes the broker's admin password")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ok).To(BeTrue())
+		g.Expect(port).To(Equal(messaging.AMQPPort))
 	})
 }
 

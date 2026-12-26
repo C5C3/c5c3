@@ -133,13 +133,13 @@ func TestReconcileTransportURLSecret_NonRabbitSchemeErrors(t *testing.T) {
 
 // TestReconcileTransportURLSecret_ManagedDerivesURLAndPort covers the ready
 // cluster: the derived Secret is materialised, the digest is non-empty, and the
-// egress port is the one the broker published rather than the AMQP default.
+// egress port is the port of the URL.
 func TestReconcileTransportURLSecret_ManagedDerivesURLAndPort(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ctx := context.Background()
 	cinder := validCinder()
 	cluster := rabbitmqCluster(testRabbitmqClusterName, testNamespace)
-	c := cinderFakeClientBuilder(cinder, cluster, rabbitmqDefaultUserSecret("5671")).
+	c := cinderFakeClientBuilder(cinder, cluster, rabbitmqDefaultUserSecret("5672")).
 		WithStatusSubresource(cluster).
 		Build()
 	r := &CinderReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
@@ -152,7 +152,7 @@ func TestReconcileTransportURLSecret_ManagedDerivesURLAndPort(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 	g.Expect(digest).NotTo(BeEmpty())
-	g.Expect(port).To(Equal(int32(5671)), "the egress port is the transport URL's port")
+	g.Expect(port).To(Equal(messaging.AMQPPort), "the egress port is the transport URL's port")
 
 	var derived corev1.Secret
 	key := client.ObjectKey{Namespace: testNamespace, Name: messaging.TransportURLSecretName(cinder.Name)}
