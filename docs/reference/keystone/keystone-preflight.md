@@ -243,7 +243,7 @@ finding with the id `<section>.<key>`. The rules, first match wins:
    |-------|------|
    | logging | `[DEFAULT]` `debug`, `log_file`, `log_dir`, `use_stderr`, `use_journal`, `use_syslog`, `default_log_levels`, `log_config_append`, `keystone_user`, `keystone_group` |
    | database | every key of `[database]`; the message of `connection` names host, port and database |
-   | cache | `[cache] backend`, `[cache] memcache_servers`, `[memcache] servers`; the message names the servers. `[cache] socket_timeout` carries its own reason: the keystone-operator renders the timeout its uWSGI threads need |
+   | cache | `[cache] backend`, `[cache] memcache_servers`, `[memcache] servers`; the message names the servers. `[cache] socket_timeout` carries its own reason: the keystone-operator renders the timeout its uWSGI threads need. So does `cache_time` in `[catalog]`, `[identity]`, `[resource]` and `[application_credential]`: the keystone-operator renders the time a deleted resource can stay cached |
    | paths and switches | `[fernet_tokens] key_repository`, `[credential] key_repository`, `[credential] max_active_keys`, `[paste_deploy] config_file`, `[oslo_policy] policy_file`, `[identity] domain_config_dir`, `[identity] domain_specific_drivers_enabled`, `[federation] sso_callback_template` |
    | messaging | `[DEFAULT] transport_url`, every key of `[oslo_messaging_rabbit]` |
    | notifications | every key of `[oslo_messaging_notifications]` while `driver` is `noop` or absent |

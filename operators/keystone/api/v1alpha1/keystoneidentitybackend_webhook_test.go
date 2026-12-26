@@ -971,11 +971,8 @@ func TestIdentityBackendValidate_RejectsSAMLRemoteIDAttributeWithoutHTTPPrefix(t
 func TestIdentityBackendValidate_RejectsSAMLProtocolIDSectionCollision(t *testing.T) {
 	w := &KeystoneIdentityBackendWebhook{}
 
-	// memcache is the section reconcileConfig writes unconditionally (the
-	// server list); a SAML protocolID of "memcache" would have its
-	// remote_id_attribute clobbered, so it must collide like every other
-	// operator-owned section.
-	for _, protocolID := range []string{"openid", "cache", "memcache"} {
+	// memcache is owned for its server list and catalog for its cache_time.
+	for _, protocolID := range []string{"openid", "cache", "memcache", "catalog"} {
 		t.Run(protocolID, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 			b := validSAMLBackend()
@@ -983,6 +980,52 @@ func TestIdentityBackendValidate_RejectsSAMLProtocolIDSectionCollision(t *testin
 			_, err := w.ValidateCreate(context.Background(), b)
 			g.Expect(err).To(HaveOccurred())
 			g.Expect(err.Error()).To(ContainSubstring("collides with the operator-owned keystone.conf section"))
+		})
+	}
+}
+
+// A backend stored before the operator owned [catalog] keeps its protocolID, so
+// an unrelated edit is admitted with a warning. openid is rejected even
+// unchanged, because the operator owns its remote_id_attribute. A change to a
+// reserved section is rejected as on create, and a change away from it is
+// admitted.
+func TestIdentityBackendValidateUpdate_SAMLProtocolIDSectionCollision(t *testing.T) {
+	const collision = "collides with the operator-owned keystone.conf section"
+
+	tests := []struct {
+		name     string
+		from, to string
+		wantErr  bool
+		wantWarn bool
+	}{
+		{name: "unchanged reserved value", from: "catalog", to: "catalog", wantWarn: true},
+		{name: "unchanged openid", from: "openid", to: "openid", wantErr: true},
+		{name: "change to a reserved value", from: "mapped", to: "catalog", wantErr: true},
+		{name: "change between reserved values", from: "catalog", to: "resource", wantErr: true},
+		{name: "change away from a reserved value", from: "catalog", to: "mapped"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &KeystoneIdentityBackendWebhook{}
+
+			stored := validSAMLBackend()
+			stored.Spec.SAML.ProtocolID = tt.from
+			updated := validSAMLBackend()
+			updated.Spec.SAML.ProtocolID = tt.to
+			updated.Spec.Domain.Description = "updated"
+
+			warnings, err := w.ValidateUpdate(context.Background(), stored, updated)
+			if tt.wantErr {
+				g.Expect(err).To(MatchError(ContainSubstring(collision)))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			if tt.wantWarn {
+				g.Expect(warnings).To(ConsistOf(ContainSubstring(collision)))
+			} else {
+				g.Expect(warnings).To(BeEmpty())
+			}
 		})
 	}
 }

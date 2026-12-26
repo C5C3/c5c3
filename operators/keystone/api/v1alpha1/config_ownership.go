@@ -73,6 +73,16 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "identity", Key: "default_domain_id", OwnedBy: "operator-computed"},
 	{Section: "identity", Key: "domain_specific_drivers_enabled", OwnedBy: "operator-computed"},
 	{Section: "identity", Key: "domain_config_dir", OwnedBy: "operator-computed"},
+	{Section: "identity", Key: "cache_time", OwnedBy: "operator-computed", Impact: cacheTimeOverrideImpact},
+
+	// [catalog]
+	{Section: "catalog", Key: "cache_time", OwnedBy: "operator-computed", Impact: cacheTimeOverrideImpact},
+
+	// [resource]
+	{Section: "resource", Key: "cache_time", OwnedBy: "operator-computed", Impact: cacheTimeOverrideImpact},
+
+	// [application_credential]
+	{Section: "application_credential", Key: "cache_time", OwnedBy: "operator-computed", Impact: cacheTimeOverrideImpact},
 
 	// [database]
 	{Section: "database", Key: "max_retries", OwnedBy: "operator-computed"},
@@ -93,3 +103,9 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// extraConfig override rather than merely reporting it.
 	{Section: "federation", Key: "trusted_dashboard", Rejected: true, OwnedBy: "spec.federation.trustedDashboards"},
 }
+
+// cacheTimeOverrideImpact is the shared consequence note for the four
+// cache_time keys, rendered into the admission warning and the
+// ExtraConfigHealthy condition.
+const cacheTimeOverrideImpact = "a deleted resource can answer GET from the cache for this long after a " +
+	"Memcached server was unreachable during the delete"

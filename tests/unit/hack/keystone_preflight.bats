@@ -801,6 +801,16 @@ PY
     "MAPPED cache.enabled: false (Keystone's default), CobaltCore OpenStack renders true -> spec.services.keystone.extraConfig.cache.enabled = false"
 }
 
+@test "the cache time of a resource is not carried, and that of a token is mapped" {
+  { kolla_conf; printf '%s\n' "[catalog]" "cache_time = 300" "[token]" "cache_time = 300"; } | bundle "$TMP_DIR/b"
+  tool report --release 2026.1 "$TMP_DIR/b"
+  assert_eq "report exits 0" "0" "$RC"
+  assert_contains "the operator renders the cache time of the catalog" "$OUT" \
+    "NOT-CARRIED catalog.cache_time: 300; the keystone-operator renders the time a deleted resource can stay cached"
+  assert_contains "the cache time of a token stays the user's" "$OUT" \
+    "MAPPED token.cache_time: an option of Keystone 2026.1 -> spec.services.keystone.extraConfig.token.cache_time = 300"
+}
+
 @test "a redacted value, a deprecated option and an unknown section are unmapped" {
   { kolla_conf; printf '%s\n' "[profiler]" "hmac_keys = <redacted>" "[token]" "revocation_cache_time = 60" \
     "[nonsense]" "x = 1"; } | bundle "$TMP_DIR/b"

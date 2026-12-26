@@ -121,19 +121,23 @@ func (w *KeystoneIdentityBackendWebhook) Default(_ context.Context, obj *Keyston
 
 // ValidateCreate implements admission.Validator[*KeystoneIdentityBackend].
 func (w *KeystoneIdentityBackendWebhook) ValidateCreate(ctx context.Context, obj *KeystoneIdentityBackend) (admission.Warnings, error) {
-	return nil, w.validate(ctx, obj)
+	protocolErrs, _ := validateSAMLProtocolIDSection(nil, obj.Spec.SAML)
+	return nil, w.validate(ctx, obj, protocolErrs)
 }
 
 // ValidateUpdate implements admission.Validator[*KeystoneIdentityBackend].
 // Field immutability (keystoneRef, type, domain.name, domain.mode) is
 // enforced by the CRD CEL transition rules, so the webhook re-runs only the
-// value-level rules against the new object.
+// value-level rules against the new object. An unchanged spec.saml.protocolID
+// that names an operator-owned section other than [openid] is admitted with a
+// warning: see validateSAMLProtocolIDSection.
 func (w *KeystoneIdentityBackendWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *KeystoneIdentityBackend) (admission.Warnings, error) {
 	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
 		func(obj *KeystoneIdentityBackend) *KeystoneIdentityBackendSpec { return &obj.Spec }); err != nil || skip {
 		return nil, err
 	}
-	return nil, w.validate(ctx, newObj)
+	protocolErrs, protocolWarnings := validateSAMLProtocolIDSection(oldObj.Spec.SAML, newObj.Spec.SAML)
+	return protocolWarnings, w.validate(ctx, newObj, protocolErrs)
 }
 
 // ldapExtraOptionsDenylist enumerates the [ldap] option names spec.extraOptions
@@ -186,8 +190,10 @@ var ReadOnlyForcedOptions = []string{
 // validate runs all validation rules against the KeystoneIdentityBackend
 // spec, accumulating every violation into a single field.ErrorList so users
 // see all problems at once. ctx is required for the sibling-backend List
-// behind the domain-name uniqueness rule.
-func (w *KeystoneIdentityBackendWebhook) validate(ctx context.Context, b *KeystoneIdentityBackend) error {
+// behind the domain-name uniqueness rule. extra carries the errors of the
+// caller (the protocolID section-collision guard, which compares both
+// revisions on update).
+func (w *KeystoneIdentityBackendWebhook) validate(ctx context.Context, b *KeystoneIdentityBackend, extra field.ErrorList) error {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -280,6 +286,7 @@ func (w *KeystoneIdentityBackendWebhook) validate(ctx context.Context, b *Keysto
 	allErrs = append(allErrs, w.validateGroups(specPath.Child("groups"), b.Spec.Groups)...)
 	allErrs = append(allErrs, w.validateExtraOptions(specPath.Child("extraOptions"), b)...)
 	allErrs = append(allErrs, w.validateSiblingBackends(ctx, specPath, b)...)
+	allErrs = append(allErrs, extra...)
 
 	if len(allErrs) > 0 {
 		return apierrors.NewInvalid(
@@ -489,9 +496,35 @@ func (w *KeystoneIdentityBackendWebhook) validateOIDC(oidcPath *field.Path, o *O
 // renderer (reconcile_config.go) owns, derived from the owned-config-key
 // registry so the two can never drift. A SAML backend's protocolID becomes a
 // [<protocolID>] section (carrying the per-protocol remote_id_attribute), so it
-// must not collide with any of these or the render would clobber an
-// operator-owned section.
+// must not name one of these.
 var samlReservedSections = config.OwnedSections(OwnedConfigKeys)
+
+// validateSAMLProtocolIDSection rejects a spec.saml.protocolID that names an
+// operator-owned keystone.conf section, on create (oldSAML is nil) and whenever
+// the update changes it. An update that keeps the value is admitted with one
+// warning, so an unrelated edit never wedges a KeystoneIdentityBackend stored
+// before the operator owned the section. The exception is [openid], which is
+// rejected even unchanged: the operator owns its remote_id_attribute for the
+// OIDC backend, and the SAML value would replace it. A nil newSAML yields
+// neither.
+func validateSAMLProtocolIDSection(oldSAML, newSAML *SAMLBackendSpec) (field.ErrorList, admission.Warnings) {
+	if newSAML == nil {
+		return nil, nil
+	}
+	if _, reserved := samlReservedSections[newSAML.ProtocolID]; !reserved {
+		return nil, nil
+	}
+	fldPath := field.NewPath("spec", "saml", "protocolID")
+	if oldSAML == nil || oldSAML.ProtocolID != newSAML.ProtocolID || newSAML.ProtocolID == DefaultOIDCProtocolID {
+		return field.ErrorList{field.Invalid(fldPath, newSAML.ProtocolID,
+			fmt.Sprintf("protocolID %q collides with the operator-owned keystone.conf section of the same name", newSAML.ProtocolID))}, nil
+	}
+	return nil, admission.Warnings{fmt.Sprintf(
+		"%s %q collides with the operator-owned keystone.conf section of the same name; "+
+			"the unchanged value is admitted, and the operator adds remote_id_attribute to that section",
+		fldPath.String(), newSAML.ProtocolID,
+	)}
+}
 
 // samlRemoteIDAttributePattern requires the HTTP_ prefix: the mellon env var
 // crosses the sidecar → uWSGI HTTP hop as a request header, so the WSGI environ
@@ -506,11 +539,12 @@ var samlForwardAttributePattern = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
 
 // validateSAML checks the SAML block: idpEntityID presence, control characters
 // in every value rendered into the Apache proxy config or keystone.conf, the
-// header-conveyable remoteIDAttribute contract, the protocolID section-collision
-// guard, forwardAttributes charset/uniqueness, the exactly-one metadata source
-// (defense-in-depth beside the CEL rule), URL scheme, the fixed data-key
-// contracts on the metadata and SP-certificate Secret references, and — when
-// the metadata is inline — that its entityID matches spec.saml.idpEntityID.
+// header-conveyable remoteIDAttribute contract, forwardAttributes
+// charset/uniqueness, the exactly-one metadata source (defense-in-depth beside
+// the CEL rule), URL scheme, the fixed data-key contracts on the metadata and
+// SP-certificate Secret references, and — when the metadata is inline — that
+// its entityID matches spec.saml.idpEntityID. validateSAMLProtocolIDSection
+// holds the protocolID section-collision guard.
 func (w *KeystoneIdentityBackendWebhook) validateSAML(samlPath *field.Path, s *SAMLBackendSpec) field.ErrorList {
 	var errs field.ErrorList
 
@@ -535,11 +569,6 @@ func (w *KeystoneIdentityBackendWebhook) validateSAML(samlPath *field.Path, s *S
 	if s.RemoteIDAttribute != "" && !samlRemoteIDAttributePattern.MatchString(s.RemoteIDAttribute) {
 		errs = append(errs, field.Invalid(samlPath.Child("remoteIDAttribute"), s.RemoteIDAttribute,
 			"remoteIDAttribute must match ^HTTP_[A-Za-z0-9_]+$ (it is conveyed to keystone as a request header across the sidecar hop)"))
-	}
-
-	if _, reserved := samlReservedSections[s.ProtocolID]; reserved {
-		errs = append(errs, field.Invalid(samlPath.Child("protocolID"), s.ProtocolID,
-			fmt.Sprintf("protocolID %q collides with the operator-owned keystone.conf section of the same name", s.ProtocolID)))
 	}
 
 	seenAttr := map[string]struct{}{}

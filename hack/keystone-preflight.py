@@ -104,6 +104,7 @@ EXTRA_CONFIG = KEYSTONE_SPEC + "extraConfig."
 BACKEND = "KeystoneIdentityBackend:"
 POLICY_CONFIGMAP = "keystone-preflight-policy"
 OWNED_NOTE = "admission answers this override of an operator-owned key with a warning"
+CACHE_TIME_NOTE = "the keystone-operator renders the time a deleted resource can stay cached"
 
 DAY = 86400
 WEEK = 7 * DAY
@@ -163,7 +164,11 @@ NOT_CARRIED = [
      "reason": "the ControlPlane renders the cache backend and servers for spec.infrastructure.cache",
      "keys": [["cache", "backend"], ["cache", "memcache_servers"], ["memcache", "servers"],
               ["cache", "socket_timeout",
-               "the keystone-operator renders the timeout each cache call of its uWSGI threads needs"]]},
+               "the keystone-operator renders the timeout each cache call of its uWSGI threads needs"],
+              ["catalog", "cache_time", CACHE_TIME_NOTE],
+              ["identity", "cache_time", CACHE_TIME_NOTE],
+              ["resource", "cache_time", CACHE_TIME_NOTE],
+              ["application_credential", "cache_time", CACHE_TIME_NOTE]]},
     {"group": "paths and switches",
      "reason": "the keystone-operator renders these paths and switches for the files it mounts",
      "keys": [["fernet_tokens", "key_repository"], ["credential", "key_repository"],
