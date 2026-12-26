@@ -8442,6 +8442,33 @@ spec:
                   InstalledRelease is the OpenStack release whose database schema is currently
                   installed, promoted to spec.openStackRelease after a successful db-sync.
                 type: string
+              messagingTLS:
+                description: |-
+                  MessagingTLS is the TLS the operator resolved for spec.messaging, from the
+                  RabbitmqCluster that clusterRef names or from the tls block of a brownfield
+                  broker. The transport URL, [oslo_messaging_rabbit] and every pod that mounts
+                  the config follow it.
+                properties:
+                  caBundleSecretKey:
+                    description: CABundleSecretKey is the key of the bundle in that
+                      Secret.
+                    type: string
+                  caBundleSecretName:
+                    description: CABundleSecretName is the Secret with the CA bundle
+                      the pods mount.
+                    type: string
+                  enabled:
+                    description: Enabled reports whether the connection is encrypted.
+                    type: boolean
+                  verifyHostname:
+                    description: |-
+                      VerifyHostname reports whether the operator asks oslo.messaging to verify the
+                      host name of the broker. It is false for a SecretRef bus whose tls block sets
+                      no mode: the installed oslo.messaging decides there.
+                    type: boolean
+                required:
+                - enabled
+                type: object
               observedGeneration:
                 description: |-
                   ObservedGeneration is the .metadata.generation the controller last

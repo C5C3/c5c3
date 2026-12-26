@@ -347,6 +347,23 @@ func TestCinderValidateCreate_RejectionTable(t *testing.T) {
 			wantSub: "exactly one of clusterRef or secretRef",
 		},
 		{
+			name: "messaging tls without a CA bundle name rejected",
+			mutate: func(o *Cinder) {
+				o.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Key: "ca.crt"}}
+			},
+			wantSub: "spec.messaging.tls.caBundleSecretRef.name: Required value: must be set when the reference is present",
+		},
+		{
+			name: "brownfield messaging tls without a CA bundle rejected",
+			mutate: func(o *Cinder) {
+				o.Spec.Messaging = commonv1.MessagingSpec{
+					SecretRef: &commonv1.SecretRefSpec{Name: "external-bus"},
+					TLS:       &commonv1.MessagingTLSSpec{},
+				}
+			},
+			wantSub: "spec.messaging.tls.caBundleSecretRef: Required value",
+		},
+		{
 			// A second cinder-volume under the same host identity has the same
 			// volume state open twice, which the NFS drivers refuse.
 			name:    "volume replicas above one rejected",
@@ -966,6 +983,21 @@ func TestCinderValidate_ExtraConfigRejectedOwnedKeys(t *testing.T) {
 			extraConfig: map[string]map[string]string{"privsep_osbrick": {"helper_command": "/bin/sh"}},
 			wantSub:     "helper_command is managed via operator-computed",
 		},
+		{
+			name:        "message bus ssl rejected",
+			extraConfig: map[string]map[string]string{"oslo_messaging_rabbit": {"ssl": "false"}},
+			wantSub:     "ssl is managed via spec.messaging.tls and must not be set in extraConfig",
+		},
+		{
+			name:        "message bus ssl_ca_file rejected",
+			extraConfig: map[string]map[string]string{"oslo_messaging_rabbit": {"ssl_ca_file": "/x"}},
+			wantSub:     "ssl_ca_file is managed via spec.messaging.tls and must not be set in extraConfig",
+		},
+		{
+			name:        "message bus ssl_enforce_hostname_verification rejected",
+			extraConfig: map[string]map[string]string{"oslo_messaging_rabbit": {"ssl_enforce_hostname_verification": "false"}},
+			wantSub:     "ssl_enforce_hostname_verification is managed via spec.messaging.tls and must not be set in extraConfig",
+		},
 	}
 
 	for _, tc := range tests {
@@ -982,6 +1014,44 @@ func TestCinderValidate_ExtraConfigRejectedOwnedKeys(t *testing.T) {
 				"an owned key is exempt from the catalog scan, so only the ownership rule may fire")
 		})
 	}
+}
+
+// TestCinderValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable covers a Cinder stored
+// with a TLS key of the message bus before the operator owned it. An update that
+// carries the value over is admitted with a warning, or the finalizer removal on delete
+// would be refused too. A changed value is refused.
+func TestCinderValidateUpdate_CarriedMessagingTLSKeyStaysUpdatable(t *testing.T) {
+	w := &CinderWebhook{}
+	stored := validCinder()
+	stored.Spec.ExtraConfig = map[string]map[string]string{"oslo_messaging_rabbit": {"ssl": "false"}}
+
+	t.Run("an unrelated edit carries it over", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		edited := stored.DeepCopy()
+		edited.Spec.API.Deployment.Replicas = 5
+
+		warnings, err := w.ValidateUpdate(context.Background(), stored, edited)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(warnings).To(gomega.ContainElement(gomega.And(
+			gomega.ContainSubstring("spec.extraConfig[oslo_messaging_rabbit][ssl]"),
+			gomega.ContainSubstring("ssl is managed via spec.messaging.tls"),
+		)))
+	})
+
+	t.Run("a changed value is refused", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		edited := stored.DeepCopy()
+		edited.Spec.ExtraConfig["oslo_messaging_rabbit"]["ssl"] = "true"
+
+		_, err := w.ValidateUpdate(context.Background(), stored, edited)
+		g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("must not be set in extraConfig")))
+	})
+
+	t.Run("a value the stored object never carried is refused", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		_, err := w.ValidateUpdate(context.Background(), validCinder(), stored)
+		g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("must not be set in extraConfig")))
+	})
 }
 
 // The request bounds are Reported, not Rejected: raising one through extraConfig

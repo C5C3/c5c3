@@ -30,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -723,11 +724,11 @@ func TestBuildServiceRemoveJob_MountsTheBrokerCA(t *testing.T) {
 		g.Expect(m.Name).NotTo(Equal(rabbitmqCAVolumeName))
 	}
 
-	cinder.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
-		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+	cinder.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, CABundleSecretName: "rabbitmq-ca", CABundleSecretKey: "ca.crt",
 	}
 	withTLS := buildServiceRemoveJob(cinder, "nfs", workloadArtifacts()).Spec.Template.Spec
-	caVol, caMount := rabbitmqCAVolumeAndMount(cinder)
+	caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, cinder.Status.MessagingTLS)
 	g.Expect(withTLS.Volumes).To(ContainElement(caVol))
 	g.Expect(withTLS.Containers[0].VolumeMounts).To(ContainElement(caMount))
 }

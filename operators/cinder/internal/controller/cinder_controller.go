@@ -42,6 +42,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -411,7 +412,7 @@ func (r *CinderReconciler) reconcileService(ctx context.Context, children client
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(cinder))
-	return result, err
+	return commonreconcile.ShortestRequeue(result, state.messagingPoll), err
 }
 
 // pipelineState carries the values one sub-reconciler hands to a later one
@@ -435,6 +436,9 @@ type pipelineState struct {
 	trust *commontls.TrustBundle
 	// egressPort is the broker's TCP port the NetworkPolicy step opens.
 	egressPort int32
+	// messagingPoll is the recheck of a managed bus. The step that resolves the bus
+	// cannot return it, because a non-zero result stops the pipeline.
+	messagingPoll ctrl.Result
 	// backends are the projected volume backends and shareHosts the NFS exports
 	// they mount, one tcp:// URL per backend.
 	backends   []backendProjection
@@ -533,11 +537,17 @@ func (r *CinderReconciler) pipelineSteps(children client.Client, cinder *cinderv
 			return res, err
 		}},
 		// reconcileTransportURLSecret materialises the rabbit:// URL into the
-		// derived <cinder.Name>-transport-url Secret. It also reports the broker
-		// port the NetworkPolicy step opens as an egress peer.
-		{Name: "TransportURLSecret", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, state.transportDigest, state.egressPort, err = r.reconcileTransportURLSecret(ctx, children, cinder)
-			return res, err
+		// derived <cinder.Name>-transport-url Secret and the TLS of the bus into
+		// status.messagingTLS, before the first step that renders from that status. It
+		// also reports the broker port the NetworkPolicy step opens as an egress peer.
+		{Name: "TransportURLSecret", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			bus, res, err := r.reconcileTransportURLSecret(ctx, children, cinder)
+			if err != nil || !res.IsZero() {
+				return res, err
+			}
+			state.transportDigest, state.egressPort = bus.Digest, messaging.EgressPort(bus.URL)
+			state.messagingPoll = ctrl.Result{RequeueAfter: bus.Recheck}
+			return ctrl.Result{}, nil
 		}},
 		// reconcileBackends projects every attached, credential-ready CinderBackend
 		// into its own Secret. Waiting states NEVER short-circuit the pipeline: the

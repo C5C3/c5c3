@@ -70,6 +70,15 @@ func TestCinderSecretNameExtractor(t *testing.T) {
 	g.Expect(cinderSecretNameExtractor(brownfield)).
 		To(Equal([]string{"cinder-db", "cinder-service-user", "cinder-transport"}))
 
+	// The CA bundle a messaging block names is indexed in both modes.
+	for _, messagingSpec := range []commonv1.MessagingSpec{validCinder().Spec.Messaging, {SecretRef: &commonv1.SecretRefSpec{Name: "broker-ca"}}} {
+		withBundle := validCinder()
+		withBundle.Spec.Messaging = messagingSpec
+		withBundle.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{CABundleSecretRef: &commonv1.SecretRefSpec{Name: "broker-ca"}}
+		g.Expect(cinderSecretNameExtractor(withBundle)).
+			To(Equal([]string{"cinder-db", "cinder-service-user", "broker-ca"}))
+	}
+
 	// One Secret carrying two roles is indexed once, or the mapper would enqueue
 	// the same CR twice for one event.
 	shared := validCinder()

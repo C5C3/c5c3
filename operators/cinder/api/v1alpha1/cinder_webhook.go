@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
@@ -226,7 +227,7 @@ func (w *CinderWebhook) ValidateCreate(ctx context.Context, obj *Cinder) (admiss
 	createErrs = append(createErrs, validateNameLength(obj.Name)...)
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	createErrs = append(createErrs, floorErrs...)
-	return warnings, w.validate(ctx, obj, createErrs)
+	return warnings, w.validate(ctx, obj, nil, createErrs)
 }
 
 // validateNameLength bounds metadata.name by the child object with the tightest
@@ -256,6 +257,10 @@ func validateNameLength(name string) field.ErrorList {
 // spec.targetClusterRef is compared across both revisions here, the webhook-layer
 // twin of the two transition CEL rules on CinderSpec.
 //
+// A Rejected extraConfig key the update carries over unchanged is reported as a
+// warning rather than refused (see validation.ExtraConfigShape), so a CR admitted
+// before the operator started owning that key stays updatable.
+//
 // spec.openStackRelease is held to the release floor
 // (validation.OpenStackReleaseFloor): a change to a release below
 // release.MinimumSupported is rejected, and an unchanged value below it is
@@ -280,22 +285,28 @@ func (w *CinderWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Cind
 		oldObj.Spec.TargetClusterRef,
 		newObj.Spec.TargetClusterRef,
 	)...)
+	warnings = append(warnings, config.CarriedRejectedKeyWarnings(
+		field.NewPath("spec"), newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig, OwnedConfigKeys)...)
 	warnings = append(warnings, warnDBPurgeRetention(oldObj.Spec.DBPurge, newObj.Spec.DBPurge)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
 	updateErrs = append(updateErrs, floorErrs...)
 	warnings = append(warnings, floorWarnings...)
-	return warnings, w.validate(ctx, newObj, updateErrs)
+	return warnings, w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, updateErrs)
 }
 
 // validate runs all validation rules against the Cinder spec, accumulating every
 // violation so users see the full list in one admission response.
 // ctx is required for cluster-scoped lookups (PriorityClass validation).
+// oldExtraConfig is the stored object's spec.extraConfig on update and nil on
+// create (see validation.ExtraConfigShape).
 // extra carries the errors accumulated by the caller (the extraConfig
 // option-catalog check, on create the metadata.name bound, and on update the
 // targetClusterRef immutability check) so they aggregate into the single Invalid
 // error alongside the rest.
-func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.ErrorList) error {
+func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, oldExtraConfig map[string]map[string]string,
+	extra field.ErrorList,
+) error {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -518,7 +529,7 @@ func (w *CinderWebhook) validate(ctx context.Context, c *Cinder, extra field.Err
 	}
 
 	allErrs = append(allErrs, validateDBPurge(specPath.Child("dbPurge"), c.Spec.DBPurge)...)
-	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, c.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, c.Spec.ExtraConfig, oldExtraConfig, OwnedConfigKeys)...)
 
 	allErrs = append(allErrs, extra...)
 

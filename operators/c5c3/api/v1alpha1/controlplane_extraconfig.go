@@ -110,9 +110,9 @@ func joinPaths(paths []*field.Path) string {
 // operator-owned keys the ControlPlane projects, and warns on honored-but-owned
 // overrides — attributing every finding to the concrete block(s) that carry it.
 //
-// old is the stored object on update and nil on create. It is read by the
-// Neutron arm alone, whose registry gained a Rejected key a stored ControlPlane
-// may already carry (see there).
+// old is the stored object on update and nil on create. It is read by the arms
+// whose registry gained a Rejected key a stored ControlPlane may already carry
+// (see rejectedINIKey).
 func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, field.ErrorList) {
 	var warnings admission.Warnings
 	var errs field.ErrorList
@@ -275,7 +275,8 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 		}
 		for _, owned := range config.FindOwnedOverrides(merged, neutronv1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// Every Rejected neutron key is always forbidden. The [ovn] Northbound
+			// Every Rejected neutron key is forbidden, except a value the update
+			// carries over unchanged (rejectedINIKey). The [ovn] Northbound
 			// and Southbound connection strings point the ML2/OVN mechanism driver
 			// at a logical network model the ControlPlane does not own, and the six
 			// TLS file paths beside them (the two client keypairs and the two CA
@@ -293,21 +294,13 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// every other. The two [bgp] VRF ids belong to services.neutron.bgp: an
 			// id outside the VRF lists of the OVNChassis announces nothing.
 			//
-			// A Rejected key an update carries over unchanged is reported rather than
-			// forbidden. [nova] password became Rejected when the neutron operator
-			// started owning the notifier account, and before that it was the
-			// documented way to configure the notifier; forbidding it on every update,
-			// the finalizer removal on delete included, would leave a ControlPlane
-			// admitted with it no update to remove it through. A new or changed value
-			// is still forbidden.
+			// [nova] password became Rejected when the neutron operator started owning
+			// the notifier account, and before that it was the documented way to
+			// configure the notifier. The TLS keys of [oslo_messaging_rabbit] became
+			// Rejected when the operators started deriving them from the broker.
 			if owned.Rejected {
-				if value, ok := stored[owned.Section][owned.Key]; ok && value == merged[owned.Section][owned.Key] {
-					warnings = append(warnings, carriedRejectedINIWarning(owned, paths))
-					continue
-				}
-				for _, p := range paths {
-					errs = append(errs, field.Forbidden(p, rejectedOwnedKeyMessage(owned)))
-				}
+				w, e := rejectedINIKey(owned, paths, merged, stored)
+				warnings, errs = append(warnings, w...), append(errs, e...)
 				continue
 			}
 			warnings = append(warnings, ownedINIWarning(owned, paths))
@@ -318,9 +311,14 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 	if cd := cp.Spec.Services.Cinder; cd != nil {
 		blocks := []iniBlock{{cp.Spec.GlobalExtraConfig, globalPath}, {cd.ExtraConfig, cinderPath}}
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, cd.ExtraConfig)
+		var stored map[string]map[string]string
+		if old != nil && old.Spec.Services.Cinder != nil {
+			stored = MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Cinder.ExtraConfig)
+		}
 		for _, owned := range config.FindOwnedOverrides(merged, cinderv1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// Every Rejected cinder key is always forbidden. [DEFAULT]
+			// Every Rejected cinder key is forbidden, except a value the update
+			// carries over unchanged (rejectedINIKey). [DEFAULT]
 			// transport_url, [database] connection and the [keystone_authtoken] /
 			// [service_user] passwords arrive through env overrides at runtime, so
 			// rendering one is inert and only copies credential material into the
@@ -331,11 +329,13 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// [cinder_sys_admin] and [privsep_osbrick] helper_command / capabilities
 			// pairs are the command the volume and backup services run as root and
 			// the capability set it keeps, so an override executes a binary of the
-			// submitter's choosing with the privsep context's privileges.
+			// submitter's choosing with the privsep context's privileges. The TLS keys
+			// of [oslo_messaging_rabbit] decide whether the bus is encrypted and
+			// against what the broker is verified; the operator derives them from the
+			// broker.
 			if owned.Rejected {
-				for _, p := range paths {
-					errs = append(errs, field.Forbidden(p, rejectedOwnedKeyMessage(owned)))
-				}
+				w, e := rejectedINIKey(owned, paths, merged, stored)
+				warnings, errs = append(warnings, w...), append(errs, e...)
 				continue
 			}
 			// The three key-manager keys are Reported in the cinder registry,
@@ -551,6 +551,24 @@ func rejectedHorizonMessage(owned config.OwnedKey) string {
 	return fmt.Sprintf("%s is owned by the ControlPlane's identity-backend projection and must not be set in "+
 		"extraConfig (the Horizon child's websso block is projected dynamically from the attached identity "+
 		"backends, so the override cannot be reconciled)", owned.Key)
+}
+
+// rejectedINIKey is the finding for a Rejected key that merged holds: forbidden at
+// every block that sets it, or a warning when stored, the merged config of the stored
+// object, already holds this value. A key becomes Rejected when an operator starts to
+// own it. Forbidding it on every update, the finalizer removal on delete included,
+// would leave a ControlPlane admitted with it no update to remove it through.
+func rejectedINIKey(
+	owned config.OwnedKey, paths []*field.Path, merged, stored map[string]map[string]string,
+) (admission.Warnings, field.ErrorList) {
+	if config.CarriedOver(stored, owned.Section, owned.Key, merged[owned.Section][owned.Key]) {
+		return admission.Warnings{carriedRejectedINIWarning(owned, paths)}, nil
+	}
+	var errs field.ErrorList
+	for _, p := range paths {
+		errs = append(errs, field.Forbidden(p, rejectedOwnedKeyMessage(owned)))
+	}
+	return nil, errs
 }
 
 // carriedRejectedINIWarning renders the admission warning for a Rejected INI key
