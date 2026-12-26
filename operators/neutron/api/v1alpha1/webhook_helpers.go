@@ -15,33 +15,6 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/release"
 )
 
-// carriedOver reports whether the stored extraConfig already held section/key
-// with this same value.
-func carriedOver(carried map[string]map[string]string, section, key, value string) bool {
-	stored, ok := carried[section][key]
-	return ok && stored == value
-}
-
-// carriedRejectedKeyWarnings reports every Rejected key validateExtraConfigShape
-// let through because the update carried it over unchanged, so the override
-// stays visible to whoever applies the object while the object stays updatable.
-func carriedRejectedKeyWarnings(
-	specPath *field.Path, extraConfig, carried map[string]map[string]string, registry []config.OwnedKey,
-) admission.Warnings {
-	var warnings admission.Warnings
-	for _, e := range registry {
-		value, ok := extraConfig[e.Section][e.Key]
-		if !e.Rejected || !ok || !carriedOver(carried, e.Section, e.Key, value) {
-			continue
-		}
-		warnings = append(warnings, fmt.Sprintf("%s: %s is managed via %s and is no longer accepted in "+
-			"extraConfig; the value this object was admitted with is kept so the object stays updatable, but "+
-			"a new or changed value is rejected, so move it to %s and remove the override",
-			specPath.Child("extraConfig").Key(e.Section).Key(e.Key), e.Key, e.OwnedBy, e.OwnedBy))
-	}
-	return warnings
-}
-
 // validateExtraConfigOptions validates the option names in extraConfig against
 // the option catalog embedded for the release named by openStackRelease. Both
 // kinds share it: the catalog is the flat union of neutron.conf, ml2_conf.ini and

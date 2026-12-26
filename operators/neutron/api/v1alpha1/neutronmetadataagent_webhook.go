@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
 	commonwebhook "github.com/c5c3/cobaltcore/internal/common/webhook"
 )
@@ -196,7 +197,7 @@ func (w *NeutronMetadataAgentWebhook) ValidateUpdate(ctx context.Context, oldObj
 			delete(carried["ovn"], key)
 		}
 	}
-	warnings = append(warnings, carriedRejectedKeyWarnings(
+	warnings = append(warnings, config.CarriedRejectedKeyWarnings(
 		field.NewPath("spec"), newObj.Spec.ExtraConfig, carried, MetadataAgentOwnedConfigKeys)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
