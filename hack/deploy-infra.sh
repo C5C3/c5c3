@@ -4063,7 +4063,10 @@ main() {
   # The openbao-tls Certificate creates the Secret mounted by the OpenBao
   # StatefulSet. The db-ca-issuer manifest creates the OpenStack DB CA
   # keypair Secret and the "openstack-db-ca-issuer" ClusterIssuer that
-  # MariaDB/MaxScale and the Keystone DB-client mTLS path consume
+  # MariaDB/MaxScale and the Keystone DB-client mTLS path consume.
+  # The messaging-ca-issuer manifest does the same for the brokers that no
+  # ControlPlane owns: the shared-rabbitmq of WITH_MESSAGING=true and those of
+  # the e2e suites.
   # The openbao-ca-issuer manifest creates the
   # OpenBao trust-domain CA keypair Secret and the "openbao-ca-issuer"
   # ClusterIssuer that signs openbao-tls and all openbao client certs
@@ -4072,14 +4075,15 @@ main() {
   # become Ready until they exist.
   # Order matters:
   #   - selfsigned-cluster-issuer (cluster-issuer.yaml) must exist before
-  #     either CA-issuer manifest (their CA Certificates are signed by it).
+  #     every CA-issuer manifest (their CA Certificates are signed by it).
   #   - openbao-ca-issuer must exist before openbao-tls-cert.yaml (which
   #     references it via issuerRef).
-  log "Phase 2: Applying TLS prerequisites (ClusterIssuer + OpenBao CA + OpenBao TLS Certificate + DB CA Issuer)..."
+  log "Phase 2: Applying TLS prerequisites (ClusterIssuer + OpenBao CA + OpenBao TLS Certificate + DB and messaging CA issuers)..."
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/cluster-issuer.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/openbao-ca-issuer.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/openbao-tls-cert.yaml"
   kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/db-ca-issuer.yaml"
+  kubectl apply -f "${REPO_ROOT}/deploy/bases/tls/messaging-ca-issuer.yaml"
 
   # Phase 3: Wait for remaining HelmReleases now that OpenBao can mount its TLS secret.
   # envoy-gateway is kind-only (deploy/bases/devstack/base/envoy-gateway.yaml) and provides

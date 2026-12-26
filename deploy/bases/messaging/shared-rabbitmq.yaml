@@ -28,6 +28,40 @@
 # `app.kubernetes.io/name: shared-rabbitmq` and names it
 # `shared-rabbitmq-server-0`. Those are the selectors deploy-infra.sh's
 # AllReplicasReady wait and the suite diagnostics use.
+#
+# The broker serves TLS on 5671 and keeps the clear-text listener on 5672. A
+# service CR that names it in spec.messaging.clusterRef connects over TLS. The
+# suites that hand out transport URLs of their own use port 5672.
+#
+# The StatefulSet mounts the Secret of the certificate, so the broker pod waits
+# until cert-manager has issued it.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: shared-rabbitmq-server-tls
+  namespace: openstack
+spec:
+  secretName: shared-rabbitmq-server-tls
+  commonName: shared-rabbitmq
+  dnsNames:
+    - shared-rabbitmq
+    - shared-rabbitmq.openstack
+    - shared-rabbitmq.openstack.svc
+    - shared-rabbitmq.openstack.svc.cluster.local
+  usages:
+    - server auth
+    - digital signature
+    - key encipherment
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: openstack-messaging-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
 apiVersion: rabbitmq.com/v1beta1
 kind: RabbitmqCluster
 metadata:
@@ -35,6 +69,8 @@ metadata:
   namespace: openstack
 spec:
   replicas: 1
+  tls:
+    secretName: shared-rabbitmq-server-tls
   resources:
     requests:
       cpu: 100m

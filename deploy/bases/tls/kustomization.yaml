@@ -7,3 +7,4 @@ resources:
 - openbao-client-tls-cert.yaml
 - db-ca-issuer.yaml
 - ovn-ca-issuer.yaml
+- messaging-ca-issuer.yaml

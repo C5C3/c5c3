@@ -7,9 +7,12 @@
 #   - deploy/overlays/kind/messaging/{kustomization,shared-rabbitmq}.yaml exist with
 #     SPDX headers, and the kustomization references the one local file and
 #     nothing outside the overlay (no parent-directory paths, no remote URLs).
-#   - kustomize build of the overlay renders one document and no more, under
+#   - kustomize build of the overlay renders two documents and no more, under
 #     the default LoadRestrictionsRootOnly security check (no --load-restrictor
-#     flag): the shared-rabbitmq RabbitmqCluster in openstack.
+#     flag): the shared-rabbitmq RabbitmqCluster in openstack and the
+#     Certificate of its TLS listener.
+#   - The broker serves that certificate, which covers its Service host names
+#     and comes from openstack-messaging-ca-issuer, and keeps clear text.
 #   - That broker carries the sizing the 4-vCPU kind node has room for: one
 #     replica, 100m CPU and 1Gi memory requested, 1Gi memory limited, and no
 #     CPU limit (a limit would throttle the broker during a suite).
@@ -105,8 +108,8 @@ assert_renders_no_broker() {
     "0" "${url_refs// /}"
 }
 
-# --- Test 3: kustomize build renders the single expected document ---
-@test "kustomize build deploy/overlays/kind/messaging renders one document" {
+# --- Test 3: kustomize build renders the two expected documents ---
+@test "kustomize build deploy/overlays/kind/messaging renders the broker and its certificate" {
   require_tool kustomize
   require_tool yq
 
@@ -120,8 +123,38 @@ assert_renders_no_broker() {
   actual="$(printf '%s\n' "$rendered" \
     | yq -r '.kind + "/" + .metadata.name + "@" + (.metadata.namespace // "")' 2>/dev/null \
     | grep -v '^---$' | sort)"
-  assert_eq "the overlay renders the broker and nothing else" \
-    "RabbitmqCluster/shared-rabbitmq@openstack" "$actual"
+  assert_eq "the overlay renders the broker, its certificate and nothing else" \
+    "Certificate/shared-rabbitmq-server-tls@openstack
+RabbitmqCluster/shared-rabbitmq@openstack" "$actual"
+}
+
+# --- Test 3b: the broker serves TLS beside clear text ---
+@test "the shared-rabbitmq broker serves a certificate for its Service host names" {
+  require_tool kustomize yq
+
+  local rendered
+  if ! rendered="$(render_dir "$KIND_MESSAGING_DIR")"; then
+    echo "$rendered" | head -20
+    fail "kustomize build $KIND_MESSAGING_DIR failed"
+  fi
+
+  local cr='select(.kind == "RabbitmqCluster" and .metadata.name == "shared-rabbitmq")'
+  local cert='select(.kind == "Certificate" and .metadata.name == "shared-rabbitmq-server-tls")'
+
+  assert_eq "the broker serves the Secret the Certificate writes" \
+    "$(render_value "$rendered" "$cert | .spec.secretName")" \
+    "$(render_value "$rendered" "$cr | .spec.tls.secretName")"
+  assert_eq "the Secret has a name" \
+    "shared-rabbitmq-server-tls" "$(render_value "$rendered" "$cr | .spec.tls.secretName")"
+  # The Cinder, Neutron and Nova suites that hand out their own URLs use 5672.
+  assert_eq "the clear-text listener stays" \
+    "false" "$(render_value "$rendered" "$cr | .spec.tls.disableNonTLSListeners // false")"
+  assert_eq "the certificate covers the host names of the Service" \
+    "shared-rabbitmq,shared-rabbitmq.openstack,shared-rabbitmq.openstack.svc,shared-rabbitmq.openstack.svc.cluster.local" \
+    "$(render_value "$rendered" "$cert | .spec.dnsNames | join(\",\")")"
+  assert_eq "the certificate comes from the messaging CA" \
+    "ClusterIssuer/openstack-messaging-ca-issuer" \
+    "$(render_value "$rendered" "$cert | .spec.issuerRef | .kind + \"/\" + .name")"
 }
 
 # --- Test 4: the broker carries the kind sizing ---
