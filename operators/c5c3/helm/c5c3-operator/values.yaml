@@ -164,3 +164,11 @@ barbicanOperator:
 # installed as.
 openbaoOperator:
   namespace: openbao-operator-system
+
+# Namespace of the RabbitMQ Messaging Topology Operator, rendered as the
+# MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE environment variable. The CA certificates
+# that operator verifies a message bus with are kept there in the Secret
+# c5c3-messaging-trust, which its pods have to mount. Keep it in sync with the
+# namespace the operator is installed in.
+messagingTopologyOperator:
+  namespace: rabbitmq-system

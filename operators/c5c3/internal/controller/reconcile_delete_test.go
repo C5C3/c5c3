@@ -4102,6 +4102,66 @@ func TestReconcileDelete_StallEscapeRemovesTheColocatedBarbicanResidue(t *testin
 	expectSwept(t, c, binding, tenant)
 }
 
+// TestReconcileDelete_RemovesTheTopologyTrustKey takes the key of the ControlPlane out of
+// the trust of the Messaging Topology Operator on every path that releases it, and
+// leaves the key of another ControlPlane.
+func TestReconcileDelete_RemovesTheTopologyTrustKey(t *testing.T) {
+	wedgedFor := func(cp *c5c3v1alpha1.ControlPlane) client.Object {
+		return &orcv1alpha1.ApplicationCredential{ObjectMeta: terminatingImportMeta(
+			adminAppCredentialName(cp), childNamespace(cp), "openstack.k-orc.cloud/applicationcredential")}
+	}
+	for _, tc := range []struct {
+		name   string
+		wedged bool
+		placed bool
+	}{
+		{"nothing remains", false, false},
+		{"past the stall deadline", true, false},
+		{"past the stall deadline with children on a target cluster", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			ctx := t.Context()
+			s := namespaceTeardownScheme(t)
+
+			cp := colocatedBarbicanControlPlane(g)
+			stalledSince := metav1.NewTime(metav1.Now().Add(-(orcTeardownDeadline + time.Minute)))
+			cp.DeletionTimestamp = &stalledSince
+			if tc.placed {
+				cp = deletingPlacedControlPlane(orcTeardownDeadline+time.Minute,
+					c5c3v1alpha1.ServiceNamespaceLifecycleManaged)
+			}
+			objs := []client.Object{cp, recordedTopologyTrust(map[string][]byte{
+				topologyTrustKey(cp): []byte("ca"), "other.controlplane.crt": []byte("other-ca"),
+			})}
+			if tc.wedged {
+				objs = append(objs, wedgedFor(cp))
+			}
+			c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).Build()
+			r := &ControlPlaneReconciler{
+				Client: c, Scheme: s, Recorder: record.NewFakeRecorder(20),
+				Resolver: &childrenResolver{children: fake.NewClientBuilder().WithScheme(s).Build()},
+			}
+
+			key := client.ObjectKeyFromObject(cp)
+			for range 5 {
+				live := &c5c3v1alpha1.ControlPlane{}
+				if err := c.Get(ctx, key, live); apierrors.IsNotFound(err) {
+					break
+				}
+				_, err := r.reconcileDelete(ctx, live)
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+
+			g.Expect(apierrors.IsNotFound(c.Get(ctx, key, &c5c3v1alpha1.ControlPlane{}))).To(BeTrue(),
+				"the ControlPlane must be released")
+			trust := &corev1.Secret{}
+			g.Expect(c.Get(ctx, topologyTrustSecretKey, trust)).To(Succeed())
+			g.Expect(trust.Data).To(Equal(map[string][]byte{"other.controlplane.crt": []byte("other-ca")}))
+		})
+	}
+}
+
 // TestSweepExternalNamespaceResidue_RemovesTheBarbicanResidue covers the External
 // lifecycle, where the namespace survives the ControlPlane so nothing cascades and
 // every object has to be named: the Barbican child and its secret store, the whole
@@ -6297,6 +6357,32 @@ func TestReconcileDelete_AFailedCAKeyDeletionHoldsTheFinalizer(t *testing.T) {
 
 	_, err := r.reconcileDelete(ctx, cp)
 	g.Expect(err).To(MatchError(ContainSubstring("deleting the certificate authority of the ControlPlane")))
+	expectPresent(t, c, cp)
+}
+
+// TestReconcileDelete_AFailedTopologyTrustRemovalHoldsTheFinalizer keeps the ControlPlane
+// until its key is out of the trust Secret of the Messaging Topology Operator: once it is
+// released, nothing removes that key.
+func TestReconcileDelete_AFailedTopologyTrustRemovalHoldsTheFinalizer(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := t.Context()
+	s := namespaceTeardownScheme(t)
+	cp := deletingControlPlane(time.Minute)
+	trust := recordedTopologyTrust(map[string][]byte{topologyTrustKey(cp): []byte("ca")})
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp, trust).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, isSecret := obj.(*corev1.Secret); isSecret && obj.GetName() == topologyTrustName {
+					return apierrors.NewInternalError(errors.New("etcd is unavailable"))
+				}
+				return cl.Patch(ctx, obj, patch, opts...)
+			},
+		}).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s, Recorder: record.NewFakeRecorder(10)}
+	g.Expect(c.Get(ctx, client.ObjectKeyFromObject(cp), cp)).To(Succeed())
+
+	_, err := r.reconcileDelete(ctx, cp)
+	g.Expect(err).To(MatchError(ContainSubstring("removing key " + topologyTrustKey(cp))))
 	expectPresent(t, c, cp)
 }
 

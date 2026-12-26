@@ -270,6 +270,13 @@ type ControlPlaneReconciler struct {
 	// OPENBAO_OPERATOR_NAMESPACE environment (see main.go); an empty value falls
 	// back to openbao-operator-system, the namespace of the deploy stack's release.
 	OpenBaoOperatorNamespace string
+
+	// MessagingTopologyOperatorNamespace is the namespace the RabbitMQ Messaging
+	// Topology Operator runs in. The Secret with the CA certificates it verifies a bus
+	// with is kept there. It is threaded from the MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE
+	// environment (see main.go); an empty value falls back to rabbitmq-system, the
+	// namespace of the deploy stack.
+	MessagingTopologyOperatorNamespace string
 }
 
 // apiReader returns the uncached reader described on APIReader, falling back to
@@ -595,7 +602,9 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Required so reconcileDatabaseTLS can tell from the annotations of the pods of a
 // MariaDB whether all of them have loaded a new CA bundle. It lists them through the
 // uncached reader, and only while a change of the CA rolls out.
-// +kubebuilder:rbac:groups=core,resources=pods,verbs=list
+// ensureTopologyTrust lists and deletes the pods of the Messaging Topology Operator,
+// which reads the CA certificates it trusts at its start alone.
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=list;delete
 // Required so reconcileAdoption can run the check Jobs of
 // services.keystone.adoption (the attach checks in External mode, the stop
 // check before the key rotation is released) and delete a failed one before it

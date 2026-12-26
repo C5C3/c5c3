@@ -77,6 +77,13 @@ const systemTrustBundleEnv = "SSL_CERT_FILE"
 // a programmatically constructed reconciler gets.
 const openBaoOperatorNamespaceEnv = "OPENBAO_OPERATOR_NAMESPACE"
 
+// messagingTopologyOperatorNamespaceEnv names the environment the deploy stack sets
+// to tell the c5c3 operator where the RabbitMQ Messaging Topology Operator runs. The
+// CA certificates that operator verifies a message bus with are kept in a Secret in
+// that namespace. A blank or unset value resolves to rabbitmq-system, the same
+// fallback a programmatically constructed reconciler gets.
+const messagingTopologyOperatorNamespaceEnv = "MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE"
+
 var scheme = bootstrap.NewScheme(
 	// c5c3 own API types (ControlPlane, CredentialRotation).
 	c5c3v1alpha1.AddToScheme,
@@ -180,15 +187,16 @@ func main() {
 			if opts.Controllers {
 				// +kubebuilder:scaffold:builder — register controllers here
 				if err := (&controller.ControlPlaneReconciler{
-					Client:                         mgr.GetClient(),
-					Scheme:                         mgr.GetScheme(),
-					Recorder:                       mgr.GetEventRecorderFor("controlplane-controller"), //nolint:staticcheck // SA1019: reconciler consumes record.EventRecorder (old events API); GetEventRecorder returns the incompatible events/v1 type.
-					MaxConcurrentReconciles:        opts.MaxConcurrentReconciles,
-					BarbicanOperatorNamespace:      strings.TrimSpace(os.Getenv(barbicanOperatorNamespaceEnv)),
-					BarbicanOperatorServiceAccount: strings.TrimSpace(os.Getenv(barbicanOperatorServiceAccountEnv)),
-					OpenBaoOperatorNamespace:       strings.TrimSpace(os.Getenv(openBaoOperatorNamespaceEnv)),
-					SystemTrustBundlePath:          strings.TrimSpace(os.Getenv(systemTrustBundleEnv)),
-					Resolver:                       mcMgr,
+					Client:                             mgr.GetClient(),
+					Scheme:                             mgr.GetScheme(),
+					Recorder:                           mgr.GetEventRecorderFor("controlplane-controller"), //nolint:staticcheck // SA1019: reconciler consumes record.EventRecorder (old events API); GetEventRecorder returns the incompatible events/v1 type.
+					MaxConcurrentReconciles:            opts.MaxConcurrentReconciles,
+					BarbicanOperatorNamespace:          strings.TrimSpace(os.Getenv(barbicanOperatorNamespaceEnv)),
+					BarbicanOperatorServiceAccount:     strings.TrimSpace(os.Getenv(barbicanOperatorServiceAccountEnv)),
+					OpenBaoOperatorNamespace:           strings.TrimSpace(os.Getenv(openBaoOperatorNamespaceEnv)),
+					MessagingTopologyOperatorNamespace: strings.TrimSpace(os.Getenv(messagingTopologyOperatorNamespaceEnv)),
+					SystemTrustBundlePath:              strings.TrimSpace(os.Getenv(systemTrustBundleEnv)),
+					Resolver:                           mcMgr,
 				}).SetupWithManager(mcMgr); err != nil {
 					return err
 				}

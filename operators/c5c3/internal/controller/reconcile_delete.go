@@ -656,8 +656,10 @@ func (r *ControlPlaneReconciler) reconcileDeleteRemoteChildren(
 // Co-located — the default — there is no dedicated namespace at all,
 // teardownDedicatedNamespaces returns at once, and nothing else can collect them.
 //
-// The key pair of the internal CA goes last (deleteCertificateAuthorityResidue). A
-// failure to delete it holds the ControlPlane like the two before it.
+// The key of the ControlPlane in the trust of the Messaging Topology Operator lives
+// outside its namespaces too, and the key pair of the internal CA goes last
+// (deleteCertificateAuthorityResidue). A failure to delete either holds the
+// ControlPlane like the two before them.
 func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane,
 ) (bool, error) {
@@ -674,6 +676,9 @@ func (r *ControlPlaneReconciler) sweepNamespacesBeforeRelease(
 		return false, err
 	}
 	if err := r.deleteBarbicanOpenBaoTenant(ctx, cp); err != nil {
+		return false, err
+	}
+	if err := r.removeTopologyTrust(ctx, cp); err != nil {
 		return false, err
 	}
 	if err := r.deleteCertificateAuthorityResidue(ctx, cp); err != nil {

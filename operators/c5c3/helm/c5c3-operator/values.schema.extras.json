@@ -29,6 +29,18 @@
           "default": "openbao-operator-system"
         }
       }
+    },
+    "messagingTopologyOperator": {
+      "type": "object",
+      "description": "Namespace of the RabbitMQ Messaging Topology Operator, rendered as the MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE environment variable on the manager container. The CA certificates that operator verifies a message bus with are kept there in the Secret c5c3-messaging-trust, so it must match the namespace the operator is installed in",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "description": "Namespace the RabbitMQ Messaging Topology Operator runs in",
+          "default": "rabbitmq-system"
+        }
+      }
     }
   }
 }
