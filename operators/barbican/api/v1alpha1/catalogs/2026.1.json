@@ -263,6 +263,7 @@
         "ssl_ca_file",
         "ssl_cert_file",
         "ssl_enforce_fips_mode",
+        "ssl_enforce_hostname_verification",
         "ssl_key_file",
         "ssl_version",
         "use_queue_manager"

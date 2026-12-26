@@ -253,7 +253,7 @@ constraints = [
     { name = "oslo-i18n", specifier = "==6.7.2" },
     { name = "oslo-limit", specifier = "==2.10.0" },
     { name = "oslo-log", specifier = "==8.1.0" },
-    { name = "oslo-messaging", specifier = "==17.3.0" },
+    { name = "oslo-messaging", specifier = "==17.3.2" },
     { name = "oslo-metrics", specifier = "==0.15.1" },
     { name = "oslo-middleware", specifier = "==8.0.0" },
     { name = "oslo-policy", specifier = "==5.0.0" },
@@ -1507,7 +1507,7 @@ wheels = [
 
 [[package]]
 name = "oslo-messaging"
-version = "17.3.0"
+version = "17.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "amqp" },
@@ -1528,9 +1528,9 @@ dependencies = [
     { name = "stevedore" },
     { name = "webob" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/66/9f/600add63ef06507cfdf193e9d34835ef07a52e34f1d2af80603ef6b6bb83/oslo_messaging-17.3.0.tar.gz", hash = "sha256:7381a08f31091f28b82cb93c0a04ed5bb2a4487dab1b873d1fe6ad6553948777", size = 230799, upload-time = "2026-02-18T13:46:57.295Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/f0/5c/62a02f75629c6004d4e76d5deeb2bfb24d98be3c3f4b588b3c144ea3280f/oslo_messaging-17.3.2.tar.gz", hash = "sha256:d71a1b0fb727ce35dc6ea1ce57d7f9a9194a7bcc808cd849ebebd8d07525a866", size = 236784, upload-time = "2026-10-19T11:24:08.069Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/18/f7/d44af17d98dc95764da96ef31be305f536bd0696706a5d8ea6dd01ebeb34/oslo_messaging-17.3.0-py3-none-any.whl", hash = "sha256:a9e0b71dfc059ea96104a0997113aa2be5da867e42e7b0712f9546bd0ccbcdf9", size = 201768, upload-time = "2026-02-18T13:46:55.969Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/ac/1ba328bd22f329a539e4bc6f5fa32b3c72170036b39543a3ea02dd54abc2/oslo_messaging-17.3.2-py3-none-any.whl", hash = "sha256:8049eb7739bd4f0c017717802239ec4c079fb62ce917467aaaf1475249a45c55", size = 206817, upload-time = "2026-10-19T11:24:06.483Z" },
 ]
 
 [[package]]
