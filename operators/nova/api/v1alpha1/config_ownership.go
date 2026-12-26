@@ -205,11 +205,12 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_transient_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
 	{Section: "oslo_messaging_rabbit", Key: "use_queue_manager", OwnedBy: "operator-computed"},
-	// The TLS pair follows the presence of spec.messaging.tls. Both are Rejected:
-	// the first selects whether the bus that carries every RPC call is encrypted,
-	// and the second points the verification at a file the operator mounts.
-	{Section: "oslo_messaging_rabbit", Key: "ssl", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "it follows the presence of the TLS block, so an override either drops the encryption on the bus that carries every RPC call or demands TLS the broker does not speak"},
-	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", Rejected: true, OwnedBy: "spec.messaging.tls.caBundleSecretRef", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry, so the broker certificate is verified against a trust store nobody wrote"},
+	// The three TLS keys are Rejected, because an override turns off the encryption or
+	// the verification of the bus that carries every RPC call. reconcileConfig restores
+	// them in a CR that was stored with an override.
+	{Section: "oslo_messaging_rabbit", Key: "ssl", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "it follows the TLS of the broker, so an override either drops the encryption on the bus that carries every RPC call or demands TLS the broker does not speak"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "the operator mounts the CA bundle at this path; another path names a file the pod does not carry, so the broker certificate is verified against a trust store nobody wrote"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_enforce_hostname_verification", Rejected: true, OwnedBy: "spec.messaging.tls", Impact: "without the check every certificate of the CA passes for the broker"},
 
 	// [oslo_messaging_notifications]
 	{Section: "oslo_messaging_notifications", Key: "driver", OwnedBy: "operator-computed", Impact: "the driver decides whether the instance lifecycle notifications are published at all"},
@@ -264,7 +265,9 @@ var OwnedConfigKeys = []config.OwnedKey{
 // the seven CA options are reported, not rejected: each has a typed field
 // (spec.libvirt and spec.endpointCABundleSecretRef), and an override is honored
 // and surfaced through ExtraConfigHealthy. Rejecting the CA options would refuse
-// the next update of every pool that set one before the field existed. The
+// the next update of every pool that set one before the field existed. For the same
+// reason the three TLS keys of the message bus are reported, but an override of them
+// is dropped: the pool file never holds one, and the contract fragment decides. The
 // live-migration entries are Rejected, because they select whether a migration
 // is encrypted.
 //
@@ -300,6 +303,12 @@ var NovaComputeOwnedConfigKeys = []config.OwnedKey{
 
 	// [vnc]
 	{Section: "vnc", Key: "server_proxyclient_address", Rejected: true, OwnedBy: "status.hostIP (downward API)", Impact: "the address is env-injected via OS_VNC__SERVER_PROXYCLIENT_ADDRESS; a file override is ignored at runtime"},
+
+	// The TLS of the message bus comes with the contract fragment. The pool file is
+	// loaded after it, so reconcileNovaComputeConfig keeps the three keys out of it.
+	{Section: "oslo_messaging_rabbit", Key: "ssl", OwnedBy: "the compute contract", Impact: "the override is not rendered; the contract carries the TLS of the broker"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_ca_file", OwnedBy: "the compute contract", Impact: "the override is not rendered; the contract carries the TLS of the broker"},
+	{Section: "oslo_messaging_rabbit", Key: "ssl_enforce_hostname_verification", OwnedBy: "the compute contract", Impact: "the override is not rendered; the contract carries the TLS of the broker"},
 
 	// The CA bundle of the OpenStack calls. castellan reads verify_ssl_path for
 	// [barbican] and never its cafile.

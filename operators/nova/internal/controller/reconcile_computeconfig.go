@@ -82,7 +82,7 @@ const computeConfigMountPath = "/etc/nova/compute-config"
 // nova-compute.conf is the config fragment; the four value keys beside it are
 // read as env overrides or as files by whatever runs the compute, so none of
 // them appears in the fragment itself. ca.crt is present only on a Nova whose
-// bus is TLS, and its name is the file name ssl_ca_file resolves to under
+// bus uses TLS, and its name is the file name ssl_ca_file resolves to under
 // computeConfigMountPath. endpoint-ca.crt is present only in the remote
 // contract of a Nova that names an endpoint CA bundle (see endpointCAOptions).
 // It is a key of its own, so the broker and the public endpoints may have
@@ -211,7 +211,7 @@ func computeFragment(nova *novav1alpha1.Nova, remote bool) map[string]map[string
 		"neutron":            catalogClientSection(params, spec.Endpoints.Neutron.Override),
 		"glance":             glanceSection(spec),
 		"oslo_messaging_rabbit": messaging.RabbitSection(
-			&commonv1.MessagingTLSStatus{Enabled: spec.Messaging.TLS.CABundleRef() != nil}, computeConfigMountPath+"/"+caBundleKey, spec.OpenStackRelease),
+			nova.Status.MessagingTLS, computeConfigMountPath+"/"+caBundleKey, spec.OpenStackRelease),
 		// The compute drops instance notifications at the source, like the
 		// control plane: nothing this deployment runs consumes them.
 		"oslo_messaging_notifications": {"driver": "noop"},
@@ -303,7 +303,7 @@ func computeFragmentUsable(nova *novav1alpha1.Nova, sections map[string]map[stri
 // does not stop the pipeline: it is an output only a compute reads, so the
 // control-plane steps behind this one keep running.
 func (r *NovaReconciler) reconcileComputeConfig(ctx context.Context, children client.Client,
-	nova *novav1alpha1.Nova, transportURL string, values secretValues,
+	nova *novav1alpha1.Nova, bus messageBus, values secretValues,
 ) (ctrl.Result, error) {
 	// The fragment is rendered from typed spec fields, and a newline in one of
 	// them injects further INI lines. The config step refuses the same values for
@@ -322,13 +322,13 @@ func (r *NovaReconciler) reconcileComputeConfig(ctx context.Context, children cl
 	// Services over plain HTTP. A spec.keystoneEndpoint that uses https is
 	// verified against the system trust store, as it is for the control plane.
 	if err := r.applyComputeContract(ctx, children, nova, name, componentComputeConfig,
-		sections, transportURL, nil, values); err != nil {
+		sections, bus.transportURL, bus.caBundle, nil, values); err != nil {
 		markComputeConfigFalse(nova, conditionReasonComputeConfigError, err.Error())
 		return ctrl.Result{}, fmt.Errorf("publishing the compute config Secret: %w", err)
 	}
 	nova.Status.ComputeConfigSecretRef = &corev1.LocalObjectReference{Name: name}
 
-	settled, err := r.reconcileRemoteComputeConfig(ctx, children, nova, values)
+	settled, err := r.reconcileRemoteComputeConfig(ctx, children, nova, bus.caBundle, values)
 	if err != nil || !settled {
 		return ctrl.Result{}, err
 	}
@@ -350,12 +350,13 @@ func (r *NovaReconciler) reconcileComputeConfig(ctx context.Context, children cl
 // Secret is not this Nova's. With it, the transport URL and, while the block
 // names one, the endpoint CA bundle are read from the Secrets the block names,
 // in the Nova's namespace on the cluster its children run on. A missing Secret
-// or key is a wait, and so is a bundle without a certificate: the Secret
+// or key is a wait, and so is a bundle without a certificate or, on an encrypted
+// bus, a URL that sets a TLS option in its query: the Secret
 // published earlier, if any, stays as it was, and the Secret watch brings the
 // Nova back once the value appears. The rendered fragment gets the same newline
 // check as the in-cluster one.
 func (r *NovaReconciler) reconcileRemoteComputeConfig(ctx context.Context, children client.Client,
-	nova *novav1alpha1.Nova, values secretValues,
+	nova *novav1alpha1.Nova, brokerCA []byte, values secretValues,
 ) (settled bool, err error) {
 	name := remoteComputeConfigSecretName(nova)
 	rc := nova.Spec.RemoteCompute
@@ -387,6 +388,11 @@ func (r *NovaReconciler) reconcileRemoteComputeConfig(ctx context.Context, child
 			"spec.remoteCompute.transportURLSecretRef: "+waitMessage)
 		return false, nil
 	}
+	if refusal := remoteURLRefusal(nova.Status.MessagingTLS, transportURL); refusal != "" {
+		markComputeConfigFalse(nova, messaging.ReasonTransportURLRejected,
+			"spec.remoteCompute.transportURLSecretRef: "+refusal)
+		return false, nil
+	}
 
 	endpointCA, waitMessage, err := readRemoteEndpointCA(ctx, children, nova)
 	if err != nil {
@@ -405,12 +411,25 @@ func (r *NovaReconciler) reconcileRemoteComputeConfig(ctx context.Context, child
 	}
 
 	if err := r.applyComputeContract(ctx, children, nova, name, componentRemoteComputeConfig,
-		sections, transportURL, endpointCA, values); err != nil {
+		sections, transportURL, brokerCA, endpointCA, values); err != nil {
 		markComputeConfigFalse(nova, conditionReasonComputeConfigError, err.Error())
 		return false, fmt.Errorf("publishing the remote compute config Secret: %w", err)
 	}
 	nova.Status.RemoteComputeConfigSecretRef = &corev1.LocalObjectReference{Name: name}
 	return true, nil
+}
+
+// remoteURLRefusal says why the remote transport URL is refused, and is empty for a URL
+// that is not. The remote fragment carries the [oslo_messaging_rabbit] ssl options of an
+// encrypted bus, and oslo.messaging lets the query of the URL override them.
+func remoteURLRefusal(bus *commonv1.MessagingTLSStatus, transportURL string) string {
+	if !bus.IsEnabled() {
+		return ""
+	}
+	if err := messaging.RejectTLSQuery(transportURL); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // readRemoteEndpointCA reads the bundle
@@ -444,12 +463,13 @@ func readRemoteEndpointCA(ctx context.Context, children client.Client, nova *nov
 // applyComputeContract writes one compute-contract Secret. Both contracts are
 // written through it, so the keys they share cannot drift apart: the rendered
 // fragment, the transport URL, the two credentials that never enter a config
-// file, the cell name, the CA bundle on a verified bus, and the trust bundle of a
-// Nova that names one. endpointCA is the one key the remote contract alone may
-// carry; it is left out while empty.
+// file, the cell name, brokerCA on a bus with TLS, and the trust bundle of a Nova that
+// names one. The fragment, the URL and brokerCA of the in-cluster contract come from one
+// resolution of the bus, so a compute never reads a mix. endpointCA is the one key the
+// remote contract alone may carry; it is left out while empty.
 func (r *NovaReconciler) applyComputeContract(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova, name, component string, sections map[string]map[string]string,
-	transportURL string, endpointCA []byte, values secretValues,
+	transportURL string, brokerCA, endpointCA []byte, values secretValues,
 ) error {
 	data := map[string][]byte{
 		computeConfigFragmentKey: []byte(config.RenderINI(sections)),
@@ -458,11 +478,11 @@ func (r *NovaReconciler) applyComputeContract(ctx context.Context, children clie
 		metadataSharedSecretKey:  []byte(values.metadataSharedSecret),
 		cellNameKey:              []byte(computeCellName),
 	}
-	// The bundle ships only for a bus the CR asked to verify. On a plaintext bus
-	// the fragment names no ssl_ca_file, so a key carrying an empty value would
-	// be a file the compute mounts and nothing reads.
-	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
-		data[caBundleKey] = []byte(values.messagingCA)
+	// The bundle ships only for a bus with TLS. In clear text the fragment names no
+	// ssl_ca_file, so a key carrying an empty value would be a file the compute mounts
+	// and nothing reads.
+	if nova.Status.MessagingTLS.IsEnabled() {
+		data[caBundleKey] = brokerCA
 	}
 	if len(endpointCA) > 0 {
 		data[endpointCABundleKey] = endpointCA

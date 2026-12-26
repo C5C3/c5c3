@@ -88,7 +88,7 @@ const (
 
 	// integrationBrokerPort is the port of the bus, in the default-user Secret and
 	// in every address the operator derives from it.
-	integrationBrokerPort = "5672"
+	integrationBrokerPort = "5671"
 
 	// The two schemas of one Nova. They have to differ (the CEL rule on
 	// NovaSpec), and cell0 is derived from the cell schema by appending "_cell0",
@@ -373,6 +373,7 @@ func createNovaPrerequisites(t testing.TB, ctx context.Context, c client.Client,
 	// is what the managed messaging mode assembles the transport URL from.
 	g.Expect(c.Create(ctx, rabbitmqCluster(integrationRabbitmqName, ns))).
 		To(Succeed(), "create the RabbitmqCluster")
+	g.Expect(c.Create(ctx, rabbitmqServerSecret(ns))).To(Succeed(), "create the broker's server Secret")
 	g.Expect(c.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: integrationRabbitmqUserSecret, Namespace: ns},
 		Data: map[string][]byte{
@@ -859,8 +860,9 @@ func TestIntegrationNova_Lifecycle(t *testing.T) {
 		} {
 			g.Expect(contract.Data).To(HaveKey(key))
 		}
-		g.Expect(contract.Data).NotTo(HaveKey(caBundleKey),
-			"a plaintext bus ships no CA bundle: the fragment names no ssl_ca_file to read it")
+		g.Expect(string(contract.Data[caBundleKey])).To(Equal("broker CA"),
+			"a compute verifies the broker against the CA of its server certificate")
+		g.Expect(string(contract.Data[transportURLKey])).To(HaveSuffix(":" + integrationBrokerPort + "/"))
 		g.Expect(string(contract.Data[cellNameKey])).To(Equal(computeCellName))
 
 		published := waitForNovaCondition(t, ctx, c, novaKey, conditionTypeComputeConfigReady,

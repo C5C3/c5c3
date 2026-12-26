@@ -28,6 +28,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -662,7 +663,7 @@ func TestReconcileDBArchive_ProjectsTheBrokerCAWhenTLSIsSet(t *testing.T) {
 
 		podSpec := podSpecOf(g, nova)
 
-		caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, nova.Status.MessagingTLS)
 		g.Expect(podSpec.Volumes).To(ContainElement(caVol))
 		g.Expect(podSpec.Containers[0].VolumeMounts).To(ContainElement(caMount))
 	})

@@ -93,8 +93,8 @@ spec:
 
               The remote-compute rule ties the second compute contract to a verified bus.
               A compute on another cluster reaches the broker across a cluster boundary,
-              with the broker credentials in the URL, and the messaging CA bundle is the
-              only trust anchor either contract carries for the broker.
+              with the broker credentials in the URL, and the messaging CA bundle that
+              spec.messaging.tls names is the trust anchor it verifies the broker against.
               A VerticalPodAutoscaler beside the HPA would act on the utilization signal
               the HPA scales on, so the two are rejected together.
             properties:
@@ -8646,9 +8646,9 @@ spec:
                   keeps reading it. When nil (the default) no remote contract is published,
                   and one published earlier is deleted.
 
-                  It requires spec.messaging.tls (the rule on this spec): the remote compute
-                  verifies the broker against the same CA bundle the in-cluster contract
-                  carries.
+                  It requires spec.messaging.tls with a caBundleSecretRef and a mode other than
+                  disabled (the rule on this spec): the remote compute verifies the broker
+                  against the same CA bundle the in-cluster contract carries.
                 properties:
                   endpointCABundleSecretRef:
                     description: |-
@@ -10304,9 +10304,11 @@ spec:
                 is false
               rule: '!has(self.consoleProxy) || !has(self.consoleProxy.enabled) ||
                 self.consoleProxy.enabled || !has(self.consoleProxy.deployment)'
-            - message: 'remoteCompute requires messaging.tls: a compute on another
-                cluster verifies the broker against the messaging CA bundle'
-              rule: '!has(self.remoteCompute) || has(self.messaging.tls)'
+            - message: 'remoteCompute requires messaging.tls with a caBundleSecretRef
+                and a mode other than disabled: a compute on another cluster verifies
+                the broker against the messaging CA bundle'
+              rule: '!has(self.remoteCompute) || (has(self.messaging.tls) && has(self.messaging.tls.caBundleSecretRef)
+                && (!has(self.messaging.tls.mode) || self.messaging.tls.mode != ''disabled''))'
             - message: spec.api.deployment.verticalAutoscaling cannot be set while
                 spec.autoscaling scales the same Deployment
               rule: '!(has(self.autoscaling) && has(self.api) && has(self.api.deployment)
@@ -10470,6 +10472,33 @@ spec:
                   InstalledRelease is the OpenStack release whose database schema is currently
                   installed, promoted to spec.openStackRelease after a successful db-sync.
                 type: string
+              messagingTLS:
+                description: |-
+                  MessagingTLS is the TLS the operator resolved for spec.messaging, from the
+                  RabbitmqCluster that clusterRef names or from the tls block of a brownfield
+                  broker. The transport URL, [oslo_messaging_rabbit], the compute contract and
+                  every pod that mounts the config follow it.
+                properties:
+                  caBundleSecretKey:
+                    description: CABundleSecretKey is the key of the bundle in that
+                      Secret.
+                    type: string
+                  caBundleSecretName:
+                    description: CABundleSecretName is the Secret with the CA bundle
+                      the pods mount.
+                    type: string
+                  enabled:
+                    description: Enabled reports whether the connection is encrypted.
+                    type: boolean
+                  verifyHostname:
+                    description: |-
+                      VerifyHostname reports whether the operator asks oslo.messaging to verify the
+                      host name of the broker. It is false for a SecretRef bus whose tls block sets
+                      no mode: the installed oslo.messaging decides there.
+                    type: boolean
+                required:
+                - enabled
+                type: object
               observedGeneration:
                 description: |-
                   ObservedGeneration is the .metadata.generation the controller last

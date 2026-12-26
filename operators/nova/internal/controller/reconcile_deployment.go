@@ -14,7 +14,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -282,9 +281,9 @@ func (r *NovaReconciler) reconcileDeployment(ctx context.Context, children clien
 
 	// An available API whose rollout has not finished still serves from old
 	// replicas, so it is not Ready for this generation. The pass still runs the
-	// steps behind it: the routes, the network policy and the autoscaler a new
-	// template may depend on must not wait on that template's own rollout, and
-	// the Deployment's status events bring the next pass.
+	// steps behind it: the routes and the autoscaler a new template may depend on
+	// must not wait on that template's own rollout, and the Deployment's status
+	// events bring the next pass.
 	if markRolloutPending(nova, deploy, "DeploymentReady", conditionReasonWaitingForDeployment, "Nova API") {
 		return ctrl.Result{}, nil
 	}
@@ -611,7 +610,7 @@ func roleOverlayDir(role workloadRole) string {
 // one Nova workload: the config files its role reads, the writable state
 // directory [DEFAULT] state_path names, a writable /tmp, and the TLS
 // projections: the database files of a block while its resolved status is
-// enabled, the broker CA bundle while spec.messaging.tls is set.
+// enabled, the broker CA bundle while status.messagingTLS is.
 //
 // The config ConfigMap is one object for the whole CR, and every pod mounts it,
 // so the projection is what keeps the roles apart. oslo.config reads every file
@@ -690,32 +689,4 @@ func novaConfigItems(art configArtifacts, role workloadRole) []corev1.KeyToPath 
 		}
 	}
 	return items
-}
-
-// rabbitmqCAVolumeAndMount projects the broker's CA bundle at
-// rabbitmqCAMountPath under the fixed file name rabbitmqCAFilePath ends in,
-// which is what [oslo_messaging_rabbit] ssl_ca_file points at. The projection
-// renames whichever key the CR names to that file, so a bundle stored under any
-// key lands where the rendered config expects it. Callers must only invoke it
-// when spec.messaging.tls is set.
-func rabbitmqCAVolumeAndMount(nova *novav1alpha1.Nova) (corev1.Volume, corev1.VolumeMount) {
-	ref := nova.Spec.Messaging.TLS.CABundleSecretRef
-	volume := corev1.Volume{
-		Name: rabbitmqCAVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			Secret: &corev1.SecretVolumeSource{
-				SecretName:  ref.Name,
-				DefaultMode: ptr.To(int32(0o444)),
-				Items: []corev1.KeyToPath{
-					{Key: effectiveMessagingCAKey(nova), Path: database.TLSCAFileName},
-				},
-			},
-		},
-	}
-	mount := corev1.VolumeMount{
-		Name:      rabbitmqCAVolumeName,
-		MountPath: rabbitmqCAMountPath,
-		ReadOnly:  true,
-	}
-	return volume, mount
 }

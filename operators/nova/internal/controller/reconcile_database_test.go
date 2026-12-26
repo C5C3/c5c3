@@ -27,6 +27,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -867,7 +868,7 @@ func TestNovaJobSetParams_BrokerCA(t *testing.T) {
 
 	nova := novaWithMessagingTLS()
 	params := novaJobSetParams(nova, testConfigMapName)
-	caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+	caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, nova.Status.MessagingTLS)
 	g.Expect(params.ExtraVolumes).To(ContainElement(caVol))
 	g.Expect(params.ExtraVolumeMounts).To(ContainElement(caMount))
 }

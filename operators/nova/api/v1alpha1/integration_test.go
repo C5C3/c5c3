@@ -440,6 +440,16 @@ func TestIntegration_CRD_CELOnly_RemoteComputeRequiresMessagingTLS(t *testing.T)
 	}
 	expectRejected(t, c.Create(ctx, plaintext), "remoteCompute requires messaging.tls")
 
+	unnamedCA := plaintext.DeepCopy()
+	unnamedCA.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{}
+	expectRejected(t, c.Create(ctx, unnamedCA), "remoteCompute requires messaging.tls")
+
+	disabled := plaintext.DeepCopy()
+	disabled.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		Mode: commonv1.MessagingTLSModeDisabled, CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca"},
+	}
+	expectRejected(t, c.Create(ctx, disabled), "remoteCompute requires messaging.tls")
+
 	verified := plaintext.DeepCopy()
 	verified.Name = "nova-verified"
 	verified.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{

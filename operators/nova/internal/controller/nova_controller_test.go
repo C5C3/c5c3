@@ -657,39 +657,39 @@ func TestSetReadyCondition_TrueOnlyWhenAllSubConditionsTrue(t *testing.T) {
 
 // --- the broker port the pipeline hands the network policy ------------------
 
-// networkPolicyMember returns the NetworkPolicy member of the parallel group.
-func networkPolicyMember(t *testing.T, subs []commonreconcile.ParallelStep[*novav1alpha1.Nova],
-) commonreconcile.ParallelStep[*novav1alpha1.Nova] {
-	t.Helper()
-	for _, sub := range subs {
-		if sub.Name == "NetworkPolicy" {
-			return sub
-		}
-	}
-	t.Fatal("the parallel group carries no NetworkPolicy member")
-	return commonreconcile.ParallelStep[*novav1alpha1.Nova]{}
-}
-
-// TestParallelSteps_NetworkPolicyOpensTheBrokerPort is the end of the thread the
+// TestPipelineSteps_NetworkPolicyOpensTheBrokerPort is the end of the thread the
 // messaging step starts. No selector reaches the broker, so the port it
-// resolved is the only thing the bus rule is built from: a member that lost it
+// resolved is the only thing the bus rule is built from: a step that lost it
 // on the way would render a policy without that rule, and the scheduler, the
 // conductor and the API would lose the bus every compute node listens on. The
 // port differs from the fixture's 5672 so a default standing in for the
 // resolved one does not pass.
-func TestParallelSteps_NetworkPolicyOpensTheBrokerPort(t *testing.T) {
+//
+// The Nova is in the RollingUpdate phase of a release upgrade, where the conductor
+// step holds the pass until its new pods are ready. They become ready only once the
+// policy admits the port they dial.
+func TestPipelineSteps_NetworkPolicyOpensTheBrokerPort(t *testing.T) {
 	g := NewGomegaWithT(t)
-	nova := hardenedNova()
-	r := newNetworkPolicyTestReconciler(nova)
+	ctx := context.Background()
+	nova := rollingUpdateNova()
+	nova.Spec.NetworkPolicy = novaNetworkPolicySpec()
+	surging := readyConductorDeployment(nova)
+	surging.Status.Replicas++
+	r := newNetworkPolicyTestReconciler(nova, surging)
+	steps := r.pipelineSteps(r.Client, nova, &pipelineState{
+		bus: messageBus{egressPort: 5671}, art: workloadArtifacts(),
+	})
+	behindDatabase := slices.IndexFunc(steps, func(s commonreconcile.Step) bool { return s.Name == "Database" }) + 1
 
-	member := networkPolicyMember(t, r.parallelSteps(r.Client, &pipelineState{egressPort: 5671}))
-
-	res, err := member.Fn(context.Background(), nova)
+	res, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, steps[behindDatabase:])
 
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(res.IsZero()).To(BeTrue())
+	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling), "the conductor holds the pass")
+	g.Expect(novaCondition(nova, "ConductorReady").Status).To(Equal(metav1.ConditionFalse))
 	var np networkingv1.NetworkPolicy
-	g.Expect(r.Get(context.Background(), objectKey(testNovaName), &np)).To(Succeed())
+	g.Expect(r.Get(ctx, objectKey(testNovaName), &np)).To(Succeed())
 	g.Expect(egressPorts(&np)).To(ContainElement(5671),
 		"the broker port the messaging step resolved must open the bus rule")
+	g.Expect(egressPorts(&np)).To(ContainElement(5672),
+		"the pods whose step waits behind the conductor still dial the former port")
 }

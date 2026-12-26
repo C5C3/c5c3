@@ -43,12 +43,13 @@ import (
 // and the RabbitmqCluster it publishes on live in one namespace, which is the
 // ordinary single-cluster control plane.
 const (
-	testNamespace           = "openstack"
-	testNovaName            = "nova"
-	testMariaDBName         = "mariadb"
-	testMemcachedName       = "memcached"
-	testRabbitmqClusterName = "rabbitmq"
-	testRabbitmqUserSecret  = "rabbitmq-default-user"
+	testNamespace            = "openstack"
+	testNovaName             = "nova"
+	testMariaDBName          = "mariadb"
+	testMemcachedName        = "memcached"
+	testRabbitmqClusterName  = "rabbitmq"
+	testRabbitmqUserSecret   = "rabbitmq-default-user"
+	testRabbitmqServerSecret = "openstack-rabbitmq-server-tls"
 )
 
 // The Secrets validNova references, one per credential gate.
@@ -224,13 +225,17 @@ func novaMinimal() *novav1alpha1.Nova {
 	}
 }
 
-// novaWithMessagingTLS returns the shared fixture pointed at a bus it verifies:
-// spec.messaging.tls names the Secret carrying the broker's CA bundle, which is
-// what adds the fifth credential gate.
+// novaWithMessagingTLS returns the shared fixture on a bus it verifies against a
+// named bundle: spec.messaging.tls adds the fifth credential gate, and
+// status.messagingTLS holds what the messaging step resolves from the block.
 func novaWithMessagingTLS() *novav1alpha1.Nova {
 	nova := validNova()
 	nova.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{
 		CABundleSecretRef: &commonv1.SecretRefSpec{Name: testMessagingCASecret, Key: "ca.crt"},
+	}
+	nova.Status.MessagingTLS = &commonv1.MessagingTLSStatus{
+		Enabled: true, VerifyHostname: true,
+		CABundleSecretName: testMessagingCASecret, CABundleSecretKey: "ca.crt",
 	}
 	return nova
 }
@@ -382,14 +387,25 @@ func novaMessagingCASecret() *corev1.Secret {
 }
 
 // rabbitmqCluster builds the unstructured RabbitmqCluster the managed messaging
-// flow reads. The kind is addressed unstructured, so no scheme registration is
-// involved, which is exactly how the operator reads it.
+// flow reads, serving TLS with the certificate of rabbitmqServerSecret. The kind is
+// addressed unstructured, so no scheme registration is involved, which is exactly how
+// the operator reads it.
 func rabbitmqCluster(name, namespace string) *unstructured.Unstructured {
-	u := &unstructured.Unstructured{}
+	u := &unstructured.Unstructured{Object: map[string]interface{}{
+		"spec": map[string]interface{}{"tls": map[string]interface{}{"secretName": testRabbitmqServerSecret}},
+	}}
 	u.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
 	u.SetName(name)
 	u.SetNamespace(namespace)
 	return u
+}
+
+// rabbitmqServerSecret returns the Secret with the server certificate of the broker.
+func rabbitmqServerSecret(namespace string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: testRabbitmqServerSecret, Namespace: namespace},
+		Data:       map[string][]byte{"tls.crt": []byte("cert"), "tls.key": []byte("key"), "ca.crt": []byte("broker CA")},
+	}
 }
 
 // rabbitmqDefaultUserSecret returns the default-user Secret the RabbitMQ Cluster

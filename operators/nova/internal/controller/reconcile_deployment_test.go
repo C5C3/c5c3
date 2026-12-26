@@ -649,7 +649,7 @@ func TestNovaWorkloadVolumes_TLSProjections(t *testing.T) {
 	t.Run("the CA bundle is renamed to the configured file", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		nova := novaWithMessagingTLS()
-		nova.Spec.Messaging.TLS.CABundleSecretRef.Key = "bundle.pem"
+		nova.Status.MessagingTLS.CABundleSecretKey = "bundle.pem"
 
 		volumes, _ := novaWorkloadVolumes(nova, workloadArtifacts(), roleAPI)
 		ca := volumes[len(volumes)-1]
@@ -1132,7 +1132,7 @@ func TestNovaWorkloads_MountTheBrokerCA(t *testing.T) {
 	t.Run("tls set", func(t *testing.T) {
 		g := NewWithT(t)
 		o := defaulted(novaWithMessagingTLS())
-		o.Spec.Messaging.TLS.CABundleSecretRef.Key = "bundle.pem"
+		o.Status.MessagingTLS.CABundleSecretKey = "bundle.pem"
 
 		specs := novaWorkloadPodSpecs(o)
 		g.Expect(specs).To(HaveLen(9))
@@ -1247,7 +1247,7 @@ func TestNovaUWSGICommand_ThreadDefaults(t *testing.T) {
 // changed Secret changes it, and a Nova without the block has no such annotation.
 func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
 	appliedHashes := func(g *GomegaWithT, r *NovaReconciler, children client.Client, nova *novav1alpha1.Nova) map[string]string {
-		state := &pipelineState{art: workloadArtifacts(), egressPort: testEgressPort}
+		state := &pipelineState{art: workloadArtifacts(), bus: messageBus{egressPort: testEgressPort}}
 		g.Expect(runErrorTrackingSteps(t.Context(), r, children, nova, state)).To(Succeed())
 		var deploys appsv1.DeploymentList
 		g.Expect(children.List(t.Context(), &deploys)).To(Succeed())
@@ -1313,7 +1313,7 @@ func TestPipelineSteps_ErrorTrackingDSNHashReadFailure(t *testing.T) {
 		}
 		return err
 	})
-	state := &pipelineState{art: workloadArtifacts(), egressPort: testEgressPort}
+	state := &pipelineState{art: workloadArtifacts(), bus: messageBus{egressPort: testEgressPort}}
 
 	err := runErrorTrackingSteps(t.Context(), r, r.Client, nova, state)
 

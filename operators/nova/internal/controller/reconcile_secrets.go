@@ -16,6 +16,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -30,14 +31,12 @@ const conditionReasonMetadataSharedSecretEmpty = "MetadataSharedSecretEmpty"
 // it feeds the compute contract, the Secret a nova-compute
 // outside this cluster reads to join the control plane: the service-user
 // password authenticates its calls, the metadata shared secret is the value the
-// Neutron metadata agent signs proxied requests with, and messagingCA is the
-// broker's CA bundle. messagingCA is empty when spec.messaging.tls is unset,
-// which is the plaintext bus. trustBundle is the bundle every Nova pod mounts and
-// trustBundlePEM its content, both nil when spec.trustBundleSecretRef is unset.
+// Neutron metadata agent signs proxied requests with. trustBundle is the bundle
+// every Nova pod mounts and trustBundlePEM its content, both nil when
+// spec.trustBundleSecretRef is unset.
 type secretValues struct {
 	serviceUserPassword  string
 	metadataSharedSecret string
-	messagingCA          string
 	trustBundle          *commontls.TrustBundle
 	trustBundlePEM       []byte
 }
@@ -61,19 +60,6 @@ func effectiveSharedSecretKey(nova *novav1alpha1.Nova) string {
 	return novav1alpha1.DefaultSharedSecretKey
 }
 
-// effectiveMessagingCAKey returns the Secret data key holding the broker's CA
-// bundle, defaulting to database.TLSCAFileName ("ca.crt") when
-// spec.messaging.tls.caBundleSecretRef.key is empty. No defaulting webhook fills
-// that key on a Nova, and the same fallback picks the key the pod projection
-// renames to the file [oslo_messaging_rabbit] ssl_ca_file names. Callers must
-// only invoke it when spec.messaging.tls is set.
-func effectiveMessagingCAKey(nova *novav1alpha1.Nova) string {
-	if key := nova.Spec.Messaging.TLS.CABundleSecretRef.Key; key != "" {
-		return key
-	}
-	return database.TLSCAFileName
-}
-
 // effectiveEndpointCAKey returns the Secret data key holding the CA bundle of
 // the public endpoints, defaulting to database.TLSCAFileName ("ca.crt") when
 // spec.remoteCompute.endpointCABundleSecretRef.key is empty. No defaulting
@@ -86,8 +72,8 @@ func effectiveEndpointCAKey(nova *novav1alpha1.Nova) string {
 // proceeding and returns the values they carry. It gates on the selected secret
 // store first, then on up to six credential Secrets in order: the nova_api
 // database credentials, the cell database credentials, the service-user password,
-// the metadata shared secret, only for a Nova whose bus is TLS the broker CA
-// bundle, and only with spec.errorTracking the Secret that holds the DSN. The
+// the metadata shared secret, only for a Nova that names one the CA bundle of the
+// broker, and only with spec.errorTracking the Secret that holds the DSN. The
 // bundle spec.trustBundleSecretRef names comes last. Every gate maintains
 // SecretsReady, and a gate that is not ready returns the polling requeue with
 // empty values, so no later step renders a config or rolls a pod on a half-synced
@@ -164,21 +150,17 @@ func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.C
 			ExpectedKeys: []string{sharedSecretKey},
 		},
 	}
-	// The broker CA is gated only for a bus the CR asked to verify. A Nova on a
-	// plaintext bus references no such Secret, and gating on one would leave it
-	// waiting for a Secret nothing ever creates.
-	messagingCAKey := ""
-	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
-		messagingCAKey = effectiveMessagingCAKey(nova)
+	// Only a bundle the CR names is gated. The one derived from a RabbitmqCluster is
+	// written by the step that resolves the bus, and a bus in clear text has none. No
+	// defaulting webhook fills the key on a Nova, and status.messagingTLS, which the
+	// pods mount from, reads an empty key as ca.crt too.
+	if ref := nova.Spec.Messaging.TLS.CABundleRef(); ref != nil && !nova.Spec.Messaging.TLS.IsDisabled() {
 		credentialGates = append(credentialGates, secrets.CredentialGateSpec{
-			Key: client.ObjectKey{
-				Namespace: nova.Namespace,
-				Name:      nova.Spec.Messaging.TLS.CABundleSecretRef.Name,
-			},
+			Key:          client.ObjectKey{Namespace: nova.Namespace, Name: ref.Name},
 			Reason:       "WaitingForMessagingCA",
 			Noun:         "Messaging CA bundle",
 			WaitingMsg:   "Waiting for the RabbitMQ CA bundle Secret to carry the broker trust anchor",
-			ExpectedKeys: []string{messagingCAKey},
+			ExpectedKeys: []string{cmp.Or(ref.Key, messaging.BrokerCASecretKey)},
 		})
 	}
 	if nova.Spec.ErrorTracking != nil {
@@ -225,14 +207,6 @@ func (r *NovaReconciler) reconcileSecrets(ctx context.Context, children client.C
 				nova.Spec.Metadata.SharedSecretRef.Name, sharedSecretKey),
 		})
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueSecretPolling}, secretValues{}, nil
-	}
-	if nova.Spec.Messaging.TLS.CABundleRef() != nil {
-		values.messagingCA, err = secrets.GetSecretValue(ctx, children,
-			client.ObjectKey{Namespace: nova.Namespace, Name: nova.Spec.Messaging.TLS.CABundleSecretRef.Name},
-			messagingCAKey)
-		if err != nil {
-			return ctrl.Result{}, secretValues{}, fmt.Errorf("reading the messaging CA bundle: %w", err)
-		}
 	}
 	values.trustBundle, values.trustBundlePEM, err = commontls.ResolveTrustBundle(ctx, children, nova.Namespace, nova.Spec.TrustBundleSecretRef)
 	if err != nil {

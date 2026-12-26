@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -389,13 +390,18 @@ novncproxy_base_url = https://console.example.com/vnc_lite.html
 // compute contract republishes verbatim.
 const testComputeTransportURL = "rabbit://default_user_abc:s3cr3t@rabbitmq.openstack.svc:5672/"
 
-// computeSecretValues returns the three values reconcileSecrets reads and the
+// computeBus is what the messaging step resolved for the contract. The contract
+// carries the bundle only while status.messagingTLS is enabled.
+func computeBus() messageBus {
+	return messageBus{transportURL: testComputeTransportURL, caBundle: []byte("-----BEGIN CERTIFICATE-----")}
+}
+
+// computeSecretValues returns the two values reconcileSecrets reads and the
 // compute contract carries onward.
 func computeSecretValues() secretValues {
 	return secretValues{
 		serviceUserPassword:  "svc-pw",
 		metadataSharedSecret: "shared-secret",
-		messagingCA:          "-----BEGIN CERTIFICATE-----",
 	}
 }
 
@@ -496,13 +502,13 @@ func TestReconcileComputeConfig_ControlCharInATypedFieldKeepsThePublishedSecret(
 	r := newNovaTestReconciler(nova)
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 	g.Expect(err).NotTo(HaveOccurred())
 	published := publishedComputeConfig(t, r.Client, nova)
 
 	nova.Spec.Region = "RegionOne\n[workarounds]\ndisable_rootwrap = true"
 	result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.IsZero()).To(BeTrue())
@@ -525,7 +531,7 @@ func TestReconcileComputeConfig_KeySetWithAndWithoutTLS(t *testing.T) {
 	r := newNovaTestReconciler(nova)
 
 	result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.IsZero()).To(BeTrue())
@@ -545,12 +551,45 @@ func TestReconcileComputeConfig_KeySetWithAndWithoutTLS(t *testing.T) {
 	tlsReconciler := newNovaTestReconciler(tlsNova)
 
 	_, err = tlsReconciler.reconcileComputeConfig(context.Background(), tlsReconciler.Client, tlsNova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	tlsSecret := publishedComputeConfig(t, tlsReconciler.Client, tlsNova)
 	g.Expect(tlsSecret.Data).To(HaveLen(6))
 	g.Expect(string(tlsSecret.Data[caBundleKey])).To(Equal("-----BEGIN CERTIFICATE-----"))
+}
+
+// TestReconcileComputeConfig_ContractComesFromOneResolution covers the contract of a Nova
+// on a managed bus. The URL, the bundle and the section come from the resolution of the
+// same pass, also when the bus moves from clear text to TLS between two passes.
+func TestReconcileComputeConfig_ContractComesFromOneResolution(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	nova := validNova()
+	nova.Spec.Messaging.TLS = &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled}
+	r := readyBrokerReconciler(t, nova, rabbitmqDefaultUserSecret("5671"))
+	publish := func() map[string][]byte {
+		t.Helper()
+		_, bus, err := r.reconcileTransportURLSecret(ctx, r.Client, nova)
+		g.Expect(err).NotTo(HaveOccurred())
+		_, err = r.reconcileComputeConfig(ctx, r.Client, nova, bus, computeSecretValues())
+		g.Expect(err).NotTo(HaveOccurred())
+		return publishedComputeConfig(t, r.Client, nova).Data
+	}
+
+	contract := publish()
+	g.Expect(string(contract[transportURLKey])).To(HaveSuffix(":5672/"))
+	g.Expect(string(contract[computeConfigFragmentKey])).NotTo(ContainSubstring("ssl"))
+	g.Expect(contract).NotTo(HaveKey(caBundleKey))
+
+	nova.Spec.Messaging.TLS = nil
+	contract = publish()
+	g.Expect(string(contract[transportURLKey])).To(HaveSuffix(":5671/"))
+	g.Expect(string(contract[caBundleKey])).To(Equal("broker CA"))
+	rabbit := sectionOf(t, string(contract[computeConfigFragmentKey]), "oslo_messaging_rabbit")
+	g.Expect(rabbit).To(ContainSubstring("ssl = true\n"))
+	g.Expect(rabbit).To(ContainSubstring("ssl_ca_file = /etc/nova/compute-config/ca.crt\n"))
+	g.Expect(rabbit).To(ContainSubstring("ssl_enforce_hostname_verification = true\n"))
 }
 
 // TestReconcileComputeConfig_DropsTheCABundleWhenTheBusLeavesTLS covers the key
@@ -564,13 +603,13 @@ func TestReconcileComputeConfig_DropsTheCABundleWhenTheBusLeavesTLS(t *testing.T
 	r := newNovaTestReconciler(nova)
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(publishedComputeConfig(t, r.Client, nova).Data).To(HaveKey(caBundleKey))
 
-	nova.Spec.Messaging.TLS = nil
+	nova.Status.MessagingTLS = &commonv1.MessagingTLSStatus{}
 	_, err = r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 	g.Expect(err).NotTo(HaveOccurred())
 
 	secret := publishedComputeConfig(t, r.Client, nova)
@@ -591,7 +630,7 @@ func TestApplyComputeContract_CarriesTheTrustBundle(t *testing.T) {
 	publish := func() (local, remote *corev1.Secret) {
 		_, values, err := r.reconcileSecrets(t.Context(), r.Client, nova)
 		g.Expect(err).NotTo(HaveOccurred())
-		_, err = r.reconcileComputeConfig(t.Context(), r.Client, nova, testComputeTransportURL, values)
+		_, err = r.reconcileComputeConfig(t.Context(), r.Client, nova, computeBus(), values)
 		g.Expect(err).NotTo(HaveOccurred())
 		return publishedComputeConfig(t, r.Client, nova), publishedRemoteComputeConfig(t, r.Client, nova)
 	}
@@ -620,7 +659,7 @@ func TestApplyComputeContract_KeepsTheEndpointCAOptions(t *testing.T) {
 	r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL),
 		endpointCASecret(map[string][]byte{"ca.crt": endpointCA}))
 	publish := func(values secretValues) map[string][]byte {
-		_, err := r.reconcileComputeConfig(t.Context(), r.Client, nova, testComputeTransportURL, values)
+		_, err := r.reconcileComputeConfig(t.Context(), r.Client, nova, computeBus(), values)
 		g.Expect(err).NotTo(HaveOccurred())
 		return publishedRemoteComputeConfig(t, r.Client, nova).Data
 	}
@@ -663,7 +702,7 @@ func TestReconcileComputeConfig_ReplacesStaleFragment(t *testing.T) {
 	r := newNovaTestReconciler(nova, stale)
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	secret := publishedComputeConfig(t, r.Client, nova)
@@ -684,7 +723,7 @@ func TestReconcileComputeConfig_SetsStatusRefAndCondition(t *testing.T) {
 	r := newNovaTestReconciler(nova)
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(nova.Status.ComputeConfigSecretRef).NotTo(BeNil())
@@ -707,7 +746,7 @@ func TestReconcileComputeConfig_ApplyFailureSetsErrorAndWraps(t *testing.T) {
 	r := failingApplyReconciler(boom, "Secret", computeConfigSecretName(nova), nova)
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err.Error()).To(HavePrefix("publishing the compute config Secret:"))
@@ -741,7 +780,7 @@ func TestReconcileComputeConfig_RefusesAnUnownedSecretOnATarget(t *testing.T) {
 	children := mctestutil.RemoteChildren(t, r.Client, novaFakeClientBuilder(foreign).Build())
 
 	_, err := r.reconcileComputeConfig(context.Background(), children, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(HavePrefix("publishing the compute config Secret:"))
@@ -880,7 +919,7 @@ func TestReconcileComputeConfig_PublishesTheRemoteContract(t *testing.T) {
 	r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL))
 
 	result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.IsZero()).To(BeTrue())
@@ -920,7 +959,7 @@ func TestReconcileComputeConfig_WaitsForTheRemoteTransportURL(t *testing.T) {
 		r := newNovaTestReconciler(nova)
 
 		result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(result.IsZero()).To(BeTrue(), "the wait does not halt the control-plane steps behind it")
@@ -941,7 +980,7 @@ func TestReconcileComputeConfig_WaitsForTheRemoteTransportURL(t *testing.T) {
 		r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL))
 
 		_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 		g.Expect(err).NotTo(HaveOccurred())
 		published := publishedRemoteComputeConfig(t, r.Client, nova)
 
@@ -953,7 +992,7 @@ func TestReconcileComputeConfig_WaitsForTheRemoteTransportURL(t *testing.T) {
 		g.Expect(r.Update(context.Background(), live)).To(Succeed())
 
 		result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(result.IsZero()).To(BeTrue())
@@ -975,7 +1014,7 @@ func TestReconcileComputeConfig_RejectsANonRabbitRemoteURL(t *testing.T) {
 	r := newNovaTestReconciler(nova, remoteTransportSecret(amqp))
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(HavePrefix("resolving the remote transport URL:"))
@@ -985,6 +1024,39 @@ func TestReconcileComputeConfig_RejectsANonRabbitRemoteURL(t *testing.T) {
 
 	cond := expectComputeConfigCondition(g, nova, metav1.ConditionFalse, conditionReasonComputeConfigError)
 	g.Expect(cond.Message).NotTo(ContainSubstring("u:p@"))
+}
+
+// TestReconcileComputeConfig_RejectsATLSOptionInTheRemoteURL covers a remote URL whose
+// query turns off the encryption the remote fragment asks for. The contract published
+// earlier stays, and a Nova whose bus is not encrypted keeps such a URL.
+func TestReconcileComputeConfig_RejectsATLSOptionInTheRemoteURL(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := context.Background()
+	nova := remoteComputeNova()
+	transport := remoteTransportSecret(testRemoteTransportURL)
+	r := newNovaTestReconciler(nova, transport)
+	_, err := r.reconcileComputeConfig(ctx, r.Client, nova, computeBus(), computeSecretValues())
+	g.Expect(err).NotTo(HaveOccurred())
+	published := publishedRemoteComputeConfig(t, r.Client, nova)
+
+	g.Expect(r.Get(ctx, client.ObjectKeyFromObject(transport), transport)).To(Succeed())
+	transport.Data[commonv1.DefaultTransportURLSecretKey] = []byte(testRemoteTransportURL + "?ssl=0")
+	g.Expect(r.Update(ctx, transport)).To(Succeed())
+
+	res, err := r.reconcileComputeConfig(ctx, r.Client, nova, computeBus(), computeSecretValues())
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(res.IsZero()).To(BeTrue(), "the refusal does not halt the control-plane steps behind it")
+	g.Expect(publishedRemoteComputeConfig(t, r.Client, nova).Data).To(Equal(published.Data))
+	cond := expectComputeConfigCondition(g, nova, metav1.ConditionFalse, messaging.ReasonTransportURLRejected)
+	g.Expect(cond.Message).To(HavePrefix("spec.remoteCompute.transportURLSecretRef: transport URL must not set ssl"))
+	g.Expect(cond.Message).NotTo(ContainSubstring(testRemoteTransportURL))
+
+	nova.Status.MessagingTLS = &commonv1.MessagingTLSStatus{}
+	_, err = r.reconcileComputeConfig(ctx, r.Client, nova, computeBus(), computeSecretValues())
+	g.Expect(err).NotTo(HaveOccurred())
+	expectComputeConfigCondition(g, nova, metav1.ConditionTrue, conditionReasonComputeConfigPublished)
+	g.Expect(string(publishedRemoteComputeConfig(t, r.Client, nova).Data[transportURLKey])).To(HaveSuffix("?ssl=0"))
 }
 
 // TestReconcileComputeConfig_RemoteApplyFailureSetsErrorAndWraps covers the
@@ -998,7 +1070,7 @@ func TestReconcileComputeConfig_RemoteApplyFailureSetsErrorAndWraps(t *testing.T
 		nova, remoteTransportSecret(testRemoteTransportURL))
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err.Error()).To(HavePrefix("publishing the remote compute config Secret:"))
@@ -1017,13 +1089,13 @@ func TestReconcileComputeConfig_ClearingRemoteComputeDeletesTheSecret(t *testing
 		r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL))
 
 		_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 		g.Expect(err).NotTo(HaveOccurred())
 		publishedRemoteComputeConfig(t, r.Client, nova)
 
 		nova.Spec.RemoteCompute = nil
 		_, err = r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(remoteComputeConfigAbsent(r.Client, nova)).To(BeTrue())
@@ -1043,14 +1115,14 @@ func TestReconcileComputeConfig_ClearingRemoteComputeDeletesTheSecret(t *testing
 		children := mctestutil.RemoteChildren(t, r.Client, target)
 
 		_, err := r.reconcileComputeConfig(context.Background(), children, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(publishedRemoteComputeConfig(t, target, nova).OwnerReferences).To(BeEmpty(),
 			"a target-cluster child is claimed by its labels")
 
 		nova.Spec.RemoteCompute = nil
 		_, err = r.reconcileComputeConfig(context.Background(), children, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(remoteComputeConfigAbsent(target, nova)).To(BeTrue(),
@@ -1069,7 +1141,7 @@ func TestReconcileComputeConfig_ClearingRemoteComputeDeletesTheSecret(t *testing
 		r := newNovaTestReconciler(nova, foreign)
 
 		_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 
 		g.Expect(err).NotTo(HaveOccurred())
 		live := &corev1.Secret{}
@@ -1085,12 +1157,12 @@ func TestReconcileComputeConfig_ClearingRemoteComputeDeletesTheSecret(t *testing
 			nova, remoteTransportSecret(testRemoteTransportURL))
 
 		_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 		g.Expect(err).NotTo(HaveOccurred())
 
 		nova.Spec.RemoteCompute = nil
 		_, err = r.reconcileComputeConfig(context.Background(), r.Client, nova,
-			testComputeTransportURL, computeSecretValues())
+			computeBus(), computeSecretValues())
 
 		g.Expect(err).To(MatchError(boom))
 		g.Expect(err.Error()).To(HavePrefix("deleting the remote compute config Secret:"))
@@ -1184,14 +1256,14 @@ func TestReconcileComputeConfig_PublishesTheEndpointCA(t *testing.T) {
 		endpointCASecret(map[string][]byte{"ca.crt": bundle}))
 
 	result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.IsZero()).To(BeTrue())
 	remote := publishedRemoteComputeConfig(t, r.Client, nova)
 	g.Expect(remote.Data).To(HaveLen(7))
 	g.Expect(remote.Data["endpoint-ca.crt"]).To(Equal(bundle))
-	g.Expect(string(remote.Data[caBundleKey])).To(Equal(computeSecretValues().messagingCA),
+	g.Expect(string(remote.Data[caBundleKey])).To(Equal("-----BEGIN CERTIFICATE-----"),
 		"ca.crt stays the broker's bundle")
 	g.Expect(string(remote.Data[computeConfigFragmentKey])).To(ContainSubstring("cafile = " + endpointCAPath))
 
@@ -1238,7 +1310,7 @@ func TestReconcileComputeConfig_WaitsForTheEndpointCA(t *testing.T) {
 	} {
 		expectWait := func(g Gomega, r *NovaReconciler, nova *novav1alpha1.Nova) {
 			result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-				testComputeTransportURL, computeSecretValues())
+				computeBus(), computeSecretValues())
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(result.IsZero()).To(BeTrue(), "the wait does not halt the control-plane steps behind it")
 			cond := expectComputeConfigCondition(g, nova, metav1.ConditionFalse, "WaitingForRemoteEndpointCA")
@@ -1267,7 +1339,7 @@ func TestReconcileComputeConfig_WaitsForTheEndpointCA(t *testing.T) {
 			nova := endpointCANova()
 			handed := endpointCASecret(map[string][]byte{"ca.crt": testCABundle(t)})
 			r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL), handed)
-			_, err := r.reconcileComputeConfig(ctx, r.Client, nova, testComputeTransportURL, computeSecretValues())
+			_, err := r.reconcileComputeConfig(ctx, r.Client, nova, computeBus(), computeSecretValues())
 			g.Expect(err).NotTo(HaveOccurred())
 			published := publishedRemoteComputeConfig(t, r.Client, nova)
 
@@ -1305,7 +1377,7 @@ func TestReconcileComputeConfig_EndpointCAReadFailure(t *testing.T) {
 	r := &NovaReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(20)}
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err.Error()).To(Equal("reading the remote endpoint CA bundle: the API server is unavailable"))
@@ -1330,7 +1402,7 @@ func TestReconcileComputeConfig_EndpointCAKey(t *testing.T) {
 			r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL), endpointCASecret(data))
 
 			_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-				testComputeTransportURL, computeSecretValues())
+				computeBus(), computeSecretValues())
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(publishedRemoteComputeConfig(t, r.Client, nova).Data["endpoint-ca.crt"]).
@@ -1347,13 +1419,13 @@ func TestReconcileComputeConfig_ClearingTheEndpointCA(t *testing.T) {
 	r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL),
 		endpointCASecret(map[string][]byte{"ca.crt": testCABundle(t)}))
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(publishedRemoteComputeConfig(t, r.Client, nova).Data).To(HaveLen(7))
 
 	nova.Spec.RemoteCompute.EndpointCABundleSecretRef = nil
 	_, err = r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	remote := publishedRemoteComputeConfig(t, r.Client, nova)
@@ -1375,13 +1447,13 @@ func TestReconcileComputeConfig_ControlCharInRemoteKeystoneEndpointKeepsThePubli
 	r := newNovaTestReconciler(nova, remoteTransportSecret(testRemoteTransportURL))
 
 	_, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 	g.Expect(err).NotTo(HaveOccurred())
 	published := publishedRemoteComputeConfig(t, r.Client, nova)
 
 	nova.Spec.RemoteCompute.KeystoneEndpoint = "https://k\n[workarounds]\ndisable_rootwrap = true"
 	result, err := r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.IsZero()).To(BeTrue())
@@ -1408,7 +1480,7 @@ func TestReconcileComputeConfig_NoMemcachedServersForAManagedList(t *testing.T) 
 		"memcached_servers = memcached-0.memcached.openstack.svc:11211,memcached-1.memcached.openstack.svc:11211\n"))
 
 	_, err = r.reconcileComputeConfig(context.Background(), r.Client, nova,
-		testComputeTransportURL, computeSecretValues())
+		computeBus(), computeSecretValues())
 	g.Expect(err).NotTo(HaveOccurred())
 	fragment := string(publishedComputeConfig(t, r.Client, nova).Data[computeConfigFragmentKey])
 	g.Expect(fragment).NotTo(ContainSubstring("memcache"))

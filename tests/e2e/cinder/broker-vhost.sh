@@ -18,7 +18,7 @@
 #
 # The managed mode of spec.messaging (messaging.clusterRef) is not an option
 # here: it always lands on the default vhost, because BuildTransportURL renders
-# the path as "/" (internal/common/messaging/messaging.go:96-105). The suites
+# the path as "/" (internal/common/messaging/messaging.go:107-122). The suites
 # therefore use the brownfield mode (messaging.secretRef) against the Secret
 # this helper writes.
 #

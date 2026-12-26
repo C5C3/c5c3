@@ -26,6 +26,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
@@ -244,7 +245,7 @@ func TestHostDiscoveryJob(t *testing.T) {
 		nova := novaWithMessagingTLS()
 		pod := hostDiscoveryJob(nova, testNovaConfigMap, nova.Spec.Image.Reference()).Spec.Template.Spec
 
-		caVol, caMount := rabbitmqCAVolumeAndMount(nova)
+		caVol, caMount := messaging.CAVolumeAndMount(rabbitmqCAVolumeName, rabbitmqCAMountPath, nova.Status.MessagingTLS)
 		g.Expect(pod.Volumes).To(ContainElement(caVol))
 		g.Expect(pod.Containers[0].VolumeMounts).To(ContainElement(caMount))
 		g.Expect(pod).To(Equal(archivePod(nova)))

@@ -259,6 +259,13 @@ func TestReconcileConfig_MessagingTLSRendersSSL(t *testing.T) {
 
 	g.Expect(rabbit).To(ContainSubstring("ssl = true\n"))
 	g.Expect(rabbit).To(ContainSubstring("ssl_ca_file = /etc/rabbitmq-ca/ca.crt\n"))
+	g.Expect(rabbit).To(ContainSubstring("ssl_enforce_hostname_verification = true\n"))
+
+	// oslo.messaging verifies the host name by default from 2026.2 on.
+	next := novaWithMessagingTLS()
+	next.Spec.OpenStackRelease = "2026.2"
+	g.Expect(sectionOf(t, renderNovaConf(t, next), "oslo_messaging_rabbit")).
+		NotTo(ContainSubstring("ssl_enforce_hostname_verification"))
 
 	g.Expect(sectionOf(t, renderNovaConf(t, validNova()), "oslo_messaging_rabbit")).
 		NotTo(ContainSubstring("ssl"))
@@ -1101,4 +1108,42 @@ func TestReconcileConfig_CacheServers(t *testing.T) {
 		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		g.Expect(cond.Reason).To(Equal(conditionReasonConfigError))
 	})
+}
+
+// TestReconcileConfig_CarriedTLSKeyIsNotRendered covers a CR stored with the three TLS
+// keys of the message bus in extraConfig. The file follows status.messagingTLS, and
+// ExtraConfigHealthy still names the overrides.
+func TestReconcileConfig_CarriedTLSKeyIsNotRendered(t *testing.T) {
+	carried := map[string]map[string]string{"oslo_messaging_rabbit": {
+		"ssl": "carried", "ssl_ca_file": "carried", "ssl_enforce_hostname_verification": "carried",
+		"heartbeat_rate": "3",
+	}}
+	for _, tc := range []struct {
+		name string
+		nova *novav1alpha1.Nova
+		want []string
+	}{
+		{name: "an encrypted connection", nova: novaWithMessagingTLS(), want: []string{
+			"ssl = true\n", "ssl_ca_file = /etc/rabbitmq-ca/ca.crt\n", "ssl_enforce_hostname_verification = true\n",
+		}},
+		{name: "a clear-text connection", nova: validNova()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			tc.nova.Spec.ExtraConfig = carried
+
+			section := sectionOf(t, renderNovaConf(t, tc.nova), "oslo_messaging_rabbit")
+
+			g.Expect(section).To(ContainSubstring("heartbeat_rate = 3\n"))
+			g.Expect(section).NotTo(ContainSubstring("carried"))
+			g.Expect(strings.Count(section, "ssl")).To(Equal(len(tc.want)))
+			for _, line := range tc.want {
+				g.Expect(section).To(ContainSubstring(line))
+			}
+			cond := novaCondition(tc.nova, config.ConditionTypeExtraConfigHealthy)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			g.Expect(cond.Message).To(ContainSubstring("ssl_enforce_hostname_verification"))
+		})
+	}
 }

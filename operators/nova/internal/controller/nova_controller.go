@@ -54,8 +54,8 @@ import (
 
 // subConditionTypes lists the condition types set by the individual Nova
 // sub-reconcilers. The aggregate Ready condition is True only when all of these
-// are True. Every parallel-group member (HPA, NetworkPolicy and the three
-// HTTPRoutes) always sets its condition, configured-ready, NotRequired, or
+// are True. NetworkPolicy and every parallel-group member (HPA and the three
+// HTTPRoutes) always set their condition, configured-ready, NotRequired, or
 // waiting, so a gateway-less or autoscaling-less cluster still resolves the
 // aggregate (the NotRequired paths report True), exactly as the sibling
 // operators aggregate their optional conditions.
@@ -275,7 +275,7 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/nova/internal/controller/reconcile_config.go:314 (pruneConfigHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
-// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:338 (ReconcileTransportURLSecret) to update secrets.
+// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:428 (ensureDerivedSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // Required to read the termination message a finished migration Job left on its
@@ -308,7 +308,7 @@ var NovaRemoteChildKinds = []schema.GroupVersionKind{
 // RabbitmqCluster instead of read from a Secret, so the operator reads the
 // cluster. It reads it as an unstructured object, which the manager client
 // fetches uncached, so get suffices.
-// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:382 (resolveManaged) to get rabbitmqclusters.
+// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:440 (getRabbitmqCluster) to get rabbitmqclusters.
 // +kubebuilder:rbac:groups=rabbitmq.com,resources=rabbitmqclusters,verbs=get
 // The database, service-user, metadata and messaging credential Secrets are
 // ESO-managed; the operator only reads the ExternalSecrets to attribute a
@@ -408,7 +408,7 @@ func (r *NovaReconciler) reconcileService(ctx context.Context, children client.C
 	}
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(nova))
-	return result, err
+	return commonreconcile.ShortestRequeue(result, state.messagingPoll), err
 }
 
 // forget drops what the operator keeps in memory for a Nova that is gone: its
@@ -430,25 +430,24 @@ func (r *NovaReconciler) forget(req ctrl.Request) {
 type pipelineState struct {
 	// serviceUserDigest is the SHA-256 of the service-user password and
 	// metadataSecretDigest the one of the metadata shared secret; apiDSNDigest and
-	// cellDSNDigest are the digests of the two assembled DSNs and transportDigest
-	// the one of the transport URL. errorTracking is the one of the DSN of
-	// spec.errorTracking, empty without the block. The workload steps stamp them
-	// into pod-template annotations so a rotated credential rolls the pods.
+	// cellDSNDigest are the digests of the two assembled DSNs. errorTracking is the
+	// one of the DSN of spec.errorTracking, empty without the block. The workload
+	// steps stamp them into pod-template annotations so a rotated credential rolls
+	// the pods.
 	serviceUserDigest    string
 	metadataSecretDigest string
 	apiDSNDigest         string
 	cellDSNDigest        string
-	transportDigest      string
 	errorTracking        string
-	// transportURL is the assembled rabbit:// URL. The compute-config step writes
-	// it into the contract Secret a compute cluster reads its bus from.
-	transportURL string
-	// egressPort is the broker's TCP port the networkpolicy member opens and the
-	// RPC workloads probe their bus on.
-	egressPort int32
+	// bus is the message bus the TransportURLSecret step resolved.
+	bus messageBus
+	// messagingPoll is the recheck of a managed bus. The step that resolves the bus
+	// cannot return it, because a non-zero result stops the pipeline.
+	messagingPoll ctrl.Result
 	// values are the credential values and the trust bundle the Secrets step read.
-	// The compute-config step writes the metadata shared secret, the broker CA and
-	// the bundle into the contract, and the workload steps mount the bundle.
+	// The compute-config step writes the service-user password, the metadata shared
+	// secret and the bundle into the contract, and the workload steps mount the
+	// bundle.
 	values secretValues
 	// art names the rendered config ConfigMap and its data keys.
 	art configArtifacts
@@ -475,7 +474,7 @@ func (s *pipelineState) digests() workloadDigests {
 		apiDSN:         s.apiDSNDigest,
 		cellDSN:        s.cellDSNDigest,
 		authToken:      s.serviceUserDigest,
-		transport:      s.transportDigest,
+		transport:      s.bus.digest,
 		metadataSecret: s.metadataSecretDigest,
 		errorTracking:  s.errorTracking,
 		trust:          s.values.trustBundle,
@@ -537,11 +536,13 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 			return res, err
 		}},
 		// reconcileTransportURLSecret materialises the rabbit:// URL into the
-		// derived <nova.Name>-transport-url Secret. It also reports the broker port
-		// the networkpolicy member opens as an egress peer and the RPC workloads
-		// probe their bus on.
+		// derived <nova.Name>-transport-url Secret and the TLS of the bus into
+		// status.messagingTLS, before the first step that renders from that status. It
+		// also reports the broker port the NetworkPolicy step opens as an egress peer
+		// and the RPC workloads probe their bus on, and the CA bundle of the contract.
 		{Name: "TransportURLSecret", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
-			res, state.transportURL, state.transportDigest, state.egressPort, err = r.reconcileTransportURLSecret(ctx, children, nova)
+			res, state.bus, err = r.reconcileTransportURLSecret(ctx, children, nova)
+			state.messagingPoll = ctrl.Result{RequeueAfter: state.bus.recheck}
 			return res, err
 		}},
 		// reconcileConfig renders nova.conf and the four role overlays into an
@@ -555,7 +556,7 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 		// the shared config fragment, the transport URL, the metadata shared secret,
 		// the broker CA and the trust bundle.
 		{Name: "ComputeConfig", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileComputeConfig(ctx, children, nova, state.transportURL, state.values)
+			return r.reconcileComputeConfig(ctx, children, nova, state.bus, state.values)
 		}},
 		// reconcileDatabase provisions the nova_api schema, the cell schema and
 		// cell0, gates the requested OpenStack release against the installed one,
@@ -563,14 +564,23 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 		{Name: "Database", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDatabase(ctx, children, nova, state.art.configMapName)
 		}},
+		// reconcileNetworkPolicy opens the broker port before the first pod that
+		// dials it starts. During a release upgrade the workload steps below hold the
+		// pass until their rollout has converged, so a policy behind them would keep
+		// the port of a bus that moved to TLS closed for the pods they wait for. It
+		// runs after Database, because the pods of the former port serve until then,
+		// and in the RollingUpdate phase it keeps their port open (busEgressPorts).
+		{Name: "NetworkPolicy", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileNetworkPolicy(ctx, children, nova, state.bus.egressPort)
+		}},
 		// reconcileConductor projects the nova-conductor Deployment. It runs after
 		// Database so the process only starts once the schemas it writes exist.
 		{Name: "Conductor", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileConductor(ctx, children, nova, state.art, state.digests(), state.egressPort)
+			return r.reconcileConductor(ctx, children, nova, state.art, state.digests(), state.bus.egressPort)
 		}},
 		// reconcileScheduler projects the nova-scheduler Deployment.
 		{Name: "Scheduler", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileScheduler(ctx, children, nova, state.art, state.digests(), state.egressPort)
+			return r.reconcileScheduler(ctx, children, nova, state.art, state.digests(), state.bus.egressPort)
 		}},
 		// reconcileMetadata projects the nova-metadata-api Deployment and its
 		// Service, which the Neutron metadata agent proxies to.
@@ -597,25 +607,23 @@ func (r *NovaReconciler) pipelineSteps(children client.Client, nova *novav1alpha
 			return r.reconcileDBArchive(ctx, children, nova, state.art)
 		}},
 		// Once the workload outputs are in place, the three routes, the health
-		// check, the HPA and the network policy have no inter-dependency and run
-		// concurrently. Each member sets exactly one condition type; the group
-		// self-instruments its members, so this step carries no sub_reconciler name.
+		// check, the HPA and the VPA have no inter-dependency and run concurrently.
+		// Each member sets exactly one condition type; the group self-instruments its
+		// members, so this step carries no sub_reconciler name.
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileParallelGroup(ctx, nova, r.parallelSteps(children, state))
+			return r.reconcileParallelGroup(ctx, nova, r.parallelSteps(children))
 		}},
 	}
 }
 
 // parallelSteps returns the members of the post-deployment parallel group. Each
 // member sets exactly one condition type and receives its own copy of the CR, so
-// none of them reads a value another one produces. state carries the outputs the
-// earlier steps produced in the same pass.
+// none of them reads a value another one produces.
 //
 // It is a method rather than a literal inside pipelineSteps so the drift guard
 // can enumerate the member names and their condition types without running a
 // reconcile.
 func (r *NovaReconciler) parallelSteps(children client.Client,
-	state *pipelineState,
 ) []commonreconcile.ParallelStep[*novav1alpha1.Nova] {
 	return []commonreconcile.ParallelStep[*novav1alpha1.Nova]{
 		{
@@ -658,13 +666,6 @@ func (r *NovaReconciler) parallelSteps(children client.Client,
 			ConditionType: "VPAReady",
 			Fn: func(ctx context.Context, n *novav1alpha1.Nova) (ctrl.Result, error) {
 				return r.reconcileVPA(ctx, children, n)
-			},
-		},
-		{
-			Name:          "NetworkPolicy",
-			ConditionType: conditionTypeNetworkPolicyReady,
-			Fn: func(ctx context.Context, n *novav1alpha1.Nova) (ctrl.Result, error) {
-				return r.reconcileNetworkPolicy(ctx, children, n, state.egressPort)
 			},
 		},
 	}

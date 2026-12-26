@@ -602,11 +602,11 @@ FIXTURES: tuple[Fixture, ...] = (
     Fixture(
         filename="28-remotecompute-without-messaging-tls.yaml",
         comment=(
-            "spec.remoteCompute on a plaintext bus violates the remote-compute CEL rule\n"
-            "on NovaSpec (!has(self.remoteCompute) || has(self.messaging.tls)): a\n"
-            "compute on another cluster verifies the broker against the messaging CA\n"
-            "bundle, and a plaintext bus carries none. The webhook mirrors it with a\n"
-            "Required error on spec.messaging.tls, but the schema answers first."
+            "spec.remoteCompute without spec.messaging.tls violates the remote-compute\n"
+            "CEL rule on NovaSpec, which asks for a caBundleSecretRef and a mode other\n"
+            "than disabled: a compute on another cluster verifies the broker against\n"
+            "that bundle. The webhook mirrors it with a Required error on\n"
+            "spec.messaging.tls, but the schema answers first."
         ),
         extra=(
             "  remoteCompute:\n"

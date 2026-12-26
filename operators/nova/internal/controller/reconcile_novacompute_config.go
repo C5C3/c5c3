@@ -26,6 +26,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -161,6 +162,9 @@ func (r *NovaComputeReconciler) reconcileNovaComputeConfig(ctx context.Context, 
 	}
 
 	merged := config.MergeDefaults(cr.Spec.ExtraConfig, novaComputePoolDefaults(cr))
+	// The pool file is loaded after the contract fragment, so a TLS key of the message
+	// bus in it would replace what the contract says about the broker.
+	messaging.OwnRabbitTLSKeys(merged, nil)
 	baseName := cr.Name + "-config"
 	configMapName, err := config.CreateImmutableConfigMap(ctx, children, r.Scheme, cr, baseName, cr.Namespace,
 		map[string]string{poolConfigFile: config.RenderINI(merged)})
