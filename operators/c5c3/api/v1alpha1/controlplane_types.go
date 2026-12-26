@@ -275,6 +275,20 @@ const (
 	DatabaseClearTextPolicyRefuse DatabaseClearTextPolicy = "Refuse"
 )
 
+// MessagingClearTextPolicy decides when an existing managed RabbitmqCluster
+// starts to refuse clear-text connections.
+// +kubebuilder:validation:Enum=WaitForOrders;Refuse
+type MessagingClearTextPolicy string
+
+const (
+	// MessagingClearTextPolicyWaitForOrders keeps accepting clear text while a
+	// RabbitMQVhost order of the ControlPlane exists on the RabbitmqCluster.
+	MessagingClearTextPolicyWaitForOrders MessagingClearTextPolicy = "WaitForOrders"
+	// MessagingClearTextPolicyRefuse refuses clear text with orders on the
+	// RabbitmqCluster, once the services connect with TLS.
+	MessagingClearTextPolicyRefuse MessagingClearTextPolicy = "Refuse"
+)
+
 // InfrastructureSpec declares the shared backing services for the control
 // plane. The three service fields reuse the canonical commonv1 shapes so the
 // ControlPlane and the per-service CRs validate the database, cache, and
@@ -329,6 +343,19 @@ type InfrastructureSpec struct {
 	// +kubebuilder:default=WaitForOrders
 	DatabaseClearText DatabaseClearTextPolicy `json:"databaseClearText,omitempty"`
 
+	// MessagingClearText decides when a managed RabbitmqCluster that an earlier
+	// version of the operator created starts to refuse clear-text connections.
+	// The operator first gives the bus a certificate of the ControlPlane's CA,
+	// then waits until every service connects with TLS. WaitForOrders also waits
+	// until no RabbitMQVhost order is left on the bus, because the operator cannot
+	// tell whether the consumers of an order use TLS. Set Refuse once they do. The
+	// port an order delivers then moves to the TLS listener. A bus created by this
+	// version refuses clear text from the start, whatever the value. The switch
+	// that turns encryption off is tls.mode disabled on the messaging block.
+	// +optional
+	// +kubebuilder:default=WaitForOrders
+	MessagingClearText MessagingClearTextPolicy `json:"messagingClearText,omitempty"`
+
 	// PublishedDatabaseEndpoint is the host:port a consumer on another cluster
 	// than the MariaDB's reaches the shared database at. The operator publishes
 	// nothing itself: the platform operator exposes the port by their own means
@@ -342,18 +369,32 @@ type InfrastructureSpec struct {
 	// +kubebuilder:validation:MaxLength=262
 	// +kubebuilder:validation:Pattern=`^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\]):([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$`
 	PublishedDatabaseEndpoint string `json:"publishedDatabaseEndpoint,omitempty"`
-	// PublishedMessagingEndpoint is the AMQP address, host:port, a consumer on
-	// another cluster than the broker's reaches the managed bus at. The
-	// broker's Service resolves only on the management cluster, so a
+	// PublishedMessagingEndpoint is the clear-text AMQP address, host:port, a
+	// consumer on another cluster than the broker's reaches the managed bus at.
+	// The broker's Service resolves only on the management cluster, so a
 	// RabbitMQVhost order on a target cluster is delivered this address
-	// instead; without it such an order reports MessagingNotPublished. The
-	// operator publishes nothing itself: the platform operator exposes the
+	// instead while the bus accepts clear text. Without it and without
+	// publishedMessagingTLSEndpoint such an order reports MessagingNotPublished.
+	// The operator publishes nothing itself: the platform operator exposes the
 	// broker port by their own means and records the address here.
 	// RabbitMQVhost orders alone read it. An IPv6 host is written in brackets.
 	// +optional
 	// +kubebuilder:validation:MaxLength=262
 	// +kubebuilder:validation:Pattern=`^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`
 	PublishedMessagingEndpoint string `json:"publishedMessagingEndpoint,omitempty"`
+	// PublishedMessagingTLSEndpoint is the address, host:port, at which a
+	// consumer on another cluster than the broker's reaches the TLS listener of
+	// the managed bus. It is a field of its own because the broker listens on two
+	// ports, and an order needs both addresses while the bus accepts both. The
+	// operator requests the server certificate of a bus it owns with this host as
+	// a subject alternative name. RabbitMQVhost orders on a target cluster
+	// receive the address as tls_host and tls_port; on a bus that refuses clear
+	// text such an order reports MessagingNotPublished without it. An IPv6 host is
+	// written in brackets.
+	// +optional
+	// +kubebuilder:validation:MaxLength=262
+	// +kubebuilder:validation:Pattern=`^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`
+	PublishedMessagingTLSEndpoint string `json:"publishedMessagingTLSEndpoint,omitempty"`
 }
 
 // ServicesSpec declares the per-service configuration of the control plane.
@@ -3147,11 +3188,12 @@ type ServiceNovaSpec struct {
 // or who signed the certificates of the Gateway.
 //
 // The validating webhook admits the block only beside a brownfield bus with
-// tls (a managed RabbitmqCluster is provisioned without a TLS listener), an
-// https Keystone publication, and a publicEndpoint or gateway on Keystone,
-// Glance, Placement and Neutron, and on Cinder and Barbican when they are
-// declared. A public catalog row without either names the in-cluster Service,
-// which no compute cluster resolves.
+// tls whose mode is not disabled (a ControlPlane does not hand the address and
+// the CA of its managed RabbitmqCluster to a compute cluster), an https
+// Keystone publication, and a publicEndpoint or gateway on Keystone, Glance,
+// Placement and Neutron, and on Cinder and Barbican when they are declared. A
+// public catalog row without either names the in-cluster Service, which no
+// compute cluster resolves.
 type ServiceNovaRemoteComputeSpec struct {
 	// TransportURLSecretRef names a Secret in the ControlPlane's namespace on
 	// the management cluster. It holds the complete rabbit:// URL of the
@@ -3770,6 +3812,12 @@ type ControlPlaneStatus struct {
 	// +listMapKey=namespace
 	// +listMapKey=name
 	DatabaseTLS []DatabaseInstanceTLSStatus `json:"databaseTLS,omitempty"`
+
+	// MessagingTLS reports how far the managed RabbitmqCluster of the
+	// ControlPlane has come on the way to certificates of the ControlPlane's CA
+	// and to refusing clear text. It is nil without a managed bus.
+	// +optional
+	MessagingTLS *MessagingBusTLSStatus `json:"messagingTLS,omitempty"`
 }
 
 // DatabaseTLSPhase is the step a managed MariaDB is at on the way to
@@ -3842,6 +3890,65 @@ type DatabaseInstanceTLSStatus struct {
 	// later, when the services read the new trust bundle too.
 	// +optional
 	TrustedSince *metav1.Time `json:"trustedSince,omitempty"`
+}
+
+// MessagingTLSPhase is the step the managed RabbitmqCluster is at on the way to
+// certificates of the ControlPlane's CA and to refusing clear text.
+type MessagingTLSPhase string
+
+const (
+	// MessagingTLSPhaseTrustRollout makes the Messaging Topology Operator trust
+	// the ControlPlane's CA. The RabbitmqCluster stays as it is.
+	MessagingTLSPhaseTrustRollout MessagingTLSPhase = "TrustRollout"
+	// MessagingTLSPhaseCertificateRollout adds the TLS listeners to the
+	// RabbitmqCluster beside the clear-text ones.
+	MessagingTLSPhaseCertificateRollout MessagingTLSPhase = "CertificateRollout"
+	// MessagingTLSPhaseWaitingForServices waits until every service on the bus
+	// is Ready and connects with TLS.
+	MessagingTLSPhaseWaitingForServices MessagingTLSPhase = "WaitingForServices"
+	// MessagingTLSPhaseWaitingForOrderRelease waits until no RabbitMQVhost order
+	// is left on the bus or spec.infrastructure.messagingClearText is Refuse.
+	MessagingTLSPhaseWaitingForOrderRelease MessagingTLSPhase = "WaitingForOrderRelease"
+	// MessagingTLSPhaseEnforcementRollout closes the clear-text listeners.
+	MessagingTLSPhaseEnforcementRollout MessagingTLSPhase = "EnforcementRollout"
+	// MessagingTLSPhaseWaitingForRestartRelease waits until the annotation
+	// c5c3.io/allow-messaging-restart allows the operator to restart all nodes
+	// of the bus together. A bus of one node skips it.
+	MessagingTLSPhaseWaitingForRestartRelease MessagingTLSPhase = "WaitingForRestartRelease"
+	// MessagingTLSPhaseInterNodeRollout encrypts the traffic between the nodes
+	// of the bus, which restarts all of them together.
+	MessagingTLSPhaseInterNodeRollout MessagingTLSPhase = "InterNodeRollout"
+	// MessagingTLSPhaseEnforced reports a bus that serves certificates of the
+	// ControlPlane's CA, refuses clear text and encrypts the traffic between its
+	// nodes.
+	MessagingTLSPhaseEnforced MessagingTLSPhase = "Enforced"
+	// MessagingTLSPhaseClearTextRollout opens the clear-text listeners again
+	// because the messaging block says tls.mode disabled.
+	MessagingTLSPhaseClearTextRollout MessagingTLSPhase = "ClearTextRollout"
+	// MessagingTLSPhaseDisabled reports a bus that accepts clear text because
+	// the messaging block says tls.mode disabled.
+	MessagingTLSPhaseDisabled MessagingTLSPhase = "Disabled"
+	// MessagingTLSPhaseAdopted reports a RabbitmqCluster the ControlPlane uses
+	// and does not own. The operator never writes it.
+	MessagingTLSPhaseAdopted MessagingTLSPhase = "Adopted"
+)
+
+// MessagingBusTLSStatus reports the TLS state of the managed RabbitmqCluster.
+type MessagingBusTLSStatus struct {
+	// Namespace is the namespace of the RabbitmqCluster.
+	Namespace string `json:"namespace"`
+
+	// Name is the name of the RabbitmqCluster.
+	Name string `json:"name"`
+
+	// Phase is the step the bus is at: TrustRollout, CertificateRollout,
+	// WaitingForServices, WaitingForOrderRelease, EnforcementRollout,
+	// WaitingForRestartRelease, InterNodeRollout, Enforced, ClearTextRollout,
+	// Disabled or Adopted. Later versions may add phases.
+	Phase MessagingTLSPhase `json:"phase"`
+
+	// Since is the time the bus entered the phase.
+	Since metav1.Time `json:"since"`
 }
 
 // CertificateAuthorityStatus reports the certificate authority of a ControlPlane.

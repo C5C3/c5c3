@@ -1239,9 +1239,9 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseTLS(t *testing.T) {
 	}
 }
 
-// TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText pins the enum of
-// spec.infrastructure.databaseClearText, its schema default, and the keys of
-// status.databaseTLS.
+// TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText pins the enums of
+// spec.infrastructure.databaseClearText and messagingClearText, their schema
+// defaults, and the keys of status.databaseTLS.
 func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 	c, ctx, _ := setupEnvTestNoWebhook(t)
@@ -1264,6 +1264,28 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDatabaseClearText(t *testing.T) {
 			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
 			if tc.wantSub == "" {
 				g.Expect(cp.Spec.Infrastructure.DatabaseClearText).To(Equal(tc.want))
+			}
+		})
+	}
+
+	// The twin of the field for the message bus.
+	for _, tc := range []struct {
+		name    string
+		value   MessagingClearTextPolicy
+		want    MessagingClearTextPolicy
+		wantSub string // empty: the object must be admitted
+	}{
+		{name: "messaging absent", want: MessagingClearTextPolicyWaitForOrders},
+		{name: "messaging refuse", value: MessagingClearTextPolicyRefuse, want: MessagingClearTextPolicyRefuse},
+		{name: "messaging unknown", value: "Never", wantSub: "spec.infrastructure.messagingClearText: Unsupported value"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := stamp(managedControlPlane(), "cp", newNamespace(t, ctx, c, "celonly-buscleartext-"))
+			cp.Spec.Infrastructure.MessagingClearText = tc.value
+			expectAdmission(t, c.Create(ctx, cp), tc.wantSub)
+			if tc.wantSub == "" {
+				g.Expect(cp.Spec.Infrastructure.MessagingClearText).To(Equal(tc.want))
 			}
 		})
 	}
@@ -1619,7 +1641,8 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDefaultedBlocks(t *testing.T) {
 				infra := nested(g, spec, "infrastructure")
 				g.Expect(infra).To(HaveKey("messaging"))
 				g.Expect(infra).To(HaveKeyWithValue("databaseClearText", "WaitForOrders"))
-				g.Expect(infra).To(HaveLen(2))
+				g.Expect(infra).To(HaveKeyWithValue("messagingClearText", "WaitForOrders"))
+				g.Expect(infra).To(HaveLen(3))
 			},
 		},
 		{
@@ -1627,7 +1650,10 @@ func TestIntegration_CRD_CELOnly_ControlPlaneDefaultedBlocks(t *testing.T) {
 			field: "infrastructure",
 			value: map[string]any{},
 			check: func(g Gomega, spec map[string]any) {
-				g.Expect(nested(g, spec, "infrastructure")).To(Equal(map[string]any{"databaseClearText": "WaitForOrders"}))
+				g.Expect(nested(g, spec, "infrastructure")).To(Equal(map[string]any{
+					"databaseClearText":  "WaitForOrders",
+					"messagingClearText": "WaitForOrders",
+				}))
 			},
 		},
 		{
@@ -2681,17 +2707,22 @@ func TestIntegration_CRD_CELOnly_RabbitMQVhost(t *testing.T) {
 		if tc.wantErrSub != "" {
 			verb = "rejects"
 		}
-		t.Run(fmt.Sprintf("the ControlPlane %s publishedMessagingEndpoint %q", verb, tc.endpoint), func(t *testing.T) {
-			g := NewGomegaWithT(t)
-			// One namespace per case: a ControlPlane is unique per namespace.
-			cp := stamp(validControlPlane(), fmt.Sprintf("cp-endpoint-%d", i), newNamespace(t, ctx, c, "test-cp-endpoint-"))
-			cp.Spec.Infrastructure.PublishedMessagingEndpoint = tc.endpoint
+		for fieldName, set := range map[string]func(*InfrastructureSpec, string){
+			"publishedMessagingEndpoint":    func(i *InfrastructureSpec, v string) { i.PublishedMessagingEndpoint = v },
+			"publishedMessagingTLSEndpoint": func(i *InfrastructureSpec, v string) { i.PublishedMessagingTLSEndpoint = v },
+		} {
+			t.Run(fmt.Sprintf("the ControlPlane %s %s %q", verb, fieldName, tc.endpoint), func(t *testing.T) {
+				g := NewGomegaWithT(t)
+				// One namespace per case: a ControlPlane is unique per namespace.
+				cp := stamp(validControlPlane(), fmt.Sprintf("cp-endpoint-%d", i), newNamespace(t, ctx, c, "test-cp-endpoint-"))
+				set(cp.Spec.Infrastructure, tc.endpoint)
 
-			err := c.Create(ctx, cp)
-			expectAdmission(t, err, tc.wantErrSub)
-			if tc.wantErrSub != "" {
-				g.Expect(err.Error()).To(ContainSubstring("publishedMessagingEndpoint"))
-			}
-		})
+				err := c.Create(ctx, cp)
+				expectAdmission(t, err, tc.wantErrSub)
+				if tc.wantErrSub != "" {
+					g.Expect(err.Error()).To(ContainSubstring(fieldName))
+				}
+			})
+		}
 	}
 }

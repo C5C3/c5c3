@@ -2698,10 +2698,10 @@ FIXTURES: tuple[Fixture, ...] = (
         filename="114-nova-remotecompute-managed-bus.yaml",
         comment=(
             "services.nova.remoteCompute beside a managed bus is forbidden (webhook-only). A\n"
-            "managed RabbitmqCluster is provisioned without a TLS listener, and a compute\n"
-            "cluster reaches the bus across a cluster boundary. Keystone and the three\n"
-            "siblings are published over https, so the managed bus is the ONLY violation\n"
-            "and the step anchors on `requires a brownfield bus with tls`."
+            "ControlPlane does not hand the address and the CA of its managed RabbitmqCluster\n"
+            "to a compute cluster. Keystone and the three siblings are published over https,\n"
+            "so the managed bus is the ONLY violation and the step anchors on `requires a\n"
+            "brownfield bus with tls`."
         ),
         name="cp-nova-remote-managed-bus",
         keystone=REMOTE_COMPUTE_KEYSTONE,

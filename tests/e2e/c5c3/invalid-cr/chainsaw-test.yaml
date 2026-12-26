@@ -861,8 +861,8 @@ spec:
             ($error != null): true
             (contains($error, 'services.nova.metadataGateway.hostname')): true
             (contains($error, 'on the same Gateway listener')): true
-    # services.nova.remoteCompute beside a managed bus is forbidden (webhook-only):
-    # a managed RabbitmqCluster has no TLS listener for a compute cluster to reach.
+    # services.nova.remoteCompute beside a managed bus is forbidden (webhook-only): a
+    # ControlPlane does not hand the address and the CA of that bus to a compute cluster.
     - apply:
         file: 114-nova-remotecompute-managed-bus.yaml
         expect:

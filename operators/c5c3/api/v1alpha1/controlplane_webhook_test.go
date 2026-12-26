@@ -929,6 +929,49 @@ func TestControlPlane_DatabaseClearText(t *testing.T) {
 	})
 }
 
+// TestControlPlane_MessagingClearText is TestControlPlane_DatabaseClearText for
+// spec.infrastructure.messagingClearText.
+func TestControlPlane_MessagingClearText(t *testing.T) {
+	w := &ControlPlaneWebhook{}
+
+	t.Run("an absent value becomes WaitForOrders", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := &ControlPlane{Spec: ControlPlaneSpec{OpenStackRelease: "2026.1"}}
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.MessagingClearText).To(Equal(MessagingClearTextPolicyWaitForOrders))
+
+		external := adoptingExternalControlPlane(t)
+		g.Expect(external.Spec.Infrastructure.MessagingClearText).To(Equal(MessagingClearTextPolicyWaitForOrders))
+	})
+
+	t.Run("an explicit value stays", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedControlPlane()
+		cp.Spec.Infrastructure.MessagingClearText = MessagingClearTextPolicyRefuse
+		g.Expect(w.Default(context.Background(), cp)).To(Succeed())
+		g.Expect(cp.Spec.Infrastructure.MessagingClearText).To(Equal(MessagingClearTextPolicyRefuse))
+	})
+
+	for _, value := range []MessagingClearTextPolicy{"", MessagingClearTextPolicyWaitForOrders, MessagingClearTextPolicyRefuse} {
+		t.Run(fmt.Sprintf("%q is admitted", value), func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			cp := managedControlPlane()
+			cp.Spec.Infrastructure.MessagingClearText = value
+			_, err := w.ValidateCreate(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
+
+	t.Run("another value is rejected", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := managedControlPlane()
+		cp.Spec.Infrastructure.MessagingClearText = "Never"
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(MatchError(ContainSubstring(
+			`spec.infrastructure.messagingClearText: Unsupported value: "Never"`)))
+	})
+}
+
 func TestValidateCreate_RejectsCacheBothSet(t *testing.T) {
 	g := NewGomegaWithT(t)
 	w := &ControlPlaneWebhook{}
@@ -8434,28 +8477,35 @@ func TestValidateCreate_RejectsMessagingEmptyNames(t *testing.T) {
 	}
 }
 
-// TestValidateCreate_RejectsMessagingTLSInManagedMode pins that client trust is a
-// brownfield-only leaf. ensureRabbitMQ projects spec.replicas and nothing else,
-// so a managed broker comes up on the RabbitMQ Cluster Operator's default,
-// plaintext listener: a tls block beside a clusterRef would ask for an encrypted
-// connection nothing provisions, and the mismatch would only surface when the
-// first consumer rendered ssl = true against a broker that never had a listener
-// for it.
-func TestValidateCreate_RejectsMessagingTLSInManagedMode(t *testing.T) {
-	g := NewGomegaWithT(t)
-	w := &ControlPlaneWebhook{}
-	cp := validControlPlane()
-	cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
-		ClusterRef: &corev1.LocalObjectReference{Name: DefaultMessagingClusterRefName},
-		TLS: &commonv1.MessagingTLSSpec{
+// TestValidateCreate_AcceptsMessagingTLSInManagedMode pins what the tls block
+// of a managed bus may hold: the operator derives the encryption from the
+// RabbitmqCluster, so the block turns it off, names another bundle, or says what
+// is the default.
+func TestValidateCreate_AcceptsMessagingTLSInManagedMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		tls  *commonv1.MessagingTLSSpec
+	}{
+		{name: "an empty block", tls: &commonv1.MessagingTLSSpec{}},
+		{name: "mode disabled", tls: &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled}},
+		{name: "mode verify-full", tls: &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeVerifyFull}},
+		{name: "a named bundle", tls: &commonv1.MessagingTLSSpec{
 			CABundleSecretRef: &commonv1.SecretRefSpec{Name: "rabbitmq-ca", Key: DefaultCABundleSecretKey},
-		},
-	}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			w := &ControlPlaneWebhook{}
+			cp := validControlPlane()
+			cp.Spec.Infrastructure.Messaging = &commonv1.MessagingSpec{
+				ClusterRef: &corev1.LocalObjectReference{Name: DefaultMessagingClusterRefName},
+				TLS:        tc.tls,
+			}
 
-	_, err := w.ValidateCreate(context.Background(), cp)
-	g.Expect(err).To(HaveOccurred())
-	g.Expect(err.Error()).To(ContainSubstring("spec.infrastructure.messaging.tls"))
-	g.Expect(err.Error()).To(ContainSubstring("tls is supported in brownfield mode only"))
+			_, err := w.ValidateCreate(context.Background(), cp)
+			g.Expect(err).NotTo(HaveOccurred())
+		})
+	}
 }
 
 // TestValidateCreate_AcceptsMessagingTLSInBrownfield is the acceptance twin: the
@@ -8602,9 +8652,18 @@ func TestValidateUpdate_AcceptsMessagingMutableLeaves(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 	})
 
-	// Client trust is a brownfield-only leaf: a managed broker is provisioned
-	// without a TLS listener, so tls beside a clusterRef is rejected outright (see
-	// TestValidateCreate_RejectsMessagingTLSInManagedMode).
+	t.Run("turning the encryption of a managed bus off", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		oldCP := managedControlPlane()
+		oldCP.Spec.Infrastructure.Messaging = managedMessaging()
+		newCP := managedControlPlane()
+		newCP.Spec.Infrastructure.Messaging = managedMessaging()
+		newCP.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled}
+
+		_, err := w.ValidateUpdate(context.Background(), oldCP, newCP)
+		g.Expect(err).NotTo(HaveOccurred())
+	})
+
 	t.Run("adding client trust to a brownfield bus", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		brownfield := func() *commonv1.MessagingSpec {
@@ -11698,10 +11757,10 @@ func TestDefault_NovaRemoteComputeTransportKey(t *testing.T) {
 	g.Expect(bare.Spec.Services.Nova.RemoteCompute).To(BeNil())
 }
 
-// TestValidateCreate_NovaRemoteCompute_BusRules pins the two bus rules. A
-// managed RabbitmqCluster is provisioned without a TLS listener, and a
-// brownfield bus without tls gives the remote compute no CA bundle to verify
-// the broker against.
+// TestValidateCreate_NovaRemoteCompute_BusRules pins the bus rules. A
+// ControlPlane does not hand a managed RabbitmqCluster to a compute cluster, and
+// a brownfield bus without tls, or with tls.mode disabled, gives the remote
+// compute no verified connection.
 func TestValidateCreate_NovaRemoteCompute_BusRules(t *testing.T) {
 	w := &ControlPlaneWebhook{}
 
@@ -11716,6 +11775,20 @@ func TestValidateCreate_NovaRemoteCompute_BusRules(t *testing.T) {
 		g.Expect(err).To(HaveOccurred())
 		g.Expect(err.Error()).To(ContainSubstring("spec.services.nova.remoteCompute: Forbidden"))
 		g.Expect(err.Error()).To(ContainSubstring("requires a brownfield bus with tls"))
+		g.Expect(err.Error()).To(ContainSubstring("a ControlPlane does not hand the address and the CA of its " +
+			"managed RabbitmqCluster to a compute cluster"))
+		g.Expect(err.Error()).NotTo(ContainSubstring("without a TLS listener"))
+	})
+
+	t.Run("brownfield bus with mode disabled", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := remoteComputeNovaControlPlane()
+		cp.Spec.Infrastructure.Messaging.TLS.Mode = commonv1.MessagingTLSModeDisabled
+
+		_, err := w.ValidateCreate(context.Background(), cp)
+		g.Expect(err).To(HaveOccurred())
+		g.Expect(err.Error()).To(ContainSubstring("spec.infrastructure.messaging.tls.mode: Invalid value"))
+		g.Expect(err.Error()).To(ContainSubstring("must not be disabled when services.nova.remoteCompute is set"))
 	})
 
 	t.Run("brownfield bus without tls", func(t *testing.T) {
