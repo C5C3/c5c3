@@ -24,11 +24,17 @@
 #     MariaDB CRs, which the partition leaves alone
 #   - after the partition is lifted the failed write is absent from a listing
 #     by its name, and a fresh write succeeds again
+#   - after the verdict a new scheduler and a new cinder-volume start while a
+#     NetworkPolicy keeps both from the database: each waits past the tenth
+#     connection attempt, oslo.db's default limit, and becomes ready in the
+#     same container once the policy is gone
 #
 # Blast radius: the partition drops traffic between the MariaDB pods and the
 # API pods of cinder-db-chaos alone (02-networkchaos.yaml). The scheduler and
-# the volume service keep their database, the reason ../neutron-mariadb-outage/
-# gives for narrowing to the API: one request path, one verdict.
+# the volume service keep their database until the workload is judged, the
+# reason ../neutron-mariadb-outage/ gives for narrowing to the API: one request
+# path, one verdict. Step 7 then cuts these two off from everything but DNS
+# (03-networkpolicy.yaml) and leaves the API alone.
 #
 # Workload, on the cinder leg: the noauth volume stream of ../lib/workload.sh
 # against cinder-db-chaos. The streams through the partitioned API fail while
@@ -418,3 +424,104 @@ spec:
         timeout: 15m
         content: ../lib/workload.sh verify cinder-mariadb-outage
     catch: *cinder-db-dump
+  # ── Step 7: Services that start without their database wait for it ─────────
+  # The operator renders [database] max_retries = -1, so a process that starts
+  # while the database is away keeps connecting. oslo.db's default gives up
+  # after ten attempts and the process exits. The step runs after the verdict,
+  # so its cut does not count against the workload budget.
+  #
+  # The policy exists before the new pods do. A dropped connect times out after
+  # 10 s and oslo.db sleeps 10 s before the next one, so the eleventh failure
+  # is logged about 210 s after the process starts. The limit of 300 s also
+  # ends a run in which a connect got through before kindnet put the new pod
+  # into its policy set. With max_retries = -1 the count starts at -1 and runs
+  # downwards, so the eleventh failure reads "-11 attempts left".
+  - try:
+    - apply:
+        file: 03-networkpolicy.yaml
+    - script:
+        shell: bash
+        timeout: 10m
+        content: |
+          set -euo pipefail
+          INSTANCE=app.kubernetes.io/instance=cinder-db-chaos
+          MARKER='SQL connection failed. -11 attempts left'
+
+          pods_of() {
+            kubectl get pods -n openstack -l "$INSTANCE,app.kubernetes.io/component=$1" \
+              -o 'jsonpath={.items[*].metadata.name}'
+          }
+          # The count is empty until the kubelet has reported the container.
+          require_no_restart() {
+            local pod restarts
+            for pod in "$SCHEDULER" "$VOLUME"; do
+              restarts="$(kubectl get pod "$pod" -n openstack \
+                -o 'jsonpath={.status.containerStatuses[0].restartCount}')"
+              if [ "${restarts:-0}" -gt 0 ]; then
+                echo "FAIL: ${pod} restarted $1"
+                kubectl logs "$pod" -n openstack --previous --tail=20 2>&1 || true
+                exit 1
+              fi
+            done
+          }
+
+          kubectl delete pod -n openstack --timeout=60s \
+            -l "$INSTANCE,app.kubernetes.io/component in (scheduler,volume-db-chaos-nfs1)"
+          deadline=$(( $(date +%s) + 60 ))
+          while true; do
+            SCHEDULER="$(pods_of scheduler)"
+            VOLUME="$(pods_of volume-db-chaos-nfs1)"
+            if [ "$(wc -w <<<"$SCHEDULER")" -eq 1 ] && [ "$(wc -w <<<"$VOLUME")" -eq 1 ]; then
+              break
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "FAIL: not one new pod per component within 60s (scheduler '${SCHEDULER}', volume '${VOLUME}')"
+              exit 1
+            fi
+            sleep 2
+          done
+          echo "the new pods are ${SCHEDULER} and ${VOLUME}"
+
+          deadline=$(( $(date +%s) + 300 ))
+          while true; do
+            require_no_restart "while the database was away"
+            waiting=""
+            for pod in "$SCHEDULER" "$VOLUME"; do
+              # Read the log into a variable before grep sees it: grep -q exits
+              # at the first match, and kubectl would then fail on the closed
+              # pipe. There is no log to read until the container runs.
+              log="$(kubectl logs "$pod" -n openstack 2>/dev/null || true)"
+              grep -qF -- "$MARKER" <<<"$log" || waiting="$waiting $pod"
+            done
+            if [ -z "$waiting" ]; then break; fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              for pod in $waiting; do
+                echo "FAIL: ${pod} did not log an eleventh failed connect within 300s"
+              done
+              exit 1
+            fi
+            sleep 5
+          done
+          echo "WAITED-OK: ${SCHEDULER} and ${VOLUME} logged an eleventh failed connect and never restarted"
+
+          kubectl delete -f 03-networkpolicy.yaml
+          kubectl wait "pod/${SCHEDULER}" "pod/${VOLUME}" -n openstack \
+            --for=condition=Ready --timeout=120s
+          require_no_restart "after the database came back"
+          echo "NO-RESTART-OK: both pods became Ready in the container that waited"
+    - assert:
+        resource:
+          apiVersion: cinder.openstack.c5c3.io/v1alpha1
+          kind: Cinder
+          metadata:
+            name: cinder-db-chaos
+            namespace: openstack
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+    catch: *cinder-db-dump
+    cleanup:
+    - script:
+        timeout: 1m
+        content: kubectl delete -f 03-networkpolicy.yaml --ignore-not-found

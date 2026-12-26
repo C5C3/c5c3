@@ -28,8 +28,9 @@ with a [Chaos Mesh](https://chaos-mesh.org/) `PodChaos` or `NetworkChaos`.
 `deletion-stuck-finalizer`, `cinder-nfs-outage` and `eso-down` scale a
 Deployment to zero with `kubectl scale` instead, `openbao-sealed` seals OpenBao
 with `bao operator seal`, `openbao-tenant-policy-narrowed` writes a narrowed
-policy with `bao policy write`, and `cinder-upgrade-db-partition` applies two
-egress NetworkPolicies. `api-worker-loss`, `ovn-chassis-loss` and
+policy with `bao policy write`, `cinder-upgrade-db-partition` applies two
+egress NetworkPolicies, and step 7 of `cinder-mariadb-outage` applies one.
+`api-worker-loss`, `ovn-chassis-loss` and
 `novacompute-node-loss` fault a whole kind worker from the runner with
 `docker pause` or `docker kill` (see [Node faults](#node-faults)), and
 `api-priority-preemption` fills two nodes with low-priority pods. Tests use
@@ -816,7 +817,8 @@ The roles name what the fault hits, seen from the component of the row:
 
 The kinds name the fault. `pod-kill`, `pod-failure` and `container-kill` are
 PodChaos actions, `partition` and `delay` NetworkChaos actions;
-`cinder-upgrade-db-partition` cuts its `partition` with egress NetworkPolicies.
+`cinder-upgrade-db-partition` cuts its `partition` with egress NetworkPolicies,
+as step 7 of `cinder-mariadb-outage` does.
 `scale-to-zero` is `kubectl scale --replicas=0`, `seal` is `bao operator seal`,
 and `policy` is `bao policy write` narrowing a policy. `node-kill` and
 `node-pause` are a `docker kill` and a `docker pause` of a kind worker by
@@ -3337,7 +3339,9 @@ write that cannot reach it must not answer 2xx, and the record it would have cre
 must be absent once the database is back. The readiness probe GETs `/healthcheck`,
 which touches no table, and the operator's database condition reads the MariaDB CRs,
 which the partition leaves alone, so `Ready=True/AllReady` holds while
-database-backed requests fail.
+database-backed requests fail. After the verdict a last step starts a new
+scheduler and a new `cinder-volume` without their database and proves that both
+wait for it in one container.
 
 **Steps:**
 
@@ -3349,9 +3353,10 @@ database-backed requests fail.
 | 4 | Lift the partition | `delete` + `script` (1m) | Removes `NetworkChaos/partition-mariadb-cinder`, then `workload.sh mark fault-end` |
 | 5 | Assert recovery | `script` (8m) | Pod `cinder-db-chaos-recovery-probe`: `GET /v3/volumes/detail?all_tenants=1&name=db-outage-failclosed` lists nothing, and a fresh volume reaches `available` within 240 s; the probe deletes what it created (`RECOVERY-OK`) |
 | 6 | Judge the workload | `script` (15m) | `workload.sh verify` waits out the recovery window, stops the workload and judges its records and consistency checks against the budget |
+| 7 | Services that start without their database wait for it | `apply` + `script` (10m) + `assert` (5m) | `03-networkpolicy.yaml` leaves the scheduler and volume pods nothing but DNS. The script deletes both pods, waits up to 60 s for one new pod each, and polls the two for up to 300 s until each log holds `SQL connection failed. -11 attempts left` (`WAITED-OK`). It then deletes the policy, and both pods become `Ready` within 120 s (`NO-RESTART-OK`). A `restartCount` above 0 fails the step at any point. The assert reads `Ready=True/AllReady` on the CR. The step cleanup deletes the policy |
 
 **Fixtures:** `00-cinder-cr.yaml`, `01-cinderbackend-cr.yaml`,
-`02-networkchaos.yaml`.
+`02-networkchaos.yaml`, `03-networkpolicy.yaml` (`cinder-db-chaos-cut-start`).
 
 **Workload:** the noauth `volume` stream against `cinder-db-chaos`, started before
 the partition and judged at the end against `failures=40 recovery=90s`, an estimate
@@ -3372,8 +3377,9 @@ and the operator logs, and dumps the workload.
 - The Cinder runs `auth_strategy = noauth`, as `cinder-operator-pod-kill` does, and
   every request carries the token `admin:admin`, because Keystone is not the subject
   of this suite.
-- The scheduler and the volume service keep their database. The target is the API
-  alone, so a write fails on one request path with one verdict.
+- The scheduler and the volume service keep their database until the workload is
+  judged. The target of the partition is the API alone, so a write fails on one
+  request path with one verdict.
 - The 4xx rule, the single bounded write, the listing by name and the narrowed
   target follow `glance-mariadb-outage`, which gives the reasons.
 - The bound on a request that reaches the dead database is not `harakiri` but the
@@ -3383,6 +3389,17 @@ and the operator logs, and dumps the workload.
   database while it loads (the RPC clients of its volume API read the minimum
   service versions), so a worker `harakiri` killed hangs the same way a Barbican
   worker does until the partition ends.
+- Step 7 runs after the verdict, so its cut does not count against the workload
+  budget. It uses a NetworkPolicy because a NetworkChaos selects only pods that
+  exist when it is injected, and the cut has to be in place before the new pods
+  start. The policy cuts the broker off too, but both processes connect to the
+  database first.
+- The operator renders `[database] max_retries = -1`. A dropped connect times out
+  after 10 s and oslo.db sleeps 10 s before the next, so the eleventh failure
+  comes about 210 s after the start. With oslo.db's default of ten attempts the
+  process exits before it, and the step fails with `FAIL: <pod> restarted while
+  the database was away`. A connect that gets through before kindnet has put the
+  new pod into its policy set fails the step at the 300 s limit.
 
 ---
 
@@ -5737,7 +5754,8 @@ tests/e2e-chaos/
 │   ├── 00-cinder-cr.yaml             Cinder cinder-db-chaos, noauth, proves the operator's database socket timeouts
 │   ├── 01-cinderbackend-cr.yaml      NFS backend db-chaos-nfs1
 │   ├── 02-networkchaos.yaml          NetworkChaos severing cinder-api↔MariaDB traffic (server-side)
-│   └── chainsaw-test.yaml            Test: the write fails closed, the API stays up
+│   ├── 03-networkpolicy.yaml         NetworkPolicy cutting the scheduler and volume pods to DNS
+│   └── chainsaw-test.yaml            Test: the write fails closed, the API stays up, new services wait for the database
 ├── cinder-nfs-outage/                NFS export outage under a Cinder
 │   ├── 00-cinder-cr.yaml             Cinder CR cinder-nfs-chaos
 │   ├── 01-cinderbackend-cr.yaml      NFS backend nfs-chaos-nfs1
