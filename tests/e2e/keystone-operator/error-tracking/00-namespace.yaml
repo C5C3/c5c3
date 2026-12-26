@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Namespace of the error-tracking E2E test: the second operator release, the
+# GlitchTip and the Keystone CR run here. Chainsaw deletes it last.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: operator-error-tracking
