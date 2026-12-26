@@ -212,7 +212,8 @@ func agentOperatorDefaults(cr *neutronv1alpha1.NeutronMetadataAgent, chassis res
 	// OS_DEFAULT__TRANSPORT_URL env override, so the broker password stays out of
 	// the ConfigMap.
 	if cr.Spec.Messaging != nil {
-		defaults["oslo_messaging_rabbit"] = messaging.RabbitSection(cr.Spec.Messaging.TLS, rabbitmqCAFilePath)
+		defaults["oslo_messaging_rabbit"] = messaging.RabbitSection(
+			&commonv1.MessagingTLSStatus{Enabled: cr.Spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, cr.Spec.OpenStackRelease)
 	}
 
 	// PerLoggerLevels render into oslo.log's default_log_levels CSV; empty omits

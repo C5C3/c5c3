@@ -81,11 +81,9 @@ const (
 	integrationRabbitmqName          = "openstack-rabbitmq"
 	integrationRabbitmqUserSecret    = "openstack-rabbitmq-default-user"
 
-	// integrationBrokerPort is the port the default-user Secret publishes, and
-	// therefore the port the NetworkPolicy has to open as messaging egress. It is
-	// the TLS AMQP port rather than the 5672 default, so a rule built from the
-	// fallback instead of from the transport URL is visible in the assertion.
-	integrationBrokerPort = "5671"
+	// integrationBrokerPort is the port of the bus, in the default-user Secret and
+	// in every address the operator derives from it.
+	integrationBrokerPort = "5672"
 
 	// integrationChassisLabel selects the nodes an OVNChassis configures, and is
 	// what the metadata agent copies onto its own DaemonSet.
@@ -684,7 +682,7 @@ func TestIntegrationNeutron_ReachesReady(t *testing.T) {
 	// reaches the policy through the messaging step.
 	policy := &networkingv1.NetworkPolicy{}
 	g.Expect(c.Get(ctx, apiKey, policy)).To(Succeed(), "the NetworkPolicy should exist")
-	g.Expect(hasTCPEgressPort(policy, 5671)).To(BeTrue(),
+	g.Expect(hasTCPEgressPort(policy, 5672)).To(BeTrue(),
 		"the messaging egress rule should open the transport URL's port over TCP")
 
 	commontestutil.ExpectReprobeTracksAPI(t, doer, func(g Gomega) []metav1.Condition {

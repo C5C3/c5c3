@@ -405,11 +405,12 @@ func operatorDefaults(nova *novav1alpha1.Nova, cacheServers string) map[string]m
 		// The same account, sending a token of nova's own alongside the user's, so
 		// a boot that outlives the user token still reaches Placement, Neutron,
 		// Glance and Cinder.
-		"service_user":          keystoneauth.ServiceUserSection(params),
-		"placement":             catalogClientSection(params, spec.Endpoints.Placement.Override),
-		"neutron":               catalogClientSection(params, spec.Endpoints.Neutron.Override),
-		"glance":                glanceSection(spec),
-		"oslo_messaging_rabbit": messaging.RabbitSection(spec.Messaging.TLS, rabbitmqCAFilePath),
+		"service_user": keystoneauth.ServiceUserSection(params),
+		"placement":    catalogClientSection(params, spec.Endpoints.Placement.Override),
+		"neutron":      catalogClientSection(params, spec.Endpoints.Neutron.Override),
+		"glance":       glanceSection(spec),
+		"oslo_messaging_rabbit": messaging.RabbitSection(
+			&commonv1.MessagingTLSStatus{Enabled: spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, spec.OpenStackRelease),
 		// Instance lifecycle notifications are not consumed by anything this
 		// deployment runs, so they are dropped at the source rather than published
 		// into a queue nothing drains.

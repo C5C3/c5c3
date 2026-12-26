@@ -52,7 +52,7 @@ import (
 func (r *NovaReconciler) reconcileTransportURLSecret(ctx context.Context, children client.Client,
 	nova *novav1alpha1.Nova,
 ) (ctrl.Result, string, string, int32, error) {
-	result, transportURL, digest, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
+	bus, result, err := messaging.ReconcileTransportURLSecret(ctx, messaging.TransportURLSecretFlowParams{
 		Client:        children,
 		Scheme:        r.Scheme,
 		Owner:         nova,
@@ -65,11 +65,11 @@ func (r *NovaReconciler) reconcileTransportURLSecret(ctx context.Context, childr
 		RequeueAfter:  commonreconcile.RequeueSecretPolling,
 		CheckURL:      checkCellTransportURL,
 	})
-	if err != nil || digest == "" {
-		return result, transportURL, digest, 0, err
+	if err != nil || !result.IsZero() {
+		return result, "", "", 0, err
 	}
 
-	return result, transportURL, digest, messaging.EgressPort(transportURL), nil
+	return result, bus.URL, bus.Digest, messaging.EgressPort(bus.URL), nil
 }
 
 // checkCellTransportURL refuses a transport URL the cell mapping cannot be

@@ -13,11 +13,16 @@
 // URL out of the referenced Secret verbatim, so an operator-external broker
 // keeps whatever vhost, port and credentials its administrator chose.
 //
-// Either mode materialises the same single object: the derived Secret
-// "<instance>-transport-url" carrying the URL under the key
-// commonv1.DefaultTransportURLSecretKey. That Secret is the only thing the
-// package writes; the RabbitmqCluster and the upstream Secrets are read-only to
-// it. Every read and write goes through the caller's Client in the caller's
+// Either mode materialises the derived Secret "<instance>-transport-url" carrying
+// the URL under the key commonv1.DefaultTransportURLSecretKey.
+//
+// ResolveTLS decides how the consumer connects. In managed mode the answer comes
+// from the RabbitmqCluster: a broker with spec.tls.secretName is reached through its
+// TLS listener and verified against the CA beside the server certificate, which
+// the package writes into a second derived Secret, "<instance>-broker-ca". In
+// brownfield mode the tls block of the spec is the whole answer. The two derived
+// Secrets are all the package writes; the RabbitmqCluster and the upstream Secrets
+// are read-only to it. Every read and write goes through the caller's Client in the caller's
 // Namespace, which is the consumer's own client and namespace, so the package
 // has no notion of a second cluster: a consumer that runs on another cluster or
 // in another namespace than the bus is handed a brownfield secretRef by its

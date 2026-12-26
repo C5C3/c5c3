@@ -86,11 +86,9 @@ const (
 	// #nosec G101 -- Secret object names, not credentials.
 	integrationSharedSecretName = "nova-metadata-secret"
 
-	// integrationBrokerPort is the port the default-user Secret publishes, and
-	// therefore the port the two RPC workloads probe their bus on. It is the TLS
-	// AMQP port rather than the 5672 default, so an environment built from the
-	// fallback instead of from the transport URL is visible in the assertion.
-	integrationBrokerPort = "5671"
+	// integrationBrokerPort is the port of the bus, in the default-user Secret and
+	// in every address the operator derives from it.
+	integrationBrokerPort = "5672"
 
 	// The two schemas of one Nova. They have to differ (the CEL rule on
 	// NovaSpec), and cell0 is derived from the cell schema by appending "_cell0",

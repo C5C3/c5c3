@@ -316,7 +316,8 @@ func operatorDefaults(neutron *neutronv1alpha1.Neutron, ovn resolvedOVNEndpoints
 		// The transport URL itself is never rendered: it arrives through the
 		// OS_DEFAULT__TRANSPORT_URL env override sourced from the derived
 		// transport-URL Secret, so the broker password stays out of the ConfigMap.
-		"oslo_messaging_rabbit": messaging.RabbitSection(neutron.Spec.Messaging.TLS, rabbitmqCAFilePath),
+		"oslo_messaging_rabbit": messaging.RabbitSection(
+			&commonv1.MessagingTLSStatus{Enabled: neutron.Spec.Messaging.TLS.CABundleRef() != nil}, rabbitmqCAFilePath, neutron.Spec.OpenStackRelease),
 		"oslo_concurrency": {
 			"lock_path": neutronStatePath + "/lock",
 		},
