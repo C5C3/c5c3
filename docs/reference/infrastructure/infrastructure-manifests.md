@@ -982,6 +982,17 @@ namespace beside the `RabbitmqCluster` they name. This operator creates them on
 the broker through its management API, with the admin credential the
 `RabbitmqCluster` reports in its `status.binding` Secret.
 
+**Trust.** For a `RabbitmqCluster` with `spec.tls`, the operator reaches that API over
+HTTPS and verifies it with the trust store of its container, which it reads once per
+process. A second patch in `spec.patches` adds the volume `c5c3-messaging-trust` from
+the optional Secret of the same name, mounts it at `/etc/c5c3/messaging-trust`, and sets
+`SSL_CERT_DIR` to `/etc/ssl/certs:/etc/c5c3/messaging-trust`. The c5c3-operator writes
+the CA certificates of every ControlPlane with a managed bus into the Secret and deletes
+the pods when they change
+([reconcileMessagingTLS](../c5c3/controlplane-reconciler.md#reconcilemessagingtls)). An
+installation that deploys this operator by other means needs the same mount
+([Messaging Topology Operator of your own](../../guides/day-2-operations.md#messaging-topology-operator-of-your-own)).
+
 The base at `./config/installation` installs the `rabbitmq-system` Namespace, the
 thirteen topology CRDs, the operator's RBAC, the manager Deployment (the
 installer requests `300m` / `128Mi` and limits `500m` / `512Mi`; the
@@ -1124,17 +1135,18 @@ after the corresponding operator HelmReleases install their Helm charts.
 | Scope | Cluster-scoped (no namespace) |
 
 The self-signed ClusterIssuer signs the CA certificates of the trust domains:
-`openstack-db-ca`, `openstack-ovn-ca` and `openbao-ca`, and `libvirt-migration-ca`
-on the metal-stack lab. Each CA signs the leaves of its own domain through a CA
+`openstack-db-ca`, `openstack-messaging-ca`, `openstack-ovn-ca` and `openbao-ca`, and
+`libvirt-migration-ca` on the metal-stack lab. Each CA signs the leaves of its own domain through a CA
 issuer. The kind overlay also uses the self-signed issuer directly for the
 Gateway listener certificates. It requires cert-manager CRDs (`cert-manager.io/v1`)
 which are installed by the cert-manager HelmRelease.
 
-The figure shows these four CAs with their leaves, and the CA of a
-ControlPlane, which signs the certificates of its database. The CAs are separate because each server
-accepts every client certificate of its own CA.
+The figure shows these five CAs with their leaves, and the CA of a ControlPlane,
+which signs the certificates of its database and its message bus. The CAs are separate
+because a database, OVN, OpenBao or libvirt server accepts every client certificate of
+its own CA. The bus asks for no client certificate.
 
-![Issuer chains as five trust domains. The ClusterIssuer selfsigned-cluster-issuer signs four CA certificates. Standalone database: openstack-db-ca signs the MariaDB and MaxScale certificates and one database client certificate per service resource, two for a Nova. OVN: openstack-ovn-ca signs the Northbound and Southbound server certificates, one shared client certificate and the relay certificate. OpenBao: openbao-ca signs the server certificate openbao-tls and every client certificate the listener requires, for the OpenBao pods, both ESO stores and the database credential generators. Lab only: libvirt-migration-ca signs one certificate per hypervisor node for libvirt and QEMU migration. The database of a ControlPlane has a CA in the namespace of the ControlPlane, which a self-signed issuer there signs. It signs the certificates of the MariaDB and one client certificate per service resource, two for a Nova, unless the ControlPlane names another issuer. A server accepts any client certificate of its own CA, so a certificate of one domain opens nothing in another.](../../diagrams/secrets-issuer-chains.svg)
+![Issuer chains as six trust domains. The ClusterIssuer selfsigned-cluster-issuer signs five CA certificates. Standalone database: openstack-db-ca signs the MariaDB and MaxScale certificates and one database client certificate per service resource, two for a Nova. OVN: openstack-ovn-ca signs the Northbound and Southbound server certificates, one shared client certificate and the relay certificate. OpenBao: openbao-ca signs the server certificate openbao-tls and every client certificate the listener requires, for the OpenBao pods, both ESO stores and the database credential generators. Lab only: libvirt-migration-ca signs one certificate per hypervisor node for libvirt and QEMU migration. Standalone message bus: openstack-messaging-ca signs the server certificate shared-rabbitmq-server-tls of the bus of the kind stack. The database and the message bus of a ControlPlane have a CA in the namespace of the ControlPlane, which a self-signed issuer there signs. It signs the certificates of the MariaDB, one client certificate per service resource, two for a Nova, and the certificates of the listeners and nodes of the RabbitMQ, unless the ControlPlane names another issuer. A database, OVN, OpenBao or libvirt server accepts any client certificate of its own CA, and the message bus asks for none, so a certificate of one domain opens nothing in another.](../../diagrams/secrets-issuer-chains.svg)
 
 ### OpenStack DB CA Issuer
 
@@ -1169,12 +1181,36 @@ certificates from the
 
 **Apply ordering.** This manifest is also applied out-of-band from the infrastructure
 kustomization by `hack/deploy-infra.sh` (Phase 2 of its Step 4, alongside
-`cluster-issuer.yaml`, `openbao-ca-issuer.yaml` and `openbao-tls-cert.yaml`) so that MariaDB has the issuer available the moment it tries
+`cluster-issuer.yaml`, `openbao-ca-issuer.yaml`, `openbao-tls-cert.yaml` and
+`messaging-ca-issuer.yaml`) so that MariaDB has the issuer available the moment it tries
 to render its server certificate. The infrastructure kustomization still references
 `db-ca-issuer.yaml` so subsequent `kubectl apply -k` runs are idempotent.
 
 The guide [Manage Database TLS](../../guides/keystone/enable-keystone-database-tls.md)
 describes the connections these certificates secure.
+
+### OpenStack messaging CA issuer
+
+**File:** `deploy/bases/tls/messaging-ca-issuer.yaml`
+
+Provisions the cert-manager CA of the message buses that no ControlPlane owns:
+
+| Resource | API version | Kind | Name | Namespace |
+| --- | --- | --- | --- | --- |
+| CA keypair Certificate | `cert-manager.io/v1` | `Certificate` | `openstack-messaging-ca` | `cert-manager` |
+| CA ClusterIssuer | `cert-manager.io/v1` | `ClusterIssuer` | `openstack-messaging-ca-issuer` | Cluster-scoped |
+
+The bootstrap path and the lifetimes match the DB CA above. The issuer signs the
+server certificate of the [development bus](#message-bus-development-opt-in) and those
+the e2e and chaos suites request for their own brokers. The CA is separate from
+`openstack-db-ca` because a MariaDB accepts every client certificate that chains to its
+CA. A broker certificate of that CA would open a database session.
+
+The RabbitmqCluster that a ControlPlane creates does not use this CA. It takes its
+certificates from the
+[certificate authority of the ControlPlane](../c5c3/controlplane-crd.md#certificateauthorityspec).
+
+`hack/deploy-infra.sh` applies this manifest in Phase 2 of its Step 4 as well.
 
 ### OVN CA Issuer
 
@@ -1811,23 +1847,23 @@ operator CRDs to be installed first. This kustomization must be applied after th
 kustomization and after operators have finished installing their CRDs.
 
 **Resource count:** three instance manifests plus the `../tls` and
-`../eso-store` kustomizations, producing 18
-Kubernetes resources (the `db-ca-issuer.yaml`, `ovn-ca-issuer.yaml`, and
-`openbao-ca-issuer.yaml` manifests declare two resources each: a CA Certificate and the
+`../eso-store` kustomizations, producing 20
+Kubernetes resources (the `db-ca-issuer.yaml`, `messaging-ca-issuer.yaml`,
+`ovn-ca-issuer.yaml`, and `openbao-ca-issuer.yaml` manifests declare two resources each: a CA Certificate and the
 CA-type ClusterIssuer that signs from it; `mariadb.yaml` declares a MariaDB
 and a MaxScale; `garage.yaml` declares four;
 `openbao-client-tls-cert.yaml` declares two).
 
 | Category | Count | Resources |
 | --- | --- | --- |
-| ClusterIssuer | 4 | `selfsigned-cluster-issuer`, `openstack-db-ca-issuer`, `openstack-ovn-ca-issuer`, `openbao-ca-issuer` (all require cert-manager CRDs) |
-| Certificate (CA keypairs) | 3 | `openstack-db-ca`, `openstack-ovn-ca`, `openbao-ca` — all three CA keypair Secrets in the `cert-manager` namespace, signed by `selfsigned-cluster-issuer` |
+| ClusterIssuer | 5 | `selfsigned-cluster-issuer`, `openstack-db-ca-issuer`, `openstack-messaging-ca-issuer`, `openstack-ovn-ca-issuer`, `openbao-ca-issuer` (all require cert-manager CRDs) |
+| Certificate (CA keypairs) | 4 | `openstack-db-ca`, `openstack-messaging-ca`, `openstack-ovn-ca`, `openbao-ca` — all four CA keypair Secrets in the `cert-manager` namespace, signed by `selfsigned-cluster-issuer` |
 | Certificate (OpenBao TLS) | 3 | `openbao-tls`, `openbao-client-tls`, `eso-openbao-client-tls` in `shared-services` |
 | MariaDB / MaxScale | 2 | `openstack-db`, `openstack-db-maxscale` (require mariadb-operator CRDs; TLS enabled per [MariaDB Galera Cluster](#mariadb-galera-cluster)) |
 | Memcached | 1 | `openstack-memcached` (requires memcached-operator CRDs) |
 | GarageCluster / GarageBucket / GarageKey | 4 | `garage`, `glance-images`, `glance-images-2`, `glance-s3` (require garage-operator CRDs; see [Garage Object Store](#garage-object-store)) |
 | ClusterSecretStore | 1 | `openbao-cluster-store`, from `deploy/bases/eso-store/` |
-| **Total** | **17** | |
+| **Total** | **20** | |
 
 The proving instance's own five resources (two Certificates, a ServiceAccount, a
 ClusterRoleBinding, and the `OpenBaoCluster`) are not counted here: they ship in the shared
@@ -1844,7 +1880,7 @@ describes each numbered step, and
 [Steps and phases](e2e-deployment.md#steps-and-phases) maps the step and phase
 numbers of the two pages.
 
-![The run of make deploy-infra as eight numbered steps from top to bottom, with the opt-ins beside the step each one changes. Before Step 1 the script runs its preflight checks and, in kind mode, loads the kernel modules some opt-ins need. Step 1 forks: kind mode creates the cluster from hack/kind-config.yaml or keeps the one that exists, and EXTERNAL_CLUSTER=true creates none and checks the cluster of the current context. Step 2 installs the flux-operator, the Namespaces and the FluxInstance, waits for the FluxInstance to be Ready, and installs the Gateway API and Envoy Gateway CRDs. Step 3 applies the base overlay, deploy/overlays/kind/base or base/ of EXTERNAL_OVERLAY. Step 4 waits for the releases in four phases: cert-manager and its webhook, the four TLS prerequisites, the infrastructure releases, and the Kustomization rabbitmq-cluster-operator. Once the operator CRDs are registered, Step 5 applies the infrastructure overlay and waits for the Gateway openstack-gw to be Programmed. Step 6 waits for the OpenBao pods to run. Step 7 initialises, unseals and configures OpenBao and waits for its pods to be Ready. Step 8 waits for the ExternalSecrets keystone-admin, keystone-db and mariadb-root-password. After Step 8 the script waits for the proving OpenBao instance, for Garage and, without a ControlPlane, for the MariaDB openstack-db. The opt-in boxes: KIND_HOST_PORT, KIND_CONFIG, SKIP_KIND_CREATE and WITH_REGISTRY_CACHE act on the cluster creation. WITH_CHAOS_MESH, WITH_PROMETHEUS, WITH_DIZZY, WITH_NFS, WITH_CEPH, WITH_METRICS_SERVER, WITH_VPA and WITH_FRR_K8S each add an overlay in Step 3 and a release to the wait of Step 4. WITH_CEPH also applies ceph/cluster in Step 5 and, after Step 8, waits for the Ceph cluster and syncs its client keys. WITH_CONTROLPLANE resumes the service-operator releases in Step 3, leaves MariaDB, Memcached and the three ExternalSecrets out of Step 5, skips the wait of Step 8, and ends with the operator stack Ready and a dry-run of the ControlPlane admitted. WITH_MESSAGING adds a RabbitMQ broker after Step 5.](../../diagrams/deploy-infra-run.svg)
+![The run of make deploy-infra as eight numbered steps from top to bottom, with the opt-ins beside the step each one changes. Before Step 1 the script runs its preflight checks and, in kind mode, loads the kernel modules some opt-ins need. Step 1 forks: kind mode creates the cluster from hack/kind-config.yaml or keeps the one that exists, and EXTERNAL_CLUSTER=true creates none and checks the cluster of the current context. Step 2 installs the flux-operator, the Namespaces and the FluxInstance, waits for the FluxInstance to be Ready, and installs the Gateway API and Envoy Gateway CRDs. Step 3 applies the base overlay, deploy/overlays/kind/base or base/ of EXTERNAL_OVERLAY. Step 4 waits for the releases in four phases: cert-manager and its webhook, the five TLS prerequisites, the infrastructure releases, and the Kustomization rabbitmq-cluster-operator. Once the operator CRDs are registered, Step 5 applies the infrastructure overlay and waits for the Gateway openstack-gw to be Programmed. Step 6 waits for the OpenBao pods to run. Step 7 initialises, unseals and configures OpenBao and waits for its pods to be Ready. Step 8 waits for the ExternalSecrets keystone-admin, keystone-db and mariadb-root-password. After Step 8 the script waits for the proving OpenBao instance, for Garage and, without a ControlPlane, for the MariaDB openstack-db. The opt-in boxes: KIND_HOST_PORT, KIND_CONFIG, SKIP_KIND_CREATE and WITH_REGISTRY_CACHE act on the cluster creation. WITH_CHAOS_MESH, WITH_PROMETHEUS, WITH_DIZZY, WITH_NFS, WITH_CEPH, WITH_METRICS_SERVER, WITH_VPA and WITH_FRR_K8S each add an overlay in Step 3 and a release to the wait of Step 4. WITH_CEPH also applies ceph/cluster in Step 5 and, after Step 8, waits for the Ceph cluster and syncs its client keys. WITH_CONTROLPLANE resumes the service-operator releases in Step 3, leaves MariaDB, Memcached and the three ExternalSecrets out of Step 5, skips the wait of Step 8, and ends with the operator stack Ready and a dry-run of the ControlPlane admitted. WITH_MESSAGING adds a RabbitMQ broker after Step 5.](../../diagrams/deploy-infra-run.svg)
 
 ### Step 1: Apply base resources
 
@@ -1876,6 +1912,7 @@ kubectl apply -k deploy/bases/infrastructure/
 
 This applies the CRD-dependent resources: the `selfsigned-cluster-issuer`
 ClusterIssuer, the `openstack-db-ca-issuer` ClusterIssuer plus its backing CA
+`Certificate`, the `openstack-messaging-ca-issuer` ClusterIssuer plus its backing CA
 `Certificate`, the `openstack-ovn-ca-issuer` ClusterIssuer plus its backing CA
 `Certificate`, the `openbao-ca-issuer` ClusterIssuer plus
 its backing CA `Certificate`, the MariaDB Galera and MaxScale CRs, the
@@ -1885,9 +1922,9 @@ by the operator HelmReleases in step 1. If CRDs are not yet available, the apply
 fail — wait for the operators to finish installing and retry.
 
 > **`hack/deploy-infra.sh` ordering.** The end-to-end deploy script applies the
-> four TLS-prerequisite manifests (`cluster-issuer.yaml`, `openbao-ca-issuer.yaml`,
-> `openbao-tls-cert.yaml`, `db-ca-issuer.yaml`) directly in **Phase 2** of its
-> Step 4, before the main infrastructure
+> five TLS-prerequisite manifests (`cluster-issuer.yaml`, `openbao-ca-issuer.yaml`,
+> `openbao-tls-cert.yaml`, `db-ca-issuer.yaml`, `messaging-ca-issuer.yaml`) directly in
+> **Phase 2** of its Step 4, before the main infrastructure
 > kustomization, so that MariaDB has `openstack-db-ca-issuer` available the moment
 > it tries to render its server certificate. The kustomization apply that follows
 > is idempotent — the same manifests are listed in
@@ -2898,7 +2935,8 @@ as [Lab NFS stack](#lab-nfs-stack) states.
 **Files:** `deploy/overlays/kind/messaging/kustomization.yaml`,
 `deploy/bases/messaging/shared-rabbitmq.yaml`
 
-One `RabbitmqCluster` named `shared-rabbitmq` in `openstack`, for the
+One `RabbitmqCluster` named `shared-rabbitmq` in `openstack` and the `Certificate`
+`shared-rabbitmq-server-tls` it serves, for the
 standalone Cinder e2e suites of
 [#988](https://github.com/c5c3/cobaltcore/issues/988) and, later, the
 ControlPlane suites of #989. The RabbitMQ Cluster Operator that reconciles it
@@ -2918,7 +2956,8 @@ Production ships no equivalent object. A production `ControlPlane` declares
 | Replicas | `1` |
 | Requests | `100m` CPU, `1Gi` memory |
 | Limits | `1Gi` memory, no CPU limit |
-| Dependencies | the RabbitMQ Cluster Operator (Phase 3b) and the `rabbitmqclusters.rabbitmq.com` CRD (the Step 5 `wait_for_crds` list) |
+| TLS | port 5671 with the certificate `shared-rabbitmq-server-tls` of `openstack-messaging-ca-issuer`; port 5672 stays open in clear text |
+| Dependencies | `openstack-messaging-ca-issuer` (Phase 2), the RabbitMQ Cluster Operator (Phase 3b) and the `rabbitmqclusters.rabbitmq.com` CRD (the Step 5 `wait_for_crds` list) |
 
 **Sizing.** The cluster operator requests 1 CPU and 2Gi per pod by default.
 That request does not fit beside the rest of the stack on the self-hosted
@@ -2931,6 +2970,9 @@ fifth, so `512Mi` alarmed at 245.8 MiB against an idle footprint of about
 236 MiB ([#1298](https://github.com/c5c3/cobaltcore/issues/1298)) and `1Gi`
 alarms at 491.5 MiB. Memory is limited at the request.
 There is no CPU limit, so a busy moment goes unthrottled.
+
+**TLS.** A service resource that names the broker in `spec.messaging.clusterRef`
+connects over TLS. The suites that build their own transport URLs use port 5672.
 
 **One vhost per suite.** Every standalone Cinder e2e suite creates its own
 vhost, named after the `Cinder` CR, plus a Secret `<cr-name>-messaging`

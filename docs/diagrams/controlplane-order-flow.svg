@@ -75,7 +75,8 @@
 <polyline points="1424,1160 1424,1176 1440,1176" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1310" y="1192.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{name}-credentials</text>
 <text x="1180" y="1235.2" font-size="20" font-weight="400" fill="#55606E">addresses: publicEndpoint,</text>
-<text x="1180" y="1261.2" font-size="20" font-weight="400" fill="#55606E">publishedDatabaseEndpoint, publishedMessagingEndpoint</text>
+<text x="1180" y="1261.2" font-size="20" font-weight="400" fill="#55606E">publishedDatabaseEndpoint,</text>
+<text x="1180" y="1287.2" font-size="20" font-weight="400" fill="#55606E">publishedMessagingTLSEndpoint</text>
 <rect x="640" y="1340" width="704" height="160" rx="12" fill="#F6F5F1" stroke="#7D8794" stroke-width="2"/>
 <rect x="658" y="1357" width="52" height="30" rx="15" fill="#7D8794"/>
 <text x="684" y="1379.2" font-size="20" font-weight="700" fill="#FBFAF7" text-anchor="middle">ns</text>

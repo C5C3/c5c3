@@ -88,6 +88,7 @@ present only where they apply:
 | `federation` | keystone-operator | `values.schema.extras.json` |
 | `barbicanOperator` | c5c3-operator | `values.schema.extras.json` |
 | `openbaoOperator` | c5c3-operator | `values.schema.extras.json` |
+| `messagingTopologyOperator` | c5c3-operator | `values.schema.extras.json` |
 
 - A key a chart does not carry is rejected there (`additionalProperties: false`).
 - `controller.maxConcurrentReconciles` is accepted by every chart, but only the
@@ -333,6 +334,7 @@ do not carry them.
 | c5c3-operator | `barbicanOperator.namespace` | `string` | `barbican-system` |
 | c5c3-operator | `barbicanOperator.serviceAccount` | `string` | `barbican-operator` |
 | c5c3-operator | `openbaoOperator.namespace` | `string` | `openbao-operator-system` |
+| c5c3-operator | `messagingTopologyOperator.namespace` | `string`; the namespace of the RabbitMQ Messaging Topology Operator, where the operator keeps the Secret `c5c3-messaging-trust` | `rabbitmq-system` |
 
 When Barbican's `networkPolicy.enabled` is `true`, the chart permits OpenBao
 egress on TCP 8200 by default. Keep `networkPolicy.openBao.enabled` enabled

@@ -273,6 +273,7 @@ type ControlPlaneReconciler struct {
     BarbicanOperatorNamespace      string
     BarbicanOperatorServiceAccount string
     OpenBaoOperatorNamespace      string
+    MessagingTopologyOperatorNamespace string
 }
 ```
 
@@ -288,6 +289,7 @@ type ControlPlaneReconciler struct {
 | `SystemTrustBundlePath` | `string` | The PEM file with the public root certificates every trust bundle starts with. `main.go` sets it from the `SSL_CERT_FILE` of the operator pod; empty means `/etc/ssl/certs/ca-certificates.crt` |
 | `BarbicanOperatorNamespace`, `BarbicanOperatorServiceAccount` | `string` | Barbican pod identity used by the dedicated OpenBao instance |
 | `OpenBaoOperatorNamespace` | `string` | Namespace where the OpenBao operator runs; defaults to `openbao-operator-system` when unset |
+| `MessagingTopologyOperatorNamespace` | `string` | Namespace of the RabbitMQ Messaging Topology Operator, where [`reconcileMessagingTLS`](#reconcilemessagingtls) keeps the Secret `c5c3-messaging-trust`; defaults to `rabbitmq-system` when unset |
 
 The `CredentialRotationReconciler` uses only the embedded client, `Scheme`, and
 `Recorder`; it has no `APIReader`, cluster resolver, or operator-specific
@@ -335,7 +337,8 @@ RBAC markers on the two reconcilers generate the required ClusterRole. The
 | `generators.external-secrets.io` | `vaultdynamicsecrets`, `passwords` | get, list, watch, create, update, patch, delete |
 | `core` | `secrets` | get, list, watch, create, update, patch, delete |
 | `core` | `events` | create, patch |
-| `core` | `pods` | list |
+| `core` | `pods` | list, patch, delete |
+| `apps` | `statefulsets` | get |
 | `batch` | `jobs` | get, list, watch, create, delete |
 
 The `sizingprofiles` grant serves the `Sizing` step's read of the referenced
@@ -352,9 +355,17 @@ The `batch/jobs` grant serves `reconcileAdoption`: it runs the check Jobs of
 before it runs the check again. On a target cluster the registered kubeconfig
 grants the same verbs. A ControlPlane without an adoption never creates a Job.
 
-The `pods` grant serves [`reconcileDatabaseTLS`](#reconciledatabasetls), which reads
-from the annotations of a MariaDB's pods whether they have loaded a new CA bundle.
-It lists them in the phase `TrustRollout` only, past the cache.
+The `pods` and `statefulsets` grants serve two steps, which read both kinds past the
+cache:
+
+- [`reconcileDatabaseTLS`](#reconciledatabasetls) reads from the annotations of a
+  MariaDB's pods whether they have loaded a new CA bundle. It lists them in the phase
+  `TrustRollout` only.
+- [`reconcileMessagingTLS`](#reconcilemessagingtls) lists the pods of the bus during a
+  rollout. For the joint restart it reads the StatefulSet, labels the pods and deletes
+  them. It also deletes the pods of the Messaging Topology Operator when the trust of
+  that operator changes. The grant covers every namespace, because the bus stands
+  beside its ControlPlane.
 
 The `issuers` and `clusterissuers` grants serve `reconcileCertificateAuthority`:
 it creates the Issuers of the internal CA, deletes them once
@@ -419,7 +430,7 @@ validating webhook reads it as the gate of the switch to Managed (see
 `DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
 [reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady belongs to neither group: its step runs on every pass after both groups, waits for CertificateAuthorityReady, and does not count into Ready.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady and MessagingTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -479,16 +490,17 @@ One pass, in order:
 7. Runs the tail group through `RunSequentialGroup`, rows 9 to 24. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
-8. Runs `reconcileDatabaseTLS`, row 25, whether steps 6 and 7 converged or not.
-   The shorter requeue wins and errors are joined, as in the tail group.
+8. Runs `reconcileDatabaseTLS` and `reconcileMessagingTLS`, rows 25 and 26, whether
+   steps 6 and 7 converged or not. The shortest requeue wins and errors are joined,
+   as in the tail group.
 9. Calls `updateStatus()` with the outcome of steps 6 to 8: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 25 sub-reconcilers, in call order. The Gate column names the conditions a
+The 26 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
-runs only after the step before it has converged. The condition of row 25 is
-the only one the aggregate `Ready` leaves out.
+runs only after the step before it has converged. The aggregate `Ready` leaves out
+the conditions of rows 25 and 26.
 
 | # | Step | Sets | Gate | Does | Requeue |
 | --- | --- | --- | --- | --- | --- |
@@ -517,6 +529,7 @@ the only one the aggregate `Ready` leaves out.
 | 23 | `reconcileRegistrationTenantStores` | `RegistrationTenantStoresReady` | nothing | Provisions the tenant-store trio in each allowlisted namespace that holds a registration. `True/NoRegistrationNamespaces` when there is none | 10s while a store is not Ready |
 | 24 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
 | 25 | `reconcileDatabaseTLS` | `DatabaseTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed MariaDB | Moves an owned MariaDB to the ControlPlane's CA and to the refusal of clear text, one change of `spec.tls` at a time, and writes the CA of a managed MariaDB into the OpenBao engine connections of its `Dynamic` services. `True/NoManagedDatabase` when there is none | 15s in a rollout, 1m while a service, a connection or a release is missing, 10m to read a connection again |
+| 26 | `reconcileMessagingTLS` | `MessagingTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed `RabbitmqCluster` | Moves an owned bus to TLS with certificates of the ControlPlane's CA, to the refusal of clear text and to TLS between its nodes, one change of the `RabbitmqCluster` at a time. Keeps the CA certificates the bus and the Messaging Topology Operator read. `True/NoManagedMessaging` when there is none | 1m in every phase that waits, 5m for an adopted bus |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -582,12 +595,14 @@ replaced trust anchor leaves the bundle, up to 24 hours ahead.
 `reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
 that requeues ends the pass there.
 
-**DatabaseTLS, after both phases.** The pipeline and this step are the two
-members of an outer `RunSequentialGroup`, so the step also runs in a pass the
-prefix ended. DBCredentials waits for a credential that OpenBao reads from the
+**DatabaseTLS and MessagingTLS, after both phases.** The pipeline and these steps are
+the three members of an outer `RunSequentialGroup`, so the steps also run in a pass
+the prefix ended. DBCredentials waits for a credential that OpenBao reads from the
 MariaDB, and a MariaDB that refuses clear text answers OpenBao only once this
 step has written the CA into the connection. Inside the pipeline the two would
-wait for each other.
+wait for each other. A bus whose nodes do not come back from a restart ends every
+pass at Infrastructure, and `reconcileMessagingTLS` has to be able to take the change
+back.
 
 ```go
 pipeline := []commonreconcile.Step{
@@ -623,6 +638,9 @@ result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument,
         }},
         {Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
             return r.reconcileDatabaseTLS(ctx, &cp)
+        }},
+        {Name: "MessagingTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return r.reconcileMessagingTLS(ctx, &cp)
         }},
     })
 return r.updateStatus(ctx, &cp, statusBefore, result, err)
@@ -961,25 +979,43 @@ projection would delete it as soon as the entry was dropped.
 display name in the `<Service>MessagingError` reason and in the wrapped texts),
 `ChildName` (what the two Secrets are named after), `Namespace` (where they are
 written, on the client `childrenClientFor` resolves for it), and `ConditionType`
-(the ControlPlane condition every arm reports on). `reconcileServiceMessaging`
-resolves `spec.infrastructure.messaging` in the ControlPlane's own namespace on
-the management cluster (`messaging.ResolveTransportURL`) and writes the
-transport-URL Secret, plus the CA mirror on a TLS bus. `serviceMessagingSpec`
-renders the child's brownfield `spec.messaging`, `messagingCAMirrorReleasable` is
-the reap gate for the mirror, `pruneServiceMessagingCA` performs the reap, and
-`serviceMessagingSecrets` returns the two Secret stubs both teardown paths delete.
+(the ControlPlane condition every arm reports on).
+
+`controlPlaneBusTLS` decides how the services connect. An owned bus serves TLS on all
+of its nodes once `reconcileMessagingTLS` is past `CertificateRollout`; until then the
+services stay on clear text. An adopted `RabbitmqCluster` serves TLS as soon as its
+`spec.tls.secretName` is set, and without it the service condition reports
+`MessagingServesNoTLS`. A brownfield bus takes everything from the `tls` block.
+
+`reconcileServiceMessaging` then resolves `spec.infrastructure.messaging` in the
+ControlPlane's own namespace on the management cluster
+(`messaging.ResolveTransportURL`). It writes the transport URL into `{child}-messaging`
+for a clear-text address and into `{child}-messaging-tls` for the TLS address of a
+managed bus. With TLS it writes the CA bundle into `{child}-messaging-ca`: the
+certificate of the bundle the `tls` block names, the CA certificates of the
+ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted
+one. Two Secrets hold the two addresses so that the child sees the new address and its
+`tls` block in one update of its spec. No pod starts with one and without the other.
+
+`serviceMessagingSpec` renders the child's brownfield `spec.messaging`.
+`pruneServiceMessaging` deletes the Secrets the child names no longer once
+`releasableMessagingSecrets` says that no pod reads them, and
+`serviceMessagingSecrets` returns the three Secret stubs both teardown paths delete.
 Three services name themselves as targets. `neutronMessagingTarget(cp)` names
 `Neutron`, the `{controlplane.Name}-neutron` child, `cp.NeutronNamespace()` and
-`NeutronReady`, so the delivery lands as `{controlplane.Name}-neutron-messaging`
-and `{controlplane.Name}-neutron-messaging-ca` (see
+`NeutronReady`, so the delivery lands as `{controlplane.Name}-neutron-messaging`,
+`{controlplane.Name}-neutron-messaging-tls` and
+`{controlplane.Name}-neutron-messaging-ca` (see
 [reconcileNeutron](#reconcileneutron)).
 `cinderMessagingTarget(cp)` names `Cinder`, the `{controlplane.Name}-cinder`
 child, `cp.CinderNamespace()` and `CinderReady`, so its delivery lands as
-`{controlplane.Name}-cinder-messaging` and
+`{controlplane.Name}-cinder-messaging`,
+`{controlplane.Name}-cinder-messaging-tls` and
 `{controlplane.Name}-cinder-messaging-ca` (see
 [reconcileCinder](#reconcilecinder)). `novaMessagingTarget(cp)` names `Nova`, the
 `{controlplane.Name}-nova` child, `cp.NovaNamespace()` and `NovaReady`, for
-`{controlplane.Name}-nova-messaging` and
+`{controlplane.Name}-nova-messaging`,
+`{controlplane.Name}-nova-messaging-tls` and
 `{controlplane.Name}-nova-messaging-ca` (see [reconcileNova](#reconcilenova)).
 Each Secret carries the ControlPlane's own name rather than the one the service
 operator claims for the Secret it derives from `spec.messaging.secretRef`, so no
@@ -1583,7 +1619,7 @@ names the Secret in `serverCertSecretRef` and leaves `serverCertIssuerRef` unset
 `*unstructured.Unstructured` carrying `rabbitmqClusterGVK`. On
 `NotFound` it creates the CR with `spec.replicas` and a controller owner
 reference (`claimChildOwnership`); on a CR it already owns it re-projects
-`spec.replicas` and nothing else; a CR of that name owned by someone else is
+`spec.replicas` and the sizing; a CR of that name owned by someone else is
 adopted read-only. Its ownership test is the controller owner reference alone
 (`IsControlledBy`), because the bus is only provisioned in the ControlPlane's own
 namespace on the management cluster. The re-projection is asymmetric: growing an owned cluster is
@@ -1617,9 +1653,22 @@ not-ready before the replica comparison, which would otherwise fall through to
 the condition read whenever the declared count happens to match the dying
 cluster's.
 
-Image, resources, persistence, and `spec.tls` stay at the
-RabbitMQ Cluster Operator's defaults, or at whatever the platform set on the
-adopted CR. A bypassed
+**TLS of a new bus.** Before the create, `ensureRabbitMQ` writes the trust Secret and
+the two Certificates that [`reconcileMessagingTLS`](#reconcilemessagingtls) describes,
+and puts all of TLS into the first version of the CR:
+
+- `spec.tls.secretName: {bus}-server-tls` and `spec.tls.disableNonTLSListeners: true`,
+  so the brokers never listen in clear text
+- two lines in `spec.rabbitmq.envConfig` and two volumes in
+  `spec.override.statefulSet`, which turn on TLS between the nodes. The lines apply
+  only in a pod that mounts the volumes
+
+A bus with `tls.mode: disabled` gets none of them. Without the CA certificates of the
+ControlPlane no bus is created. On an existing bus the step leaves these fields alone,
+and `reconcileMessagingTLS` changes them.
+
+Image and persistence stay at the RabbitMQ Cluster Operator's defaults, or at
+whatever the platform set on the adopted CR. A bypassed
 `replicas: 0` is floored to `infraRabbitMQReplicasDefault` (3) so the broker
 never comes up with no pods.
 
@@ -1653,6 +1702,7 @@ pointer.
 | Managed-bus PodDisruptionBudget get, claim, create, update or delete fails | False | `RabbitMQError` | returns the error (`getting`, `claiming ownership of`, `creating`, `updating` or `deleting PodDisruptionBudget "<name>"`); the next pass retries |
 | RabbitmqCluster create/update fails | False | `RabbitMQError` | returns the error; a cluster that does not serve `rabbitmqclusters.rabbitmq.com` lands here with the `RESTMapper`'s `no matches for kind` |
 | Declared `messaging.replicas` below the owned cluster's, `c5c3.io/allow-messaging-recreate` unset | False | `RabbitMQError` | returns the error; the destructive delete-and-recreate is refused and the broker keeps running at its current size |
+| RabbitmqCluster does not exist, no CA certificates to create it with | False | `WaitingForCertificateAuthority` | requeue 15s |
 | RabbitmqCluster not yet `AllReplicasReady` | False | `WaitingForMessaging` | requeue 15s |
 | `spec.infrastructure` unset, not External | False | `InfrastructureNotConfigured` | requeue 15s; unreachable on the admission path — fails closed for a webhook-bypassed CR |
 | A service placed an instance on a target cluster that does not resolve | False | `TargetClusterUnavailable` | requeue 15s; the resolver's own message, `cluster not found` for a name that was never registered. Nothing is provisioned, on either cluster |
@@ -3321,7 +3371,7 @@ waits for the ovn-operator.
 | File | `reconcile_neutron.go`, `reconcile_service_messaging.go`, `reconcile_neutron_dbcredentials.go`, `reconcile_error_tracking.go` |
 | Condition | `NeutronReady` |
 | Gate | `KeystoneReady == True` (Neutron validates every token against the Keystone child), `OVNReady == True` (the ML2/OVN mechanism driver writes every network into the referenced central's Northbound database) **and** the `AccountReady` of the `KeystoneService` registration it projects (of **both** registrations while `spec.services.nova` is set; see [Built-in service registrations](#built-in-service-registrations)) |
-| Projects / Owns | one `Neutron` child named `{controlplane.Name}-neutron` (`neutronNameSuffix`) in `cp.NeutronNamespace()`; the bus delivery beside it, a `{controlplane.Name}-neutron-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-neutron-messaging-ca` Secret (key `ca.crt`), both written on the client that namespace resolves to and claimed by a controller owner reference at home or by the ownership labels in a service namespace or on a target cluster; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `neutron-db-creds`, an mTLS client Certificate `{controlplane.Name}-neutron-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/neutron-{neutron-namespace}` (auth role `neutron-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-neutron-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/neutron/{neutron-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Neutron runs outside the ControlPlane's namespace, a `{controlplane.Name}-neutron-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.neutron` is set |
+| Projects / Owns | one `Neutron` child named `{controlplane.Name}-neutron` (`neutronNameSuffix`) in `cp.NeutronNamespace()`; the bus delivery beside it, a `{controlplane.Name}-neutron-messaging` Secret, or `{controlplane.Name}-neutron-messaging-tls` for the TLS address of a managed bus (key `transport_url`), and, only while Neutron connects with TLS, a `{controlplane.Name}-neutron-messaging-ca` Secret (key `ca.crt`), both written on the client that namespace resolves to and claimed by a controller owner reference at home or by the ownership labels in a service namespace or on a target cluster; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `neutron-db-creds`, an mTLS client Certificate `{controlplane.Name}-neutron-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/neutron-{neutron-namespace}` (auth role `neutron-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-neutron-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/neutron/{neutron-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Neutron runs outside the ControlPlane's namespace, a `{controlplane.Name}-neutron-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.neutron` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady` or `OVNReady`; `infraRequeueAfter` = **15s** while the bus material has not landed, while the namespace's cluster does not resolve, and while the child is not Ready; `korcRequeueAfter` = **10s** while the `neutron` service account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while the Dynamic DB credential has not landed |
 
 `reconcileNeutron` gates in order: `KeystoneReady`, `OVNReady`, the shared message
@@ -3389,21 +3439,22 @@ the same backing services:
   (see [Projected satellites and the shared bus](#projected-satellites-and-the-shared-bus)):
   a **brownfield** `secretRef` naming the
   `{controlplane.Name}-neutron-messaging` Secret the pass wrote beside the child,
-  under the key `transport_url`, plus a `tls.caBundleSecretRef` naming the
-  `{controlplane.Name}-neutron-messaging-ca` mirror under `ca.crt`, set only while
-  `spec.infrastructure.messaging.tls` is declared. Both resolve in the Neutron's
-  own namespace on the Neutron's own cluster, which is where the neutron operator
-  looks for them. Dropping the `tls` block reverts both halves in order: the
-  projection removes the child's pointer first, and the mirror goes once the pass
-  clears the child's readiness return and `messagingCAMirrorReleasable` opens the
-  gate (the bus declares no `tls`, the applied child names no TLS block, and
-  `status.observedGeneration` has caught up with the generation the apply
-  produced). `pruneServiceMessagingCA` performs the reap. Both steps of the order
+  under the key `transport_url`. While the services connect to a managed bus with TLS
+  it names `{controlplane.Name}-neutron-messaging-tls` instead, and the `tls` block
+  carries `mode: verify-full` and a `caBundleSecretRef` to the
+  `{controlplane.Name}-neutron-messaging-ca` mirror under `ca.crt`. All of them
+  resolve in the Neutron's own namespace on the Neutron's own cluster, which is where
+  the neutron operator looks for them. A switch between clear text and TLS replaces
+  them in order: the projection changes the child's references first, and a Secret the
+  child no longer names goes once the pass clears the child's readiness return and
+  `releasableMessagingSecrets` opens the gate (`status.observedGeneration` has caught
+  up with the generation the apply produced). `pruneServiceMessaging` performs the
+  reap. Both steps of the order
   matter, because the pointer and the volume are removed on different passes: the
   reap does not sit on the messaging leg, which runs ahead of every gate that can
   halt the pass (a service-account rotation, a DB credential mid-rotation, a
   transient API error), and the neutron operator re-renders the Deployment that
-  mounts the mirror only after the pointer is gone from the CR. Reaping ahead of
+  mounts the Secret only after the reference is gone from the CR. Reaping ahead of
   either step leaves a live pod template naming a volume source that no longer
   exists, wedging every restarting pod on `CreateContainerConfigError`.
 - **OVN:** `spec.ovn.centralRef` carries the referenced central's name and its
@@ -3447,7 +3498,7 @@ Unsetting `spec.services.neutron` deletes nothing on its own. With
 `c5c3.io/allow-neutron-deletion: "true"`, `deleteOrphanedNeutron` releases, in
 order, the `Neutron` child, the DB-credential `ExternalSecret`, the Dynamic-mode
 `VaultDynamicSecret`, its client Certificate and the `neutron-db-creds`
-ServiceAccount, the two messaging Secrets, and finally **both** `KeystoneService`
+ServiceAccount, the three messaging Secrets, and finally **both** `KeystoneService`
 registrations, the network service's own and the compute-notifier account beside
 it. The first one's finalizer is what tears the network catalog rows, the service
 user and its project down; the second removes the notifier user alone. Each object is only removed while this ControlPlane
@@ -3474,8 +3525,9 @@ ownership labels and applied unowned, and the finalizer sweeps it by those label
 | the DSN Secret of a Neutron outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Neutron CR is created or changed, and an earlier copy stays |
 | reading the DSN Secret, or writing or deleting its copy, fails | False | `NeutronErrorTrackingError` | returns the error |
 | the shared bus has not delivered its transport URL yet | False | `WaitingForMessagingCredentials` | requeue 15s; nothing is written, so the child never sees a partial URL |
-| the messaging CA bundle Secret is absent or carries no data under its key | False | `WaitingForMessagingCABundle` | requeue 15s; an empty key is the ordinary transient of a two-step create-then-populate flow, so it waits rather than mirroring an empty trust anchor |
-| resolving the URL, writing either messaging Secret, or reaping the stale CA mirror after the child stopped naming it fails | False | `NeutronMessagingError` | returns the error |
+| the CA certificates of the bus are not there: the Secret the `tls` block names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else | False | `WaitingForMessagingCABundle` | requeue 15s; an empty key is the ordinary transient of a two-step create-then-populate flow, so it waits rather than mirroring an empty trust anchor |
+| `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own | False | `MessagingServesNoTLS` | requeue 15s; nothing is written until it serves TLS or `messaging.tls.mode` is `disabled` |
+| resolving the URL, writing a messaging Secret, or reaping one the child has stopped naming fails | False | `NeutronMessagingError` | returns the error |
 | the cluster the Neutron namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the error tracking copy and the bus delivery, 10s from the DB credential |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Neutron child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
@@ -3494,7 +3546,7 @@ ownership labels and applied unowned, and the finalizer sweeps it by those label
 | File | `reconcile_cinder.go`, `reconcile_service_messaging.go`, `reconcile_cinder_dbcredentials.go`, `reconcile_error_tracking.go` |
 | Condition | `CinderReady` |
 | Gate | `KeystoneReady == True` (Cinder validates every token against the Keystone child) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)). There is no OVN gate, and neither Glance nor Barbican gates the pass |
-| Projects / Owns | one `Cinder` child named `{controlplane.Name}-cinder` (`cinderNameSuffix`) in `cp.CinderNamespace()`; one `CinderBackend` satellite per `services.cinder.backends` entry, named after the entry itself, and one `CinderBackupBackend` named after `services.cinder.backupBackend`; the bus delivery beside the child, a `{controlplane.Name}-cinder-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-cinder-messaging-ca` Secret (key `ca.crt`); the `{controlplane.Name}-cinder` `KeystoneService` registration; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `cinder-db-creds`, an mTLS client Certificate `{controlplane.Name}-cinder-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/cinder-{cinder-namespace}` (auth role `cinder-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-cinder-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/cinder/{cinder-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Cinder runs outside the ControlPlane's namespace, a `{controlplane.Name}-cinder-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.cinder` is set |
+| Projects / Owns | one `Cinder` child named `{controlplane.Name}-cinder` (`cinderNameSuffix`) in `cp.CinderNamespace()`; one `CinderBackend` satellite per `services.cinder.backends` entry, named after the entry itself, and one `CinderBackupBackend` named after `services.cinder.backupBackend`; the bus delivery beside the child, a `{controlplane.Name}-cinder-messaging` Secret (key `transport_url`), or, while the services connect with TLS, a `{controlplane.Name}-cinder-messaging-tls` Secret with the same key and a `{controlplane.Name}-cinder-messaging-ca` Secret (key `ca.crt`); the `{controlplane.Name}-cinder` `KeystoneService` registration; and, on a managed database only, the per-ControlPlane DB-credential objects in the same namespace: in **Dynamic** mode (the managed-shared default) a ServiceAccount `cinder-db-creds`, an mTLS client Certificate `{controlplane.Name}-cinder-db-openbao-client`, a `VaultDynamicSecret` generator reading `database/mariadb/creds/cinder-{cinder-namespace}` (auth role `cinder-db`), and a generator-backed `ExternalSecret` `{controlplane.Name}-cinder-db-credentials`; in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/cinder/{cinder-namespace}/{controlplane.Name}/db` (properties `username`, `password`); beside the child, only while error tracking is on and Cinder runs outside the ControlPlane's namespace, a `{controlplane.Name}-cinder-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.cinder` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady`; `infraRequeueAfter` = **15s** while the bus material or the handed remote bus URL has not landed, while the backing services or the bus do not resolve, and while the child is not Ready; `korcRequeueAfter` = **10s** while the `cinder` service account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while the Dynamic DB credential has not landed |
 
 `reconcileCinder` runs in a fixed order: the not-managed branch first, then a
@@ -3540,12 +3592,13 @@ services:
 - **Messaging:** what `serviceMessagingSpec` renders for the Cinder target
   (see [Projected satellites and the shared bus](#projected-satellites-and-the-shared-bus)):
   a **brownfield** `secretRef` naming the `{controlplane.Name}-cinder-messaging`
-  Secret the pass wrote beside the child, under the key `transport_url`, plus a
-  `tls.caBundleSecretRef` naming the `{controlplane.Name}-cinder-messaging-ca`
-  mirror under `ca.crt`, set only while `spec.infrastructure.messaging.tls` is
-  declared. Dropping the `tls` block reverts both halves in the order the Neutron
-  leg documents, and `pruneServiceMessagingCA` runs on the far side of the
-  child's readiness return for the same reason. The transport URL's digest is
+  Secret the pass wrote beside the child, under the key `transport_url`. While the
+  services connect to a managed bus with TLS it names
+  `{controlplane.Name}-cinder-messaging-tls` instead, with a `tls` block that names
+  the `{controlplane.Name}-cinder-messaging-ca` mirror under `ca.crt`. A switch
+  between the two replaces them in the order [reconcileNeutron](#reconcileneutron)
+  documents, and `pruneServiceMessaging` runs on the far side of the child's
+  readiness return for the same reason. The transport URL's digest is
   **not** projected: the cinder operator rolls its pods off the Secret it derives
   itself.
 - **Keystone endpoint:** `keystoneEndpoint` is derived top-down via
@@ -3617,7 +3670,7 @@ Unsetting `spec.services.cinder` deletes nothing on its own. With
 `c5c3.io/allow-cinder-deletion: "true"`, `deleteOrphanedCinder` releases, in
 order, the `Cinder` child, the DB-credential `ExternalSecret`, the Dynamic-mode
 `VaultDynamicSecret`, its client Certificate and the `cinder-db-creds`
-ServiceAccount, the two messaging Secrets, every owned satellite of both kinds,
+ServiceAccount, the three messaging Secrets, every owned satellite of both kinds,
 and finally the `KeystoneService` registration, whose finalizer is what tears the
 block-storage catalog rows, the service user and its project down. Each object is
 only removed while this ControlPlane still owns it, so a foreign object colliding
@@ -3642,8 +3695,9 @@ unowned, and the finalizer sweeps it by those labels.
 | the DSN Secret of a Cinder outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Cinder CR is created or changed, and an earlier copy stays |
 | reading the DSN Secret, or writing or deleting its copy, fails | False | `CinderErrorTrackingError` | returns the error |
 | the shared bus has not delivered its transport URL yet | False | `WaitingForMessagingCredentials` | requeue 15s; nothing is written, so the child never sees a partial URL |
-| the messaging CA bundle Secret is absent or carries no data under its key | False | `WaitingForMessagingCABundle` | requeue 15s; an empty key is the ordinary transient of a two-step create-then-populate flow, so it waits rather than mirroring an empty trust anchor |
-| resolving the URL, writing either messaging Secret, or reaping the stale CA mirror after the child stopped naming it fails | False | `CinderMessagingError` | returns the error |
+| the CA certificates of the bus are not there: the Secret the `tls` block names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else | False | `WaitingForMessagingCABundle` | requeue 15s; an empty key is the ordinary transient of a two-step create-then-populate flow, so it waits rather than mirroring an empty trust anchor |
+| `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own | False | `MessagingServesNoTLS` | requeue 15s; nothing is written until it serves TLS or `messaging.tls.mode` is `disabled` |
+| resolving the URL, writing a messaging Secret, or reaping one the child has stopped naming fails | False | `CinderMessagingError` | returns the error |
 | the cluster the Cinder namespace resolves to is unavailable | False | `TargetClusterUnavailable` | the resolver's own message; a wait, not a failed reconcile. Requeue 15s from the error tracking copy and the bus delivery, 10s from the registration mirror and the DB credential |
 | the projected registration has not provisioned the account yet | False | `WaitingForServiceRegistration` | requeue 10s; no Cinder child is written until the Keystone user and its password exist. See [Built-in service registrations](#built-in-service-registrations) |
 | projecting, reading or mirroring the registration child fails | False | `ServiceRegistrationError` | returns the error |
@@ -3665,7 +3719,7 @@ unowned, and the finalizer sweeps it by those labels.
 | File | `reconcile_nova.go`, `reconcile_service_messaging.go`, `reconcile_nova_dbcredentials.go`, `reconcile_nova_metadata_secret.go`, `reconcile_nova_remote_compute.go`, `reconcile_nova_hypervisor_operator.go`, `reconcile_nova_metadata_agent.go`, `reconcile_error_tracking.go` |
 | Condition | `NovaReady` |
 | Gate | `KeystoneReady == True` (Nova validates every token against the Keystone child), `PlacementReady == True` (the conductor claims every instance's resources in Placement before it boots) **and** the `AccountReady` of the `KeystoneService` registration it projects (see [Built-in service registrations](#built-in-service-registrations)). Neutron and Glance are required at admission but gate nothing here, and Cinder and Barbican are optional siblings |
-| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret (key `transport_url`) and, only while the shared bus declares `tls`, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the handed external bus URL, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane; beside the child, only while error tracking is on and Nova runs outside the ControlPlane's namespace, a `{controlplane.Name}-nova-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.nova` is set |
+| Projects / Owns | one `Nova` child named `{controlplane.Name}-nova` (`novaNameSuffix`) in `cp.NovaNamespace()`; the bus delivery beside it, a `{controlplane.Name}-nova-messaging` Secret, or `{controlplane.Name}-nova-messaging-tls` for the TLS address of a managed bus (key `transport_url`), and, only while Nova connects with TLS, a `{controlplane.Name}-nova-messaging-ca` Secret (key `ca.crt`); only while `services.nova.remoteCompute` is set, a `{controlplane.Name}-nova-remote-messaging` Secret (key `transport_url`) carrying the handed external bus URL, and, only while that block also sets `endpointCABundleSecretRef`, a `{controlplane.Name}-nova-remote-endpoint-ca` Secret (key `ca.crt`) carrying the handed bundle; the `{controlplane.Name}-nova` `KeystoneService` registration; the generated metadata shared secret, an ESO `Password` generator and an `ExternalSecret` both named `{controlplane.Name}-nova-metadata-secret`, unless `services.nova.metadataSharedSecretRef` names one instead; and, on a managed database only, **two** per-ControlPlane DB-credential chains in the same namespace. In **Dynamic** mode (the managed-shared default) each chain carries a ServiceAccount (`nova-api-db-creds` / `nova-cell-db-creds`), an mTLS client Certificate (`{controlplane.Name}-nova-api-db-openbao-client` / `{controlplane.Name}-nova-db-openbao-client`), a `VaultDynamicSecret` generator reading `database/mariadb/creds/nova-api-{nova-namespace}` (auth role `nova-api-db`) or `database/mariadb/creds/nova-cell-{nova-namespace}` (auth role `nova-cell-db`), and a generator-backed `ExternalSecret` (`{controlplane.Name}-nova-api-db-credentials` / `{controlplane.Name}-nova-db-credentials`); in the **Static** opt-out a KV-backed `ExternalSecret` of the same name reading `openstack/nova/{nova-namespace}/{controlplane.Name}/api-db` or `…/db` (properties `username`, `password`); while `services.nova.hypervisorOperator` is set, the account-only `{controlplane.Name}-nova-hypervisor-operator` `KeystoneService` registration and the `{controlplane.Name}-nova-hypervisor-operator-auth` Secret beside the child, plus a copy of that Secret on every compute-config mirror target; and a `{controlplane.Name}-nova-metadata-agent-secret` Secret (key `shared_secret`) in the OVN central's namespace on every cluster a `NeutronMetadataAgent` of the plane names it on, never deleted by the plane; beside the child, only while error tracking is on and Nova runs outside the ControlPlane's namespace, a `{controlplane.Name}-nova-error-tracking` Secret (key `dsn`) with a copy of the DSN. Only when `spec.services.nova` is set |
 | Requeue | `keystoneInfraGateRequeueAfter` = **5s** while gated on `KeystoneReady` or `PlacementReady`; `infraRequeueAfter` = **15s** while the bus material, the handed remote bus URL or the handed endpoint CA bundle is not there, while the backing services or the bus do not resolve, while a compute-config mirror cannot be served, while the child is not Ready, while the hypervisor operator's password has not landed or a target does not resolve, and while the compute contract carries no metadata shared secret for an agent's copy or an agent's cluster does not resolve; `korcRequeueAfter` = **10s** while the `nova` or the hypervisor operator's account is not yet Ready; `dbCredentialsRequeueAfter` = **10s** while either Dynamic DB credential has not landed |
 
 `reconcileNova` runs in a fixed order: the not-managed branch first, then a
@@ -3743,12 +3797,12 @@ services:
 - **Messaging:** what `serviceMessagingSpec` renders for the Nova target
   (see [Projected satellites and the shared bus](#projected-satellites-and-the-shared-bus)):
   a **brownfield** `secretRef` naming the `{controlplane.Name}-nova-messaging`
-  Secret the pass wrote beside the child, plus a `tls.caBundleSecretRef` naming
-  the `{controlplane.Name}-nova-messaging-ca` mirror, set only while
-  `spec.infrastructure.messaging.tls` is declared. Dropping the `tls` block
-  reverts both halves in the order the Neutron leg documents, and
-  `pruneServiceMessagingCA` runs on the far side of the child's readiness return
-  for the same reason. The transport URL's digest is **not** projected: the nova
+  Secret the pass wrote beside the child. While the services connect to a managed bus
+  with TLS it names `{controlplane.Name}-nova-messaging-tls` instead, with a `tls`
+  block that names the `{controlplane.Name}-nova-messaging-ca` mirror. A switch
+  between the two replaces them in the order [reconcileNeutron](#reconcileneutron)
+  documents, and `pruneServiceMessaging` runs on the far side of the child's readiness
+  return for the same reason. The transport URL's digest is **not** projected: the nova
   operator rolls its pods off the Secret it derives itself.
 - **Remote compute:** `spec.remoteCompute` is assigned unconditionally from
   `novaRemoteComputeSpec(cp)`: nil without `services.nova.remoteCompute`, and
@@ -3938,8 +3992,8 @@ Unsetting `spec.services.nova` deletes nothing on its own. With
 `c5c3.io/allow-nova-deletion: "true"`, `deleteOrphanedNova` releases the `Nova`
 child, both DB-credential chains (each `ExternalSecret`, its `VaultDynamicSecret`,
 its client Certificate and its ServiceAccount), the metadata `ExternalSecret` and
-the `Password` generator behind it, the three messaging Secrets (the shared bus,
-its CA mirror, and the remote bus URL), the endpoint CA Secret, the hypervisor operator's registration
+the `Password` generator behind it, the four messaging Secrets (the shared bus
+in clear text and with TLS, its CA mirror, and the remote bus URL), the endpoint CA Secret, the hypervisor operator's registration
 and auth Secret, and finally the `KeystoneService` registration, whose finalizer
 is what tears the compute catalog rows, the service user and its project down.
 The auth Secret's copies on compute clusters are each `NovaCompute`'s own
@@ -3968,8 +4022,9 @@ unowned, and the finalizer sweeps it by those labels.
 | the DSN Secret of a Nova outside the ControlPlane's namespace is missing, or lacks its key | False | `WaitingForErrorTrackingDSN` | requeue 15s; no Nova CR is created or changed, and an earlier copy stays |
 | reading the DSN Secret, or writing or deleting its copy, fails | False | `NovaErrorTrackingError` | returns the error |
 | the shared bus has not delivered its transport URL yet | False | `WaitingForMessagingCredentials` | requeue 15s; nothing is written, so the child never sees a partial URL |
-| the messaging CA bundle Secret is absent or carries no data under its key | False | `WaitingForMessagingCABundle` | requeue 15s |
-| resolving the URL, writing either messaging Secret, or reaping the stale CA mirror after the child stopped naming it fails | False | `NovaMessagingError` | returns the error |
+| the CA certificates of the bus are not there: the Secret the `tls` block names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else | False | `WaitingForMessagingCABundle` | requeue 15s |
+| `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own | False | `MessagingServesNoTLS` | requeue 15s; nothing is written until it serves TLS or `messaging.tls.mode` is `disabled` |
+| resolving the URL, writing a messaging Secret, or reaping one the child has stopped naming fails | False | `NovaMessagingError` | returns the error |
 | `services.nova.remoteCompute` is set but the handed Secret or its key is missing or empty | False | `WaitingForRemoteMessaging` | requeue 15s; the message is prefixed `services.nova.remoteCompute.transportURLSecretRef:` and no Nova child is written this pass |
 | the handed URL is not a `rabbit://` URL, or writing or reaping `{controlplane.Name}-nova-remote-messaging` fails | False | `NovaRemoteMessagingError` | returns the error, which names the scheme and never the URL |
 | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty | False | `WaitingForRemoteEndpointCA` | requeue 15s; the message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:` and no Nova child is written this pass |
@@ -4844,6 +4899,117 @@ because OpenBao may not have reached that one. The step does all this for an ado
 MariaDB that serves TLS too. The connections themselves come from
 [`setup-database-tenant.sh`](../infrastructure/openbao-bootstrap.md#setup-database-tenant-sh).
 
+### reconcileMessagingTLS
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_messaging_tls.go`, `messaging_tls_gate.go`, `messaging_trust.go`, `messaging_internode.go`, `messaging_topology_trust.go` |
+| Condition | `MessagingTLSReady` ([every reason](./controlplane-crd.md#messagingtlsready)), not in the aggregate `Ready` |
+| Gate | `CertificateAuthorityReady` at the current generation |
+| Projects / Owns | Beside an owned RabbitmqCluster: the Certificates `{bus}-server-tls` and `{bus}-inter-node-tls`, the Secret `{bus}-messaging-trust`, and `spec.tls` and the TLS parts of `spec.rabbitmq.envConfig` and `spec.override` of that RabbitmqCluster. For the Messaging Topology Operator: one key of the Secret `c5c3-messaging-trust`. It writes `status.messagingTLS` |
+| Requeue | **15s** while the certificate authority or the bus is missing, **1m** in every phase that waits, **5m** for an adopted bus |
+
+The step moves an owned RabbitmqCluster towards `Enforced`, the state in which
+[`ensureRabbitMQ`](#reconcileinfrastructure) creates a new one: a certificate of the
+ControlPlane's CA, no clear-text listener, and TLS between the nodes. A
+RabbitmqCluster that the ControlPlane does not own reports `Adopted`, and the step
+never writes it.
+
+| Phase | The step waits for | Then it writes |
+| --- | --- | --- |
+| `TrustRollout` | The pods of the Messaging Topology Operator mount the CA certificates of the ControlPlane | nothing |
+| `CertificateRollout` | cert-manager has filled the Secrets of both certificates. After the write: every node has a TLS listener | `spec.tls.secretName`; with one node also TLS between the nodes |
+| `WaitingForServices` | Every service on the bus is `Ready` and reports `status.messagingTLS` as enabled, also one that the spec no longer sets, and every `NovaCompute` runs with the current compute contract | nothing |
+| `WaitingForOrderRelease` | No `RabbitMQVhost` order is left, or `spec.infrastructure.messagingClearText` is `Refuse` | `spec.tls.disableNonTLSListeners: true` |
+| `EnforcementRollout` | No node has a clear-text listener | with one node, TLS between the nodes where it is missing |
+| `WaitingForRestartRelease` | The annotation `c5c3.io/allow-messaging-restart: "true"` on the ControlPlane, for a bus of several nodes | TLS between the nodes and the update strategy `OnDelete` |
+| `InterNodeRollout` | Every node runs with TLS between the nodes | the removal of `OnDelete` |
+| `Enforced` | Nothing | |
+| `ClearTextRollout` | Every node has a clear-text listener again; entered through `tls.mode: disabled` | |
+| `Disabled` | Nothing; the messaging block says `tls.mode: disabled` | |
+
+A phase follows from the live RabbitmqCluster and from what it waits for. The
+recorded status only dates it and tells which rollout runs, so a restart of the
+operator costs a wait and no step. One pass changes the RabbitmqCluster at most
+once, and only while the RabbitMQ Cluster Operator has observed its last change and
+reports `AllReplicasReady`. The bus keeps its UID, its volumes, its Service and its
+credentials.
+
+**The certificates.** Both are ECDSA P-256 certificates of the ControlPlane's
+issuer, valid for 90 days and renewed 30 days before they end. The one of the
+listeners carries the names of the Service `{bus}` and the host of
+`publishedMessagingTLSEndpoint`. The one of the nodes carries
+`*.{bus}-nodes.{namespace}` with its two longer forms, for both server and client
+authentication. It has a key of its own, so whoever reads the Secret of the
+listeners cannot join the bus as a node. `{bus}-messaging-trust` holds the CA
+certificates of the ControlPlane under `ca.crt` and the options of the Erlang
+distribution under `inter_node_tls.config`.
+
+**The Messaging Topology Operator.** It connects to the management port of a bus and
+turns to HTTPS as soon as `spec.tls` appears. It reads its trust store once, when it
+starts. The step therefore writes the CA certificates into the key
+`{namespace}.{name}.crt` of the Secret `c5c3-messaging-trust` first, deletes the
+operator's pods, and records the restart with a digest in the annotation
+`c5c3.io/messaging-trust-restarted` of that Secret. The deploy stack mounts the
+Secret at `/etc/c5c3/messaging-trust`, a directory of the pods' `SSL_CERT_DIR`. A pod
+without the mount holds a bus in `TrustRollout`, and the message names the mount.
+The namespace comes from the Helm value `messagingTopologyOperator.namespace`. When
+that namespace does not exist or has no pod of the operator, the bus stays in
+`TrustRollout` too, as long as the cluster serves the kind `Vhost`: the operator may run
+in another namespace or be scaled to zero. All ControlPlanes share the one Secret, so
+the step writes at most 64 KiB for each (`maxTopologyTrustBytes`). A larger bundle is
+not written, and the message asks for one with the CA of the bus alone.
+
+**The gate.** `messagingTLSGate` reads the live Neutron, Cinder and Nova of the
+ControlPlane. A service holds the bus while it is missing, not `Ready` at its current
+generation, or connected in clear text. A service whose operator is too old to write
+`status.messagingTLS` holds it too. The ControlPlane keeps the Neutron, Cinder or Nova
+of a service that its spec no longer sets, and that service still uses the bus. It holds
+the bus while it exists, and the message asks to declare the service again or to delete
+the resource. The pods of a `NovaCompute` read the address from the compute contract.
+The gate waits until `NovaReady` reports the contract on every cluster, and then two
+minutes more (`messagingPoolSettle`), because a pool reports the pods of the former
+contract as ready until its controller has seen the new one. For a pool with the update
+strategy `OnDelete`, the message says that somebody has to delete the pods. While
+`spec.services.nova` is unset, `NovaReady` is `True` although nothing copies the contract
+to another cluster, so a pool with a `targetClusterRef` holds the bus until the service
+is declared again or the pool is deleted. That `True` does not count for a service that is
+declared again: the gate waits until `reconcileNova` has delivered the contract, and the
+two minutes start then. The orders come last: the gate lists the `RabbitMQVhost`
+resources that name the ControlPlane, and the `Vhost` resources beside the bus, which
+also show the orders on target clusters. The message names up to five of them.
+
+**The joint restart.** A node that speaks TLS with its peers cannot join one that does
+not, so a rolling restart would split the bus. The step sets the update strategy of the
+StatefulSet to `OnDelete`, waits until its template carries the change, labels every pod
+that runs without it with `skipPreStopChecks`, and deletes these pods in one pass. It
+takes only the pods that the StatefulSet controls. The label turns off the hook that
+keeps a node running until the others can do without it. Once all pods are ready, the
+step removes the update strategy. It reads the template from the StatefulSet
+`{bus}-server`, because the RabbitMQ Cluster Operator reports a change as observed only
+after the pods run it.
+
+**The end of a rollout.** A rollout phase lasts at least two minutes
+(`messagingRolloutDwell`), so that a node which joins and falls over again shows.
+After that, every pod has to be ready and has to carry the change in its spec. A
+rollout older than 30 minutes adds a sentence to the message.
+
+**A change of the CA or of a certificate.** The step writes the new CA certificates
+into `{bus}-messaging-trust` and into the key of the Messaging Topology Operator,
+which it restarts. It changes no field of the RabbitmqCluster and restarts no broker.
+The kubelet refreshes the mounted Secrets, and a node reads them again for new
+connections.
+
+**The way back.** With `tls.mode: disabled`, the step opens the clear-text listeners
+and takes TLS off the traffic between the nodes. For several nodes the second part is
+a joint restart, which needs the annotation. Without it, the nodes keep TLS between
+each other, and the message says so. The certificate of the listeners stays in both
+cases, because the consumers of the orders may use it.
+
+**An adopted bus.** The step reads its `spec.tls` and the CA that verifies it. It
+hands that CA to the Messaging Topology Operator, and it reports
+`MessagingServesNoTLS` when the messaging block asks for TLS and the bus serves none.
+
 ### CredentialRotation reconciler
 
 | Aspect | Value |
@@ -5262,7 +5428,10 @@ projected. On deletion it:
    tenant, and the RBAC it granted in the namespace, until no `OpenBaoCluster`
    is left there.
 
-   `deleteCertificateAuthorityResidue` then deletes the Certificates
+   `removeTopologyTrust` then takes the key of the ControlPlane out of the Secret
+   `c5c3-messaging-trust`, which every ControlPlane with a bus of its own shares.
+
+   `deleteCertificateAuthorityResidue` deletes the Certificates
    `{controlplane}-internal-ca` and `{controlplane}-ca-probe` and their Secrets
    in the ControlPlane's own namespace. cert-manager writes no owner reference
    on a Secret it issues, so the cascade would leave the CA key pair behind. A
@@ -5535,10 +5704,11 @@ namespace, and through `projectedRegistrationKeys` for the registration.
   `ExternalSecret` and the `VaultDynamicSecret` generator of the same name, the
   `{controlplane.Name}-neutron-db-openbao-client` `Certificate`, and the
   `neutron-db-creds` `ServiceAccount`.
-- The bus delivery: the `{controlplane.Name}-neutron-messaging` Secret and the
-  `{controlplane.Name}-neutron-messaging-ca` mirror. Both paths take the two stubs
-  from `serviceMessagingSecrets(neutronMessagingTarget(cp))`. Nothing else writes
-  them, so an unmanaged service leaves no broker credential behind in the
+- The bus delivery: the `{controlplane.Name}-neutron-messaging` and
+  `{controlplane.Name}-neutron-messaging-tls` Secrets and the
+  `{controlplane.Name}-neutron-messaging-ca` mirror. Both paths take the three
+  stubs from `serviceMessagingSecrets(neutronMessagingTarget(cp))`. Nothing else
+  writes them, so an unmanaged service leaves no broker credential behind in the
   namespace.
 - The `Neutron` child and the `{controlplane.Name}-neutron` `KeystoneService`
   registration, whose finalizer removes the network catalog rows, the service
@@ -5562,10 +5732,11 @@ dedicated namespace, and through `projectedRegistrationKeys` for the registratio
   `ExternalSecret` and the `VaultDynamicSecret` generator of the same name, the
   `{controlplane.Name}-cinder-db-openbao-client` `Certificate`, and the
   `cinder-db-creds` `ServiceAccount`.
-- The bus delivery: the `{controlplane.Name}-cinder-messaging` Secret and the
-  `{controlplane.Name}-cinder-messaging-ca` mirror. Both paths take the two stubs
-  from `serviceMessagingSecrets(cinderMessagingTarget(cp))`. Nothing else writes
-  them, so an unmanaged service leaves no broker credential behind in the
+- The bus delivery: the `{controlplane.Name}-cinder-messaging` and
+  `{controlplane.Name}-cinder-messaging-tls` Secrets and the
+  `{controlplane.Name}-cinder-messaging-ca` mirror. Both paths take the three
+  stubs from `serviceMessagingSecrets(cinderMessagingTarget(cp))`. Nothing else
+  writes them, so an unmanaged service leaves no broker credential behind in the
   namespace.
 - Every owned `CinderBackend` and `CinderBackupBackend` in the Cinder namespace,
   swept kind by kind on ownership alone, since a satellite carries a bare entry
@@ -5601,8 +5772,9 @@ namespace, and through `projectedRegistrationKeys` for its registration keys.
   generator behind it, the latter read uncached. The Secret they materialise
   carries ESO's own owner reference, so it comes down with the ExternalSecret
   rather than being deleted by name.
-- The bus delivery: the `{controlplane.Name}-nova-messaging` Secret and the
-  `{controlplane.Name}-nova-messaging-ca` mirror, both from
+- The bus delivery: the `{controlplane.Name}-nova-messaging` and
+  `{controlplane.Name}-nova-messaging-tls` Secrets and the
+  `{controlplane.Name}-nova-messaging-ca` mirror, all from
   `serviceMessagingSecrets(novaMessagingTarget(cp))`, and the
   `{controlplane.Name}-nova-remote-messaging` Secret the remote compute contract
   reads its transport URL from.
@@ -5889,7 +6061,13 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_catalog_promotion_test.go` | The promotion of an adopted catalog: the hold on an unresolved import, the snapshot, the import deletion order, the detach CRs, the Region description, a terminal error, a lost snapshot rebuilt from the managed CRs, and `isManagedORCChild` on detach catalog CRs |
 | `reconcile_korc_test.go` | AC mint, restricted↔unrestricted inversion, hash annotation/re-mint, missing-CRD safety, admin-credential push, catalog, condition contract |
 | `reconcile_projected_children_test.go` | Prune and sweep of projected satellite children: ownership, name prefix, the `Keep` set, an absent CRD, the wrapped errors |
-| `reconcile_service_messaging_test.go` | Bus delivery on the Neutron target, a second target under its own names, `serviceMessagingSpec`, the CA-mirror reap gate, the teardown stubs |
+| `reconcile_service_messaging_test.go` | Bus delivery on the Neutron target in clear text and with TLS, a second target under its own names, `serviceMessagingSpec`, the reap gate of the Secrets the child stops naming, the teardown stubs |
+| `reconcile_messaging_tls_test.go` | `reconcileMessagingTLS`: every phase and its waits, one change per pass, a conflicting write, a lost status, the joint restart, the stall sentence, `Disabled` and the way back, a changed CA, adopted and missing buses |
+| `reconcile_messaging_tls_integration_test.go` | On envtest: the walk of an existing bus from the first change to `Enforced`, and the fields of a new one |
+| `messaging_tls_gate_test.go` | What holds a bus back from refusing clear text: each service, a missing status, the compute pools and their settle time, the orders on both clusters and their release |
+| `messaging_trust_test.go` | The trust Secret of a bus, the names and usages of its two certificates, the published host |
+| `messaging_internode_test.go` | The fields that turn on TLS between the nodes: the lines of `envConfig`, the volumes and mounts, their removal beside settings of somebody else |
+| `messaging_topology_trust_test.go` | The trust of the Messaging Topology Operator: one key for each ControlPlane, one restart for each change, a crash between the two, a pod without the mount, the removal |
 | `reconcile_cinder_test.go` | Cinder projection, the Keystone and registration gates, the satellite projection and prune, the derived Glance/Barbican/internal-tenant fields, the replica pins, the orphan teardown |
 | `reconcile_cinder_dbcredentials_test.go` | Cinder DB-credential names, OpenBao paths, and the effective mode |
 | `reconcile_nova_test.go` | Nova projection, the Keystone and Placement gates, the registration gate, the two database blocks and their shared mode, the console-proxy shapes, the replica pins, the compute-config mirror seam and its remote source, the remote-compute projection and reap, the orphan teardown |
@@ -5958,6 +6136,13 @@ operators/c5c3/
     │   ├── database_tls_gate.go                What has to use TLS before clear text is refused
     │   ├── database_engine_connections.go      The CA in the OpenBao engine connections
     │   ├── openbao_login.go                    The login of the operator on OpenBao
+    │   ├── reconcile_messaging_tls.go          reconcileMessagingTLS (the phases of an owned
+    │   │                                        RabbitmqCluster)
+    │   ├── messaging_tls_gate.go               What has to use TLS before clear text is refused
+    │   ├── messaging_trust.go                  The trust Secret and the certificates of a bus
+    │   ├── messaging_internode.go              TLS between the nodes of a bus
+    │   ├── messaging_topology_trust.go         The CA certificates of the Messaging Topology
+    │   │                                        Operator, and its restart
     │   ├── reconcile_infrastructure.go         reconcileInfrastructure (MariaDB + Memcached),
     │   │                                        childNamespace, memcachedGVK
     │   ├── infra_availability.go               backing-service anti-affinity and budget,
@@ -5995,7 +6180,7 @@ operators/c5c3/
     │   ├── reconcile_projected_children.go     Shared prune/sweep of a service's projected
     │   │                                        satellite children (ownership + name prefix)
     │   ├── reconcile_service_messaging.go      Shared-bus delivery on a service target
-    │   │                                        (transport-URL Secret + CA mirror)
+    │   │                                        (transport-URL Secrets + CA mirror)
     │   ├── reconcile_neutron_dbcredentials.go  Neutron DB-credential names, OpenBao paths, mode
     │   ├── reconcile_cinder_dbcredentials.go   Cinder DB-credential names, OpenBao paths, mode
     │   ├── reconcile_nova_dbcredentials.go     The two Nova DB-credential targets: names, OpenBao
@@ -6044,6 +6229,12 @@ operators/c5c3/
     │   ├── database_trust_test.go              Trust Secret and spec.tls tests
     │   ├── database_server_certificate_test.go Server certificate tests
     │   ├── database_engine_connections_test.go Engine connection tests
+    │   ├── reconcile_messaging_tls_test.go     Phase tests of an owned RabbitmqCluster
+    │   ├── reconcile_messaging_tls_integration_test.go envtest walk to Enforced
+    │   ├── messaging_tls_gate_test.go          Gate tests
+    │   ├── messaging_trust_test.go             Trust Secret and certificate tests
+    │   ├── messaging_internode_test.go         Inter-node TLS tests
+    │   ├── messaging_topology_trust_test.go    Messaging Topology Operator trust tests
     │   ├── reconcile_certificate_authority_test.go Certificate authority tests
     │   ├── trust_bundle_test.go                Trust bundle and anchor tests
     │   ├── certificate_authority_integration_test.go Certificate authority envtest (tag: integration)

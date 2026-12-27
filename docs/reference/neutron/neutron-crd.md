@@ -59,7 +59,7 @@ of the fields below the plane fills and which it leaves to this CR.
 | `region` | `string` | no | `""` | The Keystone region (`[keystone_authtoken] region_name`). When empty the option is omitted and Neutron uses the catalog's default region |
 | `apiServer` | [`*APIServerSpec`](#apiserverspec) | no | `nil` | uWSGI process tuning. When nil the reconciler falls back to the same constants the webhook writes into a present block |
 | `workers` | [`WorkersSpec`](#workersspec) | no | `{}` | Pod-level knobs of the two worker Deployments. Both are sized by the one block |
-| `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) | yes | `replicas: 3` | The RabbitMQ connection. One of `clusterRef` (managed) or `secretRef` (brownfield), never both, plus the optional `tls` block naming a CA bundle Secret. `replicas` is read by the ControlPlane's managed-mode projection alone. A placed Neutron whose bus runs on the management cluster has to use `secretRef`: the transport-URL helper reads and writes in the CR's own namespace through the CR's own children client, which for a placed CR is the target cluster's |
+| `messaging` | [`commonv1.MessagingSpec`](../c5c3/controlplane-crd.md#messagingspec) | yes | `replicas: 3` | The RabbitMQ connection. One of `clusterRef` (managed) or `secretRef` (brownfield), never both, plus the optional `tls` block. The connection to a managed bus takes its TLS from the RabbitmqCluster; [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) has the rules, which the service operators share. `replicas` is read by the ControlPlane's managed-mode projection alone. A placed Neutron whose bus runs on the management cluster has to use `secretRef`: the transport-URL helper reads and writes in the CR's own namespace through the CR's own children client, which for a placed CR is the target cluster's |
 | `ovn` | [`OVNSpec`](#ovnspec) | yes | none | The OVN control plane this Neutron programs |
 | `nova` | [`*NovaSpec`](#novaspec) | no | `nil` (notifications off) | The compute service this Neutron notifies when a port changes state, and the Keystone account it notifies as. The presence of the block is the switch: while it is set the operator turns both `notify_nova_on_port_*` flags on and renders the `[nova]` credentials. When it is absent, the flags stay off, the section stays empty, and Neutron sends no notifications to Nova. There is no `enabled` field, and no endpoint override: neutron's `[nova]` option group carries `region_name` and `endpoint_type` alone, so the compute endpoint is resolved from the Keystone catalog |
 | `bgp` | [`*NeutronBGPSpec`](#neutronbgpspec) | no | `nil` (no ovn-bgp plugin) | Switches on Neutron's `ovn-bgp` service plugin, which builds the routers that announce floating IPs, router gateway addresses and provider-network ports to the BGP fabric. The presence of the block is the switch. Admitted from OpenStack 2026.2 on and only together with both `spec.mtu` fields |
@@ -380,7 +380,8 @@ What a CR that says nothing beyond the required fields gets in `neutron.conf`:
 | `[keystone_authtoken]` | `http_connect_timeout` | `10`, the bound of each token validation request; see below |
 | `[oslo_messaging_notifications]` | `driver` | `noop` |
 | `[oslo_messaging_rabbit]` | `rabbit_quorum_queue`, `rabbit_transient_quorum_queue`, `use_queue_manager` | `true` |
-| `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file` | `true` and `/etc/rabbitmq-ca/ca.crt`; written only while `spec.messaging.tls` is set |
+| `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file` | `true` and `/etc/rabbitmq-ca/ca.crt`; written only while `status.messagingTLS.enabled` is `true` |
+| `[oslo_messaging_rabbit]` | `ssl_enforce_hostname_verification` | `true`; written only while `status.messagingTLS.verifyHostname` is `true` and `spec.openStackRelease` is older than `2026.2`, whose oslo.messaging has `true` as the default |
 | `[oslo_concurrency]` | `lock_path` | `/var/lib/neutron/lock` |
 | `[nova]` | `auth_type`, `auth_url`, `username`, `project_name`, `user_domain_name`, `project_domain_name` | `password`, `spec.keystoneEndpoint`, and the four `spec.nova.serviceUser` identity fields; written only while `spec.nova` is set |
 | `[nova]` | `region_name` | from `spec.nova.region`; omitted when empty |
@@ -589,7 +590,8 @@ Messaging and the OVN reference:
 | Message | Trigger |
 | --- | --- |
 | `exactly one of clusterRef or secretRef must be set` | `spec.messaging` names both modes or neither |
-| `caBundleSecretRef.name must be set when spec.messaging.tls is configured` | A TLS block with no CA bundle name has nothing to verify the broker against |
+| `must be set when the reference is present` | `spec.messaging.tls.caBundleSecretRef` is present with an empty `name` |
+| `must be set with secretRef unless tls.mode is disabled` | A `tls` block beside `secretRef` names no `caBundleSecretRef`, so nothing could verify the broker |
 | `centralRef.name must be set (the OVNCentral this Neutron programs)` | `spec.ovn.centralRef.name` is empty. A Neutron without a control plane has nothing to program |
 | `serviceUser.secretRef.name must be set when spec.nova is configured: it carries the password Neutron notifies Nova with` | `spec.nova` is present with an empty `serviceUser.secretRef.name`. A notifier with no password to authenticate with has every event refused |
 
@@ -823,7 +825,7 @@ would already have done the damage by the time `ExtraConfigHealthy` could
 surface it, which is the case for a credential the rendering copies into the
 ConfigMap every pod mounts, a path or connection string that points a
 process somewhere the operator did not provision, and a switch that selects a
-security control. Those seventeen are refused at admission for the `Neutron`
+security control. Those twenty are refused at admission for the `Neutron`
 kind:
 
 | Key | Owned by | Why the override is refused |
@@ -834,6 +836,9 @@ kind:
 | `[database] connection` | `spec.database` | The runtime value arrives through `OS_DATABASE__CONNECTION`, so a file value is inert and only copies the database password into the rendered ConfigMap |
 | `[keystone_authtoken] password` | `spec.serviceUser.secretRef` | The middleware reads the password from `OS_KEYSTONE_AUTHTOKEN__PASSWORD`, so a file value is inert and only copies the service password into the rendered ConfigMap |
 | `[nova] password` | `spec.nova.serviceUser.secretRef` | The notifier reads the password from `OS_NOVA__PASSWORD`, so a file value is inert and only copies the notifier password into the rendered ConfigMap |
+| `[oslo_messaging_rabbit] ssl` | `spec.messaging.tls` | It follows the TLS of the broker, so an override either drops the encryption or demands TLS the broker does not speak |
+| `[oslo_messaging_rabbit] ssl_ca_file` | `spec.messaging.tls` | The operator mounts the CA bundle at this path; another path names a file the pod does not carry |
+| `[oslo_messaging_rabbit] ssl_enforce_hostname_verification` | `spec.messaging.tls` | Without the check every certificate of the CA passes for the broker |
 | `[securitygroup] enable_security_group` | operator-computed | It is what makes the ML2/OVN mechanism driver program the ACLs a port's security groups describe. Disabling it leaves every instance port reachable from every other |
 | `[ovn] ovn_nb_connection` | `spec.ovn.centralRef` | The connection string is resolved from the referenced `OVNCentral`; another address points the mechanism driver at a logical model it does not own |
 | `[ovn] ovn_sb_connection` | `spec.ovn.centralRef` | The Southbound half of the same rule |
@@ -849,9 +854,13 @@ kind:
 An update that carries a refused key over from the stored object with the same
 value is admitted with a warning instead of refused. `[nova] password` joined the
 list when the operator started owning the notifier account, and before that
-`spec.extraConfig` was the documented way to configure the notifier, so refusing
-it on every update, the finalizer removal on delete included, would leave such a
-CR with no update to remove it through. A new or changed value is still refused.
+`spec.extraConfig` was the documented way to configure the notifier. The three
+`[oslo_messaging_rabbit]` keys joined it when the operator started deriving them
+from the message bus. Refusing a stored key on every update, the finalizer
+removal on delete included, would leave such a CR with no update to remove it
+through. A new or changed value is still refused. A stored
+`[oslo_messaging_rabbit]` value does not reach `neutron.conf`: the renderer writes
+the operator's value.
 
 Every other entry in the registry is honored and reported: the remaining
 `[DEFAULT]` keys, including the two `notify_nova_on_port_*` switches
@@ -859,8 +868,8 @@ Every other entry in the registry is honored and reported: the remaining
 `spec.servicePlugins` own; the `[keystone_authtoken]` keys `keystoneauth.Section` renders
 and the nine `[nova]` keys it renders beside them, owned by `spec.nova`,
 `spec.keystoneEndpoint` and the operator; the
-`[oslo_messaging_notifications]`, `[oslo_messaging_rabbit]` and
-`[oslo_concurrency]` keys; the `[ml2]` and per-type-driver keys; and the two
+`[oslo_messaging_notifications]` and `[oslo_concurrency]` keys; the three
+`[oslo_messaging_rabbit]` queue keys; the `[ml2]` and per-type-driver keys; and the two
 remaining `[ovn]` keys `ovn_l3_scheduler` and `ovn_metadata_enabled`. The
 registry records key ownership regardless of whether a key is rendered on the
 current pass.
@@ -913,6 +922,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | `conditions` | `[]metav1.Condition` | List-map keyed by `type`; see [Conditions](#conditions) |
 | `observedGeneration` | `int64` | The `.metadata.generation` the controller last reconciled |
 | `databaseTLS` | [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus) | How the pods connect to the database: the mode, the CA Secret and the client certificate Secret |
+| `messagingTLS` | `MessagingTLSStatus` | How the pods connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. See [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) |
 | `endpoint` | `string` | The Neutron API URL, `http://{name}.{namespace}.svc.cluster.local:9696`. It is the cluster-local Service URL whether or not `spec.gateway` is set, and it is stamped once the API Deployment is available |
 | `installedRelease` | `string` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after a successful db-sync |
 | `installedImage` | `string` | The `spec.image` reference that migrated the schema `installedRelease` names. A digest carries no parseable release, so without this field a `spec.openStackRelease` bump that left `spec.image` untouched would run no migration and still promote `installedRelease`; the release gate compares against it to refuse that transition |
@@ -942,6 +952,7 @@ see the [reconciler reference](./neutron-reconciler.md).
 | `SecretsReady` | False | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL |
 | `SecretsReady` | False | `WaitingForErrorTrackingDSN` | `spec.errorTracking` is set, and the Secret `dsnSecretRef` names or its key is missing. The running pods keep their template |
 | `SecretsReady` | False | `WaitingForTrustBundle` | The bundle `spec.trustBundleSecretRef` names is not there: the Secret does not exist, its key is absent or empty, or the key holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key. The running pods keep their template |
+| `SecretsReady` | False | `MessagingServesNoTLS`, `MessagingCANotAvailable`, `TransportURLRejected` | The message bus is not ready for the TLS of the block. [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) describes the three. The running pods stay unchanged |
 | `SecretsReady` | False | `ConfigError` | Rendering or pruning the config ConfigMap failed. Config artefacts gate the same downstream graph as the credential Secrets, so they share that condition and there is no separate one for them |
 | `SecretsReady` | False | `TargetClusterUnavailable` | `spec.targetClusterRef` names a cluster that does not resolve. Reported on the pipeline's first condition, and on the same condition while a deleting CR waits for its target cluster to come back |
 | `DatabaseTLSReady` | True | `ServerVerified` | The pods verify the MariaDB, or the MaxScale in front of it, and present no client certificate, because the MariaDB names no issuer for one |
@@ -1052,6 +1063,7 @@ The derived and content-addressed children carry a suffix:
 | Config ConfigMap | `{name}-config-<hash>` | Immutable, content-hashed `neutron.conf` and `ml2_conf.ini`, plus `uwsgi.ini` and, for json logging, `logging.conf`; 3 historical retained |
 | DB-connection Secret | `{name}-db-connection` | The derived pymysql DSN, stable name, consumed through `OS_DATABASE__CONNECTION` |
 | Transport-URL Secret | `{name}-transport-url` | The derived `rabbit://` URL, consumed through `OS_DEFAULT__TRANSPORT_URL` |
+| Broker CA Secret | `{name}-broker-ca` | The CA of the RabbitmqCluster under `ca.crt`. Only for a bus with `clusterRef` that serves TLS, while `tls.caBundleSecretRef` is unset |
 | OVN client Secret | `{name}-ovn-client` | The mirror of the client identity the `OVNCentral` publishes, carrying `tls.crt`, `tls.key` and `ca.crt` and nothing else. The source lives in the central's namespace, on a placed Neutron even on another cluster, so the pods mount the copy |
 | DB-sync Job | `{name}-db-sync` | `neutron-db-manage upgrade head`. There is no schema-check Job: the alembic upgrade is idempotent, so a second read-only run would assert nothing |
 | Expand Job | `{name}-db-expand` | `neutron-db-manage upgrade --expand`, release upgrades only |

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1246" viewBox="0 0 1808 1246" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="ControlPlane gate graph">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1282" viewBox="0 0 1808 1282" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="ControlPlane gate graph">
 <title>ControlPlane gate graph</title>
-<rect width="1808" height="1246" fill="#F6F5F1"/>
+<rect width="1808" height="1282" fill="#F6F5F1"/>
 <rect x="40" y="40" width="640" height="880" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="59" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Blocking prefix</text>
 <text x="59" y="117.2" font-size="20" font-weight="400" fill="#55606E">one step after another: a step that requeues or fails ends</text>
@@ -117,11 +117,17 @@
 <text x="300" y="985.2" font-size="20" font-weight="400" fill="#2B3440">the prefix passed</text>
 <rect x="64" y="1040" width="330" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
 <text x="229" y="1076.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseTLSReady</text>
-<text x="410" y="1063.2" font-size="20" font-weight="400" fill="#55606E">runs on every pass, after both groups</text>
-<text x="410" y="1089.2" font-size="20" font-weight="400" fill="#55606E">does not count into Ready</text>
+<rect x="424" y="1040" width="280" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="564" y="1076.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">MessagingTLSReady</text>
+<polyline points="888,949 888,1068 714.5,1068" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="704,1068 719,1060.8 719,1075.2" fill="#3A4452"/>
+<text x="900" y="1075.2" font-size="20" font-weight="400" fill="#55606E">with a NovaCompute only</text>
+<text x="64" y="1123.2" font-size="20" font-weight="400" fill="#55606E">both run on every pass, after both groups, and do not count into Ready</text>
 <polyline points="64,360 52,360 52,1018 104,1018 104,1029.5" fill="none" stroke="#3A4452" stroke-width="3"/>
 <polygon points="104,1040 96.8,1025 111.2,1025" fill="#3A4452"/>
-<text x="40" y="1147.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane name. {svc}: glance, placement, barbican, neutron, cinder or nova. {central}: the OVNCentral that spec.services.neutron.ovn.centralRef names.</text>
-<text x="40" y="1173.2" font-size="20" font-weight="400" fill="#55606E">A service block that is not set reports its condition True with a NotManaged reason, and AdoptionReady without services.keystone.adoption True with NotAdopting.</text>
-<text x="40" y="1199.2" font-size="20" font-weight="400" fill="#55606E">DatabaseMoveReady without services.keystone.adoption.databaseMove reports True with NotMoving.</text>
+<polyline points="104,1018 464,1018 464,1029.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="464,1040 456.8,1025 471.2,1025" fill="#3A4452"/>
+<text x="40" y="1183.2" font-size="20" font-weight="400" fill="#55606E">{cp}: the ControlPlane name. {svc}: glance, placement, barbican, neutron, cinder or nova. {central}: the OVNCentral that spec.services.neutron.ovn.centralRef names.</text>
+<text x="40" y="1209.2" font-size="20" font-weight="400" fill="#55606E">A service block that is not set reports its condition True with a NotManaged reason, and AdoptionReady without services.keystone.adoption True with NotAdopting.</text>
+<text x="40" y="1235.2" font-size="20" font-weight="400" fill="#55606E">DatabaseMoveReady without services.keystone.adoption.databaseMove reports True with NotMoving.</text>
 </svg>

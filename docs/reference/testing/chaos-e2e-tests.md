@@ -954,6 +954,23 @@ HelmRelease and can upgrade a platform chart within its semver range in the
 middle of a run, which would turn the fault of the next suite into a chart
 upgrade.
 
+### Bus TLS in the broker suites
+
+The five suites that bring their own broker (`neutron-broker-outage`,
+`cinder-broker-outage`, `nova-broker-outage`, `cinder-broker-pod-kill` and
+`cinder-upgrade-broker-pod-kill`) put a Certificate from the ClusterIssuer
+`openstack-messaging-ca-issuer` beside the RabbitmqCluster and name it in
+`spec.tls`. The service CR has no `tls` block and derives the TLS settings from
+the broker. After the fault, `tests/e2e/lib/assert-bus-clients-tls.sh` reads the
+connections of the broker with `rabbitmqctl`. It takes a namespace, the name of
+the RabbitmqCluster and a minimum, and fails unless that many clients are
+connected and every one of them uses TLS on port 5671. Neutron opens no
+connection, so its suite asserts `status.messagingTLS.enabled` and `Ready`
+instead.
+
+`rabbitmq-operator-cascading-failure` uses the bus of a ControlPlane, which
+serves TLS from its first pod on.
+
 ### Status left by a dead dependency operator
 
 The operators read the readiness of a dependency off the status its own operator
@@ -1697,7 +1714,7 @@ fault.
 | 3 | Apply the service stack | `apply` + `assert` (5m) | `neutron-broker-ovn` and `neutron-broker-chaos` (managed messaging via `messaging.clusterRef`, database `neutron_broker_chaos`) reach `Ready=True/AllReady` |
 | 4 | Baseline | `script` (5m) + `script` (2m) | An authenticated `POST /v2.0/networks` answers 201 (`WRITE-OK`), and `rabbitmqctl list_connections` on `neutron-chaos-rabbitmq-server-0` lists no connection (`NO-CONN-OK`) |
 | 5 | Inject NetworkChaos | `apply` + `script` (60s) | `partition-rabbitmq-neutron` (`direction: both`, `duration: 600s`) between the broker pods and every pod of this Neutron, then `kubectl wait --for=condition=AllInjected`. The step cleanup deletes it |
-| 6 | Assert no regression | `script` (5m) + `assert` + `script` (2m) | A `POST` still answers 201, the CR stays `Ready=True/AllReady`, and the connection list is still empty |
+| 6 | Assert no regression | `script` (5m) + `assert` + `script` (2m) | A `POST` still answers 201, the CR stays `Ready=True/AllReady` with `status.messagingTLS.enabled: true`, and the connection list is still empty |
 | 7 | Lift the partition | `delete` + `script` (2m) | Removes the NetworkChaos, waits 30 seconds for a reconnect that must not happen, and reads the connection list once more |
 | 8 | Tear the broker down | `script` (8m) | Deletes the Neutron CR and waits for its pods, then deletes the RabbitmqCluster and waits for `neutron-chaos-rabbitmq-server-0` to disappear |
 
@@ -1734,7 +1751,8 @@ rabbitmq-cluster-operator logs from `rabbitmq-system`, and the NetworkChaos dump
   down the same way.
 - The RabbitmqCluster fixture sets `replicas: 1` and leaves image, resources and
   persistence at the operator's defaults, the way the ControlPlane projection
-  (`ensureRabbitMQ`) leaves them.
+  (`ensureRabbitMQ`) leaves them. It brings a Certificate and serves TLS
+  ([Bus TLS in the broker suites](#bus-tls-in-the-broker-suites)).
 
 ---
 
@@ -1817,12 +1835,12 @@ blocked create settles like any other.
 
 | # | Action | Type | Details |
 | --- | --- | --- | --- |
-| 1 | Bring up the broker | `apply` + `script` (11m) | `00-rabbitmqcluster.yaml` creates `cinder-chaos-rabbitmq` (`replicas: 1`), waited on `AllReplicasReady` for up to 600 s, the condition the RabbitMQ Cluster Operator does set |
+| 1 | Bring up the broker | `apply` + `script` (11m) | `00-rabbitmqcluster.yaml` creates `cinder-chaos-rabbitmq` (`replicas: 1`) and its certificate, waited on `AllReplicasReady` for up to 600 s, the condition the RabbitMQ Cluster Operator does set |
 | 2 | Apply the Cinder CR and its backend, assert Ready | `apply` + `assert` (5m) | `01-cinder-cr.yaml` (`cinder-broker-chaos`) and `02-cinderbackend-cr.yaml` (`broker-chaos-nfs1`) reach `Ready=True/AllReady` |
 | 3 | Baseline | `script` (8m) + `script` (2m) | A probe pod waits until `GET /v3/scheduler-stats/get_pools` lists the `broker-chaos-nfs1` backend, then creates a volume through to `available` (`WRITE-OK`), then the scheduler, the volume service and the API are each read for a ready container (`BASELINE-READY-OK`) |
 | 4 | Inject NetworkChaos to partition the broker | `apply` + `script` (60s) | `03-networkchaos.yaml` creates `partition-broker-cinder` (`action: partition`, `direction: both`, `duration: 600s`), then `kubectl wait --for=condition=AllInjected`. The step cleanup deletes it |
 | 5 | Under the partition | `script` (5m) + `assert` + `script` (2m) + `script` (5m) | The scheduler and volume containers are polled to `ready=false` within 180 s; the CR reports the two waiting reasons and `Ready=False`; the API container reads `ready=true` at `restartCount` 0 (`API-UP-OK`); a probe gets 200 from `/healthcheck` while `POST /v3/volumes` does not answer within `CREATE_TIMEOUT = 20` seconds (`BLOCKED-OK`) |
-| 6 | Lift the partition and let the deployment recover itself | `delete` + `script` (5m) + `assert` + `script` (8m) | Both containers are ready again within 120 s, the three conditions return to `SchedulerReady`, `AllVolumeServicesReady` and `AllReady`, and a probe creates a volume that reaches `available` and then waits until every volume the suite created is `available`, the blocked one included (`RECOVERED-OK`) |
+| 6 | Lift the partition and let the deployment recover itself | `delete` + `script` (5m) + `assert` + `script` (2m) + `script` (8m) | Both containers are ready again within 120 s, the three conditions return to `SchedulerReady`, `AllVolumeServicesReady` and `AllReady` with `status.messagingTLS.enabled: true`, at least two clients are back and all of them use TLS on 5671, and a probe creates a volume that reaches `available` and then waits until every volume the suite created is `available`, the blocked one included (`RECOVERED-OK`) |
 | 7 | Tear the broker down through its own operator | `script` (8m) | Deletes the Cinder CR and waits out its pods, then deletes the RabbitmqCluster and waits for `cinder-chaos-rabbitmq-server-0` to disappear |
 
 **Fixtures:** `00-rabbitmqcluster.yaml`, `01-cinder-cr.yaml`,
@@ -1982,7 +2000,7 @@ one reaches ACTIVE.
 
 | # | Action | Type | Details |
 | --- | --- | --- | --- |
-| 1 | Bring up the broker | `apply` + `script` (11m) | `00-rabbitmqcluster.yaml` (`nova-chaos-rabbitmq`), polled for `AllReplicasReady=True` for up to 600 s, since the RabbitMQ Cluster Operator publishes no Ready condition |
+| 1 | Bring up the broker | `apply` + `script` (11m) | `00-rabbitmqcluster.yaml` (`nova-chaos-rabbitmq` and its certificate), polled for `AllReplicasReady=True` for up to 600 s, since the RabbitMQ Cluster Operator publishes no Ready condition |
 | 2 | Bring up Keystone | `apply` + `assert` (8m) | `keystone-nova-broker-chaos` Ready, because the catalog Job, the four sibling CRs and the Nova all authenticate against it |
 | 3 | Register the four services in the catalog | `script` (6m) + `assert` | `02-catalog-setup-job.yaml`, `succeeded: 1` |
 | 4 | Bring up the four services the boot path depends on | `apply` + `assert` (8m) | The Neutron transport-URL Secret, `nova-broker-chaos-ovn`, `neutron-nova-broker-chaos`, `placement-nova-broker-chaos`, `glance-nova-broker-chaos` and `glance-nova-broker-chaos-s3` |
@@ -1992,7 +2010,7 @@ one reaches ACTIVE.
 | 8 | Baseline | `script` (11m) + `script` (2m) | `14-baseline-job.yaml` boots a server end to end (`BASELINE-OK`) and prints how long the create call took; the scheduler, conductor and API containers are recorded ready (`BASELINE-READY-OK`) |
 | 9 | Inject NetworkChaos to partition the broker | `apply` + `script` (60s) | `13-networkchaos.yaml` (`partition-rabbitmq-nova`, every pod of this Nova but its Job pods, see [Job pods in a selector](#job-pods-in-a-selector)), waited for `AllInjected`. The step cleanup deletes it |
 | 10 | Under the partition | `script` (5m) + `assert` + `script` (2m) + `script` (4m) | Both bus consumers report `ready=false` within 180 s; the CR reads `SchedulerReady=False/WaitingForScheduler`, `ConductorReady=False/WaitingForConductor`, `Ready=False/NotAllReady`; the API container is still ready at `restartCount` 0 (`API-UP-OK`); `15-blocked-job.yaml` gets 200 from `GET /` and no answer from a create inside 45 s, then lists the build request as BUILD (`BLOCKED-OK`) |
-| 11 | Lift the partition and let the deployment recover | `delete` + `script` (3m) + `assert` + `script` (13m) | Both consumers are ready again within 120 s, the two conditions and `Ready` read True, and `16-recovered-job.yaml` finds the stalled server ACTIVE and creates a second one (`RECOVERED-OK`) |
+| 11 | Lift the partition and let the deployment recover | `delete` + `script` (3m) + `assert` + `script` (2m) + `script` (13m) | Both consumers are ready again within 120 s, the two conditions and `Ready` read True with `status.messagingTLS.enabled: true`, the scheduler, the conductor and the fake compute are back with TLS on 5671, and `16-recovered-job.yaml` finds the stalled server ACTIVE and creates a second one (`RECOVERED-OK`) |
 | 12 | Tear the broker down through its own operator | `script` (12m) | The compute and the three Jobs first, then the Nova and its pods, then the RabbitmqCluster and its broker pod |
 
 **Fixtures:** `00-rabbitmqcluster.yaml`, `01-keystone-cr.yaml`,
@@ -3637,7 +3655,7 @@ whose probes never touch the bus, does not restart.
 | 2 | Apply the Cinder CR and its backend | `apply` + `assert` (5m) + `script` (6m) | `cinder-broker-kill` (managed messaging via `messaging.clusterRef`, database `cinder_broker_kill`, noauth) and `broker-kill-nfs1` reach `Ready=True/AllReady`; `workload.sh start` waits for `READY` |
 | 3 | Kill the broker pod | `script` (8m) | Snapshot the UID of `cinder-broker-kill-rabbitmq-server-0`, `workload.sh mark fault-start`, apply `03-podchaos.yaml` (`pod-kill`, `mode: all`, `gracePeriod: 0`), wait up to 120 s for the UID to change and up to 300 s for the new pod to be Ready. The step cleanup deletes the `PodChaos` |
 | 4 | Delete PodChaos | `delete` + `script` (1m) | Removes `PodChaos/kill-cinder-broker`, then `workload.sh mark fault-end` |
-| 5 | The bus consumers reconnect | `assert` (5m) + `script` (2m) | `SchedulerReady=True/SchedulerReady`, `VolumeServicesReady=True/AllVolumeServicesReady` and `Ready=True/AllReady`; the API container is ready at `restartCount` 0 (`API-UP-OK`) |
+| 5 | The bus consumers reconnect | `assert` (5m) + `script` (2m) + `script` (2m) | `SchedulerReady=True/SchedulerReady`, `VolumeServicesReady=True/AllVolumeServicesReady` and `Ready=True/AllReady` with `status.messagingTLS.enabled: true`; at least two clients are connected and all of them use TLS on 5671; the API container is ready at `restartCount` 0 (`API-UP-OK`) |
 | 6 | Judge the workload | `script` (15m) | `workload.sh verify` |
 | 7 | Tear the broker down | `script` (8m) | Deletes the Cinder CR and waits for its pods, then deletes the RabbitmqCluster with foreground propagation and waits for its pod |
 
@@ -4311,11 +4329,11 @@ operator](#status-left-by-a-dead-dependency-operator) gives the limit it records
 
 | # | Action | Type | Details |
 | --- | --- | --- | --- |
-| 1 | Bring the plane up with its broker, start the workload | `script` (40m) + `script` (6m) | `cp_bring_up` of `lib/controlplane.sh` to `Ready=True/AllReady`; `workload.sh start` against `cp-rmq-cascade-keystone`. The step cleanup deletes the ControlPlane |
+| 1 | Bring the plane up with its broker, start the workload | `script` (40m) + `assert` + `script` (6m) | `cp_bring_up` of `lib/controlplane.sh` to `Ready=True/AllReady`; the RabbitmqCluster names its certificate, refuses clear text and mounts the volumes of TLS between nodes, and `MessagingTLSReady=True/Enforced`; `workload.sh start` against `cp-rmq-cascade-keystone`. The step cleanup deletes the ControlPlane |
 | 2 | Hold the broker down, kill both operators | `script` (6m) | Snapshots the pod UIDs of both operators, runs `workload.sh mark fault-start`, applies the three `PodChaos` in one call, waits for `AllInjected` on `cascade-fail-broker` and the broker pod at `Ready=false`, then until both Deployments have no pre-kill UID and are at `readyReplicas == spec.replicas`. Prints `OPERATORS-BACK <epoch>` and writes it onto the broker `PodChaos` |
 | 3 | The restarted operators report the outage | `script` (5m) | Within 120 s of `OPERATORS-BACK`: `AllReplicasReady=False`, the ControlPlane at `InfrastructureReady=False/WaitingForMessaging` and `Ready=False/NotAllReady`. Then for 60 s the ControlPlane never reads `Ready=True` (`COLD-CACHE-OK`) |
 | 4 | Lift the faults | `script` (2m) | Deletes the three `PodChaos`, then `workload.sh mark fault-end` |
-| 5 | Assert recovery | `script` (12m) | `AllReplicasReady=True` and the ControlPlane at `Ready=True/AllReady` within 10 minutes |
+| 5 | Assert recovery | `script` (12m) + `assert` | `AllReplicasReady=True` and the ControlPlane at `Ready=True/AllReady` within 10 minutes. The TLS fields of the RabbitmqCluster and `MessagingTLSReady` read as in step 1 |
 | 6 | Judge the workload | `script` (15m) | `workload.sh verify` against the measured budget |
 
 **Fixtures:** `00-controlplane-cr.yaml` (`cp-rmq-cascade` with
@@ -4641,7 +4659,7 @@ upgrade then finishes with the bus consumers reconnected.
 | 3 | Start the workload | `script` (6m) | `workload.sh start` with the `volume` stream |
 | 4 | Trigger and kill | `script` (12m) | Patches with `03-patch-upgrade.yaml`, polls `upgradePhase` every second for up to 600 s until it reads `RollingUpdate` (`FAIL: upgradePhase never read RollingUpdate (seen: <list>)` when it clears first), records the UID of `cinder-upg-bus-rabbitmq-server-0` in ConfigMap `cinder-upg-bus-state`, `workload.sh mark fault-start`, applies `04-podchaos.yaml`, waits up to 30 s for the UID to change and requires `RollingUpdate` still (`KILLED-IN-ROLLOUT-OK`) |
 | 5 | The broker comes back | `script` (6m) | Within 300 s the server pod is Ready with a new UID; deletes the `PodChaos`, `workload.sh mark fault-end` |
-| 6 | The upgrade finishes | `script` (12m) + `assert` | Within 600 s `upgradePhase` empty and `installedRelease: "2026.2"`; `SchedulerReady=True/SchedulerReady`, `VolumeServicesReady=True/AllVolumeServicesReady` and `Ready=True/AllReady`; the three Deployments on `:2026.2` with `updatedReplicas == replicas`; the three phase Jobs at `succeeded: 1` |
+| 6 | The upgrade finishes | `script` (12m) + `assert` + `script` (2m) | Within 600 s `upgradePhase` empty and `installedRelease: "2026.2"`; `SchedulerReady=True/SchedulerReady`, `VolumeServicesReady=True/AllVolumeServicesReady` and `Ready=True/AllReady` with `status.messagingTLS.enabled: true`; the scheduler and the volume service use TLS on 5671; the three Deployments on `:2026.2` with `updatedReplicas == replicas`; the three phase Jobs at `succeeded: 1` |
 | 7 | Judge the workload | `script` (15m) | `workload.sh verify` |
 | 8 | Tear the broker down | `script` (8m) | Deletes the Cinder CR and waits for its pods, then deletes the RabbitmqCluster with foreground propagation and waits for its pod |
 
