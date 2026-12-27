@@ -42,7 +42,11 @@ spec:
           on it and no management tags, from a namespace the referenced ControlPlane
           assigns to a service owner. The operator writes the credentials into the
           Secret <metadata.name>-credentials beside the order, with the keys
-          transport_url, host, port, username, password and vhost.
+          transport_url, host, port, username, password and vhost. While the order has a
+          TLS address the Secret holds tls_host, tls_port and ca.crt too. host, port and
+          transport_url name the clear-text listener while the bus accepts clear text and
+          the TLS listener afterwards, so a consumer that finds host and port equal to
+          tls_host and tls_port must speak TLS.
 
           The vhost, the user and the permission are Vhost, User and Permission CRs
           of the RabbitMQ Messaging Topology Operator (rabbitmq.com/v1beta1), created
@@ -53,8 +57,7 @@ spec:
           Only a managed bus serves the order. A ControlPlane that attaches to a
           brownfield broker through spec.infrastructure.messaging.secretRef refuses it
           with MessagingNotManaged: the operator knows such a broker by its transport
-          URL alone and holds no admin account on it. A managed bus runs no TLS
-          listener, so the delivered Secret carries no CA.
+          URL alone and holds no admin account on it.
 
           The vhost name is derived, not chosen: <metadata.name>-<8 hex>, where the
           hash covers the order's cluster, namespace and name. Two orders never share
@@ -321,7 +324,8 @@ spec:
               secretKeys:
                 description: |-
                   SecretKeys lists the keys of the delivered Secret once it carries the
-                  current user: transport_url, host, port, username, password and vhost.
+                  current user: transport_url, host, port, username, password and vhost, and
+                  tls_host, tls_port and ca.crt while the order has a TLS address.
                 items:
                   type: string
                 type: array

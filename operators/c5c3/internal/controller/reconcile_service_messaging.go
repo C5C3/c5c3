@@ -68,8 +68,10 @@ const messagingReasonWaitingForCABundle = "WaitingForMessagingCABundle"
 
 // busTLS says how the clients of the ControlPlane's bus connect to it.
 type busTLS struct {
-	// managed is true for a bus a RabbitmqCluster runs.
+	// managed is true for a bus a RabbitmqCluster runs, and owned for one this
+	// ControlPlane created.
 	managed bool
+	owned   bool
 	// enabled is true while the services connect with TLS, and mode is the verification
 	// their tls block names.
 	enabled bool
@@ -127,19 +129,19 @@ func controlPlaneBusTLS(ctx context.Context, c client.Reader, cp *c5c3v1alpha1.C
 
 	bus := busTLS{
 		managed:          true,
+		owned:            metav1.IsControlledBy(cluster, cp),
 		mode:             commonv1.MessagingTLSModeVerifyFull,
 		servesTLS:        messaging.RabbitmqClusterTLSSecretName(cluster) != "",
 		refusesClearText: rabbitmqRefusesClearText(cluster),
 	}
-	owned := metav1.IsControlledBy(cluster, cp)
 	switch {
-	case !bus.servesTLS && !owned && !m.TLS.IsDisabled():
+	case !bus.servesTLS && !bus.owned && !m.TLS.IsDisabled():
 		bus.reason = messaging.ReasonMessagingServesNoTLS
 		bus.message = fmt.Sprintf("RabbitmqCluster %s serves no TLS, and the ControlPlane does not write it because "+
 			"it did not create it. Set its spec.tls.secretName, or set spec.infrastructure.messaging.tls.mode to "+
 			"disabled for clear-text connections", key)
 	case !bus.servesTLS:
-	case owned:
+	case bus.owned:
 		bus.enabled = bus.refusesClearText || busCertificateRolledOut(cp)
 	default:
 		bus.enabled = !m.TLS.IsDisabled()
@@ -183,7 +185,7 @@ func (b *busTLS) readBundle(
 	case cluster == nil:
 		// Admission asks for the reference; only an object stored past it lacks one.
 		b.bundleMissing = "spec.infrastructure.messaging.tls names no caBundleSecretRef"
-	case metav1.IsControlledBy(cluster, cp):
+	case b.owned:
 		anchors, err := trustAnchorCertificates(ctx, c, cp)
 		var wait *certificateAuthorityWait
 		switch {

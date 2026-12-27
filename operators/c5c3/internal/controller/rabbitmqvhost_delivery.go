@@ -7,7 +7,10 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -28,15 +31,22 @@ import (
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
-// rabbitMQVhostPushContentHashAnnotation carries the hash of the order's
-// transport URL on its PushSecret, so a rotated user is pushed to OpenBao at
-// once rather than at ESO's next refresh (stampOrderPush).
+// rabbitMQVhostPushContentHashAnnotation carries the hash of what the order is
+// delivered on its PushSecret (rabbitMQVhostDocumentHash), so a rotated user or a new
+// address is pushed to OpenBao at once rather than at ESO's next refresh
+// (stampOrderPush).
 const rabbitMQVhostPushContentHashAnnotation = "c5c3.io/rabbitmqvhost-push-hash"
 
 // rabbitMQVhostPushSyncedBeforeAnnotation records the PushSecret's
 // status.syncedResourceVersion as it was when the content hash was stamped
 // (orderPushFresh).
 const rabbitMQVhostPushSyncedBeforeAnnotation = "c5c3.io/rabbitmqvhost-push-synced-before"
+
+// brokerAddress is a host and a port the broker listens on.
+type brokerAddress struct {
+	host string
+	port int32
+}
 
 // splitBrokerEndpoint splits a host:port broker address into its host and a
 // port between 1 and 65535. ok is false for anything else.
@@ -56,16 +66,21 @@ func splitBrokerEndpoint(endpoint string) (host string, port int32, ok bool) {
 // writes the Secret <name>-credentials beside the order, on the order's own
 // cluster, and writes DeliveryReady. It delivers the generation
 // status.passwordGeneration names, so the Secret switches to a successor on
-// the pass status does. host and port are the broker's in-cluster address.
+// the pass status does.
+//
+// An order has up to two addresses (rabbitMQVhostEndpoints). host, port and
+// transport_url name the clear-text one while the bus accepts clear text, because a
+// consumer that knows these keys alone does not speak TLS, and the TLS one afterwards.
+// tls_host, tls_port and ca.crt come with a TLS address and go with it.
 //
 // The backup goes first, as for a KeystoneUser: a source Secret and a
 // PushSecret in the ControlPlane's namespace push the credentials through that
 // namespace's own store, and the delivered Secret is not written before ESO
-// reports a push of the current transport URL. The order's namespace receives
+// reports a push of the current document. The order's namespace receives
 // the Secret and nothing else.
 func (r *RabbitMQVhostReconciler) deliverCredentials(
 	ctx context.Context, oc client.Client, order *c5c3v1alpha1.RabbitMQVhost, cp *c5c3v1alpha1.ControlPlane,
-	cluster, host string, port int32,
+	cluster string, bus rabbitMQVhostBus,
 ) (ctrl.Result, error) {
 	fail := rabbitMQVhostFail(order, conditionTypeRabbitMQVhostDeliveryReady)
 	requeue := ctrl.Result{RequeueAfter: rabbitMQVhostRequeueAfter}
@@ -73,25 +88,50 @@ func (r *RabbitMQVhostReconciler) deliverCredentials(
 	location := ref.location()
 
 	// The Secret is read on the order's cluster, so the broker address is
-	// resolved for that cluster. Off the management cluster that is the
-	// published endpoint, and only a ControlPlane edit can publish one, so
-	// there is no requeue.
-	endpoint := rabbitMQVhostEndpoint(cp, cluster, net.JoinHostPort(host, strconv.Itoa(int(port))))
-	if endpoint == "" {
+	// resolved for that cluster. Off the management cluster that is a published
+	// endpoint, and only a ControlPlane edit can publish one, so there is no
+	// requeue.
+	clearText, tls := rabbitMQVhostEndpoints(cp, cluster, bus)
+	if clearText == "" && tls == "" {
+		field, why := "publishedMessagingEndpoint", ""
+		if bus.refusesClearText {
+			field, why = "publishedMessagingTLSEndpoint", ", and the bus refuses clear text"
+		}
 		fail(reasonRabbitMQVhostMessagingNotPublished, fmt.Sprintf(
-			"the order lives on %s, which cannot reach the in-cluster RabbitMQ Service %s; set "+
-				"spec.infrastructure.publishedMessagingEndpoint on ControlPlane %s/%s",
-			location, host, cp.Namespace, cp.Name))
+			"the order lives on %s, which cannot reach the in-cluster RabbitMQ Service %s%s; set "+
+				"spec.infrastructure.%s on ControlPlane %s/%s",
+			location, bus.host, why, field, cp.Namespace, cp.Name))
 		return ctrl.Result{}, nil
 	}
-	deliveredHost, deliveredPort, ok := splitBrokerEndpoint(endpoint)
-	if !ok {
-		// Only a published value can fail: the schema admits a port of five
-		// digits above 65535.
-		fail(reasonKeystoneUserDeliveryError, fmt.Sprintf(
-			"spec.infrastructure.publishedMessagingEndpoint %q of ControlPlane %s/%s is not a host and a port "+
-				"between 1 and 65535", endpoint, cp.Namespace, cp.Name))
-		return ctrl.Result{}, nil
+	var clearTextAddress, tlsAddress *brokerAddress
+	for _, endpoint := range []struct {
+		field, value string
+		address      **brokerAddress
+	}{
+		{"publishedMessagingEndpoint", clearText, &clearTextAddress},
+		{"publishedMessagingTLSEndpoint", tls, &tlsAddress},
+	} {
+		if endpoint.value == "" {
+			continue
+		}
+		host, port, ok := splitBrokerEndpoint(endpoint.value)
+		if !ok {
+			// Only a published value can fail: the schema admits a port of five
+			// digits above 65535.
+			fail(reasonKeystoneUserDeliveryError, fmt.Sprintf(
+				"spec.infrastructure.%s %q of ControlPlane %s/%s is not a host and a port "+
+					"between 1 and 65535", endpoint.field, endpoint.value, cp.Namespace, cp.Name))
+			return ctrl.Result{}, nil
+		}
+		*endpoint.address = &brokerAddress{host: host, port: port}
+	}
+	delivered := clearTextAddress
+	if delivered == nil {
+		delivered = tlsAddress
+	}
+	if tlsAddress != nil && bus.bundleMissing != "" {
+		fail(reasonRabbitMQVhostWaitingForCABundle, "the CA certificates of the bus are not readable yet: "+bus.bundleMissing)
+		return requeue, nil
 	}
 
 	gen := order.Status.PasswordGeneration
@@ -113,22 +153,31 @@ func (r *RabbitMQVhostReconciler) deliverCredentials(
 
 	username := rabbitMQVhostBrokerUserName(order, cluster, gen)
 	vhost := rabbitMQVhostName(order, cluster)
-	transportURL, hash := messaging.BuildTransportURLForVhost(username, string(password), deliveredHost,
-		deliveredPort, vhost)
+	transportURL, _ := messaging.BuildTransportURLForVhost(username, string(password), delivered.host,
+		delivered.port, vhost)
+	keys := slices.Clone(rabbitMQVhostSecretKeys)
 	data := map[string][]byte{
 		rabbitMQVhostTransportURLKey: []byte(transportURL),
-		rabbitMQVhostHostKey:         []byte(deliveredHost),
-		rabbitMQVhostPortKey:         []byte(strconv.Itoa(int(deliveredPort))),
+		rabbitMQVhostHostKey:         []byte(delivered.host),
+		rabbitMQVhostPortKey:         []byte(strconv.Itoa(int(delivered.port))),
 		rabbitMQVhostUsernameKey:     []byte(username),
 		rabbitMQVhostPasswordKey:     password,
 		rabbitMQVhostVhostKey:        []byte(vhost),
 	}
+	if tlsAddress != nil {
+		keys = append(keys, rabbitMQVhostTLSSecretKeys...)
+		data[rabbitMQVhostTLSHostKey] = []byte(tlsAddress.host)
+		data[rabbitMQVhostTLSPortKey] = []byte(strconv.Itoa(int(tlsAddress.port)))
+		data[rabbitMQVhostCAKey] = bus.bundle
+	}
+	hash := rabbitMQVhostDocumentHash(data)
 
 	sourceName := rabbitMQVhostSourceSecretName(order, cluster)
 	if err := ensureOrderSecret(ctx, r.Client, ref, sourceName, cp.Namespace, func(secret *corev1.Secret) error {
-		for key, value := range data {
-			secret.Data[key] = value
+		for _, key := range rabbitMQVhostTLSSecretKeys {
+			delete(secret.Data, key)
 		}
+		maps.Copy(secret.Data, data)
 		return nil
 	}); err != nil {
 		fail(reasonKeystoneUserDeliveryError, err.Error())
@@ -187,8 +236,9 @@ func (r *RabbitMQVhostReconciler) deliverCredentials(
 		fail(reasonKeystoneUserDeliveryError, err.Error())
 		return ctrl.Result{}, fmt.Errorf("delivering Secret %s: %w", secretKey, err)
 	}
-	// ForceOwnership is the repair: the field manager owns the six keys it
-	// applies, so an edited key is rewritten, and a key somebody else adds stays.
+	// ForceOwnership is the repair: the field manager owns the keys it applies,
+	// so an edited key is rewritten, a TLS key this pass omits is dropped, and a
+	// key somebody else adds stays.
 	if err := apply.EnsureUnownedObject(ctx, oc, r.Scheme, secret, apply.FieldManager); err != nil {
 		fail(reasonKeystoneUserDeliveryError, err.Error())
 		return ctrl.Result{}, fmt.Errorf("delivering Secret %s: %w", secretKey, err)
@@ -200,12 +250,33 @@ func (r *RabbitMQVhostReconciler) deliverCredentials(
 		return requeue, nil
 	}
 
-	order.Status.Host = deliveredHost
-	order.Status.Port = deliveredPort
+	order.Status.Host = delivered.host
+	order.Status.Port = delivered.port
 	order.Status.SecretName = secretKey.Name
-	order.Status.SecretKeys = slices.Clone(rabbitMQVhostSecretKeys)
+	order.Status.SecretKeys = keys
 	rabbitMQVhostSetTrue(order, conditionTypeRabbitMQVhostDeliveryReady, reasonKeystoneUserDelivered, fmt.Sprintf(
 		"credentials are delivered in Secret %q (keys %s) in namespace %q on %s",
-		secretKey.Name, strings.Join(rabbitMQVhostSecretKeys, ", "), secretKey.Namespace, location))
+		secretKey.Name, strings.Join(keys, ", "), secretKey.Namespace, location))
+	if !bus.owned || cp.Spec.Infrastructure.Messaging.TLS.CABundleRef() != nil {
+		// The ControlPlane watch reports every step of a bus the ControlPlane owns and
+		// every change of its trust anchors. No event tells of an adopted
+		// RabbitmqCluster or of a CA bundle in a Secret somebody else writes.
+		return ctrl.Result{RequeueAfter: messaging.TLSRecheckInterval}, nil
+	}
 	return ctrl.Result{}, nil
+}
+
+// rabbitMQVhostDocumentHash is the SHA-256 of the transport URL, which holds every other
+// value of a document without TLS, followed by the three TLS values when data has them.
+func rabbitMQVhostDocumentHash(data map[string][]byte) string {
+	hash := sha256.New()
+	hash.Write(data[rabbitMQVhostTransportURLKey])
+	for _, key := range rabbitMQVhostTLSSecretKeys {
+		if value, delivered := data[key]; delivered {
+			// A NUL occurs in none of the values.
+			hash.Write([]byte{0})
+			hash.Write(value)
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }

@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
@@ -88,14 +89,16 @@ func rvControlPlane(cluster string) *c5c3v1alpha1.ControlPlane {
 	return cp
 }
 
-// rvBus returns the managed bus as the RabbitMQ Cluster Operator reports it:
-// the RabbitmqCluster naming its default-user Secret, AllReplicasReady when
-// ready, and that Secret with the in-cluster address.
+// rvBus returns the managed bus of the ControlPlane as the RabbitMQ Cluster Operator
+// reports it: the RabbitmqCluster naming its default-user Secret, AllReplicasReady when
+// ready, and that Secret with the in-cluster address. It serves clear text alone.
 func rvBus(ready bool) []client.Object {
 	bus := &unstructured.Unstructured{}
 	bus.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
 	bus.SetName(rvBusName)
 	bus.SetNamespace("default")
+	bus.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(
+		korcControlPlane(), c5c3v1alpha1.GroupVersion.WithKind("ControlPlane"))})
 	status := "False"
 	if ready {
 		status = "True"
@@ -111,6 +114,16 @@ func rvBus(ready bool) []client.Object {
 			"host": []byte(rvBusHost), "port": []byte("5672"),
 		},
 	}}
+}
+
+// rvTLSBus returns the bus once it serves TLS. refuses closes the clear-text listener.
+func rvTLSBus(refuses bool) []client.Object {
+	objs := rvBus(true)
+	objs[0].(*unstructured.Unstructured).Object["spec"] = map[string]any{"tls": map[string]any{
+		"secretName": messagingServerCertName(rvBusName), "disableNonTLSListeners": refuses,
+	}}
+	objs[1].(*corev1.Secret).Data["port"] = []byte("5671")
+	return objs
 }
 
 // rvReadyInfra returns the ready bus and the ready tenant store of the
@@ -362,26 +375,28 @@ func TestRabbitMQVhost_MessagingGate(t *testing.T) {
 			g.Expect(rvCondition(got, conditionTypeRabbitMQVhostVhostReady).Message).To(ContainSubstring(tc.wantText))
 			g.Expect(rvLabelled(t, h.mgmt)).To(BeZero(), "no gate creates a child")
 
-			_, _, gate, ok, err := h.reconciler().rabbitMQVhostMessagingGate(ctx, tc.cp, func(string, string) {})
+			_, gate, ok, err := h.reconciler().rabbitMQVhostMessagingGate(ctx, tc.cp, func(string, string) {})
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ok).To(BeFalse())
 			g.Expect(gate.RequeueAfter).To(Equal(tc.wantGate))
 		})
 	}
 
-	t.Run("a ready bus answers its in-cluster address", func(t *testing.T) {
+	t.Run("a ready bus answers its in-cluster host", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := rvControlPlane("")
 		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil, append([]client.Object{cp}, rvReadyInfra()...)...)
 
-		host, port, result, ok, err := h.reconciler().rabbitMQVhostMessagingGate(context.Background(), cp,
+		bus, result, ok, err := h.reconciler().rabbitMQVhostMessagingGate(context.Background(), cp,
 			func(reason, message string) { t.Fatalf("unexpected refusal %s: %s", reason, message) })
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(ok).To(BeTrue())
 		g.Expect(result.IsZero()).To(BeTrue())
-		g.Expect(host).To(Equal(rvBusHost))
-		g.Expect(port).To(Equal(int32(5672)))
+		g.Expect(bus).To(Equal(rabbitMQVhostBus{
+			host:   rvBusHost,
+			busTLS: busTLS{managed: true, owned: true, mode: commonv1.MessagingTLSModeVerifyFull},
+		}))
 	})
 
 	t.Run("a failed read of the bus is returned", func(t *testing.T) {
@@ -411,13 +426,89 @@ func TestRabbitMQVhost_MessagingGate(t *testing.T) {
 		infra[1].(*corev1.Secret).Data["port"] = []byte("5671")
 		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil, append([]client.Object{cp}, infra...)...)
 
-		_, port, _, ok, err := h.reconciler().rabbitMQVhostMessagingGate(context.Background(), cp,
+		bus, _, ok, err := h.reconciler().rabbitMQVhostMessagingGate(context.Background(), cp,
 			func(reason, message string) { t.Fatalf("unexpected refusal %s: %s", reason, message) })
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(ok).To(BeTrue())
-		g.Expect(port).To(Equal(messaging.AMQPPort))
+		clearText, tls := rabbitMQVhostEndpoints(cp, c5c3v1alpha1.ManagementCluster, bus)
+		g.Expect(clearText).To(Equal(rvBusHost + ":5672"))
+		g.Expect(tls).To(BeEmpty(), "spec.tls says whether the bus serves TLS")
 	})
+
+	t.Run("a bus that refuses clear text before its operator took up spec.tls", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := rvControlPlane("")
+		anchors := certify(cp, newTestCA(t, "controlplane"))
+		infra := rvTLSBus(true)
+		infra[1].(*corev1.Secret).Data["port"] = []byte("5672")
+		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil, append([]client.Object{cp, anchors}, infra...)...)
+
+		var reason string
+		_, result, ok, err := h.reconciler().rabbitMQVhostMessagingGate(context.Background(), cp,
+			func(refusal, _ string) { reason = refusal })
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ok).To(BeFalse())
+		g.Expect(reason).To(Equal(messaging.ReasonWaitingForMessagingCredentials))
+		g.Expect(result.RequeueAfter).To(Equal(rabbitMQVhostRequeueAfter))
+	})
+
+	t.Run("an adopted bus without TLS serves its orders in clear text", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cp := rvControlPlane("")
+		infra := rvReadyInfra()
+		infra[0].SetOwnerReferences(nil)
+		h := newRVHarness(t, c5c3v1alpha1.ManagementCluster, nil, nil, append([]client.Object{cp}, infra...)...)
+
+		bus, _, ok, err := h.reconciler().rabbitMQVhostMessagingGate(context.Background(), cp,
+			func(reason, message string) { t.Fatalf("unexpected refusal %s: %s", reason, message) })
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(ok).To(BeTrue())
+		g.Expect(bus.servesTLS).To(BeFalse())
+	})
+}
+
+// TestRabbitMQVhostControlPlanePredicate passes the ControlPlane updates that change a
+// delivered Secret.
+func TestRabbitMQVhostControlPlanePredicate(t *testing.T) {
+	at := func(phase c5c3v1alpha1.MessagingTLSPhase, anchors ...string) *c5c3v1alpha1.ControlPlane {
+		cp := rvControlPlane("")
+		if phase != "" {
+			cp.Status.MessagingTLS = &c5c3v1alpha1.MessagingBusTLSStatus{Phase: phase, Since: metav1.Now()}
+		}
+		if len(anchors) > 0 {
+			cp.Status.CertificateAuthority = &c5c3v1alpha1.CertificateAuthorityStatus{}
+			for _, anchor := range anchors {
+				cp.Status.CertificateAuthority.Anchors = append(cp.Status.CertificateAuthority.Anchors,
+					c5c3v1alpha1.TrustAnchorStatus{SHA256: anchor})
+			}
+		}
+		return cp
+	}
+	waiting, enforcing := c5c3v1alpha1.MessagingTLSPhaseWaitingForOrderRelease, c5c3v1alpha1.MessagingTLSPhaseEnforcementRollout
+	edited := at(waiting, "a")
+	edited.Generation++
+	rolling := at(waiting, "a")
+	conditions.SetCondition(&rolling.Status.Conditions, trueCondition(conditionTypeNeutronReady))
+
+	for _, tc := range []struct {
+		name     string
+		from, to *c5c3v1alpha1.ControlPlane
+		want     bool
+	}{
+		{"a new spec", at(waiting, "a"), edited, true},
+		{"the first phase", at(""), at(c5c3v1alpha1.MessagingTLSPhaseTrustRollout), true},
+		{"a listener closes", at(waiting, "a"), at(enforcing, "a"), true},
+		{"the anchors change", at(waiting, "a"), at(waiting, "a", "b"), true},
+		{"another condition", at(waiting, "a"), rolling, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			NewWithT(t).Expect(rabbitMQVhostControlPlanePredicate().Update(
+				event.UpdateEvent{ObjectOld: tc.from, ObjectNew: tc.to})).To(Equal(tc.want))
+		})
+	}
 }
 
 func TestRabbitMQVhost_PassResult(t *testing.T) {

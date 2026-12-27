@@ -10,10 +10,14 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net"
+	"slices"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,12 +28,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
+
+// rvClearTextBus is what the messaging gate answers for rvBus.
+var rvClearTextBus = rabbitMQVhostBus{host: rvBusHost, busTLS: busTLS{managed: true, owned: true}}
 
 // rvDeliveredAddress is the host and port an order on cluster is delivered:
 // the in-cluster Service on the management cluster, the published endpoint
@@ -264,7 +273,7 @@ func TestRabbitMQVhostDelivery_UnpublishedMessaging(t *testing.T) {
 	g.Expect(found).To(BeFalse())
 
 	live := rvGet(t, h)
-	leg, err := h.reconciler().deliverCredentials(ctx, h.order, live, cp, kuTestCluster, rvBusHost, 5672)
+	leg, err := h.reconciler().deliverCredentials(ctx, h.order, live, cp, kuTestCluster, rvClearTextBus)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(leg.IsZero()).To(BeTrue(), "the leg itself asks for no requeue")
 }
@@ -281,7 +290,7 @@ func TestRabbitMQVhostDelivery_InvalidPublishedPort(t *testing.T) {
 	cp.Spec.Infrastructure.PublishedMessagingEndpoint = "broker.example.test:99999"
 
 	live := rvGet(t, h)
-	leg, err := h.reconciler().deliverCredentials(ctx, h.order, live, cp, kuTestCluster, rvBusHost, 5672)
+	leg, err := h.reconciler().deliverCredentials(ctx, h.order, live, cp, kuTestCluster, rvClearTextBus)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(leg.IsZero()).To(BeTrue())
@@ -324,6 +333,331 @@ func TestRabbitMQVhostDelivery_IPv6PublishedEndpoint(t *testing.T) {
 	g.Expect(string(secret.Data["port"])).To(Equal("5672"))
 	g.Expect(string(secret.Data["transport_url"])).To(ContainSubstring("@[fd00::1]:5672/"))
 	g.Expect(rvGet(t, h).Status.Host).To(Equal("fd00::1"))
+}
+
+// rvTLSHarness is an order on cluster of a ControlPlane whose bus is infra. The
+// ControlPlane has a certificate authority and publishes both addresses.
+func rvTLSHarness(t *testing.T, cluster string, infra []client.Object, extra ...client.Object) *rvHarness {
+	t.Helper()
+	order, cp := rabbitMQVhostCR(), rvControlPlane(cluster)
+	if cluster != c5c3v1alpha1.ManagementCluster {
+		cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = rvPublishedTLS
+	}
+	objs := append([]client.Object{order, cp, certify(cp, rvTestCA(t)), readyTenantStoreFor(korcControlPlane())}, infra...)
+	objs = append(objs, rvMinted(order, cluster, 1, "password-1", rvTestClock)...)
+	h := newRVHarness(t, cluster, nil, nil, append(objs, extra...)...)
+	rvMarkReady(t, h.mgmt, messaging.VhostGVK, rabbitMQVhostChildName(order, cluster))
+	rvMarkGenerationReady(t, h, 1)
+	return h
+}
+
+// rvPublishedTLS is the TLS address the ControlPlane publishes for other clusters.
+const rvPublishedTLS = "tls.broker.example.test:35671"
+
+// rvTestCA returns the CA of the ControlPlane, one for the whole test.
+var rvTestCA = func() func(testing.TB) testCA {
+	var once sync.Once
+	var ca testCA
+	return func(t testing.TB) testCA {
+		once.Do(func() { ca = newTestCA(t, "controlplane") })
+		return ca
+	}
+}()
+
+// deliver reconciles the order, lets ESO push the document that asks for it, and
+// reconciles again. It returns the result of the last pass.
+func (h *rvHarness) deliver(t *testing.T, cluster string) ctrl.Result {
+	t.Helper()
+	g := NewWithT(t)
+	_, err := h.reconcile(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	push := &esov1alpha1.PushSecret{}
+	g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{
+		Namespace: "default", Name: rabbitMQVhostPushSecretName(rabbitMQVhostCR(), cluster),
+	}, push)).To(Succeed())
+	push.Status.Conditions = []esov1alpha1.PushSecretStatusCondition{{Type: esov1alpha1.PushSecretReady, Status: corev1.ConditionTrue}}
+	push.Status.SyncedResourceVersion += "-pushed"
+	g.Expect(h.mgmt.Update(t.Context(), push)).To(Succeed())
+	result, err := h.reconcile(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	return result
+}
+
+// setBus replaces the RabbitmqCluster and its default-user Secret.
+func (h *rvHarness) setBus(t *testing.T, infra []client.Object) {
+	t.Helper()
+	for _, obj := range infra {
+		live := obj.DeepCopyObject().(client.Object)
+		NewWithT(t).Expect(h.mgmt.Get(t.Context(), client.ObjectKeyFromObject(obj), live)).To(Succeed())
+		obj.SetResourceVersion(live.GetResourceVersion())
+		NewWithT(t).Expect(h.mgmt.Update(t.Context(), obj)).To(Succeed())
+	}
+}
+
+// TestRabbitMQVhostDelivery_TLSKeys covers the addresses an order gets on both clusters
+// in the three states of the bus: before it serves TLS, while it accepts clear text
+// beside TLS, and once it refuses clear text.
+func TestRabbitMQVhostDelivery_TLSKeys(t *testing.T) {
+	six := []string{"transport_url", "host", "port", "username", "password", "vhost"}
+	nine := append(slices.Clone(six), "tls_host", "tls_port", "ca.crt")
+	const tlsHost = "tls.broker.example.test"
+
+	for _, tc := range []struct {
+		name          string
+		cluster       string
+		infra         []client.Object
+		keys          []string
+		host, port    string
+		tlsHost, tlsP string
+	}{
+		{"clear text on the management cluster", "", rvBus(true), six, rvBusHost, "5672", "", ""},
+		{"both on the management cluster", "", rvTLSBus(false), nine, rvBusHost, "5672", rvBusHost, "5671"},
+		{"TLS on the management cluster", "", rvTLSBus(true), nine, rvBusHost, "5671", rvBusHost, "5671"},
+		{"clear text on another cluster", kuTestCluster, rvBus(true), six, "broker.example.test", "5672", "", ""},
+		{"both on another cluster", kuTestCluster, rvTLSBus(false), nine, "broker.example.test", "5672", tlsHost, "35671"},
+		{"TLS on another cluster", kuTestCluster, rvTLSBus(true), nine, tlsHost, "35671", tlsHost, "35671"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := rvTLSHarness(t, tc.cluster, tc.infra)
+
+			h.deliver(t, tc.cluster)
+
+			cond := rvDeliveryReady(t, h)
+			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue), cond.Message)
+			secret, _ := rvDelivered(t, h)
+			g.Expect(slices.Collect(maps.Keys(secret.Data))).To(ConsistOf(tc.keys))
+			g.Expect(string(secret.Data["host"])).To(Equal(tc.host))
+			g.Expect(string(secret.Data["port"])).To(Equal(tc.port))
+			g.Expect(string(secret.Data["transport_url"])).To(ContainSubstring("@" + tc.host + ":" + tc.port + "/"))
+			g.Expect(string(secret.Data["tls_host"])).To(Equal(tc.tlsHost))
+			g.Expect(string(secret.Data["tls_port"])).To(Equal(tc.tlsP))
+			if tc.tlsHost != "" {
+				g.Expect(secret.Data["ca.crt"]).To(Equal(encodeCertificates([]*x509.Certificate{rvTestCA(t).cert})))
+			}
+			source := &corev1.Secret{}
+			g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{
+				Namespace: "default", Name: rabbitMQVhostSourceSecretName(rabbitMQVhostCR(), tc.cluster),
+			}, source)).To(Succeed())
+			g.Expect(source.Data).To(Equal(secret.Data), "the backup carries what is delivered")
+
+			got := rvGet(t, h)
+			g.Expect(got.Status.SecretKeys).To(Equal(tc.keys))
+			g.Expect(got.Status.Host).To(Equal(tc.host))
+			g.Expect(strconv.Itoa(int(got.Status.Port))).To(Equal(tc.port))
+		})
+	}
+}
+
+// TestRabbitMQVhostDelivery_UnpublishedTLSMessaging covers an order on another cluster of
+// a bus that serves TLS, by the addresses the ControlPlane publishes.
+func TestRabbitMQVhostDelivery_UnpublishedTLSMessaging(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		refuses        bool
+		clearText, tls string
+		missing        string
+		port           string
+	}{
+		{name: "it refuses clear text and only the clear-text address is published", refuses: true, clearText: rvPublished, missing: "publishedMessagingTLSEndpoint"},
+		{name: "it accepts clear text and nothing is published", missing: "publishedMessagingEndpoint"},
+		{name: "it accepts clear text and only the clear-text address is published", clearText: rvPublished, port: "5672"},
+		{name: "it accepts clear text and only the TLS address is published", tls: rvPublishedTLS, port: "35671"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			h := rvTLSHarness(t, kuTestCluster, rvTLSBus(tc.refuses))
+			cp := &c5c3v1alpha1.ControlPlane{}
+			g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{Namespace: "default", Name: "cp"}, cp)).To(Succeed())
+			cp.Spec.Infrastructure.PublishedMessagingEndpoint = tc.clearText
+			cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = tc.tls
+			g.Expect(h.mgmt.Update(t.Context(), cp)).To(Succeed())
+
+			if tc.missing != "" {
+				_, err := h.reconcile(t.Context())
+				g.Expect(err).NotTo(HaveOccurred())
+				cond := rvDeliveryReady(t, h)
+				g.Expect(cond.Reason).To(Equal(reasonRabbitMQVhostMessagingNotPublished))
+				g.Expect(cond.Message).To(ContainSubstring("spec.infrastructure." + tc.missing + " on ControlPlane default/cp"))
+				_, found := rvDelivered(t, h)
+				g.Expect(found).To(BeFalse())
+				return
+			}
+			h.deliver(t, kuTestCluster)
+			secret, _ := rvDelivered(t, h)
+			g.Expect(string(secret.Data["port"])).To(Equal(tc.port))
+			g.Expect(secret.Data).To(HaveLen(len(rvGet(t, h).Status.SecretKeys)))
+			g.Expect(string(secret.Data["tls_port"])).To(Equal(map[bool]string{true: "35671"}[tc.tls != ""]))
+		})
+	}
+}
+
+// TestRabbitMQVhostDelivery_InvalidPublishedTLSPort names the field of the TLS address.
+func TestRabbitMQVhostDelivery_InvalidPublishedTLSPort(t *testing.T) {
+	g := NewWithT(t)
+	h := rvTLSHarness(t, kuTestCluster, rvTLSBus(true))
+	cp := rvControlPlane(kuTestCluster)
+	cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint = "tls.broker.example.test:99999"
+	live := rvGet(t, h)
+
+	leg, err := h.reconciler().deliverCredentials(t.Context(), h.order, live, cp, kuTestCluster, rabbitMQVhostBus{
+		host: rvBusHost, busTLS: busTLS{servesTLS: true, refusesClearText: true, bundle: []byte("ca")},
+	})
+
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(leg.IsZero()).To(BeTrue())
+	cond := rvCondition(live, conditionTypeRabbitMQVhostDeliveryReady)
+	g.Expect(cond.Reason).To(Equal(reasonKeystoneUserDeliveryError))
+	g.Expect(cond.Message).To(ContainSubstring(`publishedMessagingTLSEndpoint "tls.broker.example.test:99999"`))
+}
+
+// TestRabbitMQVhostDelivery_WaitsForTheCABundle delivers no TLS address without the CA it
+// is verified with, and needs no CA for an order without a TLS address.
+func TestRabbitMQVhostDelivery_WaitsForTheCABundle(t *testing.T) {
+	g := NewWithT(t)
+	h := rvTLSHarness(t, c5c3v1alpha1.ManagementCluster, rvTLSBus(true))
+	cp := &c5c3v1alpha1.ControlPlane{}
+	g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{Namespace: "default", Name: "cp"}, cp)).To(Succeed())
+	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca"},
+	}
+	g.Expect(h.mgmt.Update(t.Context(), cp)).To(Succeed())
+
+	result, err := h.reconcile(t.Context())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(result.RequeueAfter).To(Equal(rabbitMQVhostRequeueAfter))
+	cond := rvDeliveryReady(t, h)
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Reason).To(Equal(reasonRabbitMQVhostWaitingForCABundle))
+	g.Expect(cond.Message).To(ContainSubstring("default/bus-ca"))
+	_, found := rvDelivered(t, h)
+	g.Expect(found).To(BeFalse())
+
+	ca := newTestCA(t, "bus")
+	g.Expect(h.mgmt.Create(t.Context(), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: "default"},
+		Data:       map[string][]byte{"ca.crt": ca.certPEM},
+	})).To(Succeed())
+	result = h.deliver(t, c5c3v1alpha1.ManagementCluster)
+	secret, _ := rvDelivered(t, h)
+	g.Expect(secret.Data["ca.crt"]).To(Equal(ca.certPEM))
+	g.Expect(result.RequeueAfter).To(Equal(messaging.TLSRecheckInterval), "no event tells of a change of that Secret")
+
+	live := rvGet(t, h)
+	_, err = h.reconciler().deliverCredentials(t.Context(), h.order, live, rvControlPlane(kuTestCluster), kuTestCluster,
+		rabbitMQVhostBus{host: rvBusHost, busTLS: busTLS{servesTLS: true, bundleMissing: "gone"}})
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(rvCondition(live, conditionTypeRabbitMQVhostDeliveryReady).Reason).
+		NotTo(Equal(reasonRabbitMQVhostWaitingForCABundle), "without a published TLS address there is nothing to verify")
+}
+
+// TestRabbitMQVhostDelivery_FollowsARotatedCA replaces the CA certificate alone. The
+// address and the password stay, so the certificate has to reach the content hash of the
+// PushSecret for the backup and the delivered Secret to follow it.
+func TestRabbitMQVhostDelivery_FollowsARotatedCA(t *testing.T) {
+	g := NewWithT(t)
+	const cluster = c5c3v1alpha1.ManagementCluster
+	h := rvTLSHarness(t, cluster, rvTLSBus(true))
+	cp := &c5c3v1alpha1.ControlPlane{}
+	g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{Namespace: "default", Name: "cp"}, cp)).To(Succeed())
+	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: "bus-ca"},
+	}
+	g.Expect(h.mgmt.Update(t.Context(), cp)).To(Succeed())
+	first, second := newTestCA(t, "first"), newTestCA(t, "second")
+	bundle := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "bus-ca", Namespace: "default"},
+		Data:       map[string][]byte{"ca.crt": first.certPEM},
+	}
+	g.Expect(h.mgmt.Create(t.Context(), bundle)).To(Succeed())
+	pushedHash := func() string {
+		push := &esov1alpha1.PushSecret{}
+		g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{
+			Namespace: "default", Name: rabbitMQVhostPushSecretName(rabbitMQVhostCR(), cluster),
+		}, push)).To(Succeed())
+		return push.Annotations[rabbitMQVhostPushContentHashAnnotation]
+	}
+
+	h.deliver(t, cluster)
+	before, _ := rvDelivered(t, h)
+	g.Expect(before.Data["ca.crt"]).To(Equal(first.certPEM))
+	hash := pushedHash()
+
+	bundle.Data["ca.crt"] = second.certPEM
+	g.Expect(h.mgmt.Update(t.Context(), bundle)).To(Succeed())
+	h.deliver(t, cluster)
+
+	g.Expect(pushedHash()).NotTo(Equal(hash))
+	after, _ := rvDelivered(t, h)
+	want := maps.Clone(before.Data)
+	want["ca.crt"] = second.certPEM
+	g.Expect(after.Data).To(Equal(want), "nothing but the certificate changes")
+}
+
+// TestRabbitMQVhostDelivery_RemovesTheTLSKeys follows a bus that turns TLS on, closes its
+// clear-text listener and serves no TLS in the end: each change is pushed again, and the
+// TLS keys go from the delivered Secret, its backup and the status.
+func TestRabbitMQVhostDelivery_RemovesTheTLSKeys(t *testing.T) {
+	g := NewWithT(t)
+	const cluster = c5c3v1alpha1.ManagementCluster
+	h := rvTLSHarness(t, cluster, rvBus(true))
+	pushedHash := func() string {
+		push := &esov1alpha1.PushSecret{}
+		g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{
+			Namespace: "default", Name: rabbitMQVhostPushSecretName(rabbitMQVhostCR(), cluster),
+		}, push)).To(Succeed())
+		return push.Annotations[rabbitMQVhostPushContentHashAnnotation]
+	}
+	h.deliver(t, cluster)
+	clearText := pushedHash()
+	sum := sha256.Sum256([]byte(rvTransportURL(rabbitMQVhostCR(), cluster, 1, "password-1")))
+	g.Expect(clearText).To(Equal(hex.EncodeToString(sum[:])), "an order without TLS is not pushed again by the upgrade")
+
+	h.setBus(t, rvTLSBus(false))
+	h.deliver(t, cluster)
+	both := pushedHash()
+	g.Expect(both).NotTo(Equal(clearText))
+	secret, _ := rvDelivered(t, h)
+	g.Expect(string(secret.Data["port"])).To(Equal("5672"), "a consumer without TLS keeps its address")
+
+	h.setBus(t, rvTLSBus(true))
+	h.deliver(t, cluster)
+	g.Expect(pushedHash()).NotTo(Equal(both))
+	secret, _ = rvDelivered(t, h)
+	g.Expect(secret.Data).To(HaveLen(9))
+	g.Expect(secret.Data["host"]).To(Equal(secret.Data["tls_host"]))
+	g.Expect(secret.Data["port"]).To(Equal(secret.Data["tls_port"]))
+
+	h.setBus(t, rvBus(true))
+	h.deliver(t, cluster)
+	g.Expect(pushedHash()).To(Equal(clearText))
+	secret, _ = rvDelivered(t, h)
+	g.Expect(slices.Collect(maps.Keys(secret.Data))).To(ConsistOf(rabbitMQVhostSecretKeys))
+	source := &corev1.Secret{}
+	g.Expect(h.mgmt.Get(t.Context(), types.NamespacedName{
+		Namespace: "default", Name: rabbitMQVhostSourceSecretName(rabbitMQVhostCR(), cluster),
+	}, source)).To(Succeed())
+	g.Expect(source.Data).To(Equal(secret.Data))
+	g.Expect(rvGet(t, h).Status.SecretKeys).To(Equal(rabbitMQVhostSecretKeys))
+}
+
+// TestRabbitMQVhostDelivery_AdoptedBusIsLookedAtAgain comes back for a RabbitmqCluster no
+// watch of the ControlPlane covers.
+func TestRabbitMQVhostDelivery_AdoptedBusIsLookedAtAgain(t *testing.T) {
+	g := NewWithT(t)
+	infra := rvTLSBus(true)
+	infra[0].SetOwnerReferences(nil)
+	ca := newTestCA(t, "bus")
+	h := rvTLSHarness(t, c5c3v1alpha1.ManagementCluster, infra, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: messagingServerCertName(rvBusName), Namespace: "default"},
+		Data:       map[string][]byte{"ca.crt": ca.certPEM},
+	})
+
+	result := h.deliver(t, c5c3v1alpha1.ManagementCluster)
+
+	g.Expect(result.RequeueAfter).To(Equal(messaging.TLSRecheckInterval))
+	secret, _ := rvDelivered(t, h)
+	g.Expect(secret.Data["ca.crt"]).To(Equal(ca.certPEM))
 }
 
 func TestSplitBrokerEndpoint(t *testing.T) {
@@ -381,7 +715,7 @@ func TestRabbitMQVhostDelivery_Refusals(t *testing.T) {
 		live.Status.PasswordGeneration = 4
 
 		result, err := h.reconciler().deliverCredentials(context.Background(), h.order, live, rvControlPlane(""), "",
-			rvBusHost, 5672)
+			rvClearTextBus)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(result.RequeueAfter).To(Equal(rabbitMQVhostRequeueAfter))
@@ -397,7 +731,7 @@ func TestRabbitMQVhostDelivery_Refusals(t *testing.T) {
 		live.Status.PasswordGeneration = 0
 
 		result, err := h.reconciler().deliverCredentials(context.Background(), h.order, live, rvControlPlane(""), "",
-			rvBusHost, 5672)
+			rvClearTextBus)
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(result.IsZero()).To(BeTrue())
@@ -421,7 +755,7 @@ func TestRabbitMQVhostDelivery_Refusals(t *testing.T) {
 		}, nil, objs...)
 
 		_, err := h.reconciler().deliverCredentials(context.Background(), h.order, rvGet(t, h), rvControlPlane(""), "",
-			rvBusHost, 5672)
+			rvClearTextBus)
 
 		g.Expect(err).To(MatchError(boom))
 	})
