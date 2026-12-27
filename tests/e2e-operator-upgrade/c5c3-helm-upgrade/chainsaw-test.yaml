@@ -7,13 +7,15 @@
 # The job installs the c5c3-operator chart and image that baseline.yaml pins
 # before chainsaw runs, after the CRDs of every kind the ControlPlane
 # controller watches and K-ORC. This suite brings the ControlPlane of
-# tests/e2e/c5c3/dedicated-backing-services/ to InfrastructureReady=True under
-# that released operator, upgrades the release in place to the in-repo chart,
-# CRDs and :dev image through hack/ci-deploy-operator.sh, and asserts what the
-# upgrade has to leave alone:
-#   - MariaDB/cp-keystone-db, Memcached/cp-keystone-cache and
-#     Memcached/cp-horizon-cache keep their UIDs: the upgrade changes them in
-#     place and never deletes and re-creates them;
+# tests/e2e/c5c3/dedicated-backing-services/, with a message bus of one node and
+# a RabbitMQVhost order, to InfrastructureReady=True under that released
+# operator, upgrades the release in place to the in-repo chart, CRDs and :dev
+# image through hack/ci-deploy-operator.sh, and asserts what the upgrade has to
+# leave alone:
+#   - MariaDB/cp-keystone-db, Memcached/cp-keystone-cache,
+#     Memcached/cp-horizon-cache and RabbitmqCluster/cp-rabbitmq keep their
+#     UIDs: the upgrade changes them in place and never deletes and re-creates
+#     them;
 #   - the new operator writes the max_connections=1000 of the Standard sizing
 #     into MariaDB/cp-keystone-db's spec.myCnf, and the instance rolls in
 #     place to Ready under the same UID, with the server running
@@ -25,7 +27,11 @@
 #   - MariaDB/cp-keystone-db moves from the CA the mariadb-operator made for it
 #     to the ControlPlane's CA and stops at the phase WaitingForServices, under
 #     the same UID: no Keystone connects with TLS here, so the server keeps
-#     accepting clear text. ../c5c3-helm-upgrade-galera/ covers the way on.
+#     accepting clear text. ../c5c3-helm-upgrade-galera/ covers the way on;
+#   - RabbitmqCluster/cp-rabbitmq serves TLS beside clear text and stops at the
+#     phase WaitingForOrderRelease. Once the suite sets messagingClearText to
+#     Refuse, the bus reaches Enforced and the order delivers port 5671. The
+#     order stays Ready.
 #
 # InfrastructureReady stands in for the aggregate Ready: no ControlPlane
 # reaches Ready=True without the sibling controllers this job does not run.
@@ -57,10 +63,10 @@ spec:
   - name: deploy-cr-on-released-operator
     try:
     - script:
-        # Budget: the dedicated MariaDB Ready wait is bounded at 600s and every
-        # other probe is a bounded kubectl call, so 12m leaves headroom on a cold
-        # single-node cluster pulling the MariaDB image.
-        timeout: 12m
+        # Budget: the dedicated MariaDB Ready wait is bounded at 600s,
+        # InfrastructureReady at 180s and the order at 300s, so 20m leaves
+        # headroom on a cold single-node cluster pulling the images.
+        timeout: 20m
         shell: bash
         content: |
           set -euo pipefail
@@ -126,7 +132,7 @@ spec:
 
           # Chainsaw runs scripts with the test directory as CWD. The fixture
           # carries no namespace, so it lands in the ephemeral one.
-          kubectl apply -n "${CP_NS}" -f 00-controlplane-cr.yaml
+          sed -e "s|@CP_NS@|${CP_NS}|g" 00-controlplane-cr.yaml | kubectl apply -n "${CP_NS}" -f -
 
           wait_exists mariadb "${DEDICATED_DB}" 120
           assert_owned mariadb "${DEDICATED_DB}"
@@ -148,6 +154,11 @@ spec:
             sleep 5
           done
           echo "OK: InfrastructureReady=True once every dedicated instance is Ready"
+
+          kubectl apply -n "${CP_NS}" -f 01-rabbitmqvhost.yaml
+          wait_ready_condition rabbitmqvhost app 300
+          assert_eq "the order delivers the clear-text port" "5672" \
+            "$(kubectl get secret app-credentials -n "${CP_NS}" -o jsonpath='{.data.port}' | base64 -d)"
     catch: &diagnostics
     - script:
         content: |
@@ -155,6 +166,7 @@ spec:
           kubectl describe mariadb cp-keystone-db -n "${NAMESPACE}" 2>&1 || true
           kubectl describe memcached cp-keystone-cache -n "${NAMESPACE}" 2>&1 || true
           kubectl describe memcached cp-horizon-cache -n "${NAMESPACE}" 2>&1 || true
+          kubectl get rabbitmqcluster/cp-rabbitmq rabbitmqvhost/app -n "${NAMESPACE}" -o yaml 2>&1 || true
           kubectl logs -n c5c3-system -l app.kubernetes.io/name=c5c3-operator --all-containers --tail=100 2>&1 || true
           kubectl logs -n c5c3-system -l app.kubernetes.io/name=c5c3-operator --all-containers --tail=100 --previous 2>&1 || true
           kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 2>&1 || true
@@ -170,7 +182,7 @@ spec:
         timeout: 60s
         content: |
           set -euo pipefail
-          WORKLOADS="MariaDB/cp-keystone-db Memcached/cp-keystone-cache Memcached/cp-horizon-cache"
+          WORKLOADS="MariaDB/cp-keystone-db Memcached/cp-keystone-cache Memcached/cp-horizon-cache RabbitmqCluster/cp-rabbitmq"
           literals=()
           for ref in ${WORKLOADS}; do
             kind="${ref%%/*}"
@@ -330,7 +342,7 @@ spec:
             sleep 5
           done
           echo "OK: mariadb/cp-keystone-db spec.myCnf carries max_connections=1000"
-          WORKLOADS="MariaDB/cp-keystone-db Memcached/cp-keystone-cache Memcached/cp-horizon-cache"
+          WORKLOADS="MariaDB/cp-keystone-db Memcached/cp-keystone-cache Memcached/cp-horizon-cache RabbitmqCluster/cp-rabbitmq"
           for ref in ${WORKLOADS}; do
             kind="${ref%%/*}"
             name="${ref#*/}"
@@ -397,6 +409,7 @@ spec:
           kubectl describe mariadb cp-keystone-db -n "${NAMESPACE}" 2>&1 || true
           kubectl describe memcached cp-keystone-cache -n "${NAMESPACE}" 2>&1 || true
           kubectl describe memcached cp-horizon-cache -n "${NAMESPACE}" 2>&1 || true
+          kubectl get rabbitmqcluster/cp-rabbitmq rabbitmqvhost/app -n "${NAMESPACE}" -o yaml 2>&1 || true
           kubectl logs -n c5c3-system -l app.kubernetes.io/name=c5c3-operator --all-containers --tail=100 2>&1 || true
           kubectl logs -n c5c3-system -l app.kubernetes.io/name=c5c3-operator --all-containers --tail=100 --previous 2>&1 || true
           kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 2>&1 || true
@@ -471,9 +484,108 @@ spec:
                 mariadb -uroot -hlocalhost --protocol=tcp --skip-ssl -e "SELECT 1" >/dev/null
                 echo "OK: the server still accepts clear text"'
     catch: *diagnostics
+  # ── Step 8: the message bus moves to TLS ───────────────────────────────
+  # The new operator gives the bus a certificate in the same passes as the
+  # MariaDB, so this step may start at WaitingForOrderRelease. The order holds
+  # the bus there until messagingClearText is Refuse. The bus has one node, so
+  # the rest needs no annotation.
+  - name: assert-messaging-tls
+    try:
+    - script:
+        shell: bash
+        timeout: 32m
+        content: |
+          set -euo pipefail
+          phase() {
+            kubectl get controlplane cp -n "${NAMESPACE}" -o jsonpath='{.status.messagingTLS.phase}'
+          }
+          wait_phase() { # <phase> <timeoutSeconds> <phases on the way...>
+            local want="$1" deadline now="" last=""
+            deadline=$(( $(date +%s) + $2 ))
+            shift 2
+            while true; do
+              now="$(phase)"
+              if [ "${now}" != "${last}" ]; then
+                echo "rabbitmqcluster/cp-rabbitmq is at ${now}"
+                last="${now}"
+              fi
+              [ "${now}" != "${want}" ] || return 0
+              if [[ " $* " != *" ${now} "* ]]; then
+                echo "FAIL: rabbitmqcluster/cp-rabbitmq is at ${now:-no phase} on the way to ${want}"
+                exit 1
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: rabbitmqcluster/cp-rabbitmq did not reach ${want} within the time limit"
+                kubectl get controlplane cp -n "${NAMESPACE}" \
+                  -o jsonpath='{.status.conditions[?(@.type=="MessagingTLSReady")].message}'
+                exit 1
+              fi
+              sleep 3
+            done
+          }
+          # The three values an application reads its address from.
+          delivered() {
+            kubectl get secret app-credentials -n "${NAMESPACE}" -o json \
+              | jq -r '[.data.port, .data.tls_port, .data.transport_url] | map(. // "" | @base64d)
+                | "\(.[0]) \(.[1]) \(.[2] | capture(":(?<port>[0-9]+)/[^/]*$").port)"'
+          }
+          wait_delivered() { # <port, tls_port and the port in transport_url>
+            local deadline got
+            deadline=$(( $(date +%s) + 180 ))
+            until got="$(delivered)" && [ "${got}" = "$1" ]; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: the order delivers the ports '${got}', want '$1'"
+                exit 1
+              fi
+              sleep 5
+            done
+            echo "OK: the order delivers the ports ${got}"
+          }
+          order_ready() {
+            local status
+            status="$(kubectl get rabbitmqvhost app -n "${NAMESPACE}" \
+              -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
+            if [ "${status}" != True ]; then
+              echo "FAIL: rabbitmqvhost/app is Ready=${status:-<none>}"
+              exit 1
+            fi
+            echo "OK: rabbitmqvhost/app is Ready"
+          }
+
+          wait_phase WaitingForOrderRelease 900 TrustRollout CertificateRollout WaitingForServices
+          MESSAGE="$(kubectl get controlplane cp -n "${NAMESPACE}" \
+            -o jsonpath='{range .status.conditions[?(@.type=="MessagingTLSReady")]}{.status} {.reason} {.message}{end}')"
+          echo "MessagingTLSReady: ${MESSAGE}"
+          case "${MESSAGE}" in
+            "False WaitingForOrderRelease "*"/app"*messagingClearText*) echo "OK: MessagingTLSReady names the order and the field" ;;
+            *) echo "FAIL: MessagingTLSReady does not name the order and the field"; exit 1 ;;
+          esac
+          wait_delivered "5672 5671 5672"
+          order_ready
+
+          kubectl patch controlplane cp -n "${NAMESPACE}" --type merge \
+            -p '{"spec":{"infrastructure":{"messagingClearText":"Refuse"}}}'
+          wait_phase Enforced 900 WaitingForOrderRelease EnforcementRollout InterNodeRollout
+          wait_delivered "5671 5671 5671"
+          order_ready
+
+          BASE="$(kubectl get configmap c5c3-op-upgrade-baseline -n "${NAMESPACE}" -o 'jsonpath={.data.uid-rabbitmqcluster-cp-rabbitmq}')"
+          CUR="$(kubectl get rabbitmqcluster cp-rabbitmq -n "${NAMESPACE}" -o jsonpath='{.metadata.uid}')"
+          if [ "${CUR}" != "${BASE}" ]; then
+            echo "FAIL: rabbitmqcluster/cp-rabbitmq was re-created on the way to TLS"; exit 1
+          fi
+          echo "OK: rabbitmqcluster/cp-rabbitmq kept its UID ${BASE}"
+    catch: *diagnostics
     finally:
     - script:
+        timeout: 5m
         content: |
           # The baseline stash is script-created, so chainsaw does not track it
           # for cleanup; remove it so a local re-run starts clean.
           kubectl delete configmap c5c3-op-upgrade-baseline -n "${NAMESPACE}" --ignore-not-found 2>&1 || true
+          # The order and the ControlPlane go before chainsaw deletes the
+          # namespace. The broker pod has a grace period of seven days, which the
+          # RabbitMQ Cluster Operator cuts short once the ControlPlane deletes
+          # the RabbitmqCluster.
+          kubectl delete rabbitmqvhost app -n "${NAMESPACE}" --ignore-not-found --timeout=60s 2>&1 || true
+          kubectl delete controlplane cp -n "${NAMESPACE}" --ignore-not-found --timeout=210s 2>&1 || true
