@@ -80,7 +80,7 @@
 <text x="77" y="1138.2" font-size="20" font-weight="700" fill="#FDFCF9" text-anchor="middle">4</text>
 <text x="107" y="1140.36" font-size="26" font-weight="700" fill="#2B3440">Wait for the releases</text>
 <text x="59" y="1174.2" font-size="20" font-weight="400" fill="#55606E">Phase 1: cert-manager Ready, then its webhook admits a dry-run</text>
-<text x="59" y="1200.2" font-size="20" font-weight="400" fill="#55606E">Phase 2: applies the four TLS prerequisites</text>
+<text x="59" y="1200.2" font-size="20" font-weight="400" fill="#55606E">Phase 2: applies the five TLS prerequisites</text>
 <text x="59" y="1226.2" font-size="20" font-weight="400" fill="#55606E">Phase 3: the infrastructure releases Ready</text>
 <text x="59" y="1252.2" font-size="20" font-weight="400" fill="#55606E">Phase 3b: Kustomization rabbitmq-cluster-operator Ready</text>
 <polyline points="430,1065 430,1090.5" fill="none" stroke="#3A4452" stroke-width="3"/>

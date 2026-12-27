@@ -531,8 +531,11 @@ printf '%s\n' "$password" | kubectl exec -i -n openstack openstack-rabbitmq-serv
 The broker reports `Success`. The password goes in on standard input, because
 the arguments of `kubectl exec` are written to the API server's audit log. The
 Secret `workflow-bus-credentials` carries `transport_url`, `host`, `port`,
-`username`, `password` and `vhost`; a service points oslo.messaging at
-`transport_url`. The user rotates on the same schedule as the application
+`username`, `password` and `vhost`, and `tls_host`, `tls_port` and `ca.crt` for the
+TLS connection. The bus accepts TLS alone, so a service points oslo.messaging at
+`transport_url` and verifies the broker with `ca.crt`
+([Order a message-bus vhost](./guides/order-resources-from-a-controlplane.md#order-a-message-bus-vhost)
+shows the configuration). The user rotates on the same schedule as the application
 credential, every 720 hours with a 24-hour grace period, as a new broker user
 `<vhost>-v2` beside the old one; Step 7 shows the mechanism.
 
@@ -768,26 +771,28 @@ real target that holds the CA the Gateway's certificate comes from.
 
 A database order or a vhost order on the target is delivered the address the
 ControlPlane records in `spec.infrastructure.publishedDatabaseEndpoint` or
-`publishedMessagingEndpoint`, as `host:port`. The operator publishes nothing
+`publishedMessagingTLSEndpoint`, as `host:port`. The operator publishes nothing
 itself. On kind, a NodePort twin of each Service publishes it; `kubectl expose
 service` copies the selector of the source Service, so no pod label is guessed:
 
 ```bash
 kubectl expose service openstack-db --type=NodePort --name=openstack-db-public --port=3306 -n openstack
-kubectl expose service openstack-rabbitmq --type=NodePort --name=openstack-rabbitmq-public --port=5672 -n openstack
+kubectl expose service openstack-rabbitmq --type=NodePort --name=openstack-rabbitmq-public --port=5671 -n openstack
 DB_PORT=$(kubectl get svc openstack-db-public -n openstack -o jsonpath='{.spec.ports[0].nodePort}')
 BUS_PORT=$(kubectl get svc openstack-rabbitmq-public -n openstack -o jsonpath='{.spec.ports[0].nodePort}')
 kubectl patch controlplane controlplane -n openstack --type merge -p "{\"spec\":{\"infrastructure\":{
   \"publishedDatabaseEndpoint\":\"${NODE_IP}:${DB_PORT}\",
-  \"publishedMessagingEndpoint\":\"${NODE_IP}:${BUS_PORT}\"}}}"
+  \"publishedMessagingTLSEndpoint\":\"${NODE_IP}:${BUS_PORT}\"}}}"
 kubectl get controlplane controlplane -n openstack \
-  -o jsonpath='{.spec.infrastructure.publishedDatabaseEndpoint}{" "}{.spec.infrastructure.publishedMessagingEndpoint}{"\n"}'
+  -o jsonpath='{.spec.infrastructure.publishedDatabaseEndpoint}{" "}{.spec.infrastructure.publishedMessagingTLSEndpoint}{"\n"}'
 ```
 
 Both addresses are the node's IP and the port `kubectl get svc` reports for
-each twin. Publish before the orders exist: an order on a target cluster has no
-watch on the ControlPlane, and it reads a later edit only on its ten-minute
-refresh.
+each twin. The operator adds the IP of the bus to the certificate of the broker, so
+a client on the target can verify it. The field `publishedMessagingEndpoint` is for
+a bus that also accepts clear text. Publish before the orders exist: an order on a
+target cluster has no watch on the ControlPlane, and it reads a later edit only on
+its ten-minute refresh.
 
 ### Step 6: Assign the namespace on the target {#tc-assign}
 
@@ -994,7 +999,9 @@ Job turns PyMySQL's host-name check off, because the server certificate does
 not carry the node's IP; a production target publishes a name the certificate
 carries (see `publishedDatabaseEndpoint` in the
 [ControlPlane CRD](./reference/c5c3/controlplane-crd.md#infrastructurespec)).
-The bus Job opens an AMQP connection with the delivered `transport_url`:
+The bus Job opens an AMQP connection with the delivered `transport_url`, verifies
+the certificate and the node's IP with the delivered `ca.crt`, and expects a second
+connection under another name to fail:
 
 ```bash
 for job in 13-mariadb-verify-job 14-bus-verify-job; do
@@ -1052,7 +1059,7 @@ kubectl patch controlplane controlplane -n openstack --type json -p "[
   {\"op\":\"test\",\"path\":\"/spec/namespaceAssignments/${i}/namespace\",\"value\":\"workflow\"},
   {\"op\":\"remove\",\"path\":\"/spec/namespaceAssignments/${i}\"}]"
 kubectl patch controlplane controlplane -n openstack --type merge \
-  -p '{"spec":{"infrastructure":{"publishedDatabaseEndpoint":null,"publishedMessagingEndpoint":null}}}'
+  -p '{"spec":{"infrastructure":{"publishedDatabaseEndpoint":null,"publishedMessagingTLSEndpoint":null}}}'
 kubectl delete service openstack-db-public openstack-rabbitmq-public -n openstack
 kubectl delete secret cobaltcore-target -n c5c3-clusters
 helm uninstall --kube-context kind-cobaltcore-target target-cluster-access -n c5c3-access
@@ -1095,10 +1102,10 @@ clusters; `make e2e-orders-multicluster` names the stack and the registration
 it needs, and the `e2e-orders-multicluster` CI job brings both up.
 
 The suites are isolation-named. The two-cluster suite's plane is `cp` in
-chainsaw's own namespace, its owner's namespace on the target is
-`orders-tenant`, and its plane publishes Keystone, the database and the bus over
-plain http and AMQP on pinned NodePorts, so it needs neither the DNS rewrite nor
-the trust anchor of Part 2. The exhibits are its fixtures as it applies them;
+chainsaw's own namespace, and its owner's namespace on the target is
+`orders-tenant`. The plane publishes Keystone over plain http, and the database and
+the bus on pinned NodePorts, so it needs neither the DNS rewrite nor the trust
+anchor of Part 2. The exhibits are its fixtures as it applies them;
 the walkthrough above uses the devstack's names.
 
 ::: details The suite's ControlPlane

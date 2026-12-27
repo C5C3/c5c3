@@ -16,7 +16,8 @@ before a service can get a certificate that all others trust. An organization
 that runs its own CA can name it instead, and can add the CA certificates of
 servers that others operate, such as an LDAP server or an S3 store.
 
-The MariaDB of the ControlPlane takes its certificates from the same CA.
+The MariaDB and the RabbitMQ of the ControlPlane take their certificates from the
+same CA.
 
 This guide reads the state of the internal CA, switches the ControlPlane to a CA
 of your own, and adds a private CA bundle. Both settings live in
@@ -158,6 +159,25 @@ It accepts no clear text in between. The phases are in the status:
 
 ```bash
 kubectl get controlplane controlplane -n openstack -o json | jq .status.databaseTLS
+```
+
+The RabbitMQ needs no restart. Its nodes and the services read the changed files again
+for new connections, about two minutes after the change, and open connections stay.
+This prints the CA that signed the certificate of each node:
+
+```bash
+for pod in $(kubectl get pods -n openstack -l app.kubernetes.io/name=openstack-rabbitmq -o name); do
+  kubectl exec -n openstack "$pod" -c rabbitmq -- sh -c \
+    'openssl s_client -connect localhost:5671 </dev/null 2>/dev/null | openssl x509 -noout -issuer'
+done
+```
+
+If a node still shows the old CA after five minutes, restart the nodes one at a time
+before the overlap ends:
+
+```bash
+kubectl rollout restart statefulset/openstack-rabbitmq-server -n openstack
+kubectl rollout status statefulset/openstack-rabbitmq-server -n openstack --timeout=15m
 ```
 
 The new issuer has issued a probe certificate at this point, because the operator
@@ -330,6 +350,8 @@ changes.
   the objects, their life cycle and what restarts the pods
 - [Manage Database TLS](./keystone/enable-keystone-database-tls.md): the
   connections to the MariaDB and the phases of a change
+- [Operator upgrade: message bus TLS](./day-2-operations.md#operator-upgrade-message-bus-tls):
+  how an existing RabbitMQ gets its certificates
 - [The certificate authority on a target cluster](../reference/target-clusters.md#the-certificate-authority-on-a-target-cluster)
 - [Add a Private CA to an OpenStack Service Image](./add-a-private-ca-to-a-service-image.md):
   for a service resource that names no trust bundle
