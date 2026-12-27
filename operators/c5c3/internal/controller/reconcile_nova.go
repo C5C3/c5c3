@@ -452,7 +452,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// the compute service runs in. The transport URL's digest is not projected:
 	// the nova operator rolls its pods off the Secret it derives itself, so a
 	// second digest on the child would only add a redundant rollout trigger.
-	if msgRes, halt, err := r.reconcileServiceMessaging(ctx, cp, novaMessagingTarget(cp)); halt {
+	messagingSpec, msgRes, halt, err := r.reconcileServiceMessaging(ctx, cp, novaMessagingTarget(cp))
+	if halt {
 		return msgRes, err
 	}
 
@@ -607,8 +608,8 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// reconcileServiceMessaging wrote beside it: the nova operator resolves
 	// spec.messaging in the Nova's own namespace on the Nova's own cluster, which
 	// is where that delivery lands. The CA mirror follows the same rule, and only
-	// when the bus declares TLS at all.
-	nv.Spec.Messaging = serviceMessagingSpec(cp, novaMessagingTarget(cp))
+	// while the child connects with TLS.
+	nv.Spec.Messaging = messagingSpec
 
 	// The Keystone endpoint is derived top-down from the ControlPlane rather than
 	// read from the Keystone child's status: no machine consumer reads status
@@ -761,16 +762,15 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 		return res, nil
 	}
 
-	// The apply above is what removed spec.messaging.tls from the child when the
-	// shared bus dropped its tls block, but only from the CR. The live Deployments
-	// keep mounting the mirror as a REQUIRED Secret volume source until the
-	// nova-operator has re-rendered them on a pass of its own, so the reap waits
-	// for the child's own verdict on the pointer-free spec. See
-	// pruneServiceMessagingCA, and the Cinder leg for the window this closes.
-	if messagingCAMirrorReleasable(cp, nv.Spec.Messaging, nv.Status.ObservedGeneration, nv.Generation) {
-		if pruneRes, halt, perr := r.pruneServiceMessagingCA(ctx, cp, novaMessagingTarget(cp)); halt {
-			return pruneRes, perr
-		}
+	// The apply above is what re-pointed spec.messaging when the bus switched between
+	// clear text and TLS, but only in the CR. The nova-operator keeps reading the
+	// Secret it named before, and the live Deployments keep mounting the CA mirror,
+	// until that operator has re-rendered them on a pass of its own, so the reap waits
+	// for the child's own verdict. See pruneServiceMessaging, and the Cinder leg for
+	// the window this closes.
+	if pruneRes, halt, perr := r.pruneServiceMessaging(ctx, cp, novaMessagingTarget(cp),
+		nv.Spec.Messaging, nv.Status.ObservedGeneration, nv.Generation); halt {
+		return pruneRes, perr
 	}
 
 	// The delivered remote bus URL waits for the same verdict once
@@ -908,8 +908,8 @@ func (r *ControlPlaneReconciler) deleteOrphanedNova(ctx context.Context, cp *c5c
 		)
 	}
 
-	// The bus delivery: the brownfield transport-URL Secret, the CA mirror beside
-	// it, and the external bus URL the remote compute contract carries. Nothing
+	// The bus delivery: the transport-URL Secrets, the CA mirror beside
+	// them, and the external bus URL the remote compute contract carries. Nothing
 	// else writes them, so an unmanaged service leaves no broker credential behind
 	// in the namespace.
 	children = append(children, serviceMessagingSecrets(novaMessagingTarget(cp))...)
