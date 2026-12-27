@@ -1268,17 +1268,47 @@ spec:
         - check:
             ($error != null): true
             (contains($error, 'spec.infrastructure.messaging.secretRef.name')): true
-  # messaging.tls carries CLIENT trust only, and the reconciler projects nothing
-  # but spec.replicas onto the owned RabbitmqCluster, so a MANAGED broker comes up
-  # on the operator's default, plaintext listener. Admitting tls beside a
-  # clusterRef would promise an encrypted connection nothing provisions.
+  # spec.infrastructure.messaging.tls.mode outside the enum must be rejected by the
+  # CRD schema.
   - try:
     - apply:
-        file: 92-messaging-tls-in-managed-mode.yaml
+        file: 235-messaging-tls-mode-invalid.yaml
         expect:
         - check:
             ($error != null): true
-            (contains($error, 'tls is supported in brownfield mode only')): true
+            (contains($error, 'spec.infrastructure.messaging.tls.mode')): true
+            (contains($error, 'Unsupported value')): true
+  # spec.infrastructure.messaging.tls beside a secretRef without a CA bundle must be
+  # rejected by the CEL rule on MessagingSpec: nothing in the cluster names the CA of
+  # that broker.
+  - try:
+    - apply:
+        file: 236-messaging-tls-secretref-without-cabundle.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.messaging')): true
+            (contains($error, 'tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled')): true
+  # spec.infrastructure.messagingClearText outside the enum must be rejected by the
+  # CRD schema: no value of the field keeps clear text.
+  - try:
+    - apply:
+        file: 237-messaging-clear-text-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.messagingClearText')): true
+            (contains($error, 'Unsupported value')): true
+  # spec.infrastructure.publishedMessagingTLSEndpoint must be a host:port address; a
+  # bare host fails the Pattern marker (schema-only, no webhook twin).
+  - try:
+    - apply:
+        file: 238-published-messaging-tls-endpoint-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.infrastructure.publishedMessagingTLSEndpoint')): true
+            (contains($error, 'should match')): true
   # spec.imagePullPolicy outside the corev1.PullPolicy values must be rejected by
   # the Enum marker (schema-only, no webhook twin).
   - try:

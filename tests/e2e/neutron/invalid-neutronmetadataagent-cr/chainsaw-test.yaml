@@ -286,3 +286,22 @@ spec:
             ($error != null): true
             (contains($error, 'spec.errorTracking.ignoreLoggers')): true
             (contains($error, 'must have at most 64 items')): true
+  # spec.messaging.tls.mode outside the enum must be rejected by the CRD schema.
+  - try:
+    - apply:
+        file: 24-messaging-tls-mode-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.messaging.tls.mode')): true
+            (contains($error, 'Unsupported value')): true
+  # spec.messaging.tls beside a secretRef without a CA bundle must be rejected by the
+  # CEL rule on MessagingSpec: nothing in the cluster names the CA of that broker.
+  - try:
+    - apply:
+        file: 25-messaging-tls-secretref-without-cabundle.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.messaging')): true
+            (contains($error, 'tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled')): true

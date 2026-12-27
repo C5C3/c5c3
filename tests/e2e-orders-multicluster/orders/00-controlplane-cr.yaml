@@ -14,6 +14,8 @@
 # The ports are pinned because the NodePort Services behind them copy Services
 # only this plane creates, so they come up after the CR is applied, while the
 # addresses have to be in it from the start.
+# @BUS_ENDPOINT@ leads to the TLS listener of the bus, the only one it has, and
+# the c5c3-operator puts the address into the certificate the listener uses.
 #
 # Keystone is published over plain http. The plane carries no gateway, so the
 # DNS and TLS steps of the Quick Start (Orders) have no counterpart here, and
@@ -55,7 +57,7 @@ spec:
       clusterRef:
         name: cp-rabbitmq
     publishedDatabaseEndpoint: "@DB_ENDPOINT@"
-    publishedMessagingEndpoint: "@BUS_ENDPOINT@"
+    publishedMessagingTLSEndpoint: "@BUS_ENDPOINT@"
   services:
     keystone:
       publicEndpoint: "@PUBLIC_ENDPOINT@"

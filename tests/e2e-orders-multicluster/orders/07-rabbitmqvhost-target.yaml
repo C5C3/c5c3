@@ -4,7 +4,8 @@
 
 # A vhost on the plane's managed bus, with the default rotation. On the target
 # the delivered host, port and transport_url carry the plane's
-# spec.infrastructure.publishedMessagingEndpoint.
+# spec.infrastructure.publishedMessagingTLSEndpoint, and ca.crt the CA
+# certificates that verify it.
 # region rabbitmqvhost-workflow-bus
 apiVersion: c5c3.io/v1alpha1
 kind: RabbitMQVhost

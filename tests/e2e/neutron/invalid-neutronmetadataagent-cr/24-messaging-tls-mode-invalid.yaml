@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# spec.messaging.tls.mode require. The enum on commonv1.MessagingTLSMode admits
+# disabled and verify-full, the two transports the operator renders, and answers
+# before the validating webhook with "Unsupported value".
+apiVersion: neutron.openstack.c5c3.io/v1alpha1
+kind: NeutronMetadataAgent
+metadata:
+  name: neutron-metadata-agent
+spec:
+  openStackRelease: "2026.1"
+  image:
+    repository: ghcr.io/c5c3/neutron
+    tag: "2026.1"
+  chassisRef:
+    name: ovn-chassis
+  messaging:
+    clusterRef:
+      name: openstack-rabbitmq
+    tls:
+      mode: require

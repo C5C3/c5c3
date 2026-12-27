@@ -24,10 +24,13 @@
 #
 # The Minimal sizing profile sizes the bus for the single-node kind e2e clusters:
 # one replica requesting 815m CPU and 1Gi, limited at 1Gi, instead of the
-# RabbitMQ Cluster Operator's default of 1 CPU and 2Gi per pod. Image,
-# persistence and tls stay at the operator's defaults (a 10Gi PVC). If the bus
-# does not schedule on the CI node, that is a finding to report, not something
-# to patch around in this fixture.
+# RabbitMQ Cluster Operator's default of 1 CPU and 2Gi per pod. Image and
+# persistence stay at that operator's defaults (a 10Gi PVC). If the bus does not
+# schedule on the CI node, that is a finding to report, not something to patch
+# around in this fixture.
+#
+# There is no tls block either: a managed bus serves TLS on every listener and
+# refuses clear text without one.
 #
 # There is no korc block: the defaulting webhook materializes it, as in the
 # sibling c5c3 fixtures.

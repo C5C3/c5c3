@@ -3,10 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # spec.messaging.tls with an unnamed CA bundle Secret has nothing to verify
-# the broker against. The schema answers: caBundleSecretRef is a required
-# property of the TLS block and its name carries the MinLength=1 marker of
-# the shared SecretRefSpec, so the empty name is rejected before any
-# webhook runs.
+# the broker against. The schema answers: the name carries the MinLength=1
+# marker of the shared SecretRefSpec, so the empty name is rejected before the
+# webhook's field.Required twin runs.
 apiVersion: nova.openstack.c5c3.io/v1alpha1
 kind: Nova
 metadata:

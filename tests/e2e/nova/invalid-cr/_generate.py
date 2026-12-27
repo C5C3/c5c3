@@ -290,10 +290,9 @@ FIXTURES: tuple[Fixture, ...] = (
         filename="07-messaging-tls-without-cabundle-name.yaml",
         comment=(
             "spec.messaging.tls with an unnamed CA bundle Secret has nothing to verify\n"
-            "the broker against. The schema answers: caBundleSecretRef is a required\n"
-            "property of the TLS block and its name carries the MinLength=1 marker of\n"
-            "the shared SecretRefSpec, so the empty name is rejected before any\n"
-            "webhook runs."
+            "the broker against. The schema answers: the name carries the MinLength=1\n"
+            "marker of the shared SecretRefSpec, so the empty name is rejected before the\n"
+            "webhook's field.Required twin runs."
         ),
         messaging=(
             "  messaging:\n"
@@ -946,6 +945,36 @@ FIXTURES: tuple[Fixture, ...] = (
             "      name: nova-sentry\n"
             "    ignoreLoggers:\n"
             + "".join(f"    - nova.probe{i}\n" for i in range(1, 66))
+        ),
+    ),
+    Fixture(
+        filename="49-messaging-tls-mode-invalid.yaml",
+        comment=(
+            "spec.messaging.tls.mode require. The enum on commonv1.MessagingTLSMode admits\n"
+            "disabled and verify-full, the two transports the operator renders, and answers\n"
+            "before the validating webhook with \"Unsupported value\"."
+        ),
+        messaging=(
+            "  messaging:\n"
+            "    clusterRef:\n"
+            "      name: rabbitmq\n"
+            "    tls:\n"
+            "      mode: require"
+        ),
+    ),
+    Fixture(
+        filename="50-messaging-tls-secretref-without-cabundle.yaml",
+        comment=(
+            "spec.messaging.tls beside a secretRef with neither a mode nor a CA bundle.\n"
+            "Nothing in the cluster says which CA signed the certificate of a brownfield\n"
+            "broker, so the CEL rule on commonv1.MessagingSpec asks for the reference. The\n"
+            "webhook's field.Required twin runs after it."
+        ),
+        messaging=(
+            "  messaging:\n"
+            "    secretRef:\n"
+            "      name: nova-bus-url\n"
+            "    tls: {}"
         ),
     ),
 )
