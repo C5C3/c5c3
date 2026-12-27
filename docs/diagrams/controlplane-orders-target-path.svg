@@ -81,10 +81,10 @@
 <rect x="1530" y="1194" width="118" height="30" rx="15" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
 <text x="1589" y="1215.48" font-size="18" font-weight="700" fill="#55606E" text-anchor="middle">kind only</text>
 <rect x="300" y="1230" width="411" height="48" rx="17" fill="#FDFCF9" stroke="#7D8794" stroke-width="2"/>
-<text x="505.5" y="1262.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">Service openstack-rabbitmq:5672</text>
+<text x="505.5" y="1262.64" font-size="24" font-weight="600" fill="#2B3440" text-anchor="middle">Service openstack-rabbitmq:5671</text>
 <rect x="88" y="1330" width="328" height="48" rx="20" fill="#1E6B40"/>
 <text x="252" y="1362.64" font-size="24" font-weight="700" fill="#FBFAF7" text-anchor="middle">ControlPlane controlplane</text>
-<text x="432" y="1347.2" font-size="20" font-weight="400" fill="#55606E">publishedDatabaseEndpoint and publishedMessagingEndpoint:</text>
+<text x="432" y="1347.2" font-size="20" font-weight="400" fill="#55606E">publishedDatabaseEndpoint and publishedMessagingTLSEndpoint:</text>
 <text x="432" y="1373.2" font-size="20" font-weight="400" fill="#55606E">{node}:{port}</text>
 <text x="88" y="1407.2" font-size="20" font-weight="400" fill="#55606E">set by hand in Step 5; the operator publishes nothing</text>
 <polyline points="700,360 231.5,360" fill="none" stroke="#2457C5" stroke-width="3"/>

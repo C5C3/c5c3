@@ -518,8 +518,9 @@ kubectl get rabbitmqvhost workflow-bus -n workflow \
 
 The vhost is named after the order with a hash, `workflow-bus-<8 hex>`, and
 the user after the vhost and the generation, `workflow-bus-<8 hex>-v1`. The
-Secret `workflow-bus-credentials` carries `transport_url`, `host`, `port`,
-`username`, `password` and `vhost`. Point oslo.messaging at the URL:
+Secret `workflow-bus-credentials` carries nine keys: `transport_url`, `host`,
+`port`, `username`, `password`, `vhost`, `tls_host`, `tls_port` and `ca.crt`.
+Point oslo.messaging at the URL:
 
 ```bash
 kubectl get secret workflow-bus-credentials -n workflow \
@@ -527,8 +528,29 @@ kubectl get secret workflow-bus-credentials -n workflow \
 ```
 
 ```text
-rabbit://workflow-bus-<8 hex>-v1:<generated>@openstack-rabbitmq.openstack.svc:5672/workflow-bus-<8 hex>
+rabbit://workflow-bus-<8 hex>-v1:<generated>@openstack-rabbitmq.openstack.svc:5671/workflow-bus-<8 hex>
 ```
+
+The bus of the devstack accepts TLS alone, on port 5671. The URL does not say so,
+so the service turns it on in its configuration. Mount `ca.crt` of the Secret into
+the pod, here at `/etc/workflow/bus`, and name the file:
+
+```ini
+[oslo_messaging_rabbit]
+ssl = true
+ssl_ca_file = /etc/workflow/bus/ca.crt
+ssl_enforce_hostname_verification = true
+```
+
+A bus that an earlier version of the operator created may accept clear text as
+well. `host`, `port` and `transport_url` of the order then name port 5672, and
+`tls_host` and `tls_port` the TLS address. Use `tls_host`, `tls_port` and `ca.crt`
+in a service that speaks TLS, and nothing changes for it when the bus starts to
+refuse clear text. The
+[Secret contract](../reference/c5c3/rabbitmqvhost-crd.md#delivered-secret-contract)
+lists the keys, and
+[Operator upgrade: message bus TLS](./day-2-operations.md#operator-upgrade-message-bus-tls)
+describes the change.
 
 The broker accepts the user and lists the vhost as its only permission. Check
 both from the broker pod:
@@ -825,7 +847,9 @@ and the registration Secret's `assignedNamespaces` key name the namespace, and
 the ControlPlane publishes the addresses of Keystone, the database and the bus
 that a pod on that cluster can reach. Without the matching published endpoint,
 credential delivery reports `KeystoneNotPublished`, database orders report
-`DatabaseNotPublished`, and vhost orders report `MessagingNotPublished`.
+`DatabaseNotPublished`, and vhost orders report `MessagingNotPublished`. A bus that
+accepts TLS alone is published in `spec.infrastructure.publishedMessagingTLSEndpoint`,
+and the operator puts that address into the certificate of the broker.
 [Part 2 of the Quick Start (Orders)](../quick-start-orders.md#target-cluster)
 runs all of it on two kind clusters. See
 [Assigned namespaces](../reference/target-clusters.md#assigned-namespaces).
@@ -932,7 +956,7 @@ The vhost order mirrors a second suite, the one with a live managed bus:
 chainsaw test --test-dir tests/e2e/c5c3/messaging
 ```
 
-It orders a vhost from an assigned namespace, checks the six keys and the
+It orders a vhost from an assigned namespace, checks the nine keys and the
 OpenBao backup, and proves with `rabbitmqctl` in the broker pod that the user
 authenticates and holds `.*` on its vhost alone. It repairs an edited and a
 deleted Secret, observes a rotation on a three-minute interval with both users

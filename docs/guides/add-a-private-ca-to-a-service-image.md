@@ -50,7 +50,7 @@ needs a new Secret and no new image. These connections have such a field:
 | --- | --- | --- |
 | Every HTTPS call of the services of a ControlPlane | `spec.certificateAuthority.additionalTrustBundleSecretRefs` of the ControlPlane | [Use Your Own Certificate Authority](./use-your-own-certificate-authority.md) |
 | Database named by `host` | `tls.caBundleSecretRef` of the database | [Manage Database TLS](./keystone/enable-keystone-database-tls.md) |
-| Message bus | `tls.caBundleSecretRef` of the messaging block | [`MessagingTLSSpec`](../reference/c5c3/controlplane-crd.md#messagingtlsspec) |
+| Message bus named by `secretRef` | `tls.caBundleSecretRef` of the messaging block | [`MessagingTLSSpec`](../reference/c5c3/controlplane-crd.md#messagingtlsspec) |
 | LDAP backend | `caBundleSecretRef` of the LDAP TLS block | [Attach an LDAP Domain Backend](./keystone/ldap-domain-backend.md) |
 | External Keystone | `services.keystone.external.caBundleSecretRef` | [Adopt an External Keystone](./keystone/adopt-external-keystone.md) |
 | Keystone on a target cluster | `services.keystone.caBundleSecretRef` | [`ServiceKeystoneSpec`](../reference/c5c3/controlplane-crd.md#servicekeystonespec) |

@@ -39,9 +39,10 @@ Follow that tutorial through the **Boot a first server** checks in Step 7, so
 has published `controlplane-nova-compute-config`. The devstack is the
 management side, and its names are the ones this guide uses: the ControlPlane
 `controlplane`, the Nova `controlplane-nova` and the `OVNCentral`
-`controlplane-ovn`, all in the namespace `openstack`. Its managed RabbitMQ has
-no TLS listener, so admission refuses the `remoteCompute` block of step 1 there
-with `requires a brownfield bus with tls (...)` (see
+`controlplane-ovn`, all in the namespace `openstack`. A ControlPlane does not hand
+the address and the CA of its managed RabbitMQ to a compute cluster, so admission
+refuses the `remoteCompute` block of step 1 there with
+`requires a brownfield bus with tls (...)` (see
 [ServiceNovaRemoteComputeSpec](../../reference/c5c3/controlplane-crd.md#servicenovaremotecomputespec)).
 :::
 
@@ -58,7 +59,8 @@ with `requires a brownfield bus with tls (...)` (see
   management cluster; commands without `--context` run there. Check it with
   `kubectl config current-context`. The pool's namespace on the compute
   cluster is the Nova's, `openstack`.
-- A brownfield broker in `spec.infrastructure.messaging`, with `tls` set, which
+- A brownfield broker in `spec.infrastructure.messaging`, with a `tls` block that
+  names a `caBundleSecretRef`, which
   the platform exposes to the compute nodes with a certificate that names the
   external address.
 - Keystone published over `https`, and Placement, Neutron and Glance, and

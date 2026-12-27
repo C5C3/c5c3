@@ -276,6 +276,213 @@ kubectl patch mariadb <name> -n <namespace> --type merge -p \
 
 ---
 
+## Operator upgrade: message bus TLS
+
+The c5c3-operator moves the RabbitMQ it owns to TLS with certificates from the CA of
+the ControlPlane, and Cinder, Neutron and Nova take the TLS of their connection from
+the RabbitmqCluster. A ControlPlane created after the upgrade gets a bus with TLS on
+every listener. An existing bus moves in steps, and two of them wait for you.
+
+The upgrade changes a running control plane as follows:
+
+- The pods of Cinder, Neutron and Nova roll once, when their address and their
+  volumes change.
+- The nodes of the bus restart one at a time, twice. While they do,
+  `InfrastructureReady` and `Ready` of the ControlPlane are `False` for a time.
+- All nodes of a bus with several nodes restart together once, after you allow it.
+  In the test suite on one kind node, no node of a three-node bus was ready for 47
+  seconds.
+- The RabbitMQ Messaging Topology Operator restarts once, because it reads its CA
+  certificates at start only.
+- A standalone Cinder, Neutron, NeutronMetadataAgent or Nova whose `clusterRef`
+  names a RabbitmqCluster without TLS stops with reason `MessagingServesNoTLS`, and
+  its pods keep their connection. Set `spec.tls.secretName` on that RabbitmqCluster,
+  or `tls.mode: disabled` in the messaging block after the upgrade.
+- A ControlPlane whose `spec.infrastructure.messaging.clusterRef` names a
+  RabbitmqCluster that it did not create, and that has no TLS, stops updating Neutron,
+  Cinder and Nova with reason `MessagingServesNoTLS`. Their pods keep their connection.
+  Set `spec.tls.secretName` on that RabbitmqCluster before the upgrade, or
+  `spec.infrastructure.messaging.tls.mode: disabled` right after it. The older webhook
+  refuses the `tls` block beside `clusterRef`.
+- `ssl`, `ssl_ca_file` and `ssl_enforce_hostname_verification` of
+  `[oslo_messaging_rabbit]` no longer reach a config file from `extraConfig`, also not
+  from `globalExtraConfig` of a ControlPlane. The webhooks refuse them in a new
+  resource and warn about them in a stored one. With `secretRef`, describe the TLS of
+  the bus in the `tls` block of the messaging block instead, before the upgrade. With
+  `clusterRef`, the services read it from the RabbitmqCluster, so remove the options
+  after the upgrade.
+- When the messaging block turns TLS on, a transport URL that sets one of these options
+  in its query is refused with reason `TransportURLRejected`. This covers the URL that
+  `secretRef` names and the one that `spec.remoteCompute.transportURLSecretRef` of a
+  Nova names. Take the options out of the URL before the upgrade.
+
+If you install the Messaging Topology Operator yourself, prepare it
+[first](#messaging-topology-operator-of-your-own).
+
+### Follow the phases
+
+`status.messagingTLS` holds the phase of the bus, and `MessagingTLSReady` says what
+the phase waits for. The condition does not count into `Ready`:
+
+```bash
+kubectl get controlplane controlplane -n openstack -o json | jq \
+  '.status.messagingTLS, (.status.conditions[] | select(.type == "MessagingTLSReady"))'
+```
+
+| Phase | What happens | What ends it |
+| --- | --- | --- |
+| `TrustRollout` | The Messaging Topology Operator restarts with the CA of the ControlPlane. | Its pods mount the Secret `c5c3-messaging-trust`. |
+| `CertificateRollout` | The nodes get their TLS listeners one at a time and keep the clear-text ones. | Every node is ready, two minutes after the change at the earliest. |
+| `WaitingForServices` | The services and the compute pools move to port 5671. | Each one is `Ready` and connects with TLS. A Neutron, Cinder or Nova that you took out of the ControlPlane counts until you delete it, and so does a compute pool of that Nova on another cluster. |
+| `WaitingForOrderRelease` | `RabbitMQVhost` orders exist, and their consumers may still use port 5672. | You set `messagingClearText: Refuse`, or no order is left. |
+| `EnforcementRollout` | The nodes close the clear-text ports one at a time. | As for `CertificateRollout`. |
+| `WaitingForRestartRelease` | The nodes still speak clear text with each other. A bus with one node skips this phase. | You set the annotation `c5c3.io/allow-messaging-restart`. |
+| `InterNodeRollout` | All nodes restart together, with TLS between them. | As for `CertificateRollout`. |
+| `Enforced` | The bus refuses clear text, and the traffic between its nodes is encrypted. | Nothing. This is the end. |
+
+A rollout phase that lasts longer than 30 minutes says so in the message.
+
+### Release the orders
+
+The operator cannot tell how the consumers of a `RabbitMQVhost` order connect. The
+Secret of the order carries both addresses during this phase: `port` is the clear-text
+one, `tls_port` and `ca.crt` belong to the TLS one. Before you go on, check the clients
+that the operator does not see:
+
+1. Move the consumer of every order to `tls_host`, `tls_port` and `ca.crt`
+   ([Order Resources from a ControlPlane](./order-resources-from-a-controlplane.md)).
+2. Look for compute pools with `spec.updateStrategy.type: OnDelete`. Their pods take
+   the new address only when somebody deletes them, and the bus stays in
+   `WaitingForServices` until then.
+3. Look for clients that you connected by hand. The nodes list every connection
+   that is still in clear text:
+
+   ```bash
+   kubectl exec -n openstack openstack-rabbitmq-server-0 -c rabbitmq -- \
+     rabbitmqctl --silent list_connections user port ssl peer_host
+   ```
+
+Then let the bus refuse clear text:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"infrastructure":{"messagingClearText":"Refuse"}}}'
+```
+
+### Release the joint restart
+
+A node that speaks TLS with its peers cannot join one that does not, so the nodes
+change over in one step. Queues and messages on disk are kept, and the services
+reconnect on their own. API requests that need the bus fail or wait until it is back.
+Pick a time for that and set the annotation:
+
+```bash
+kubectl annotate controlplane controlplane -n openstack c5c3.io/allow-messaging-restart=true
+kubectl wait controlplane/controlplane -n openstack --timeout=15m \
+  --for=jsonpath='{.status.messagingTLS.phase}'=Enforced
+kubectl annotate controlplane controlplane -n openstack c5c3.io/allow-messaging-restart-
+```
+
+The last command takes the annotation away, so that no later change restarts the nodes
+together without your consent.
+
+If the nodes do not come back, turn the encryption off and leave the annotation in
+place. The operator then takes TLS off the traffic between the nodes, restarts them
+together again and opens the clear-text ports:
+
+```bash
+kubectl patch controlplane controlplane -n openstack --type merge -p \
+  '{"spec":{"infrastructure":{"messaging":{"tls":{"mode":"disabled"}}}}}'
+```
+
+The phase goes over `ClearTextRollout` to `Disabled`. The services return to port 5672,
+and the TLS listeners stay for the orders that use them.
+
+### Messaging Topology Operator of your own
+
+The Messaging Topology Operator verifies the bus it talks to, and it knows only the CA
+certificates in its trust store. The c5c3-operator writes those of its ControlPlanes
+into the Secret `c5c3-messaging-trust` in the namespace of that operator. The deploy
+stack of CobaltCore OpenStack mounts the Secret. An installation from another source
+needs the same, or the bus stays in `TrustRollout`:
+
+```yaml
+# Deployment messaging-topology-operator
+spec:
+  template:
+    spec:
+      containers:
+      - name: manager
+        env:
+        - name: SSL_CERT_DIR
+          value: /etc/ssl/certs:/etc/c5c3/messaging-trust
+        volumeMounts:
+        - name: c5c3-messaging-trust
+          mountPath: /etc/c5c3/messaging-trust
+          readOnly: true
+      volumes:
+      - name: c5c3-messaging-trust
+        secret:
+          secretName: c5c3-messaging-trust
+          optional: true
+```
+
+If the operator runs in another namespace than `rabbitmq-system`, name it in the chart
+value `messagingTopologyOperator.namespace` of the c5c3-operator. The bus stays in
+`TrustRollout` while no pod of the operator runs in that namespace.
+
+### Downgrade: message bus
+
+::: warning An older c5c3-operator breaks a bus with TLS between its nodes
+It takes the certificates off the nodes one at a time. On a bus with several nodes, the
+first node that restarts speaks clear text and cannot join the others. The credentials
+of the bus still name the TLS port, and the older operators connect to it in clear text.
+Take the steps below before you install it. No test suite covers this order, so try it
+on a control plane you can lose.
+:::
+
+1. On a bus with several nodes, allow the joint restart:
+
+   ```bash
+   kubectl annotate controlplane controlplane -n openstack c5c3.io/allow-messaging-restart=true
+   ```
+
+2. Set `spec.infrastructure.messaging.tls.mode: disabled`, as above.
+3. Wait for the phase `Disabled`. Then check that the nodes have no TLS between them.
+   Neither command may print anything:
+
+   ```bash
+   kubectl get rabbitmqcluster openstack-rabbitmq -n openstack \
+     -o jsonpath='{.spec.rabbitmq.envConfig}' | grep inet_tls
+   kubectl get pods -n openstack -l app.kubernetes.io/name=openstack-rabbitmq \
+     -o jsonpath='{.items[*].spec.volumes[*].name}' | grep c5c3-inter-node-tls
+   ```
+
+4. Move the consumer of every `RabbitMQVhost` order back to `host` and `port`, without
+   TLS. The older operator takes `tls_host`, `tls_port` and `ca.crt` out of the Secret.
+5. Stop the c5c3-operator:
+
+   ```bash
+   kubectl scale deployment c5c3-operator -n c5c3-system --replicas=0
+   ```
+
+6. Take the TLS listeners away. As long as they exist, the credentials of the bus name
+   port 5671, and the older operators connect to it in clear text:
+
+   ```bash
+   kubectl patch rabbitmqcluster openstack-rabbitmq -n openstack --type json \
+     -p '[{"op":"remove","path":"/spec/tls"}]'
+   kubectl rollout status statefulset/openstack-rabbitmq-server -n openstack --timeout=15m
+   kubectl get secret openstack-rabbitmq-default-user -n openstack -o jsonpath='{.data.port}' | base64 -d
+   ```
+
+   Go on when the last command prints `5672`.
+7. Install the older charts of the service operators and the c5c3-operator together.
+8. Remove the `tls` block from the ControlPlane, which the older webhook refuses beside
+   `clusterRef`, and the annotation.
+
+---
+
 ## Operator upgrade: uWSGI thread default
 
 The service operators render four uWSGI threads per process for every API front
@@ -730,12 +937,13 @@ projects this CR, so nothing else writes the field.
 
 Scale, release upgrade (Keystone and Horizon, and all eight children through the
 ControlPlane), image upgrade, zero-downtime rollout, manual Fernet rotation,
-suspension, the release floor, and the thread counts and `max_connections` after
-an operator upgrade are each asserted on the CI e2e kind cluster by these
-chainsaw suites:
+suspension, the release floor, the thread counts and `max_connections` after
+an operator upgrade, and the way of a message bus to TLS are each asserted on the
+CI e2e kind cluster by these chainsaw suites:
 
 ```bash
 chainsaw test --test-dir tests/e2e/c5c3/full-controlplane-keystone
+chainsaw test --test-dir tests/e2e/c5c3/messaging-tls
 chainsaw test --test-dir tests/e2e/keystone/release-upgrade
 chainsaw test --test-dir tests/e2e/horizon/release-upgrade
 chainsaw test --test-dir tests/e2e/keystone/image-upgrade
@@ -749,7 +957,7 @@ chainsaw test --test-dir tests/e2e-operator-upgrade/c5c3-helm-upgrade
 chainsaw test --test-dir tests/e2e-autoscaling
 ```
 
-The full-chain suite needs the stack the `e2e-controlplane` job brings up; see
+The first two suites need the stack the `e2e-controlplane` job brings up; see
 [ControlPlane E2E Test Suites](../reference/testing/controlplane-e2e-tests.md#running-the-tests).
 The upgrade suites run in the `e2e-operator-upgrade` job against a released
 baseline operator (see

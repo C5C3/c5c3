@@ -21,7 +21,7 @@
 #      `containerPort: 31443`, the Envoy Gateway's NodePort the Service of Part
 #      2 forwards to, and both forms of the target-path figure name
 #      `NodePort 31443`
-#   7. the page names publishedDatabaseEndpoint and publishedMessagingEndpoint,
+#   7. the page names publishedDatabaseEndpoint and publishedMessagingTLSEndpoint,
 #      and both are fields of the ControlPlane API
 #   8. the Devstack box names ./quick-start-controlplane.md once and holds the
 #      verbatim bring-up of that devstack
@@ -228,7 +228,7 @@ record() {
 # --- Test 7: the published fields exist ---
 @test "the published addresses the page sets are ControlPlane fields" {
   local field
-  for field in publishedDatabaseEndpoint publishedMessagingEndpoint; do
+  for field in publishedDatabaseEndpoint publishedMessagingTLSEndpoint; do
     soft assert_file_contains_fixed "the page names $field" "$QUICK_START_DOC" "$field"
     soft assert_file_contains_fixed "$field is a ControlPlane field" "$CONTROLPLANE_TYPES" "json:\"${field},"
   done
