@@ -289,6 +289,8 @@ spec:
             namespace: openstack
           status:
             installedRelease: "2026.2"
+            messagingTLS:
+              enabled: true
             (conditions[?type == 'SchedulerReady']):
             - status: "True"
               reason: SchedulerReady
@@ -298,6 +300,10 @@ spec:
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
+    # The scheduler and the volume service of the new release connect over TLS.
+    - script:
+        timeout: 2m
+        content: ../../e2e/lib/assert-bus-clients-tls.sh openstack cinder-upg-bus-rabbitmq 2
     - assert:
         resource:
           apiVersion: apps/v1

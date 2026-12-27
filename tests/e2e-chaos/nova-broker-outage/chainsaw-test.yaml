@@ -22,9 +22,9 @@
 #   - under the partition: GET / answers 200 while a server create does not
 #     answer at all, and the build request the create wrote is listed BUILD out
 #     of the API database
-#   - after the partition is lifted: both processes reconnect on their own, the
-#     conditions go True again, the create that stalled finishes, and a fresh
-#     create reaches ACTIVE
+#   - after the partition is lifted: both processes reconnect on their own, over
+#     TLS on port 5671, the conditions go True again, the create that stalled
+#     finishes, and a fresh create reaches ACTIVE
 #
 # Two facts make the blocked create the right verdict rather than a flaky one.
 # nova-api writes the build request into the API database and then casts to the
@@ -672,6 +672,8 @@ spec:
             name: nova-broker-chaos
             namespace: openstack
           status:
+            messagingTLS:
+              enabled: true
             (conditions[?type == 'SchedulerReady']):
             - status: "True"
               reason: SchedulerReady
@@ -681,6 +683,10 @@ spec:
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
+    # The scheduler, the conductor and the fake compute came back over TLS.
+    - script:
+        timeout: 2m
+        content: ../../e2e/lib/assert-bus-clients-tls.sh openstack nova-chaos-rabbitmq 3
     - script:
         shell: bash
         timeout: 13m

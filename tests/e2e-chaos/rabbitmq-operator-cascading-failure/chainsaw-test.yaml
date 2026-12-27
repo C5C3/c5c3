@@ -23,6 +23,10 @@
 #   lifted   AllReplicasReady=True and the ControlPlane Ready=True/AllReady
 #            within 10 minutes.
 #
+# The broker starts with TLS on every listener. Step 1 checks the fields that
+# say so, and step 5 checks that the fault left them and MessagingTLSReady
+# alone.
+#
 # Stale-status limit: the suite kills the rabbitmq-cluster-operator, it does
 # not hold it down. While that operator stays down nothing rewrites the
 # RabbitmqCluster status, and the ControlPlane keeps the last
@@ -66,6 +70,38 @@ spec:
           set -euo pipefail
           . ../lib/controlplane.sh
           cp_bring_up cp-rmq-cascade 00-controlplane-cr.yaml
+    - &bus-enforced
+      assert:
+        resource:
+          apiVersion: rabbitmq.com/v1beta1
+          kind: RabbitmqCluster
+          metadata:
+            name: cp-rmq-cascade-rabbitmq
+          spec:
+            tls:
+              secretName: cp-rmq-cascade-rabbitmq-server-tls
+              disableNonTLSListeners: true
+            override:
+              statefulSet:
+                spec:
+                  (updateStrategy == null): true
+                  template:
+                    spec:
+                      (volumes[?name == 'c5c3-inter-node-tls'].secret.secretName):
+                      - cp-rmq-cascade-rabbitmq-inter-node-tls
+    - &bus-tls-ready
+      assert:
+        resource:
+          apiVersion: c5c3.io/v1alpha1
+          kind: ControlPlane
+          metadata:
+            name: cp-rmq-cascade
+          status:
+            messagingTLS:
+              phase: Enforced
+            (conditions[?type == 'MessagingTLSReady']):
+            - status: "True"
+              reason: Enforced
     - script:
         timeout: 6m
         content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-rmq-cascade-keystone-admin-credentials ../lib/workload.sh start rabbitmq-operator-cascading-failure -- --streams token --keystone "http://cp-rmq-cascade-keystone.${NAMESPACE}.svc:5000/v3"
@@ -210,6 +246,8 @@ spec:
             exit 1
           fi
           echo "OK: the broker is back and cp-rmq-cascade is Ready=True/AllReady"
+    - *bus-enforced
+    - *bus-tls-ready
     catch:
     - *cp-dump
     - *workload-dump

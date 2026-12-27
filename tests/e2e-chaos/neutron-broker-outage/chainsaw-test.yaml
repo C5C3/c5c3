@@ -443,6 +443,20 @@ spec:
           fi
           echo "NO-CONN-OK"
           echo "OK: the broker has no connection after the partition"
+    # Neutron is still configured for the TLS listener of the broker.
+    - assert:
+        resource:
+          apiVersion: neutron.openstack.c5c3.io/v1alpha1
+          kind: Neutron
+          metadata:
+            name: neutron-broker-chaos
+            namespace: openstack
+          status:
+            messagingTLS:
+              enabled: true
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
     catch:
     - script:
         content: ../diagnostics.sh chaos neutron-broker-chaos --cr-kind=neutron --dep-label=app.kubernetes.io/name=neutron-chaos-rabbitmq --dep-ns=openstack --log-label=app.kubernetes.io/instance=neutron-broker-chaos

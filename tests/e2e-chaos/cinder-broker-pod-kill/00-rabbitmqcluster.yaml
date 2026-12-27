@@ -21,6 +21,37 @@
 # The cluster-operator labels the broker's pods app.kubernetes.io/name=<cluster
 # name> and names the single server pod <cluster>-server-0, which is what
 # 03-podchaos.yaml, the kill step and the teardown use.
+#
+# The broker serves TLS on 5671, which is where a service that names it in
+# spec.messaging.clusterRef connects. Its pod waits until cert-manager has
+# issued the certificate, as deploy/bases/messaging/shared-rabbitmq.yaml says.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cinder-broker-kill-rabbitmq-server-tls
+  namespace: openstack
+spec:
+  secretName: cinder-broker-kill-rabbitmq-server-tls
+  commonName: cinder-broker-kill-rabbitmq
+  dnsNames:
+    - cinder-broker-kill-rabbitmq
+    - cinder-broker-kill-rabbitmq.openstack
+    - cinder-broker-kill-rabbitmq.openstack.svc
+    - cinder-broker-kill-rabbitmq.openstack.svc.cluster.local
+  usages:
+    - server auth
+    - digital signature
+    - key encipherment
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: openstack-messaging-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
 apiVersion: rabbitmq.com/v1beta1
 kind: RabbitmqCluster
 metadata:
@@ -28,6 +59,8 @@ metadata:
   namespace: openstack
 spec:
   replicas: 1
+  tls:
+    secretName: cinder-broker-kill-rabbitmq-server-tls
   resources:
     requests:
       cpu: 100m

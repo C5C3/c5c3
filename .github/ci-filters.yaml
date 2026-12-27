@@ -303,6 +303,8 @@ tests_autoscaling:
   - '.github/workflows/ci-e2e-autoscaling.yaml'
 tests_chaos:
   - 'tests/e2e-chaos/**'
+  # The check that a broker's clients came back over TLS.
+  - 'tests/e2e/lib/assert-bus-clients-tls.sh'
   - '.github/workflows/ci-e2e-chaos.yaml'
 # The random chaos run's own files: the catalogue, the draw and
 # the kind plane, its runner, the soak it runs under and the
