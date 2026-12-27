@@ -4519,6 +4519,157 @@ func TestEnsureMemcached_Sizing(t *testing.T) {
 	})
 }
 
+// TestEnsureRabbitMQ_CreatesInTheFinalTLSState creates a bus that serves TLS alone, on
+// its listeners and between its nodes, together with everything it mounts.
+func TestEnsureRabbitMQ_CreatesInTheFinalTLSState(t *testing.T) {
+	g := NewGomegaWithT(t)
+	ctx := t.Context()
+	s := infraTestScheme(t)
+	cp := managedMessagingControlPlane()
+	cp.Spec.Infrastructure.Messaging.Replicas = 3
+	builder := infraClientBuilder(t, s, cp).WithObjects(cp,
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: defaultMessagingTopologyOperatorNamespace}})
+	updates := 0
+	c := builder.WithInterceptorFuncs(interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetObjectKind().GroupVersionKind() == messaging.RabbitmqClusterGVK {
+				trust := &corev1.Secret{}
+				g.Expect(c.Get(ctx, types.NamespacedName{
+					Namespace: defaultMessagingTopologyOperatorNamespace, Name: topologyTrustName,
+				}, trust)).To(Succeed(), "the Topology Operator trusts the certificate before it meets the bus")
+				g.Expect(trust.Data).To(HaveKey("default.cp.crt"))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			updates++
+			return c.Update(ctx, obj, opts...)
+		},
+	}).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s}
+	sizing := &c5c3v1alpha1.MessagingSizingSpec{}
+	sizing.NodeSelector = map[string]string{"pool": "infra"}
+
+	_, err := r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, sizing, cp.Namespace)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	bus := &unstructured.Unstructured{}
+	bus.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
+	key := types.NamespacedName{Namespace: "default", Name: "openstack-rabbitmq"}
+	g.Expect(c.Get(ctx, key, bus)).To(Succeed())
+	spec := bus.Object["spec"].(map[string]any)
+	g.Expect(spec["tls"]).To(Equal(map[string]any{
+		"secretName": "openstack-rabbitmq-server-tls", "disableNonTLSListeners": true,
+	}))
+	g.Expect(spec["rabbitmq"]).To(Equal(map[string]any{"envConfig": `` +
+		`if [ -d /etc/c5c3/inter-node-trust ]; then ` +
+		`RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS="${RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS:-${SERVER_ADDITIONAL_ERL_ARGS}} ` +
+		`-proto_dist inet_tls -ssl_dist_optfile /etc/c5c3/inter-node-trust/inter_node_tls.config"; fi` + "\n" +
+		`if [ -d /etc/c5c3/inter-node-trust ]; then ` +
+		`RABBITMQ_CTL_ERL_ARGS="${RABBITMQ_CTL_ERL_ARGS:-${CTL_ERL_ARGS}} ` +
+		`-proto_dist inet_tls -ssl_dist_optfile /etc/c5c3/inter-node-trust/inter_node_tls.config"; fi` + "\n"}))
+	podSpec, _, err := unstructured.NestedMap(bus.Object, rabbitMQPodSpecPath...)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(podSpec).To(Equal(map[string]any{
+		"nodeSelector": map[string]any{"pool": "infra"},
+		"containers": []any{map[string]any{"name": "rabbitmq", "volumeMounts": []any{
+			map[string]any{"name": "c5c3-inter-node-tls", "mountPath": "/etc/c5c3/inter-node-tls", "readOnly": true},
+			map[string]any{"name": "c5c3-inter-node-trust", "mountPath": "/etc/c5c3/inter-node-trust", "readOnly": true},
+		}}},
+		"volumes": []any{
+			map[string]any{"name": "c5c3-inter-node-tls", "secret": map[string]any{"secretName": "openstack-rabbitmq-inter-node-tls"}},
+			map[string]any{"name": "c5c3-inter-node-trust", "secret": map[string]any{"secretName": "openstack-rabbitmq-messaging-trust"}},
+		},
+	}))
+	g.Expect(c.Get(ctx, types.NamespacedName{Namespace: "default", Name: "openstack-rabbitmq-messaging-trust"},
+		&corev1.Secret{})).To(Succeed())
+	for _, name := range []string{"openstack-rabbitmq-server-tls", "openstack-rabbitmq-inter-node-tls"} {
+		certificate := certManagerObject(certificateGVK, "default", name)
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(certificate), certificate)).To(Succeed())
+	}
+
+	_, err = r.ensureRabbitMQ(ctx, c, cp, cp.Spec.Infrastructure.Messaging, sizing, cp.Namespace)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(updates).To(BeZero(), "the next pass finds what it wants")
+}
+
+// TestEnsureRabbitMQ_DisabledCreatesInClearText creates the bus of tls.mode disabled as it
+// is without this feature. It needs no certificate authority.
+func TestEnsureRabbitMQ_DisabledCreatesInClearText(t *testing.T) {
+	g := NewGomegaWithT(t)
+	s := infraTestScheme(t)
+	cp := managedMessagingControlPlane()
+	cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+	r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+	_, err := r.ensureRabbitMQ(t.Context(), c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	bus := &unstructured.Unstructured{}
+	bus.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
+	g.Expect(c.Get(t.Context(), types.NamespacedName{Namespace: "default", Name: "openstack-rabbitmq"}, bus)).To(Succeed())
+	g.Expect(bus.Object["spec"]).To(Equal(map[string]any{"replicas": int64(1)}))
+	secrets := &corev1.SecretList{}
+	g.Expect(c.List(t.Context(), secrets)).To(Succeed())
+	g.Expect(secrets.Items).To(BeEmpty())
+}
+
+// TestEnsureRabbitMQ_WaitsForTheCertificateAuthority creates neither the bus nor anything
+// beside it without a certificate authority, and reports the wait on InfrastructureReady.
+// A failed write beside the bus holds the create back as well.
+func TestEnsureRabbitMQ_WaitsForTheCertificateAuthority(t *testing.T) {
+	bus := func(t *testing.T, c client.Client) error {
+		t.Helper()
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
+		return c.Get(t.Context(), types.NamespacedName{Namespace: "default", Name: "openstack-rabbitmq"}, u)
+	}
+
+	t.Run("no certificate authority", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := infraTestScheme(t)
+		cp := managedMessagingControlPlane()
+		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+		result, err := r.reconcileInfrastructure(t.Context(), cp)
+
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(result.RequeueAfter).To(Equal(infraRequeueAfter))
+		cond := conditions.GetCondition(cp.Status.Conditions, conditionTypeInfrastructureReady)
+		g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		g.Expect(cond.Reason).To(Equal(conditionReasonWaitingForCertificateAuthority))
+		g.Expect(cond.Message).To(HavePrefix(`RabbitmqCluster "openstack-rabbitmq" in namespace "default" ` +
+			`(spec.infrastructure.messaging) is not created: `))
+		g.Expect(apierrors.IsNotFound(bus(t, c))).To(BeTrue())
+		secrets := &corev1.SecretList{}
+		g.Expect(c.List(t.Context(), secrets)).To(Succeed())
+		g.Expect(secrets.Items).To(BeEmpty())
+	})
+
+	t.Run("a certificate that cannot be requested", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := infraTestScheme(t)
+		cp := managedMessagingControlPlane()
+		boom := errors.New("boom")
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if obj.GetObjectKind().GroupVersionKind() == certificateGVK {
+					return boom
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+
+		_, err := r.ensureRabbitMQ(t.Context(), c, cp, cp.Spec.Infrastructure.Messaging, nil, cp.Namespace)
+
+		g.Expect(err).To(MatchError(boom))
+		g.Expect(apierrors.IsNotFound(bus(t, c))).To(BeTrue())
+	})
+}
+
 func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 	getBus := func(g Gomega, c client.Client, cp *c5c3v1alpha1.ControlPlane) *unstructured.Unstructured {
 		u := &unstructured.Unstructured{}
@@ -4548,7 +4699,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		g.Expect(tolerations).To(ConsistOf(map[string]interface{}{"key": "infra", "operator": "Exists"}))
 		podSpec, found, _ := unstructured.NestedMap(u.Object, "spec", "override", "statefulSet", "spec", "template", "spec")
 		g.Expect(found).To(BeTrue())
-		g.Expect(podSpec).To(Equal(map[string]interface{}{
+		g.Expect(withoutInterNodeTLS(podSpec)).To(Equal(map[string]interface{}{
 			"containers":        []interface{}{},
 			"nodeSelector":      map[string]interface{}{"pool": "infra"},
 			"priorityClassName": "infra-critical",
@@ -4559,6 +4710,7 @@ func TestEnsureRabbitMQ_Sizing(t *testing.T) {
 		g := NewGomegaWithT(t)
 		s := infraTestScheme(t)
 		cp := managedMessagingControlPlane()
+		cp.Spec.Infrastructure.Messaging.TLS = &commonv1.MessagingTLSSpec{Mode: commonv1.MessagingTLSModeDisabled}
 		c := infraClientBuilder(t, s, cp).WithObjects(cp).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 

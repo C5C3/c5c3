@@ -1303,10 +1303,15 @@ func unstructuredMemcachedSecurityMatches(u *unstructured.Unstructured) (bool, e
 // PodDisruptionBudget the ControlPlane owns (ensureRabbitMQBudget), kept in
 // line after a create and on every pass over a controlled bus that is not
 // terminating or shrinking. It outlives a delete-and-recreate of the bus and
-// is garbage-collected with the ControlPlane. Image, persistence and tls stay at the
+// is garbage-collected with the ControlPlane. Image and persistence stay at the
 // RabbitMQ Cluster Operator's defaults, or at whatever the platform set on an
-// adopted CR: they are site-specific hardening outside the aggregate's
-// knowledge, the posture ensureMariaDB already takes on TLS and issuerRefs.
+// adopted CR: they are site-specific choices outside the aggregate's knowledge.
+//
+// A bus is created with TLS on every listener and between its nodes
+// (prepareRabbitMQTLS), unless tls.mode is disabled. On a bus that exists,
+// reconcileMessagingTLS is the one writer of spec.tls, spec.rabbitmq.envConfig, the
+// volumes of TLS between the nodes and the update strategy, and the projection here
+// leaves them as they are.
 //
 // Readiness follows the operator's AllReplicasReady condition. The RabbitMQ
 // Cluster Operator sets no Ready condition at all, so unstructuredReady would
@@ -1377,6 +1382,11 @@ func (r *ControlPlaneReconciler) ensureRabbitMQ(
 		u.SetNamespace(key.Namespace)
 		if perr := project(u); perr != nil {
 			return false, perr
+		}
+		if !m.TLS.IsDisabled() {
+			if terr := r.prepareRabbitMQTLS(ctx, c, cp, u); terr != nil {
+				return false, terr
+			}
 		}
 		if serr := claimChildOwnership(c, cp, u, r.Scheme); serr != nil {
 			return false, fmt.Errorf("claiming ownership of RabbitmqCluster %q: %w", key.Name, serr)
@@ -1471,8 +1481,44 @@ func (r *ControlPlaneReconciler) ensureRabbitMQ(
 	return unstructuredConditionTrue(u, messaging.RabbitmqClusterReadyCondition), nil
 }
 
+// prepareRabbitMQTLS writes what bus, which does not exist yet, needs to start with TLS
+// on every listener and between its nodes, and sets the fields that turn both on. The
+// Messaging Topology Operator gets the CA certificates before it can meet the bus. While
+// the ControlPlane has no certificate authority it returns a *certificateAuthorityWait
+// and writes nothing. An empty bus has no client and no peer to lose, so it needs none of
+// the phases reconcileMessagingTLS moves an existing one through.
+func (r *ControlPlaneReconciler) prepareRabbitMQTLS(
+	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane, bus *unstructured.Unstructured,
+) error {
+	// The Secret may have been written a moment ago, so the cache does not do.
+	anchors, err := trustAnchorCertificates(ctx, r.apiReader(), cp)
+	if err != nil {
+		return err
+	}
+	key := client.ObjectKeyFromObject(bus)
+	if err := r.ensureMessagingTrust(ctx, c, cp, key, anchors); err != nil {
+		return err
+	}
+	if err := r.ensureMessagingCertificates(ctx, c, cp, key); err != nil {
+		return err
+	}
+	// reconcileMessagingTLS reports an operator that does not mount the Secret.
+	if _, err := r.ensureTopologyTrust(ctx, cp, anchors.bundle()); err != nil {
+		return err
+	}
+	if err := unstructured.SetNestedMap(bus.Object, map[string]any{
+		"secretName": messagingServerCertName(key.Name), "disableNonTLSListeners": true,
+	}, "spec", "tls"); err != nil {
+		return fmt.Errorf("setting RabbitmqCluster %q spec.tls: %w", key.Name, err)
+	}
+	if err := setInterNodeTLS(bus); err != nil {
+		return fmt.Errorf("setting TLS between the nodes of RabbitmqCluster %q: %w", key.Name, err)
+	}
+	return nil
+}
+
 // rabbitMQDefaultResources is the spec.resources the RabbitmqCluster CRD
-// defaults an unset field to (cluster-operator v2.23.0, the tag
+// defaults an unset field to (cluster-operator v2.23.3, the tag
 // deploy/bases/operators/sources/rabbitmq-cluster-operator.yaml pins). A bus the
 // sizing sets no resources for carries it, so it counts as matching rather
 // than being removed, and defaulted back, on every pass. Keep it and the
@@ -1496,9 +1542,10 @@ func rabbitMQDefaultResources() *corev1.ResourceRequirements {
 type rabbitMQPod struct {
 	resources   *corev1.ResourceRequirements
 	tolerations []corev1.Toleration
-	// podSpec is spec.override.statefulSet.spec.template.spec, or nil when
-	// neither a node selector nor a priority class resolves. The upstream schema
-	// requires containers there, so it always carries an empty list.
+	// podSpec is what the sizing puts into spec.override.statefulSet.spec.template.spec,
+	// or nil when neither a node selector nor a priority class resolves. The upstream
+	// schema requires containers there, so it always carries an empty list. The volumes
+	// of TLS between the nodes stand in the same override and are not part of it.
 	podSpec map[string]interface{}
 	// affinity is the whole of spec.affinity, or nil when the bus gets no
 	// anti-affinity.
@@ -1529,7 +1576,9 @@ func rabbitMQPodSizing(s *c5c3v1alpha1.MessagingSizingSpec, name string, av back
 	return p
 }
 
-// applyTo writes p onto u, removing every field p leaves unset.
+// applyTo writes p onto u, removing every field p leaves unset. The volumes of TLS
+// between the nodes and the update strategy of the StatefulSet stay
+// (reconcileMessagingTLS).
 func (p rabbitMQPod) applyTo(u *unstructured.Unstructured) error {
 	if err := setUnstructuredResources(u, p.resources); err != nil {
 		return err
@@ -1554,19 +1603,20 @@ func (p rabbitMQPod) applyTo(u *unstructured.Unstructured) error {
 	} else if err := unstructured.SetNestedMap(u.Object, p.affinity, "spec", "affinity"); err != nil {
 		return fmt.Errorf("setting spec.affinity: %w", err)
 	}
-	if p.podSpec == nil {
-		unstructured.RemoveNestedField(u.Object, "spec", "override", "statefulSet")
-		return nil
+	live, _, err := unstructured.NestedMap(u.Object, rabbitMQPodSpecPath...)
+	if err != nil {
+		return fmt.Errorf("reading the pod spec override: %w", err)
 	}
-	if err := unstructured.SetNestedMap(u.Object, p.podSpec,
-		"spec", "override", "statefulSet", "spec", "template", "spec"); err != nil {
-		return fmt.Errorf("setting spec.override.statefulSet.spec.template.spec: %w", err)
+	podSpec := p.podSpec
+	if mountsInterNodeTLS(live) {
+		podSpec = withInterNodeTLS(podSpec, u.GetName())
 	}
-	return nil
+	return setRabbitMQPodSpec(u, podSpec)
 }
 
 // matches reports whether u already carries p. Unset resources match the
-// operator's default as well as an absent field.
+// operator's default as well as an absent field. What applyTo leaves alone is not
+// compared.
 func (p rabbitMQPod) matches(u *unstructured.Unstructured) (bool, error) {
 	// spec.affinity is read before the comparisons that return early, so a
 	// value that is not a map fails the pass whatever else differs and applyTo
@@ -1596,14 +1646,11 @@ func (p rabbitMQPod) matches(u *unstructured.Unstructured) (bool, error) {
 	if !equality.Semantic.DeepEqual(live, p.tolerations) {
 		return false, nil
 	}
-	podSpec, found, err := unstructured.NestedMap(u.Object, "spec", "override", "statefulSet", "spec", "template", "spec")
+	podSpec, _, err := unstructured.NestedMap(u.Object, rabbitMQPodSpecPath...)
 	if err != nil {
 		return false, err
 	}
-	if !found {
-		podSpec = nil
-	}
-	if !equality.Semantic.DeepEqual(podSpec, p.podSpec) {
+	if !equality.Semantic.DeepEqual(withoutInterNodeTLS(podSpec), p.podSpec) {
 		return false, nil
 	}
 	return equality.Semantic.DeepEqual(affinity, p.affinity), nil
