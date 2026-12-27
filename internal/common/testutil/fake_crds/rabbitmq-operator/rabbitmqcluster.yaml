@@ -66,9 +66,22 @@ spec:
                       type: string
                     disableNonTLSListeners:
                       type: boolean
+                rabbitmq:
+                  type: object
+                  properties:
+                    envConfig:
+                      type: string
+                # override carries the pod spec and the update strategy of the
+                # StatefulSet.
+                override:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
             status:
               type: object
               properties:
+                observedGeneration:
+                  type: integer
+                  format: int64
                 conditions:
                   type: array
                   items:

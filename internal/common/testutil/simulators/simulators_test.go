@@ -270,6 +270,11 @@ func TestSimulateRabbitmqClusterReady(t *testing.T) {
 	}
 	g.Expect(types).To(ConsistOf("AllReplicasReady", "ClusterAvailable", "ReconcileSuccess"))
 
+	observed, found, err := unstructured.NestedInt64(updated.Object, "status", "observedGeneration")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(found).To(BeTrue())
+	g.Expect(observed).To(Equal(updated.GetGeneration()))
+
 	// The operator sets no Ready condition, and the resolver reads the
 	// default-user Secret through this reference.
 	g.Expect(types).NotTo(ContainElement("Ready"))

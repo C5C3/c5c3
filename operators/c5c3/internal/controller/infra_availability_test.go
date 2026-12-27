@@ -638,7 +638,7 @@ func TestEnsureRabbitMQ_Availability(t *testing.T) {
 		for _, seed := range seeds {
 			objs = append(objs, seed(cp))
 		}
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
+		c := infraClientBuilder(t, s, cp).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 		run := func() error {
 			_, err := r.ensureRabbitMQ(context.Background(), c, cp, cp.Spec.Infrastructure.Messaging, sizing, cp.Namespace)
@@ -947,9 +947,9 @@ func TestEnsureRabbitMQ_Availability(t *testing.T) {
 		writes := 0
 		_, _, run := pass(t, 3, nil, countingWrites(&writes))
 		g.Expect(run()).To(Succeed())
-		g.Expect(writes).To(Equal(2), "the first pass creates the bus and its budget")
+		g.Expect(writes).To(Equal(5), "the first pass creates the bus, its budget, its trust and two certificates")
 		g.Expect(run()).To(Succeed())
-		g.Expect(writes).To(Equal(2), "a settled bus and budget are not written again")
+		g.Expect(writes).To(Equal(5), "a settled bus and budget are not written again")
 	})
 
 	sentinel := errors.New("boom")
@@ -991,7 +991,7 @@ func TestEnsureRabbitMQ_Availability(t *testing.T) {
 		s := infraTestScheme(t)
 		cp := managedMessagingControlPlane()
 		cp.Spec.Infrastructure.Messaging.Replicas = 3
-		c := fake.NewClientBuilder().WithScheme(s).WithObjects(cp).
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).
 			WithInterceptorFuncs(failingBudget("create", sentinel)).Build()
 		r := &ControlPlaneReconciler{Client: c, Scheme: s}
 

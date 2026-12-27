@@ -118,7 +118,8 @@ func SimulateMemcachedReady(ctx context.Context, c client.Client, key client.Obj
 
 // SimulateRabbitmqClusterReady updates an unstructured RabbitmqCluster's status
 // to what the RabbitMQ Cluster Operator reports for a healthy cluster: the
-// AllReplicasReady, ClusterAvailable and ReconcileSuccess conditions True and
+// AllReplicasReady, ClusterAvailable and ReconcileSuccess conditions True, the
+// current generation observed, and
 // status.defaultUser.secretReference pointing at the default-user Secret. The
 // operator sets no Ready condition, so setUnstructuredReadyStatus does not apply.
 func SimulateRabbitmqClusterReady(
@@ -149,7 +150,8 @@ func SimulateRabbitmqClusterReady(
 	}
 
 	status := map[string]interface{}{
-		"conditions": conditions,
+		"observedGeneration": obj.GetGeneration(),
+		"conditions":         conditions,
 		"defaultUser": map[string]interface{}{
 			"secretReference": map[string]interface{}{
 				"name":      defaultUserSecretName,

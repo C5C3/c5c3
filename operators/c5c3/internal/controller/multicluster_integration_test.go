@@ -139,7 +139,7 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 		// the address it is published at for a consumer on the target cluster.
 		mcOrderBus       = "order-bus"
 		mcOrderBusHost   = "order-bus.mc-order.svc"
-		mcOrderPublished = "broker.example.test:5672"
+		mcOrderPublished = "broker.example.test:5671"
 
 		// The cleartext admin password reconcileKORC reads across the cluster
 		// boundary, and the decoy of the same shape planted on the management
@@ -1903,7 +1903,7 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: mcOrderBus + "-default-user", Namespace: mcOrderNamespace},
 			Data: map[string][]byte{
 				"username": []byte("default_user"), "password": []byte("admin-password"),
-				"host": []byte(mcOrderBusHost), "port": []byte("5672"),
+				"host": []byte(mcOrderBusHost), "port": []byte("5671"),
 			},
 		})).To(Succeed(), "create the default-user Secret")
 
@@ -1978,7 +1978,7 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			if err := mgmtClient.Get(ctx, orderCPKey, live); err != nil {
 				return err
 			}
-			live.Spec.Infrastructure.PublishedMessagingEndpoint = mcOrderPublished
+			live.Spec.Infrastructure.PublishedMessagingTLSEndpoint = mcOrderPublished
 			return mgmtClient.Update(ctx, live)
 		}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "publish the broker")
 		// No ControlPlane watch reaches an order on a target cluster; an
@@ -2024,7 +2024,10 @@ func TestIntegration_Multicluster_ControlPlanePlacement(t *testing.T) {
 			ig.Expect(targetClient.Get(ctx, secretKey, secret)).To(Succeed())
 			ig.Expect(metav1.IsControlledBy(secret, live)).To(BeTrue(), "the order owns its Secret on the target")
 			ig.Expect(string(secret.Data["host"])).To(Equal("broker.example.test"))
-			ig.Expect(string(secret.Data["port"])).To(Equal("5672"))
+			ig.Expect(string(secret.Data["port"])).To(Equal("5671"))
+			ig.Expect(secret.Data["tls_host"]).To(Equal(secret.Data["host"]))
+			ig.Expect(secret.Data["tls_port"]).To(Equal(secret.Data["port"]))
+			ig.Expect(secret.Data["ca.crt"]).NotTo(BeEmpty(), "the CA certificates cross to the target cluster")
 			ig.Expect(string(secret.Data["vhost"])).To(Equal(vhost))
 			ig.Expect(string(secret.Data["username"])).To(Equal(vhost + "-v1"))
 			ig.Expect(string(secret.Data["transport_url"])).To(HavePrefix("rabbit://" + vhost + "-v1:"))

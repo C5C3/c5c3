@@ -1595,7 +1595,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 			"username": []byte("default-user"),
 			"password": []byte("broker-password"),
 			"host":     []byte("cp-rabbitmq." + ns.Name + ".svc"),
-			"port":     []byte("5672"),
+			"port":     []byte("5671"),
 		},
 	})).To(Succeed(), "create the broker default-user Secret")
 
@@ -2427,17 +2427,19 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// which is where this lands.
 	busSecret := &corev1.Secret{}
 	g.Eventually(func() error {
-		return c.Get(ctx, client.ObjectKey{Name: neutronMessagingSecretName(cp), Namespace: ns.Name}, busSecret)
+		return c.Get(ctx, client.ObjectKey{Name: neutronName(cp) + "-messaging-tls", Namespace: ns.Name}, busSecret)
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
 		"the ControlPlane must deliver the shared bus into the network service's namespace")
 	g.Expect(string(busSecret.Data[commonv1.DefaultTransportURLSecretKey])).To(
-		Equal(fmt.Sprintf("rabbit://default-user:broker-password@cp-rabbitmq.%s.svc:5672/", ns.Name)),
+		Equal(fmt.Sprintf("rabbit://default-user:broker-password@cp-rabbitmq.%s.svc:5671/", ns.Name)),
 		"the transport URL is assembled from the four keys of the broker's default-user Secret")
-	// A plaintext bus declares no TLS, so no CA mirror is written beside it: a trust
-	// anchor nothing reads would be residue the teardown has to sweep.
-	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{
+	// A bus the ControlPlane creates serves TLS, which the child verifies against the
+	// CA certificates of the ControlPlane.
+	neutronBusCA := &corev1.Secret{}
+	g.Expect(c.Get(ctx, client.ObjectKey{
 		Name: neutronMessagingCASecretName(cp), Namespace: ns.Name,
-	}, &corev1.Secret{}))).To(BeTrue(), "a bus without tls leaves no CA mirror in the Neutron namespace")
+	}, neutronBusCA)).To(Succeed(), "the CA bundle stands beside the Neutron child")
+	g.Expect(neutronBusCA.Data["ca.crt"]).NotTo(BeEmpty())
 
 	neutronKey := client.ObjectKey{Name: neutronName(cp), Namespace: ns.Name}
 	projectedNeutron := &neutronv1alpha1.Neutron{}
@@ -2513,10 +2515,12 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// namespace on the Neutron's own cluster.
 	g.Expect(projectedNeutron.Spec.Messaging.ClusterRef).To(BeNil())
 	g.Expect(projectedNeutron.Spec.Messaging.SecretRef).NotTo(BeNil())
-	g.Expect(projectedNeutron.Spec.Messaging.SecretRef.Name).To(Equal(neutronMessagingSecretName(cp)))
+	g.Expect(projectedNeutron.Spec.Messaging.SecretRef.Name).To(Equal(neutronName(cp) + "-messaging-tls"))
 	g.Expect(projectedNeutron.Spec.Messaging.SecretRef.Key).To(Equal(commonv1.DefaultTransportURLSecretKey))
-	g.Expect(projectedNeutron.Spec.Messaging.TLS).To(BeNil(),
-		"the bus declares no tls, so the child names no CA mirror")
+	g.Expect(projectedNeutron.Spec.Messaging.TLS).To(Equal(&commonv1.MessagingTLSSpec{
+		Mode:              commonv1.MessagingTLSModeVerifyFull,
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: neutronMessagingCASecretName(cp), Key: "ca.crt"},
+	}), "the child verifies the bus against the mirrored CA bundle")
 
 	// The OVN control plane, with the namespace RESOLVED by the ControlPlane rather
 	// than left for the child to default.
@@ -2557,17 +2561,17 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// resolves in the Cinder's own namespace.
 	cinderBusSecret := &corev1.Secret{}
 	g.Eventually(func() error {
-		return c.Get(ctx, client.ObjectKey{Name: cinderMessagingSecretName(cp), Namespace: ns.Name}, cinderBusSecret)
+		return c.Get(ctx, client.ObjectKey{Name: cinderName(cp) + "-messaging-tls", Namespace: ns.Name}, cinderBusSecret)
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
 		"the ControlPlane must deliver the shared bus into the block-storage service's namespace")
 	g.Expect(string(cinderBusSecret.Data[commonv1.DefaultTransportURLSecretKey])).To(
-		Equal(fmt.Sprintf("rabbit://default-user:broker-password@cp-rabbitmq.%s.svc:5672/", ns.Name)),
+		Equal(fmt.Sprintf("rabbit://default-user:broker-password@cp-rabbitmq.%s.svc:5671/", ns.Name)),
 		"the transport URL is assembled from the four keys of the broker's default-user Secret")
-	// A plaintext bus declares no TLS, so no CA mirror is written beside it, for the
-	// reason the Neutron delivery documents.
-	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{
+	cinderBusCA := &corev1.Secret{}
+	g.Expect(c.Get(ctx, client.ObjectKey{
 		Name: cinderMessagingCASecretName(cp), Namespace: ns.Name,
-	}, &corev1.Secret{}))).To(BeTrue(), "a bus without tls leaves no CA mirror in the Cinder namespace")
+	}, cinderBusCA)).To(Succeed(), "the CA bundle stands beside the Cinder child")
+	g.Expect(cinderBusCA.Data["ca.crt"]).NotTo(BeEmpty())
 
 	cinderKey := client.ObjectKey{Name: cinderName(cp), Namespace: ns.Name}
 	projectedCinder := &cinderv1alpha1.Cinder{}
@@ -2634,10 +2638,12 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// The bus reaches the child as a brownfield secretRef naming the Secret asserted
 	// above, never as the managed clusterRef the ControlPlane resolved it from.
 	g.Expect(projectedCinder.Spec.Messaging.SecretRef).NotTo(BeNil())
-	g.Expect(projectedCinder.Spec.Messaging.SecretRef.Name).To(Equal(cinderMessagingSecretName(cp)))
+	g.Expect(projectedCinder.Spec.Messaging.SecretRef.Name).To(Equal(cinderName(cp) + "-messaging-tls"))
 	g.Expect(projectedCinder.Spec.Messaging.SecretRef.Key).To(Equal(commonv1.DefaultTransportURLSecretKey))
-	g.Expect(projectedCinder.Spec.Messaging.TLS).To(BeNil(),
-		"the bus declares no tls, so the child names no CA mirror")
+	g.Expect(projectedCinder.Spec.Messaging.TLS).To(Equal(&commonv1.MessagingTLSSpec{
+		Mode:              commonv1.MessagingTLSModeVerifyFull,
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: cinderMessagingCASecretName(cp), Key: "ca.crt"},
+	}), "the child verifies the bus against the mirrored CA bundle")
 
 	// The two siblings, both declared on this fixture: the Glance endpoint Cinder
 	// fetches image data from and the Barbican one castellan stores volume keys
@@ -2833,17 +2839,17 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// service is the third consumer of the one transport URL.
 	novaBusSecret := &corev1.Secret{}
 	g.Eventually(func() error {
-		return c.Get(ctx, client.ObjectKey{Name: novaMessagingSecretName(cp), Namespace: ns.Name}, novaBusSecret)
+		return c.Get(ctx, client.ObjectKey{Name: novaName(cp) + "-messaging-tls", Namespace: ns.Name}, novaBusSecret)
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed(),
 		"the ControlPlane must deliver the shared bus into the compute service's namespace")
 	g.Expect(string(novaBusSecret.Data[commonv1.DefaultTransportURLSecretKey])).To(
-		Equal(fmt.Sprintf("rabbit://default-user:broker-password@cp-rabbitmq.%s.svc:5672/", ns.Name)),
+		Equal(fmt.Sprintf("rabbit://default-user:broker-password@cp-rabbitmq.%s.svc:5671/", ns.Name)),
 		"the transport URL is assembled from the four keys of the broker's default-user Secret")
-	// A plaintext bus declares no TLS, so no CA mirror is written beside it, for the
-	// reason the Neutron delivery documents.
-	g.Expect(apierrors.IsNotFound(c.Get(ctx, client.ObjectKey{
+	novaBusCA := &corev1.Secret{}
+	g.Expect(c.Get(ctx, client.ObjectKey{
 		Name: novaMessagingCASecretName(cp), Namespace: ns.Name,
-	}, &corev1.Secret{}))).To(BeTrue(), "a bus without tls leaves no CA mirror in the Nova namespace")
+	}, novaBusCA)).To(Succeed(), "the CA bundle stands beside the Nova child")
+	g.Expect(novaBusCA.Data["ca.crt"]).NotTo(BeEmpty())
 
 	// The two Dynamic-mode DB-credential chains, one per schema. Every object of a
 	// chain is its own (Secret, generator, ServiceAccount, client certificate), so a
@@ -3002,10 +3008,12 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// above, never as the managed clusterRef the ControlPlane resolved it from.
 	g.Expect(projectedNova.Spec.Messaging.ClusterRef).To(BeNil())
 	g.Expect(projectedNova.Spec.Messaging.SecretRef).NotTo(BeNil())
-	g.Expect(projectedNova.Spec.Messaging.SecretRef.Name).To(Equal(novaMessagingSecretName(cp)))
+	g.Expect(projectedNova.Spec.Messaging.SecretRef.Name).To(Equal(novaName(cp) + "-messaging-tls"))
 	g.Expect(projectedNova.Spec.Messaging.SecretRef.Key).To(Equal(commonv1.DefaultTransportURLSecretKey))
-	g.Expect(projectedNova.Spec.Messaging.TLS).To(BeNil(),
-		"the bus declares no tls, so the child names no CA mirror")
+	g.Expect(projectedNova.Spec.Messaging.TLS).To(Equal(&commonv1.MessagingTLSSpec{
+		Mode:              commonv1.MessagingTLSModeVerifyFull,
+		CABundleSecretRef: &commonv1.SecretRefSpec{Name: novaMessagingCASecretName(cp), Key: "ca.crt"},
+	}), "the child verifies the bus against the mirrored CA bundle")
 
 	// The two optional client sections follow their sibling blocks: both are
 	// declared on this fixture, so Nova attaches volumes and reads the key of an
@@ -7934,7 +7942,7 @@ func TestIntegration_ErrorTracking_EveryService(t *testing.T) {
 			"username": []byte("default-user"),
 			"password": []byte("broker-password"),
 			"host":     []byte("cp-rabbitmq." + ns.Name + ".svc"),
-			"port":     []byte("5672"),
+			"port":     []byte("5671"),
 		},
 	})).To(Succeed(), "create the broker default-user Secret")
 	g.Expect(c.Create(ctx, &ovnv1alpha1.OVNCentral{
@@ -8408,6 +8416,15 @@ func TestIntegration_Messaging_ManagedProjectsRabbitmqCluster(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(found).To(BeTrue(), "spec.replicas must be projected")
 	g.Expect(replicas).To(Equal(int64(1)), "the declared replica count must reach the child")
+	disabled, _, err := unstructured.NestedBool(bus.Object, "spec", "tls", "disableNonTLSListeners")
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(disabled).To(BeTrue(), "a new bus refuses clear text")
+	g.Expect(interNodeTLSConfigured(bus)).To(BeTrue(), "the nodes of a new bus speak TLS with each other")
+	for _, name := range []string{messagingServerCertName(busKey.Name), messagingInterNodeCertName(busKey.Name)} {
+		certificate := certManagerObject(certificateGVK, ns.Name, name)
+		g.Expect(c.Get(ctx, client.ObjectKeyFromObject(certificate), certificate)).To(Succeed(),
+			"the certificate is requested before the bus that mounts it is created")
+	}
 
 	cond := waitForControlPlaneCondition(t, ctx, c, cpKey,
 		conditionTypeInfrastructureReady, metav1.ConditionFalse, itEventuallyTimeout)
