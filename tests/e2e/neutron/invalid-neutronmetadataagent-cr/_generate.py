@@ -445,6 +445,36 @@ FIXTURES: tuple[Fixture, ...] = (
             + "".join(f"    - neutron.probe{i}\n" for i in range(1, 66))
         ),
     ),
+    Fixture(
+        filename="24-messaging-tls-mode-invalid.yaml",
+        comment=(
+            "spec.messaging.tls.mode require. The enum on commonv1.MessagingTLSMode admits\n"
+            "disabled and verify-full, the two transports the operator renders, and answers\n"
+            "before the validating webhook with \"Unsupported value\"."
+        ),
+        extra=(
+            "  messaging:\n"
+            "    clusterRef:\n"
+            "      name: openstack-rabbitmq\n"
+            "    tls:\n"
+            "      mode: require\n"
+        ),
+    ),
+    Fixture(
+        filename="25-messaging-tls-secretref-without-cabundle.yaml",
+        comment=(
+            "spec.messaging.tls beside a secretRef with neither a mode nor a CA bundle.\n"
+            "Nothing in the cluster says which CA signed the certificate of a brownfield\n"
+            "broker, so the CEL rule on commonv1.MessagingSpec asks for the reference. The\n"
+            "webhook's field.Required twin runs after it."
+        ),
+        extra=(
+            "  messaging:\n"
+            "    secretRef:\n"
+            "      name: neutron-bus-url\n"
+            "    tls: {}\n"
+        ),
+    ),
 )
 
 

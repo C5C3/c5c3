@@ -32,7 +32,9 @@
 #   DATABASE     the database Secret carries the published host and port, and a
 #                Job writes and reads a row.
 #   VHOST        the vhost Secret carries the published host and port, a Job
-#                connects with kombu, and the broker authenticates the user.
+#                connects with kombu over TLS, verifies the address with the
+#                delivered CA and is refused under another name, and the broker
+#                authenticates the user.
 #   UNASSIGNED   an order in orders-outsider, assigned on the target and named
 #                by no entry, reads NamespaceNotAssigned and creates nothing.
 #   UNPUBLISHED  with publishedDatabaseEndpoint cleared, a second database order
@@ -62,6 +64,7 @@
 # creates, while the addresses have to be in the plane from the start. They lie
 # in the static band of the NodePort range, which dynamic allocation leaves
 # alone. Keystone is published over plain http: the plane carries no gateway.
+# The bus is published on its TLS listener, the only one it has.
 #
 # ── Presence guard ───────────────────────────────────────────────────────────
 # Mirrors keystone-user, plus the target kubeconfig, the registration Secret
@@ -523,7 +526,7 @@ spec:
 
           expose_pinned "${CP_NAME}-keystone" 5000 "${KEYSTONE_NODEPORT}"
           expose_pinned openstack-db 3306 "${DB_NODEPORT}"
-          expose_pinned "${BUS}" 5672 "${BUS_NODEPORT}"
+          expose_pinned "${BUS}" 5671 "${BUS_NODEPORT}"
           echo "OK: Keystone, the database and the bus are published on ${NODE_IP}."
 
           # ══ DELIVERY — the user order on the target ═══════════════════════
@@ -600,6 +603,8 @@ spec:
             "$(ON=target secret_value "${BUS_SECRET}" "${TENANT_NS}" host)"
           assert_eq "${BUS_SECRET} carries the pinned node port as port" "${BUS_NODEPORT}" \
             "$(ON=target secret_value "${BUS_SECRET}" "${TENANT_NS}" port)"
+          assert_eq "tls_host and tls_port name the same listener" "${NODE_IP}:${BUS_NODEPORT}" \
+            "$(ON=target secret_value "${BUS_SECRET}" "${TENANT_NS}" tls_host):$(ON=target secret_value "${BUS_SECRET}" "${TENANT_NS}" tls_port)"
           # transport_url carries the password, so it is matched and never
           # printed.
           if ! grep -qE "^rabbit://[^@]+@${NODE_IP//./\\.}:${BUS_NODEPORT}/" \
@@ -608,7 +613,7 @@ spec:
           fi
           echo "OK: the delivered transport_url names ${NODE_IP}:${BUS_NODEPORT}."
           run_target_job 14-bus-verify-job.yaml workflow-bus-verify "after delivery" \
-            "connected: True" "the delivered bus credentials connect"
+            "connected: True" "the delivered bus credentials connect over TLS" "another name is refused"
           # The broker's own answer for the delivered user. Neither value is
           # printed, and the password goes in on stdin, which keeps it out of
           # argv and the API server's audit log. The "--" ends rabbitmqctl's

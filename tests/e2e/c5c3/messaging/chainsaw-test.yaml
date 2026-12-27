@@ -22,6 +22,12 @@
 #     Ready condition, so the reconciler follows AllReplicasReady, and
 #     InfrastructureReady only goes True (reason InfrastructureReady) once that
 #     condition is True;
+#   - it serves TLS and nothing else from its first pod on. The RabbitmqCluster
+#     carries the certificate of the ControlPlane's CA, refuses clear text and
+#     encrypts the traffic between its nodes, MessagingTLSReady reads Enforced,
+#     and a probe pod verifies the certificate on 5671 and 15671, fails to verify
+#     it against the address of the broker pod, and is refused on 5672 and 15672.
+#     ../messaging-tls/ moves an existing bus there;
 #   - the block is a one-way add: dropping it from the live ControlPlane is
 #     rejected, because the owned RabbitmqCluster would keep running with every
 #     queue on it. Only the MANAGED half of the freeze is asserted here — this is
@@ -74,8 +80,9 @@
 # in the broker pod:
 #
 #   - ORDER 1: an order reaches Ready with its derived vhost, its first user, the
-#     six-key Secret beside it and its OpenBao backup; the user authenticates and
-#     holds ".*" on the vhost alone;
+#     nine-key Secret beside it and its OpenBao backup; the user authenticates and
+#     holds ".*" on the vhost alone. Ready also says that the Messaging Topology
+#     Operator trusts the bus, whose management interface answers on 15671 alone;
 #   - ORDER 2: an edited password and a deleted Secret are repaired;
 #   - ORDER 3: the three-minute schedule rotates the user, both users
 #     authenticate during the one-minute grace period, the superseded one is
@@ -561,6 +568,25 @@ spec:
           assert_eq "InfrastructureReady carries the ready reason, not a wait reason" \
             "InfrastructureReady" "${INFRA_REASON}"
 
+          # ── The bus serves TLS and nothing else ───────────────────────────
+          assert_eq "the listeners use the certificate of the bus" "${BUS}-server-tls" \
+            "$(jsonpath_of rabbitmqcluster "${BUS}" "${CP_NS}" '{.spec.tls.secretName}')"
+          assert_eq "the clear-text listeners are off" "true" \
+            "$(jsonpath_of rabbitmqcluster "${BUS}" "${CP_NS}" '{.spec.tls.disableNonTLSListeners}')"
+          assert_eq "the nodes mount the certificate and the trust of TLS between them" \
+            "c5c3-inter-node-tls c5c3-inter-node-trust" \
+            "$(jsonpath_of rabbitmqcluster "${BUS}" "${CP_NS}" '{.spec.override.statefulSet.spec.template.spec.volumes[*].name}')"
+          assert_eq "nobody but the StatefulSet controller replaces the pods" "" \
+            "$(jsonpath_of rabbitmqcluster "${BUS}" "${CP_NS}" '{.spec.override.statefulSet.spec.updateStrategy.type}')"
+          wait_reason controlplane "${CP_NAME}" "${CP_NS}" MessagingTLSReady Enforced 120
+          assert_eq "status.messagingTLS records the phase of the bus" "${BUS} Enforced" \
+            "$(jsonpath_of controlplane "${CP_NAME}" "${CP_NS}" '{.status.messagingTLS.name} {.status.messagingTLS.phase}')"
+          # rabbitmqctl reaches the node over the same protocol, so an answer
+          # says as well that the command line tools of the pod trust it.
+          assert_eq "the node speaks TLS with its peers" '{ok,[["inet_tls"]]}' \
+            "$(kubectl exec -n "${CP_NS}" "${BUS}-server-0" -c rabbitmq -- rabbitmqctl eval 'init:get_argument(proto_dist).')"
+          ../probe-bus-tls.sh "${CP_NS}" "${BUS}" refused
+
           # ══ ORDER 1 — a vhost is ordered and delivered beside the order ═══
           # The backup goes through the plane namespace's own store, so the
           # orders wait for it.
@@ -579,7 +605,7 @@ spec:
           echo "OK: the vhost is ${VHOST}."
           assert_eq "the user is the vhost's first generation" "${VHOST}-v1" "$(order_status "${ORDER}" username)"
           assert_eq "the order holds generation 1" "1" "$(order_status "${ORDER}" passwordGeneration)"
-          assert_eq "status names the six keys" "transport_url host port username password vhost" \
+          assert_eq "status names the nine keys" "transport_url host port username password vhost tls_host tls_port ca.crt" \
             "$(jsonpath_of rabbitmqvhost "${ORDER}" "${TENANT_NS}" '{.status.secretKeys[*]}')"
           assert_eq "status names the delivered Secret" "${CREDS_SECRET}" "$(order_status "${ORDER}" secretName)"
           for kind in vhosts.rabbitmq.com users.rabbitmq.com permissions.rabbitmq.com; do
@@ -606,8 +632,8 @@ spec:
             "$(jsonpath_of secret "${CREDS_SECRET}" "${TENANT_NS}" \
               '{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}')"
 
-          # The transport URL is the other five keys assembled; the host and port
-          # are the default-user Secret's own. Compared, never printed.
+          # The transport URL is five of the other keys assembled; the host and
+          # port are the default-user Secret's own. Compared, never printed.
           DEFAULT_USER="$(jsonpath_of rabbitmqcluster "${BUS}" "${CP_NS}" '{.status.defaultUser.secretReference.name}')"
           USERNAME="$(secret_value "${CREDS_SECRET}" "${TENANT_NS}" username)"
           PASSWORD="$(secret_value "${CREDS_SECRET}" "${TENANT_NS}" password)"
@@ -617,11 +643,17 @@ spec:
           assert_eq "the Secret names the order's user" "${VHOST}-v1" "${USERNAME}"
           assert_eq "the Secret names the broker host" "$(secret_value "${DEFAULT_USER}" "${CP_NS}" host)" "${HOST}"
           assert_eq "the Secret names the broker port" "$(secret_value "${DEFAULT_USER}" "${CP_NS}" port)" "${PORT}"
+          assert_eq "that is the TLS port, because the bus refuses clear text" "5671" "${PORT}"
+          assert_eq "the TLS address is the same" "${HOST}:${PORT}" \
+            "$(secret_value "${CREDS_SECRET}" "${TENANT_NS}" tls_host):$(secret_value "${CREDS_SECRET}" "${TENANT_NS}" tls_port)"
+          assert_eq "the Secret carries the CA certificates of the bus" \
+            "$(secret_key "${BUS}-messaging-trust" "${CP_NS}" 'ca\.crt' | sha256sum | cut -c1-12)" \
+            "$(secret_key "${CREDS_SECRET}" "${TENANT_NS}" 'ca\.crt' | sha256sum | cut -c1-12)"
           if [ "$(secret_value "${CREDS_SECRET}" "${TENANT_NS}" transport_url)" != \
             "rabbit://${USERNAME}:${PASSWORD}@${HOST}:${PORT}/${VHOST}" ]; then
-            echo "ERROR: transport_url is not assembled from the other five keys"; exit 1
+            echo "ERROR: transport_url is not assembled from the user, the address and the vhost"; exit 1
           fi
-          echo "OK: transport_url is assembled from the other five keys."
+          echo "OK: transport_url is assembled from the user, the address and the vhost."
 
           # The broker holds the user, with the password delivered, and the user
           # reaches the order's vhost alone, with ".*" three times.
@@ -802,8 +834,8 @@ spec:
           # Consumer wiring is not asserted: no service reads the bus yet (see the
           # header note).
           echo "OK: the shared message bus is provisioned, owned, sized, readiness-gated,"
-          echo "    serves vhost orders, is frozen against removal while managed, and is"
-          echo "    torn down with its ControlPlane."
+          echo "    serves TLS alone, serves vhost orders, is frozen against removal while"
+          echo "    managed, and is torn down with its ControlPlane."
     catch:
     - script:
         shell: bash

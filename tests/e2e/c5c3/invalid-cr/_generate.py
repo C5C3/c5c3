@@ -2282,20 +2282,16 @@ FIXTURES: tuple[Fixture, ...] = (
             '        name: ""\n'
         ),
     ),
+    # --- TLS of the shared message bus (still the create-rejection matrix) ---
     Fixture(
-        filename="92-messaging-tls-in-managed-mode.yaml",
+        filename="235-messaging-tls-mode-invalid.yaml",
         comment=(
-            "spec.infrastructure.messaging.tls beside a managed clusterRef is rejected.\n"
-            "The block carries CLIENT trust only, and the reconciler projects nothing but\n"
-            "spec.replicas onto the owned RabbitmqCluster, so a managed broker comes up on\n"
-            "the RabbitMQ Cluster Operator's default, plaintext listener. Admitting the\n"
-            "pair would promise an encrypted connection nothing provisions, and the\n"
-            "mismatch would only surface once the first consumer rendered ssl = true.\n"
-            "tls is supported in brownfield mode, where the broker's listeners are\n"
-            "someone else's concern. Webhook-only: the shared commonv1.MessagingSpec must\n"
-            "not carry a c5c3-specific CEL rule."
+            "spec.infrastructure.messaging.tls.mode require. The enum on\n"
+            "commonv1.MessagingTLSMode admits disabled and verify-full, the two transports\n"
+            "the service operators render, and answers before the validating webhook with\n"
+            "\"Unsupported value\"."
         ),
-        name="cp-messaging-tls-managed",
+        name="cp-messaging-tls-mode",
         keystone="      mode: Managed\n",
         infrastructure=MANAGED_INFRA
         + (
@@ -2303,9 +2299,49 @@ FIXTURES: tuple[Fixture, ...] = (
             "      clusterRef:\n"
             "        name: openstack-rabbitmq\n"
             "      tls:\n"
-            "        caBundleSecretRef:\n"
-            "          name: rabbitmq-ca\n"
+            "        mode: require\n"
         ),
+    ),
+    Fixture(
+        filename="236-messaging-tls-secretref-without-cabundle.yaml",
+        comment=(
+            "spec.infrastructure.messaging.tls beside a secretRef with neither a mode nor a\n"
+            "CA bundle. Nothing in the cluster says which CA signed the certificate of a\n"
+            "brownfield broker, so the CEL rule on commonv1.MessagingSpec asks for the\n"
+            "reference. The webhook's field.Required twin runs after it."
+        ),
+        name="cp-messaging-tls-no-ca",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA
+        + (
+            "    messaging:\n"
+            "      secretRef:\n"
+            "        name: bus-url\n"
+            "      tls: {}\n"
+        ),
+    ),
+    Fixture(
+        filename="237-messaging-clear-text-invalid.yaml",
+        comment=(
+            "spec.infrastructure.messagingClearText Accept. The enum on\n"
+            "MessagingClearTextPolicy admits WaitForOrders and Refuse. The field decides when\n"
+            "a bus starts to refuse clear text and has no value that keeps clear text: that is\n"
+            "tls.mode disabled on the messaging block."
+        ),
+        name="cp-messaging-clear-text",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA + "    messagingClearText: Accept\n",
+    ),
+    Fixture(
+        filename="238-published-messaging-tls-endpoint-invalid.yaml",
+        comment=(
+            "spec.infrastructure.publishedMessagingTLSEndpoint without a port violates the\n"
+            "Pattern marker: a RabbitMQVhost order on another cluster is delivered the host and\n"
+            "the port from it. Schema-only, no webhook twin."
+        ),
+        name="cp-published-messaging-tls-endpoint",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA + "    publishedMessagingTLSEndpoint: broker.example.com\n",
     ),
     # --- transition wave G: shared message-bus freeze
     #     (Test: c5c3-invalid-cr-messaging-freeze) ---
