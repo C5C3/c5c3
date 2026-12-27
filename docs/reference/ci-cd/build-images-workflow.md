@@ -98,8 +98,8 @@ the keystone and nova verify scripts source, which the `svc_keystone` and `svc_n
 filters name, and `tests/lib/castellan.sh`, the castellan session bound check the nova,
 nova-compute and cinder verify scripts source, which the `svc_nova` and `svc_cinder`
 filters name. They name `tests/lib/policy_enforcer.sh`, the policy enforcer check, and
-`tests/lib/oslo_messaging.sh`, the check of the oslo.messaging version and its host name
-option. The cinder, neutron and nova verify scripts source both, and the `svc_cinder`,
+`tests/lib/oslo_messaging.sh`, the checks of the oslo.messaging version, its host name
+option and the TLS errors of the interpreter. The cinder, neutron and nova verify scripts source both, and the `svc_cinder`,
 `svc_neutron` and `svc_nova` filters name both. They name
 `tests/lib/uwsgi.sh`, and so does the `base` filter: the
 uWSGI import and graceful-shutdown checks that the verify scripts of keystone,

@@ -189,7 +189,24 @@
         system:
         let
           pkgs = pkgsFor system;
-          python = pythonFor pkgs;
+          # A failed write on one TLS connection must not fail the reads of
+          # the others in its thread: a broker that went away broke the
+          # database queries of its clients. The overlay takes the patch to
+          # python.pythonOnBuildForHost as well, whose path the build hooks
+          # write into the console scripts of a venv. The packages of pkgs
+          # keep the interpreter of nixpkgs and with it their cached builds,
+          # and so does the lock-tools shell.
+          python = pythonFor (
+            pkgs.extend (
+              _: prev: {
+                python312 = prev.python312.overrideAttrs (old: {
+                  patches = old.patches or [ ] ++ [
+                    ./nix/lib/patches/cpython-3.12-clear-openssl-error-queue.patch
+                  ];
+                });
+              }
+            )
+          );
           fhsLayout = import ./nix/lib/fhs-layout.nix { inherit pkgs; };
           # The one libvirt of the libvirt image and of nova-compute's
           # libvirt-python.
@@ -238,7 +255,11 @@
               env = envFor lock;
               withDatabases = lock.name != "horizon";
             };
-          cephBindings = pkgs.callPackage ./nix/pkgs/ceph-bindings.nix { python3Packages = python.pkgs; };
+          # The patch does not change the ABI, and the build tools of nixpkgs'
+          # own Python are cached.
+          cephBindings = pkgs.callPackage ./nix/pkgs/ceph-bindings.nix {
+            python3Packages = (pythonFor pkgs).pkgs;
+          };
         }
       );
 

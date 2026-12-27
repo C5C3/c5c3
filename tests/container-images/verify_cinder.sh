@@ -1045,6 +1045,13 @@ test_rabbit_hostname_verification_option() {
   assert_rabbit_hostname_verification_option
 }
 
+# --- Test 21: a TLS error stays on its connection ---
+test_tls_error_stays_on_its_connection() {
+  echo "Test: a failed write on one TLS connection fails no read on another"
+  # A process holds the connections to the broker and to the database.
+  assert_tls_error_stays_on_its_connection
+}
+
 # --- Run all tests ---
 echo "=== cinder container verification tests ==="
 echo "Image: $IMAGE"
@@ -1100,6 +1107,8 @@ echo ""
 test_error_tracking
 echo ""
 test_rabbit_hostname_verification_option
+echo ""
+test_tls_error_stays_on_its_connection
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 

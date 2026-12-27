@@ -78,6 +78,13 @@ python3Packages.buildPythonPackage {
     runHook postInstall
   '';
 
+  # nix-support/propagated-build-inputs names the Python of python3Packages,
+  # which would follow the modules into the image beside the patched
+  # interpreter of the venv.
+  postFixup = ''
+    rm -r "$out/nix-support"
+  '';
+
   pythonImportsCheck = [
     "rados"
     "rbd"

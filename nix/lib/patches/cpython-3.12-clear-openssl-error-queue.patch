@@ -1,0 +1,59 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Clear the OpenSSL error queue when ssl raises OSError
+
+OpenSSL keeps one error queue for each thread, and SSL_get_error() reads
+it for every connection of that thread. When a read or a write fails
+with a system error, `PySSL_SetError` in Modules/_ssl.c raises the
+matching OSError and returns without clearing the queue. From then on
+every read that has to wait for data, on any other TLS connection of the
+thread, raises the same error, although nothing is wrong with that
+connection.
+
+The OpenStack services hold TLS connections to the message broker and to
+the database in one process, and under eventlet in one thread. When a
+broker with TLS went away, the write that failed on its connection left
+EPIPE in the queue, and the database queries running at that moment
+failed with
+
+    pymysql.err.OperationalError: (2013, 'Lost connection to MySQL
+    server during query ([Errno 32] Broken pipe)')
+
+On a kind cluster, the broker of cinder-volume 28.3.0 was killed six
+times under 40 volume deletes. Queries failed after five of the kills,
+and eight of the 240 volumes stayed in `deleting`. Four kills of a broker
+in clear text failed no query and left no volume behind.
+
+`assert_tls_error_stays_on_its_connection` in tests/lib/oslo_messaging.sh,
+which the verify scripts of cinder, neutron and nova call, fails a write
+on one TLS connection and reads from a second one in the same thread.
+
+flake.nix applies the patch to the interpreter of every Python image. A
+CPython release that already carries the fix, or changes these lines,
+fails the build there.
+
+Applies to CPython 3.12.16.
+
+Upstream status: backport of python/cpython commit 9d0179d000 (GH-158333
+for gh-158313), merged to main on 2026-12-01 and carried by the 3.14
+branch. 3.12 takes security fixes only.
+
+--- a/Modules/_ssl.c
++++ b/Modules/_ssl.c
+@@ -653,6 +653,7 @@
+                     type = state->PySSLCertVerificationErrorObject;
+                 }
+                 if (ERR_GET_LIB(e) == ERR_LIB_SYS) {
++                    ERR_clear_error();
+                     // A system error is being reported; reason is set to errno
+                     errno = ERR_GET_REASON(e);
+                     return PyErr_SetFromErrno(PyExc_OSError);
+@@ -683,6 +684,7 @@
+             }
+ #endif
+             if (ERR_GET_LIB(e) == ERR_LIB_SYS) {
++                ERR_clear_error();
+                 // A system error is being reported; reason is set to errno
+                 errno = ERR_GET_REASON(e);
+                 return PyErr_SetFromErrno(PyExc_OSError);
