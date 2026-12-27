@@ -33,6 +33,7 @@ write_kubectl_stub() {
   # shellcheck disable=SC2016 # $* expands in the stub
   stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
   stub_on kubectl 'api-resources *'
+  stub_on kubectl 'get mariadbs.k8s.mariadb.com,*' --out "STUB-MARIADB-CRS"
   stub_on kubectl 'describe *' --out "STUB-DESCRIBE"
   # The operator's own log carries the operator namespace, the K-ORC section
   # reads orc-system, the OpenBao section reads shared-services; the
@@ -46,6 +47,8 @@ write_kubectl_stub() {
   # namespace-less form is the infrastructure summary.
   stub_on kubectl 'get pods *' --out "STUB-ALL-PODS"
   stub_on kubectl 'get pods -n *' --out "pod/stub-pod"
+  # No server pod, so the MariaDB session section runs no exec.
+  stub_on kubectl 'get pods *app.kubernetes.io/name=mariadb *'
   stub_on kubectl 'get nova *' --out "STUB-CR-STATUS"
   stub_on kubectl 'get jobs *' --out "job/stub-job"
   stub_on kubectl 'get cm *' --out "STUB-CONFIGMAPS"
@@ -82,6 +85,8 @@ write_kubectl_stub() {
   assert_contains "the OpenBao section runs with the infrastructure block" "$output" \
     "=== OpenBao server log (last 200 lines) ==="
   assert_contains "and reads the server log" "$output" "STUB-OPENBAO-LOGS"
+  assert_contains "the MariaDB sections run with the infrastructure block" "$output" \
+    "STUB-MARIADB-CRS"
   assert_contains "the Job descriptions run" "$output" "=== Job descriptions ==="
   assert_contains "the namespace pod logs run" "$output" \
     "=== All pod logs in openstack ==="
@@ -124,6 +129,12 @@ write_kubectl_stub() {
     "=== K-ORC controller logs"
   assert_not_contains "no repeated OpenBao section" "$output" \
     "=== OpenBao server log"
+  assert_not_contains "no repeated MariaDB sections" "$output" \
+    "=== MariaDB instances"
+  assert_not_contains "no repeated mariadb-operator log" "$output" \
+    "=== mariadb-operator logs"
+  assert_not_contains "no repeated MariaDB sessions" "$output" \
+    "=== MariaDB sessions"
   assert_not_contains "no repeated Job descriptions" "$output" \
     "=== Job descriptions ==="
   assert_not_contains "no repeated Job logs" "$output" \

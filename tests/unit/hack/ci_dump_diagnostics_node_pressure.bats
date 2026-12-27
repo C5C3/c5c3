@@ -57,6 +57,8 @@ write_stubs() {
   # shellcheck disable=SC2016 # $* expands in the stub
   stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
   stub_on kubectl 'api-resources *'
+  # The MariaDB section reads them; this cluster has none.
+  stub_on kubectl 'get mariadbs.k8s.mariadb.com,*' --rc 1
   stub_on kubectl 'describe node/stub-node' --out "$(printf '%s\n' \
     "Name:               stub-node" \
     "Capacity:" \

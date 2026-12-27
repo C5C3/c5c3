@@ -73,6 +73,7 @@ jmespath-nil|invalid type for: <nil>, expected|chainsaw aborted an assert at its
 evidence-after-finally|vhost ['a-z0-9_/-]+ not found|noise: pod tails captured after the suite's finally removed the vhost; the cause is in the catch block, not the later dump
 shared-memcached-401|keystoneauth1\.exceptions\.http\.Unauthorized|a service got 401 from Keystone; with two Keystone CRs on one Memcached this is the identity-cache collision
 shared-memcached-500|OfflineGenerationError|Horizon read another release's template-cache fragment from a shared Memcached; check the mounted CACHES for template_fragments (#1847), then KEY_PREFIX (#1305), then an extraConfig CACHES override
+mariadb-metadata-lock|Waiting for table metadata lock.*DROP DATABASE|a session that holds a lock blocks the DROP DATABASE of the mariadb-operator, so no other Database turns ready; the holder is the oldest open transaction in the MariaDB sessions block
 aborted-connection|Aborted connection .*Got an error reading communication packets|noise: a short-lived MariaDB client (nova-manage, a healthcheck) exited without COM_QUIT; progress, not a hang
 catalog-import-race|all catalog imports resolved .*expected '4', got '3'|K-ORC resolves the admin Endpoint after the Service flips Available; the suite sampled too early
 korc-log-selector|No resources found in orc-system namespace|noise: a catch block from before #1107 selected K-ORC by a label no pod carries; rerun on a tree with #1107 for the K-ORC log

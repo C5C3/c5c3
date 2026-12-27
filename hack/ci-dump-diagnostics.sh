@@ -180,6 +180,42 @@ if [[ -z "${OPERATOR_ONLY}" ]]; then
   echo "=== Events (last 50) ==="
   kubectl get events --all-namespaces --sort-by='.lastTimestamp' | tail -50 || true
 
+  # mariadb-operator reconciles one Database at a time, without a timeout on
+  # its SQL. A DROP DATABASE that waits for a lock therefore keeps every later
+  # Database from turning ready, and the suite that fails is another one than
+  # the suite that left the lock behind. The three blocks below show the wait
+  # (a CR without Ready, a DROP in "Waiting for table metadata lock") and the
+  # session that holds the lock (idle, with an old open transaction).
+  echo "=== MariaDB instances, databases, users and grants ==="
+  kubectl get mariadbs.k8s.mariadb.com,databases.k8s.mariadb.com,users.k8s.mariadb.com,grants.k8s.mariadb.com \
+    --all-namespaces 2>&1 || true
+
+  echo "=== mariadb-operator logs (last 200 lines) ==="
+  if err="$(kubectl get deployment mariadb-operator -n mariadb-system 2>&1 >/dev/null)"; then
+    kubectl logs -n mariadb-system deploy/mariadb-operator --tail=200 --all-containers 2>&1 || true
+  else
+    echo "SKIP: deployment/mariadb-operator not readable in mariadb-system (${err})"
+  fi
+
+  # The log of a CI job is public and a statement can hold a password (CREATE
+  # USER ... IDENTIFIED BY '...'), so the query prints its leading words only:
+  # the pattern stops at the first quote, digit or parenthesis.
+  echo "=== MariaDB sessions and open transactions ==="
+  # shellcheck disable=SC2016 # the variables expand in the container
+  kubectl get pods --all-namespaces -l app.kubernetes.io/name=mariadb \
+    -o jsonpath='{range .items[*]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}' 2>/dev/null \
+    | while read -r db_namespace db_pod; do
+        echo "--- ${db_namespace}/${db_pod} ---"
+        timeout 30 kubectl exec -n "${db_namespace}" "${db_pod}" -c mariadb -- bash -c '
+          MYSQL_PWD="${MARIADB_ROOT_PASSWORD}" exec mariadb -uroot --connect-timeout=10 --table -e "$1"' _ "
+            SELECT p.ID, p.USER, p.HOST, p.DB, p.COMMAND, p.TIME, p.STATE, t.trx_started,
+              REGEXP_SUBSTR(p.INFO, '^[A-Za-z]+( [A-Za-z_\`]+){0,5}') AS STATEMENT
+            FROM information_schema.PROCESSLIST p
+            LEFT JOIN information_schema.INNODB_TRX t ON t.trx_mysql_thread_id = p.ID
+            WHERE p.USER <> 'system user' AND p.ID <> CONNECTION_ID()
+            ORDER BY t.trx_started IS NULL, t.trx_started, p.TIME DESC LIMIT 60" </dev/null 2>&1 || true
+      done || true
+
   # Diagnostics-only Flux CLI block. After the FluxInstance migration
   # the CLI is opt-in — `hack/install-test-deps.sh` only
   # installs it when `WITH_FLUX_CLI=true`, so on the default CI path this

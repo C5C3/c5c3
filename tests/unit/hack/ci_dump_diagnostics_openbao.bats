@@ -52,6 +52,9 @@ write_kubectl_stub() {
   # shellcheck disable=SC2016 # $* expands in the stub
   stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
   stub_on kubectl 'api-resources *'
+  # The MariaDB sections read them; this cluster runs no mariadb-operator.
+  stub_on kubectl 'get mariadbs.k8s.mariadb.com,*' --rc 1
+  stub_on kubectl 'get deployment mariadb-operator -n mariadb-system' --rc 1
   stub_on kubectl "$logs_call"
   case "$logs_mode" in
     ok) stub_on kubectl "$logs_call" --out "STUBBED-OPENBAO-LOGS" ;;

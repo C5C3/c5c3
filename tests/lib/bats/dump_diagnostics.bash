@@ -8,7 +8,7 @@
 #
 #   load '../../lib/bats/dump_diagnostics'
 #
-# Loaded by the six ci_dump_diagnostics_* files under tests/unit/hack/. It
+# Loaded by the seven ci_dump_diagnostics_* files under tests/unit/hack/. It
 # reads DUMP_SH, the path of the script, and STUB_DIR, which the first
 # declared fake sets.
 #
