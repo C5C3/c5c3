@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The one NFS backend of the cinder-tls CR, on the kind-only NFS export. A Cinder
+# without a backend never reaches Ready, and the volume service it adds is the
+# second process that lives on the bus.
+apiVersion: cinder.openstack.c5c3.io/v1alpha1
+kind: CinderBackend
+metadata:
+  name: tls-nfs1
+  namespace: openstack
+spec:
+  cinderRef:
+    name: cinder-tls
+  type: NFS
+  nfs:
+    server: nfs-server.openstack.svc.cluster.local
+    path: /volumes

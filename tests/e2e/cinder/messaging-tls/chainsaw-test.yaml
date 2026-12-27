@@ -1,0 +1,256 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test: a Cinder takes the TLS of its message bus from the
+# RabbitmqCluster that messaging.clusterRef names.
+#   - a broker without TLS is refused: SecretsReady=False, MessagingServesNoTLS
+#   - tls.mode disabled runs the same Cinder in clear text
+#   - a broker with a certificate, and no mode, moves it to TLS with the
+#     certificate chain and the host name verified
+#   - oslo.messaging refuses the same broker by the address of its pod
+#
+# The suite restarts its broker, so it brings one of its own. No other suite
+# covers a Cinder in front of a broker without TLS: a ControlPlane creates its
+# bus with TLS, and shared-rabbitmq serves it from the start.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: cinder-messaging-tls
+spec:
+  namespace: openstack
+  timeouts:
+    # The schema migration and the API cold start both precede Ready, and that
+    # does not fit the 120s the shared config allows.
+    assert: 5m
+  steps:
+  # ── Step 1: A broker without TLS is refused ─────────────────────────────
+  - try:
+    - apply:
+        file: 00-rabbitmqcluster.yaml
+    - assert:
+        timeout: 8m
+        resource:
+          apiVersion: rabbitmq.com/v1beta1
+          kind: RabbitmqCluster
+          metadata:
+            name: cinder-tls-rabbitmq
+            namespace: openstack
+          status:
+            (conditions[?type == 'AllReplicasReady']):
+            - status: "True"
+    - apply:
+        file: 01-cinder-cr.yaml
+    - apply:
+        file: 02-cinderbackend-cr.yaml
+    - assert:
+        resource:
+          apiVersion: cinder.openstack.c5c3.io/v1alpha1
+          kind: Cinder
+          metadata:
+            name: cinder-tls
+            namespace: openstack
+          status:
+            (conditions[?type == 'SecretsReady']):
+            - status: "False"
+              reason: MessagingServesNoTLS
+            (conditions[?type == 'Ready']):
+            - status: "False"
+    # Nothing connects in clear text while the operator waits for an answer.
+    - error:
+        timeout: 10s
+        resource:
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: cinder-tls-scheduler
+            namespace: openstack
+    catch: &dump
+    - script:
+        content: |
+          kubectl get cinder/cinder-tls cinderbackend/tls-nfs1 \
+            rabbitmqcluster/cinder-tls-rabbitmq \
+            certificate/cinder-tls-rabbitmq-server-tls -n "$NAMESPACE" -o yaml 2>&1 || true
+    - script:
+        content: |
+          kubectl get pods -n "$NAMESPACE" -o wide 2>&1 | grep -E '^NAME|^cinder-tls' || true
+          for pod in $(kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/instance=cinder-tls -o name 2>/dev/null); do
+            echo "--- $pod ---"
+            kubectl logs -n "$NAMESPACE" "$pod" --all-containers --tail=60 2>&1 || true
+          done
+          echo "--- broker ---"
+          kubectl logs -n "$NAMESPACE" cinder-tls-rabbitmq-server-0 -c rabbitmq --tail=80 2>&1 || true
+    - podLogs:
+        namespace: cinder-system
+        selector: app.kubernetes.io/name=cinder-operator
+        tail: 200
+    - events:
+        namespace: openstack
+  # ── Step 2: tls.mode disabled runs in clear text ────────────────────────
+  - try:
+    - patch:
+        resource:
+          apiVersion: cinder.openstack.c5c3.io/v1alpha1
+          kind: Cinder
+          metadata:
+            name: cinder-tls
+            namespace: openstack
+          spec:
+            messaging:
+              tls:
+                mode: disabled
+    - assert:
+        timeout: 8m
+        resource:
+          apiVersion: cinder.openstack.c5c3.io/v1alpha1
+          kind: Cinder
+          metadata:
+            name: cinder-tls
+            namespace: openstack
+          status:
+            messagingTLS:
+              enabled: false
+            (conditions[?type == 'SecretsReady']):
+            - status: "True"
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+    - script:
+        shell: bash
+        timeout: 2m
+        content: |
+          set -euo pipefail
+          connections="$(kubectl exec -n "$NAMESPACE" cinder-tls-rabbitmq-server-0 -c rabbitmq -- \
+            rabbitmqctl --silent --no-table-headers list_connections port ssl)"
+          echo "$connections" | sort | uniq -c
+          [ -n "$connections" ]
+          if awk '!($1 == 5672 && $2 == "false")' <<<"$connections" | grep .; then
+            echo "FAIL: a client is not on the clear-text listener"
+            exit 1
+          fi
+    catch: *dump
+  # ── Step 3: Give the broker a certificate ───────────────────────────────
+  # The change restarts the only node. The Cinder keeps tls.mode disabled and
+  # reconnects in clear text, because the broker still accepts it.
+  - try:
+    - apply:
+        file: 03-rabbitmqcluster-tls.yaml
+    - script:
+        shell: bash
+        timeout: 9m
+        content: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 480 ))
+          until kubectl exec -n "$NAMESPACE" cinder-tls-rabbitmq-server-0 -c rabbitmq -- \
+              rabbitmq-diagnostics --silent check_port_listener 5671; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "FAIL: the broker does not listen on 5671"
+              exit 1
+            fi
+            sleep 5
+          done
+          kubectl wait pod/cinder-tls-rabbitmq-server-0 -n "$NAMESPACE" \
+            --for=condition=Ready --timeout=60s
+    catch: *dump
+  # ── Step 4: Without the mode the Cinder moves to TLS ────────────────────
+  - try:
+    - script:
+        content: |
+          kubectl patch cinder cinder-tls -n "$NAMESPACE" --type=json \
+            -p '[{"op": "remove", "path": "/spec/messaging/tls"}]'
+    - assert:
+        timeout: 8m
+        resource:
+          apiVersion: cinder.openstack.c5c3.io/v1alpha1
+          kind: Cinder
+          metadata:
+            name: cinder-tls
+            namespace: openstack
+          status:
+            messagingTLS:
+              enabled: true
+              verifyHostname: true
+              caBundleSecretName: cinder-tls-broker-ca
+              caBundleSecretKey: ca.crt
+            (conditions[?type == 'Ready']):
+            - status: "True"
+              reason: AllReady
+    - script:
+        shell: bash
+        timeout: 6m
+        content: |
+          set -euo pipefail
+          for deployment in cinder-tls cinder-tls-scheduler cinder-tls-volume-tls-nfs1; do
+            kubectl rollout status "deployment/${deployment}" -n "$NAMESPACE" --timeout=90s
+          done
+
+          # The section the running scheduler reads, without its other keys.
+          rendered="$(kubectl exec -n "$NAMESPACE" deployment/cinder-tls-scheduler -- \
+            cat /etc/cinder/cinder.conf.d/cinder.conf |
+            awk '/^\[/ { bus = ($0 == "[oslo_messaging_rabbit]"); next } bus && /^ssl/' | sort)"
+          echo "$rendered"
+          diff <(echo "$rendered") - <<'CONF'
+          ssl = true
+          ssl_ca_file = /etc/rabbitmq-ca/ca.crt
+          ssl_enforce_hostname_verification = true
+          CONF
+
+          # Every client of the broker is on TLS: the scheduler, the volume
+          # service, and the API once it has sent a message.
+          ../../lib/assert-bus-clients-tls.sh "$NAMESPACE" cinder-tls-rabbitmq 2
+    # Cinder calls a service down when its last report is older than 60 seconds,
+    # so 90 seconds of "up" hold no report from before the switch.
+    - script:
+        shell: bash
+        timeout: 4m
+        content: |
+          set -euo pipefail
+          kubectl exec -i -n "$NAMESPACE" deployment/cinder-tls-scheduler -- \
+            /var/lib/openstack/bin/python - http://cinder-tls.openstack.svc.cluster.local:8776 <<'PY'
+          import json
+          import sys
+          import time
+          import urllib.request
+
+          request = urllib.request.Request(sys.argv[1] + "/v3/os-services",
+                                           headers={"X-Auth-Token": "admin:admin"})
+          for _ in range(18):
+              answer = urllib.request.urlopen(request, timeout=30).read()
+              states = sorted((s["binary"], s["state"])
+                              for s in json.loads(answer)["services"])
+              print(states)
+              if states != [("cinder-scheduler", "up"), ("cinder-volume", "up")]:
+                  sys.exit("FAIL: want one scheduler and one volume service, both up")
+              time.sleep(5)
+          print("SERVICES-UP-OK")
+          PY
+    catch: *dump
+  # ── Step 5: The host name is verified ───────────────────────────────────
+  - try:
+    - script:
+        shell: bash
+        timeout: 3m
+        content: |
+          set -euo pipefail
+          address="$(kubectl get pod cinder-tls-rabbitmq-server-0 -n "$NAMESPACE" \
+            -o jsonpath='{.status.podIP}')"
+          kubectl exec -i -n "$NAMESPACE" deployment/cinder-tls-scheduler -- \
+            /var/lib/openstack/bin/python - "$address" <bus_probe.py
+    catch: *dump
+  # ── Step 6: Tear the broker down through its own operator ───────────────
+  # Chainsaw's cleanup would delete the RabbitmqCluster in the background, and
+  # the operator can then create a second broker under the same name
+  # (rabbitmq/cluster-operator#1864). See the last step of
+  # tests/e2e-chaos/cinder-broker-outage/. The Cinder goes first, as the only
+  # consumer of the bus.
+  - try:
+    - script:
+        timeout: 9m
+        content: |
+          set -eu
+          kubectl delete cinder cinder-tls -n "$NAMESPACE" --wait=true --timeout=300s
+          kubectl delete rabbitmqcluster cinder-tls-rabbitmq -n "$NAMESPACE" \
+            --cascade=foreground --wait=true --timeout=180s
+          # The Secret of a Certificate stays behind when the Certificate goes.
+          kubectl delete certificate,secret cinder-tls-rabbitmq-server-tls -n "$NAMESPACE"
+    catch: *dump

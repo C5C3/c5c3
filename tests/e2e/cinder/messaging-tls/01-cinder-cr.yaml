@@ -1,0 +1,47 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A Cinder that names the suite's broker in messaging.clusterRef and has no tls
+# block, so the operator takes the TLS of the connection from the
+# RabbitmqCluster.
+#
+# The release is 2026.1 on purpose. Its oslo.messaging verifies the host name of
+# the broker only when the configuration asks for it, which the last step of the
+# suite checks. That of 2026.2 does it without being asked.
+#
+# No keystoneEndpoint and no serviceUser, which renders auth_strategy = noauth:
+# the suite needs no identity service to read the service list.
+#
+# A scheduler that starts waits up to scheduler_driver_init_wait_time for a volume
+# service to report, and writes its first own report after that. With the default
+# of 60 seconds the service list shows it as down for a moment after every start,
+# on any bus. 20 seconds keep that moment out of the polls of the suite.
+apiVersion: cinder.openstack.c5c3.io/v1alpha1
+kind: Cinder
+metadata:
+  name: cinder-tls
+  namespace: openstack
+spec:
+  openStackRelease: "2026.1"
+  image:
+    repository: ghcr.io/c5c3/cinder
+    tag: "2026.1"
+  api:
+    deployment:
+      replicas: 1
+  database:
+    clusterRef:
+      name: openstack-db
+    database: cinder_tls
+    secretRef:
+      name: cinder-db
+  cache:
+    clusterRef:
+      name: openstack-memcached
+  messaging:
+    clusterRef:
+      name: cinder-tls-rabbitmq
+  extraConfig:
+    DEFAULT:
+      scheduler_driver_init_wait_time: "20"
