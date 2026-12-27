@@ -36,6 +36,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/cache"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -3203,10 +3204,16 @@ func wantMariaDBContainerSecurityContext() *mariadbv1alpha1.SecurityContext {
 	}
 }
 
+// wantMariaDBKeepaliveArgs are the server options that end the session of a
+// dead client, spelled out apart from the production helper.
+func wantMariaDBKeepaliveArgs() []string {
+	return []string{"--tcp-keepalive-time=60", "--tcp-keepalive-interval=10", "--tcp-keepalive-probes=6"}
+}
+
 // ownedGaleraMariaDB is a live 3-replica Galera MariaDB that carries the pod,
-// mariadb and agent contexts, a defaulted agent port, SST method and applier
-// thread count, the required hostname anti-affinity and a budget of one pod,
-// and the given init image without an init context.
+// mariadb and agent contexts, the keepalive options, a defaulted agent port,
+// SST method and applier thread count, the required hostname anti-affinity and
+// a budget of one pod, and the given init image without an init context.
 func ownedGaleraMariaDB(initImage string) *mariadbv1alpha1.MariaDB {
 	size := resource.MustParse("512Mi")
 	m := &mariadbv1alpha1.MariaDB{
@@ -3232,6 +3239,7 @@ func ownedGaleraMariaDB(initImage string) *mariadbv1alpha1.MariaDB {
 	}
 	m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
 	m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
+	m.Spec.Args = wantMariaDBKeepaliveArgs()
 	m.Spec.Affinity = wantMariaDBAffinity(m.Name, c5c3v1alpha1.AntiAffinityRequired)
 	m.Spec.PodDisruptionBudget = wantMariaDBBudget(intstr.FromInt32(1))
 	return m
@@ -3667,6 +3675,7 @@ func TestEnsureMariaDB_ApplierThreads(t *testing.T) {
 		}
 		seed.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
 		seed.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
+		seed.Spec.Args = wantMariaDBKeepaliveArgs()
 		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 1, threads(4), seed, nil)
 		_, err := pass()
 		g.Expect(err).NotTo(HaveOccurred())
@@ -3818,6 +3827,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 			}
 			m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
 			m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
+			m.Spec.Args = wantMariaDBKeepaliveArgs()
 			return m
 		}},
 	} {
@@ -3950,6 +3960,100 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
 	})
+}
+
+// TestEnsureMariaDB_KeepaliveArgs pins the server options that end the session
+// of a client that went away without closing its connection. Such a session
+// keeps the locks of its open transaction, and a DROP DATABASE waits for them.
+func TestEnsureMariaDB_KeepaliveArgs(t *testing.T) {
+	settled := func(args ...string) *mariadbv1alpha1.MariaDB {
+		m := ownedGaleraMariaDB("img:1")
+		m.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		m.Spec.Args = args
+		return m
+	}
+
+	for _, replicas := range []int32{1, 3} {
+		t.Run(fmt.Sprintf("a fresh MariaDB of %d replicas carries them", replicas), func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, replicas, nil, nil, nil)
+			_, err := pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			m := getMariaDB(g, c, cp.Namespace)
+			g.Expect(m.Spec.Args).To(Equal(wantMariaDBKeepaliveArgs()))
+			g.Expect(m.Spec.MyCnf).To(BeNil(), "spec.myCnf stays free for its own settings")
+
+			_, err = pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(BeZero(), "a second pass finds nothing to change")
+		})
+	}
+
+	ours := wantMariaDBKeepaliveArgs()
+	for name, tc := range map[string]struct {
+		live, want []string
+		updates    int
+	}{
+		"an owned MariaDB without args gets them": {nil, ours, 1},
+		"an option of another setting stays in front": {
+			[]string{"--general-log"}, append([]string{"--general-log"}, ours...), 1,
+		},
+		"another value stays in front, where the server overrides it with the later one": {
+			[]string{"--tcp-keepalive-time=7200"}, append([]string{"--tcp-keepalive-time=7200"}, ours...), 1,
+		},
+		"a value behind them moves to the front": {
+			append(wantMariaDBKeepaliveArgs(), "--tcp-keepalive-time=7200"),
+			append([]string{"--tcp-keepalive-time=7200"}, ours...), 1,
+		},
+		"a missing option comes back": {ours[:2], ours, 1},
+		"an owned MariaDB that carries them is not written": {
+			append([]string{"--general-log"}, ours...), append([]string{"--general-log"}, ours...), 0,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, nil, settled(tc.live...), nil)
+			for range 2 {
+				_, err := pass()
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+			g.Expect(getMariaDB(g, c, cp.Namespace).Spec.Args).To(Equal(tc.want))
+			g.Expect(*updates).To(Equal(tc.updates))
+		})
+	}
+
+	t.Run("an adopted MariaDB is not written", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = 3
+		foreign := settled()
+		foreign.Namespace = cp.Namespace
+		updates := 0
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, foreign).
+			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(updates).To(BeZero())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.Args).To(BeEmpty())
+	})
+}
+
+// TestMariaDBKeepaliveArgs_MatchTheJobPods keeps both ends of a database
+// connection on the same limits: the server's, and those of the Job pods.
+func TestMariaDBKeepaliveArgs_MatchTheJobPods(t *testing.T) {
+	g := NewGomegaWithT(t)
+	option := map[string]string{
+		"net.ipv4.tcp_keepalive_time":   "--tcp-keepalive-time",
+		"net.ipv4.tcp_keepalive_intvl":  "--tcp-keepalive-interval",
+		"net.ipv4.tcp_keepalive_probes": "--tcp-keepalive-probes",
+	}
+	var want []string
+	for _, sysctl := range database.KeepaliveSysctls() {
+		want = append(want, option[sysctl.Name]+"="+sysctl.Value)
+	}
+	g.Expect(mariaDBKeepaliveArgs()).To(Equal(want))
 }
 
 // TestMariaDBMyCnf_DatabaseMove pins the spec.myCnf of the target of a

@@ -2842,6 +2842,9 @@ bus grows in place, and a bus shrink still needs the
   `spec.myCnf` and rolls: a Galera cluster one member at a time, a single
   instance with one restart. A `myCnf` written by hand on an owned MariaDB is
   replaced.
+- Every owned MariaDB takes the three TCP keepalive options that end the session
+  of a dead client in `spec.args` and rolls once, in the same way. See
+  [Operator upgrade: MariaDB keepalive](../../guides/day-2-operations.md#operator-upgrade-mariadb-keepalive).
 - Every owned MariaDB, RabbitmqCluster and Memcached of more than one replica
   takes the anti-affinity and budget of
   [Backing-service availability](#backing-service-availability) and restarts
