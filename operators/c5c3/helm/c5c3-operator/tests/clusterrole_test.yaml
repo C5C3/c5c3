@@ -187,8 +187,9 @@ tests:
               - list
               - watch
 
-  # The operator restarts the Messaging Topology Operator by deleting its pods.
-  - it: should grant list and delete on pods and nothing more
+  # The operator restarts the Messaging Topology Operator by deleting its pods. The
+  # nodes of a message bus it labels first, so they do not wait for each other.
+  - it: should grant list, patch and delete on pods and nothing more
     asserts:
       - contains:
           path: rules
@@ -200,6 +201,21 @@ tests:
             verbs:
               - delete
               - list
+              - patch
+
+  # The template of the StatefulSet tells whether a deleted node comes back with the
+  # change.
+  - it: should grant get on statefulsets and nothing more
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - apps
+            resources:
+              - statefulsets
+            verbs:
+              - get
 
   # A managed bus of several brokers gets a PodDisruptionBudget the ControlPlane
   # creates, updates and deletes beside the RabbitmqCluster and watches to

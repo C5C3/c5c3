@@ -154,7 +154,10 @@ const (
 	// services of the ControlPlane connect to. It is not in subConditionTypes: a
 	// database that waits for a human keeps serving, so it does not hold Ready.
 	conditionTypeDatabaseTLSReady = "DatabaseTLSReady"
-	conditionTypeReady            = "Ready"
+	// conditionTypeMessagingTLSReady reports the TLS state of the managed message bus. It
+	// is not in subConditionTypes, for the same reason.
+	conditionTypeMessagingTLSReady = "MessagingTLSReady"
+	conditionTypeReady             = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -604,7 +607,14 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // uncached reader, and only while a change of the CA rolls out.
 // ensureTopologyTrust lists and deletes the pods of the Messaging Topology Operator,
 // which reads the CA certificates it trusts at its start alone.
-// +kubebuilder:rbac:groups=core,resources=pods,verbs=list;delete
+// reconcileMessagingTLS lists the pods of the message bus while a change rolls out. For
+// TLS between the nodes it labels them with skipPreStopChecks and deletes all of them in
+// one pass, because a node with it and one without it cannot form a cluster. The grant
+// is cluster-wide because the bus stands in the namespace of its ControlPlane.
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=list;patch;delete
+// Read-only on the StatefulSet of the message bus, whose template says when a deleted
+// pod comes back with the change. The read goes through the uncached reader.
+// +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get
 // Required so reconcileAdoption can run the check Jobs of
 // services.keystone.adoption (the attach checks in External mode, the stop
 // check before the key rotation is released) and delete a failed one before it
@@ -978,16 +988,21 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 	}
 
-	// DatabaseTLS runs on every pass, also on one the pipeline ended early. A
-	// member of the tail group would never run on a new ControlPlane whose OpenBao
-	// connection lacks the CA of its MariaDB: DBCredentials, in the prefix, waits
-	// for the credential that only a connection with the CA can issue.
+	// DatabaseTLS and MessagingTLS run on every pass, also on one the pipeline ended
+	// early. A member of the tail group would never run on a new ControlPlane whose
+	// OpenBao connection lacks the CA of its MariaDB: DBCredentials, in the prefix,
+	// waits for the credential that only a connection with the CA can issue. A bus
+	// whose nodes do not come back from a restart ends every pass in the prefix, where
+	// Infrastructure waits for it, and MessagingTLS has to take the change back.
 	result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument, []commonreconcile.Step{
 		{Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
 		}},
 		{Name: "DatabaseTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileDatabaseTLS(ctx, &cp)
+		}},
+		{Name: "MessagingTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileMessagingTLS(ctx, &cp)
 		}},
 	})
 	return r.updateStatus(ctx, &cp, statusBefore, result, err)

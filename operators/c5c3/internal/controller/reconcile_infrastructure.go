@@ -1490,20 +1490,10 @@ func (r *ControlPlaneReconciler) ensureRabbitMQ(
 func (r *ControlPlaneReconciler) prepareRabbitMQTLS(
 	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane, bus *unstructured.Unstructured,
 ) error {
-	// The Secret may have been written a moment ago, so the cache does not do.
-	anchors, err := trustAnchorCertificates(ctx, r.apiReader(), cp)
-	if err != nil {
-		return err
-	}
 	key := client.ObjectKeyFromObject(bus)
-	if err := r.ensureMessagingTrust(ctx, c, cp, key, anchors); err != nil {
-		return err
-	}
-	if err := r.ensureMessagingCertificates(ctx, c, cp, key); err != nil {
-		return err
-	}
-	// reconcileMessagingTLS reports an operator that does not mount the Secret.
-	if _, err := r.ensureTopologyTrust(ctx, cp, anchors.bundle()); err != nil {
+	// The Secret of the CA may have been written a moment ago, so the cache does not do.
+	// reconcileMessagingTLS reports an operator that does not mount the trust Secret.
+	if _, err := r.ensureBusTLSObjects(ctx, r.apiReader(), c, cp, key); err != nil {
 		return err
 	}
 	if err := unstructured.SetNestedMap(bus.Object, map[string]any{

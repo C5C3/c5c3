@@ -29,6 +29,7 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   verbs:
   - delete
   - list
+  - patch
 - apiGroups:
   - ''
   resources:
@@ -62,6 +63,12 @@ Run 'make verify-helm-rbac' to check for drift, or 'make sync-helm-rbac' to upda
   - ''
   resources:
   - services
+  verbs:
+  - get
+- apiGroups:
+  - apps
+  resources:
+  - statefulsets
   verbs:
   - get
 - apiGroups:

@@ -15,6 +15,8 @@ dependencies:
 annotations:
   artifacthub.io/prerelease: "true"
   artifacthub.io/changes: |
+    - kind: changed
+      description: "A message bus the ControlPlane owns serves TLS on every listener and refuses clear text. An existing bus moves there step by step, as the condition MessagingTLSReady and status.messagingTLS report: it waits for spec.infrastructure.messagingClearText Refuse while RabbitMQVhost orders exist, and a bus of several nodes waits for the annotation c5c3.io/allow-messaging-restart before all of its nodes restart together. The ClusterRole gains patch on pods and get on statefulsets for that restart. Upgrade the neutron, cinder and nova operators with this chart, and read docs/guides/day-2-operations.md first"
     - kind: added
       description: messagingTopologyOperator.namespace (default rabbitmq-system), rendered as the MESSAGING_TOPOLOGY_OPERATOR_NAMESPACE environment variable, names the namespace the RabbitMQ Messaging Topology Operator runs in. The operator keeps the CA certificates of every message bus that serves TLS there, in the Secret c5c3-messaging-trust, and the ClusterRole gains delete on pods to restart that operator when they change
     - kind: added
