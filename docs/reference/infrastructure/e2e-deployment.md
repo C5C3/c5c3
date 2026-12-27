@@ -736,6 +736,7 @@ The patches lower requests and change no limit.
 | Storage class | `ceph-rbd` | `standard` |
 | Resources | operator defaults (none) | memory request and limit `1Gi`, no CPU |
 | `max_connections` (`spec.myCnf`) | `1000` | `1000`, kept from the base |
+| TCP keepalive (`spec.args`) | 60 s idle, 6 probes 10 s apart | kept from the base |
 
 The memory request takes the single database out of the BestEffort class, which
 the kernel OOM killer drains first when parallel e2e suites exhaust the memory
