@@ -205,6 +205,15 @@ lock, so the last log lines are not replaced by heap memory (#1635). It also
 runs `patch --fuzz=0`, so a uWSGI release that moves the patched lines, or
 already carries the fix, fails the build instead of shipping without it.
 
+The interpreter of the venvs is the `python312` of `nixpkgs-images` with
+`nix/lib/patches/cpython-3.12-clear-openssl-error-queue.patch`, which `flake.nix`
+applies: a system error on one TLS connection does not fail the reads of the others
+in its thread ([Service Images](./container-images.md#service-images)). A CPython
+release that carries the fix fails the build with `Reversed (or previously applied)
+patch detected`. No public cache has this interpreter, so a build without the
+Cachix cache `c5c3` compiles it. The `lock-tools` shell takes the `python312` of
+`nixpkgs-images` as it is, because `uv` only resolves for its version.
+
 ## Service images
 
 `nix/lib/service-image.nix` builds the image of a Python service or of tempest

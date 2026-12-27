@@ -177,6 +177,23 @@ permitted` once and keep 1024. In every case the container has to run without
 an OOM kill
 ([open-files limit](../keystone/keystone-crd.md#open-files-limit)).
 
+**Interpreter patch:** every Python image runs a CPython 3.12.16 with
+`nix/lib/patches/cpython-3.12-clear-openssl-error-queue.patch`, which `flake.nix`
+applies. OpenSSL keeps one error queue for each thread. When a TLS connection fails
+with a system error, the `ssl` module of 3.12 raises the error and leaves it in the
+queue, and every later read on another TLS connection of the thread raises it again.
+A service that lost its message broker therefore also failed the database queries
+running at that moment, with `Lost connection to MySQL server during query ([Errno
+32] Broken pipe)`. On a kind cluster, the broker of `cinder-volume` was killed six
+times under 40 volume deletes, and eight of the 240 volumes stayed in `deleting`.
+The patch clears the queue. `assert_tls_error_stays_on_its_connection` in
+`tests/lib/oslo_messaging.sh`, which `verify_cinder.sh`, `verify_neutron.sh` and
+`verify_nova.sh` call, breaks one of two TLS connections of a thread and reads from
+the other. Upstream status: backport of python/cpython gh-158313, which `main` and
+the 3.14 branch carry. The 3.12 branch takes security fixes only. The images of
+cinder and nova-compute also carry the unpatched interpreter of nixpkgs, 134 MB,
+which the `ceph` command line client of nixpkgs runs on and no service process does.
+
 ### Error tracking
 
 The nine service images (keystone, horizon, glance, placement, barbican,
