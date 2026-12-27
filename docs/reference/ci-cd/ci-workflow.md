@@ -1378,7 +1378,12 @@ runner; the other legs keep the shared config's `parallel: 4`. Chart-level
 suites live in `tests/e2e/cinder-operator/`, which the `-operator` directory
 probe appends to `tests/e2e/cinder/`. The leg runs on a `self-hosted` runner,
 like every leg, and one diagnostics dump covers it, because it deploys a single
-operator. See [Cinder E2E Test Suites](../testing/cinder-e2e-tests.md).
+operator. Ten CI runs between 24 and 27 December 2026 took 35 to 42 minutes,
+before `tests/e2e/cinder/messaging-tls/` came into the leg. No CI run has measured
+that suite yet. It took 380 seconds on a 16-core workstation. Even if no other
+suite runs beside it, the leg needs about 49 minutes and leaves 19 of its 68 free,
+more than a quarter. Recheck this estimate against a CI run when changing the suite
+list. See [Cinder E2E Test Suites](../testing/cinder-e2e-tests.md).
 
 **The nova leg.** It deploys five sibling operators through
 `hack/ci-deploy-operator.sh` before the nova-operator: keystone, placement,
@@ -2101,22 +2106,23 @@ The images are loaded into kind in one call so shared layers are saved and
 imported once.
 
 The job runs the full chain first and then the registration, order, health,
-certificate, security, isolation and deletion suites. Each runs separately on the shared
-kind node and writes its own JUnit report. The suites fail if stack
-prerequisites are missing. See the
+certificate, security, isolation, deletion and message bus TLS suites. Each runs
+separately on the shared kind node and writes its own JUnit report. The suites
+fail if stack prerequisites are missing. See the
 [suite inventory](../testing/controlplane-e2e-tests.md#test-suite-inventory)
 for what each suite verifies.
 
-The 450-minute job timeout leaves room for setup, serial suites and a stalled
+The 480-minute job timeout leaves room for setup, serial suites and a stalled
 suite to finish its diagnostics and cleanup. The estimate includes 45 minutes
-for setup, 190 for the full-chain ceiling, 75 for the other passing suites and up
-to 110 for one other stalled suite, 420 in total. Two CI runs in December 2026
-spent 28 minutes on setup and 65 on the ten other suites, before the suites
-verified database TLS. With those checks, the ten suites took 63 minutes on a
-16-core workstation and the full chain, which had no Link 7f yet, 17. Recheck
-these estimates against CI runs when changing the suite list or timeouts. The
-suite budget test checks that catch and finally scripts pin their timeouts and
-each suite's ceiling fits within the job timeout.
+for setup, 190 for the full-chain ceiling, 105 for the other passing suites and up
+to 110 for one other stalled suite, 450 in total. Two CI runs in December 2026
+spent 26 minutes on setup, 31 and 35 on the full chain and 77 on the ten suites
+from `keystone-service-foreign-namespace` to `deletion-orchestration`. No CI run
+has measured `messaging-tls` yet. It took 18 minutes on a 16-core workstation,
+where the ten suites took 63. Recheck these estimates against CI runs when
+changing the suite list or timeouts. The suite budget test checks that catch and
+finally scripts pin their timeouts and each suite's ceiling fits within the job
+timeout.
 
 The `e2e-controlplane-junit-report` artifact contains the suite results.
 `rbac-usage-e2e-controlplane` covers the ControlPlane reconciler against live

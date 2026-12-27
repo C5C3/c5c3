@@ -15,8 +15,10 @@
 #
 # The c5c3 job has a second pass of the same kind: the baseline again, then
 # tests/e2e-operator-upgrade/c5c3-helm-upgrade-galera/, which takes a Galera
-# database of three nodes through every phase of database TLS. Both passes took
-# 28 minutes on a 16-core workstation, 19 of them in the second suite.
+# database of three nodes through every phase of database TLS. On a 16-core
+# workstation both passes took 28 minutes, 19 of them in the second suite. The
+# move of a message bus to TLS came into the first suite after that. The suite
+# now takes 10 minutes there, 2 of them for that step.
 name: E2E Operator Upgrade
 
 "on":
