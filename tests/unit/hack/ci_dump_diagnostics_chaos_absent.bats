@@ -47,6 +47,9 @@ write_kubectl_stub() {
   # FluxInstance/FluxReport block is skipped (kept out of the stdout
   # the test asserts against).
   stub_on kubectl 'api-resources *'
+  # The MariaDB sections read them; this cluster runs no mariadb-operator.
+  stub_on kubectl 'get mariadbs.k8s.mariadb.com,*' --rc 1
+  stub_on kubectl 'get deployment mariadb-operator -n mariadb-system' --rc 1
   stub_on kubectl 'describe daemonset -n chaos-mesh chaos-daemon' \
     --out "STUBBED-DESCRIBE-CHAOS-DAEMON"
   for resource in helmrelease pods daemonsets events nodes fluxinstance,fluxreport; do

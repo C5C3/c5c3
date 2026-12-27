@@ -49,6 +49,8 @@ write_stubs() {
   # shellcheck disable=SC2016 # $* expands in the stub
   stub_on kubectl '*' --exec 'echo "[kubectl-stub] unexpected invocation: $*" >&2; exit 64'
   stub_on kubectl 'api-resources *'
+  # The MariaDB section reads them; this cluster has none.
+  stub_on kubectl 'get mariadbs.k8s.mariadb.com,*' --rc 1
   stub_on kubectl 'get pod *' --rc 1 \
     --err 'Error from server (NotFound): pods "openbao-0" not found'
   stub_on kubectl 'get deployment *' --rc 1 \
