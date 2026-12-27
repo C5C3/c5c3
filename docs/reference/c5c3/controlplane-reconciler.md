@@ -1454,6 +1454,23 @@ with `SELECT @@max_connections` on a member. An operator rolled back to the
 release before this field ignores `spec.myCnf` in its drift check, so the
 MariaDB keeps the limit.
 
+**Dead clients.** `ensureMariaDB` ends `spec.args` of every MariaDB it owns with
+`--tcp-keepalive-time=60`, `--tcp-keepalive-interval=10` and
+`--tcp-keepalive-probes=6` (`mariaDBKeepaliveArgs`), whatever the sizing. The
+server then drops a client connection 120 seconds after the last segment it
+received from a client that no longer answers, and rolls back the open
+transaction. With the kernel default it keeps the session, and the metadata
+locks of the transaction, for more than two hours. A `DROP DATABASE` waits for
+those locks, and the mariadb-operator reconciles one `Database` at a time, so
+one such session keeps every new database on that operator from turning ready.
+Other arguments in `spec.args` stay in front of the three. A value of the same
+option among them has no effect, because the server takes the last one. The
+owned re-assert puts the options back with one `Update`, and an adopted MariaDB
+is never written. At the c5c3-operator upgrade every owned MariaDB takes the
+options that way and rolls once. An operator rolled back to the release before
+them ignores `spec.args`, so the MariaDB keeps them. The guide lists
+[what the options bound](../../guides/advanced-configuration.md#dead-database-clients).
+
 **Database move target.** While `services.keystone.adoption.databaseMove` is
 declared, the MariaDB of the Keystone database is the target of the move (the
 `moveTarget` flag of `addDatabase`), and `mariaDBMyCnf` appends

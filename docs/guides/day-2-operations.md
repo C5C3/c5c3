@@ -444,6 +444,31 @@ for Keystone and Horizon, `spec.api.uwsgi` for Cinder and Nova, and
 
 ---
 
+## Operator upgrade: MariaDB keepalive
+
+The c5c3-operator starts every MariaDB it owns with three TCP keepalive options,
+so the server ends the session of a dead client after two minutes and releases
+its locks
+([Dead database clients](./advanced-configuration.md#dead-database-clients)).
+The operator upgrade that brings the options restarts databases:
+
+- An owned MariaDB rolls once: a Galera cluster one member at a time, a single
+  replica with one restart, which interrupts the database of its services.
+- The shared `openstack-db` of `deploy/bases/infrastructure/mariadb.yaml` carries
+  the same options in its manifest and rolls once on the next Flux apply. The
+  one-replica overlays restart it once.
+- A MariaDB a ControlPlane adopts without owning it, and an external server, stay
+  as they are. Add the options to `spec.args` of the MariaDB yourself, or set
+  `tcp_keepalive_time`, `tcp_keepalive_interval` and `tcp_keepalive_probes` in the
+  configuration of the server.
+
+Check an instance with
+`SELECT @@tcp_keepalive_time, @@tcp_keepalive_interval, @@tcp_keepalive_probes`,
+which prints 60, 10 and 6. A downgrade of the c5c3-operator leaves the options in
+place.
+
+---
+
 ## Rotate Fernet keys manually
 
 The keystone-operator ships a `CronJob` on the projected child that rotates the

@@ -281,7 +281,7 @@ The sysctls bound two cases and leave three to other limits:
 | Case | Bound |
 | --- | --- |
 | A read on an idle connection to a dead peer | 120 seconds after the last received segment, plus the time the Job controller needs to react |
-| A statement on a live server behind a network partition | The same 120 seconds after the last received segment: a partition ends the read once it lasts 60 to 120 seconds, depending on when the server last answered. The server finishes the statement and learns of the lost connection only later |
+| A statement on a live server behind a network partition | The same 120 seconds after the last received segment: a partition ends the read once it lasts 60 to 120 seconds, depending on when the server last answered. The server finishes the statement and learns of the lost connection later ([Dead database clients](#dead-database-clients)) |
 | A statement on a live server the pod can reach | None from the sysctls: the server's kernel answers the probes however long the statement runs. `activeDeadlineSeconds` stays the bound where the Job sets one |
 | A wait on a lock held on a live server | `activeDeadlineSeconds`, as before |
 | Data the pod sent that the dead peer never acknowledges | The retransmission limit `net.ipv4.tcp_retries2` (default 15, about 924 seconds). The kernel sends no keepalive probe while data is in flight, and the kubelet does not list `tcp_retries2` as a safe sysctl, so the operators leave it alone |
@@ -299,8 +299,9 @@ transaction once it learns of the lost connection. Its reply to the statement
 goes unacknowledged, so the server's kernel ends the connection at the
 retransmission limit `tcp_retries2`, about 924 seconds after the reply. A
 statement that never reached the server leaves its session idle until the
-server's keepalive ends it, 2 h 11 min 15 s with the kernel defaults. Until then
-the session keeps the transaction's row and metadata locks, the version table's
+server's keepalive ends it: after 120 seconds on a MariaDB with the options of
+[Dead database clients](#dead-database-clients), and after 2 h 11 min 15 s with
+the kernel defaults. Until then the session keeps the transaction's row and metadata locks, the version table's
 row among them when the migration tool updated that row in the same
 transaction.
 
@@ -368,6 +369,35 @@ The
 [`barbican-mariadb-outage`](../reference/testing/chaos-e2e-tests.md#barbican-mariadb-outage)
 chaos suite partitions a probe built from the Barbican db-clean pod from
 MariaDB and checks that its read ends with error 2013 within 180 seconds.
+
+### Dead database clients {#dead-database-clients}
+
+A client that a network partition or a killed node takes away closes its
+connection unheard. Its session on the server stays, and so do the row and
+metadata locks of its open transaction. A `DROP DATABASE` waits for these
+metadata locks, and the mariadb-operator reconciles one `Database` at a time. One
+such session therefore keeps every new database on that mariadb-operator from
+turning ready.
+
+Every MariaDB that a ControlPlane owns, and the shared `openstack-db` of the
+deploy manifests, starts with three options in `spec.args`:
+
+| Option | Value |
+| --- | --- |
+| `--tcp-keepalive-time` | `60` |
+| `--tcp-keepalive-interval` | `10` |
+| `--tcp-keepalive-probes` | `6` |
+
+The server's kernel probes a connection that has been idle for 60 seconds and
+gives up after six unanswered probes 10 seconds apart. The server then ends the
+session, rolls the transaction back and releases its locks, 120 seconds after the
+last segment it received. A client that is alive keeps its session however long it
+stays idle, because its kernel answers the probes.
+
+No operator sets the options on a MariaDB a ControlPlane adopts, or on an
+external server. Add them to `spec.args` of the MariaDB, or set
+`tcp_keepalive_time`, `tcp_keepalive_interval` and `tcp_keepalive_probes` in the
+configuration of the server.
 
 ### Horizon uses a flat settings map {#horizon-settings-are-flat-not-ini}
 
