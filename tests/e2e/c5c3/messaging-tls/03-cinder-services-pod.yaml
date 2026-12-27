@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Polls the service list of the ControlPlane's Cinder through the walk (see
+# cinder_services.py), as the cloud admin of the per-ControlPlane Secret
+# k-orc-clouds-yaml. The test replaces @CP_NS@.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: cinder-services
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: poll
+    image: ghcr.io/c5c3/cinder:2026.1
+    imagePullPolicy: IfNotPresent
+    command: ["/var/lib/openstack/bin/python", "-u", "/scripts/cinder_services.py"]
+    args: ["http://cp-cinder.@CP_NS@.svc.cluster.local:8776"]
+    volumeMounts:
+    - {name: scripts, mountPath: /scripts, readOnly: true}
+    - {name: clouds, mountPath: /etc/openstack, readOnly: true}
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+  volumes:
+  - name: scripts
+    configMap: {name: messaging-tls-scripts}
+  - name: clouds
+    secret: {secretName: k-orc-clouds-yaml}

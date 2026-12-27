@@ -1,0 +1,88 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# ControlPlane fixture for the messaging-tls E2E test.
+#
+# Keystone and Cinder on a managed bus of three nodes. tls.mode disabled makes
+# the operator create that bus the way versions before the bus TLS work did:
+# clear text on every listener and between the nodes. The suite removes the tls
+# block and follows the bus from there.
+#
+# The three nodes share the one kind node, so sizing.messaging turns the
+# anti-affinity off and requests 100m CPU per node instead of the 815m of the
+# Minimal profile. The memory limit stays at 1Gi: RabbitMQ blocks publishers at
+# a share of the limit, and a node of a cluster with quorum queues reaches it
+# with 512Mi.
+#
+# Cinder has one NFS volume backend on the kind NFS export (WITH_NFS=true) and
+# no backup backend, which gives the suite a scheduler and a volume service that
+# hold connections to the bus. A scheduler that starts waits up to
+# scheduler_driver_init_wait_time for a volume service to report, and writes its
+# first own report after that. With the default of 60 seconds the service list
+# shows it as down for a moment after every start, on any bus. 20 seconds keep
+# that moment out of the polls of the suite.
+#
+# The CR carries no metadata.namespace: chainsaw runs the suite in an ephemeral
+# namespace, because the webhook admits one ControlPlane per namespace. The test
+# replaces @CP_NS@ with that namespace, whose vhost order the assignment admits.
+apiVersion: c5c3.io/v1alpha1
+kind: ControlPlane
+metadata:
+  name: cp
+spec:
+  openStackRelease: "2026.1"
+  region: RegionOne
+  infrastructure:
+    database:
+      clusterRef:
+        name: openstack-db
+      database: keystone
+      secretRef:
+        name: keystone-db
+    cache:
+      clusterRef:
+        name: openstack-memcached
+      backend: dogpile.cache.pymemcache
+    messaging:
+      clusterRef:
+        name: cp-rabbitmq
+      replicas: 3
+      tls:
+        mode: disabled
+  services:
+    keystone: {}
+    cinder:
+      extraConfig:
+        DEFAULT:
+          scheduler_driver_init_wait_time: "20"
+      backends:
+      - name: nfs1
+        type: NFS
+        nfs:
+          server: nfs-server.openstack.svc.cluster.local
+          path: /volumes
+  sizing:
+    profile: Minimal
+    messaging:
+      antiAffinity: "Off"
+      resources:
+        requests:
+          cpu: 100m
+          memory: 1Gi
+        limits:
+          memory: 1Gi
+  korc:
+    adminCredential:
+      cloudCredentialsRef:
+        cloudName: admin
+        secretName: k-orc-clouds-yaml
+      passwordSecretRef:
+        name: keystone-admin
+        key: password
+      applicationCredential:
+        restricted: true
+        rotation:
+          mode: PasswordDriven
+  namespaceAssignments:
+  - namespace: "@CP_NS@"

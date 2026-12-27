@@ -388,13 +388,11 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Projected and Owned by reconcileInfrastructure for spec.infrastructure.messaging
 // (resolved via the cluster RESTMapper at runtime; no Go scheme registration
 // required). The watch is registered only when the CRD is served.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_infrastructure.go:1299 (ensureRabbitMQ) to update rabbitmqclusters.
 // +kubebuilder:rbac:groups=rabbitmq.com,resources=rabbitmqclusters,verbs=get;list;watch;create;update;delete
 // The disruption budget of a managed bus of several brokers, which
 // ensureRabbitMQBudget creates, updates and deletes beside the
 // RabbitmqCluster, and the Owns leg that restores a deleted or edited one.
-// Every bus of the e2e suites runs one broker, so no suite writes one.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/infra_availability.go:265 (ensureRabbitMQBudget) to create poddisruptionbudgets.
+// The messaging-tls suite creates one with its bus of three brokers.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/infra_availability.go:288 (ensureRabbitMQBudget) to update poddisruptionbudgets.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/infra_availability.go:276 (ensureRabbitMQBudget) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;delete

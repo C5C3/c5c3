@@ -172,6 +172,10 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/multi-controlplane/**"
   assert_contains "the filter lists the deletion-orchestration suite" \
     "$block" "tests/e2e/c5c3/deletion-orchestration/**"
+  assert_contains "the filter lists the message bus TLS suite" \
+    "$block" "tests/e2e/c5c3/messaging-tls/**"
+  assert_contains "the filter lists the bus probe the suite calls" \
+    "$block" "tests/e2e/c5c3/probe-bus-tls.sh"
   assert_contains "the filter lists the Job log script its suites share" \
     "$block" "tests/e2e/c5c3/completed-job-log.sh"
   assert_contains "the filter lists the GlitchTip Link 7f applies" \
@@ -233,7 +237,7 @@ run_resolve() {
     "$block" "images/keystone-federation-proxy/**"
 }
 
-@test "the job schedules all eleven chainsaw suites" {
+@test "the job schedules all twelve chainsaw suites" {
   local block
   block=$(job_block e2e-controlplane)
 
@@ -281,14 +285,18 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/deletion-orchestration/"
   assert_contains "the deletion-orchestration suite reports under its own name" \
     "$block" "chainsaw-report-deletion-orchestration"
+  assert_contains "the job runs the message bus TLS suite" \
+    "$block" "tests/e2e/c5c3/messaging-tls/"
+  assert_contains "the message bus TLS suite reports under its own name" \
+    "$block" "chainsaw-report-messaging-tls"
 
   # The `--` keeps grep from reading the pattern as flags. Matching the quoted
   # env form keeps the job's own prose comment about the unquoted
   # E2E_REQUIRE_CONTROLPLANE_STACK=true out of the count.
-  assert_eq "the job runs exactly ten named reports" \
-    "10" "$(grep -c -- '--report-name' <<<"$block")"
-  assert_eq "all eleven suites harden the presence guard" \
-    "11" "$(grep -c 'E2E_REQUIRE_CONTROLPLANE_STACK: "true"' <<<"$block")"
+  assert_eq "the job runs exactly eleven named reports" \
+    "11" "$(grep -c -- '--report-name' <<<"$block")"
+  assert_eq "all twelve suites harden the presence guard" \
+    "12" "$(grep -c 'E2E_REQUIRE_CONTROLPLANE_STACK: "true"' <<<"$block")"
 }
 
 @test "the job loads every service image at both ends of the full chain's release hop" {

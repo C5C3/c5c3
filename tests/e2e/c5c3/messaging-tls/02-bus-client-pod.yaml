@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A consumer of the vhost order. The test replaces @NAME@ and @ARGS@: bus-client
+# runs `publish` through the walk, and bus-reader runs `read <n>` after it (see
+# bus_client.py). Both mount the delivered Secret, whose ca.crt is there once the
+# bus serves TLS. The Cinder image ships the AMQP library and is on the node for
+# the services of the ControlPlane.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "@NAME@"
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  containers:
+  - name: client
+    image: ghcr.io/c5c3/cinder:2026.1
+    imagePullPolicy: IfNotPresent
+    command: ["/var/lib/openstack/bin/python", "-u", "/scripts/bus_client.py"]
+    args: [@ARGS@]
+    volumeMounts:
+    - {name: scripts, mountPath: /scripts, readOnly: true}
+    - {name: bus, mountPath: /etc/bus, readOnly: true}
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+  volumes:
+  - name: scripts
+    configMap: {name: messaging-tls-scripts}
+  - name: bus
+    secret: {secretName: walk-credentials}

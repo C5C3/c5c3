@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 ---
 # The ControlPlane suites on one kind cluster: the infrastructure for the
-# ControlPlane path, K-ORC, the ten operators, then the eleven suites under
+# ControlPlane path, K-ORC, the ten operators, then the twelve suites under
 # tests/e2e/c5c3/ one chainsaw invocation after the other, the full chain
 # first. The images of both releases are loaded for the full chain's release
-# upgrade. The 450-minute wall and the suite budgets are explained in the
+# upgrade. The 540-minute wall and the suite budgets are explained in the
 # e2e-controlplane section of docs/reference/ci-cd/ci-workflow.md, and
 # tests/unit/ci/e2e_controlplane_suite_budget.bats holds every suite's
 # ceiling under it.
@@ -49,7 +49,7 @@ jobs:
     runs-on: self-hosted
     # Allow for setup, serial suites and a stalled suite's catch and cleanup.
     # See the e2e-controlplane section of docs/reference/ci-cd/ci-workflow.md.
-    timeout-minutes: 450
+    timeout-minutes: 540
     continue-on-error: false
     # Match the kind devstack footprint for the node budget check.
     env:
@@ -309,6 +309,14 @@ jobs:
           chainsaw test --config tests/e2e/chainsaw-config.yaml \
             --report-name chainsaw-report-deletion-orchestration \
             tests/e2e/c5c3/deletion-orchestration/
+        env:
+          E2E_REQUIRE_CONTROLPLANE_STACK: "true"
+      - name: Run message bus TLS E2E test
+        run: |
+          mkdir -p _output/reports
+          chainsaw test --config tests/e2e/chainsaw-config.yaml \
+            --report-name chainsaw-report-messaging-tls \
+            tests/e2e/c5c3/messaging-tls/
         env:
           E2E_REQUIRE_CONTROLPLANE_STACK: "true"
       - name: Collect the sizing measurement

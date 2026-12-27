@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A vhost order in the namespace of the ControlPlane, with the default rotation.
+# Its consumer is the pod bus-client. The operator cannot tell whether that pod
+# uses TLS, which is what the phase WaitingForOrderRelease waits for.
+apiVersion: c5c3.io/v1alpha1
+kind: RabbitMQVhost
+metadata:
+  name: walk
+spec:
+  controlPlaneRef:
+    name: cp
