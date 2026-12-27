@@ -79,6 +79,10 @@ const (
 // mirror target is fed from, so no target can be served before it exists.
 const reasonWaitingForComputeConfig = "WaitingForComputeConfig"
 
+// reasonNovaNotManaged is the reason of a NovaReady that is True because
+// spec.services.nova is unset. It says nothing about the compute contract.
+const reasonNovaNotManaged = "NovaNotManaged"
+
 // novaName returns the name of the Nova CR the reconciler projects for the given
 // ControlPlane (see novaNameSuffix).
 func novaName(cp *c5c3v1alpha1.ControlPlane) string {
@@ -406,7 +410,7 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 			Type:               conditionTypeNovaReady,
 			Status:             metav1.ConditionTrue,
 			ObservedGeneration: cp.Generation,
-			Reason:             "NovaNotManaged",
+			Reason:             reasonNovaNotManaged,
 			Message:            message,
 		})
 		return ctrl.Result{}, nil
@@ -750,6 +754,14 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// graceful-termination timings, the rollout strategy and affinity: the
 	// child-side defaults stay authoritative, and tuning them stays a
 	// standalone-CR concern.
+
+	// messagingTLSGate counts from the transition of NovaReady to True. A child that is
+	// still Ready from before the service was dropped would keep the transition of the
+	// not-managed True, so that condition goes before ProjectChild sets the new one.
+	if ready := conditions.GetCondition(cp.Status.Conditions, conditionTypeNovaReady); ready != nil &&
+		ready.Reason == reasonNovaNotManaged {
+		meta.RemoveStatusCondition(&cp.Status.Conditions, conditionTypeNovaReady)
+	}
 
 	res, err := commonreconcile.ProjectChild(ctx, r.Client, r.Scheme, cp,
 		serviceChildProjection(cp, conditionTypeNovaReady, nv, crossNamespace,

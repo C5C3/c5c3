@@ -12,6 +12,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	esov1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	esgenv1alpha1 "github.com/external-secrets/external-secrets/apis/generators/v1alpha1"
@@ -2070,6 +2071,40 @@ func TestReconcileNova_MirrorsChildReady(t *testing.T) {
 	cond = novaCondition(t, cp)
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(cond.Reason).To(Equal("NovaReady"))
+}
+
+// TestReconcileNova_DeclaringAgainRestartsTheReadyTransition covers a Nova whose child
+// stays Ready while the service is out of the spec. messagingTLSGate counts from the
+// transition of NovaReady, so the first pass that delivers the compute contract again has
+// to date it anew, and the passes after it have to leave it alone.
+func TestReconcileNova_DeclaringAgainRestartsTheReadyTransition(t *testing.T) {
+	g := NewGomegaWithT(t)
+	cp := novaControlPlane()
+	cp.Spec.Services.Nova.DatabaseCredentialsMode = commonv1.CredentialsModeStatic
+	declared := cp.Spec.Services.Nova
+	r := newNovaTestReconciler(t, cp)
+	hourAgo := metav1.NewTime(time.Now().Add(-time.Hour))
+	pass := func(reason string) *metav1.Condition {
+		t.Helper()
+		_, err := r.reconcileNova(t.Context(), cp)
+		g.Expect(err).NotTo(HaveOccurred())
+		cond := novaCondition(t, cp)
+		g.Expect(cond.Reason).To(Equal(reason))
+		return cond
+	}
+	pass("WaitingForNova")
+	convergeNovaChild(t, r, cp, getProjectedNova(t, r.Client, cp).Generation)
+	pass("NovaReady")
+	cp.Spec.Services.Nova = nil
+	pass("NovaNotManaged").LastTransitionTime = hourAgo
+
+	cp.Spec.Services.Nova = declared
+	cond := pass("NovaReady")
+	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	g.Expect(cond.LastTransitionTime.Time).To(BeTemporally(">", hourAgo.Time))
+
+	cond.LastTransitionTime = hourAgo
+	g.Expect(pass("NovaReady").LastTransitionTime).To(Equal(hourAgo))
 }
 
 // TestReconcileNova_ReadyFoldsInTheRegistration proves NovaReady is the

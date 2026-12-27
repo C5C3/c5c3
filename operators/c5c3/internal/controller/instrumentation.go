@@ -17,11 +17,12 @@ import (
 //
 // Every value MUST be a member of subConditionTypes, of the KeystoneService
 // CR's keystoneServiceSubConditionTypes or of the KeystoneUser CR's
-// keystoneUserSubConditionTypes, DatabaseTLSReady alone excepted; the drift-guard
-// test TestSubReconcilerConditionTypesCoversAllNames asserts this invariant. If a
-// sub_reconciler name reaches the instrumenter without a key here, the helper
-// falls back to instrumentation.ConditionTypeUnknown ("UNKNOWN") rather than
-// an empty label so the drift surfaces in alerts.
+// keystoneUserSubConditionTypes, DatabaseTLSReady and MessagingTLSReady alone
+// excepted; the drift-guard test TestSubReconcilerConditionTypesCoversAllNames
+// asserts this invariant. If a sub_reconciler name reaches the instrumenter
+// without a key here, the helper falls back to
+// instrumentation.ConditionTypeUnknown ("UNKNOWN") rather than an empty label so
+// the drift surfaces in alerts.
 var subReconcilerConditionTypes = map[string]string{
 	"Sizing":     conditionTypeSizingReady,
 	"Namespaces": conditionTypeNamespacesReady,
@@ -55,9 +56,10 @@ var subReconcilerConditionTypes = map[string]string{
 	// The move of an adopted Keystone's database
 	// (services.keystone.adoption.databaseMove).
 	"DatabaseMove": conditionTypeDatabaseMoveReady,
-	// The TLS state of the databases, the one condition of the ControlPlane that
-	// Ready does not aggregate.
-	"DatabaseTLS": conditionTypeDatabaseTLSReady,
+	// The TLS state of the databases and of the message bus, the two conditions of
+	// the ControlPlane that Ready does not aggregate.
+	"DatabaseTLS":  conditionTypeDatabaseTLSReady,
+	"MessagingTLS": conditionTypeMessagingTLSReady,
 	// The KeystoneService controller's two block legs. The names carry the CR
 	// kind as a prefix because "Catalog" and "ServiceAccounts" already label the
 	// ControlPlane's own legs (the identity row and the registration
