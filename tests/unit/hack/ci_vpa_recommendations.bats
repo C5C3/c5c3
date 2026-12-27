@@ -646,7 +646,7 @@ step_index() {
   for job in e2e-controlplane e2e-controlplane-sso tempest; do
     case "$job" in
       e2e-controlplane)
-        last="Run deletion-orchestration E2E test"
+        last="Run message bus TLS E2E test"
         artifact="sizing-e2e-controlplane" ;;
       e2e-controlplane-sso)
         last="Run federated ControlPlane E2E test"

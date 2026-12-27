@@ -1,0 +1,509 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Chainsaw E2E test for the move of an existing message bus to TLS
+# (status.messagingTLS). Its ControlPlane has a Keystone, a Cinder and a managed
+# bus of three nodes that was created in clear text, with tls.mode disabled. A
+# RabbitMQVhost order gives the pod bus-client a vhost: it holds one connection to
+# the clear-text port and publishes one message a second. The pod cinder-services
+# polls the service list of the Cinder. The suite then removes the tls block and
+# follows the phases:
+#
+#   1. DISABLED      the bus carries no certificate, the order delivers port 5672,
+#                    and Cinder connects in clear text.
+#   2. SERVICES      without the block the operator makes the Messaging Topology
+#                    Operator trust the CA, gives the bus a certificate one node at
+#                    a time and moves Cinder to port 5671.
+#   3. ORDER RELEASE the bus stays in WaitingForOrderRelease until
+#                    messagingClearText is Refuse. Up to here the client has not
+#                    lost a message.
+#   4. ENFORCEMENT   the clear-text ports close one node at a time. Until this
+#                    began, every poll saw cinder-scheduler and cinder-volume up.
+#   5. RESTART       the bus stays in WaitingForRestartRelease until the
+#      RELEASE       annotation c5c3.io/allow-messaging-restart is on the
+#                    ControlPlane.
+#   6. JOINT RESTART all three nodes go and come back with TLS between them. The
+#                    suite prints how long the bus was gone. The phase ends at
+#                    Enforced, three nodes run, and every message the client got a
+#                    confirmation for is read from the quorum queue.
+#   7. WAY BACK      tls.mode disabled opens the clear-text ports again.
+#
+# ../messaging/ covers a bus that starts with TLS, and the envtest walk in
+# operators/c5c3/internal/controller covers the conditions of every phase. This
+# suite covers what only live brokers show: that neither consumer loses the bus
+# while the nodes change, and that the nodes form a cluster again.
+#
+# ── Its own ControlPlane, and the two seeds it needs ─────────────────────────
+# Like certificate-authority, the suite brings up its plane in chainsaw's
+# ephemeral namespace, because the webhook admits one ControlPlane per namespace.
+# It seeds the per-CR admin password and the database-engine roles with the
+# scripts deploy-infra runs.
+#
+# ── Presence guard ───────────────────────────────────────────────────────────
+# Mirrors the sibling c5c3 suites. The e2e-operator c5c3 matrix leg runs this
+# whole directory on a cluster carrying the stack's CRDs but none of its
+# operators, so the guard prints a SKIP line and exits 0 there.
+# E2E_REQUIRE_CONTROLPLANE_STACK=true flips the guard from SKIP to a hard
+# failure on the e2e-controlplane job, which IS meant to carry the stack.
+---
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: c5c3-messaging-tls
+spec:
+  # A bring-up with Cinder and a three-node bus, four changes of the bus, and a
+  # bounded teardown: exec + catch + finally + cleanup = 80m, the number
+  # .github/workflows/ci-e2e-controlplane.yaml budgets against.
+  timeouts:
+    assert: 5m
+    exec: 60m
+    cleanup: 10m
+  steps:
+  - try:
+    - script:
+        timeout: 60m
+        # Chainsaw defaults to `sh`, which rejects `set -o pipefail`.
+        shell: bash
+        content: |
+          set -euo pipefail
+
+          CP_NS="${NAMESPACE}"
+          CP_NAME="cp"
+          BUS=cp-rabbitmq
+          CINDER_CR=cp-cinder
+          ORDER=walk
+          CREDS_SECRET="${ORDER}-credentials"
+          NODES="${BUS}-server-0 ${BUS}-server-1 ${BUS}-server-2"
+
+          REQUIRE_STACK="${E2E_REQUIRE_CONTROLPLANE_STACK:-false}"
+          skip_or_fail() { # <reason...>
+            if [ "${REQUIRE_STACK}" = "true" ]; then
+              echo "ERROR: $*"
+              echo "       E2E_REQUIRE_CONTROLPLANE_STACK=true — the ControlPlane"
+              echo "       stack is required on this job, so this is a hard failure."
+              exit 1
+            fi
+            echo "SKIP: $*"
+            exit 0
+          }
+
+          # ── Presence guard ────────────────────────────────────────────────
+          missing=""
+          for crd in \
+            controlplanes.c5c3.io \
+            rabbitmqvhosts.c5c3.io \
+            keystones.keystone.openstack.c5c3.io \
+            cinders.cinder.openstack.c5c3.io \
+            cinderbackends.cinder.openstack.c5c3.io \
+            mariadbs.k8s.mariadb.com \
+            memcacheds.memcached.c5c3.io \
+            rabbitmqclusters.rabbitmq.com \
+            vhosts.rabbitmq.com \
+            users.rabbitmq.com \
+            permissions.rabbitmq.com \
+            applicationcredentials.openstack.k-orc.cloud \
+            users.openstack.k-orc.cloud \
+            projects.openstack.k-orc.cloud \
+            roles.openstack.k-orc.cloud \
+            roleassignments.openstack.k-orc.cloud \
+            services.openstack.k-orc.cloud \
+            endpoints.openstack.k-orc.cloud \
+            domains.openstack.k-orc.cloud \
+            regions.openstack.k-orc.cloud \
+            externalsecrets.external-secrets.io \
+            pushsecrets.external-secrets.io \
+            secretstores.external-secrets.io \
+            certificates.cert-manager.io \
+            issuers.cert-manager.io; do
+            if ! kubectl get crd "$crd" >/dev/null 2>&1; then
+              missing="${missing} ${crd}"
+            fi
+          done
+          if [ -n "${missing}" ]; then
+            skip_or_fail "required CRDs not present:${missing}"
+          fi
+          if ! kubectl get clustersecretstore openbao-cluster-store >/dev/null 2>&1; then
+            skip_or_fail "openbao-cluster-store ClusterSecretStore not present."
+          fi
+          if ! kubectl get pod openbao-0 -n shared-services >/dev/null 2>&1; then
+            skip_or_fail "shared-services/openbao-0 not present."
+          fi
+          if ! kubectl get deployment nfs-server -n openstack >/dev/null 2>&1; then
+            skip_or_fail "the NFS export openstack/nfs-server is not present (WITH_NFS=true)."
+          fi
+          # The CRDs alone do not prove the stack: the e2e-operator (c5c3) leg
+          # installs them without the sibling operators. The probe captures via
+          # command substitution and retries, so a transient apiserver error is
+          # not read as "no pods".
+          operator_running() { # <app.kubernetes.io/name label value>
+            local pods
+            for _ in 1 2 3 4 5; do
+              if pods="$(kubectl get pods -A -l "app.kubernetes.io/name=$1" --no-headers 2>/dev/null)" \
+                && [ -n "${pods}" ]; then
+                return 0
+              fi
+              sleep 2
+            done
+            return 1
+          }
+          for operator in keystone-operator cinder-operator c5c3-operator messaging-topology-operator; do
+            if ! operator_running "${operator}"; then
+              skip_or_fail "no ${operator} is running; the cluster carries the stack's CRDs only."
+            fi
+          done
+          echo "OK: prerequisites present — running the messaging-tls suite."
+
+          # The two bootstrap scripts read the root token from their
+          # environment.
+          export BAO_TOKEN
+          BAO_TOKEN="$(kubectl get secret openbao-init-keys -n shared-services \
+            -o jsonpath='{.data.init-output}' | base64 -d | jq -r '.root_token')"
+          if [ -z "${BAO_TOKEN}" ] || [ "${BAO_TOKEN}" = "null" ]; then
+            skip_or_fail "could not extract the OpenBao root token."
+          fi
+
+          # ── Helpers ───────────────────────────────────────────────────────
+          assert_eq() { # <description> <expected> <actual>
+            if [ "$2" != "$3" ]; then
+              echo "FAIL: $1: expected '$2', got '$3'"
+              exit 1
+            fi
+            echo "OK: $1 ('$3')"
+          }
+          # One jsonpath read of an object; an absent field or object reads empty.
+          jsonpath_of() { # <resource> <name> <jsonpath>
+            kubectl get "$1" "$2" -n "${CP_NS}" -o "jsonpath=$3" 2>/dev/null || true
+          }
+          # Explicit polls rather than `kubectl wait`, so a condition or an
+          # object that is briefly absent retries instead of erroring out, and
+          # the failure names the last observed status.
+          wait_condition() { # <resource> <name> <conditionType> <timeoutSeconds>
+            local res="$1" name="$2" ctype="$3" timeout="$4" deadline status
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              status="$(jsonpath_of "${res}" "${name}" "{.status.conditions[?(@.type=='${ctype}')].status}")"
+              if [ "${status}" = "True" ]; then
+                echo "OK: ${res}/${name} ${ctype}=True"
+                return 0
+              fi
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${res}/${name} ${ctype} not True within ${timeout}s (last: '${status:-<none>}')"
+                jsonpath_of "${res}" "${name}" '{range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}){"\n"}{end}'
+                exit 1
+              fi
+              sleep 5
+            done
+          }
+          wait_cp_condition() { # <conditionType> <timeoutSeconds>
+            wait_condition controlplane "${CP_NAME}" "$1" "$2"
+          }
+          # wait_until <description> <timeoutSeconds> <command...> polls the
+          # command until it succeeds, and prints its last output when it never
+          # does.
+          wait_until() {
+            local what="$1" timeout="$2" deadline out
+            shift 2
+            deadline=$(( $(date +%s) + timeout ))
+            until out="$("$@" 2>&1)"; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: ${what}: not within ${timeout}s. Last output:"
+                printf '%s\n' "${out}"
+                exit 1
+              fi
+              sleep 3
+            done
+            echo "OK: ${what}"
+          }
+          phase() {
+            jsonpath_of controlplane "${CP_NAME}" '{.status.messagingTLS.phase}'
+          }
+          # wait_phase prints every phase the bus passes on the way, with the
+          # seconds since the walk began.
+          WALK_BEGAN="$(date +%s)"
+          wait_phase() { # <phase> <timeoutSeconds>
+            local want="$1" timeout="$2" deadline now="" last=""
+            deadline=$(( $(date +%s) + timeout ))
+            while true; do
+              now="$(phase)"
+              if [ -n "${now}" ] && [ "${now}" != "${last}" ]; then
+                echo "PHASE: +$(( $(date +%s) - WALK_BEGAN ))s ${now}"
+                last="${now}"
+              fi
+              [ "${now}" != "${want}" ] || return 0
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "FAIL: the bus did not reach ${want} within ${timeout}s"
+                jsonpath_of controlplane "${CP_NAME}" '{.status.conditions[?(@.type=="MessagingTLSReady")].message}'
+                exit 1
+              fi
+              sleep 3
+            done
+          }
+          # phase_holds fails when the bus leaves the phase on its own. The step
+          # looks at the bus again after a minute, so 75 seconds cover one look.
+          phase_holds() { # <phase> <what ends it>
+            local end
+            end=$(( $(date +%s) + 75 ))
+            while [ "$(date +%s)" -lt "${end}" ]; do
+              if [ "$(phase)" != "$1" ]; then
+                echo "FAIL: the bus left $1 for $(phase) without $2"
+                exit 1
+              fi
+              sleep 5
+            done
+            echo "OK: the bus stays in $1 without $2"
+          }
+          broker_ctl() { # <pod> <rabbitmqctl arguments...>
+            local pod="$1"
+            shift
+            kubectl exec -n "${CP_NS}" "${pod}" -c rabbitmq -- rabbitmqctl "$@"
+          }
+          proto_dist() { # <pod>
+            broker_ctl "$1" eval 'init:get_argument(proto_dist).'
+          }
+          three_nodes_run() {
+            [ "$(broker_ctl "${BUS}-server-0" cluster_status --formatter json | jq '.running_nodes | length')" = "3" ]
+          }
+          secret_value() { # <name> <key>
+            jsonpath_of secret "$1" "{.data.$2}" | base64 -d
+          }
+          # ports_of prints the ports a user of the broker is connected to, one
+          # line per port with its TLS state.
+          ports_of() { # <user>
+            broker_ctl "${BUS}-server-0" --silent --no-table-headers list_connections user port ssl \
+              | awk -v user="$1" '$1 == user { print $2, $3 }' | sort -u
+          }
+          connected_on() { # <user> <port> <true|false>
+            local got
+            got="$(ports_of "$1")"
+            echo "$1 is connected on: ${got:-nothing}"
+            [ "${got}" = "$2 $3" ]
+          }
+          order_delivers() { # <port> <tls_port>, as one argument
+            local got
+            got="$(secret_value "${CREDS_SECRET}" port) $(secret_value "${CREDS_SECRET}" tls_port)"
+            echo "the order delivers the ports: ${got}"
+            [ "${got}" = "$1" ]
+          }
+          # The last counters of the client, empty before its first message.
+          client_counters() {
+            kubectl logs bus-client -n "${CP_NS}" --tail=200 | grep '^confirmed ' | tail -1
+          }
+          client_confirmed() { # <at least>
+            local counters
+            counters="$(client_counters)" || return 1
+            echo "${counters}"
+            [ "$(awk '{ print $2 }' <<<"${counters}")" -ge "$1" ]
+          }
+          services_up() {
+            local last
+            last="$(kubectl logs cinder-services -n "${CP_NS}" --tail=1)"
+            echo "${last}"
+            [ "${last#* }" = "cinder-scheduler=up cinder-volume=up" ]
+          }
+
+          # ── Bring-up ──────────────────────────────────────────────────────
+          # Seed this ControlPlane's own OpenBao admin-password path before the
+          # CR exists, because K-ORC cannot bootstrap without it.
+          KORC_CONTROLPLANES="${CP_NS}/${CP_NAME}" \
+            ../../../../deploy/bases/shared-openbao/bootstrap/write-bootstrap-secrets.sh
+          sed -e "s|@CP_NS@|${CP_NS}|g" 00-controlplane-cr.yaml | kubectl apply -n "${CP_NS}" -f -
+          # The bus is part of the infrastructure gate, and three nodes start one
+          # after the other.
+          wait_cp_condition InfrastructureReady 900
+          kubectl wait mariadb/openstack-db -n "${CP_NS}" --for=condition=Ready --timeout=120s
+          ../../../../deploy/bases/shared-openbao/bootstrap/setup-database-tenant.sh "${CP_NS}" "${CP_NAME}"
+          unset BAO_TOKEN
+          echo "OK: the database-engine roles are onboarded."
+          wait_cp_condition KeystoneReady 600
+          wait_cp_condition CinderReady 900
+          wait_cp_condition Ready 300
+
+          # ── 1. A bus in clear text ────────────────────────────────────────
+          assert_eq "status.messagingTLS records a bus without TLS" "${BUS} Disabled" \
+            "$(jsonpath_of controlplane "${CP_NAME}" '{.status.messagingTLS.name} {.status.messagingTLS.phase}')"
+          assert_eq "the RabbitmqCluster has three nodes and no certificate" "3 " \
+            "$(jsonpath_of rabbitmqcluster "${BUS}" '{.spec.replicas} {.spec.tls.secretName}')"
+          assert_eq "Cinder resolved a clear-text bus" "false" \
+            "$(jsonpath_of cinder "${CINDER_CR}" '{.status.messagingTLS.enabled}')"
+          BUS_USER="$(secret_value "$(jsonpath_of rabbitmqcluster "${BUS}" '{.status.defaultUser.secretReference.name}')" username)"
+          wait_until "Cinder is connected on the clear-text port alone" 60 connected_on "${BUS_USER}" 5672 false
+
+          kubectl apply -n "${CP_NS}" -f 01-rabbitmqvhost.yaml
+          wait_condition rabbitmqvhost "${ORDER}" Ready 300
+          assert_eq "the order delivers the clear-text port" "5672" "$(secret_value "${CREDS_SECRET}" port)"
+          kubectl create configmap messaging-tls-scripts -n "${CP_NS}" \
+            --from-file=bus_client.py --from-file=cinder_services.py
+          bus_pod() { # <name> <arguments of bus_client.py as a YAML flow list>
+            sed -e "s|@NAME@|$1|" -e "s|@ARGS@|$2|" 02-bus-client-pod.yaml | kubectl apply -n "${CP_NS}" -f -
+          }
+          bus_pod bus-client '"publish"'
+          sed -e "s|@CP_NS@|${CP_NS}|g" 03-cinder-services-pod.yaml | kubectl apply -n "${CP_NS}" -f -
+          wait_until "the client publishes" 120 client_confirmed 10
+          ORDER_USER="$(secret_value "${CREDS_SECRET}" username)"
+          wait_until "the client is connected on the clear-text port" 60 connected_on "${ORDER_USER}" 5672 false
+          wait_until "Cinder reports both services up" 120 services_up
+          SERVICES_FROM="$(date +%s)"
+
+          # ── 2. Trust, certificate, services ───────────────────────────────
+          WALK_BEGAN="$(date +%s)"
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type json \
+            -p '[{"op":"remove","path":"/spec/infrastructure/messaging/tls"}]'
+          wait_phase WaitingForOrderRelease 1500
+
+          # ── 3. The orders hold the bus ────────────────────────────────────
+          assert_eq "Cinder resolved a bus with TLS" "true true" \
+            "$(jsonpath_of cinder "${CINDER_CR}" '{.status.messagingTLS.enabled} {.status.messagingTLS.verifyHostname}')"
+          wait_until "Cinder is connected with TLS alone" 60 connected_on "${BUS_USER}" 5671 true
+          wait_until "the client is still connected on the clear-text port" 60 connected_on "${ORDER_USER}" 5672 false
+          wait_until "the order delivers both addresses" 60 order_delivers "5672 5671"
+          wait_cp_condition Ready 60
+          phase_holds WaitingForOrderRelease "messagingClearText: Refuse"
+          COUNTERS="$(client_counters)"
+          CONFIRMED="$(awk '{ print $2 }' <<<"${COUNTERS}")"
+          kubectl logs bus-client -n "${CP_NS}" | grep -v '^confirmed ' || true
+          assert_eq "the client has lost no message (${COUNTERS})" "0" "$(awk '{ print $4 }' <<<"${COUNTERS}")"
+          kubectl delete pod bus-client -n "${CP_NS}" --wait=true
+
+          # ── 4. Clear text ends ────────────────────────────────────────────
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \
+            -p '{"spec":{"infrastructure":{"messagingClearText":"Refuse"}}}'
+          wait_phase EnforcementRollout 180
+          ENFORCED_FROM="$(kubectl get controlplane "${CP_NAME}" -n "${CP_NS}" -o json \
+            | jq '.status.messagingTLS.since | fromdateiso8601')"
+          SERVICES_LOG="$(kubectl logs cinder-services -n "${CP_NS}" \
+            | awk -v from="${SERVICES_FROM}" -v until="${ENFORCED_FROM}" '$1 >= from && $1 <= until')"
+          echo "Cinder answered $(grep -c 'cinder-scheduler=' <<<"${SERVICES_LOG}") polls" \
+            "and left $(grep -c 'no answer:' <<<"${SERVICES_LOG}" || true) without an answer."
+          NOT_UP="$(grep -v -e ' cinder-scheduler=up cinder-volume=up$' -e ' no answer: ' <<<"${SERVICES_LOG}" || true)"
+          assert_eq "every poll before EnforcementRollout saw both services up" "" "${NOT_UP}"
+          wait_phase WaitingForRestartRelease 900
+          ../probe-bus-tls.sh "${CP_NS}" "${BUS}" refused
+          wait_until "the order delivers the TLS port alone" 180 order_delivers "5671 5671"
+
+          # ── 5. The annotation ─────────────────────────────────────────────
+          for node in ${NODES}; do
+            assert_eq "${node} speaks clear text with its peers" 'error' "$(proto_dist "${node}")"
+          done
+          phase_holds WaitingForRestartRelease "the annotation"
+
+          # ── 6. The joint restart ──────────────────────────────────────────
+          kubectl annotate controlplane "${CP_NAME}" -n "${CP_NS}" c5c3.io/allow-messaging-restart=true
+          ready_nodes() {
+            kubectl get pods -n "${CP_NS}" -l "app.kubernetes.io/name=${BUS}" -o json | jq '
+              [.items[] | select(any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length'
+          }
+          RESTART_DEADLINE=$(( $(date +%s) + 600 ))
+          GONE_AT="" BACK_AT=""
+          while true; do
+            READY="$(ready_nodes)" NOW="$(date +%s)"
+            [ -n "${GONE_AT}" ] || [ "${READY}" != "0" ] || GONE_AT="${NOW}"
+            [ -z "${GONE_AT}" ] || [ -n "${BACK_AT}" ] || [ "${READY}" = "0" ] || BACK_AT="${NOW}"
+            if [ -n "${BACK_AT}" ] && [ "${READY}" = "3" ]; then
+              break
+            fi
+            if [ "${NOW}" -ge "${RESTART_DEADLINE}" ]; then
+              echo "FAIL: the nodes did not restart together within 600s (${READY} ready)"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "JOINT-RESTART: no node was ready for $(( BACK_AT - GONE_AT ))s, and all three were after $(( NOW - GONE_AT ))s"
+          wait_phase Enforced 600
+          for node in ${NODES}; do
+            assert_eq "${node} speaks TLS with its peers" '{ok,[["inet_tls"]]}' "$(proto_dist "${node}")"
+          done
+          wait_until "three nodes run in the cluster" 60 three_nodes_run
+          wait_condition rabbitmqvhost "${ORDER}" Ready 300
+          bus_pod bus-reader "\"read\", \"${CONFIRMED}\""
+          if ! kubectl wait pod/bus-reader -n "${CP_NS}" --for=jsonpath='{.status.phase}'=Succeeded --timeout=180s; then
+            kubectl logs bus-reader -n "${CP_NS}" 2>&1 || true
+            exit 1
+          fi
+          kubectl logs bus-reader -n "${CP_NS}"
+          wait_until "Cinder reports both services up again" 180 services_up
+
+          # ── 7. The way back ───────────────────────────────────────────────
+          # The annotation is still there, so the operator may take the TLS
+          # between the nodes away again as well.
+          kubectl patch controlplane "${CP_NAME}" -n "${CP_NS}" --type merge \
+            -p '{"spec":{"infrastructure":{"messaging":{"tls":{"mode":"disabled"}}}}}'
+          wait_phase Disabled 900
+          ../probe-bus-tls.sh "${CP_NS}" "${BUS}" accepted
+          echo "OK: the bus moved to TLS, and back to a bus that accepts clear text."
+    catch:
+    - script:
+        # Pinned, because chainsaw applies the test's exec budget to every
+        # script operation, and an unpinned dump against a wedged apiserver
+        # would inherit 60m.
+        timeout: 5m
+        shell: bash
+        content: |
+          echo "=== ControlPlane ==="
+          kubectl get controlplane cp -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== RabbitmqCluster and its StatefulSet ==="
+          kubectl get rabbitmqcluster cp-rabbitmq -n "${NAMESPACE}" -o yaml 2>&1 || true
+          kubectl get statefulset cp-rabbitmq-server -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Order and its children ==="
+          kubectl get rabbitmqvhost walk -n "${NAMESPACE}" -o yaml 2>&1 || true
+          kubectl get vhosts.rabbitmq.com,users.rabbitmq.com,permissions.rabbitmq.com -n "${NAMESPACE}" \
+            -o jsonpath='{range .items[*]}{.kind}/{.metadata.name}: {range .status.conditions[*]}{.type}={.status} ({.reason}: {.message}) {end}{"\n"}{end}' 2>&1 || true
+          echo "=== Cinder ==="
+          kubectl get cinder cp-cinder -n "${NAMESPACE}" -o yaml 2>&1 || true
+          echo "=== Pods ==="
+          kubectl get pods,pvc -n "${NAMESPACE}" -o wide 2>&1 || true
+          kubectl describe pods -n "${NAMESPACE}" -l app.kubernetes.io/name=cp-rabbitmq 2>&1 || true
+          for pod in bus-client bus-reader cinder-services cp-rabbitmq-server-0 cp-rabbitmq-server-1 cp-rabbitmq-server-2; do
+            echo "=== ${pod} ==="
+            kubectl logs "${pod}" -n "${NAMESPACE}" --tail=80 2>&1 || true
+          done
+          echo "=== Cinder pods ==="
+          for pod in $(kubectl get pods -n "${NAMESPACE}" -l app.kubernetes.io/instance=cp-cinder -o name 2>/dev/null); do
+            echo "--- ${pod} ---"
+            kubectl logs -n "${NAMESPACE}" "${pod}" --all-containers --tail=60 2>&1 || true
+          done
+          echo "=== cert-manager objects ==="
+          kubectl get issuers,certificates,certificaterequests -n "${NAMESPACE}" -o wide 2>&1 || true
+          echo "=== RabbitMQ operators ==="
+          kubectl get pods -n rabbitmq-system -o wide 2>&1 || true
+          kubectl logs -n rabbitmq-system -l app.kubernetes.io/name=rabbitmq-cluster-operator --tail=100 --all-containers 2>&1 || true
+          kubectl logs -n rabbitmq-system -l app.kubernetes.io/name=messaging-topology-operator --tail=100 --all-containers 2>&1 || true
+          echo "=== c5c3-operator ==="
+          OPERATOR_NS="$(kubectl get pods -A -l app.kubernetes.io/name=c5c3-operator \
+            -o 'jsonpath={.items[0].metadata.namespace}' 2>/dev/null || true)"
+          kubectl logs -n "${OPERATOR_NS:-c5c3-system}" -l app.kubernetes.io/name=c5c3-operator --tail=200 --all-containers 2>&1 || true
+          echo "=== cinder-operator ==="
+          kubectl logs -n cinder-system -l app.kubernetes.io/name=cinder-operator --tail=100 --all-containers 2>&1 || true
+          echo "=== K-ORC controller ==="
+          kubectl logs -n orc-system deploy/orc-controller-manager --pod-running-timeout=5s --tail=100 --all-containers 2>&1 || true
+          echo "=== Events ==="
+          kubectl get events -n "${NAMESPACE}" --sort-by='.lastTimestamp' 2>&1 | tail -40 || true
+    finally:
+    - script:
+        # Pinned for the same reason as catch. The waits below add up to 270 s.
+        timeout: 5m
+        shell: bash
+        content: |
+          # The ControlPlane goes before chainsaw deletes the namespace. Its
+          # finalizer takes the K-ORC children out of a Keystone that still
+          # serves, and it deletes the RabbitmqCluster and waits for it. A broker
+          # pod carries a grace period of seven days, and only that delete makes
+          # the RabbitMQ Cluster Operator end it early (see ../messaging/). What
+          # does not go in time is left to chainsaw's cleanup.
+          gone_within() { # <resource> <name> <timeoutSeconds>
+            local deadline
+            deadline=$(( $(date +%s) + $3 ))
+            while kubectl get "$1" "$2" -n "${NAMESPACE}" >/dev/null 2>&1; do
+              if [ "$(date +%s)" -ge "${deadline}" ]; then
+                echo "WARN: $1/$2 still present after $3s; leaving it to chainsaw cleanup"
+                return 1
+              fi
+              sleep 5
+            done
+            return 0
+          }
+          kubectl delete pod bus-client bus-reader cinder-services -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          kubectl delete rabbitmqvhost walk -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          gone_within rabbitmqvhost walk 60 || true
+          kubectl delete controlplane cp -n "${NAMESPACE}" --ignore-not-found --wait=false 2>&1 || true
+          gone_within controlplane cp 210 || true
