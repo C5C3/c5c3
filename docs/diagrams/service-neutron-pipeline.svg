@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2067" viewBox="0 0 1808 2067" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Neutron operator">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2089" viewBox="0 0 1808 2089" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Neutron operator">
 <title>Sub-reconciler pipeline of the Neutron operator</title>
-<rect width="1808" height="2067" fill="#F6F5F1"/>
-<rect x="100" y="40" width="1290" height="1753" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<rect width="1808" height="2089" fill="#F6F5F1"/>
+<rect x="100" y="40" width="1290" height="1775" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="119" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Pipeline</text>
 <text x="119" y="111.2" font-size="20" font-weight="400" fill="#55606E">one entry after another; the first that returns a requeue or an error ends the pass</text>
 <circle cx="50" cy="178" r="10" fill="#17202B"/>
@@ -23,99 +23,100 @@
 <text x="375" y="370.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBConnectionSecret</text>
 <text x="530" y="356.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
 <text x="530" y="382.2" font-size="20" font-weight="400" fill="#55606E">hands on dsnDigest</text>
-<polyline points="375,390 375,415.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,426 367.8,411 382.2,411" fill="#3A4452"/>
-<rect x="240" y="426" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="462.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">TransportURLSecret</text>
-<text x="530" y="448.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="474.2" font-size="20" font-weight="400" fill="#55606E">hands on transportDigest and egressPort</text>
-<polyline points="375,482 375,507.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,518 367.8,503 382.2,503" fill="#3A4452"/>
-<rect x="240" y="518" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="554.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">OVNEndpoints</text>
-<text x="530" y="540.2" font-size="20" font-weight="400" fill="#55606E">sets OVNEndpointsReady</text>
-<text x="530" y="566.2" font-size="20" font-weight="400" fill="#55606E">hands on the resolved OVN endpoints</text>
-<polyline points="375,574 375,599.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,610 367.8,595 382.2,595" fill="#3A4452"/>
-<rect x="240" y="610" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="646.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
-<text x="530" y="632.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
-<text x="530" y="658.2" font-size="20" font-weight="400" fill="#55606E">reads egressPort and the OVN endpoints</text>
-<polyline points="375,666 375,702.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,713 367.8,698 382.2,698" fill="#3A4452"/>
-<rect x="240" y="713" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="749.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">OVNClientSecret</text>
-<text x="530" y="722.2" font-size="20" font-weight="400" fill="#55606E">reports through OVNEndpointsReady</text>
-<text x="530" y="748.2" font-size="20" font-weight="400" fill="#55606E">reads the OVN endpoints</text>
-<text x="530" y="774.2" font-size="20" font-weight="400" fill="#55606E">hands on ovnClientDigest</text>
-<polyline points="375,769 375,816.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,827 367.8,812 382.2,812" fill="#3A4452"/>
-<rect x="240" y="827" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="863.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
-<text x="530" y="823.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="849.2" font-size="20" font-weight="400" fill="#55606E">reads the OVN endpoints</text>
-<text x="530" y="875.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
-<text x="530" y="901.2" font-size="20" font-weight="400" fill="#55606E">sets status.bgpTopologyPresent</text>
-<polyline points="375,883 375,919.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,930 367.8,915 382.2,915" fill="#3A4452"/>
-<rect x="240" y="930" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="966.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">OVNDBSync</text>
-<text x="530" y="952.2" font-size="20" font-weight="400" fill="#55606E">sets OVNDBSyncReady</text>
-<text x="530" y="978.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
-<polyline points="375,986 375,1011.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1022 367.8,1007 382.2,1007" fill="#3A4452"/>
-<rect x="240" y="1022" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1058.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
-<text x="530" y="1044.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
-<text x="530" y="1070.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
-<polyline points="375,1078 375,1114.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1125 367.8,1110 382.2,1110" fill="#3A4452"/>
-<rect x="240" y="1125" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1161.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
-<text x="530" y="1134.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
-<text x="530" y="1160.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the five digests and the trust bundle</text>
-<text x="530" y="1186.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
-<polyline points="375,1181 375,1217.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1228 367.8,1213 382.2,1213" fill="#3A4452"/>
-<rect x="240" y="1228" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1264.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Workers</text>
-<text x="530" y="1250.2" font-size="20" font-weight="400" fill="#55606E">sets WorkersReady</text>
-<text x="530" y="1276.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the five digests and the trust bundle</text>
-<polyline points="375,1284 375,1320.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1331 367.8,1316 382.2,1316" fill="#3A4452"/>
-<rect x="240" y="1331" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1367.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">BGPCleanup</text>
-<text x="530" y="1327.2" font-size="20" font-weight="400" fill="#55606E">sets BGPReady</text>
-<text x="530" y="1353.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName and the OVN endpoints</text>
-<text x="530" y="1379.2" font-size="20" font-weight="400" fill="#55606E">clears status.bgpTopologyPresent</text>
-<text x="530" y="1405.2" font-size="20" font-weight="400" fill="#55606E">hands its poll to the parallel group, never ends the pass</text>
-<polyline points="375,1387 375,1423.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1434 367.8,1419 382.2,1419" fill="#3A4452"/>
-<rect x="120" y="1434" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="139" y="1473.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
-<text x="139" y="1505.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
-<rect x="140" y="1527" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="1563.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
-<text x="140" y="1610.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
-<rect x="420" y="1527" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="525" y="1563.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
-<text x="420" y="1610.2" font-size="20" font-weight="400" fill="#55606E">sets NeutronAPIReady</text>
-<rect x="700" y="1527" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="805" y="1563.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
-<text x="700" y="1610.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
-<rect x="140" y="1661" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="1697.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
-<text x="140" y="1744.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
-<rect x="1330" y="1833" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="1440" y="1869.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
-<text x="1330" y="1918.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
-<text x="1330" y="1944.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
-<polyline points="375,1769 375,1861 1319.5,1861" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1330,1861 1315,1868.2 1315,1853.8" fill="#3A4452"/>
-<text x="820" y="1844.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
-<polyline points="1390,178 1440,178 1440,1822.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1440,1833 1432.8,1818 1447.2,1818" fill="#3A4452"/>
+<polyline points="375,390 375,426.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,437 367.8,422 382.2,422" fill="#3A4452"/>
+<rect x="240" y="437" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="473.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">TransportURLSecret</text>
+<text x="530" y="446.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="472.2" font-size="20" font-weight="400" fill="#55606E">writes status.messagingTLS</text>
+<text x="530" y="498.2" font-size="20" font-weight="400" fill="#55606E">hands on transportDigest and egressPort</text>
+<polyline points="375,493 375,529.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,540 367.8,525 382.2,525" fill="#3A4452"/>
+<rect x="240" y="540" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="576.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">OVNEndpoints</text>
+<text x="530" y="562.2" font-size="20" font-weight="400" fill="#55606E">sets OVNEndpointsReady</text>
+<text x="530" y="588.2" font-size="20" font-weight="400" fill="#55606E">hands on the resolved OVN endpoints</text>
+<polyline points="375,596 375,621.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,632 367.8,617 382.2,617" fill="#3A4452"/>
+<rect x="240" y="632" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="668.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
+<text x="530" y="654.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
+<text x="530" y="680.2" font-size="20" font-weight="400" fill="#55606E">reads egressPort and the OVN endpoints</text>
+<polyline points="375,688 375,724.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,735 367.8,720 382.2,720" fill="#3A4452"/>
+<rect x="240" y="735" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="771.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">OVNClientSecret</text>
+<text x="530" y="744.2" font-size="20" font-weight="400" fill="#55606E">reports through OVNEndpointsReady</text>
+<text x="530" y="770.2" font-size="20" font-weight="400" fill="#55606E">reads the OVN endpoints</text>
+<text x="530" y="796.2" font-size="20" font-weight="400" fill="#55606E">hands on ovnClientDigest</text>
+<polyline points="375,791 375,838.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,849 367.8,834 382.2,834" fill="#3A4452"/>
+<rect x="240" y="849" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="885.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
+<text x="530" y="845.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="871.2" font-size="20" font-weight="400" fill="#55606E">reads the OVN endpoints</text>
+<text x="530" y="897.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
+<text x="530" y="923.2" font-size="20" font-weight="400" fill="#55606E">sets status.bgpTopologyPresent</text>
+<polyline points="375,905 375,941.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,952 367.8,937 382.2,937" fill="#3A4452"/>
+<rect x="240" y="952" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="988.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">OVNDBSync</text>
+<text x="530" y="974.2" font-size="20" font-weight="400" fill="#55606E">sets OVNDBSyncReady</text>
+<text x="530" y="1000.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
+<polyline points="375,1008 375,1033.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1044 367.8,1029 382.2,1029" fill="#3A4452"/>
+<rect x="240" y="1044" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1080.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
+<text x="530" y="1066.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
+<text x="530" y="1092.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
+<polyline points="375,1100 375,1136.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1147 367.8,1132 382.2,1132" fill="#3A4452"/>
+<rect x="240" y="1147" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1183.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
+<text x="530" y="1156.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
+<text x="530" y="1182.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the five digests and the trust bundle</text>
+<text x="530" y="1208.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
+<polyline points="375,1203 375,1239.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1250 367.8,1235 382.2,1235" fill="#3A4452"/>
+<rect x="240" y="1250" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1286.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Workers</text>
+<text x="530" y="1272.2" font-size="20" font-weight="400" fill="#55606E">sets WorkersReady</text>
+<text x="530" y="1298.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the five digests and the trust bundle</text>
+<polyline points="375,1306 375,1342.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1353 367.8,1338 382.2,1338" fill="#3A4452"/>
+<rect x="240" y="1353" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1389.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">BGPCleanup</text>
+<text x="530" y="1349.2" font-size="20" font-weight="400" fill="#55606E">sets BGPReady</text>
+<text x="530" y="1375.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName and the OVN endpoints</text>
+<text x="530" y="1401.2" font-size="20" font-weight="400" fill="#55606E">clears status.bgpTopologyPresent</text>
+<text x="530" y="1427.2" font-size="20" font-weight="400" fill="#55606E">hands its poll to the parallel group, never ends the pass</text>
+<polyline points="375,1409 375,1445.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1456 367.8,1441 382.2,1441" fill="#3A4452"/>
+<rect x="120" y="1456" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="139" y="1495.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
+<text x="139" y="1527.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
+<rect x="140" y="1549" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1585.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
+<text x="140" y="1632.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
+<rect x="420" y="1549" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="525" y="1585.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
+<text x="420" y="1632.2" font-size="20" font-weight="400" fill="#55606E">sets NeutronAPIReady</text>
+<rect x="700" y="1549" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="805" y="1585.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
+<text x="700" y="1632.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
+<rect x="140" y="1683" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1719.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
+<text x="140" y="1766.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
+<rect x="1330" y="1855" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="1440" y="1891.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
+<text x="1330" y="1940.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
+<text x="1330" y="1966.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
+<polyline points="375,1791 375,1883 1319.5,1883" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1330,1883 1315,1890.2 1315,1875.8" fill="#3A4452"/>
+<text x="820" y="1866.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
+<polyline points="1390,178 1440,178 1440,1844.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1440,1855 1432.8,1840 1447.2,1840" fill="#3A4452"/>
 <text x="1456" y="237.2" font-size="20" font-weight="400" fill="#2B3440">first requeue or error</text>
-<text x="40" y="1994.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
-<text x="40" y="2020.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
+<text x="40" y="2016.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
+<text x="40" y="2042.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
 </svg>

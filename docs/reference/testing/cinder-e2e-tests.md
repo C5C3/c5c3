@@ -53,6 +53,7 @@ Every suite names its CR as the vhost and `<cr>-messaging` as the Secret, which
 the `Cinder` CR then references through `spec.messaging.secretRef`. The managed
 mode (`messaging.clusterRef`) does not work here: `BuildTransportURL` renders its
 path as `/`, which would put every suite on the default vhost.
+[messaging-tls](#messaging-tls) tests that mode and brings a broker of its own.
 
 The vhost is what keeps the suites apart. Cinder's RPC topics are named after the
 deployment: every scheduler consumes `cinder-scheduler` and every volume service
@@ -166,6 +167,7 @@ deletions.
 | [namespace-scoped-rbac](#namespace-scoped-rbac) | `cinder-ns-scoped` | A cinder-operator release with `rbac.namespaceScoped=true` and `webhook.enabled=false` in `openstack`: Role and RoleBinding, no ClusterRole, the CR Ready, and the release's own pod unrestarted, started in namespace-scoped mode, free of forbidden watches and counting a `HealthCheck` run of the Cinder and a successful reconcile of its backend |
 | [httproute](#httproute) | `cinder-route` | `spec.gateway` lifecycle: HTTPRoute created, `HTTPRouteNotAccepted` then `HTTPRouteAccepted`, deleted with the spec block |
 | [network-policy](#network-policy) | `cinder-netpol` | Rendered NetworkPolicy: ingress on 8776, auto-derived DNS, database, cache, messaging and export egress, update and delete; probe pods then find TCP 5000 and 9999 dropped from the target, its egress ports and the API port open, and a foreign namespace dropped until the update admits it |
+| [messaging-tls](#messaging-tls) | `cinder-tls` | TLS of the bus taken from the RabbitmqCluster: a broker without TLS refused as `MessagingServesNoTLS`, `tls.mode: disabled` in clear text, the move to TLS once the broker has a certificate and the mode is gone, both services `up` for 90 seconds, and the same broker refused by the address of its pod |
 | [deletion-cleanup](#deletion-cleanup) | `cinder-cleanup` | Finalizer cleanup of every owned child and the MariaDB CRs; both satellites remain after the parent; the `CinderBackend` releases its finalizer on `ServiceRemoveSkipped`, the `CinderBackupBackend` holds none |
 | [pod-security-restricted](#pod-security-restricted) | `cinder-pss` | Every Pod the reconciler projects admits under `pod-security.kubernetes.io/enforce=restricted`, with zero `FailedCreate` violations |
 | [release-upgrade](#release-upgrade) | `cinder-upgrade` | Cross-release upgrade 2026.1 to 2026.2: phase progression, the three phase Jobs, the three Deployments, the API on the new release, the upgrade-check event read without a pod informer |
@@ -174,7 +176,7 @@ deletions.
 | [metrics](#metrics) | — (operator-level) | cinder-operator chart renders and removes the ServiceMonitor |
 | [env-key-material](#env-key-material) | — (operator-level) | The cinder-operator pod reads no Secret into env, and its manager's process environment holds no key material |
 | [network-policy-egress](#network-policy-egress) | — (operator-level) | A cinder-operator release with `networkPolicy.enabled=true`: the policy selects only its pod, which starts without a restart; a pod the policy selects is dropped on a port a control pod reaches, then resolves a cluster name and reaches the API server and a Cinder API stand-in on TCP 8776 |
-| [invalid-cr](../cinder/cinder-crd.md) | (rejected at admission) | `Cinder` rejection corpus: the release pattern and the release floor, the image and database and cache and messaging union rules, the messaging TLS rule, the db-purge bounds, the Keystone-pairing rules, the volume replica cap, the backup strategy, both `extraConfig` guards, the name bound, the gateway rule, the `verticalAutoscaling` rules and the `errorTracking` rules |
+| [invalid-cr](../cinder/cinder-crd.md) | (rejected at admission) | `Cinder` rejection corpus: the release pattern and the release floor, the image and database and cache and messaging union rules, the messaging TLS rules, the db-purge bounds, the Keystone-pairing rules, the volume replica cap, the backup strategy, both `extraConfig` guards, the name bound, the gateway rule, the `verticalAutoscaling` rules and the `errorTracking` rules |
 | [invalid-cinderbackend-cr](../cinder/cinder-backend-crd.md#chainsaw-e2e-tests) | (rejected at admission) | `CinderBackend` rejection corpus: the union rule, the reserved name, a relative export path, an export path carrying a newline, both `extraOptions` guards, the `cinderRef` transition rule, and the two name bounds; for RBD both halves of the union, the `client.` prefix, an empty monitor list, a network that is no CIDR, an invalid key Secret name, the per-type denylist, and the `type` transition rule |
 | [invalid-cinderbackupbackend-cr](../cinder/cinder-backup-backend-crd.md#chainsaw-e2e-tests) | (rejected at admission) | `CinderBackupBackend` rejection corpus: the union rule, the chunk-size minimum, the compression enum, the `extraOptions` denylist, the `cinderRef` transition rule, the second-backup rule, and an export path carrying a newline; for RBD both halves of the union, the `client.` prefix, an empty monitor list, a network that is no CIDR, an invalid key Secret name, the per-type denylist, and the `type` transition rule |
 
@@ -577,6 +579,40 @@ sibling suites: every attached backend contributes TCP 2049, and a Cinder with
 no backend opens nothing. The absent rule carries as much, since this CR sets no
 `spec.keystoneEndpoint` and gets no Keystone rule, and the target's TCP 5000 is
 dropped.
+
+---
+
+### messaging-tls
+
+**File:** `tests/e2e/cinder/messaging-tls/chainsaw-test.yaml`
+
+**Purpose:** A Cinder takes the
+[TLS of its message bus](../cinder/cinder-crd.md#message-bus-tls) from the
+RabbitmqCluster that `messaging.clusterRef` names. The suite restarts its
+broker, so it brings one of its own, `cinder-tls-rabbitmq`.
+
+**Steps:**
+
+| # | Step Name | Type | Details |
+| --- | --- | --- | --- |
+| 1 | A broker without TLS is refused | `apply` + `assert` (8m) + `error` (10s) | `00-rabbitmqcluster.yaml` reaches `AllReplicasReady`, then `01-cinder-cr.yaml` and `02-cinderbackend-cr.yaml`. `SecretsReady=False/MessagingServesNoTLS`, and no scheduler Deployment appears |
+| 2 | `tls.mode: disabled` runs in clear text | `patch` + `assert` (8m) + `script` (2m) | `Ready=True/AllReady` with `status.messagingTLS.enabled: false`, and every connection of the broker is on 5672 without TLS |
+| 3 | Give the broker a certificate | `apply` + `script` (9m) | `03-rabbitmqcluster-tls.yaml` adds a Certificate from the ClusterIssuer `openstack-messaging-ca-issuer` and names it in `spec.tls`. The broker listens on 5671 and is Ready again |
+| 4 | Without the mode the Cinder moves to TLS | `script` + `assert` (8m) + `script` (6m) + `script` (4m) | `status.messagingTLS` reads `enabled` and `verifyHostname`, with key `ca.crt` of Secret `cinder-tls-broker-ca`. The running scheduler reads `ssl`, `ssl_ca_file` and `ssl_enforce_hostname_verification`, `tests/e2e/lib/assert-bus-clients-tls.sh` finds at least two clients and all of them on 5671 with TLS, and 18 polls over 90 seconds see the scheduler and the volume service `up` |
+| 5 | The host name is verified | `script` (3m) | `bus_probe.py` runs in the scheduler pod with the transport URL and the TLS options of its configuration. oslo.messaging connects to the Service name, and fails the verification against the address of the broker pod |
+| 6 | Tear the broker down through its own operator | `script` (9m) | Deletes the Cinder first, then the RabbitmqCluster in the foreground, and the Certificate with its Secret |
+
+**Fixtures:** `00-rabbitmqcluster.yaml`, `01-cinder-cr.yaml`,
+`02-cinderbackend-cr.yaml`, `03-rabbitmqcluster-tls.yaml`, `bus_probe.py`
+
+**Design notes:**
+
+- The release is 2026.1. Its oslo.messaging verifies the host name only when the
+  configuration asks for it, so step 5 fails without
+  `ssl_enforce_hostname_verification`. That of 2026.2 verifies it by default.
+- `01-cinder-cr.yaml` sets `scheduler_driver_init_wait_time` to 20 seconds. With
+  the default of 60 the service list shows a scheduler as `down` for a moment
+  after every start, on any bus.
 
 ---
 
@@ -996,12 +1032,19 @@ tests/e2e/cinder/
 ├── invalid-cr/
 │   ├── chainsaw-test.yaml              Cinder rejection corpus
 │   ├── _generate.py                    Generator for the fixtures below
-│   └── 00-…-36-….yaml                  Thirty-seven rejection fixtures
+│   └── 00-…-42-….yaml                  Forty-three rejection fixtures
 ├── maintenance-endpoint-isolation/
 │   ├── chainsaw-test.yaml              Maintenance pods stay out of the API EndpointSlices
 │   ├── 00-cinder-cr.yaml               Cinder CR cinder-isolation
 │   ├── 01-cinderbackend-a-cr.yaml      Backend isolation-nfs1
 │   └── 02-cinderbackend-b-cr.yaml      Backend isolation-nfs-b, detached inside the window
+├── messaging-tls/
+│   ├── chainsaw-test.yaml              TLS of the bus taken from the RabbitmqCluster
+│   ├── 00-rabbitmqcluster.yaml         Broker cinder-tls-rabbitmq without TLS
+│   ├── 01-cinder-cr.yaml               Cinder CR cinder-tls with messaging.clusterRef
+│   ├── 02-cinderbackend-cr.yaml        Backend tls-nfs1
+│   ├── 03-rabbitmqcluster-tls.yaml     The same broker with a certificate
+│   └── bus_probe.py                    Connects by Service name and by pod address
 ├── multi-backend/
 │   ├── chainsaw-test.yaml              Two backends on two exports
 │   ├── 00-cinder-cr.yaml               Cinder CR cinder-multi

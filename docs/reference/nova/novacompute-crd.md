@@ -276,11 +276,14 @@ lists the keys of `compute-pool.conf` the operator owns.
 | `libvirt` | `virt_type`, `cpu_mode`, `cpu_models`, `images_type` | reported | `spec.libvirt.*` |
 | `keystone_authtoken`, `service_user`, `placement`, `neutron`, `glance`, `cinder` | `cafile` | reported | `spec.endpointCABundleSecretRef` |
 | `barbican` | `verify_ssl_path` | reported | `spec.endpointCABundleSecretRef` |
+| `oslo_messaging_rabbit` | `ssl`, `ssl_ca_file`, `ssl_enforce_hostname_verification` | reported and dropped | the compute contract |
 
 A reported key is honored and surfaced through the `ExtraConfigHealthy`
 condition and a Warning event. The CA options are reported, with the typed field
 and without it, because a rejection would refuse the next update of every pool
-that set one before the field existed. `[DEFAULT] compute_driver` and `[vnc]
+that set one before the field existed. The three `[oslo_messaging_rabbit]` options
+are reported for the same reason, but `compute-pool.conf` never holds them: a pool
+follows the TLS of the contract. `[DEFAULT] compute_driver` and `[vnc]
 server_listen` are rendered as defaults and are not owned: the e2e suite runs
 the fake driver through `spec.extraConfig`, and the listen address is a
 per-pool choice. The default `server_listen = $my_ip` binds every instance's

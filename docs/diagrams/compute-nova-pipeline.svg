@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2269" viewBox="0 0 1808 2269" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Nova operator">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="2249" viewBox="0 0 1808 2249" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Nova operator">
 <title>Sub-reconciler pipeline of the Nova operator</title>
-<rect width="1808" height="2269" fill="#F6F5F1"/>
-<rect x="100" y="40" width="1290" height="1955" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<rect width="1808" height="2249" fill="#F6F5F1"/>
+<rect x="100" y="40" width="1290" height="1935" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="119" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Pipeline</text>
 <text x="119" y="111.2" font-size="20" font-weight="400" fill="#55606E">one entry after another; the first that returns a requeue or an error ends the pass</text>
 <circle cx="50" cy="178" r="10" fill="#17202B"/>
@@ -23,103 +23,107 @@
 <text x="375" y="370.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBConnectionSecrets</text>
 <text x="530" y="356.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
 <text x="530" y="382.2" font-size="20" font-weight="400" fill="#55606E">hands on apiDSNDigest and cellDSNDigest</text>
-<polyline points="375,390 375,415.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,426 367.8,411 382.2,411" fill="#3A4452"/>
-<rect x="240" y="426" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="462.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">TransportURLSecret</text>
-<text x="530" y="448.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="474.2" font-size="20" font-weight="400" fill="#55606E">hands on transportURL, its digest and egressPort</text>
-<polyline points="375,482 375,507.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,518 367.8,503 382.2,503" fill="#3A4452"/>
-<rect x="240" y="518" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="554.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
-<text x="530" y="540.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="566.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
-<polyline points="375,574 375,599.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,610 367.8,595 382.2,595" fill="#3A4452"/>
-<rect x="240" y="610" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="646.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ComputeConfig</text>
-<text x="530" y="632.2" font-size="20" font-weight="400" fill="#55606E">sets ComputeConfigReady</text>
-<text x="530" y="658.2" font-size="20" font-weight="400" fill="#55606E">reads transportURL and the values</text>
-<polyline points="375,666 375,691.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,702 367.8,687 382.2,687" fill="#3A4452"/>
-<rect x="240" y="702" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="738.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
-<text x="530" y="724.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
-<text x="530" y="750.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
-<polyline points="375,758 375,783.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,794 367.8,779 382.2,779" fill="#3A4452"/>
-<rect x="240" y="794" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="830.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Conductor</text>
-<text x="530" y="816.2" font-size="20" font-weight="400" fill="#55606E">sets ConductorReady</text>
-<text x="530" y="842.2" font-size="20" font-weight="400" fill="#55606E">reads the digests and egressPort</text>
-<polyline points="375,850 375,875.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,886 367.8,871 382.2,871" fill="#3A4452"/>
-<rect x="240" y="886" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="922.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Scheduler</text>
-<text x="530" y="908.2" font-size="20" font-weight="400" fill="#55606E">sets SchedulerReady</text>
-<text x="530" y="934.2" font-size="20" font-weight="400" fill="#55606E">reads the digests and egressPort</text>
-<polyline points="375,942 375,967.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,978 367.8,963 382.2,963" fill="#3A4452"/>
-<rect x="240" y="978" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1014.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Metadata</text>
-<text x="530" y="1000.2" font-size="20" font-weight="400" fill="#55606E">sets MetadataReady</text>
-<text x="530" y="1026.2" font-size="20" font-weight="400" fill="#55606E">reads the digests</text>
-<polyline points="375,1034 375,1059.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1070 367.8,1055 382.2,1055" fill="#3A4452"/>
-<rect x="240" y="1070" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1106.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ConsoleProxy</text>
-<text x="530" y="1092.2" font-size="20" font-weight="400" fill="#55606E">sets ConsoleProxyReady</text>
-<text x="530" y="1118.2" font-size="20" font-weight="400" fill="#55606E">reads the digests</text>
-<polyline points="375,1126 375,1162.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1173 367.8,1158 382.2,1158" fill="#3A4452"/>
-<rect x="240" y="1173" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1209.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
-<text x="530" y="1182.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
-<text x="530" y="1208.2" font-size="20" font-weight="400" fill="#55606E">reads the digests</text>
-<text x="530" y="1234.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
-<polyline points="375,1229 375,1265.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1276 367.8,1261 382.2,1261" fill="#3A4452"/>
-<rect x="240" y="1276" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="1312.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBArchive</text>
-<text x="530" y="1298.2" font-size="20" font-weight="400" fill="#55606E">sets DBArchiveReady</text>
-<text x="530" y="1324.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
-<polyline points="375,1332 375,1357.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,1368 367.8,1353 382.2,1353" fill="#3A4452"/>
-<rect x="120" y="1368" width="840" height="603" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="139" y="1407.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
-<text x="139" y="1439.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
-<rect x="140" y="1461" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="315" y="1497.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
-<text x="140" y="1544.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
-<rect x="560" y="1461" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="735" y="1497.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">MetadataHTTPRoute</text>
-<text x="560" y="1544.2" font-size="20" font-weight="400" fill="#55606E">sets MetadataHTTPRouteReady</text>
-<rect x="140" y="1595" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="315" y="1631.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ConsoleHTTPRoute</text>
-<text x="140" y="1678.2" font-size="20" font-weight="400" fill="#55606E">sets ConsoleHTTPRouteReady</text>
-<rect x="560" y="1595" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="735" y="1631.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
-<text x="560" y="1678.2" font-size="20" font-weight="400" fill="#55606E">sets NovaAPIReady</text>
-<rect x="140" y="1729" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="315" y="1765.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
-<text x="140" y="1812.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
-<rect x="560" y="1729" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="735" y="1765.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
-<text x="560" y="1812.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
-<rect x="140" y="1863" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="315" y="1899.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
-<text x="140" y="1946.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
-<rect x="1330" y="2035" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="1440" y="2071.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
-<text x="1330" y="2120.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
-<text x="1330" y="2146.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
-<polyline points="375,1971 375,2063 1319.5,2063" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1330,2063 1315,2070.2 1315,2055.8" fill="#3A4452"/>
-<text x="820" y="2046.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
-<polyline points="1390,178 1440,178 1440,2024.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1440,2035 1432.8,2020 1447.2,2020" fill="#3A4452"/>
+<polyline points="375,390 375,426.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,437 367.8,422 382.2,422" fill="#3A4452"/>
+<rect x="240" y="437" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="473.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">TransportURLSecret</text>
+<text x="530" y="446.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="472.2" font-size="20" font-weight="400" fill="#55606E">writes status.messagingTLS</text>
+<text x="530" y="498.2" font-size="20" font-weight="400" fill="#55606E">hands on transportURL, its digest and egressPort</text>
+<polyline points="375,493 375,529.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,540 367.8,525 382.2,525" fill="#3A4452"/>
+<rect x="240" y="540" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="576.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
+<text x="530" y="562.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="588.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
+<polyline points="375,596 375,621.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,632 367.8,617 382.2,617" fill="#3A4452"/>
+<rect x="240" y="632" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="668.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ComputeConfig</text>
+<text x="530" y="654.2" font-size="20" font-weight="400" fill="#55606E">sets ComputeConfigReady</text>
+<text x="530" y="680.2" font-size="20" font-weight="400" fill="#55606E">reads transportURL and the values</text>
+<polyline points="375,688 375,713.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,724 367.8,709 382.2,709" fill="#3A4452"/>
+<rect x="240" y="724" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="760.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
+<text x="530" y="746.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
+<text x="530" y="772.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
+<polyline points="375,780 375,805.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,816 367.8,801 382.2,801" fill="#3A4452"/>
+<rect x="240" y="816" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="852.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">NetworkPolicy</text>
+<text x="530" y="838.2" font-size="20" font-weight="400" fill="#55606E">sets NetworkPolicyReady</text>
+<text x="530" y="864.2" font-size="20" font-weight="400" fill="#55606E">reads egressPort</text>
+<polyline points="375,872 375,897.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,908 367.8,893 382.2,893" fill="#3A4452"/>
+<rect x="240" y="908" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="944.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Conductor</text>
+<text x="530" y="930.2" font-size="20" font-weight="400" fill="#55606E">sets ConductorReady</text>
+<text x="530" y="956.2" font-size="20" font-weight="400" fill="#55606E">reads the digests and egressPort</text>
+<polyline points="375,964 375,989.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1000 367.8,985 382.2,985" fill="#3A4452"/>
+<rect x="240" y="1000" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1036.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Scheduler</text>
+<text x="530" y="1022.2" font-size="20" font-weight="400" fill="#55606E">sets SchedulerReady</text>
+<text x="530" y="1048.2" font-size="20" font-weight="400" fill="#55606E">reads the digests and egressPort</text>
+<polyline points="375,1056 375,1081.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1092 367.8,1077 382.2,1077" fill="#3A4452"/>
+<rect x="240" y="1092" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1128.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Metadata</text>
+<text x="530" y="1114.2" font-size="20" font-weight="400" fill="#55606E">sets MetadataReady</text>
+<text x="530" y="1140.2" font-size="20" font-weight="400" fill="#55606E">reads the digests</text>
+<polyline points="375,1148 375,1173.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1184 367.8,1169 382.2,1169" fill="#3A4452"/>
+<rect x="240" y="1184" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1220.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ConsoleProxy</text>
+<text x="530" y="1206.2" font-size="20" font-weight="400" fill="#55606E">sets ConsoleProxyReady</text>
+<text x="530" y="1232.2" font-size="20" font-weight="400" fill="#55606E">reads the digests</text>
+<polyline points="375,1240 375,1276.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1287 367.8,1272 382.2,1272" fill="#3A4452"/>
+<rect x="240" y="1287" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1323.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
+<text x="530" y="1296.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
+<text x="530" y="1322.2" font-size="20" font-weight="400" fill="#55606E">reads the digests</text>
+<text x="530" y="1348.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
+<polyline points="375,1343 375,1379.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1390 367.8,1375 382.2,1375" fill="#3A4452"/>
+<rect x="240" y="1390" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="1426.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBArchive</text>
+<text x="530" y="1412.2" font-size="20" font-weight="400" fill="#55606E">sets DBArchiveReady</text>
+<text x="530" y="1438.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
+<polyline points="375,1446 375,1471.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,1482 367.8,1467 382.2,1467" fill="#3A4452"/>
+<rect x="120" y="1482" width="840" height="469" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="139" y="1521.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
+<text x="139" y="1553.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
+<rect x="140" y="1575" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="315" y="1611.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
+<text x="140" y="1658.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
+<rect x="560" y="1575" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="735" y="1611.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">MetadataHTTPRoute</text>
+<text x="560" y="1658.2" font-size="20" font-weight="400" fill="#55606E">sets MetadataHTTPRouteReady</text>
+<rect x="140" y="1709" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="315" y="1745.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ConsoleHTTPRoute</text>
+<text x="140" y="1792.2" font-size="20" font-weight="400" fill="#55606E">sets ConsoleHTTPRouteReady</text>
+<rect x="560" y="1709" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="735" y="1745.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
+<text x="560" y="1792.2" font-size="20" font-weight="400" fill="#55606E">sets NovaAPIReady</text>
+<rect x="140" y="1843" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="315" y="1879.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
+<text x="140" y="1926.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
+<rect x="560" y="1843" width="350" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="735" y="1879.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
+<text x="560" y="1926.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
+<rect x="1330" y="2015" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="1440" y="2051.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
+<text x="1330" y="2100.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
+<text x="1330" y="2126.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
+<polyline points="375,1951 375,2043 1319.5,2043" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1330,2043 1315,2050.2 1315,2035.8" fill="#3A4452"/>
+<text x="820" y="2026.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
+<polyline points="1390,178 1440,178 1440,2004.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1440,2015 1432.8,2000 1447.2,2000" fill="#3A4452"/>
 <text x="1456" y="237.2" font-size="20" font-weight="400" fill="#2B3440">first requeue or error</text>
-<text x="40" y="2196.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
-<text x="40" y="2222.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
+<text x="40" y="2176.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
+<text x="40" y="2202.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
 </svg>

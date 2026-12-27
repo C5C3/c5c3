@@ -132,15 +132,16 @@ workload's replica count. The c5c3 suite has no aggregate `Ready` condition or
 patched workload; it checks `InfrastructureReady`'s condition generation
 instead, as described below.
 
-The fixtures are byte-for-byte copies of e2e fixtures, each with a header naming its
-source. A copy stays valid under the baseline's older CRD; a fixture referenced by
+The fixtures are copies of e2e fixtures, each with a header naming its source.
+All but the c5c3 fixture are byte-for-byte copies. That one adds a message bus of
+one node, its size and a namespace assignment. A copy stays valid under the baseline's older CRD; a fixture referenced by
 path would break the suite as soon as the e2e suite adopted a new field.
 
 ## Per-operator suites
 
 | Operator | Fixtures copied from | Ready check | `installedRelease` | Workload UIDs kept | db-sync Job | Generation patch |
 | --- | --- | --- | --- | --- | --- | --- |
-| c5c3 | `tests/e2e/c5c3/dedicated-backing-services/` | MariaDB `cp-keystone-db` carries `max_connections=1000` in `spec.myCnf` and is Ready within 600 s, then `InfrastructureReady=True` within 180 s | none | MariaDB `cp-keystone-db`, Memcached `cp-keystone-cache`, `cp-horizon-cache` | none | `spec.sizing.keystone.api.replicas` 1 to 2 |
+| c5c3 | `tests/e2e/c5c3/dedicated-backing-services/` | MariaDB `cp-keystone-db` carries `max_connections=1000` in `spec.myCnf` and is Ready within 600 s, then `InfrastructureReady=True` within 180 s | none | MariaDB `cp-keystone-db`, Memcached `cp-keystone-cache`, `cp-horizon-cache`, RabbitmqCluster `cp-rabbitmq` | none | `spec.sizing.keystone.api.replicas` 1 to 2 |
 | horizon | `tests/e2e/horizon/basic-deployment/` | every sub-condition and Ready | none | Deployment `horizon-basic` | none | `spec.deployment.replicas` 3 to 2 |
 | glance | `tests/e2e/glance/basic-deployment/` | every sub-condition and Ready, and the GlanceBackend | `2026.1` | Deployment `glance-basic` | `glance-basic-db-sync` | `spec.deployment.replicas` 3 to 2 |
 | placement | `tests/e2e/placement/basic-deployment/` | every sub-condition and Ready | `2026.1` | Deployment `placement-basic` | `placement-basic-db-sync` | `spec.deployment.replicas` 3 to 2 |
@@ -170,6 +171,17 @@ Notes on single suites:
   MariaDB then has the UID of step 2 and a certificate that verifies against the
   CA of the ControlPlane alone, and it still accepts clear text. The
   `DatabaseTLSReady` condition names the Keystone it waits for.
+- c5c3 has an eighth step, `assert-messaging-tls`. The released operator creates
+  the RabbitmqCluster `cp-rabbitmq` in clear text, and step 1 applies the
+  `RabbitMQVhost` order `app`, whose Secret then carries port 5672. After the
+  upgrade the step waits up to 900 s until `status.messagingTLS` reports
+  `WaitingForOrderRelease`. The bus then serves both ports, the order delivers
+  `port` 5672 and `tls_port` 5671, and the `MessagingTLSReady` condition names
+  the order and `messagingClearText`. The step sets that field to `Refuse`,
+  waits up to 900 s for `Enforced`, and expects 5671 in `port`, `tls_port` and
+  `transport_url`. The order stays `Ready`, and the RabbitmqCluster keeps the
+  UID of step 2. The bus has one node, so it needs no restart annotation.
+  [messaging-tls](./controlplane-e2e-tests.md#messaging-tls) covers three nodes.
 - The ovn fixture leaves `spec.image` unset, as a deployment does. When the
   baseline's default OVN image differs from the new one, the upgrade rolls the
   image. The database replicas are never patched: a CEL rule makes them immutable.

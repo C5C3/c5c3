@@ -263,17 +263,21 @@ its marker comment names. The four lease verbs `list`, `watch`, `patch` and
 No operator used a triple its role does not grant, apart from barbican's
 TokenRequest.
 
-Database TLS came after this audit and added two grants, which the tables do not
-list:
+Database TLS and bus TLS came after this audit and added four grants, which the
+tables do not list:
 
 | Operator | Kind | Verbs | Used by |
 | --- | --- | --- | --- |
 | glance, placement, barbican, neutron, cinder, nova | `cert-manager.io/certificates` | `get`, `list`, `watch`, `create`, `update`, `delete` | `reconcileDatabaseTLS`, for the client certificate of the service |
 | c5c3 | `pods` | `list` | `reconcileDatabaseTLS`, to read which CA each MariaDB pod runs with |
+| c5c3 | `pods` | `patch`, `delete` | `ensureTopologyTrust`, to restart the Messaging Topology Operator, and `reconcileMessagingTLS`, for the joint restart of the bus nodes |
+| c5c3 | `apps/statefulsets` | `get` | `reconcileMessagingTLS`, to read the StatefulSet of the bus |
 
 The keystone-operator held the grant on certificates already. Its e2e suites now
 exercise `create`, because the MariaDB of the kind stack serves TLS. The marker
-comments of all seven operators name the call site of `update` and `delete`.
+comments of all seven operators name the call site of `update` and `delete`. The
+suite `tests/e2e/cinder/messaging-tls/` exercises two verbs the cinder table lists
+as unused, `get` on `rabbitmqclusters` and `update` on `secrets`.
 
 ### keystone
 
@@ -632,7 +636,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | --- | --- | --- | --- |
 | `configmaps` | `delete` | kept | `operators/neutron/internal/controller/reconcile_config.go:212` (`pruneConfigHistory`) |
 | `configmaps` | `update`, `patch` | removed | `operators/neutron/internal/controller/neutron_controller.go:302` |
-| `secrets` | `delete` | kept | `internal/common/messaging/messaging.go:338` (`ReconcileTransportURLSecret`) |
+| `secrets` | `delete` | kept | `internal/common/messaging/messaging.go:428` (`ensureDerivedSecret`) |
 | `secrets` | `patch` | removed | `operators/neutron/internal/controller/neutron_controller.go:305` |
 | `secrets` | `update` | kept | `operators/neutron/internal/controller/reconcile_ovn.go:240` (`writeOVNClientSecret`) |
 | `services` | `delete` | kept | `operators/neutron/internal/controller/reconcile_deployment.go:168` (`reconcileDeployment`) |
@@ -666,7 +670,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `scheduling.k8s.io/priorityclasses` | `list`, `watch` | removed | `operators/neutron/internal/controller/neutron_controller.go:352` |
 | `coordination.k8s.io/leases` | `list`, `watch`, `patch`, `delete` | removed | `hack/gen-helm-rbac-rules.py` (`LEADER_ELECTION_RULE`) |
 
-With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclasses` keeps `get` for `internal/common/validation/validation.go:312` (`PriorityClassExists`); `rabbitmq.com/rabbitmqclusters` keeps `get` for `internal/common/messaging/messaging.go:382` (`resolveManaged`).
+With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclasses` keeps `get` for `internal/common/validation/validation.go:312` (`PriorityClassExists`); `rabbitmq.com/rabbitmqclusters` keeps `get` for `internal/common/messaging/messaging.go:440` (`getRabbitmqCluster`).
 
 ### cinder
 
@@ -705,7 +709,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `scheduling.k8s.io/priorityclasses` | `list`, `watch` | removed | `operators/cinder/internal/controller/cinder_controller.go:322` |
 | `coordination.k8s.io/leases` | `list`, `watch`, `patch`, `delete` | removed | `hack/gen-helm-rbac-rules.py` (`LEADER_ELECTION_RULE`) |
 
-With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclasses` keeps `get` for `internal/common/validation/validation.go:312` (`PriorityClassExists`); `rabbitmq.com/rabbitmqclusters` keeps `get` for `internal/common/messaging/messaging.go:382` (`resolveManaged`).
+With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclasses` keeps `get` for `internal/common/validation/validation.go:312` (`PriorityClassExists`); `rabbitmq.com/rabbitmqclusters` keeps `get` for `internal/common/messaging/messaging.go:440` (`getRabbitmqCluster`).
 
 ### nova
 
@@ -715,7 +719,7 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | --- | --- | --- | --- |
 | `configmaps` | `delete` | kept | `operators/nova/internal/controller/reconcile_config.go:314` (`pruneConfigHistory`) |
 | `configmaps` | `update`, `patch` | removed | `operators/nova/internal/controller/nova_controller.go:251` |
-| `secrets` | `update` | kept | `internal/common/messaging/messaging.go:338` (`ReconcileTransportURLSecret`) |
+| `secrets` | `update` | kept | `internal/common/messaging/messaging.go:428` (`ensureDerivedSecret`) |
 | `services` | `delete` | kept | `operators/nova/internal/controller/reconcile_consoleproxy.go:134` (`deleteConsoleProxy`) |
 | `services` | `update` | removed | `operators/nova/internal/controller/nova_controller.go:249` |
 | `nodes` | `watch` | removed | `operators/nova/internal/controller/novacompute_controller.go:268` |
@@ -748,4 +752,4 @@ With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclas
 | `scheduling.k8s.io/priorityclasses` | `list`, `watch` | removed | `operators/nova/internal/controller/nova_controller.go:306` |
 | `coordination.k8s.io/leases` | `list`, `watch`, `patch`, `delete` | removed | `hack/gen-helm-rbac-rules.py` (`LEADER_ELECTION_RULE`) |
 
-With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclasses` keeps `get` for `internal/common/validation/validation.go:312` (`PriorityClassExists`); `rabbitmq.com/rabbitmqclusters` keeps `get` for `internal/common/messaging/messaging.go:382` (`resolveManaged`).
+With `list` removed, `get` no longer follows it: `scheduling.k8s.io/priorityclasses` keeps `get` for `internal/common/validation/validation.go:312` (`PriorityClassExists`); `rabbitmq.com/rabbitmqclusters` keeps `get` for `internal/common/messaging/messaging.go:440` (`getRabbitmqCluster`).

@@ -717,7 +717,8 @@ ControlPlane's MariaDB and receives its Secret there too, with the address the
 ControlPlane publishes in `spec.infrastructure.publishedDatabaseEndpoint`. The
 owner orders a vhost on the ControlPlane's managed message bus with a
 [RabbitMQVhost](./c5c3/rabbitmqvhost-crd.md), whose Secret carries the address
-`spec.infrastructure.publishedMessagingEndpoint` publishes. Every order lives on
+`spec.infrastructure.publishedMessagingTLSEndpoint` publishes, or
+`publishedMessagingEndpoint` on a bus that accepts clear text. Every order lives on
 the target cluster. The chart serves that with three things:
 
 - `values.assignedNamespaces` lists the assigned namespaces. Each gets a Role

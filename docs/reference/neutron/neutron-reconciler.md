@@ -55,7 +55,7 @@ sync CronJob, and the two pipeline vectors carry no CR name.
 
 ### Neutron
 
-![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, TransportURLSecret, OVNEndpoints, NetworkPolicy, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step has one condition type; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests and the trust bundle, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, which NetworkPolicy reads, OVNEndpoints the resolved OVN endpoints, which NetworkPolicy, OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests and the trust bundle, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
+![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, TransportURLSecret, OVNEndpoints, NetworkPolicy, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step has one condition type; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests and the trust bundle, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, which NetworkPolicy reads, OVNEndpoints the resolved OVN endpoints, which NetworkPolicy, OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests and the trust bundle, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -67,7 +67,7 @@ describes that pattern in full.
 | Secrets | Gates on the External Secrets store the CR selects, then the database and service-user credential Secrets and, while `spec.nova` is set, the Nova notifier Secret, and with [`spec.errorTracking`](#error-tracking) the DSN Secret, and digests the passwords the pods read from their environment; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
 | DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Materialises the pymysql DSN into the derived `{name}-db-connection` Secret and digests it. Reports through `SecretsReady` | `SecretsReady` |
-| TransportURLSecret | Materialises the `rabbit://` URL into `{name}-transport-url`, digests it, and returns the broker port the network policy opens. Reports through `SecretsReady` | `SecretsReady` |
+| TransportURLSecret | Resolves the [TLS of the message bus](../cinder/cinder-crd.md#message-bus-tls) into `status.messagingTLS`, writes the `rabbit://` URL into `{name}-transport-url`, digests it, and returns the broker port the network policy opens. Reports through `SecretsReady` | `SecretsReady` |
 | OVNEndpoints | Resolves the Northbound and Southbound addresses off the `OVNCentral` named by `spec.ovn.centralRef` | `OVNEndpointsReady` |
 | NetworkPolicy | Creates or removes the NetworkPolicy, with the auto-derived egress set; refuses an empty ingress list | `NetworkPolicyReady` |
 | OVNClientSecret | Mirrors the client identity that central published into `{name}-ovn-client` and digests it. Reports through `OVNEndpointsReady` | `OVNEndpointsReady` |
@@ -126,14 +126,14 @@ hand.
 
 ### NeutronMetadataAgent
 
-![The pipeline of the NeutronMetadataAgent controller. A pass runs its five steps one after another and ends at the first that returns a requeue or an error: Chassis, Secrets, Config, DaemonSet and AgentVPA. There is no parallel group. Each step has one condition type; Config reports through SecretsReady. Chassis hands on the resolved chassis, Secrets the transport and shared-secret digests and the trust bundle, and Config the name of the ConfigMap. DaemonSet reads the chassis, the ConfigMap name, the digests and the trust bundle, and sets status.installedImage. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-neutronmetadataagent-pipeline.svg)
+![The pipeline of the NeutronMetadataAgent controller. A pass runs its five steps one after another and ends at the first that returns a requeue or an error: Chassis, Secrets, Config, DaemonSet and AgentVPA. There is no parallel group. Each step has one condition type; Config reports through SecretsReady. Chassis hands on the resolved chassis, Secrets the transport and shared-secret digests and the trust bundle, and Config the name of the ConfigMap. DaemonSet reads the chassis, the ConfigMap name, the digests and the trust bundle, and sets status.installedImage. Secrets writes status.messagingTLS, which Config and DaemonSet read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/compute-neutronmetadataagent-pipeline.svg)
 
 The figure draws the steps in call order.
 
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Chassis | Resolves the `OVNChassis` into its node selector and tolerations, and that chassis's `OVNCentral` into the Southbound address, the Northbound one while `spec.bgp` is set, and the client Secret name | `ChassisReady` |
-| Secrets | Gates on the Nova metadata shared secret, the Nova metadata CA bundle, the broker CA bundle and the DSN Secret of `spec.errorTracking`, resolves the trust bundle, digests the shared secret and the DSN, and, under `spec.messaging`, materialises `{name}-transport-url` and digests it | `SecretsReady` |
+| Secrets | Gates on the Nova metadata shared secret, the Nova metadata CA bundle, the broker CA bundle and the DSN Secret of `spec.errorTracking`, resolves the trust bundle, digests the shared secret and the DSN, and, under `spec.messaging`, resolves `status.messagingTLS`, writes `{name}-transport-url` and digests it | `SecretsReady` |
 | Config | Renders `neutron_ovn_metadata_agent.ini`, or `ovn_agent.ini` while `spec.bgp` is set, into an immutable content-addressed ConfigMap. The history is pruned to three only once the DaemonSet runs a ready pod of the current template on every node. Reports failures through `SecretsReady` | `SecretsReady` |
 | DaemonSet | Projects the `{name}-metadata-agent` DaemonSet onto the chassis's nodes, mirrors its node counters into status, and stamps `status.installedImage` | `DaemonSetReady` |
 | AgentVPA | Applies or removes the VerticalPodAutoscaler of the DaemonSet through the shared VPA flow | `VPAReady` |
@@ -159,7 +159,7 @@ aggregates thirteen, a `NeutronMetadataAgent` four.
 
 | Type | Kind | True reasons | False reasons |
 | --- | --- | --- | --- |
-| `SecretsReady` | `Neutron` | `SecretsAvailable` | `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForNovaNotifierCredentials`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `ConfigError`, `TargetClusterUnavailable`, `WaitingForTrustBundle` |
+| `SecretsReady` | `Neutron` | `SecretsAvailable` | `SecretStoreNotReady`, `ClusterSecretStoreUnsupported`, `WaitingForDBCredentials`, `WaitingForServiceUserCredentials`, `WaitingForNovaNotifierCredentials`, `WaitingForErrorTrackingDSN`, `WaitingForMessagingCredentials`, `MessagingServesNoTLS`, `MessagingCANotAvailable`, `TransportURLRejected`, `ConfigError`, `TargetClusterUnavailable`, `WaitingForTrustBundle` |
 | `DatabaseTLSReady` | `Neutron` | `ServerVerified`, `CertificateIssued`, `ExternallyManaged`, `NotRequired` | `DatabaseNotFound`, `DatabaseServesNoTLS`, `WaitingForCABundle`, `CertificatePending`, `CertificateError`, `MissingCertificateRefs`, `DatabaseLookupFailed`, `CapabilityProbeFailed` |
 | `OVNEndpointsReady` | `Neutron` | `OVNEndpointsResolved` | `OVNCentralNotFound`, `OVNCentralReadError`, `OVNEndpointsPending`, `OVNClientSecretPending`, `OVNClientSecretIncomplete`, `OVNClientSecretReadError`, `OVNClientSecretMirrorFailed`, `TargetClusterUnavailable` |
 | `DatabaseReady` | `Neutron` | `DatabaseSynced` | `ClusterNotReady`, `WaitingForDatabase`, `WaitingForConfig`, `DBSyncInProgress`, `DBSyncFailed`, `VersionParseError`, `DowngradeNotSupported`, `UpgradePathInvalid`, `ImageReleaseMismatch`, `UpgradeTargetChanged`, `ExpandInProgress`, `ExpandFailed`, `MigrateInProgress`, `MigrateFailed`, `ContractInProgress`, `ContractFailed`, `UpgradeRollingUpdate` |
@@ -173,7 +173,7 @@ aggregates thirteen, a `NeutronMetadataAgent` four.
 | `VPAReady` | `Neutron` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `Neutron` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | none (errors propagate) |
 | `ChassisReady` | `NeutronMetadataAgent` | `ChassisResolved` | `ChassisNotFound`, `ChassisReadError`, `ChassisOnAnotherCluster`, `ChassisNotReady`, `ChassisNotAttachedToFabric`, `CentralNotFound`, `CentralReadError`, `CentralNotExternallyReachable`, `CentralNotReady`, `TargetClusterUnavailable` |
-| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForErrorTrackingDSN`, `WaitingForTrustBundle`, `WaitingForMessagingCredentials`, `ConfigError` |
+| `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForErrorTrackingDSN`, `WaitingForTrustBundle`, `WaitingForMessagingCredentials`, `MessagingServesNoTLS`, `MessagingCANotAvailable`, `TransportURLRejected`, `ConfigError` |
 | `DaemonSetReady` | `NeutronMetadataAgent` | `DaemonSetReady` | `DaemonSetProgressing`, `DaemonSetError` |
 | `VPAReady` | `NeutronMetadataAgent` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 
@@ -341,8 +341,10 @@ the annotation off the pod template on a short-circuited pass.
 
 **File:** `operators/neutron/internal/controller/reconcile_messaging.go`
 
-**Purpose:** Write the `rabbit://` transport URL into
-`{name}-transport-url` and return the two values later steps read off it: the
+**Purpose:** Resolve the [TLS of the message bus](../cinder/cinder-crd.md#message-bus-tls) into
+`status.messagingTLS`, write the `rabbit://` transport URL into
+`{name}-transport-url` and the CA of a managed bus into `{name}-broker-ca`, and
+return the two values later steps read off it: the
 URL's digest for the rollout annotation, and the broker's TCP port, which the
 network-policy step opens as an egress peer. Managed mode reads the
 `RabbitmqCluster`'s default-user Secret, brownfield mode the Secret
@@ -355,11 +357,17 @@ neutron process, so the value has to parse.
 | Status | Reason | Message | RequeueAfter |
 | --- | --- | --- | --- |
 | `False` | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL under its key | `RequeueSecretPolling` |
+| `False` | `MessagingServesNoTLS` | The `RabbitmqCluster` has no `spec.tls.secretName`, and `tls.mode` is not `disabled` | `RequeueSecretPolling` |
+| `False` | `MessagingCANotAvailable` | The Secret with the server certificate of the `RabbitmqCluster` does not exist or holds no `ca.crt`, and the block names no bundle | `RequeueSecretPolling` |
+| `False` | `TransportURLRejected` | The URL of an encrypted connection sets one of the three `ssl` options in its query, or its query does not parse | `RequeueSecretPolling` |
 
 **Error handling:** A failed read or write is returned, and the waiting path
 ends the pass before the network-policy step, so the live policy keeps the
-broker port it last opened. The port falls back to 5672 for a URL that names none,
-so the derived rule always carries one port. The shared helper reads and writes
+broker port it last opened, and `status.messagingTLS` and both Secrets keep their
+content. The port falls back to 5672 for a URL that names none,
+so the derived rule always carries one port. The controller does not watch the
+`RabbitmqCluster`: on a managed bus a finished pass requeues after
+`messaging.TLSRecheckInterval` and reads it again. The shared helper reads and writes
 in the CR's own namespace through the CR's own children client, which is why a
 placed `Neutron` whose bus runs on the management cluster has to use
 `spec.messaging.secretRef`.
@@ -565,14 +573,14 @@ draws the machine with its failure states and the abort.
 
 **The broker CA bundle.** The migration Jobs mount the rendered config, whose
 `[oslo_messaging_rabbit] ssl_ca_file` names `/etc/rabbitmq-ca/ca.crt` while
-`spec.messaging.tls` is set, and source `OS_DEFAULT__TRANSPORT_URL`. While that
-block is set, `neutronJobSetParams` adds the `rabbitmq-ca` volume the API pods
+`status.messagingTLS.enabled` is `true`, and source `OS_DEFAULT__TRANSPORT_URL`.
+In that case `neutronJobSetParams` adds the `rabbitmq-ca` volume the API pods
 mount, read-only at `/etc/rabbitmq-ca`, beside the OVN client keypair and the
 database TLS projection. `job.RunJob` re-runs a completed Job when the hash of
-its pod template changes, so a `Neutron` that sets `spec.messaging.tls` runs
-its idempotent `{name}-db-sync` once more after an operator upgrade that adds
-the mount. The step does not gate on the CA Secret: when it is missing, the Job
-pod waits in `ContainerCreating`, as the API pods do.
+its pod template changes, so a `Neutron` whose bus moves to TLS runs its
+idempotent `{name}-db-sync` once more. The step does not gate on the CA Secret:
+when a bundle that `tls.caBundleSecretRef` names is missing, the Job pod waits in
+`ContainerCreating`, as the API pods do.
 
 **Condition Contract:**
 
@@ -1015,12 +1023,14 @@ reaches `SecretsAvailable` without reading anything. One
 `GateCredentials` call checks, each only while it is referenced, the shared
 secret first, the CA bundle `spec.novaMetadata.caBundleSecretRef` names
 second, the broker CA bundle `spec.messaging.tls.caBundleSecretRef` names
-third, and the Secret `spec.errorTracking.dsnSecretRef` names last. Behind the
+third (not with `tls.mode: disabled`), and the Secret
+`spec.errorTracking.dsnSecretRef` names last. Behind the
 gates it resolves the trust bundle: the Secret
 `spec.trustBundleSecretRef` names, or without that field the key
 `trust-bundle.crt` of the shared-secret Secret, which the ControlPlane writes
 into its delivered copy. A key without a PEM certificate there means no bundle,
-and the step goes on. It then derives the transport URL. The
+and the step goes on. It then resolves `status.messagingTLS` and derives the
+transport URL and, for a managed bus, the Secret `{name}-broker-ca`. The
 shared secret
 reaches the process as `OS_DEFAULT__METADATA_PROXY_SHARED_SECRET` and the
 transport URL as `OS_DEFAULT__TRANSPORT_URL`, so neither enters the ConfigMap
@@ -1040,14 +1050,15 @@ pods.
 | `False` | `WaitingForErrorTrackingDSN` | The attribution of the shared secret for the DSN Secret, under the noun `Error tracking DSN`. The value never appears | `RequeueSecretPolling` |
 | `False` | `WaitingForTrustBundle` | The Secret and the key of `spec.trustBundleSecretRef`, and whether the Secret does not exist, the key is absent or empty, or it holds no PEM certificate, a malformed PEM block, or one of another type, such as a private key | `RequeueSecretPolling` |
 | `False` | `WaitingForMessagingCredentials` | The managed `RabbitmqCluster` has published no default-user Secret yet, or the brownfield Secret carries no transport URL | `RequeueSecretPolling` |
+| `False` | `MessagingServesNoTLS`, `MessagingCANotAvailable`, `TransportURLRejected` | As in [reconcileTransportURLSecret](#reconciletransporturlsecret) | `RequeueSecretPolling` |
 | `True` | `SecretsAvailable` | none | none |
 
 **Error handling:** A backend read error is returned. The gate and the container
 environment resolve the shared secret's data key through one function, so a pod
 never sources a key the gate did not check, and the gate and the DaemonSet's CA
 volume resolve the bundle's key the same way (`agentNovaMetadataCAKey`, `ca.crt`
-for an empty key). The broker CA gate and the `rabbitmq-ca` volume share
-`rabbitmqCAKey` in the same way, again with `ca.crt` for an empty key. Nova
+for an empty key). The `rabbitmq-ca` volume takes the Secret and the key from
+`status.messagingTLS`, where an empty key means `ca.crt`, as it does in the gate. Nova
 rejects an unsigned request when it carries a secret of its own, so the gate
 holds `False` until the shared secret exists. A wait on any of them returns
 before the Config and DaemonSet steps run, so no pod is started with a volume
@@ -1118,9 +1129,9 @@ While `spec.novaMetadata.caBundleSecretRef` is set, the `nova-metadata-ca`
 Secret volume projects the configured key as `ca.crt`, mode `0444`, read-only at
 `/etc/nova-metadata-ca` on the agent container alone. Neutron reads the file on
 every proxied request, so a rotated bundle rolls no pod.
-While `spec.messaging.tls` is set, the `rabbitmq-ca` Secret volume that
+While `status.messagingTLS.enabled` is `true`, the `rabbitmq-ca` Secret volume that
 `rabbitmqCAVolumeAndMount` builds, the one the `Neutron` workloads mount,
-projects the configured key as `ca.crt`, mode `0444`, read-only at
+projects the key the status names as `ca.crt`, mode `0444`, read-only at
 `/etc/rabbitmq-ca` on the agent container alone, where the rendered
 `ssl_ca_file` points. The volume has no `subPath`, so a rotated bundle rolls no
 pod either.
@@ -1198,6 +1209,7 @@ A `NeutronMetadataAgent` has a block of its own; see
 | `RequeueHealthCheck` (`internal/common/healthcheck/healthcheck.go`) | 10s | Every not-ready outcome of the API probe. The probe itself is bounded by a 10s timeout, and a success is reused for 30s from the shared cache; a converged pass requeues when that cache entry expires |
 | `RequeueDatabaseWait` (`requeue_intervals.go`) | 30s | The MariaDB cluster and CR gates, the `WaitingForConfig` gate, the db-sync Job wait, the tag-side image check, and the finalizer hold on the pass that issued a MariaDB Delete |
 | `RequeueUpgradeWait` (`requeue_intervals.go`) | 30s | The expand, migrate and contract Job waits |
+| `TLSRecheckInterval` (`internal/common/messaging/tls.go`) | 5m | Both kinds: reading the `RabbitmqCluster` of a managed bus again. It does not end the pass, and a shorter interval of another step wins |
 | `RequeueNextPass` (`internal/common/reconcile/intervals.go`) | 1s | The single pass after a finalizer was added, and the pass that flips the upgrade phase from `RollingUpdate` to `Contracting` |
 
 None of the wait states reaches the workqueue as an error, so these intervals are
@@ -1216,8 +1228,8 @@ requeued, where the wrapper would swallow it as a successful reconcile.
 The `Neutron` controller registers two field indexes on the local field indexer.
 `spec.secretRefs.name` holds the deduplicated union of
 `spec.database.secretRef.name`, `spec.serviceUser.secretRef.name`,
-`spec.messaging.secretRef.name`, `spec.trustBundleSecretRef.name` and, while
-their blocks are set, `spec.nova.serviceUser.secretRef.name` and
+`spec.messaging.secretRef.name`, `spec.messaging.tls.caBundleSecretRef.name`,
+`spec.trustBundleSecretRef.name` and, while their blocks are set, `spec.nova.serviceUser.secretRef.name` and
 `spec.errorTracking.dsnSecretRef.name`; neither of the last two Secrets carries a
 Neutron owner reference, so without its entry a rotated notifier password or a
 new DSN would wake nothing. `spec.ovn.centralRef` holds
@@ -1240,7 +1252,7 @@ serves at that moment. Beyond the owned set it watches:
 
 - **Secrets**, over three watch paths. The CRs that reference the Secret by name,
   resolved through the `spec.secretRefs.name` index; the CRs that own it through
-  an OwnerReference, which covers the three derived Secrets; and the CRs driving
+  an OwnerReference, which covers the derived Secrets; and the CRs driving
   an `OVNCentral` that published this Secret as its client identity. The third
   watch crosses namespaces, because the central and the CRs waiting on its
   certificate are rarely in the same one. The results are unioned by name, so a
@@ -1286,7 +1298,8 @@ register it nor conflicts with it. The controller adds three watches:
   `spec.novaMetadata.sharedSecretRef`, `spec.novaMetadata.caBundleSecretRef`,
   `spec.messaging.secretRef`, `spec.messaging.tls.caBundleSecretRef`,
   `spec.trustBundleSecretRef` or `spec.errorTracking.dsnSecretRef`, and the
-  agents that own the derived transport-URL Secret. Both are namespace-scoped,
+  agents that own the derived transport-URL and broker CA Secrets. Both are
+  namespace-scoped,
   as an agent only ever references Secrets beside itself.
 - **OVNChassis**, mapped through the `spec.chassisRef.name` index to the agents
   in that namespace. It carries no generation predicate, so the chassis

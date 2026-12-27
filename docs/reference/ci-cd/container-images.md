@@ -4479,6 +4479,16 @@ releases know. Renovate proposes minor and patch updates of the pin and no major
 `verify_release_config.sh` fails when a release has no `sentry-sdk===` line or more than
 one.
 
+**The `oslo.messaging` pin:** `overrides/2026.1/constraints.txt` raises `oslo.messaging`
+from 17.3.0 to 17.3.2, the version upstream `stable/2026.1` constrains. The 2026.1
+series got `[oslo_messaging_rabbit] ssl_enforce_hostname_verification` with 17.3.1, and
+the Cinder, Neutron and Nova operators set that option so that a consumer verifies the
+host name of the message broker. oslo.config ignores a key no option has, so an older
+version would verify the certificate chain alone. `verify_cinder.sh`,
+`verify_neutron.sh` and `verify_nova.sh` call `tests/lib/oslo_messaging.sh`, which fails
+an image whose oslo.messaging lacks the option, or whose 17.3 release is not 17.3.2.
+The 2026.2 pin verifies the host name by default and needs no override.
+
 ### Script Usage
 
 **Location:** `scripts/apply-constraint-overrides.sh`

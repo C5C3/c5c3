@@ -90,9 +90,17 @@ ORDERS = {
                     gate("not AllReplicasReady", "WaitingForMessaging", "10s"),
                 ]),
                 node("provisionVhost", "instrumented: RabbitMQVhostProvision"),
-                node("deliverCredentials", "instrumented: RabbitMQVhostDelivery"),
+                node("deliverCredentials", "instrumented: RabbitMQVhostDelivery", [
+                    gate("no published address the bus accepts", "DeliveryReady=False/MessagingNotPublished"),
+                    gate("CA certificates of the bus missing", "DeliveryReady=False/WaitingForCABundle", "10s"),
+                    gate("password not available", "DeliveryReady=False/WaitingForPassword", "10s"),
+                    gate("backup not pushed to OpenBao", "DeliveryReady=False/BackupNotSynced", "10s"),
+                    gate("Secret of another owner", "DeliveryReady=False/DeliveryRefused"),
+                ]),
             ]),
         ])],
+        footer=["A chip is the reason both sub-conditions carry when the pass ends there, or the one condition it names; the note is the requeue.",
+                FOOT[1]],
     ),
     "service-keystone-schema-check-flow": dict(
         name="The database step of the Keystone operator with the schema check",

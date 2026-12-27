@@ -295,8 +295,10 @@ notes](#infrastructurespec) below.
 | `cache` | [`commonv1.CacheSpec`](../keystone/keystone-crd.md#cachespec) | No | managed `clusterRef: openstack-memcached`, `backend: dogpile.cache.pymemcache` | Memcached configuration shared by the control plane. Supports managed (`clusterRef`) and brownfield (`servers`) modes; exactly one must hold **after defaulting** (enforced by the CRD CEL `XValidation` rule and the validating webhook). Optional because the defaulting webhook materializes a managed-mode block when omitted. |
 | `messaging` | [`*commonv1.MessagingSpec`](#messagingspec) | No | `nil` (the defaulting webhook never materializes the block) | The shared RabbitMQ message bus. **Opt-in**: a ControlPlane that omits the block provisions no broker, and the webhook invents nothing for it, unlike `database` and `cache`. In managed mode (`clusterRef`) the reconciler provisions **one** `RabbitmqCluster` in the ControlPlane's own namespace whether or not a service consumes it: a bus is shared across services by nature, so declaring it is what asks for it. Brownfield mode (`secretRef`) attaches to an existing broker and provisions nothing. Adding the block to a live ControlPlane is allowed; removing it is rejected in **both** modes. See [MessagingSpec](#messagingspec). |
 | `databaseClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed MariaDB that an earlier version of the operator created starts to refuse clear text. The operator first moves it to certificates of the ControlPlane's CA and waits until every service and OpenBao connect with TLS. `WaitForOrders` then also waits until no [`MariaDBDatabase`](./mariadbdatabase-crd.md) order is left on the MariaDB, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait. Setting the field back does not make a MariaDB accept clear text again. A MariaDB that this version creates refuses clear text from the start, whatever the value. `database.tls.mode: disabled` turns the encryption off instead. See [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls). |
+| `messagingClearText` | `string` (`WaitForOrders` \| `Refuse`) | No | `WaitForOrders` | When a managed bus that an earlier version of the operator created starts to refuse clear text. The operator first gives the bus a certificate of the ControlPlane's CA and waits until every service connects with TLS. `WaitForOrders` then also waits until no [`RabbitMQVhost`](./rabbitmqvhost-crd.md) order is left on the bus, because the operator cannot tell how the consumers of an order connect. `Refuse` skips that wait, and the `port` an order delivers moves to the TLS listener. A bus that this version creates refuses clear text from the start, whatever the value. `messaging.tls.mode: disabled` turns the encryption off instead. See [reconcileMessagingTLS](./controlplane-reconciler.md#reconcilemessagingtls). |
 | `publishedDatabaseEndpoint` | `string` | No | `""` | The `host:port` a consumer on another cluster than the MariaDB's reaches the shared database at (`MaxLength=262`, and a pattern that admits a host of `[a-zA-Z0-9._-]` characters or a bracketed IPv6 literal, a colon, and a port from 1 to 65535 without a leading zero). The operator publishes nothing itself: the platform operator exposes the port by their own means, for example a LoadBalancer Service or a TCPRoute. Only [`MariaDBDatabase`](./mariadbdatabase-crd.md#orders-on-a-target-cluster) orders read it: an order on a cluster other than Keystone's receives this address, and without it reports `DatabaseNotPublished`. Under `tls.mode: verify-full` the MariaDB server certificate must carry the host as a subject alternative name. No webhook rule applies. |
-| `publishedMessagingEndpoint` | `string` | No | `""` | The AMQP address, `host:port`, a consumer on another cluster than the broker's reaches the managed bus at (`MaxLength=262`, pattern `^([a-zA-Z0-9._-]+\|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`, an IPv6 host in brackets). The operator publishes nothing itself: the platform operator exposes the broker port by their own means and records the address here. [RabbitMQVhost](./rabbitmqvhost-crd.md#orders-on-a-target-cluster) orders on a target cluster alone read it; without it they report `MessagingNotPublished`. No webhook rule. |
+| `publishedMessagingEndpoint` | `string` | No | `""` | The clear-text AMQP address, `host:port`, a consumer on another cluster than the broker's reaches the managed bus at (`MaxLength=262`, pattern `^([a-zA-Z0-9._-]+\|\[[0-9a-fA-F:.]+\]):[0-9]{1,5}$`, an IPv6 host in brackets). The operator publishes nothing itself: the platform operator exposes the broker port by their own means and records the address here. [RabbitMQVhost](./rabbitmqvhost-crd.md#orders-on-a-target-cluster) orders on a target cluster alone read it, and only while the bus accepts clear text. No webhook rule. |
+| `publishedMessagingTLSEndpoint` | `string` | No | `""` | The address, `host:port`, of the TLS listener for the same consumers, with the same bounds and pattern. It is a field of its own because the broker listens on two ports. The operator requests the server certificate of a bus it owns with this host as a subject alternative name, a DNS name or an IP address. An order on a target cluster needs one of the two addresses, and on a bus that refuses clear text this one; without it the order reports `MessagingNotPublished`. No webhook rule. |
 
 <!-- DECISION: `database`/`cache` Required flipped from Yes to No because the
      defaulting webhook now constructs a managed-mode block when the field is omitted.
@@ -372,7 +374,13 @@ A managed bus also serves [RabbitMQVhost](./rabbitmqvhost-crd.md) orders: a
 vhost and a user of its own per order, created through the RabbitMQ Messaging
 Topology Operator. A brownfield bus serves none, because the operator holds no
 admin account on it. An order on a target cluster reaches the bus at
-[`publishedMessagingEndpoint`](#infrastructurespec).
+[`publishedMessagingTLSEndpoint`](#infrastructurespec), or at
+`publishedMessagingEndpoint` while the bus accepts clear text.
+
+A managed bus that the operator creates serves TLS on every listener with a
+certificate of the ControlPlane's [certificate authority](#certificateauthorityspec),
+refuses clear text, and encrypts the traffic between its nodes. An existing bus moves
+there step by step ([`MessagingTLSReady`](#messagingtlsready)).
 
 The managed bus is the one backing-service class enumerated at the
 **ControlPlane's own namespace** regardless of consumers. `database` and `cache`
@@ -387,7 +395,7 @@ first consumer exists. See
 | `clusterRef` | `*corev1.LocalObjectReference` | Conditional (XOR with `secretRef`) | `openstack-rabbitmq` (webhook, only when `secretRef` is unset) | Managed mode. Names the `RabbitmqCluster` CR the reconciler owns in the ControlPlane's namespace. |
 | `secretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Conditional (XOR with `clusterRef`) | `key: transport_url` | Brownfield mode. Names a Secret holding the complete `rabbit://user:password@host:port/` transport URL under `key`. The Secret is read, never written. |
 | `replicas` | `int32` | No | the sizing's `messaging.replicas` (`3` under `Standard`, `Minimum` 1) | Number of RabbitMQ pods in the managed cluster. An unset value follows `spec.sizing` on every pass. Projected onto the owned CR's `spec.replicas` and re-projected when the value or the sizing changes, so the broker scales with the field. Growing is an in-place update; **shrinking is a delete-and-recreate**, because the RabbitMQ Cluster Operator refuses an in-place scale-down — the reconciler deletes the owned `RabbitmqCluster` and creates it again at the declared count, which loses the broker's volumes and everything on them. Because an unset value resolves to the sizing, an edit that merely drops the line off a larger broker, or switches it to a smaller profile, arrives as a scale-down nobody typed, so the recreate is **opt-in**: without the `c5c3.io/allow-messaging-recreate: "true"` annotation on the ControlPlane the reconciler refuses the shrink, leaves the broker running at its current size, and reports `InfrastructureReady=False` / `RabbitMQError` naming the annotation. Ignored in brownfield mode. Pin it to `1` at creation on a constrained cluster such as a single-node kind. |
-| `tls` | [`*MessagingTLSSpec`](#messagingtlsspec) | No | `nil` (plaintext) | Client trust for the broker connection. **Brownfield mode only**: a managed `RabbitmqCluster` is provisioned without a TLS listener, so the webhook rejects `tls` beside a `clusterRef`. |
+| `tls` | [`*MessagingTLSSpec`](#messagingtlsspec) | No | `nil` | TLS of the connection. A managed bus needs no block: it serves TLS, and every service verifies its certificate and its host name. `mode: disabled` turns that off. In brownfield mode a missing block means clear text. |
 
 **Defaulting.** The block is never materialized; only its leaves are filled, and
 only when it is present. `clusterRef.name` defaults to `openstack-rabbitmq`
@@ -403,11 +411,8 @@ and an empty `tls.caBundleSecretRef.key` becomes `ca.crt`. See the
 clusterRef or secretRef must be set`, so the XOR holds for a webhook-bypassed CR
 too. The validating webhook mirrors it at `spec.infrastructure.messaging` and
 adds three checks: a brownfield `secretRef.name` and a
-`tls.caBundleSecretRef.name` cannot be empty (`field.Required`), and a `tls`
-block beside a managed `clusterRef` is rejected outright — the reconciler
-projects the replica count and the sizing but no listener onto the owned
-cluster, so a managed broker comes up on the RabbitMQ Cluster Operator's
-default, plaintext listener. External
+`tls.caBundleSecretRef.name` cannot be empty, and a brownfield `tls` block needs a
+`caBundleSecretRef` unless its `mode` is `disabled` (`field.Required`). External
 keystone mode forbids `spec.infrastructure` as a whole, and with it the messaging
 block. On update the block is a **one-way add in both modes**: it can be
 declared on a live ControlPlane and never removed again — the brownfield removal
@@ -438,40 +443,42 @@ spec:
         key: transport_url
 ```
 
-A consumer in the ControlPlane's namespace reaches the managed bus at
-`<clusterRef.name>.<namespace>.svc` and reads the broker credential from the
-Secret the RabbitMQ Cluster Operator publishes at the cluster's
-`status.defaultUser.secretReference`. The shared resolver that turns both modes
-into one derived `<instance>-transport-url` Secret lands with the first
-consumer, together with the answer to how a service **placed on a target
-cluster** reaches a bus that runs beside the ControlPlane (issue #906).
+The services do not read the bus themselves. The ControlPlane writes the transport
+URL into a Secret of the namespace, and the cluster, each service runs in, and names
+it in the child's `messaging.secretRef`. For a managed bus that is
+`{child}-messaging` with port 5672, or `{child}-messaging-tls` with port 5671 once
+every node serves TLS. The CA bundle stands beside it as `{child}-messaging-ca`. The
+child sees the new address and its `tls` block in one update.
 
 ### MessagingTLSSpec
 
 | Field | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
-| `caBundleSecretRef` | [`commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Yes | `key: ca.crt` | The Secret holding the CA bundle a consumer trusts when it verifies the broker endpoint. |
+| `mode` | `string` (`disabled` \| `verify-full`) | No | `""` | `disabled` asks for a clear-text connection and ignores the bundle. `verify-full` encrypts the connection and verifies the certificate chain and the host name of the broker. An empty mode means `verify-full` on a managed bus. On a brownfield bus it means TLS with the host name check of the installed oslo.messaging: `2026.1` checks the chain only, `2026.2` the host name as well. |
+| `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | Conditional (brownfield, unless `mode` is `disabled`) | `key: ca.crt` | The Secret with the CA bundle the services verify the broker with. On a managed bus it replaces the CA certificates of the ControlPlane and has to hold PEM certificates and nothing else. |
 
-The block carries **client trust only**: a consumer renders it into
-`[oslo_messaging_rabbit]` as `ssl = true` and `ssl_ca_file`. Server-side TLS on a
-managed `RabbitmqCluster` (its own `spec.tls`) is a platform concern and is not
-projected from here, the posture the managed MariaDB already takes on TLS and
-issuer refs.
+A service renders the block into `[oslo_messaging_rabbit]`: `ssl = true`,
+`ssl_ca_file`, and `ssl_enforce_hostname_verification = true` for `verify-full`.
 
-That makes `tls` a **brownfield-only** leaf, and the webhook enforces it: a
-managed bus is provisioned without a TLS listener, so a `tls` block beside a
-`clusterRef` would ask for an encrypted connection nothing sets up — a mismatch
-that would surface only once the first consumer rendered `ssl = true` against a
-plaintext broker. In brownfield mode the broker's listeners belong to whoever
-runs it, so the block only says which CA the consumer trusts.
+On a managed bus the block also says what the operator does with the
+RabbitmqCluster:
 
-A brownfield bus with `tls` is also the precondition of
+- Without the block, and with `verify-full`, the bus ends with TLS on every
+  listener.
+- `mode: disabled` keeps the clear-text listeners open or opens them again. A bus
+  that was created with it has no TLS at all. A bus that already has a certificate
+  keeps its TLS listeners, because consumers of orders may use them.
+
+A `RabbitmqCluster` that already existed under the name of `clusterRef`, without the
+ControlPlane as its owner, is used as it is. The operator does not write it. If it serves no TLS, the services
+report `MessagingServesNoTLS` until it does or the block says `mode: disabled`.
+
+In brownfield mode the listeners of the broker belong to whoever runs it. The
+operator does not check that the broker serves TLS. A brownfield bus with a bundle
+is also the precondition of
 [`services.nova.remoteCompute`](#servicenovaremotecomputespec): a compute cluster
 reaches the bus across a cluster boundary, and it verifies the broker with this
 bundle.
-
-There is no `enabled` flag: any present `tls` block asks for an encrypted
-connection, a nil block for a plaintext one.
 
 ---
 
@@ -1597,10 +1604,11 @@ run in a namespace of its own or on another cluster, so the reconciler resolves
 the transport URL itself and hands the child a **brownfield** `secretRef` naming
 `{controlplane.Name}-neutron-messaging` in the Neutron's own namespace on the
 Neutron's own cluster. A managed `clusterRef` and a brownfield `secretRef` on the
-ControlPlane both arrive there as that one Secret. When the shared bus declares
-`tls`, the CA bundle is mirrored beside it as
+ControlPlane both arrive there as such a Secret. A managed bus that serves TLS
+uses `{controlplane.Name}-neutron-messaging-tls` for its other address. When the
+services connect with TLS, the CA bundle is mirrored beside it as
 `{controlplane.Name}-neutron-messaging-ca` and named by the child's
-`messaging.tls.caBundleSecretRef`; a bus without `tls` leaves no mirror behind.
+`messaging.tls.caBundleSecretRef`; a bus in clear text leaves no mirror behind.
 
 Setting `services.neutron` makes the reconciler project a `KeystoneService`
 registration named `{controlplane.Name}-neutron` into the namespace Neutron is
@@ -1753,10 +1761,11 @@ namespace of its own or on another cluster, so the reconciler resolves the
 transport URL itself and hands the child a **brownfield** `secretRef` naming
 `{controlplane.Name}-cinder-messaging` in the Cinder's own namespace on the
 Cinder's own cluster. A managed `clusterRef` and a brownfield `secretRef` on the
-ControlPlane both arrive there as that one Secret. When the shared bus declares
-`tls`, the CA bundle is mirrored beside it as
+ControlPlane both arrive there as such a Secret. A managed bus that serves TLS
+uses `{controlplane.Name}-cinder-messaging-tls` for its other address. When the
+services connect with TLS, the CA bundle is mirrored beside it as
 `{controlplane.Name}-cinder-messaging-ca` and named by the child's
-`messaging.tls.caBundleSecretRef`; a bus without `tls` leaves no mirror behind.
+`messaging.tls.caBundleSecretRef`; a bus in clear text leaves no mirror behind.
 
 Setting `services.cinder` makes the reconciler project a `KeystoneService`
 registration named `{controlplane.Name}-cinder` into the namespace Cinder is
@@ -2098,8 +2107,9 @@ the webhook:
 
 | Field | Type | Message |
 | --- | --- | --- |
-| `spec.services.nova.remoteCompute` | `field.Forbidden` | `requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and spec.infrastructure.messaging.tls): a managed RabbitmqCluster is provisioned without a TLS listener, and a compute cluster reaches the bus across a cluster boundary` |
+| `spec.services.nova.remoteCompute` | `field.Forbidden` | `requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and spec.infrastructure.messaging.tls): a ControlPlane does not hand the address and the CA of its managed RabbitmqCluster to a compute cluster` |
 | `spec.infrastructure.messaging.tls` | `field.Required` | `is required when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary and verifies the broker against this CA bundle` |
+| `spec.infrastructure.messaging.tls.mode` | `field.Invalid` | `must not be disabled when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary` |
 | `spec.services.keystone.publicEndpoint` (absent or unpublished Keystone) | `field.Required` | `one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute cluster authenticates against the public Keystone URL` |
 | `spec.services.keystone.publicEndpoint` (`http://`) | `field.Invalid` | `must use scheme https when services.nova.remoteCompute is set: every compute cluster sends the nova service-user password to this URL across a cluster boundary` |
 | `spec.services.<svc>.publicEndpoint` for Glance, Placement and Neutron, and Cinder and Barbican when declared | `field.Required` | `one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute cluster resolves this service through its public catalog row, which otherwise names the in-cluster Service` |
@@ -2322,9 +2332,10 @@ CRD requires `spec.messaging`, and the ControlPlane derives the child's transpor
 URL from the shared bus, so a compute service declared without one would project
 a child its own admission rejects on every pass. The bus reaches the child as a
 brownfield `secretRef` naming `{controlplane.Name}-nova-messaging` in the Nova's
-own namespace on the Nova's own cluster, with
-`{controlplane.Name}-nova-messaging-ca` beside it while the shared bus declares
-`tls`.
+own namespace on the Nova's own cluster. A managed bus that serves TLS uses
+`{controlplane.Name}-nova-messaging-tls`, and
+`{controlplane.Name}-nova-messaging-ca` stands beside it while the services connect
+with TLS.
 
 Setting `services.nova` makes the reconciler project a `KeystoneService`
 registration named `{controlplane.Name}-nova` into the namespace Nova is placed
@@ -3658,6 +3669,7 @@ the kind/name and applies it.
 | `adoption` | [`*KeystoneAdoptionStatus`](#keystoneadoptionstatus) | Progress of `services.keystone.adoption`. Nil without an adoption block. |
 | `certificateAuthority` | [`*CertificateAuthorityStatus`](#certificateauthoritystatus) | The issuer in use, the Secret of the trust bundle, and the CA certificates of the issuer the bundle holds. Nil in External mode. A pass that waits or fails keeps the values of the last good one. |
 | `databaseTLS` | [`[]DatabaseInstanceTLSStatus`](#databaseinstancetlsstatus) | The TLS state of each managed MariaDB, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. See [DatabaseTLSReady](#databasetlsready). |
+| `messagingTLS` | [`*MessagingBusTLSStatus`](#messagingbustlsstatus) | The TLS state of the managed `RabbitmqCluster`. Nil without a managed bus, and while the `RabbitmqCluster` does not exist. See [MessagingTLSReady](#messagingtlsready). |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
 
 > **`updatePhase` vs the Keystone CRD's `upgradePhase`.** These field names are
@@ -3803,6 +3815,14 @@ it after a return to the source and after the block is removed.
 | `phase` | `string` | `TrustRollout`, `CertificateRollout`, `WaitingForServices`, `WaitingForEngineConnection`, `WaitingForOrderRelease`, `EnforcementRollout`, `StateTransferPreparation`, `StateTransferRollout`, `Enforced`, `Disabled`, `Adopted` or `IssuerNotRoot`. The schema has no enum, because later versions may add phases. [reconcileDatabaseTLS](./controlplane-reconciler.md#reconciledatabasetls) describes each. |
 | `since` | `metav1.Time` | When the MariaDB entered the phase. In a rollout phase it moves on while `spec.updateStrategy.type: Never` of the MariaDB keeps the rollout from starting. |
 | `trustedSince` | `*metav1.Time` | From when on every pod of the MariaDB trusted the CA certificates of the ControlPlane. Set in `TrustRollout` only, which ends five minutes later. |
+
+### MessagingBusTLSStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `namespace`, `name` | `string` | The RabbitmqCluster. |
+| `phase` | `string` | `TrustRollout`, `CertificateRollout`, `WaitingForServices`, `WaitingForOrderRelease`, `EnforcementRollout`, `WaitingForRestartRelease`, `InterNodeRollout`, `Enforced`, `ClearTextRollout`, `Disabled` or `Adopted`. The schema has no enum, because later versions may add phases. [reconcileMessagingTLS](./controlplane-reconciler.md#reconcilemessagingtls) describes each. |
+| `since` | `metav1.Time` | When the bus entered the phase. In a rollout phase it is the time the operator last changed the RabbitmqCluster for it. |
 
 ### NamespaceAssignmentStatus
 
@@ -4099,6 +4119,8 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.infrastructure.database.replicas` | Minimum: 1, no schema default (the defaulting webhook fills it from the sizing). The webhook additionally rejects exactly `2` (Galera quorum — see below). |
 | `spec.infrastructure.database.storageSize` | Pattern `^[0-9]+(Mi\|Gi\|Ti)$`, no schema default (the defaulting webhook fills it from the sizing) |
 | `spec.infrastructure.databaseClearText` | Enum: `WaitForOrders`, `Refuse`; schema default `WaitForOrders` |
+| `spec.infrastructure.messagingClearText` | Enum: `WaitForOrders`, `Refuse`; schema default `WaitForOrders` |
+| `spec.infrastructure.messaging.tls.mode` | Enum: `disabled`, `verify-full` |
 | `spec.infrastructure.cache.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
 | `spec.infrastructure.messaging.replicas` | Minimum: 1, no schema default (an unset value follows the sizing) |
 | `spec.sizing` (CEL) | `!(has(self.profile) && has(self.profileRef))` → "profile and profileRef are mutually exclusive" |
@@ -4125,6 +4147,7 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.infrastructure.database` (CEL) | `has(self.clusterRef) != has(self.host)` → "exactly one of clusterRef or host must be set" |
 | `spec.infrastructure.cache` (CEL) | `has(self.clusterRef) != (has(self.servers) && size(self.servers) > 0)` → "exactly one of clusterRef or servers must be set" |
 | `spec.infrastructure.messaging` (CEL) | `has(self.clusterRef) != has(self.secretRef)` → "exactly one of clusterRef or secretRef must be set" |
+| `spec.infrastructure.messaging` (CEL) | `!has(self.secretRef) \|\| !has(self.tls) \|\| has(self.tls.caBundleSecretRef) \|\| (has(self.tls.mode) && self.tls.mode == 'disabled')` → "tls.caBundleSecretRef is required with secretRef unless tls.mode is disabled" |
 | `spec.globalPolicyOverrides`, `spec.services.keystone.policyOverrides` (CEL) | `!has(self.rules) \|\| self.rules.all(k, size(k) > 0)` → "policy rule name must not be empty" |
 | `spec.globalPolicyOverrides`, `spec.services.keystone.policyOverrides` (CEL) | `!has(self.rules) \|\| self.rules.all(k, size(self.rules[k]) > 0)` → "policy rule value must not be empty" |
 | `spec.services.keystone` (CEL) | `mode == 'External'` ⇒ `has(self.external)` → "external is required when services.keystone.mode is External" |
@@ -4188,8 +4211,8 @@ short-circuit on the first error.
 | Issuer name required | `spec.certificateAuthority.issuerRef.name` | `field.Required` | `issuerRef` is set with an empty `name`. Defense-in-depth alongside the `MinLength` marker. Whether the issuer exists is not checked: [`CertificateAuthorityReady`](#certificateauthorityready) reports it. |
 | Issuer kind | `spec.certificateAuthority.issuerRef.kind` | `field.NotSupported` | The kind is neither `Issuer` nor `ClusterIssuer`. Defense-in-depth alongside the `Enum` marker. |
 | Additional trust bundle duplicates | `spec.certificateAuthority.additionalTrustBundleSecretRefs[i]` | `field.Duplicate` | The entry repeats the Secret name and key of an earlier one; the value reads `<name>/<key>`. An entry without a key counts as `ca.crt`. **Webhook-only.** |
-| Messaging CA bundle name required | `spec.infrastructure.messaging.tls.caBundleSecretRef.name` | `field.Required` | A `tls` block with an empty `caBundleSecretRef.name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
-| Messaging TLS is brownfield-only | `spec.infrastructure.messaging.tls` | `field.Invalid` | A `tls` block beside a managed `clusterRef`. `ensureRabbitMQ` projects the replica count and the sizing but no listener, so the owned `RabbitmqCluster` comes up on the operator's default, plaintext listener and the requested client trust would never be honoured. **Webhook-only**: the shared `commonv1.MessagingSpec` must not carry a c5c3-specific CEL rule the keystone operator would inherit. |
+| Messaging CA bundle name required | `spec.infrastructure.messaging.tls.caBundleSecretRef.name` | `field.Required` | A `caBundleSecretRef` with an empty `name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
+| Messaging CA bundle required in brownfield mode | `spec.infrastructure.messaging.tls.caBundleSecretRef` | `field.Required` | A brownfield `tls` block without a `caBundleSecretRef`, unless `tls.mode` is `disabled`: "must be set with secretRef unless tls.mode is disabled". Defense-in-depth alongside the CEL rule on `commonv1.MessagingSpec`. |
 | Database TLS mode and certificate references | `spec.infrastructure.database.tls.{mode,caBundleSecretRef.name,clientCertSecretRef.name}`, and the same leaves under `spec.services.<service>.dedicatedBackingServices.database.tls` | `field.NotSupported` / `field.Required` | A `mode` outside `disabled`, `prefer`, `require`, `verify-ca` and `verify-full` (`NotSupported`), or, while TLS is enabled, a reference without a name (`Required`: `must be set when the reference is present`) or a `host` database without `caBundleSecretRef` (`Required`: `must be set when <path>.tls is enabled on a host database`). Both references are optional on a `clusterRef` database. An empty `mode` passes, because the defaulting webhook fills it first. Checked by the shared `validation.DatabaseTLS`, the twin of the `Enum` marker on `mode` and of `MinLength=1` on the reference names. |
 | Database replicas quorum | `spec.infrastructure.database.replicas` | `field.Invalid` | Value is exactly `2`. The managed-mode projection turns any `replicas > 1` into a Galera cluster, and a two-node Galera cluster cannot hold a majority — a single pod disruption then loses quorum. Replicas must be 1 (standalone) or >=3. The CRD marker enforces only `Minimum=1` (the shared `commonv1.DatabaseSpec` must not carry a c5c3-specific CEL rule the keystone operator, which ignores `replicas`, would inherit), so this check is **webhook-only**; a zero value (defaulting bypassed) is left to the reconciler's floor. |
 | Sizing forbidden in External mode | `spec.sizing` | `field.Forbidden` | `spec.sizing` is set while `services.keystone.mode` is `External`. Message: `forbidden when services.keystone.mode is External (no workload is deployed)`. **Webhook-only.** |
@@ -4308,8 +4331,9 @@ short-circuit on the first error.
 | Projected Cinder name bound | `metadata.name` | `field.Invalid` | The projected child `{controlplane.Name}-cinder` would exceed the 43-character `metadata.name` cap the Cinder CRD enforces, which is itself the 52-character CronJob bound minus the `-db-purge` suffix of the purge CronJob. The ControlPlane name may therefore be at most 36 characters while `services.cinder` is set. Runs on create and on the update that newly declares `services.cinder`, for the reason the Neutron bound above is also gated. **Webhook-only.** |
 | Nova needs Placement, Neutron and Glance | `spec.services.placement`, `spec.services.neutron`, `spec.services.glance` | `field.Required` | `services.nova` is set while one of the three siblings is not. Each message names what the compute service does with it: Placement, "Nova claims every instance's resources in Placement before it boots"; Neutron, "Nova creates and binds a port for every instance"; Glance, "Nova reads the image of every instance it boots". They are the first cross-service dependency rules on the ControlPlane, and errors rather than warnings because the child addresses its siblings by naming convention, so a missing one fails every boot with nothing on the plane naming the cause. **Cross-field, webhook-only.** |
 | Nova needs the shared bus | `spec.infrastructure.messaging` | `field.Required` | `services.nova` is set while `spec.infrastructure` carries no `messaging` block: "is required when services.nova is set: the Nova CRD requires spec.messaging, and the ControlPlane derives the child's transport URL from the shared bus". Reported by the same `validateMessagingConsumers` as the Neutron and Cinder rules above, once per declared consumer. **Cross-field, webhook-only.** |
-| Nova remote compute needs a brownfield bus | `spec.services.nova.remoteCompute` | `field.Forbidden` | `services.nova.remoteCompute` is set beside a managed bus (`spec.infrastructure.messaging.clusterRef`): "requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and spec.infrastructure.messaging.tls): a managed RabbitmqCluster is provisioned without a TLS listener, and a compute cluster reaches the bus across a cluster boundary". **Cross-field, webhook-only.** |
+| Nova remote compute needs a brownfield bus | `spec.services.nova.remoteCompute` | `field.Forbidden` | `services.nova.remoteCompute` is set beside a managed bus (`spec.infrastructure.messaging.clusterRef`): "requires a brownfield bus with tls (spec.infrastructure.messaging.secretRef and spec.infrastructure.messaging.tls): a ControlPlane does not hand the address and the CA of its managed RabbitmqCluster to a compute cluster". **Cross-field, webhook-only.** |
 | Nova remote compute needs a verified bus | `spec.infrastructure.messaging.tls` | `field.Required` | `services.nova.remoteCompute` is set beside a brownfield bus without `tls`: "is required when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary and verifies the broker against this CA bundle". A missing messaging block is left to the shared-bus rule above. **Cross-field, webhook-only.** |
+| Nova remote compute needs an encrypted bus | `spec.infrastructure.messaging.tls.mode` | `field.Invalid` | `services.nova.remoteCompute` is set beside a brownfield bus with `tls.mode: disabled`: "must not be disabled when services.nova.remoteCompute is set: a compute cluster reaches the bus across a cluster boundary". **Cross-field, webhook-only.** |
 | Nova remote compute needs a published Keystone | `spec.services.keystone.publicEndpoint` | `field.Required` | `services.nova.remoteCompute` is set while Keystone is absent or carries neither a `publicEndpoint` nor a `gateway`: "one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute cluster authenticates against the public Keystone URL". **Cross-field, webhook-only.** |
 | Nova remote compute needs an https Keystone | `spec.services.keystone.publicEndpoint` | `field.Invalid` | `services.nova.remoteCompute` is set and the Keystone `publicEndpoint` uses `http://`: "must use scheme https when services.nova.remoteCompute is set: every compute cluster sends the nova service-user password to this URL across a cluster boundary". **Cross-field, webhook-only.** |
 | Nova remote compute needs published siblings | `spec.services.{glance,placement,neutron,cinder,barbican}.publicEndpoint` | `field.Required` | `services.nova.remoteCompute` is set while Glance, Placement or Neutron, or Cinder or Barbican when declared, carries neither a `publicEndpoint` nor a `gateway`: "one of publicEndpoint or gateway is required when services.nova.remoteCompute is set: a compute cluster resolves this service through its public catalog row, which otherwise names the in-cluster Service". An undeclared Glance, Placement or Neutron is left to the dependency rule above. **Cross-field, webhook-only.** |
@@ -4432,13 +4456,15 @@ Two families run, with different gating:
   and with backend `Cache` its `SESSION_CACHE_ALIAS` and `CACHES`; without the
   block, `SESSION_ENGINE` is admitted with a warning. Every other operator-owned key is honored but produces an admission
   warning naming the key, its owner, its impact, and the contributing block
-  path(s). One exception runs the other way: on update, a Rejected **Neutron**
-  key the merged block already carried with the same value is admitted with a
-  warning instead. `[nova] password` became Rejected when the neutron operator
-  started owning the notifier account (`spec.nova`), and before that it was the
-  documented way to configure the notifier, so refusing it on every update,
-  the finalizer removal on delete included, would leave such a ControlPlane with
-  no update to remove it through. A new or changed value is still rejected.
+  path(s). One exception runs the other way: on update, a Rejected **Neutron**,
+  **Cinder** or **Nova** key the merged block already carried with the same value is
+  admitted with a warning instead. Neutron's `[nova] password` became Rejected when
+  the neutron operator started owning the notifier account (`spec.nova`), and the
+  three TLS keys of `[oslo_messaging_rabbit]` when the operators started deriving
+  them from the message bus. Before that they were the way to configure both, so
+  refusing them on every update, the finalizer removal on delete included, would
+  leave such a ControlPlane with no update to remove them through. A new or changed
+  value is still rejected.
 - **Option catalog** — on every create, and on update **only when a catalog input
   changed**: either INI block, `spec.openStackRelease`, `services.keystone.image`,
   the set of sections `services.neutron.servicePlugins` declares, or a
@@ -4479,11 +4505,14 @@ always-rejected owned keys are the two `[ovn]` connection strings
 CA paths (`ovn_nb_private_key`, `ovn_nb_certificate`, `ovn_nb_ca_cert` and their
 `ovn_sb_` twins), `[DEFAULT] transport_url`, `[DEFAULT] auth_strategy`,
 `[DEFAULT] api_paste_config`, `[database] connection`,
-`[keystone_authtoken] password`, `[nova] password`,
-`[securitygroup] enable_security_group`, and the two `[bgp]` VRF ids
+`[keystone_authtoken] password`, `[nova] password`, the
+`[oslo_messaging_rabbit]` keys `ssl`, `ssl_ca_file` and
+`ssl_enforce_hostname_verification`, `[securitygroup] enable_security_group`, and the
+two `[bgp]` VRF ids
 (`main_router_vrf_id`, `chassis_router_vrf_id`). Each one either points the
 mechanism driver at a logical model the operator does not own, copies credential
-material into the config Secret every pod mounts, takes the API off token
+material into the config Secret every pod mounts, decides how the connection to the
+message bus is encrypted, takes the API off token
 validation and the instance ports off their OVN ACLs, or names a VRF the nodes
 do not announce from, and all of it lands the moment the pods load the rendered
 file. The two VRF ids belong to `services.neutron.bgp`: no oslo.config namespace
@@ -4500,8 +4529,10 @@ keystonemiddleware in front of an API `services.cinder.gateway` can publish
 outside the cluster), `[DEFAULT] transport_url`, `[database] connection`,
 `[keystone_authtoken] password` and `[service_user] password` (all four arrive
 through env overrides at runtime, so a file value is inert and only copies
-credential material into the config Secret every pod mounts), and the
-`helper_command` / `capabilities` pairs of `[cinder_sys_admin]` and
+credential material into the config Secret every pod mounts), the
+`[oslo_messaging_rabbit]` keys `ssl`, `ssl_ca_file` and
+`ssl_enforce_hostname_verification` (the operator derives them from the message
+bus), and the `helper_command` / `capabilities` pairs of `[cinder_sys_admin]` and
 `[privsep_osbrick]`, which are the command the volume and backup services run as
 root and the capability set it keeps.
 
@@ -4525,18 +4556,19 @@ the ControlPlane reports `CinderReady=False` with reason
 `CinderBackendProjectionRejected`.
 
 The compute service's catalog is resolved from `spec.openStackRelease` and
-exempts no sections either, so its exemptions are keys-only. Nova's fourteen
-always-rejected owned keys fall into four groups. Eight carry credential
+exempts no sections either, so its exemptions are keys-only. Nova's fifteen
+always-rejected owned keys fall into three groups. Nine carry credential
 material that arrives through an env override at runtime, so rendering one is
 inert and only copies the value into the config Secret every pod mounts:
 `[DEFAULT] transport_url`, the two connection strings `[database] connection`
-and `[api_database] connection`, the five client passwords under
+and `[api_database] connection`, the five passwords under
 `[keystone_authtoken]`, `[service_user]`, `[placement]`, `[neutron]` and
 `[cinder]`, and `[neutron] metadata_proxy_shared_secret`. The
-`[oslo_messaging_rabbit]` pair `ssl` and `ssl_ca_file` decides whether the bus
-that carries every RPC call is encrypted and where the broker certificate is
-verified against. The remaining three address the console proxy:
-`[DEFAULT] web` names the directory the noVNC client is served from, and
+`[oslo_messaging_rabbit]` keys `ssl`, `ssl_ca_file` and
+`ssl_enforce_hostname_verification` decide whether the bus that carries every RPC
+call is encrypted and how the broker certificate is verified. The remaining three
+address the console proxy: `[DEFAULT] web` names the directory the noVNC client is
+served from, and
 `[vnc] novncproxy_host` / `novncproxy_port` are the address the proxy Service
 routes to, so an override leaves the browser on a blank page or fails every
 console session while the Deployment stays `Ready`.
@@ -4850,7 +4882,7 @@ markers' documented values where a marker also exists.
 | `spec.infrastructure.database.tls.mode`, and the same field of every dedicated database | `tls` present, `mode == ""` | `"require"` (`commonv1.DefaultDatabaseTLSMode`) | Webhook-only |
 | `spec.infrastructure.messaging.clusterRef.name` | messaging block present, `secretRef == nil` (managed mode) | `"openstack-rabbitmq"` | Webhook-only, brownfield-guarded |
 | `spec.infrastructure.messaging.secretRef.key` | messaging block present, `secretRef` set, `key == ""` | `"transport_url"` | Webhook-only |
-| `spec.infrastructure.messaging.tls.caBundleSecretRef.key` | messaging block present, `tls` set, `key == ""` | `"ca.crt"` | Webhook-only |
+| `spec.infrastructure.messaging.tls.caBundleSecretRef.key` | messaging block present, `tls.caBundleSecretRef` set, `key == ""` | `"ca.crt"` | Webhook-only |
 | `spec.korc.adminCredential.passwordSecretRef.name` | `== ""` | `"keystone-admin"` | Webhook-only |
 | `spec.korc.adminCredential.passwordSecretRef.key` | `== ""` | `"password"` | Webhook-only |
 | `spec.services.keystone.mode` | `== ""` (keystone block present) | `Managed` | Marker + webhook |
@@ -4968,9 +5000,10 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-five sub-reconcilers, one condition
+The ControlPlane status is driven by twenty-six sub-reconcilers, one condition
 type each. An aggregate `Ready` condition over twenty-four of them comes on top:
-[`DatabaseTLSReady`](#databasetlsready) does not count into it. The
+[`DatabaseTLSReady`](#databasetlsready) and
+[`MessagingTLSReady`](#messagingtlsready) do not count into it. The
 condition-type constants in `controlplane_controller.go` (`subConditionTypes`
 for the aggregate) are the single source of truth; call sites reference the
 constants rather than inline literals.
@@ -4996,7 +5029,7 @@ for [`AdoptionReady`](#adoptionready) or
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady belongs to neither group: its step runs on every pass after both groups, waits for CertificateAuthorityReady, and does not count into Ready.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady and MessagingTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `CertificateAuthorityReady`, `InfrastructureReady`, `ESOTenantStoreReady`,
@@ -5004,8 +5037,8 @@ In call order the condition types are `SizingReady`, `NamespacesReady`,
 `DatabaseMoveReady`, `HorizonReady`, `KORCReady`, `AdminCredentialReady`,
 `CatalogReady`, `GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`,
 `NeutronReady`, `CinderReady`, `NovaReady`, `ServiceAccountsReady`,
-`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady` and
-`DatabaseTLSReady`.
+`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady`, `DatabaseTLSReady` and
+`MessagingTLSReady`.
 
 `SizingReady` runs first because every later stage projects its children from
 the resolved sizing: a `SizingProfile` that cannot be read stops the pass before
@@ -5274,8 +5307,9 @@ managed against a Managed-mode Keystone.
 | `False` | `WaitingForErrorTrackingDSN` | Neutron runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Neutron child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
 | `False` | `NeutronErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-neutron-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
 | `False` | `WaitingForMessagingCredentials` | The shared bus has not delivered its transport URL yet: the `RabbitmqCluster`, its default-user Secret, or the brownfield Secret is missing. Nothing is written, so the child never sees a partial URL. Requeue 15s. |
-| `False` | `WaitingForMessagingCABundle` | `spec.infrastructure.messaging.tls` names a CA bundle Secret that does not exist, or one that carries no data under the referenced key. Requeue 15s. |
-| `False` | `NeutronMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Neutron namespace, or removing the stale CA mirror after the `tls` block was dropped. |
+| `False` | `WaitingForMessagingCABundle` | The CA certificates the service verifies the bus with are not there: the Secret that `spec.infrastructure.messaging.tls` names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else. Requeue 15s. |
+| `False` | `MessagingServesNoTLS` | `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own. Nothing is written until it serves TLS or `messaging.tls.mode` is `disabled`. Requeue 15s. |
+| `False` | `NeutronMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Neutron namespace, or removing the stale CA mirror of a bus that went back to clear text. |
 | `False` | `TargetClusterUnavailable` | The cluster the Neutron namespace lives on did not resolve, so the copy of the error tracking DSN and the messaging Secrets cannot be written there. The resolver's own message is relayed. Requeue 15s. |
 | `False` | `WaitingForServiceRegistration` | The projected `KeystoneService` registration has not provisioned the `neutron` account yet; projection deferred until its Keystone user and password exist. The message relays the registration's own failing sub-condition, so a collision on the `neutron` user or its catalog row reads here verbatim. While `services.nova` is set the same reason also covers the account-only `{controlplane.Name}-neutron-nova` registration, which carries no catalog entry and whose `CatalogReady` therefore reports `True` with reason `CatalogNotDeclared`. |
 | `False` | `ServiceRegistrationError` | Kubernetes-level error writing or reading the `KeystoneService` registration child; a refused adoption of a same-named foreign CR is among them. |
@@ -5313,8 +5347,9 @@ Keystone.
 | `False` | `WaitingForErrorTrackingDSN` | Cinder runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Cinder child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
 | `False` | `CinderErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-cinder-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
 | `False` | `WaitingForMessagingCredentials` | The shared bus has not delivered its transport URL yet: the `RabbitmqCluster`, its default-user Secret, or the brownfield Secret is missing. Nothing is written, so the child never sees a partial URL. Requeue 15s. |
-| `False` | `WaitingForMessagingCABundle` | `spec.infrastructure.messaging.tls` names a CA bundle Secret that does not exist, or one that carries no data under the referenced key. Requeue 15s. |
-| `False` | `CinderMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Cinder namespace, or removing the stale CA mirror after the `tls` block was dropped. |
+| `False` | `WaitingForMessagingCABundle` | The CA certificates the service verifies the bus with are not there: the Secret that `spec.infrastructure.messaging.tls` names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else. Requeue 15s. |
+| `False` | `MessagingServesNoTLS` | `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own. Nothing is written until it serves TLS or `messaging.tls.mode` is `disabled`. Requeue 15s. |
+| `False` | `CinderMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Cinder namespace, or removing the stale CA mirror of a bus that went back to clear text. |
 | `False` | `TargetClusterUnavailable` | The cluster the Cinder namespace lives on did not resolve, so the copy of the error tracking DSN, the messaging Secrets, the registration's credential mirror, or the DB-credential objects cannot be written there. The resolver's own message is relayed. Requeue 15s from the bus delivery, 10s from the registration mirror and the DB credential. |
 | `False` | `WaitingForServiceRegistration` | The projected `KeystoneService` registration has not provisioned the `cinder` account yet; projection deferred until its Keystone user and password exist. The message relays the registration's own failing sub-condition, so a collision on the `cinder` user or its catalog row reads here verbatim. |
 | `False` | `ServiceRegistrationError` | Kubernetes-level error writing, reading, or mirroring the `KeystoneService` registration child; a refused adoption of a same-named foreign CR is among them. |
@@ -5367,8 +5402,9 @@ Managed-mode Keystone.
 | `False` | `WaitingForErrorTrackingDSN` | Nova runs outside the ControlPlane's namespace, and the DSN Secret is missing from the ControlPlane's namespace, or its key is missing or empty. The message is `<field path>: Secret <name> not found` or `<field path>: Secret <name> lacks key "<key>"`, where the field path is the `dsnSecretRef` in effect. No Nova child is created or changed, and an earlier copy of the DSN stays. Requeue 15s. |
 | `False` | `NovaErrorTrackingError` | Reading the DSN Secret failed, or writing or deleting its copy `{controlplane.Name}-nova-error-tracking` failed. A Secret of that name that this ControlPlane did not write is never overwritten and is reported here. |
 | `False` | `WaitingForMessagingCredentials` | The shared bus has not delivered its transport URL yet: the `RabbitmqCluster`, its default-user Secret, or the brownfield Secret is missing. Nothing is written, so the child never sees a partial URL. Requeue 15s. |
-| `False` | `WaitingForMessagingCABundle` | `spec.infrastructure.messaging.tls` names a CA bundle Secret that does not exist, or one that carries no data under the referenced key. Requeue 15s. |
-| `False` | `NovaMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Nova namespace, or removing the stale CA mirror after the `tls` block was dropped. |
+| `False` | `WaitingForMessagingCABundle` | The CA certificates the service verifies the bus with are not there: the Secret that `spec.infrastructure.messaging.tls` names, the trust anchors of the ControlPlane for an owned bus, or `ca.crt` beside the server certificate of an adopted one. The Secret of a bus named by `clusterRef` also has to hold PEM certificates and nothing else. Requeue 15s. |
+| `False` | `MessagingServesNoTLS` | `clusterRef` names a `RabbitmqCluster` without `spec.tls.secretName` that the ControlPlane does not own. Nothing is written until it serves TLS or `messaging.tls.mode` is `disabled`. Requeue 15s. |
+| `False` | `NovaMessagingError` | Error resolving the shared transport URL, writing either messaging Secret into the Nova namespace, or removing the stale CA mirror of a bus that went back to clear text. |
 | `False` | `WaitingForRemoteMessaging` | `services.nova.remoteCompute` is set but the handed Secret, or its key, is missing or empty. The message is prefixed `services.nova.remoteCompute.transportURLSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. Requeue 15s. |
 | `False` | `NovaRemoteMessagingError` | The handed URL is not a `rabbit://` URL (the message names the scheme, never the URL), or writing `{controlplane.Name}-nova-remote-messaging` into the Nova namespace failed, or deleting it after `services.nova.remoteCompute` was removed failed. |
 | `False` | `WaitingForRemoteEndpointCA` | `services.nova.remoteCompute.endpointCABundleSecretRef` is set but the handed Secret is missing, or its key is absent or empty. The message is prefixed `services.nova.remoteCompute.endpointCABundleSecretRef:`. No child is written this pass, so the child never names a Secret that is not there. The hypervisor operator's auth Secret waits under the same reason when the bundle goes missing after the child was written. Requeue 15s. |
@@ -5669,6 +5705,37 @@ message lists every MariaDB with its phase. A rollout that has not finished afte
 30 minutes adds a sentence with the time it started. A MariaDB with
 `spec.updateStrategy.type: Never` that somebody else set stays in its phase, and
 the message names the field.
+
+### MessagingTLSReady
+
+Set by `reconcileMessagingTLS` on every pass, also when the blocking prefix ended
+it. The aggregate `Ready` does not include this condition.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NoManagedMessaging` | No messaging block, a brownfield one, or Keystone in `External` mode. |
+| `True` | `Enforced` | The bus serves TLS on every listener, refuses clear text and encrypts the traffic between its nodes. |
+| `True` | `Disabled` | `messaging.tls.mode` is `disabled`, and the bus accepts clear text. The message says when the nodes of the bus still speak TLS with each other, because `c5c3.io/allow-messaging-restart` is not set. |
+| `True` | `Adopted` | The ControlPlane does not own the `RabbitmqCluster` and never writes it. |
+| `False` | `TrustRollout` | The Messaging Topology Operator does not trust the CA of the ControlPlane yet. The message says when no pod of it runs in the configured namespace, when its pods do not mount the Secret `c5c3-messaging-trust`, and when the CA bundle takes more than 64 KiB. |
+| `False` | `CertificateRollout` | The bus waits for its certificates or opens the TLS listeners, one node at a time. |
+| `False` | `WaitingForServices` | A service or a compute pool does not connect with TLS yet, or is not `Ready`. A Neutron, Cinder or Nova that the spec no longer sets counts while it exists. The message names each. |
+| `False` | `WaitingForOrderRelease` | `RabbitMQVhost` orders exist on the bus, and `spec.infrastructure.messagingClearText` is `WaitForOrders`. The message names up to five. |
+| `False` | `EnforcementRollout` | The nodes close the clear-text listeners one at a time. |
+| `False` | `WaitingForRestartRelease` | TLS between the nodes needs a restart of all of them together, and the annotation `c5c3.io/allow-messaging-restart: "true"` does not allow it yet. |
+| `False` | `InterNodeRollout` | The nodes restart together, with TLS between them. |
+| `False` | `ClearTextRollout` | `messaging.tls.mode` became `disabled`, and the nodes open the clear-text listeners again. |
+| `False` | `MessagingServesNoTLS` | The ControlPlane does not own the `RabbitmqCluster`, and that one has no `spec.tls.secretName`. |
+| `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
+| `False` | `WaitingForMessaging` | The `RabbitmqCluster` does not exist yet or is being deleted, or a change under `Disabled` has not reached every node. |
+| `False` | `MessagingTLSError` | A Kubernetes request failed. The pass returns the error, and the recorded phase stays. |
+
+The message starts with the name of the bus and its phase and says what the phase
+waits for. A rollout that has not finished after 30 minutes adds the time it started.
+
+The annotation takes any value Go's `strconv.ParseBool` reads as true. The operator
+reads it at the moment it would restart the nodes, so remove it once the phase reads
+`Enforced`.
 
 ### Ready (aggregate)
 

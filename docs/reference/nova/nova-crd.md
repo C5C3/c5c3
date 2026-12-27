@@ -33,7 +33,7 @@ Suspended (`.spec.suspend`) and Age.
 | `apiDatabase` | `DatabaseSpec` | yes | The MariaDB connection of the `nova_api` schema: the cell map, the flavors, the instance-to-cell mappings and the API-level quotas. The operator names its managed instance `{name}-api`. Exactly one of `clusterRef` (managed) or `host` (brownfield); `credentialsMode` (`Static` \| `Dynamic`, where `Dynamic` requires `clusterRef`), `secretRef`, and optional `tls`. The rules are inherited from `commonv1.DatabaseSpec`. The schema name and the managed/brownfield mode are immutable (two CEL transition rules, mirrored by the webhook): the schema holds the cell map and every instance mapping |
 | `database` | `DatabaseSpec` | yes | The MariaDB connection of the cell schema: the instances, their migrations, their block-device mappings. The operator names its managed instance `{name}` and grants the same user on `{database}_cell0` as well, so the name is bounded at 58 characters. It must name a different schema than `apiDatabase`, `apiDatabase` must not name its cell0, and both use the same `credentialsMode` (three CEL rules on the spec). The schema name and the managed/brownfield mode are immutable (two CEL transition rules, mirrored by the webhook): the cell mappings store the schema name |
 | `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). It backs both `[keystone_authtoken] memcached_servers` and the `[cache]` block Nova keeps its resolved cell mappings in |
-| `messaging` | `MessagingSpec` | yes | The RabbitMQ connection, with no optional form: the API hands every instance request to the conductor over the bus, the conductor asks the scheduler for a host over the bus, and every `nova-compute` joins the same way. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls`. A brownfield URL must name an explicit port and must not use an IPv6 literal host: nova expands the cell mapping's `{hostname}:{port}` template from it |
+| `messaging` | `MessagingSpec` | yes | The RabbitMQ connection, with no optional form: the API hands every instance request to the conductor over the bus, the conductor asks the scheduler for a host over the bus, and every `nova-compute` joins the same way. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls`. The connection to a managed bus takes its TLS from the RabbitmqCluster; [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) has the rules, which the service operators share. A brownfield URL must name an explicit port and must not use an IPv6 literal host: nova expands the cell mapping's `{hostname}:{port}` template from it |
 | `api` | [`NovaAPISpec`](#novaapispec) | no | The API Deployment's pod-level block and its uWSGI parameters |
 | `metadata` | [`NovaMetadataSpec`](#novametadataspec) | yes | The metadata Deployment, its uWSGI parameters, the shared secret it verifies proxied requests with, and its own gateway block. Required because the shared secret has no default |
 | `scheduler` | [`NovaSchedulerSpec`](#novaschedulerspec) | no | The scheduler Deployment and its worker count |
@@ -42,7 +42,7 @@ Suspended (`.spec.suspend`) and Age.
 | `consoleProxy` | [`NovaConsoleProxySpec`](#novaconsoleproxyspec) | no | The console proxy: the switch that projects it, its Deployment, and its own gateway block |
 | `keystoneEndpoint` | `string` | yes | The Keystone auth URL rendered as `[keystone_authtoken] auth_url` and as the `auth_url` of every client section; `MinLength=1`, pattern `^https?://`, and the webhook also requires a parseable URL with a host. Nova reaches it server-side on every request and before every outgoing call, so it must resolve from inside the cluster. Nova has no Keystone-free posture: an instance boot needs a Placement allocation, a Neutron port and a Glance image, and all three are authenticated calls |
 | `keystonePublicEndpoint` | `string` | no | The browser-facing Keystone base URL rendered as `www_authenticate_uri`, the address a 401 points unauthenticated clients at. When empty the operator falls back to `keystoneEndpoint` at render time (`EffectiveKeystonePublicEndpoint`), correct only when the internal and public URLs coincide |
-| `remoteCompute` | [`NovaRemoteComputeSpec`](#novaremotecomputespec) | no | Publishes a second compute contract, `{name}-remote-compute-config`, for a `nova-compute` on another cluster: the same keys, with addresses that leave the cluster, plus the CA bundle of the public endpoints while `remoteCompute.endpointCABundleSecretRef` is set. Requires `messaging.tls` (CEL rule on the spec, mirrored by the webhook). When nil no remote contract is published, and one published earlier is deleted. See [The remote contract](#the-remote-contract) |
+| `remoteCompute` | [`NovaRemoteComputeSpec`](#novaremotecomputespec) | no | Publishes a second compute contract, `{name}-remote-compute-config`, for a `nova-compute` on another cluster: the same keys, with addresses that leave the cluster, plus the CA bundle of the public endpoints while `remoteCompute.endpointCABundleSecretRef` is set. Requires a `messaging.tls` with a `caBundleSecretRef` and a `mode` other than `disabled` (CEL rule on the spec, mirrored by the webhook). When nil no remote contract is published, and one published earlier is deleted. See [The remote contract](#the-remote-contract) |
 | `serviceUser` | [`ServiceUserSpec`](#serviceuserspec) | yes | The Keystone service account and the Secret holding its password. The same account validates tokens and makes every outgoing call |
 | `region` | `string` | no | The Keystone region (`region_name` in both identity sections and in every client section); omitted when empty, and Nova then uses the catalog's default region |
 | `endpoints` | [`NovaEndpointsSpec`](#novaendpointsspec) | no | Pins the services Nova calls as a client and switches the two optional ones on |
@@ -207,7 +207,7 @@ because honoring them does the damage before any condition could report it.
 | `[database]`, `[api_database]` | `connection` | Env-injected via `OS_DATABASE__CONNECTION` and `OS_API_DATABASE__CONNECTION`, same reasoning as `transport_url` |
 | `[keystone_authtoken]`, `[service_user]`, `[placement]`, `[neutron]`, `[cinder]` | `password` | Each is env-injected through its own `OS_<SECTION>__PASSWORD` override |
 | `[neutron]` | `metadata_proxy_shared_secret` | Env-injected; a file value would copy the value a proxied request's signature is verified with into the ConfigMap every pod mounts |
-| `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file` | The first selects whether the bus that carries every RPC call is encrypted; the second points the verification at a file the operator mounts |
+| `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file`, `ssl_enforce_hostname_verification` | The operator derives them from `spec.messaging` and the broker, so an override turns off the encryption or the verification of the bus that carries every RPC call. An update that carries a stored value unchanged is admitted with a warning, and the rendered file holds the operator's value |
 | `[vnc]` | `novncproxy_host`, `novncproxy_port` | The proxy's Service routes to this address and port. Another one leaves the Service with a port nothing listens on while the pod stays Ready |
 
 Option names are validated at admission against a per-release option catalog
@@ -249,7 +249,7 @@ Seven CEL rules sit on `NovaSpec` itself:
 | `self.apiDatabase.database != self.database.database + '_cell0'` | `apiDatabase must not name the cell0 schema derived from database` |
 | the two `credentialsMode` values, each resolved to `Static` when empty | `apiDatabase and database must use the same credentialsMode` |
 | `!has(self.consoleProxy.deployment)` while the proxy is disabled | `consoleProxy.deployment must not be set when consoleProxy.enabled is false` |
-| `!has(self.remoteCompute) \|\| has(self.messaging.tls)` | `remoteCompute requires messaging.tls: a compute on another cluster verifies the broker against the messaging CA bundle` |
+| `!has(self.remoteCompute) \|\| (has(self.messaging.tls) && has(self.messaging.tls.caBundleSecretRef) && (!has(self.messaging.tls.mode) \|\| self.messaging.tls.mode != 'disabled'))` | `remoteCompute requires messaging.tls with a caBundleSecretRef and a mode other than disabled: a compute on another cluster verifies the broker against the messaging CA bundle` |
 
 Five more sit on the two database blocks:
 
@@ -287,7 +287,8 @@ It repeats the schema-layer rules as defense in depth (the image tag-or-digest
 rule, both databases' mutual-exclusivity, Dynamic-requires-clusterRef and TLS
 rules,
 the database rules and transition rules above, the console rule, the remote-compute
-rule as a `Required` error on `spec.messaging.tls`, the `https` scheme of
+rule as a `Required` error on `spec.messaging.tls` or its `caBundleSecretRef` and an
+`Invalid` error on its `mode`, the `https` scheme of
 `spec.remoteCompute.keystoneEndpoint`, the cache and messaging rules,
 the secret-store-ref shape, the replica floor of every block, the worker floors,
 the autoscaling bounds including the implicit `minReplicas` default from
@@ -436,7 +437,7 @@ Every process reads the same `nova.conf`. These are its sections:
 | `[cinder]` | Only while `spec.endpoints.cinder.enabled`: the client credentials, `catalog_info = block-storage:cinder:internalURL`, `timeout = 60`, `os_region_name` and `endpoint_template` when set. A timed-out Cinder call is retried like a Neutron one |
 | `[key_manager]`, `[barbican]` | Only while `spec.endpoints.barbican.enabled`: `backend = barbican`, then `auth_endpoint`, `barbican_endpoint_type = internal`, `send_service_user_token = true`, `timeout = 60`, plus `barbican_region_name` and `barbican_endpoint` when set. castellan hands `timeout` to its session only with the castellan library patch the image build applies (see [Container images](../ci-cd/container-images.md)) |
 | `[keystone]` | `timeout = 60`. The quota-set and flavor-access APIs look a project up through this session, with the token of the request they serve, so the section carries no credentials |
-| `[oslo_messaging_rabbit]` | `rabbit_quorum_queue`, `rabbit_transient_quorum_queue` and `use_queue_manager`, plus `ssl` and `ssl_ca_file` while `spec.messaging.tls` is set |
+| `[oslo_messaging_rabbit]` | `rabbit_quorum_queue`, `rabbit_transient_quorum_queue` and `use_queue_manager`, plus `ssl` and `ssl_ca_file` while `status.messagingTLS.enabled` is `true`, and `ssl_enforce_hostname_verification = true` while `status.messagingTLS.verifyHostname` is `true` and `spec.openStackRelease` is older than `2026.2`, whose oslo.messaging has `true` as the default |
 | `[oslo_messaging_notifications]` | `driver = noop` |
 | `[oslo_concurrency]` | `lock_path = /var/lib/nova/tmp` |
 | `[upgrade_levels]` | `compute = auto`, which caps the compute RPC version at the oldest `nova-compute` still registered, so a control plane upgraded ahead of its computes keeps talking to them |
@@ -580,7 +581,7 @@ shared directory and, where it owns one, an overlay directory of its own.
 | `/var/lib/nova` | `[DEFAULT] state_path`, an `emptyDir`; the `[oslo_concurrency] lock_path` directory `tmp` lives below it | Every process |
 | `/tmp` | Writable scratch beside the read-only root filesystem | Every process and every Job |
 | `/etc/nova-db-tls/api/`, `/etc/nova-db-tls/cell/` | `ca.crt` of one schema each, and `tls.crt` and `tls.key` when its status names a client certificate | Every pod that reads the schema, unless the mode in `status.apiDatabaseTLS` or `status.databaseTLS` is `disabled` |
-| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set, every pod that mounts `/etc/nova/nova.conf.d`: the five processes, the migration Jobs, the `discover-hosts` Job and the archive CronJob |
+| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `status.messagingTLS.enabled` is `true`, every pod that mounts `/etc/nova/nova.conf.d`: the five processes, the migration Jobs, the `discover-hosts` Job and the archive CronJob |
 
 The two db-tls directories sit outside `/etc/nova` rather than under it: the
 config mount occupies `/etc/nova/nova.conf.d` read-only, and a mount nested
@@ -742,6 +743,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | `observedGeneration` | The `.metadata.generation` last reconciled |
 | `apiDatabaseTLS` | How the pods connect to the `nova_api` schema, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
 | `databaseTLS` | The same for the cell schema |
+| `messagingTLS` | How the pods and the compute contract connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. See [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) |
 | `endpoint` | The Nova API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after the upgrade completes (or after the first `db-sync` on a fresh install) |
 | `targetRelease` | The release being upgraded to during an active transition. Set when the upgrade initiates, cleared on completion or abort |
@@ -769,7 +771,7 @@ would break that mount on every rotation.
 | `password` | The service-user password |
 | `metadata_proxy_shared_secret` | The value the Neutron metadata agent signs proxied requests with |
 | `cell_name` | `cell1`, the single real cell the `db-sync` Job maps |
-| `ca.crt` | The broker's CA bundle, only while `spec.messaging.tls` is set |
+| `ca.crt` | The broker's CA bundle, only while `status.messagingTLS.enabled` is `true` |
 | `trust-bundle.crt` | The bundle [`spec.trustBundleSecretRef`](../keystone/keystone-crd.md#trust-bundle) names, only while the field is set |
 
 [The remote contract](#the-remote-contract) can carry one key more,
@@ -893,10 +895,13 @@ A missing transport URL Secret, or an empty key in it, sets
 `ComputeConfigReady=False` under `WaitingForRemoteTransportURL` with a message
 prefixed `spec.remoteCompute.transportURLSecretRef:`. That wait does not stop the
 pipeline, because the remote contract is an output only a compute reads, and a
-remote Secret published earlier stays as it was. A URL whose scheme is not
-`rabbit` is an error (`ComputeConfigError`), which does halt the steps behind the
-ComputeConfig step until the Secret is fixed. The error names the scheme and
-never the URL, which carries the broker password.
+remote Secret published earlier stays as it was. On an encrypted bus the reason
+`TransportURLRejected` reports a URL whose query sets `ssl`, `ssl_ca_file` or
+`ssl_enforce_hostname_verification`, with the same effect: the query would override
+the TLS options of the contract. A URL whose scheme is not `rabbit` is an error
+(`ComputeConfigError`), which does halt the steps behind the ComputeConfig step
+until the Secret is fixed. The error names the scheme and never the URL, which
+carries the broker password.
 
 Once the transport URL resolves, the step reads the endpoint CA bundle. A missing
 Secret, an absent or empty key, or a value without a PEM certificate sets
@@ -943,7 +948,10 @@ Egress is auto-derived in a fixed order:
    unrestricted, like the database and cache rules.
 5. One rule holding the ports of the siblings Nova calls as a client.
 6. The broker port of the resolved transport URL. It is omitted until the
-   messaging step produces a URL.
+   messaging step produces a URL. In the `RollingUpdate` phase of a release
+   upgrade, the rule opens 5671 and 5672 when the URL names one of them. The
+   workloads roll one after another in that phase, and while a bus moves between
+   clear text and TLS, some pods still dial the former port.
 7. Everything in `spec.networkPolicy.additionalEgress`, appended last.
 
 The remote transport URL contributes no rule: only a compute on another cluster
@@ -996,6 +1004,7 @@ The other children carry a suffix:
 | API DB-connection Secret | `{name}-api-db-connection` | Derived pymysql DSN of the `nova_api` schema, stable name |
 | Cell DB-connection Secret | `{name}-db-connection` | Derived pymysql DSN of the cell schema, stable name |
 | Transport-URL Secret | `{name}-transport-url` | Derived `rabbit://` URL, stable name |
+| Broker CA Secret | `{name}-broker-ca` | The CA of the RabbitmqCluster under `ca.crt`. Only for a bus with `clusterRef` that serves TLS, while `tls.caBundleSecretRef` is unset |
 | Compute-contract Secret | `{name}-compute-config` | Stable name, updated in place |
 | Remote compute-contract Secret | `{name}-remote-compute-config` | Only while `spec.remoteCompute` is set; stable name, updated in place |
 | DB-sync Job | `{name}-db-sync` | Both schema migrations and the cell mapping |
@@ -1076,7 +1085,7 @@ spec:
 
 The rejection corpus lives in `tests/e2e/nova/invalid-cr`, generated by its
 `_generate.py`: the release pattern and the release floor, the image and
-database and cache and messaging union rules, the messaging TLS rule, the
+database and cache and messaging union rules, the messaging TLS rules, the
 archive and scheduler bounds,
 the two cross-database rules, the cell0 name rules, both `extraConfig` guards,
 the two `metadata.name` rules, the two empty-`name` reference rules

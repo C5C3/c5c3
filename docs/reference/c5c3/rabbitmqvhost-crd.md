@@ -181,12 +181,14 @@ Permission CRs, the password Secrets and the backup stay on the management
 cluster, where the broker runs.
 
 The broker's Service resolves only on the management cluster. An order on a
-target cluster is delivered the address the ControlPlane publishes in
-[`spec.infrastructure.publishedMessagingEndpoint`](./controlplane-crd.md#infrastructurespec),
-a `host:port` the platform operator exposes by their own means; the operator
-publishes nothing itself. Without it the order reads
+target cluster is delivered the addresses the ControlPlane publishes in
+[`spec.infrastructure.publishedMessagingTLSEndpoint`](./controlplane-crd.md#infrastructurespec)
+for TLS and in `publishedMessagingEndpoint` for clear text. Each is a `host:port` the
+platform operator exposes by their own means; the operator publishes nothing itself.
+Without an address the bus accepts, the order reads
 `DeliveryReady=False/MessagingNotPublished`, and the vhost and its user are
-provisioned all the same.
+provisioned all the same. The message names the field to set. On a bus that refuses
+clear text, that is `publishedMessagingTLSEndpoint`.
 
 The target cluster serves the kind through the `target-cluster-access` chart,
 which ships the CRD and grants the operator's account the order and Secret
@@ -202,18 +204,34 @@ cluster registered under a name longer than 63 characters reports
 | Name | `<metadata.name>-credentials`, also reported in `status.secretName` |
 | Namespace | the order's own |
 | Cluster | the order's own |
-| Data keys | `transport_url`, `host`, `port`, `username`, `password` and `vhost`, also reported in `status.secretKeys` |
+| Data keys | `transport_url`, `host`, `port`, `username`, `password` and `vhost`, and, while the order has a TLS address, `tls_host`, `tls_port` and `ca.crt`; also reported in `status.secretKeys` in that order |
 | Ownership | a controller owner reference to the order; the garbage collector reaps the Secret with it |
 | Labels | `c5c3.io/rabbitmqvhost-name` and `c5c3.io/rabbitmqvhost-namespace` |
 | Backing path | `openstack/rabbitmq/<controlplane namespace>/<name>-<hash>-vhost/credentials` in OpenBao |
 
 `transport_url` is the oslo.messaging URL
 `rabbit://<username>:<password>@<host>:<port>/<vhost>`, with the password
-percent-encoded where it needs to be. The other five keys carry its parts for
-consumers that build their own configuration. `host` and `port` are the
-broker's in-cluster address on the management cluster and the published
-endpoint elsewhere, also reported in `status.host` and `status.port`. A managed
-bus runs no TLS listener, so the Secret carries no CA key.
+percent-encoded where it needs to be. `host`, `port`, `username`, `password` and
+`vhost` carry its parts for consumers that build their own configuration. `host`
+and `port` are also reported in `status.host` and `status.port`.
+
+The operator writes `tls_host`, `tls_port` and `ca.crt` while the bus serves TLS and
+the order has a TLS address. `ca.crt` holds the CA certificates that verify the
+broker.
+
+| Address | On the management cluster | On a target cluster |
+| --- | --- | --- |
+| Clear text, while the bus accepts it | the broker's Service, port 5672 | `publishedMessagingEndpoint` |
+| TLS, while the bus serves it | the broker's Service, port 5671 | `publishedMessagingTLSEndpoint` |
+
+`host`, `port` and `transport_url` name the clear-text address while the order has
+one, because a consumer that knows these keys alone does not speak TLS. They name the
+TLS address afterwards. A consumer that finds `host` and `port` equal to `tls_host`
+and `tls_port` must speak TLS and verify the broker with `ca.crt`. A new bus accepts
+TLS alone, so its orders start there. On an existing bus the change comes with
+[`spec.infrastructure.messagingClearText: Refuse`](./controlplane-crd.md#infrastructurespec).
+A consumer that reads `tls_host`, `tls_port` and `ca.crt` keeps its connection
+through that change.
 
 After delivery converges, the Secret carries the generation
 `status.passwordGeneration` names. During rotation, status advances when the
@@ -224,7 +242,7 @@ and consumer refresh.
 
 The backup comes first, as for a KeystoneUser: the delivered Secret is written
 once ESO reports a push of the current credentials to the backing path. The
-operator applies the Secret with Server-Side Apply and owns its six keys. An
+operator applies the Secret with Server-Side Apply and owns the keys listed above. An
 edited key is rewritten and a deleted Secret is written again; a key somebody
 else adds stays. A [frozen](#consent) order repairs nothing.
 
@@ -249,7 +267,7 @@ name.
 | `previousPasswordGeneration` | `int64` | The generation of the superseded user, during its grace period only. |
 | `previousPasswordDeleteAt` | `*metav1.Time` | When the superseded user is deleted, during its grace period only. |
 | `secretName` | `string` | The [delivered Secret](#delivered-secret-contract), once it carries the current user. |
-| `secretKeys` | `[]string` | `transport_url`, `host`, `port`, `username`, `password` and `vhost`, once the Secret carries the current user. |
+| `secretKeys` | `[]string` | The [keys](#delivered-secret-contract) of the delivered Secret, once it carries the current user. |
 
 ### Conditions
 
@@ -264,7 +282,8 @@ name.
 | `VhostReady` | False | `VhostError` | A Kubernetes-level failure writing or reading the order's children, or a child of that name the order did not create. |
 | `DeliveryReady` | True | `Delivered` | The Secret beside the order carries the current user. |
 | `DeliveryReady` | False | `WaitingForPassword` | No user is provisioned yet, or the Secret does not carry the current password yet. |
-| `DeliveryReady` | False | `MessagingNotPublished` | The order lives on another cluster than the broker and the ControlPlane publishes no messaging endpoint. |
+| `DeliveryReady` | False | `MessagingNotPublished` | The order lives on another cluster than the broker and the ControlPlane publishes no address the bus accepts. The message names the field: `publishedMessagingEndpoint`, or `publishedMessagingTLSEndpoint` on a bus that refuses clear text. |
+| `DeliveryReady` | False | `WaitingForCABundle` | The order has a TLS address and the CA certificates of the bus are not readable yet. |
 | `DeliveryReady` | False | `BackupNotSynced` | ESO has not pushed the current credentials to OpenBao yet. |
 | `DeliveryReady` | False | `DeliveryRefused` | A Secret of the delivered name exists that the order does not own. |
 | `DeliveryReady` | False | `DeliveryError` | A Kubernetes-level failure writing or reading a delivery object, or a published endpoint without a valid port. |
@@ -285,8 +304,12 @@ not caught up with the change.
 
 A converged order on the management cluster is reconciled again at
 `status.nextRotation`, at `status.previousPasswordDeleteAt`, and when its
-ControlPlane or its children change. An order on a target cluster is reconciled
-again every 10 minutes at the latest.
+ControlPlane or its children change. A phase of
+[`status.messagingTLS`](./controlplane-crd.md#messagingbustlsstatus) and a new CA
+certificate of the ControlPlane count as such a change. An order on a bus that the
+ControlPlane does not own, or whose messaging block names a CA bundle, is reconciled
+again every 5 minutes, because no event reports a change there. An order on a target
+cluster is reconciled again every 10 minutes at the latest.
 
 ## Defaulting and Validation Summary
 
@@ -393,7 +416,7 @@ Flux base (`deploy/bases/operators/releases/messaging-topology-operator.yaml`). 
 ## Chainsaw E2E Tests
 
 `tests/e2e/c5c3/messaging/` runs on the `e2e-operator (c5c3)` job, the one
-suite with a live managed bus. It orders a vhost, checks the six keys, the
+suite with a live managed bus. It orders a vhost, checks the nine keys, the
 backup path and the user's permissions with `rabbitmqctl` in the broker pod,
 repairs the Secret, observes the scheduled rotation with both users valid
 during the grace period and the old one refused afterwards, rotates by hand

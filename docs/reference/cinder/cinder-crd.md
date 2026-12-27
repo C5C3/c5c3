@@ -30,7 +30,7 @@ Suspended (`.spec.suspend`) and Age.
 | `image` | `ImageSpec` | yes | The container image every process runs: API, scheduler, volume, backup, and the migration, purge and service-remove Jobs. At least one of `tag` or `digest` (shared CEL rule, re-checked by the webhook); with both, the digest decides what runs |
 | `database` | `DatabaseSpec` | yes | MariaDB connection. Exactly one of `clusterRef` (managed) or `host` (brownfield); `database` names the schema, `secretRef` supplies credentials, `port` defaults to `3306`, `credentialsMode` is `Static` or `Dynamic` (`Dynamic` requires `clusterRef`), and `tls` is optional. Service operators ignore the shared `replicas` and `storageSize` fields; only the ControlPlane's fresh-create managed MariaDB projection uses them. The rules are inherited from `commonv1.DatabaseSpec` |
 | `cache` | `CacheSpec` | yes | Memcached. Exactly one of `clusterRef` (managed) or `servers` (brownfield). Cinder uses the server list for `[keystone_authtoken] memcached_servers` and the tooz file driver under `/var/lib/cinder` for `[coordination]` locks. The shared `backend` field defaults to `dogpile.cache.pymemcache`, but Cinder does not render it; `replicas` is ignored by service operators and used only by the ControlPlane's managed Memcached projection |
-| `messaging` | `MessagingSpec` | yes | RabbitMQ connection. This block is required because volume requests travel through the bus and need a broker to be processed. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls`. Service operators ignore the shared `replicas` field; the ControlPlane uses it for its managed RabbitMQ projection |
+| `messaging` | `MessagingSpec` | yes | RabbitMQ connection. This block is required because volume requests travel through the bus and need a broker to be processed. Exactly one of `clusterRef` (managed) or `secretRef` (brownfield), plus optional `tls`. The connection to a managed bus takes its TLS from the RabbitmqCluster; [Message bus TLS](#message-bus-tls) has the rules. Service operators ignore the shared `replicas` field; the ControlPlane uses it for its managed RabbitMQ projection |
 | `api` | [`CinderAPISpec`](#cinderapispec) | no | The API Deployment's pod-level block and its uWSGI parameters |
 | `scheduler` | [`CinderSchedulerSpec`](#cinderschedulerspec) | no | The scheduler Deployment's pod-level block |
 | `volume` | [`CinderVolumeSpec`](#cindervolumespec) | no | The pod-level block every `cinder-volume` Deployment runs with |
@@ -188,6 +188,7 @@ because honoring them does the damage before any condition could report it.
 | `[keystone_authtoken]` | `password` | Env-injected via `OS_KEYSTONE_AUTHTOKEN__PASSWORD`, same reasoning |
 | `[service_user]` | `password` | Env-injected via `OS_SERVICE_USER__PASSWORD`, same reasoning |
 | `[nova]` | `password` | Env-injected via `OS_NOVA__PASSWORD`, same reasoning |
+| `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file`, `ssl_enforce_hostname_verification` | The operator derives them from `spec.messaging` and the broker, so an override turns off the encryption or the verification of the broker. An update that carries a stored value unchanged is admitted with a warning, and the rendered file holds the operator's value |
 | `[cinder_sys_admin]`, `[privsep_osbrick]` | `helper_command`, `capabilities` | The helper command is what the service runs as root, and the capability set bounds what that helper may do |
 
 Option names are validated at admission against a per-release option catalog
@@ -442,7 +443,8 @@ The conditional sections and keys:
 | `[DEFAULT] log_config_append` | `spec.logging.format` is `json`; the file `logging.ini` is rendered beside `cinder.conf` |
 | `[keystone_authtoken] region_name`, `[service_user] region_name` | `spec.region` is set |
 | `[key_manager] backend`, `[barbican] barbican_endpoint` / `barbican_endpoint_type` / `auth_endpoint` / `timeout` | `spec.keyManager` is set |
-| `[oslo_messaging_rabbit] ssl` / `ssl_ca_file` | `spec.messaging.tls` is set |
+| `[oslo_messaging_rabbit] ssl` / `ssl_ca_file` | `status.messagingTLS.enabled` is `true` |
+| `[oslo_messaging_rabbit] ssl_enforce_hostname_verification` | `status.messagingTLS.verifyHostname` is `true` and `spec.openStackRelease` is older than `2026.2`, whose oslo.messaging has `true` as the default |
 | `[oslo_policy] policy_file` | `spec.policyOverrides` renders a non-empty `policy.yaml` |
 
 Every HTTP session Cinder opens carries a request bound, so a peer that stops
@@ -507,7 +509,7 @@ shared directory plus the overlays it alone may see.
 | `/var/lib/cinder/backup_mount/<md5>` | The backup target's NFS export | The backup pod, when the target is NFS |
 | `/tmp` | Writable scratch beside the read-only root filesystem | All rendered processes |
 | `/etc/cinder-db-tls/` | `ca.crt`, and `tls.crt` and `tls.key` when `status.databaseTLS` names a client certificate | Every pod that reads the database, unless `status.databaseTLS.mode` is `disabled` |
-| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `spec.messaging.tls` is set, every pod that mounts `/etc/cinder/cinder.conf.d`: the rendered processes, the migration Jobs, the `service-remove` Jobs and the `db-purge` CronJob |
+| `/etc/rabbitmq-ca` | `ca.crt`, the file `ssl_ca_file` names | Only while `status.messagingTLS.enabled` is `true`, every pod that mounts `/etc/cinder/cinder.conf.d`: the rendered processes, the migration Jobs, the `service-remove` Jobs and the `db-purge` CronJob |
 
 The figure shows the two NFS rows of the table: which pod mounts which export.
 
@@ -585,6 +587,71 @@ OpenBao source rolls the pods that consume it:
 `cinder.c5c3.io/error-tracking-dsn-hash`. The scheduler, volume and backup pods
 carry one more, `cinder.c5c3.io/installed-release`.
 
+## Message bus TLS
+
+The operator works out from `spec.messaging` whether Cinder connects to the message
+bus with TLS, and records the answer in `status.messagingTLS`. The
+[Neutron](../neutron/neutron-crd.md) and [Nova](../nova/nova-crd.md) operators and
+the [NeutronMetadataAgent](../neutron/neutron-metadata-agent-crd.md) follow the same
+table:
+
+| `spec.messaging` | Connection |
+| --- | --- |
+| `clusterRef`, `tls` absent or its `mode` empty or `verify-full` | Follows the RabbitmqCluster. If it serves TLS, the pods connect with TLS and verify the certificate chain and the host name of the broker. If it does not, the CR reports `MessagingServesNoTLS` |
+| `clusterRef` and `tls.mode: disabled` | Clear text on port 5672 |
+| `clusterRef` and `tls.caBundleSecretRef` | As in the first row, but the named bundle verifies the broker |
+| `secretRef`, `tls` absent | Clear text |
+| `secretRef` and `tls.caBundleSecretRef`, `mode` empty | TLS with the host name check that the installed oslo.messaging has as its default: `2026.1` verifies the certificate chain only, `2026.2` the host name as well |
+| `secretRef` and `tls.caBundleSecretRef`, `mode: verify-full` | TLS with the certificate chain and the host name verified on every release |
+| `secretRef` and `tls.mode: disabled` | Clear text |
+
+With `secretRef` the block has to match the broker, because the operator cannot look
+at it. Nothing compares the two: pods that expect TLS from a clear-text listener do
+not become ready.
+
+### The TLS of a RabbitmqCluster
+
+A RabbitmqCluster serves TLS when its `spec.tls.secretName` names a Secret with the
+server certificate. The operator takes the CA from the `ca.crt` of that Secret and
+writes it to the Secret `{name}-broker-ca`, which the pods mount. A block with a
+`caBundleSecretRef` of its own gets no such Secret.
+
+The operator never falls back to clear text. While one of these reasons holds,
+`SecretsReady` is `False`, the derived Secrets keep their content and the running pods
+stay as they are:
+
+| Reason | Cause | What to do |
+| --- | --- | --- |
+| `MessagingServesNoTLS` | The RabbitmqCluster has no `spec.tls.secretName` | Give the broker a certificate, or set `tls.mode: disabled` |
+| `MessagingCANotAvailable` | The certificate Secret does not exist or holds no `ca.crt` | Wait for the certificate, or name a bundle in `tls.caBundleSecretRef` |
+
+The operator does not watch RabbitmqClusters. It reads the referenced one again
+every 5 minutes, so a broker that starts or stops serving TLS is noticed within that
+time.
+
+The pods verify a server certificate up to a self-signed root. A `ca.crt` that holds
+an intermediate CA without its root therefore fails in every pod. In that case put the
+root into a Secret and name it in `caBundleSecretRef`. A
+[ControlPlane](../c5c3/controlplane-crd.md#messagingspec) hands its services
+`secretRef` with `mode: verify-full` and the CA certificates it knows, so its services
+do not read the `ca.crt` of the broker.
+
+### What follows the status
+
+- the three TLS options in `[oslo_messaging_rabbit]` (`ssl`, `ssl_ca_file` and
+  `ssl_enforce_hostname_verification`)
+- the port of the derived transport URL, 5671 with TLS and 5672 without, and with it
+  the egress rule of the NetworkPolicy and the readiness probe
+- the CA bundle mounted at `/etc/rabbitmq-ca`
+
+A change of the status changes the rendered config, so every Cinder Deployment rolls
+once and the db-sync Job runs again.
+
+`spec.extraConfig` cannot set the three options. oslo.messaging also reads them from
+the query of the transport URL, where they would win over the file. On an encrypted
+connection the operator therefore refuses such a URL and reports `SecretsReady=False`
+with the reason `TransportURLRejected`.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the Cinder containers send their errors as events
@@ -639,6 +706,7 @@ services in the same pass, so every Deployment of every service rolls once.
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./cinder-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
 | `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
+| `messagingTLS` | How the pods connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. `verifyHostname` is `false` for a `secretRef` bus whose `tls` block has no `mode`, where the installed oslo.messaging decides. See [Message bus TLS](#message-bus-tls) |
 | `endpoint` | The Cinder API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after the upgrade completes (or after the first `db sync` on a fresh install) |
 | `targetRelease` | The release being upgraded to during an active transition. Set when the upgrade initiates, cleared on completion or abort |
@@ -669,6 +737,7 @@ name:
 | Backup Secret | `{name}-backup-{backupBackend}-<hash>` | Immutable, content-hashed `backup.conf`; RBD targets also carry Ceph configuration and a keyring; 3 historical retained |
 | DB-connection Secret | `{name}-db-connection` | Derived pymysql DSN, stable name |
 | Transport-URL Secret | `{name}-transport-url` | Derived `rabbit://` URL, stable name |
+| Broker CA Secret | `{name}-broker-ca` | The CA of the RabbitmqCluster under `ca.crt`. Only for a bus with `clusterRef` that serves TLS, while `tls.caBundleSecretRef` is unset |
 | DB-sync Job | `{name}-db-sync` | `cinder-manage db sync` |
 | Upgrade Jobs | `{name}-db-expand`, `{name}-db-migrate`, `{name}-db-contract` | The three release-upgrade phases |
 | DB-purge CronJob | `{name}-db-purge` | `cinder-manage db purge <days>` |

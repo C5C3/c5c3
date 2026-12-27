@@ -65,9 +65,10 @@ a Keystone-only plane of its own. Steps eight to eleven run
 `deletion-orchestration`. Each of them brings up its own planes outside
 `openstack`, where the full-chain plane stays, seeds their OpenBao paths and
 onboards their database-engine roles itself, and deletes its planes before the
-next step starts. The eleven suites run in sequence because the shared chainsaw
-config sets `failFast`, so one invocation over the directories would let a
-failure in any abort the others. See the
+next step starts. A twelfth step runs `messaging-tls`, which moves a three-node
+bus from clear text to TLS and back in a plane of its own. The twelve suites run
+in sequence because the shared chainsaw config sets `failFast`, so one
+invocation over the directories would let a failure in any abort the others. See the
 [CI workflow reference](../ci-cd/ci-workflow.md) for the job definition.
 
 The chart-level suite `c5c3-operator-metrics` lives in
@@ -109,7 +110,7 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [certificate-authority](#certificate-authority) | `controlplane` (ephemeral namespace) | The certificate authority of a plane from inside its Keystone pod: `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` in every container, endpoints of the internal CA, of an additional CA bundle and of a named issuer trusted by `urllib`, `requests` and `keystoneauth1`, a CA outside the bundle refused, both CAs trusted after a change of `issuerRef`, and `IssuerNotFound` leaving the last bundle in place; the owned MariaDB takes its certificate from the same CA, refuses clear text with error 3159, and trusts both CAs before it follows the change |
 | [pod-security-restricted](#pod-security-restricted) | `cp` (ephemeral namespace) | A managed plane in a namespace labelled `enforce=restricted`, `enforce-version=latest` reaches `Ready=True/AllReady`: the owned MariaDB and Memcached carry the projected restricted security contexts, their pods run, and no event carries a PodSecurity violation |
 | [keystone-user](#keystone-user) | `cp` (ephemeral namespace) + `KeystoneUser` `workflow` / `outsider` + `KeystoneProject` `workflow-project` + `KeystoneRoleAssignment` `workflow-member` + `KeystoneCatalogEntry` `workflow-dns` + `KeystoneApplicationCredential` `workflow-appcred` + `MariaDBDatabase` `workflow-db` | Keystone and database orders: a user order from an assigned namespace gets its Secret beside it with nothing that reaches OpenBao there, and a Job authenticates with it; an edited or deleted Secret returns, raising `passwordGeneration` rotates and a one-minute schedule rotates once more before it is turned off; a project is provisioned, a role and a catalog entry are refused until the entry admits them, a Job scopes a token to the project and reads the entry out of the catalog, a duplicate assignment and a colliding entry are refused; an application credential is refused without the role, then created as the user and delivered, rotated on its schedule and by hand, and the superseded credential stops working after its grace period; a database order gets its Secret, a Job writes a row with it, and a forced ESO refresh delivers a new user; an unassigned namespace holds at `NamespaceNotAssigned`, withdrawing the assignment freezes every order, and deletion revokes the database order's leases and keeps or drops its schema by `deletionPolicy`, holds the assignment on the credential order and the user on the assignment, and removes everything down to the OpenBao paths |
-| [orders-target-cluster](#orders-target-cluster) | `cp` (ephemeral namespace) + the seven orders `workflow`, `workflow-project`, `workflow-member`, `workflow-dns`, `workflow-appcred`, `workflow-db`, `workflow-bus` in `orders-tenant` and `unassigned` in `orders-outsider` on the registered target `cobaltcore-target` | Orders from a namespace on a target cluster: the plane publishes Keystone, the database and the bus on NodePorts of the management node, each order on the target is delivered beside it with those addresses and nothing on the management cluster, and Jobs on the target issue a token, scope one to the project and read the catalog entry, authenticate with the application credential, write a row and open an AMQP connection; an order no entry assigns holds at `NamespaceNotAssigned`, a database order without a published address at `DatabaseNotPublished`, and the teardown follows the holds |
+| [orders-target-cluster](#orders-target-cluster) | `cp` (ephemeral namespace) + the seven orders `workflow`, `workflow-project`, `workflow-member`, `workflow-dns`, `workflow-appcred`, `workflow-db`, `workflow-bus` in `orders-tenant` and `unassigned` in `orders-outsider` on the registered target `cobaltcore-target` | Orders from a namespace on a target cluster: the plane publishes Keystone, the database and the bus on NodePorts of the management node, each order on the target is delivered beside it with those addresses and nothing on the management cluster, and Jobs on the target issue a token, scope one to the project and read the catalog entry, authenticate with the application credential, write a row and open an AMQP connection over TLS; an order no entry assigns holds at `NamespaceNotAssigned`, a database order without a published address at `DatabaseNotPublished`, and the teardown follows the holds |
 | [external-keystone](#external-keystone) | `controlplane-external` (+ 3 negative CRs) | External mode against an operator-free, Kolla-shaped Keystone: convergence with zero children, imports, the app-credential round-trip, no catalog pollution, a brownfield registration's round-trip, rotation and teardown, drift + rotation, `endpoint_type` detection, and zero-blast-radius deletion; then an adoption, a takeover, and the move of the taken-over Keystone's database and cache to managed backing services under a writing load |
 | [federated-controlplane](#federated-controlplane) | `controlplane-sso` | The end-user SSO experience: websso projection, the login page's SSO choice and domain field, the websso round trip through the gateway, and a ControlPlane-declared domain dropdown |
 | [e2e-autoscaling](#e2e-autoscaling) | `cp-autoscaling` | The API autoscaler with metrics-server and the VPA: token load scales Keystone from one pod to its HPA maximum and back within 240 s, the budget admits an eviction at the minimum, every database-backed API fits its SQL connection cap at its maximum, and the opted-in workloads get their VerticalPodAutoscalers |
@@ -118,13 +119,14 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [db-credential-scoping](#db-credential-scoping) | `controlplane` (ephemeral namespace) | Per-CR OpenBao-backed service DB credential projection |
 | [dedicated-backing-services](#dedicated-backing-services) | `cp` (ephemeral namespace) | Opt-in per-service dedicated database/cache: provisioning, ownership, sizing, and collective readiness gating |
 | [sizing-profile](#sizing-profile) | `cp` (ephemeral namespace) + `SizingProfile` `sizing-<namespace>` | Sizing from a cluster-scoped `SizingProfile`: the managed backing services take the resolved sizing, a profile edit reaches them, a second cache replica brings soft anti-affinity and a budget that disabling removes again, and a deleted profile turns `SizingReady` False |
-| [messaging](#messaging) | `cp` (ephemeral namespace) + `RabbitMQVhost` `workflow` / `workflow-delete` | The shared RabbitMQ bus: provisioned from `spec.infrastructure.messaging` with no service declared, owned, sized from the `Minimal` profile, gating `InfrastructureReady` on `AllReplicasReady`, and frozen against removal; a vhost order from an assigned namespace is delivered and proven with `rabbitmqctl`, its Secret is repaired, its user rotates on the schedule with both users valid during the grace period and by hand, deletion keeps the vhost under `Retain` and removes it under `Delete`, and withdrawing the assignment freezes the order |
+| [messaging](#messaging) | `cp` (ephemeral namespace) + `RabbitMQVhost` `workflow` / `workflow-delete` | The shared RabbitMQ bus: provisioned from `spec.infrastructure.messaging` with no service declared, owned, sized from the `Minimal` profile, gating `InfrastructureReady` on `AllReplicasReady`, and frozen against removal; it serves TLS alone, with a certificate that verifies on 5671 and 15671 and refused clear text; a vhost order from an assigned namespace is delivered and proven with `rabbitmqctl`, its Secret is repaired, its user rotates on the schedule with both users valid during the grace period and by hand, deletion keeps the vhost under `Retain` and removes it under `Delete`, and withdrawing the assignment freezes the order |
+| [messaging-tls](#messaging-tls) | `cp` (ephemeral namespace) + `RabbitMQVhost` `walk` | An existing three-node bus moves to TLS while Cinder and the client of a vhost order use it: every phase of `status.messagingTLS`, no failed publish and both Cinder services up until clear text ends, a hold until `messagingClearText: Refuse` and one until the restart annotation, the joint restart with its measured length and every confirmed message read back, and the way back with `tls.mode: disabled` |
 | [dedicated-namespaces](#dedicated-namespaces) | `cp` (ephemeral namespace) | Per-service dedicated namespaces: Managed/External lifecycles, backing-service placement, ownership labels, per-namespace tenant stores, a trust bundle, a copy of the CA and a Ready Issuer per dedicated namespace, and the deletion sweep |
 | [multi-controlplane](#multi-controlplane) | `controlplane-a`, `controlplane-b` | Per-CR admin-credential isolation across two tenants; rotation non-interference |
 | [c5c3-operator-metrics](#c5c3-operator-metrics) | — (operator-level) | A second chart release with `monitoring.serviceMonitor.enabled` renders the ServiceMonitor, the Service it selects serves the Prometheus exposition on port `metrics` at `/metrics`, and both go away on uninstall. It runs in the `e2e-operator (c5c3)` job and needs no stack |
 | env-key-material | — (operator-level) | The c5c3-operator pod in `c5c3-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no key material. Unlike the ControlPlane suites it needs no stack: it runs on the `e2e-operator` c5c3 leg, which loads `keystone:2026.1` as the shell of the scan |
 | [secret-store-scoping](#secret-store-scoping) | — (namespace-only) | Per-ControlPlane OpenBao identity via a namespaced `SecretStore`; OpenBao-enforced cross-tenant isolation |
-| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `228`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
+| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `238`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneservice-cr | multiple (rejected) | Every `KeystoneService` CEL `XValidation` and webhook rejection path pinned to a deterministic admission failure. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneuser-cr | multiple (rejected) | Every `KeystoneUser` CRD rule pinned to a deterministic admission failure (fixtures `00` to `11`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneproject-cr | multiple (rejected) | Every `KeystoneProject` CRD rule pinned to a deterministic admission failure (fixtures `00` to `09`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
@@ -1088,6 +1090,14 @@ What it checks on a live cluster:
   on as well;
 - `InfrastructureReady` then flips to `True` with reason `InfrastructureReady`
   within 180s;
+- the bus serves TLS and nothing else, although the fixture has no `tls` block:
+  the `RabbitmqCluster` names the certificate `cp-rabbitmq-server-tls`, sets
+  `disableNonTLSListeners` and mounts the two volumes of TLS between the nodes,
+  the node reports the distribution protocol `inet_tls`, and
+  `MessagingTLSReady` reads `Enforced`. `probe-bus-tls.sh` connects from a pod
+  that trusts the CA of the bus and nothing else: AMQP on 5671 and the
+  management API on 15671 verify, the same certificate fails to verify against
+  the address of the broker pod, and 5672 and 15672 refuse the connection;
 - dropping the **managed** messaging block from the live ControlPlane is
   **rejected** by the webhook. This is the managed half of the one-way add, and
   this is the only suite with a live managed bus to assert it against; the
@@ -1129,10 +1139,12 @@ proved with `rabbitmqctl` in `cp-rabbitmq-server-0`:
   carry its labels, the backup path matches
   `openstack/rabbitmq/<namespace>/workflow-<8 hex>-vhost/credentials` and holds a
   live value, and the owner's namespace holds no store, certificate, ESO object
-  or ServiceAccount besides `default`. The delivered `transport_url` is the
-  other five keys assembled, with the host and port of the default-user Secret;
-  the broker authenticates the user and lists `.*` three times on the vhost
-  alone.
+  or ServiceAccount besides `default`. The Secret carries nine keys.
+  `transport_url` names the host of the default-user Secret and port 5671,
+  `tls_host` and `tls_port` repeat that address, and `ca.crt` equals the trust
+  Secret of the bus. The broker authenticates the user and lists `.*` three
+  times on the vhost alone. `Ready` also shows that the Messaging Topology
+  Operator trusts the bus, whose management interface answers on 15671 alone.
 - **ORDER 2**: an edited `password` and a deleted Secret come back within 120s
   with the owner reference.
 - **ORDER 3**: `status.passwordGeneration` reaches 2 within 300s; during the
@@ -1156,14 +1168,70 @@ Topology Operator kinds and the shared OpenBao as well. The two rotation waits
 add about 8 minutes and the other legs about 6, so the suite's `exec` budget is
 35 minutes.
 
-Two things are left unasserted on purpose. **Consumer wiring** is one: no service
-reads the bus yet, so the suite stops at the provisioned, owned, sized, ready
-broker and the orders on it, and the transport-URL projection into a service's
-oslo.messaging config lands with the first consumer. **Pod resources** are the other: the `Minimal`
-profile sizes the broker at 815m CPU and 1Gi per pod, limited at 1Gi,
+The suite leaves two things unasserted. **Service connections** are one: the plane
+declares no service, and [messaging-tls](#messaging-tls) covers a Cinder on a
+managed bus. **Pod resources** are the other: the `Minimal` profile sizes the broker at 815m CPU and 1Gi per pod, limited at 1Gi,
 instead of the operator's default of 1 CPU and 2Gi, and the PVC stays at the
 operator's 10Gi. A pod that will not schedule on the CI node is a finding to
 report; the fixture stays as it is.
+
+### messaging-tls
+
+Follows an existing bus through the phases of
+[`status.messagingTLS`](../c5c3/controlplane-crd.md#messagingbustlsstatus). The
+plane `cp` in chainsaw's ephemeral namespace has a Keystone, a Cinder and a
+managed bus of three nodes. Its fixture sets `tls.mode: disabled`, which creates
+the bus the way operator versions without bus TLS did: clear text on every
+listener and between the nodes.
+
+Two clients use the bus during the walk. The pod `bus-client` holds the
+credentials of the `RabbitMQVhost` order `walk` and one connection to port 5672.
+It publishes one message a second to a quorum queue and counts what the broker
+confirms and what it does not. The pod `cinder-services` polls the service list
+of the Cinder API every five seconds. The Cinder has an NFS volume backend and
+no backup backend, so the list has a scheduler and a volume service.
+
+The suite runs seven stages and prints every phase with the seconds since the
+walk began:
+
+1. **Disabled**: `status.messagingTLS` reads `cp-rabbitmq` and `Disabled`, the
+   `RabbitmqCluster` has three nodes and no certificate, the order delivers port
+   5672, and Cinder is connected in clear text alone.
+2. **Services**: the suite removes the `tls` block. The operator lets the
+   Messaging Topology Operator trust the CA, gives the bus a certificate one node
+   at a time, and moves Cinder to port 5671.
+3. **Order release**: the bus reaches `WaitingForOrderRelease` and stays there
+   for 75 seconds. The order now delivers both addresses, the plane is still
+   `Ready`, Cinder is connected with TLS alone, and the client counts zero
+   failed publishes.
+4. **Enforcement**: `messagingClearText: Refuse` ends the hold. Every poll of the
+   service list up to `EnforcementRollout` has to show both services `up`. The
+   suite counts and prints a poll the API does not answer, and fails when the API
+   is silent for a minute. Afterwards `probe-bus-tls.sh` finds the clear-text
+   ports closed, and the order delivers 5671 alone.
+5. **Restart release**: the nodes still speak clear text with each other, and the
+   bus stays in `WaitingForRestartRelease` for 75 seconds.
+6. **Joint restart**: the annotation `c5c3.io/allow-messaging-restart: "true"`
+   ends that hold. The suite samples the readiness of the three nodes once a
+   second and prints the line `JOINT-RESTART:` with the seconds without a ready
+   node and the seconds until all three were ready. At `Enforced` each node
+   reports the protocol `inet_tls`, the cluster has three running nodes, the
+   order is `Ready`, and the pod `bus-reader` reads every message the client got
+   a confirmation for.
+7. **Way back**: with `tls.mode: disabled` the bus reaches `Disabled`, and the
+   clear-text ports accept connections again.
+
+A scheduler that starts waits up to `scheduler_driver_init_wait_time` for a
+volume service before it writes its first own report. With Cinder's default of
+60 seconds the service list shows it as `down` for a moment after every start, on
+any bus. The fixture sets 20 seconds, so that a `down` in stage 4 points at the
+bus.
+
+The suite needs the stack of [messaging](#messaging), a running cinder-operator
+and the NFS export of `WITH_NFS=true`. Without them it prints a SKIP line, or
+fails under `E2E_REQUIRE_CONTROLPLANE_STACK=true`. It is the twelfth chainsaw
+step of the `e2e-controlplane` CI job, reporting as
+`chainsaw-report-messaging-tls`, and its `exec` budget is 60 minutes.
 
 ### dedicated-namespaces
 
@@ -1808,7 +1876,7 @@ a second cluster.
 The plane `cp` sits in the ephemeral namespace on the management cluster: the
 keystone-user plane with a managed bus `cp-rabbitmq`,
 `services.keystone.publicEndpoint`, `publishedDatabaseEndpoint` and
-`publishedMessagingEndpoint` set to the management node's `InternalIP` on the
+`publishedMessagingTLSEndpoint` set to the management node's `InternalIP` on the
 pinned NodePorts 30050, 30051 and 30052, and one entry that assigns
 `orders-tenant` on `cobaltcore-target` with `allowedRoles: [member]` and
 `allowCatalogEntries: true`. The ports are pinned because the NodePort Services
@@ -1850,9 +1918,11 @@ names what is missing and SKIPs, or fails under
    `check_hostname` off, because the server certificate does not carry the
    node's IP.
 6. **Vhost**: `workflow-bus` reaches `Ready=True`, its Secret carries the node
-   address and 30052, its `transport_url` names both, a Job on the target
-   opens a kombu connection with it, and `rabbitmqctl authenticate_user` in
-   `cp-rabbitmq-server-0` accepts the delivered user.
+   address and 30052 as `host` and `port` and as `tls_host` and `tls_port`, and
+   its `transport_url` names both. A Job on the target opens a kombu connection
+   with it over TLS and verifies the address with the delivered `ca.crt`. A
+   second connection that expects another name fails. `rabbitmqctl
+   authenticate_user` in `cp-rabbitmq-server-0` accepts the delivered user.
 7. **Unassigned**: `unassigned` in `orders-outsider` holds at
    `NamespaceNotAssigned` on `UserReady` and `DeliveryReady` within 2 min, with a
    message naming `spec.namespaceAssignments` and `cobaltcore-target`; no K-ORC
@@ -2144,6 +2214,14 @@ tests/e2e/c5c3/
 │   ├── 00-controlplane-cr.yaml         ControlPlane CR (cp; ephemeral namespace; @TENANT_NS@ assigned)
 │   ├── 01-rabbitmqvhost-tenant.yaml    The vhost order (workflow; three-minute schedule)
 │   └── 02-rabbitmqvhost-delete.yaml    The order whose vhost goes with it (workflow-delete)
+├── messaging-tls/
+│   ├── chainsaw-test.yaml              A three-node bus from clear text to TLS and back, seven stages
+│   ├── 00-controlplane-cr.yaml         ControlPlane CR (cp; ephemeral namespace; tls.mode disabled)
+│   ├── 01-rabbitmqvhost.yaml           The vhost order of the client (walk)
+│   ├── 02-bus-client-pod.yaml          The client pod (@NAME@ and @ARGS@ tokens)
+│   ├── 03-cinder-services-pod.yaml     The pod that polls the Cinder service list
+│   ├── bus_client.py                   Publishes one message a second, or reads the queue back
+│   └── cinder_services.py              Prints the state of cinder-scheduler and cinder-volume
 ├── multi-controlplane/
 │   ├── chainsaw-test.yaml              Two-tenant isolation contract
 │   ├── 00-tenant-a-controlplane.yaml   ControlPlane CR controlplane-a
@@ -2187,7 +2265,7 @@ tests/e2e-orders-multicluster/
     ├── 11-scoped-token-verify-job.yaml Project-scoped token issue and catalog show on the target (@DOMAIN@ token)
     ├── 12-appcred-verify-job.yaml      Token issue with the application credential on the target
     ├── 13-mariadb-verify-job.yaml      pymysql row write and read at the published address, check_hostname off
-    └── 14-bus-verify-job.yaml          kombu AMQP connection at the published address
+    └── 14-bus-verify-job.yaml          kombu AMQP connection over TLS at the published address, refused under another name
 ```
 
 ## Related Resources

@@ -69,7 +69,7 @@ indexer only, for the reason the KeystoneUser reconciler gives:
 | `Secret` | `Owns()` | the same | The delivered Secret beside the order |
 | `Secret`, `PushSecret` | `Watches()` | management | Mapped back to the order by the three ownership labels (`orderChildRequests`). The cluster label becomes the request's cluster |
 | `Vhost`, `User`, `Permission` (`rabbitmq.com/v1beta1`) | `Watches()` | management | The same mapping, registered for each kind the discovery probe finds served. The topology operator reporting a child Ready, or letting go of a deleted one, brings the order back |
-| `ControlPlane` | `Watches()` | management | Index-backed fan-out (`controlPlaneToRabbitMQVhostsMapper`), filtered by `orderControlPlanePredicate()` |
+| `ControlPlane` | `Watches()` | management | Index-backed fan-out (`controlPlaneToRabbitMQVhostsMapper`), filtered by `rabbitMQVhostControlPlanePredicate()`: what `orderControlPlanePredicate()` passes, a phase of `status.messagingTLS`, and a change of the trust anchors |
 
 The topology operator is optional infrastructure a Keystone-only install never
 carries. Its three kinds are listed in `optionalWatchObjects`, and
@@ -81,7 +81,9 @@ same list, which restarts the process once a missing kind appears. See
 
 No ControlPlane watch reaches an order on a target cluster. Such an order is
 reconciled again every 10 minutes (`orderRefreshAfter`), which is how a
-published messaging endpoint reaches it.
+published messaging endpoint reaches it. No watch covers a bus the ControlPlane does
+not own or a CA bundle its messaging block names either, so these orders come back
+every 5 minutes (`messaging.TLSRecheckInterval`).
 
 ### RBAC
 
@@ -108,15 +110,17 @@ in each placed namespace. See
 
 ## Reconciliation Flow
 
-![The reconciliation flow of the RabbitMQVhost controller. A pass whose cluster does not resolve logs and ends without a requeue; a deleting order goes to reconcileDelete. reconcileNormal runs orderAdmission, which exits with ClusterNameTooLong when the cluster name is longer than 63, with ControlPlaneNotFound and a 10s requeue when the ControlPlane cannot be read (on a target cluster NamespaceNotAssigned after 1m), and with NamespaceNotAssigned and a 1m requeue, the freeze, when the namespace has no assignment; then installs the finalizer c5c3.io/rabbitmqvhost-teardown, runs rabbitMQVhostMessagingGate, which exits with MessagingNotDeclared without a messaging block, with MessagingNotManaged on a brownfield secretRef, with WaitingForMessagingCredentials and a 10s requeue while the default-user Secret is missing and with WaitingForMessaging and a 10s requeue while the broker is not AllReplicasReady, then provisionVhost (instrumented as RabbitMQVhostProvision) and deliverCredentials (instrumented as RabbitMQVhostDelivery).](../../diagrams/controlplane-rabbitmqvhost-flow.svg)
+![The reconciliation flow of the RabbitMQVhost controller. A pass whose cluster does not resolve logs and ends without a requeue; a deleting order goes to reconcileDelete. reconcileNormal runs orderAdmission, which exits with ClusterNameTooLong when the cluster name is longer than 63, with ControlPlaneNotFound and a 10s requeue when the ControlPlane cannot be read (on a target cluster NamespaceNotAssigned after 1m), and with NamespaceNotAssigned and a 1m requeue, the freeze, when the namespace has no assignment; then installs the finalizer c5c3.io/rabbitmqvhost-teardown, runs rabbitMQVhostMessagingGate, which exits with MessagingNotDeclared without a messaging block, with MessagingNotManaged on a brownfield secretRef, with WaitingForMessagingCredentials and a 10s requeue while the default-user Secret is missing and with WaitingForMessaging and a 10s requeue while the broker is not AllReplicasReady, then provisionVhost (instrumented as RabbitMQVhostProvision) and deliverCredentials (instrumented as RabbitMQVhostDelivery), which sets DeliveryReady to False with MessagingNotPublished without a published address the bus accepts, with WaitingForCABundle, WaitingForPassword or BackupNotSynced and a 10s requeue while the CA certificates of the bus, the password or the backup in OpenBao are missing, and with DeliveryRefused when the Secret belongs to another owner.](../../diagrams/controlplane-rabbitmqvhost-flow.svg)
 
 The admission gates and the freeze are the scaffold's, as for every order
 kind. The messaging gate writes both sub-conditions. A refusal only a
 ControlPlane edit lifts asks for no requeue of its own; the pass result turns
-it into the 10-minute refresh. The gate reads the broker's in-cluster host and
-port off the default-user Secret the `RabbitmqCluster` names
-(`messaging.ResolveTransportURL`); no condition ever quotes the URL, because it
-carries the admin password.
+it into the 10-minute refresh. The gate reads the broker's in-cluster host off the
+default-user Secret the `RabbitmqCluster` names (`messaging.ResolveTransportURL`); no
+condition ever quotes the URL, because it carries the admin password.
+`controlPlaneBusTLS` adds from `spec.tls` of the `RabbitmqCluster` whether the bus
+serves TLS, whether it refuses clear text, and the CA certificates that verify it. An
+adopted bus without TLS is no refusal, because it accepts the clear-text address.
 
 When the provision step has no live user yet, `DeliveryReady` reads
 `WaitingForPassword` and the delivery is skipped. The pass result is the
@@ -183,20 +187,26 @@ since the operator's client caches no unstructured kind.
 
 `deliverCredentials` writes `DeliveryReady`:
 
-1. The broker address is resolved for the order's cluster
-   (`rabbitMQVhostEndpoint`): the in-cluster host and port on the management
-   cluster, the ControlPlane's `publishedMessagingEndpoint` elsewhere. Without
-   one the step reports `MessagingNotPublished` and writes nothing; a
-   published value without a port between 1 and 65535 reads `DeliveryError`.
+1. The clear-text and the TLS address of the bus are resolved for the order's
+   cluster (`rabbitMQVhostEndpoints`): the in-cluster host with port 5672 and 5671 on
+   the management cluster, the ControlPlane's `publishedMessagingEndpoint` and
+   `publishedMessagingTLSEndpoint` elsewhere. A bus that refuses clear text has no
+   clear-text address, and one without TLS has no TLS address. Without either, the
+   step reports `MessagingNotPublished`, names the field to set, and writes nothing.
+   A published value without a port between 1 and 65535 reads `DeliveryError`. A TLS
+   address whose CA certificates cannot be read reads `WaitingForCABundle`.
 2. The password of the live generation is read from `<prefix>password-v<N>`
    (`WaitingForPassword` while it is not there).
 3. The transport URL `rabbit://<user>:<password>@<host>:<port>/<vhost>` is
-   built (`messaging.BuildTransportURLForVhost`), and the source Secret
-   `<prefix>source` gets it with the five other keys.
+   built (`messaging.BuildTransportURLForVhost`) from the clear-text address, or from
+   the TLS address when there is no other. The source Secret `<prefix>source` gets it
+   with its five parts, and with `tls_host`, `tls_port` and `ca.crt` while there is a
+   TLS address.
 4. The PushSecret `<prefix>backup` pushes the source to
    `openstack/rabbitmq/<controlplane namespace>/<prefix without the trailing dash>/credentials`
-   through the namespace's own store, with `deletionPolicy: Delete`. A changed
-   transport URL sets a hash annotation on it and records the PushSecret's
+   through the namespace's own store, with `deletionPolicy: Delete`. A change of the
+   transport URL or of the three TLS keys sets a hash annotation on it
+   (`rabbitMQVhostDocumentHash`) and records the PushSecret's
    `status.syncedResourceVersion`, so the step waits for a push of the current
    credentials (`BackupNotSynced`), as the KeystoneUser delivery does. A
    PushSecret the cache does not hold yet, right after the pass applied it,
@@ -210,7 +220,8 @@ since the operator's client caches no unstructured kind.
    `DeliveryReady` reads `Delivered`.
 
 The apply in step 5 is the repair: Server-Side Apply with forced ownership
-gives the operator's field manager the six keys it applies.
+gives the operator's field manager the keys it applies. The three TLS keys go from
+the Secret together with the TLS address.
 
 ## Child Naming and Placement
 
