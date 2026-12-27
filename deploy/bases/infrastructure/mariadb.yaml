@@ -54,6 +54,19 @@ spec:
   myCnf: |
     [mariadb]
     max_connections=1000
+  # The server probes a client connection after 60 seconds without traffic and
+  # drops it after six unanswered probes, ten seconds apart. Without the
+  # options it keeps the session of a client cut off by a partition or a dead
+  # node for two hours, with the locks of its open transaction. A DROP DATABASE
+  # waits for those locks, and mariadb-operator reconciles one Database at a
+  # time, so no other database is created until then. The options are those of
+  # mariaDBKeepaliveArgs in
+  # operators/c5c3/internal/controller/reconcile_infrastructure.go, and
+  # tests/unit/deploy/mariadb_keepalive.bats keeps the two equal.
+  args:
+    - --tcp-keepalive-time=60
+    - --tcp-keepalive-interval=10
+    - --tcp-keepalive-probes=6
   # Makes the MariaDB MaxScale-aware: it takes the primary MaxScale reports
   # and leaves primary failover to MaxScale.
   maxScaleRef:

@@ -1221,6 +1221,7 @@ is rejected by the ovn-operator's TLS sub-reconciler.
 | Galera | Enabled (`spec.galera.enabled: true`) |
 | Galera applier threads | `4` (`spec.galera.replicaThreads`, rendered as `wsrep_slave_threads`) |
 | Server connection limit | `1000` (`spec.myCnf`, `max_connections`) |
+| Keepalive of client connections | 60 s idle, then 6 probes 10 s apart (`spec.args`) |
 | MaxScale | `MaxScale` CR `openstack-db-maxscale` with 2 replicas, `spec.mariaDbRef: openstack-db` and one service, `rw-router` (`readwritesplit`, `max_slave_connections: "0"`, listener port 3306); the MariaDB names it in `spec.maxScaleRef` |
 | Storage | `100Gi`, storage class `ceph-rbd` |
 
@@ -1261,6 +1262,15 @@ metal-stack instances restart once. The ControlPlane adopts this instance and
 never writes it, so the manifest is what sets the limit here.
 `tests/unit/deploy/mariadb_max_connections.bats` keeps the base equal to the
 constant and checks that the kind overlay keeps it.
+
+Each member ends the session of a client that no longer answers after 120 seconds
+([Dead database clients](../../guides/advanced-configuration.md#dead-database-clients)).
+The three options in `spec.args` are those of `mariaDBKeepaliveArgs` in
+`operators/c5c3/internal/controller/reconcile_infrastructure.go`. They are part of
+the pod template, so a changed value rolls the members one at a time, and the
+one-replica devstack patch keeps them.
+`tests/unit/deploy/mariadb_keepalive.bats` keeps the base, the kind overlay and the
+function equal.
 
 The OpenStack service operators and the MariaDBDatabase orders route through a MaxScale
 only when it has a `readwritesplit` service with `max_slave_connections: "0"` on the
