@@ -232,7 +232,8 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 	// the network service runs in. The transport URL's digest is not projected: the
 	// neutron operator rolls its pods off the Secret it derives itself, so a second
 	// digest on the child would only add a redundant rollout trigger.
-	if msgRes, halt, err := r.reconcileServiceMessaging(ctx, cp, neutronMessagingTarget(cp)); halt {
+	messagingSpec, msgRes, halt, err := r.reconcileServiceMessaging(ctx, cp, neutronMessagingTarget(cp))
+	if halt {
 		return msgRes, err
 	}
 
@@ -426,8 +427,8 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 	// reconcileServiceMessaging wrote beside it: the neutron operator resolves
 	// spec.messaging in the Neutron's own namespace on the Neutron's own cluster,
 	// which is where that delivery lands. The CA mirror follows the same rule, and
-	// only when the bus declares TLS at all.
-	nn.Spec.Messaging = serviceMessagingSpec(cp, neutronMessagingTarget(cp))
+	// only while the child connects with TLS.
+	nn.Spec.Messaging = messagingSpec
 
 	// The OVN control plane the ML2/OVN mechanism driver programs, with the
 	// namespace RESOLVED here rather than passed through: an empty ref namespace
@@ -492,14 +493,14 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 		return res, nil
 	}
 
-	// The apply above is what removed spec.messaging.tls from the child when the
-	// shared bus dropped its tls block — but only from the CR. The live Deployment
-	// keeps mounting the mirror as a REQUIRED Secret volume source until the
-	// neutron-operator has re-rendered it on a pass of its own, so a reap that fires
-	// before then wedges every pod created in that window on FailedMount, and a
-	// neutron-operator that is down or backing off turns the window into a permanent
-	// one. The reap therefore waits for the child's own verdict on the pointer-free
-	// spec: the server's view of the child names no CA bundle any more, and it has
+	// The apply above is what re-pointed spec.messaging when the bus switched between
+	// clear text and TLS, but only in the CR. The neutron-operator keeps reading the
+	// Secret it named before, and the live Deployment keeps mounting the CA mirror as a
+	// REQUIRED Secret volume source, until that operator has re-rendered it on a pass
+	// of its own. A reap that fires before then wedges every pod created in that window
+	// on FailedMount, and a neutron-operator that is down or backing off turns the
+	// window into a permanent one. The reap therefore waits for the child's own verdict:
+	// the server's view of the child no longer names the Secret, and it has
 	// reconciled the generation the apply produced. The readiness return above is
 	// the other half of that verdict — a child whose pipeline short-circuited before
 	// the Deployment step stamps observedGeneration anyway, but reports Ready=False
@@ -507,11 +508,10 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 	// ControlPlane again, so the reap is one watch away.
 	//
 	// It runs here and NOT on the messaging leg, which runs ahead of every gate that
-	// can halt this pass with the pointer still live. See pruneServiceMessagingCA.
-	if messagingCAMirrorReleasable(cp, nn.Spec.Messaging, nn.Status.ObservedGeneration, nn.Generation) {
-		if pruneRes, halt, perr := r.pruneServiceMessagingCA(ctx, cp, neutronMessagingTarget(cp)); halt {
-			return pruneRes, perr
-		}
+	// can halt this pass with the pointer still live. See pruneServiceMessaging.
+	if pruneRes, halt, perr := r.pruneServiceMessaging(ctx, cp, neutronMessagingTarget(cp),
+		nn.Spec.Messaging, nn.Status.ObservedGeneration, nn.Generation); halt {
+		return pruneRes, perr
 	}
 
 	// The copy of the error tracking DSN waits for the same verdict once the
@@ -549,7 +549,7 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 }
 
 // deleteOrphanedNeutron removes a previously-projected Neutron child, the
-// DB-credential ExternalSecret, the two messaging Secrets, and the two
+// DB-credential ExternalSecret, the messaging Secrets, and the two
 // KeystoneService registrations that follow it, when spec.services.neutron is
 // unset AND the ControlPlane has opted in to deletion via
 // neutronDeletionAllowedAnnotation (the caller gates this). Each object is only
@@ -594,7 +594,7 @@ func (r *ControlPlaneReconciler) deleteOrphanedNeutron(ctx context.Context, cp *
 			ObjectMeta: metav1.ObjectMeta{Name: neutronDBCredentialServiceAccountName, Namespace: neutronNS},
 		},
 	}
-	// The bus delivery: the brownfield transport-URL Secret and the CA mirror
+	// The bus delivery: the transport-URL Secrets and the CA mirror
 	// beside it. Nothing else writes them, so an unmanaged service leaves no
 	// broker credential behind in the namespace.
 	children = append(children, serviceMessagingSecrets(neutronMessagingTarget(cp))...)

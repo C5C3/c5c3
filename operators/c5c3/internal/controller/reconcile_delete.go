@@ -1735,7 +1735,7 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 	}
 	// The Neutron credential material, which follows the network service, in the
 	// same four shapes as Glance's above, plus the bus delivery the ControlPlane
-	// wrote beside the child: the brownfield transport-URL Secret and the CA
+	// wrote beside the child: the transport-URL Secrets and the CA
 	// mirror. The OVNCentral the child references is NOT in here, and is deleted
 	// nowhere: it is deployed outside the plane and only read (see reconcileOVN).
 	if cp.NeutronNamespace() == namespace {
@@ -1756,7 +1756,7 @@ func (r *ControlPlaneReconciler) sweepExternalNamespaceResidue(
 	}
 	// The Cinder credential material, which follows the block-storage service, in
 	// the same four shapes as Glance's above, plus the bus delivery the ControlPlane
-	// wrote beside the child: the brownfield transport-URL Secret and the CA mirror.
+	// wrote beside the child: the transport-URL Secrets and the CA mirror.
 	// The satellites are not in here: deleteServiceChildrenIn sweeps them and waits
 	// for them, and this runs only once that namespace reported nothing remaining.
 	if cp.CinderNamespace() == namespace {

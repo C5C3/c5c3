@@ -436,7 +436,8 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	// projected: the cinder operator rolls its pods off the Secret it derives
 	// itself, so a second digest on the child would only add a redundant rollout
 	// trigger.
-	if msgRes, halt, err := r.reconcileServiceMessaging(ctx, cp, cinderMessagingTarget(cp)); halt {
+	messagingSpec, msgRes, halt, err := r.reconcileServiceMessaging(ctx, cp, cinderMessagingTarget(cp))
+	if halt {
 		return msgRes, err
 	}
 
@@ -629,8 +630,8 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	// reconcileServiceMessaging wrote beside it: the cinder operator resolves
 	// spec.messaging in the Cinder's own namespace on the Cinder's own cluster,
 	// which is where that delivery lands. The CA mirror follows the same rule, and
-	// only when the bus declares TLS at all.
-	cn.Spec.Messaging = serviceMessagingSpec(cp, cinderMessagingTarget(cp))
+	// only while the child connects with TLS.
+	cn.Spec.Messaging = messagingSpec
 
 	// Glance and Barbican are SIBLINGS, not gates. Cinder creates a volume from an
 	// image through the Glance endpoint and stores volume-encryption keys through
@@ -701,14 +702,14 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 		return res, nil
 	}
 
-	// The apply above is what removed spec.messaging.tls from the child when the
-	// shared bus dropped its tls block, but only from the CR. The live Deployments
-	// keep mounting the mirror as a REQUIRED Secret volume source until the
-	// cinder-operator has re-rendered them on a pass of its own, so a reap that fires
-	// before then wedges every pod created in that window on FailedMount, and a
-	// cinder-operator that is down or backing off turns the window into a permanent
-	// one. The reap therefore waits for the child's own verdict on the pointer-free
-	// spec: the server's view of the child names no CA bundle any more, and it has
+	// The apply above is what re-pointed spec.messaging when the bus switched between
+	// clear text and TLS, but only in the CR. The cinder-operator keeps reading the
+	// Secret it named before, and the live Deployments keep mounting the CA mirror as a
+	// REQUIRED Secret volume source, until that operator has re-rendered them on a pass
+	// of its own. A reap that fires before then wedges every pod created in that window
+	// on FailedMount, and a cinder-operator that is down or backing off turns the
+	// window into a permanent one. The reap therefore waits for the child's own verdict:
+	// the server's view of the child no longer names the Secret, and it has
 	// reconciled the generation the apply produced. The readiness return above is the
 	// other half of that verdict: a child whose pipeline short-circuited before the
 	// Deployment step stamps observedGeneration anyway, but reports Ready=False while
@@ -716,11 +717,10 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	// again, so the reap is one watch away.
 	//
 	// It runs here and NOT on the messaging leg, which runs ahead of every gate that
-	// can halt this pass with the pointer still live. See pruneServiceMessagingCA.
-	if messagingCAMirrorReleasable(cp, cn.Spec.Messaging, cn.Status.ObservedGeneration, cn.Generation) {
-		if pruneRes, halt, perr := r.pruneServiceMessagingCA(ctx, cp, cinderMessagingTarget(cp)); halt {
-			return pruneRes, perr
-		}
+	// can halt this pass with the pointer still live. See pruneServiceMessaging.
+	if pruneRes, halt, perr := r.pruneServiceMessaging(ctx, cp, cinderMessagingTarget(cp),
+		cn.Spec.Messaging, cn.Status.ObservedGeneration, cn.Generation); halt {
+		return pruneRes, perr
 	}
 
 	// The copy of the error tracking DSN waits for the same verdict once the
@@ -743,7 +743,7 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 
 // deleteOrphanedCinder removes a previously-projected Cinder child, its
 // CinderBackend and CinderBackupBackend satellites, the DB-credential
-// ExternalSecret, the two messaging Secrets, and the KeystoneService registration
+// ExternalSecret, the messaging Secrets, and the KeystoneService registration
 // that follow it, when spec.services.cinder is unset AND the ControlPlane has
 // opted in to deletion via cinderDeletionAllowedAnnotation (the caller gates
 // this). Each object is only deleted when this ControlPlane still owns it (by
@@ -787,7 +787,7 @@ func (r *ControlPlaneReconciler) deleteOrphanedCinder(ctx context.Context, cp *c
 			ObjectMeta: metav1.ObjectMeta{Name: cinderDBCredentialServiceAccountName, Namespace: cinderNS},
 		},
 	}
-	// The bus delivery: the brownfield transport-URL Secret and the CA mirror beside
+	// The bus delivery: the transport-URL Secrets and the CA mirror beside
 	// it. Nothing else writes them, so an unmanaged service leaves no broker
 	// credential behind in the namespace.
 	children = append(children, serviceMessagingSecrets(cinderMessagingTarget(cp))...)

@@ -152,7 +152,7 @@ func (r *ControlPlaneReconciler) reconcileNovaRemoteMessaging(
 }
 
 // reapNovaRemoteMessaging removes the delivered remote bus Secret once
-// services.nova.remoteCompute is gone. Like pruneServiceMessagingCA it runs past
+// services.nova.remoteCompute is gone. Like pruneServiceMessaging it runs past
 // the child's readiness and waits for the child's own verdict: until the nova
 // operator has reconciled the generation that dropped spec.remoteCompute, it
 // still reads the Secret on every pass. A same-named Secret this ControlPlane
