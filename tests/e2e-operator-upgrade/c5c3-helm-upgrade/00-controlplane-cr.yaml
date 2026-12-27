@@ -2,11 +2,13 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Everything below this paragraph is a byte-for-byte copy of
-# tests/e2e/c5c3/dedicated-backing-services/00-controlplane-cr.yaml.
-# It is copied, not referenced by path: this suite applies it under the
-# baseline operator's older CRD, so a field the basic suite's fixture
-# adopts later must not reach it.
+# A copy of tests/e2e/c5c3/dedicated-backing-services/00-controlplane-cr.yaml
+# with three additions: a message bus of one node, its size, and the namespace
+# assignment that admits the order in 01-rabbitmqvhost.yaml. The suite fills in
+# @CP_NS@.
+# The fixture is copied, not referenced by path: this suite applies it under the
+# baseline operator's older CRD, so a field the basic suite's fixture adopts
+# later must not reach it.
 
 # ControlPlane fixture for the dedicated-backing-services E2E test.
 #
@@ -39,6 +41,12 @@ spec:
       backend: dogpile.cache.pymemcache
       servers:
         - shared-memcached.invalid:11211
+    # The baseline creates this bus in clear text. One node, because the way of
+    # three nodes to TLS is what tests/e2e/c5c3/messaging-tls/ covers.
+    messaging:
+      clusterRef:
+        name: cp-rabbitmq
+      replicas: 1
   services:
     keystone:
       # Keystone opts out of BOTH shared instances and takes its own. The
@@ -87,3 +95,12 @@ spec:
     horizon:
       api:
         replicas: 1
+    messaging:
+      resources:
+        requests:
+          cpu: 100m
+          memory: 1Gi
+        limits:
+          memory: 1Gi
+  namespaceAssignments:
+  - namespace: "@CP_NS@"

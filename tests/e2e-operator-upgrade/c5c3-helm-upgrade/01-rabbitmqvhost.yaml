@@ -1,0 +1,14 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A vhost order that exists before the upgrade, in the namespace of the
+# ControlPlane and with the default rotation. The operator cannot tell whether
+# its consumer uses TLS, so the order holds the bus in WaitingForOrderRelease.
+apiVersion: c5c3.io/v1alpha1
+kind: RabbitMQVhost
+metadata:
+  name: app
+spec:
+  controlPlaneRef:
+    name: cp

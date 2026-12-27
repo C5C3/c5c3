@@ -104,7 +104,7 @@ run_dump() {
   run_job c5c3
   assert_success
   assert_eq "two installs" 2 "$(stub_calls | grep -c 'c5c3-pin charts/c5c3')"
-  assert_eq "cleanup before reinstall" "deploy chainsaw dump kubectl kubectl helm deploy chainsaw" \
+  assert_eq "cleanup before reinstall" "deploy chainsaw dump kubectl kubectl kubectl helm deploy chainsaw" \
     "$(suite_calls | cut -d' ' -f1 | xargs)"
   assert_contains "second report" "$(stub_calls chainsaw)" "chainsaw-operator-upgrade-galera-report tests/e2e-operator-upgrade/c5c3-helm-upgrade-galera/"
   stub_on chainsaw 'test *' --rc 1
