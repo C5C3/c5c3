@@ -22,9 +22,9 @@
 #     oslo.messaging retries that publish for as long as the broker is
 #     unreachable, so the request hangs rather than reporting a success the
 #     deployment cannot deliver
-#   - after the partition is lifted: both processes reconnect on their own, the
-#     conditions go True again, a fresh create reaches available, and no volume
-#     the suite asked for is left stranded in creating
+#   - after the partition is lifted: both processes reconnect on their own, over
+#     TLS on port 5671, the conditions go True again, a fresh create reaches
+#     available, and no volume the suite asked for is left stranded in creating
 #
 # The suite brings its own broker (00-rabbitmqcluster.yaml) rather than taking
 # a vhost on the kind-only shared-rabbitmq: the fault severs a whole broker,
@@ -575,6 +575,8 @@ spec:
             name: cinder-broker-chaos
             namespace: openstack
           status:
+            messagingTLS:
+              enabled: true
             (conditions[?type == 'SchedulerReady']):
             - status: "True"
               reason: SchedulerReady
@@ -584,6 +586,10 @@ spec:
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
+    # The scheduler and the volume service came back over TLS.
+    - script:
+        timeout: 2m
+        content: ../../e2e/lib/assert-bus-clients-tls.sh openstack cinder-chaos-rabbitmq 2
     - script:
         timeout: 8m
         shell: bash

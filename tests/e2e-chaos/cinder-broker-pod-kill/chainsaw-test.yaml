@@ -236,6 +236,8 @@ spec:
             name: cinder-broker-kill
             namespace: openstack
           status:
+            messagingTLS:
+              enabled: true
             (conditions[?type == 'SchedulerReady']):
             - status: "True"
               reason: SchedulerReady
@@ -245,6 +247,10 @@ spec:
             (conditions[?type == 'Ready']):
             - status: "True"
               reason: AllReady
+    # The scheduler and the volume service came back over TLS.
+    - script:
+        timeout: 2m
+        content: ../../e2e/lib/assert-bus-clients-tls.sh openstack cinder-broker-kill-rabbitmq 2
     - script:
         timeout: 2m
         shell: bash
