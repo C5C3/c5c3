@@ -295,7 +295,6 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_config.go:279 (pruneArtifactHistory) to delete configmaps.
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
-// Unexercised by the e2e suites; used by operators/cinder/internal/controller/reconcile_messaging.go:41 (reconcileTransportURLSecret) to update secrets.
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;update;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // Required to read the termination message a finished migration Job left on its
@@ -329,7 +328,6 @@ var CinderRemoteChildKinds = []schema.GroupVersionKind{
 // RabbitmqCluster instead of read from a Secret, so the operator reads the
 // cluster. It reads it as an unstructured object, which the manager client
 // fetches uncached, so get suffices.
-// Unexercised by the e2e suites; used by internal/common/messaging/messaging.go:382 (resolveManaged) to get rabbitmqclusters.
 // +kubebuilder:rbac:groups=rabbitmq.com,resources=rabbitmqclusters,verbs=get
 // The database, service-user and messaging credential Secrets are ESO-managed;
 // the operator only reads the ExternalSecrets to attribute a not-synced Secret

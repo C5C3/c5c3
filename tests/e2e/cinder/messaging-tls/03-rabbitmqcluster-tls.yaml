@@ -1,0 +1,42 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The broker of 00-rabbitmqcluster.yaml with a certificate of the messaging CA.
+# The certificate carries the names of the broker's Service and no address, so a
+# client that connects to the address of the pod cannot verify it.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cinder-tls-rabbitmq-server-tls
+  namespace: openstack
+spec:
+  secretName: cinder-tls-rabbitmq-server-tls
+  commonName: cinder-tls-rabbitmq
+  dnsNames:
+    - cinder-tls-rabbitmq
+    - cinder-tls-rabbitmq.openstack
+    - cinder-tls-rabbitmq.openstack.svc
+    - cinder-tls-rabbitmq.openstack.svc.cluster.local
+  usages:
+    - server auth
+    - digital signature
+    - key encipherment
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: openstack-messaging-ca-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  name: cinder-tls-rabbitmq
+  namespace: openstack
+spec:
+  tls:
+    secretName: cinder-tls-rabbitmq-server-tls

@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The broker of the messaging-tls suite, without TLS. 03-rabbitmqcluster-tls.yaml
+# gives it a certificate later in the suite, which restarts it: that is why it is
+# not the shared-rabbitmq the sibling suites use at the same time.
+#
+# The requests are those of deploy/bases/messaging/shared-rabbitmq.yaml: the
+# RabbitMQ Cluster Operator's default of 1 CPU and 2Gi does not fit beside the
+# other suites on a kind node.
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  name: cinder-tls-rabbitmq
+  namespace: openstack
+spec:
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 512Mi
