@@ -16,6 +16,7 @@ import (
 
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,8 +28,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	crcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	mcbuilder "sigs.k8s.io/multicluster-runtime/pkg/builder"
 	mcmanager "sigs.k8s.io/multicluster-runtime/pkg/manager"
@@ -92,14 +95,21 @@ const (
 	rabbitMQVhostUsernameKey     = "username"
 	rabbitMQVhostPasswordKey     = "password" //nolint:gosec // G101 false positive: Secret data key, not a credential.
 	rabbitMQVhostVhostKey        = "vhost"
+	rabbitMQVhostTLSHostKey      = "tls_host"
+	rabbitMQVhostTLSPortKey      = "tls_port"
+	rabbitMQVhostCAKey           = "ca.crt"
 )
 
-// rabbitMQVhostSecretKeys are the keys of the delivered Secret, in the order
-// status.secretKeys lists them.
-var rabbitMQVhostSecretKeys = []string{
-	rabbitMQVhostTransportURLKey, rabbitMQVhostHostKey, rabbitMQVhostPortKey,
-	rabbitMQVhostUsernameKey, rabbitMQVhostPasswordKey, rabbitMQVhostVhostKey,
-}
+// rabbitMQVhostSecretKeys are the keys every delivered Secret holds, in the order
+// status.secretKeys lists them. rabbitMQVhostTLSSecretKeys follow them while the order
+// has a TLS address.
+var (
+	rabbitMQVhostSecretKeys = []string{
+		rabbitMQVhostTransportURLKey, rabbitMQVhostHostKey, rabbitMQVhostPortKey,
+		rabbitMQVhostUsernameKey, rabbitMQVhostPasswordKey, rabbitMQVhostVhostKey,
+	}
+	rabbitMQVhostTLSSecretKeys = []string{rabbitMQVhostTLSHostKey, rabbitMQVhostTLSPortKey, rabbitMQVhostCAKey}
+)
 
 // Condition reasons this controller introduces. The admission gates write the
 // scaffold's reasons (keystoneorder.go) and reasonKeystoneServiceControlPlaneNotFound,
@@ -135,8 +145,11 @@ const (
 	reasonRabbitMQVhostProvisioned = "VhostProvisioned"
 	// reasonRabbitMQVhostMessagingNotPublished reports an order on a cluster that
 	// cannot reach the broker's Service while the ControlPlane publishes no
-	// messaging endpoint.
+	// messaging endpoint the bus accepts.
 	reasonRabbitMQVhostMessagingNotPublished = "MessagingNotPublished"
+	// reasonRabbitMQVhostWaitingForCABundle reports, on DeliveryReady, an order with a
+	// TLS address while the CA certificates of the bus cannot be read.
+	reasonRabbitMQVhostWaitingForCABundle = "WaitingForCABundle"
 	// reasonRabbitMQVhostWaitingForPassword reports, on DeliveryReady, that no
 	// password is provisioned or delivered yet.
 	reasonRabbitMQVhostWaitingForPassword = "WaitingForPassword" //nolint:gosec // G101 false positive: condition reason name, not a credential.
@@ -223,7 +236,7 @@ func (r *RabbitMQVhostReconciler) reconcileNormal(
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
 	}
 
-	host, port, result, ok, err := r.rabbitMQVhostMessagingGate(ctx, cp, failBoth)
+	bus, result, ok, err := r.rabbitMQVhostMessagingGate(ctx, cp, failBoth)
 	if err != nil || !ok {
 		return rabbitMQVhostPassResult(order, cluster, result), err
 	}
@@ -246,7 +259,7 @@ func (r *RabbitMQVhostReconciler) reconcileNormal(
 
 	deliveryResult, err := instrumenter.Instrument(ctx, "RabbitMQVhostDelivery",
 		func(ctx context.Context) (ctrl.Result, error) {
-			return r.deliverCredentials(ctx, oc, order, cp, cluster, host, port)
+			return r.deliverCredentials(ctx, oc, order, cp, cluster, bus)
 		})
 	if err != nil {
 		return ctrl.Result{}, err
@@ -262,42 +275,57 @@ func rabbitMQVhostPassResult(order *c5c3v1alpha1.RabbitMQVhost, cluster string, 
 		conditions.AllTrue(order.Status.Conditions, conditionTypeRabbitMQVhostDeliveryReady), result)
 }
 
+// rabbitMQVhostBus is the broker an order is admitted onto.
+type rabbitMQVhostBus struct {
+	busTLS
+	// host is the broker's in-cluster host.
+	host string
+}
+
 // rabbitMQVhostMessagingGate admits an order only onto a managed bus that is
-// up. It returns the broker's in-cluster host and port, read off the
-// default-user Secret the RabbitmqCluster names, once the bus is
-// AllReplicasReady. A false ok means failBoth wrote the refusal or the wait and
-// res is the gate's own result: none for a refusal only a ControlPlane edit
-// lifts, rabbitMQVhostRequeueAfter for a wait.
+// up. It returns the broker's in-cluster host, read off the default-user Secret the
+// RabbitmqCluster names, and how the bus serves TLS, once the bus is
+// AllReplicasReady. An adopted bus without TLS is no refusal: it accepts clear text,
+// which is the address such an order gets. A false ok means failBoth wrote the refusal
+// or the wait and res is the gate's own result: none for a refusal only a ControlPlane
+// edit lifts, rabbitMQVhostRequeueAfter for a wait.
 func (r *RabbitMQVhostReconciler) rabbitMQVhostMessagingGate(
 	ctx context.Context, cp *c5c3v1alpha1.ControlPlane, failBoth func(reason, message string),
-) (host string, port int32, res ctrl.Result, ok bool, err error) {
+) (bus rabbitMQVhostBus, res ctrl.Result, ok bool, err error) {
 	requeue := ctrl.Result{RequeueAfter: rabbitMQVhostRequeueAfter}
 	if cp.Spec.Infrastructure == nil || cp.Spec.Infrastructure.Messaging == nil {
 		failBoth(reasonRabbitMQVhostMessagingNotDeclared, fmt.Sprintf(
 			"ControlPlane %s/%s declares no spec.infrastructure.messaging; a RabbitMQVhost order needs the managed "+
 				"message bus", cp.Namespace, cp.Name))
-		return "", 0, ctrl.Result{}, false, nil
+		return bus, ctrl.Result{}, false, nil
 	}
-	bus := cp.Spec.Infrastructure.Messaging
-	if bus.ClusterRef == nil {
+	m := cp.Spec.Infrastructure.Messaging
+	if m.ClusterRef == nil {
 		failBoth(reasonRabbitMQVhostMessagingNotManaged, fmt.Sprintf(
 			"ControlPlane %s/%s attaches to a brownfield broker through spec.infrastructure.messaging.secretRef, "+
 				"whose management API and admin account the operator does not hold; RabbitMQVhost orders need a "+
 				"managed clusterRef bus", cp.Namespace, cp.Name))
-		return "", 0, ctrl.Result{}, false, nil
+		return bus, ctrl.Result{}, false, nil
 	}
 
+	if bus.busTLS, err = controlPlaneBusTLS(ctx, r.Client, cp); err != nil {
+		err = fmt.Errorf("resolving the managed bus of ControlPlane %s/%s: %w", cp.Namespace, cp.Name, err)
+		failBoth(reasonRabbitMQVhostError, err.Error())
+		return bus, ctrl.Result{}, false, err
+	}
+	// The default-user Secret names the TLS port once the Cluster Operator has taken up
+	// spec.tls. A bus that refuses clear text is not usable before that.
 	transportURL, _, waitMsg, err := messaging.ResolveTransportURL(ctx, messaging.TransportURLSecretFlowParams{
-		Client: r.Client, Namespace: cp.Namespace, Messaging: bus,
+		Client: r.Client, Namespace: cp.Namespace, Messaging: m, TLS: bus.refusesClearText,
 	})
 	if err != nil {
 		err = fmt.Errorf("resolving the managed bus of ControlPlane %s/%s: %w", cp.Namespace, cp.Name, err)
 		failBoth(reasonRabbitMQVhostError, err.Error())
-		return "", 0, ctrl.Result{}, false, err
+		return bus, ctrl.Result{}, false, err
 	}
 	if waitMsg != "" {
 		failBoth(messaging.ReasonWaitingForMessagingCredentials, waitMsg)
-		return "", 0, requeue, false, nil
+		return bus, requeue, false, nil
 	}
 	// The URL carries the broker's admin password, so neither it nor a parse
 	// error quoting it ends up in a condition.
@@ -305,32 +333,27 @@ func (r *RabbitMQVhostReconciler) rabbitMQVhostMessagingGate(
 	if err != nil {
 		err = fmt.Errorf("parsing the transport URL of ControlPlane %s/%s", cp.Namespace, cp.Name)
 		failBoth(reasonRabbitMQVhostError, err.Error())
-		return "", 0, ctrl.Result{}, false, err
+		return bus, ctrl.Result{}, false, err
 	}
-	parsedPort, err := strconv.ParseInt(parsed.Port(), 10, 32)
-	if err != nil {
-		err = fmt.Errorf("parsing the broker port of ControlPlane %s/%s: %w", cp.Namespace, cp.Name, err)
-		failBoth(reasonRabbitMQVhostError, err.Error())
-		return "", 0, ctrl.Result{}, false, err
-	}
+	bus.host = parsed.Hostname()
 
 	rabbitmq := &unstructured.Unstructured{}
 	rabbitmq.SetGroupVersionKind(messaging.RabbitmqClusterGVK)
-	key := types.NamespacedName{Namespace: cp.Namespace, Name: bus.ClusterRef.Name}
+	key := types.NamespacedName{Namespace: cp.Namespace, Name: m.ClusterRef.Name}
 	if err := r.Get(ctx, key, rabbitmq); err != nil {
 		if apierrors.IsNotFound(err) {
 			failBoth(messaging.ReasonWaitingForMessagingCredentials, fmt.Sprintf("RabbitmqCluster %s not found", key))
-			return "", 0, requeue, false, nil
+			return bus, requeue, false, nil
 		}
 		err = fmt.Errorf("reading RabbitmqCluster %s: %w", key, err)
 		failBoth(reasonRabbitMQVhostError, err.Error())
-		return "", 0, ctrl.Result{}, false, err
+		return bus, ctrl.Result{}, false, err
 	}
 	if !unstructuredConditionTrue(rabbitmq, messaging.RabbitmqClusterReadyCondition) {
 		failBoth(reasonRabbitMQVhostWaitingForMessaging, fmt.Sprintf("RabbitmqCluster %s is not AllReplicasReady", key))
-		return "", 0, requeue, false, nil
+		return bus, requeue, false, nil
 	}
-	return parsed.Hostname(), int32(parsedPort), ctrl.Result{}, true, nil
+	return bus, ctrl.Result{}, true, nil
 }
 
 // rabbitMQVhostFail returns a closure bound to order and condType that writes
@@ -658,6 +681,32 @@ func controlPlaneToRabbitMQVhostsMapper(c client.Reader) handler.MapFunc {
 	}
 }
 
+// rabbitMQVhostControlPlanePredicate passes what orderControlPlanePredicate passes and a
+// change of what a delivered Secret says about the bus: a phase of status.messagingTLS
+// opens or closes a listener, and the trust anchors of the ControlPlane are the ca.crt.
+func rabbitMQVhostControlPlanePredicate() predicate.Predicate {
+	bus := func(obj client.Object) (phase c5c3v1alpha1.MessagingTLSPhase, anchors []c5c3v1alpha1.TrustAnchorStatus) {
+		cp, isControlPlane := obj.(*c5c3v1alpha1.ControlPlane)
+		if !isControlPlane {
+			return "", nil
+		}
+		if cp.Status.MessagingTLS != nil {
+			phase = cp.Status.MessagingTLS.Phase
+		}
+		if cp.Status.CertificateAuthority != nil {
+			anchors = cp.Status.CertificateAuthority.Anchors
+		}
+		return phase, anchors
+	}
+	return predicate.Or(orderControlPlanePredicate(), predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldPhase, oldAnchors := bus(e.ObjectOld)
+			phase, anchors := bus(e.ObjectNew)
+			return oldPhase != phase || !equality.Semantic.DeepEqual(oldAnchors, anchors)
+		},
+	})
+}
+
 // SetupWithManager registers the RabbitMQVhostReconciler with the multicluster
 // manager.
 func (r *RabbitMQVhostReconciler) SetupWithManager(mgr mcmanager.Manager) error {
@@ -679,7 +728,7 @@ func (r *RabbitMQVhostReconciler) SetupWithManager(mgr mcmanager.Manager) error 
 //     not find is skipped; the ControlPlane controller's crdWatchGate restarts
 //     the process once it appears.
 //   - ControlPlane: the orders on the management cluster that reference it, on
-//     the updates orderControlPlanePredicate passes.
+//     the updates rabbitMQVhostControlPlanePredicate passes.
 //
 // The index goes on the local field indexer, for the reason the KeystoneUser
 // reconciler gives.
@@ -726,7 +775,7 @@ func (r *RabbitMQVhostReconciler) setupWithOptions(
 	return b.
 		Watches(&c5c3v1alpha1.ControlPlane{},
 			commonmulticluster.LocalRequests(controlPlaneToRabbitMQVhostsMapper(local.GetClient())),
-			mcbuilder.WithPredicates(orderControlPlanePredicate()), engageLocal, engageNoProviders).
+			mcbuilder.WithPredicates(rabbitMQVhostControlPlanePredicate()), engageLocal, engageNoProviders).
 		// Reconcile answers an unresolvable cluster itself, so the wrapper that
 		// would turn a cluster-not-found error into a success stays off.
 		WithClusterNotFoundWrapper(false).

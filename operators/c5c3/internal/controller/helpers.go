@@ -7,11 +7,14 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net"
+	"strconv"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
@@ -447,21 +450,32 @@ func (e *invalidPublishedEndpointError) Error() string {
 
 func (e *invalidPublishedEndpointError) Unwrap() error { return e.err }
 
-// rabbitMQVhostEndpoint returns the AMQP address, host:port, a RabbitMQVhost
-// order on cluster is delivered. The managed broker always runs on the
-// management cluster, so an order there gets inCluster, the address the
-// broker's default-user Secret names. An order on another cluster cannot
-// resolve that Service and gets the ControlPlane's
-// spec.infrastructure.publishedMessagingEndpoint, which is empty when the
-// platform operator publishes none.
-func rabbitMQVhostEndpoint(cp *c5c3v1alpha1.ControlPlane, cluster, inCluster string) string {
-	if cluster == c5c3v1alpha1.ManagementCluster {
-		return inCluster
+// rabbitMQVhostEndpoints returns the two addresses, host:port, a RabbitMQVhost order on
+// cluster is delivered, each empty when the order has none. The order has a clear-text
+// address while the bus accepts clear text and a TLS address while the bus serves TLS.
+//
+// The managed broker always runs on the management cluster, so an order there gets the
+// broker's Service. An order on another cluster cannot resolve that Service and gets
+// spec.infrastructure.publishedMessagingEndpoint and publishedMessagingTLSEndpoint of
+// the ControlPlane, which are empty when the platform operator publishes none.
+func rabbitMQVhostEndpoints(
+	cp *c5c3v1alpha1.ControlPlane, cluster string, bus rabbitMQVhostBus,
+) (clearText, tls string) {
+	switch {
+	case cluster == c5c3v1alpha1.ManagementCluster:
+		clearText = net.JoinHostPort(bus.host, strconv.Itoa(int(messaging.AMQPPort)))
+		tls = net.JoinHostPort(bus.host, strconv.Itoa(int(messaging.AMQPSPort)))
+	case cp.Spec.Infrastructure != nil:
+		clearText = cp.Spec.Infrastructure.PublishedMessagingEndpoint
+		tls = cp.Spec.Infrastructure.PublishedMessagingTLSEndpoint
 	}
-	if cp.Spec.Infrastructure == nil {
-		return ""
+	if bus.refusesClearText {
+		clearText = ""
 	}
-	return cp.Spec.Infrastructure.PublishedMessagingEndpoint
+	if !bus.servesTLS {
+		tls = ""
+	}
+	return clearText, tls
 }
 
 // intervalToCron converts a rotation interval into a cron expression suitable

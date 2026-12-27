@@ -291,36 +291,56 @@ func TestMariaDBDatabaseEndpoint(t *testing.T) {
 	})
 }
 
-// TestRabbitMQVhostEndpoint covers the address a RabbitMQVhost order is
-// delivered: the in-cluster one on the management cluster, the published one
-// elsewhere, and nothing when the plane publishes none or declares no
-// infrastructure block.
-func TestRabbitMQVhostEndpoint(t *testing.T) {
-	const inCluster = "cp-rabbitmq.openstack.svc:5672"
+// TestRabbitMQVhostEndpoints covers the addresses a RabbitMQVhost order is
+// delivered: the ports of the Service on the management cluster, the published ones
+// elsewhere, and nothing for a listener that is closed, for a plane that publishes none
+// and for one without an infrastructure block.
+func TestRabbitMQVhostEndpoints(t *testing.T) {
 	published := &c5c3v1alpha1.ControlPlane{Spec: c5c3v1alpha1.ControlPlaneSpec{
-		Infrastructure: &c5c3v1alpha1.InfrastructureSpec{PublishedMessagingEndpoint: "broker.example.test:5672"},
+		Infrastructure: &c5c3v1alpha1.InfrastructureSpec{
+			PublishedMessagingEndpoint:    "broker.example.test:5672",
+			PublishedMessagingTLSEndpoint: "broker.example.test:5671",
+		},
 	}}
 	unpublished := &c5c3v1alpha1.ControlPlane{Spec: c5c3v1alpha1.ControlPlaneSpec{
 		Infrastructure: &c5c3v1alpha1.InfrastructureSpec{},
 	}}
+	bus := func(serves, refuses bool) rabbitMQVhostBus {
+		return rabbitMQVhostBus{
+			host: "cp-rabbitmq.openstack.svc", busTLS: busTLS{servesTLS: serves, refusesClearText: refuses},
+		}
+	}
 
 	tests := []struct {
-		name    string
-		cp      *c5c3v1alpha1.ControlPlane
-		cluster string
-		want    string
+		name      string
+		cp        *c5c3v1alpha1.ControlPlane
+		cluster   string
+		bus       rabbitMQVhostBus
+		clearText string
+		tls       string
 	}{
-		{name: "the management cluster reaches the Service", cp: published, want: inCluster},
-		{name: "a target cluster gets the published address", cp: published, cluster: "edge-1", want: "broker.example.test:5672"},
-		{name: "a target cluster without a published address", cp: unpublished, cluster: "edge-1"},
-		{name: "a plane without an infrastructure block", cp: &c5c3v1alpha1.ControlPlane{}, cluster: "edge-1"},
-		{name: "the management cluster without an infrastructure block", cp: &c5c3v1alpha1.ControlPlane{}, want: inCluster},
+		{name: "the management cluster reaches the Service", cp: published, bus: bus(false, false), clearText: "cp-rabbitmq.openstack.svc:5672"},
+		{
+			name: "the management cluster reaches both ports", cp: published, bus: bus(true, false),
+			clearText: "cp-rabbitmq.openstack.svc:5672", tls: "cp-rabbitmq.openstack.svc:5671",
+		},
+		{name: "the management cluster of a bus without clear text", cp: published, bus: bus(true, true), tls: "cp-rabbitmq.openstack.svc:5671"},
+		{name: "a target cluster gets the published address", cp: published, cluster: "edge-1", bus: bus(false, false), clearText: "broker.example.test:5672"},
+		{
+			name: "a target cluster gets both", cp: published, cluster: "edge-1", bus: bus(true, false),
+			clearText: "broker.example.test:5672", tls: "broker.example.test:5671",
+		},
+		{name: "a target cluster of a bus without clear text", cp: published, cluster: "edge-1", bus: bus(true, true), tls: "broker.example.test:5671"},
+		{name: "a target cluster without a published address", cp: unpublished, cluster: "edge-1", bus: bus(true, false)},
+		{name: "a plane without an infrastructure block", cp: &c5c3v1alpha1.ControlPlane{}, cluster: "edge-1", bus: bus(true, false)},
+		{name: "the management cluster without an infrastructure block", cp: &c5c3v1alpha1.ControlPlane{}, bus: bus(false, false), clearText: "cp-rabbitmq.openstack.svc:5672"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := rabbitMQVhostEndpoint(tc.cp, tc.cluster, inCluster); got != tc.want {
-				t.Errorf("rabbitMQVhostEndpoint(%q) = %q, want %q", tc.cluster, got, tc.want)
+			clearText, tls := rabbitMQVhostEndpoints(tc.cp, tc.cluster, tc.bus)
+			if clearText != tc.clearText || tls != tc.tls {
+				t.Errorf("rabbitMQVhostEndpoints(%q) = %q, %q, want %q, %q", tc.cluster, clearText, tls, tc.clearText, tc.tls)
 			}
 		})
 	}
