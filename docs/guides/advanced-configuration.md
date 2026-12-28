@@ -294,19 +294,24 @@ after the pod gave up, but the operations after it never run, so the revision
 record is never written. A step that is not idempotent, such as adding a column
 or creating a table, then fails on every retry with `Duplicate column name` or
 `Table '...' already exists` until `backoffLimit` runs out, and the Job stays
-failed. A data change in flight is lost as well: the server rolls back its open
-transaction once it learns of the lost connection. Its reply to the statement
-goes unacknowledged, so the server's kernel ends the connection at the
-retransmission limit `tcp_retries2`, about 924 seconds after the reply. A
-statement that never reached the server leaves its session idle until the
-server's keepalive ends it: after 120 seconds on a MariaDB with the options of
-[Dead database clients](#dead-database-clients), and after 2 h 11 min 15 s with
-the kernel defaults. Until then the session keeps the transaction's row and metadata locks, the version table's
-row among them when the migration tool updated that row in the same
-transaction.
+failed. A data change in flight is lost as well: the server rolls back the open
+transaction when it ends the session the pod left. Until then the session keeps
+the transaction's row and metadata locks, the version table's row among them
+when the migration tool updated that row in the same transaction.
 
-To recover, first end that session. As the MariaDB root user, list the open
-transactions of the service's database user on each MariaDB member:
+A MariaDB with the options of [Dead database clients](#dead-database-clients)
+ends that session 60 seconds after the server's last answer. A server without
+them keeps it longer:
+
+- A reply that the dead pod never acknowledged holds the session until the
+  server's kernel gives up at the retransmission limit `tcp_retries2`, about 924
+  seconds after the reply.
+- A statement that never reached the server leaves the session idle until the
+  server's keepalive ends it, after 2 h 11 min 15 s with the kernel defaults.
+
+To recover on a server without the options, first end that session by hand. As
+the MariaDB root user, list the open transactions of the service's database user
+on each MariaDB member:
 
 ```sql
 SELECT p.ID, p.COMMAND, t.trx_started
@@ -321,14 +326,14 @@ back. While it stays, a by-hand change or `alembic stamp` that touches a row or
 table it locked waits for the lock and can fail with error 1205
 (`Lock wait timeout exceeded`).
 
-Then compare the database with the revisions after the one the version
-table records. For the first revision whose operations did not all run, either
-undo the operations that completed (for example, drop the added column) or run
-the remaining ones by hand. Then record the last revision whose operations all
-ran (with Alembic, `alembic stamp <revision>`), delete the failed Job, and the
-operator creates it again. A recorded revision with missing operations hides
-the gap: later revisions and the service run against a schema its version
-table does not describe.
+Once the session is gone, compare the database with the revisions after the one
+the version table records. For the first revision whose operations did not all
+run, either undo the operations that completed (for example, drop the added
+column) or run the remaining ones by hand. Then record the last revision whose
+operations all ran (with Alembic, `alembic stamp <revision>`), delete the
+failed Job, and the operator creates it again. A recorded revision with missing
+operations hides the gap: later revisions and the service run against a schema
+its version table does not describe.
 
 These pods carry the sysctls:
 
@@ -380,24 +385,108 @@ such session therefore keeps every new database on that mariadb-operator from
 turning ready.
 
 Every MariaDB that a ControlPlane owns, and the shared `openstack-db` of the
-deploy manifests, starts with three options in `spec.args`:
+deploy manifests, starts with four options in `spec.args`:
 
 | Option | Value |
 | --- | --- |
 | `--tcp-keepalive-time` | `60` |
 | `--tcp-keepalive-interval` | `10` |
 | `--tcp-keepalive-probes` | `6` |
+| `--idle-transaction-timeout` | `60` |
 
 The server's kernel probes a connection that has been idle for 60 seconds and
-gives up after six unanswered probes 10 seconds apart. The server then ends the
-session, rolls the transaction back and releases its locks, 120 seconds after the
-last segment it received. A client that is alive keeps its session however long it
-stays idle, because its kernel answers the probes.
+gives up after six unanswered probes 10 seconds apart. Keepalive therefore ends
+the idle session of a dead client 120 seconds after the last segment the server
+received. The kernel of a live client answers the probes, so that client keeps a
+session without an open transaction however long it stays idle.
+
+An open transaction ends 60 seconds after the server's last answer, also when
+the client never acknowledged that answer. The server closes the connection,
+rolls the transaction back and releases its locks. Keepalive does not cover that
+case, because the kernel sends no probe while data is unacknowledged. A statement
+that is still running finishes first.
+
+The transaction limit applies to live clients as well. A client that leaves a
+transaction open for more than 60 seconds without a statement loses its
+connection, and its next statement fails with error 2006 or 2013. That includes a
+person in a SQL shell. It also includes the load session of a Keystone database
+move, which holds one transaction per table: if the source stalls for more than
+60 seconds, the seed fails and its next run starts over.
 
 No operator sets the options on a MariaDB a ControlPlane adopts, or on an
 external server. Add them to `spec.args` of the MariaDB, or set
-`tcp_keepalive_time`, `tcp_keepalive_interval` and `tcp_keepalive_probes` in the
-configuration of the server.
+`tcp_keepalive_time`, `tcp_keepalive_interval`, `tcp_keepalive_probes` and
+`idle_transaction_timeout` in the configuration of the server.
+
+### Loss of a Galera member {#loss-of-a-galera-member}
+
+Three defaults of the mariadb-operator turn the loss or the restart of one Galera
+member into failed requests:
+
+- The startup probe allows three failures 10 seconds apart. The kubelet kills a
+  member that rejoins after 40 to 50 seconds, also in the middle of the state
+  transfer that copies the database to it.
+- The mariadb-operator recovers the whole cluster when its health check has no
+  good result for 30 seconds. The check can wait 150 seconds for a killed pod
+  ([mariadb-operator#1958](https://github.com/mariadb-operator/mariadb-operator/issues/1958)),
+  and the recovery then restarts the members that still serve.
+- A member that serves a state transfer turns not ready. The primary moves to
+  another member, while open sessions keep writing to the former one, and writes
+  fail with deadlock error 1213.
+
+The c5c3-operator sets other values on every Galera cluster a ControlPlane owns,
+and the shared `openstack-db` of the deploy manifests carries them too. A
+ControlPlane never writes a MariaDB it adopts, so set them on an adopted Galera
+MariaDB yourself. For a volume of 100Gi:
+
+```yaml
+spec:
+  startupProbe:
+    periodSeconds: 10
+    failureThreshold: 100
+  galera:
+    availableWhenDonor: true
+    recovery:
+      enabled: true
+      clusterHealthyTimeout: 3m0s
+```
+
+| Setting | Value | Cost |
+| --- | --- | --- |
+| `spec.startupProbe` | A period of 10 seconds and one failure per GiB of the volume, rounded up, and at least 30. A volume of up to 30Gi gives a start 5 minutes, one of 100Gi about 17 | A member that hangs during its start without exiting is restarted only after that time. A crash still restarts at once |
+| `spec.galera.availableWhenDonor` | `true` with the default state transfer method, `mariabackup` | The primary can serve a state transfer and its clients at the same time, so queries can take longer until the transfer ends. Over two measured transfers the slowest of 3,156 writes took 695 ms |
+| `spec.galera.recovery.clusterHealthyTimeout` | `3m0s` | After the loss of all members the recovery starts after three minutes instead of 30 seconds |
+
+Keep `enabled: true` in the recovery block. The field has no default, and the
+mariadb-operator fills the block in only when it is absent, so a block that names
+the timeout alone turns the recovery off.
+
+Leave `availableWhenDonor` at `false` when `spec.galera.sst` is `rsync` or
+`mysqldump`. Such a donor takes no write until the transfer ends, so the primary
+has to move away from it. On a cluster a ControlPlane owns, the c5c3-operator
+writes `false` for these two methods.
+
+Set the startup probe while the cluster is healthy: the mariadb-operator does not
+pass a new threshold to a cluster that is already not ready
+([mariadb-operator#1959](https://github.com/mariadb-operator/mariadb-operator/issues/1959)).
+The probe is part of the pod template, so the mariadb-operator replaces the
+members one at a time, the primary last. The two `spec.galera` settings restart
+nothing. When you enlarge the volume, raise the threshold with it, which replaces
+the members again. On a cluster a ControlPlane owns, the c5c3-operator raises the
+threshold itself, so an enlargement to more than 30Gi restarts every member once
+the resize has ended.
+
+With a MaxScale in front of the cluster, MaxScale chooses the primary. Its Galera
+monitor has a setting of its own for a member that serves a state transfer, also
+`false` by default. Set it on the `MaxScale` CR, as a string, under the same
+condition on the state transfer method:
+
+```yaml
+spec:
+  monitor:
+    params:
+      available_when_donor: "true"
+```
 
 ### Horizon uses a flat settings map {#horizon-settings-are-flat-not-ini}
 

@@ -651,28 +651,47 @@ for Keystone and Horizon, `spec.api.uwsgi` for Cinder and Nova, and
 
 ---
 
-## Operator upgrade: MariaDB keepalive
+## Operator upgrade: MariaDB session and Galera settings
 
-The c5c3-operator starts every MariaDB it owns with three TCP keepalive options,
-so the server ends the session of a dead client after two minutes and releases
-its locks
-([Dead database clients](./advanced-configuration.md#dead-database-clients)).
-The operator upgrade that brings the options restarts databases:
+The c5c3-operator starts every MariaDB it owns with three TCP keepalive options
+and a limit of 60 seconds on an idle transaction, so the server ends the session
+of a dead client and releases its locks
+([Dead database clients](./advanced-configuration.md#dead-database-clients)). On
+a Galera cluster it also sets a startup probe sized by the volume,
+`availableWhenDonor: true` and a `clusterHealthyTimeout` of three minutes, which
+keep the cluster up when it loses a member
+([Loss of a Galera member](./advanced-configuration.md#loss-of-a-galera-member)).
 
-- An owned MariaDB rolls once: a Galera cluster one member at a time, a single
-  replica with one restart, which interrupts the database of its services.
+All of them arrive in one update. The options and the startup probe are part of
+the pod template, so the operator upgrade that brings them restarts databases.
+The two settings under `spec.galera` restart nothing.
+
+- An owned MariaDB rolls once: a Galera cluster one member at a time, the primary
+  last, a single replica with one restart, which interrupts the database of its
+  services.
 - The shared `openstack-db` of `deploy/bases/infrastructure/mariadb.yaml` carries
-  the same options in its manifest and rolls once on the next Flux apply. The
-  one-replica overlays restart it once.
+  the same settings in its manifest and rolls once on the next Flux apply. The
+  mariadb-operator writes `available_when_donor` into the running monitor of its
+  MaxScale. The one-replica overlays take the options only and restart it once.
 - A MariaDB a ControlPlane adopts without owning it, and an external server, stay
-  as they are. Add the options to `spec.args` of the MariaDB yourself, or set
-  `tcp_keepalive_time`, `tcp_keepalive_interval` and `tcp_keepalive_probes` in the
-  configuration of the server.
+  as they are. Set the values there yourself, as the two linked sections describe.
+
+After the upgrade, expect these differences:
+
+- A client that leaves a transaction open for more than 60 seconds without a
+  statement gets error 2006 or 2013, a person in a SQL shell included.
+- After the loss of all members of a Galera cluster, the recovery starts after
+  three minutes instead of 30 seconds.
+- A member that hangs during its start without exiting is restarted after 5
+  minutes on a volume of up to 30Gi, and after about 17 on one of 100Gi.
+- On an owned Galera cluster, the operator replaces values set by hand for the
+  period and threshold of the startup probe, `availableWhenDonor` and
+  `clusterHealthyTimeout`. A `recovery.enabled: false` stays.
 
 Check an instance with
-`SELECT @@tcp_keepalive_time, @@tcp_keepalive_interval, @@tcp_keepalive_probes`,
-which prints 60, 10 and 6. A downgrade of the c5c3-operator leaves the options in
-place.
+`SELECT @@tcp_keepalive_time, @@tcp_keepalive_interval, @@tcp_keepalive_probes, @@idle_transaction_timeout`,
+which prints 60, 10, 6 and 60. A downgrade of the c5c3-operator leaves all the
+settings in place.
 
 ---
 

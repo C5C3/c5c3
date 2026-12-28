@@ -2814,7 +2814,7 @@ the rollout strategy, and the graceful-termination timings are never written.
 | `nova.scheduler`, `nova.conductor` | `spec.<component>.deployment.*`, `spec.<component>.workers` |
 | `nova.consoleProxy` | `spec.consoleProxy.deployment.*` whenever the proxy is enabled, including the default of an absent `services.nova.consoleProxy` |
 | `<service>.jobs` | `spec.jobs` (resources and priority class; the child falls back to its API Deployment for the rest) |
-| `database` | every managed MariaDB: `spec.replicas` and `spec.storage.size` when the block leaves them unset, `spec.resources`, `spec.nodeSelector`, `spec.tolerations`, `spec.priorityClassName`, `spec.affinity` and `spec.podDisruptionBudget` (both removed on a single instance), and on a Galera cluster `spec.galera.replicaThreads` (1 when `applierThreads` is unset); `spec.myCnf` with `max_connections` when `maxConnections` is resolved, left as it is otherwise |
+| `database` | every managed MariaDB: `spec.replicas` and `spec.storage.size` when the block leaves them unset, `spec.resources`, `spec.nodeSelector`, `spec.tolerations`, `spec.priorityClassName`, `spec.affinity` and `spec.podDisruptionBudget` (both removed on a single instance), and on a Galera cluster `spec.galera.replicaThreads` (1 when `applierThreads` is unset) and `spec.startupProbe`, whose failure threshold follows from the volume size; `spec.myCnf` with `max_connections` when `maxConnections` is resolved, left as it is otherwise |
 | `cache` | every managed Memcached: `spec.replicas` when the block leaves it unset, `spec.resources` (removed when unset), `spec.highAvailability.antiAffinityPreset` and `spec.highAvailability.podDisruptionBudget`. The Memcached CRD has no placement. |
 | `messaging` | the managed RabbitmqCluster: `spec.replicas` when the block leaves it unset, `spec.resources`, `spec.tolerations`, `spec.affinity`, and the node selector and priority class through `spec.override.statefulSet.spec.template.spec`; beside it, the PodDisruptionBudget of a bus of several brokers. Unset resources leave the operator's default (1 CPU and 2Gi requested, 2 CPU and 2Gi limit). |
 | `secretStore` | the dedicated OpenBaoCluster's `spec.resources`; the replica count stays 1 |
@@ -2853,9 +2853,11 @@ bus grows in place, and a bus shrink still needs the
   `spec.myCnf` and rolls: a Galera cluster one member at a time, a single
   instance with one restart. A `myCnf` written by hand on an owned MariaDB is
   replaced.
-- Every owned MariaDB takes the three TCP keepalive options that end the session
-  of a dead client in `spec.args` and rolls once, in the same way. See
-  [Operator upgrade: MariaDB keepalive](../../guides/day-2-operations.md#operator-upgrade-mariadb-keepalive).
+- Every owned MariaDB takes four server options in `spec.args` that end the
+  session of a dead client. A Galera cluster also takes the startup probe, the
+  donor setting and the recovery timeout that keep it up when it loses a member.
+  One update writes them all, and the MariaDB rolls once, in the same way. See
+  [Operator upgrade: MariaDB session and Galera settings](../../guides/day-2-operations.md#operator-upgrade-mariadb-session-and-galera-settings).
 - Every owned MariaDB, RabbitmqCluster and Memcached of more than one replica
   takes the anti-affinity and budget of
   [Backing-service availability](#backing-service-availability) and restarts
