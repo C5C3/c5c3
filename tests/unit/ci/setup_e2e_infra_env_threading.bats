@@ -18,10 +18,10 @@
 # keep setting no WITH_ key, or every run installs an opt-in it was meant to
 # leave out.
 #
-# WITH_REGISTRY_CACHE is the one key a job sets in its job-level env rather
-# than on the setup step: the cluster creation reads it before
-# make deploy-infra does. Only e2e-chaos and e2e-chaos-random turn the
-# registry cache on, so a cache defect cannot reach the rest of the pipeline.
+# WITH_REGISTRY_CACHE is the one flag that is on by default, in this action and
+# in create-kind-cluster, which reads it before make deploy-infra does. Only
+# e2e-infra turns it off, in its job-level env, so one kind job still comes up
+# when a cache defect breaks the others.
 #
 # Usage: bin/bats tests/unit/ci/setup_e2e_infra_env_threading.bats
 
@@ -30,6 +30,7 @@ load '../../lib/bats/common'
 # shellcheck disable=SC2034 # read by tests/lib/ci_yaml.sh
 CI_YAML="$PROJECT_ROOT/.github/workflows/ci.yaml"
 ACTION_YAML="$PROJECT_ROOT/.github/actions/setup-e2e-infra/action.yaml"
+CREATE_ACTION_YAML="$PROJECT_ROOT/.github/actions/create-kind-cluster/action.yaml"
 DEPLOY_INFRA="$PROJECT_ROOT/hack/deploy-infra.sh"
 
 # shellcheck source=tests/lib/ci_yaml.sh
@@ -50,12 +51,13 @@ deploy_step() {
 }
 
 # Echo every KEY the deploy step threads as `KEY: ${{ env.KEY }}`, one per
-# line.
+# line, with or without a default behind the expression.
 threaded_keys() {
   deploy_step | awk '
     /^        [A-Z_][A-Z0-9_]*: / {
       key = $1; sub(/:$/, "", key)
-      if ($0 == "        " key ": ${{ env." key " }}") print key
+      if (index($0, "        " key ": ${{ env." key " }}") == 1 ||
+          index($0, "        " key ": ${{ env." key " || ") == 1) print key
     }
   '
 }
@@ -132,31 +134,27 @@ setup_step_keys() {
     "$step" "WITH_"
 }
 
-@test "only e2e-chaos and e2e-chaos-random turn the registry cache on, in their job env" {
-  local job
-  for job in $(job_names); do
-    case "$job" in
-      e2e-chaos | e2e-chaos-random)
-        soft assert_contains "$job sets WITH_REGISTRY_CACHE in its job-level env" \
-          "$(job_env "$job")" '      WITH_REGISTRY_CACHE: "true"'
-        soft assert_eq "$job sets the key nowhere else" "1" \
-          "$(job_block "$job" | grep -v '^ *#' | grep -c 'WITH_REGISTRY_CACHE' | tr -d ' ')"
-        ;;
-      *)
-        soft assert_eq "$job does not set WITH_REGISTRY_CACHE" "0" \
-          "$(job_block "$job" | grep -v '^ *#' | grep -c 'WITH_REGISTRY_CACHE' | tr -d ' ')"
-        ;;
-    esac
-  done
+@test "the registry cache is on for every kind job except e2e-infra" {
+  # Both actions carry the default. The mirror patch goes in with the cluster
+  # and the proxies start with the infrastructure, so one without the other is a
+  # cache no pull reaches.
+  local default="        WITH_REGISTRY_CACHE: \${{ env.WITH_REGISTRY_CACHE || 'true' }}"
+  assert_contains "setup-e2e-infra turns the cache on by default" \
+    "$(deploy_step)" "$default"
+  # A cluster without a config has no file the patch could go into.
+  default="        WITH_REGISTRY_CACHE: \${{ env.WITH_REGISTRY_CACHE || (inputs.config != '' && 'true' || 'false') }}"
+  assert_eq "create-kind-cluster turns the cache on for a cluster with a config" "1" \
+    "$(grep -cxF -- "$default" "$CREATE_ACTION_YAML" | tr -d ' ')"
+
+  assert_contains "e2e-infra turns the cache off in its job-level env" \
+    "$(job_env e2e-infra)" '      WITH_REGISTRY_CACHE: "false"'
 
   # Every workflow file, not only ci.yaml and the ones it calls: flux-path.yaml
-  # and performance.yaml create clusters through create-kind-cluster as well.
-  local workflows_dir
-  workflows_dir="$(dirname "$CI_YAML")"
-  assert_eq "the files under .github/workflows set the key twice in all" "2" \
-    "$(cat "$workflows_dir"/*.y*ml | grep -v '^ *#' | grep -c 'WITH_REGISTRY_CACHE' | tr -d ' ')"
-
-  if ! grep -qx WITH_REGISTRY_CACHE <<<"$(threaded_keys)"; then
-    fail "setup-e2e-infra does not thread WITH_REGISTRY_CACHE to make deploy-infra"
-  fi
+  # and performance.yaml create clusters through create-kind-cluster as well. A
+  # step-level key would reach one of the two actions and not the other.
+  local setters
+  setters="$(grep -HE '^ *WITH_REGISTRY_CACHE:' "$(dirname "$CI_YAML")"/*.y*ml |
+    sed 's|^.*/||')"
+  assert_eq "e2e-infra is the only job that sets the key" \
+    'ci-e2e-infra.yaml:      WITH_REGISTRY_CACHE: "false"' "$setters"
 }

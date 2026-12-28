@@ -3013,8 +3013,9 @@ warn_unused_kind_config() {
 # When neither knob is active (`KIND_HOST_PORT == 443` and
 # WITH_REGISTRY_CACHE != true — the default), the source file is copied
 # verbatim, with no `yq` dependency at runtime. hack/ci-create-kind-cluster.sh
-# calls this function only under WITH_REGISTRY_CACHE=true; every other CI job
-# hands its kind config to kind byte-for-byte unchanged.
+# calls this function only under WITH_REGISTRY_CACHE=true, the default of the
+# create-kind-cluster action; e2e-infra turns it off and hands its kind config
+# to kind byte-for-byte unchanged.
 #
 # Otherwise `yq` is required and the applicable transforms are layered onto a
 # copy of the source file:

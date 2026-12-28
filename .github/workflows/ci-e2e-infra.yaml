@@ -28,6 +28,12 @@ jobs:
   e2e-infra:
     runs-on: self-hosted
     timeout-minutes: 50
+    # The one kind job without the registry pull-through caches that
+    # create-kind-cluster and setup-e2e-infra turn on for the others: it covers
+    # the plain make deploy-infra of the Quick Start, and it still comes up when
+    # a defect in the caches breaks the other jobs.
+    env:
+      WITH_REGISTRY_CACHE: "false"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
