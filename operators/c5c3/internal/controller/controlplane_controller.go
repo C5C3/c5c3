@@ -1328,10 +1328,9 @@ func (r *ControlPlaneReconciler) observedServiceReleases(ctx context.Context, cp
 //     Secret in managed mode, the user-supplied
 //     spec.korc.adminCredential.passwordSecretRef.name in brownfield and External
 //     mode;
-//   - the private-CA bundle Secret of whichever Keystone endpoint K-ORC dials
-//     (keystoneCABundleRef: the External-mode installation's, or a placed
-//     Keystone's), so rotating the CA wakes the ControlPlane immediately instead
-//     of waiting for the cache resync;
+//   - the CA bundle Secret of whichever Keystone endpoint K-ORC dials
+//     (keystoneCABundleRef), so rotating the CA wakes the ControlPlane immediately
+//     instead of waiting for the cache resync;
 //   - the Secrets handed through services.nova.remoteCompute, while that block
 //     is set: the external URL of a brownfield bus, and the endpoint CA bundle
 //     when the block names one. A rotated value, or one handed after the pass

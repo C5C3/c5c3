@@ -574,7 +574,8 @@ func (r *KeystoneUserReconciler) SetupWithManager(mgr mcmanager.Manager) error {
 //   - KeystoneRoleAssignment and KeystoneApplicationCredential: the user one
 //     names, on its cluster, so an order leaving wakes a held teardown.
 //   - ControlPlane: the orders on the management cluster that reference it,
-//     on the updates orderControlPlanePredicate passes.
+//     on the updates keystoneCredentialControlPlanePredicate passes.
+//   - The trust bundle Secret of a ControlPlane: the same orders, which deliver it.
 //
 // The index goes on the local field indexer: with a provider configured, the
 // multicluster manager's indexer would register against every target cluster as
@@ -609,7 +610,10 @@ func (r *KeystoneUserReconciler) setupWithOptions(mgr mcmanager.Manager, opts cr
 			mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(keystoneApplicationCredentialGVK))).
 		Watches(&c5c3v1alpha1.ControlPlane{},
 			commonmulticluster.LocalRequests(controlPlaneToKeystoneUsersMapper(local.GetClient())),
-			mcbuilder.WithPredicates(orderControlPlanePredicate()), engageLocal, engageNoProviders).
+			mcbuilder.WithPredicates(keystoneCredentialControlPlanePredicate()), engageLocal, engageNoProviders).
+		Watches(&corev1.Secret{},
+			commonmulticluster.LocalRequests(trustBundleMapper(controlPlaneToKeystoneUsersMapper(local.GetClient()))),
+			engageLocal, engageNoProviders).
 		// Reconcile answers an unresolvable cluster itself, so the wrapper that
 		// would turn a cluster-not-found error into a success stays off.
 		WithClusterNotFoundWrapper(false).

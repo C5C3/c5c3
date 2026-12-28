@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
@@ -132,13 +133,20 @@ func caCertPushTrigger(caBundle string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// readKeystoneCABundle reads the private-CA bundle the ControlPlane references
-// for the Keystone endpoint K-ORC dials (keystoneCABundleRef: the External-mode
-// installation's, or a PLACED managed Keystone's), from the ControlPlane's own
-// namespace on the management cluster — where K-ORC and the credentials Secrets
-// live — mirroring readAdminPassword. It returns "" — with no error and no API
-// read — when no bundle is configured, which is the co-located managed case and
-// the publicly-trusted-endpoint case alike. The data key defaults to
+// readKeystoneCABundle reads the CA bundle for the Keystone endpoint K-ORC dials
+// (keystoneCABundleRef), from the ControlPlane's own namespace on the management
+// cluster — where K-ORC and the credentials Secrets live — mirroring
+// readAdminPassword. It returns "" — with no error and no API read — when K-ORC
+// needs no bundle.
+func readKeystoneCABundle(ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) (string, error) {
+	ref := keystoneCABundleRef(cp)
+	if ref == nil {
+		return "", nil
+	}
+	return readCABundle(ctx, c, cp.Namespace, ref)
+}
+
+// readCABundle reads the CA bundle ref names in namespace. The data key defaults to
 // DefaultCABundleSecretKey ("ca.crt") for a webhook-bypassed CR.
 //
 // A missing Secret/key surfaces as a secrets.IsMissingSecretOrKey error so the
@@ -149,16 +157,12 @@ func caCertPushTrigger(caBundle string) string {
 // ("", nil) read, indistinguishable from "no bundle configured". Mapping it onto
 // ErrKeyNotFound keeps the returned bundle non-empty whenever a ref is set, so
 // setCACertKey and ensureKORCCloudsYAMLExternalSecret can share one predicate.
-func readKeystoneCABundle(ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane) (string, error) {
-	ref := keystoneCABundleRef(cp)
-	if ref == nil {
-		return "", nil
-	}
+func readCABundle(ctx context.Context, c client.Client, namespace string, ref *commonv1.SecretRefSpec) (string, error) {
 	key := ref.Key
 	if key == "" {
 		key = c5c3v1alpha1.DefaultCABundleSecretKey
 	}
-	name := types.NamespacedName{Namespace: cp.Namespace, Name: ref.Name}
+	name := types.NamespacedName{Namespace: namespace, Name: ref.Name}
 	bundle, err := secrets.GetSecretValue(ctx, c, name, key)
 	if err != nil {
 		return "", err
@@ -177,8 +181,7 @@ func readKeystoneCABundle(ctx context.Context, c client.Client, cp *c5c3v1alpha1
 // generated once and preserved across reconciles — regenerating it would force a
 // re-mint and invalidate the stored clouds.yaml.
 //
-// The external CA bundle (empty in managed mode) is projected alongside as
-// "cacert". This Secret is the PushSecret's source and ESO pushes it WHOLE, so the
+// The CA bundle K-ORC verifies Keystone with is projected alongside as "cacert". This Secret is the PushSecret's source and ESO pushes it WHOLE, so the
 // bundle reaches OpenBao next to the assembled clouds.yaml with no extra plumbing.
 func (r *ControlPlaneReconciler) ensureAppCredentialSecret(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, caBundle string) error {
 	if err := r.ensureOwnedSecret(ctx, r.Client, cp, adminAppCredentialSecretName(cp), childNamespace(cp), func(secret *corev1.Secret) error {

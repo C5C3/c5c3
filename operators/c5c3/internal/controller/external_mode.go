@@ -151,14 +151,10 @@ func externalKeystoneAuthURL(cp *c5c3v1alpha1.ControlPlane) string {
 	return ks.External.AuthURL
 }
 
-// keystoneCABundleRef returns the private-CA bundle Secret reference the
-// operator verifies the Keystone endpoint K-ORC dials against, or nil when no
-// bundle is configured (a publicly trusted endpoint, or an endpoint no handshake
-// happens on at all). It is nil-safe on every level so callers can branch on the
-// result alone.
-//
-// Two endpoints leave the operator's own cluster and therefore have a handshake
-// to verify, and each carries the bundle on its own field:
+// keystoneCABundleRef returns the CA bundle Secret K-ORC verifies the Keystone
+// endpoint it dials against, or nil when it needs none (a publicly trusted
+// endpoint, or one that serves HTTP). It is nil-safe on every level so callers can
+// branch on the result alone.
 //
 //   - EXTERNAL mode — spec.services.keystone.external.caBundleSecretRef, the
 //     pre-existing installation's anchor.
@@ -166,11 +162,12 @@ func externalKeystoneAuthURL(cp *c5c3v1alpha1.ControlPlane) string {
 //     spec.services.keystone.caBundleSecretRef. K-ORC stays on the management
 //     cluster and dials the placed Keystone's publicEndpoint, which admission
 //     requires to be https.
-//
-// A co-located managed Keystone carries neither: it is dialled over its
-// in-cluster Service URL in plain HTTP, so the ref is ignored even if a mode flip
-// left the external block behind — and admission forbids the managed field
-// without a targetClusterRef for the same reason.
+//   - MANAGED mode with Keystone beside the ControlPlane — the trust bundle of the
+//     ControlPlane. K-ORC dials the in-cluster Service, whose certificate comes from
+//     the CA of the ControlPlane, and reads the bundle a phase before its URL says
+//     https. The bundle holds the public roots too, because the catalog K-ORC then
+//     follows can name an address with a public certificate. Admission forbids the
+//     managed field without a targetClusterRef.
 func keystoneCABundleRef(cp *c5c3v1alpha1.ControlPlane) *commonv1.SecretRefSpec {
 	ks := cp.Spec.Services.Keystone
 	if ks == nil {
@@ -183,20 +180,30 @@ func keystoneCABundleRef(cp *c5c3v1alpha1.ControlPlane) *commonv1.SecretRefSpec 
 		return ks.External.CABundleSecretRef
 	}
 	if ks.TargetClusterRef == nil {
-		return nil
+		if !deliversTrustBundle(cp) {
+			return nil
+		}
+		return trustBundleSecretRef(cp)
 	}
 	return ks.CABundleSecretRef
 }
 
-// keystoneCABundleField names the spec field keystoneCABundleRef read the bundle
-// off, for the WaitingForCABundle condition message. Which of the two it is
-// depends on the mode, and an operator repairing that condition needs the field
-// to go and edit, not the one the other mode uses.
-func keystoneCABundleField(cp *c5c3v1alpha1.ControlPlane) string {
-	if cp.IsExternalKeystone() {
-		return "spec.services.keystone.external.caBundleSecretRef"
+// describeKeystoneCABundle names the Secret keystoneCABundleRef returned for the
+// WaitingForCABundle condition message: by the spec field to edit where a user names it.
+func describeKeystoneCABundle(cp *c5c3v1alpha1.ControlPlane) string {
+	switch ks := cp.Spec.Services.Keystone; {
+	case cp.IsExternalKeystone():
+		return "the CA bundle Secret referenced by spec.services.keystone.external.caBundleSecretRef"
+	case ks != nil && ks.TargetClusterRef != nil:
+		return "the CA bundle Secret referenced by spec.services.keystone.caBundleSecretRef"
+	default:
+		return describeTrustBundle(cp)
 	}
-	return "spec.services.keystone.caBundleSecretRef"
+}
+
+// describeTrustBundle names the trust bundle Secret of cp in a condition message.
+func describeTrustBundle(cp *c5c3v1alpha1.ControlPlane) string {
+	return fmt.Sprintf("the trust bundle Secret %s/%s", cp.Namespace, trustBundleSecretName(cp))
 }
 
 // classifyKORCMessage maps a K-ORC condition message onto an External-mode

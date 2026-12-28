@@ -73,10 +73,14 @@ func trustAnchorsSecretName(cp *c5c3v1alpha1.ControlPlane) string {
 	return cp.Name + "-trust-anchors"
 }
 
+// trustBundleSecretSuffix follows the name of the ControlPlane in the name of its trust
+// bundle Secret.
+const trustBundleSecretSuffix = "-trust-bundle"
+
 // trustBundleSecretName names the Secret that holds the trust bundle under the
 // key ca.crt in every namespace cp occupies.
 func trustBundleSecretName(cp *c5c3v1alpha1.ControlPlane) string {
-	return cp.Name + "-trust-bundle"
+	return cp.Name + trustBundleSecretSuffix
 }
 
 // trustBundleSecretRef is the spec.trustBundleSecretRef of every service resource

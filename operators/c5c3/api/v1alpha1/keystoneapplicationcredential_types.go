@@ -25,6 +25,8 @@ import (
 // as the user itself, with a token scoped to the project, and writes its id and
 // secret into the Secret <metadata.name>-credentials beside the order, with the
 // keys clouds.yaml, application_credential_id and application_credential_secret.
+// When clouds.yaml names the in-cluster Keystone, the Secret holds the trust bundle
+// of the ControlPlane as ca.crt too: mount it and name its file in OS_CACERT.
 //
 // spec.userRef names a KeystoneUser and spec.projectRef a KeystoneProject in
 // the order's own namespace on the order's own cluster, both ordered from the
@@ -209,7 +211,9 @@ type KeystoneApplicationCredentialStatus struct {
 
 	// SecretKeys lists the keys of the delivered Secret once it carries the
 	// current credential: clouds.yaml, application_credential_id and
-	// application_credential_secret.
+	// application_credential_secret, and ca.crt while clouds.yaml names the
+	// in-cluster Keystone of a ControlPlane whose APIs serve HTTPS or change over
+	// to it.
 	// +optional
 	// +listType=atomic
 	SecretKeys []string `json:"secretKeys,omitempty"`

@@ -348,7 +348,9 @@ type KeystoneServiceAccountStatus struct {
 	// SecretName is the name of the materialized Secret carrying the account's
 	// credentials (key "password" and a ready-to-use "clouds.yaml"), in the
 	// KeystoneService's own namespace. It is the documented, stable handle
-	// consumers read the credentials from.
+	// consumers read the credentials from. While the APIs of the ControlPlane
+	// serve HTTPS or change over to it, the Secret also holds the trust bundle of
+	// the ControlPlane under "ca.crt", except for the ControlPlane's own services.
 	// +optional
 	SecretName string `json:"secretName,omitempty"`
 

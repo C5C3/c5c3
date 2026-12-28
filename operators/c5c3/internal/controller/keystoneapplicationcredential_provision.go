@@ -121,8 +121,7 @@ func (r *KeystoneApplicationCredentialReconciler) ensureMintCloud(
 	if err != nil {
 		if secrets.IsMissingSecretOrKey(err) {
 			fail(reasonKeystoneApplicationCredentialWaitingForCABundle, fmt.Sprintf(
-				"the CA bundle Secret referenced by %s is not yet available; the credential is not minted",
-				keystoneCABundleField(cp)))
+				"%s is not yet available; the credential is not minted", describeKeystoneCABundle(cp)))
 			return false, requeue, nil
 		}
 		err = fmt.Errorf("reading the Keystone CA bundle: %w", err)

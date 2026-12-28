@@ -642,7 +642,7 @@ func (r *ControlPlaneReconciler) ensureBuiltinRegistrationMirror(
 	}
 
 	es := accountExternalSecretSpec(keystoneServiceCredentialsSecretName(ks), namespace,
-		keystoneServiceRemoteKeyFor(ks), storeRef)
+		keystoneServiceRemoteKeyFor(ks), storeRef, false)
 	if err := r.ensureUnownedOrOwned(ctx, delivery, cp, es); err != nil {
 		return false, "", "", err
 	}
