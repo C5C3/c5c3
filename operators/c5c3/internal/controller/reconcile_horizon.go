@@ -238,6 +238,7 @@ func (r *ControlPlaneReconciler) reconcileHorizon(ctx context.Context, cp *c5c3v
 		// child's CEL transition rule.
 		horizon.Spec.TargetClusterRef = cp.Spec.Services.Horizon.TargetClusterRef.DeepCopy()
 		horizon.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+		horizon.Spec.TLS = apiListenerTLS(cp, horizon.Status.TLS != nil)
 
 		// Point the dashboard at the SAME Memcached the ControlPlane provisioned for
 		// it — its dedicated instance when it opted into one, the shared one
@@ -693,7 +694,7 @@ func ldapDerivedMultiDomain() *horizonv1alpha1.MultiDomainSpec {
 // holds for every service. Getting it wrong here breaks every login with
 // "Unable to establish connection to keystone endpoint".
 func horizonKeystoneEndpoint(cp *c5c3v1alpha1.ControlPlane) string {
-	return keystoneEndpointFor(cp, cp.HorizonTargetClusterRef())
+	return keystoneEndpointFor(apiSchemesOf(cp).services, cp, cp.HorizonTargetClusterRef())
 }
 
 // deepCopyHorizonExtraConfig returns an independent copy of the dashboard's

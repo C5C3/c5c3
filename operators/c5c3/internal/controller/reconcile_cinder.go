@@ -129,15 +129,15 @@ func cinderMessagingCASecretName(cp *c5c3v1alpha1.ControlPlane) string {
 // Cinder is placed on against the one Keystone runs on, the rule
 // keystoneEndpointFor holds for every service.
 func cinderKeystoneEndpoint(cp *c5c3v1alpha1.ControlPlane) string {
-	return keystoneEndpointFor(cp, cp.CinderTargetClusterRef())
+	return keystoneEndpointFor(apiSchemesOf(cp).services, cp, cp.CinderTargetClusterRef())
 }
 
 // cinderEndpointURL renders the in-cluster URL of the projected Cinder API
 // Service by naming convention, the cross-service endpoint contract the catalog
 // registers against. It carries no path: the catalog rows append the "/v3" the
 // block-storage API is served under (see cinderCatalogURL).
-func cinderEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
-	return managedServiceURL(cinderName(cp), cp.CinderNamespace(), cinderAPIPort, "")
+func cinderEndpointURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	return managedServiceURL(scheme, cinderName(cp), cp.CinderNamespace(), cinderAPIPort, "")
 }
 
 // cinderBackendChildren names the projected CinderBackend satellites in
@@ -533,6 +533,12 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	cn.Spec.TargetClusterRef = cp.Spec.Services.Cinder.TargetClusterRef.DeepCopy()
 	cn.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+	var live cinderv1alpha1.Cinder
+	listenerTLS, err := r.projectedListenerTLS(ctx, cp, client.ObjectKeyFromObject(cn), &live, &live.Status.TLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cn.Spec.TLS = listenerTLS
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the per-service
 	// block, per-service winning key by key). Assigned unconditionally, following
@@ -640,13 +646,13 @@ func (r *ControlPlaneReconciler) reconcileCinder(ctx context.Context, cp *c5c3v1
 	// a sibling block being declared re-renders the child with it.
 	cn.Spec.GlanceEndpoint = ""
 	if cp.Spec.Services.Glance != nil {
-		cn.Spec.GlanceEndpoint = glanceEndpointURL(cp)
+		cn.Spec.GlanceEndpoint = glanceEndpointURL(apiSchemesOf(cp).services, cp)
 	}
 	cn.Spec.KeyManager = nil
 	if cp.Spec.Services.Barbican != nil {
 		cn.Spec.KeyManager = &cinderv1alpha1.KeyManagerSpec{
 			Type:     cinderv1alpha1.KeyManagerTypeBarbican,
-			Barbican: &cinderv1alpha1.BarbicanKeyManagerSpec{Endpoint: barbicanEndpointURL(cp)},
+			Barbican: &cinderv1alpha1.BarbicanKeyManagerSpec{Endpoint: barbicanEndpointURL(apiSchemesOf(cp).services, cp)},
 		}
 	}
 

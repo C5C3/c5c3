@@ -491,7 +491,7 @@ func TestBuildServiceAccountCloudsYAML_UsesAccountIdentity(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := korcControlPlane()
 
-	out := buildServiceAccountCloudsYAML(cp, "nova", "service", "Default", "s3cret", nil)
+	out := buildServiceAccountCloudsYAML("http", cp, "nova", "service", "Default", "s3cret", nil)
 	g.Expect(out).To(ContainSubstring("username: \"nova\""))
 	g.Expect(out).To(ContainSubstring("password: \"s3cret\""))
 	g.Expect(out).To(ContainSubstring("project_name: \"service\""))

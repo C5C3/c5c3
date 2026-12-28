@@ -123,9 +123,10 @@ func builtinRegistration(
 // desiredGlanceRegistration builds the registration child for Glance: the image
 // catalog entry and the "glance" service account.
 func desiredGlanceRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneService {
+	scheme := apiSchemesOf(cp).catalog
 	return builtinRegistration(cp, glanceName(cp), cp.GlanceNamespace(), "image", "glance",
-		internalCatalogURL(cp.GlanceTargetClusterRef(), glanceEndpointURL(cp), glanceCatalogURL(cp)),
-		glanceCatalogURL(cp),
+		internalCatalogURL(cp.GlanceTargetClusterRef(), glanceEndpointURL(scheme, cp), glanceCatalogURL(scheme, cp)),
+		glanceCatalogURL(scheme, cp),
 		c5c3v1alpha1.GlanceServiceAccountName, c5c3v1alpha1.GlanceServiceProjectName,
 		[]string{"service"})
 }
@@ -133,9 +134,10 @@ func desiredGlanceRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.Keys
 // desiredPlacementRegistration builds the registration child for Placement: the
 // placement catalog entry and the "placement" service account.
 func desiredPlacementRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneService {
+	scheme := apiSchemesOf(cp).catalog
 	return builtinRegistration(cp, placementName(cp), cp.PlacementNamespace(), "placement", "placement",
-		internalCatalogURL(cp.PlacementTargetClusterRef(), placementEndpointURL(cp), placementCatalogURL(cp)),
-		placementCatalogURL(cp),
+		internalCatalogURL(cp.PlacementTargetClusterRef(), placementEndpointURL(scheme, cp), placementCatalogURL(scheme, cp)),
+		placementCatalogURL(scheme, cp),
 		c5c3v1alpha1.PlacementServiceAccountName, c5c3v1alpha1.PlacementServiceProjectName,
 		[]string{"service"})
 }
@@ -143,9 +145,10 @@ func desiredPlacementRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.K
 // desiredBarbicanRegistration builds the registration child for Barbican: the
 // key-manager catalog entry and the "barbican" service account.
 func desiredBarbicanRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneService {
+	scheme := apiSchemesOf(cp).catalog
 	return builtinRegistration(cp, barbicanName(cp), cp.BarbicanNamespace(), "key-manager", "barbican",
-		internalCatalogURL(cp.BarbicanTargetClusterRef(), barbicanEndpointURL(cp), barbicanCatalogURL(cp)),
-		barbicanCatalogURL(cp),
+		internalCatalogURL(cp.BarbicanTargetClusterRef(), barbicanEndpointURL(scheme, cp), barbicanCatalogURL(scheme, cp)),
+		barbicanCatalogURL(scheme, cp),
 		c5c3v1alpha1.BarbicanServiceAccountName, c5c3v1alpha1.BarbicanServiceProjectName,
 		[]string{"service"})
 }
@@ -153,9 +156,10 @@ func desiredBarbicanRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.Ke
 // desiredNeutronRegistration builds the registration child for Neutron: the
 // network catalog entry and the "neutron" service account.
 func desiredNeutronRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneService {
+	scheme := apiSchemesOf(cp).catalog
 	return builtinRegistration(cp, neutronName(cp), cp.NeutronNamespace(), "network", "neutron",
-		internalCatalogURL(cp.NeutronTargetClusterRef(), neutronEndpointURL(cp), neutronCatalogURL(cp)),
-		neutronCatalogURL(cp),
+		internalCatalogURL(cp.NeutronTargetClusterRef(), neutronEndpointURL(scheme, cp), neutronCatalogURL(scheme, cp)),
+		neutronCatalogURL(scheme, cp),
 		c5c3v1alpha1.NeutronServiceAccountName, c5c3v1alpha1.NeutronServiceProjectName,
 		[]string{"service"})
 }
@@ -212,9 +216,10 @@ func desiredNeutronNovaNotifierRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3
 // of an encrypted volume as a fallback when the volume's owner cannot, and
 // under Barbican's secure-RBAC defaults that reach needs admin.
 func desiredCinderRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneService {
+	scheme := apiSchemesOf(cp).catalog
 	return builtinRegistration(cp, cinderName(cp), cp.CinderNamespace(), "block-storage", "cinder",
-		internalCatalogURL(cp.CinderTargetClusterRef(), cinderEndpointURL(cp)+"/v3", cinderCatalogURL(cp)),
-		cinderCatalogURL(cp),
+		internalCatalogURL(cp.CinderTargetClusterRef(), cinderEndpointURL(scheme, cp)+"/v3", cinderCatalogURL(scheme, cp)),
+		cinderCatalogURL(scheme, cp),
 		c5c3v1alpha1.CinderServiceAccountName, c5c3v1alpha1.CinderServiceProjectName,
 		[]string{"service", "admin"})
 }
@@ -228,9 +233,10 @@ func desiredCinderRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.Keys
 // contexts, where it carries no user token of its own, and cinder refuses a
 // caller holding service alone on a volume that belongs to a user.
 func desiredNovaRegistration(cp *c5c3v1alpha1.ControlPlane) *c5c3v1alpha1.KeystoneService {
+	scheme := apiSchemesOf(cp).catalog
 	return builtinRegistration(cp, novaName(cp), cp.NovaNamespace(), "compute", "nova",
-		internalCatalogURL(cp.NovaTargetClusterRef(), novaEndpointURL(cp)+"/v2.1", novaCatalogURL(cp)),
-		novaCatalogURL(cp),
+		internalCatalogURL(cp.NovaTargetClusterRef(), novaEndpointURL(scheme, cp)+"/v2.1", novaCatalogURL(scheme, cp)),
+		novaCatalogURL(scheme, cp),
 		c5c3v1alpha1.NovaServiceAccountName, c5c3v1alpha1.NovaServiceProjectName,
 		[]string{"service", "admin"})
 }

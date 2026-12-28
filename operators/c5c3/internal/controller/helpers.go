@@ -396,9 +396,9 @@ func sameTargetCluster(a, b *commonv1.TargetClusterRefSpec) bool {
 // all, so it gets the public URL (keystonePublicEndpoint) — the only address that
 // leaves Keystone's cluster. Derived top-down from the naming convention, never
 // read from the child's status.
-func keystoneEndpointFor(cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSpec) string {
+func keystoneEndpointFor(scheme string, cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSpec) string {
 	if sameTargetCluster(ref, cp.KeystoneTargetClusterRef()) {
-		return keystoneEndpointURL(cp)
+		return keystoneEndpointURL(scheme, cp)
 	}
 	return keystonePublicEndpoint(cp.Spec.Services.Keystone)
 }

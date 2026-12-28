@@ -2245,7 +2245,7 @@ func TestDeleteOrphanedNeutron_DeletesTheNotifierRegistration(t *testing.T) {
 func TestNeutronEndpointURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := neutronControlPlane()
-	g.Expect(neutronEndpointURL(cp)).To(Equal("http://cp-neutron.default.svc:9696"))
+	g.Expect(neutronEndpointURL("http", cp)).To(Equal("http://cp-neutron.default.svc:9696"))
 }
 
 // --- per-service target clusters ---

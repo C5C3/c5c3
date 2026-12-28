@@ -7489,7 +7489,7 @@ func TestIntegration_DedicatedNamespaces(t *testing.T) {
 	g.Expect(keystone.OwnerReferences).To(BeEmpty(),
 		"the API server rejects a cross-namespace controller owner reference")
 	g.Expect(keystone.Labels).To(HaveKeyWithValue(controlPlaneNameLabel, "cp"))
-	g.Expect(keystoneEndpointURL(cp)).To(Equal("http://cp-keystone." + keystoneNS + ".svc:5000/v3"))
+	g.Expect(keystoneEndpointURL("http", cp)).To(Equal("http://cp-keystone." + keystoneNS + ".svc:5000/v3"))
 
 	// --- NamespacesReady reports the namespace is there. ---
 	g.Eventually(func() bool {
@@ -9011,7 +9011,7 @@ func TestIntegration_KeystoneTakeover(t *testing.T) {
 		err := c.Get(ctx, client.ObjectKey{Namespace: childNS, Name: adminAppCredentialSecretName(cp)}, appCred)
 		return string(appCred.Data[appCredCloudsYAMLKey]), err
 	}, itEventuallyTimeout, itPollInterval).Should(And(
-		ContainSubstring(keystoneEndpointFor(managed, nil)),
+		ContainSubstring(keystoneEndpointFor("http", managed, nil)),
 		ContainSubstring("endpoint_type: public"),
 	), "once the child is Ready the clouds.yaml targets the in-cluster Keystone through adoption.endpointType")
 	simulateCloudsYamlMaterializedWhenPresent(t, ctx, c, cp)

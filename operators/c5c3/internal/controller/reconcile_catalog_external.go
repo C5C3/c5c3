@@ -390,7 +390,7 @@ func (i catalogImport) stallMessage(cp *c5c3v1alpha1.ControlPlane) string {
 		"catalog import %s has been waiting to be created externally in %s for longer than %s; "+
 			"%s the import target already exists, so this is a misconfiguration — "+
 			"check %s and spec.region",
-		i.describe(), korcAuthURL(cp, nil), externalImportStallGrace, where, endpointTypeField(cp),
+		i.describe(), korcAuthURL(apiSchemesOf(cp).services, cp, nil), externalImportStallGrace, where, endpointTypeField(cp),
 	)
 	switch i.kind {
 	case catalogImportKindEndpoint:

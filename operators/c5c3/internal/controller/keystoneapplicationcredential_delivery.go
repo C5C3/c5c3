@@ -63,7 +63,7 @@ func (r *KeystoneApplicationCredentialReconciler) deliverCredential(
 	// for that cluster; only a ControlPlane edit can publish an endpoint, so
 	// there is no requeue.
 	ref := orderRef.clusterRef()
-	authURL := korcAuthURL(cp, ref)
+	authURL := korcAuthURL(apiSchemesOf(cp).orders, cp, ref)
 	if authURL == "" {
 		fail(reasonKeystoneUserKeystoneNotPublished, fmt.Sprintf(
 			"the order lives on %s, which cannot reach the in-cluster Keystone Service; set "+
@@ -94,7 +94,7 @@ func (r *KeystoneApplicationCredentialReconciler) deliverCredential(
 		return notMinted()
 	}
 
-	cloudsYAML := []byte(buildAppCredCloudsYAML(cp, acID, string(acSecret), ref))
+	cloudsYAML := []byte(buildAppCredCloudsYAML(apiSchemesOf(cp).orders, cp, acID, string(acSecret), ref))
 	sourceName := keystoneApplicationCredentialSourceSecretName(order, cluster)
 	if err := ensureOrderSecret(ctx, r.Client, orderRef, sourceName, cp.Namespace, func(secret *corev1.Secret) error {
 		secret.Data[appCredCloudsYAMLKey] = cloudsYAML

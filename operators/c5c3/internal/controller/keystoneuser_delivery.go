@@ -59,7 +59,7 @@ func (r *KeystoneUserReconciler) deliverCredentials(
 	// that cluster. Off Keystone's own cluster that is the published endpoint, and
 	// only a ControlPlane edit can publish one, so there is no requeue.
 	ref := keystoneUserClusterRef(cluster)
-	authURL := korcAuthURL(cp, ref)
+	authURL := korcAuthURL(apiSchemesOf(cp).orders, cp, ref)
 	if authURL == "" {
 		fail(reasonKeystoneUserKeystoneNotPublished, fmt.Sprintf(
 			"the order lives on %s, which cannot reach the in-cluster Keystone Service; set "+

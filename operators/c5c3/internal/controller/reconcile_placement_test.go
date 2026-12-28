@@ -1099,9 +1099,9 @@ func TestReconcilePlacement_ProjectsTheRegistration(t *testing.T) {
 	g.Expect(ks.Spec.Catalog.Adopt).To(BeFalse(), "a colliding catalog row must fail loud, never be adopted")
 	g.Expect(ks.Spec.Catalog.Endpoints).To(HaveLen(2))
 	g.Expect(ks.Spec.Catalog.Endpoints[0].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypeInternal))
-	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal(placementEndpointURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal(placementEndpointURL("http", cp)))
 	g.Expect(ks.Spec.Catalog.Endpoints[1].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypePublic))
-	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(placementCatalogURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(placementCatalogURL("http", cp)))
 
 	g.Expect(ks.Spec.Account).NotTo(BeNil())
 	g.Expect(ks.Spec.Account.UserName).To(Equal("placement"))
@@ -1302,7 +1302,7 @@ func TestReconcilePlacement_NilBlockProjectsNoRegistration(t *testing.T) {
 func TestPlacementEndpointURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := placementControlPlane()
-	g.Expect(placementEndpointURL(cp)).To(Equal("http://cp-placement.default.svc:8778"))
+	g.Expect(placementEndpointURL("http", cp)).To(Equal("http://cp-placement.default.svc:8778"))
 }
 
 // --- per-service target clusters ---

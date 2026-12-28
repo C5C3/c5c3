@@ -2629,10 +2629,10 @@ func TestCinderEndpointURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	cp := cinderControlPlane()
-	g.Expect(cinderEndpointURL(cp)).To(Equal("http://cp-cinder.default.svc:8776"))
+	g.Expect(cinderEndpointURL("http", cp)).To(Equal("http://cp-cinder.default.svc:8776"))
 
 	cp.Spec.Services.Cinder.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{Name: "block"}
-	g.Expect(cinderEndpointURL(cp)).To(Equal("http://cp-cinder.block.svc:8776"),
+	g.Expect(cinderEndpointURL("http", cp)).To(Equal("http://cp-cinder.block.svc:8776"),
 		"a placed service is reached in the namespace it was assigned")
 }
 
@@ -2673,7 +2673,7 @@ func TestCinderCatalogURL(t *testing.T) {
 			cp.Spec.Services.Cinder.PublicEndpoint = tc.publicEndpoint
 			cp.Spec.Services.Cinder.Gateway = tc.gateway
 
-			got := cinderCatalogURL(cp)
+			got := cinderCatalogURL("http", cp)
 
 			g.Expect(got).To(Equal(tc.want))
 			g.Expect(strings.Count(got, "/v3")).To(Equal(1), "the version prefix is appended exactly once")

@@ -79,7 +79,7 @@ func desiredNovaHypervisorOperatorAuthSecret(
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
-			"auth_url":            []byte(keystoneCatalogURL(cp)),
+			"auth_url":            []byte(keystoneCatalogURL(apiSchemesOf(cp).orders, cp)),
 			"username":            []byte(c5c3v1alpha1.NovaHypervisorOperatorAccountName),
 			"user_domain_name":    []byte(adminDomainName(cp)),
 			"project_name":        []byte(c5c3v1alpha1.NovaHypervisorOperatorProjectName),

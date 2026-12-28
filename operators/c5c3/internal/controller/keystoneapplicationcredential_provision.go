@@ -131,8 +131,8 @@ func (r *KeystoneApplicationCredentialReconciler) ensureMintCloud(
 	}
 
 	name := keystoneApplicationCredentialMintCloudName(order, cluster)
-	cloudsYAML := buildServiceAccountCloudsYAML(cp, keystoneUserName(user), project.Status.ProjectName,
-		adminDomainName(cp), string(password), nil)
+	cloudsYAML := buildServiceAccountCloudsYAML(apiSchemesOf(cp).services, cp, keystoneUserName(user),
+		project.Status.ProjectName, adminDomainName(cp), string(password), nil)
 	if err := ensureOrderSecret(ctx, r.Client, keystoneApplicationCredentialRef(order, cluster), name, cp.Namespace,
 		func(secret *corev1.Secret) error {
 			secret.Data[appCredCloudsYAMLKey] = []byte(cloudsYAML)
