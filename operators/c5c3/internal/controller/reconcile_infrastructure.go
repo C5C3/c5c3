@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -70,10 +72,14 @@ func childNamespace(cp *c5c3v1alpha1.ControlPlane) string {
 // count of the sizing (spec.galera.replicaThreads, which mariadb-operator
 // renders as wsrep_slave_threads), resolved on every pass and never stored in
 // the declared instance, because mariadb-operator accepts a change of it on a
-// live cluster. spec.tls is set on fresh create only: certificates of the
-// ControlPlane's CA and no clear text (prepareMariaDBTLS). On an existing
-// instance reconcileDatabaseTLS is its only writer, because a running database
-// reaches that state in several rollouts.
+// live cluster. It also gets the settings that keep the cluster up when it
+// loses a member (applyMariaDBMemberLoss), which are no part of the API:
+// spec.startupProbe follows from the volume size,
+// spec.galera.availableWhenDonor from the state transfer method, and
+// spec.galera.recovery is the same for every site. spec.tls is set on fresh
+// create only: certificates of the ControlPlane's CA and no clear text
+// (prepareMariaDBTLS). On an existing instance reconcileDatabaseTLS is its only
+// writer, because a running database reaches that state in several rollouts.
 const (
 	// infraMariaDBStorageSizeDefault is the zero-value fallback applied when
 	// spec.infrastructure.database.storageSize is unset ("") and the sizing names
@@ -106,6 +112,20 @@ const (
 	// cannot be projected instead: that controller writes 1 over it, and the
 	// next pass would write 0 again.
 	infraMariaDBApplierThreadsDefault = 1
+	// infraMariaDBStartupProbePeriodSeconds is the period of the startup probe
+	// of a Galera member. Together with one allowed failure per GiB
+	// (mariaDBStartupFailureThreshold) it gives a state transfer 10 seconds per
+	// GiB, above the measured rate of about 7.
+	infraMariaDBStartupProbePeriodSeconds = 10
+	// infraMariaDBStartupFailuresMin is the lowest failure threshold of that
+	// probe. It gives a member with a small volume five minutes to start.
+	infraMariaDBStartupFailuresMin = 30
+	// infraMariaDBClusterHealthyTimeout is how long the health check of the
+	// mariadb-operator may have no good result before that operator recovers
+	// the whole Galera cluster. The check opens SQL connections without a read
+	// timeout and can wait 150 seconds for a killed pod, so the default of 30
+	// seconds restarts the two members that still serve.
+	infraMariaDBClusterHealthyTimeout = 3 * time.Minute
 )
 
 // messagingRecreateAllowedAnnotation, when set to a truthy value on a
@@ -695,7 +715,9 @@ func novaCacheDeclaredAt(cp *c5c3v1alpha1.ControlPlane) string {
 // applyMariaDBSecurity, so its pods are admitted in a namespace that enforces
 // the restricted Pod Security profile, and in spec.args the options of
 // mariaDBSessionArgs, which end the session of a dead client. Any other
-// argument in spec.args stays.
+// argument in spec.args stays. A Galera cluster also carries the startup probe,
+// spec.galera.availableWhenDonor and the recovery timeout of
+// applyMariaDBMemberLoss, which keep it up when it loses a member.
 //
 // It projects spec.affinity and spec.podDisruptionBudget from the
 // availability of sizing, resolved for the instance's own replica count with
@@ -779,6 +801,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 		applyMariaDBPod(mariadb, pod)
 		applyMariaDBSecurity(mariadb, galeraEnabled)
 		applyMariaDBAvailability(mariadb, av)
+		applyMariaDBMemberLoss(mariadb, galeraEnabled)
 		tls, terr := r.prepareMariaDBTLS(ctx, c, cp, mariadb, db)
 		if terr != nil {
 			return false, terr
@@ -799,10 +822,11 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 		//     re-assert the spec-derived projection — spec.replicas, the derived
 		//     Galera topology and applier thread count, the my.cnf of a sizing
 		//     with a connection limit, the session options, the resources and
-		//     placement of the sizing, the restricted security contexts, and
-		//     the anti-affinity and disruption budget — so
-		//     external drift on the owned cluster is corrected back to the
-		//     declared state, and a sizing change reaches the running database.
+		//     placement of the sizing, the restricted security contexts, the
+		//     anti-affinity and disruption budget, and the member-loss settings
+		//     of a Galera cluster — so external drift on the owned cluster is
+		//     corrected back to the declared state, and a sizing change reaches
+		//     the running database.
 		//     spec.infrastructure.database.replicas is itself immutable after
 		//     creation (the ControlPlane validating webhook rejects a change), so
 		//     this never scales down or toggles Galera in response to a user edit —
@@ -833,7 +857,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 				!mariaDBApplierThreadsMatch(mariadb, galeraEnabled, threads) ||
 				!mariaDBMyCnfMatch(mariadb, myCnf) || !mariaDBSessionArgsMatch(mariadb) ||
 				!mariaDBPodMatches(mariadb, pod) || !mariaDBSecurityMatches(mariadb, galeraEnabled) ||
-				!mariaDBAvailabilityMatches(mariadb, av) {
+				!mariaDBAvailabilityMatches(mariadb, av) || !mariaDBMemberLossMatches(mariadb, galeraEnabled) {
 				mariadb.Spec.Replicas = replicas
 				// spec.galera is updated in place, keeping every live field the
 				// mariadb-operator defaulted. Replacing it wholesale would drop the
@@ -868,6 +892,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 				applyMariaDBPod(mariadb, pod)
 				applyMariaDBSecurity(mariadb, galeraEnabled)
 				applyMariaDBAvailability(mariadb, av)
+				applyMariaDBMemberLoss(mariadb, galeraEnabled)
 				if uerr := c.Update(ctx, mariadb); uerr != nil {
 					return false, fmt.Errorf("updating owned MariaDB %q: %w", key.Name, uerr)
 				}
@@ -1099,6 +1124,74 @@ func withMariaDBSessionArgs(args []string) []string {
 // withMariaDBSessionArgs writes.
 func mariaDBSessionArgsMatch(m *mariadbv1alpha1.MariaDB) bool {
 	return slices.Equal(m.Spec.Args, withMariaDBSessionArgs(m.Spec.Args))
+}
+
+// applyMariaDBMemberLoss writes the settings that let a Galera cluster lose or
+// restart one member without an outage of the other two. A MariaDB without
+// Galera has no other member, so nothing is written to it. spec.galera must be
+// set when galeraEnabled is true.
+//
+//   - spec.startupProbe gives a member that rejoins the time a full state
+//     transfer of its volume takes. The mariadb-operator allows three failures
+//     by default, and the kubelet then kills the member in the middle of the
+//     transfer. The other fields of the probe stay.
+//   - spec.galera.availableWhenDonor keeps a member that serves a state
+//     transfer ready. Otherwise the mariadb-operator moves the primary away
+//     from it, while open sessions keep writing to the former one. It is false
+//     for a spec.galera.sst of rsync or mysqldump: such a donor takes no write
+//     until the transfer ends, so the primary has to move.
+//   - spec.galera.recovery.clusterHealthyTimeout is
+//     infraMariaDBClusterHealthyTimeout. An existing recovery block keeps every
+//     other field, an administrator's enabled: false included.
+func applyMariaDBMemberLoss(m *mariadbv1alpha1.MariaDB, galeraEnabled bool) {
+	if !galeraEnabled {
+		return
+	}
+	if m.Spec.StartupProbe == nil {
+		m.Spec.StartupProbe = &mariadbv1alpha1.Probe{}
+	}
+	m.Spec.StartupProbe.PeriodSeconds = infraMariaDBStartupProbePeriodSeconds
+	m.Spec.StartupProbe.FailureThreshold = mariaDBStartupFailureThreshold(m.Spec.Storage.GetSize())
+	// The mariadb-operator defaults an empty method to mariabackup.
+	sst := m.Spec.Galera.SST
+	m.Spec.Galera.AvailableWhenDonor = ptr.To(sst == "" || sst == mariadbv1alpha1.SSTMariaBackup)
+	if m.Spec.Galera.Recovery == nil {
+		// enabled has no default in the CRD, and the mariadb-operator fills the
+		// block in only when it is absent, so a block with the timeout alone
+		// would turn the cluster recovery off.
+		m.Spec.Galera.Recovery = &mariadbv1alpha1.GaleraRecovery{Enabled: true}
+	}
+	m.Spec.Galera.Recovery.ClusterHealthyTimeout = &metav1.Duration{Duration: infraMariaDBClusterHealthyTimeout}
+}
+
+// mariaDBMemberLossMatches reports whether m already carries what
+// applyMariaDBMemberLoss writes. A MariaDB without Galera always matches, and
+// one that should run Galera but has no spec.galera never does.
+func mariaDBMemberLossMatches(m *mariadbv1alpha1.MariaDB, galeraEnabled bool) bool {
+	if !galeraEnabled {
+		return true
+	}
+	if m.Spec.Galera == nil {
+		return false
+	}
+	want := m.DeepCopy()
+	applyMariaDBMemberLoss(want, galeraEnabled)
+	return equality.Semantic.DeepEqual(m.Spec, want.Spec)
+}
+
+// mariaDBStartupFailureThreshold returns how many failures the startup probe of
+// a Galera member with a volume of size allows: one per GiB, rounded up, and at
+// least infraMariaDBStartupFailuresMin, which a nil size also gets. A result
+// above math.MaxInt32 is math.MaxInt32.
+func mariaDBStartupFailureThreshold(size *resource.Quantity) int32 {
+	if size == nil {
+		return infraMariaDBStartupFailuresMin
+	}
+	// Rounds up without an overflow: the size pattern of the API has no upper
+	// bound, and a huge size parses to math.MaxInt64.
+	const gib = int64(1) << 30
+	failures := (size.Value()-1)/gib + 1
+	return int32(min(max(failures, infraMariaDBStartupFailuresMin), math.MaxInt32))
 }
 
 // mariaDBSecurityMatches reports whether m already carries what
