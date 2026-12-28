@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -43,8 +44,8 @@ type HTTPDoer = healthcheck.HTTPDoer
 // the shared probe flow. The probe target is always the in-cluster Service URL
 // returned by internalAPIURL, independent of spec.gateway: we are verifying API
 // readiness, not the ingress/DNS/cert/Gateway path that keystone.Status.Endpoint
-// may advertise externally.
-func (r *KeystoneReconciler) reconcileHealthCheck(ctx context.Context, keystone *keystonev1alpha1.Keystone) (ctrl.Result, error) {
+// may advertise externally. The probe uses HTTPS as soon as listener serves it.
+func (r *KeystoneReconciler) reconcileHealthCheck(ctx context.Context, keystone *keystonev1alpha1.Keystone, listener listenertls.Rendering) (ctrl.Result, error) {
 	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
 		Injected:             r.HTTPClient,
 		Resolver:             r.Resolver,
@@ -53,6 +54,8 @@ func (r *KeystoneReconciler) reconcileHealthCheck(ctx context.Context, keystone 
 		Reader:               r.Client,
 		Key:                  client.ObjectKeyFromObject(keystone),
 		TrustBundleSecretRef: keystone.Spec.TrustBundleSecretRef,
+		TLS:                  listener.ServesTLS(),
+		CertificateSecret:    listenertls.CertificateSecretName(subResourceName(keystone)),
 	})
 	if err != nil {
 		return commonreconcile.WaitForTrustBundle(&keystone.Status.Conditions, keystone.Generation, conditionTypeKeystoneAPIReady, err)
@@ -65,7 +68,7 @@ func (r *KeystoneReconciler) reconcileHealthCheck(ctx context.Context, keystone 
 		UID:                keystone.UID,
 		Subject:            "Keystone API",
 		EndpointConfigured: keystone.Status.Endpoint != "",
-		ProbeEndpoint:      internalAPIURL(keystone),
+		ProbeEndpoint:      internalAPIURL(keystone, listener.RequestScheme()),
 		Conditions:         &keystone.Status.Conditions,
 		Generation:         keystone.Generation,
 		ConditionType:      conditionTypeKeystoneAPIReady,

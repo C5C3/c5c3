@@ -72,6 +72,9 @@ spec:
               and a move of a Keystone without spec.adoption stay rejected. An adopted
               Keystone starts on the database the existing Keystone owns; the validating
               webhook rejects a create with spec.adoption and spec.database.clusterRef.
+              An API that refuses clear text takes both protocols before it goes back to HTTP,
+              so its clients can follow. An operator from before spec.tls, whose apply would drop
+              the block, is held back by the same rule.
             properties:
               adoption:
                 description: |-
@@ -4155,6 +4158,56 @@ spec:
                 required:
                 - name
                 type: object
+              tls:
+                description: |-
+                  TLS makes the Keystone API serve HTTPS with a certificate that the
+                  cert-manager issuer it names signs. The port stays the same. With clearText:
+                  Accept, the Keystone API answers HTTP beside HTTPS. With Refuse, the
+                  default, it answers HTTPS alone, once every pod takes both and the Gateway
+                  that spec.gateway names verifies the certificate. ListenerTLSReady reports
+                  what it waits for.
+
+                  The block can be removed only while it says Accept. Without it, the Keystone
+                  API serves HTTP. The ControlPlane operator sets this field on the Keystone
+                  it owns.
+                properties:
+                  clearText:
+                    default: Refuse
+                    description: |-
+                      ClearText says what a listener does with a clear-text request. Refuse
+                      serves HTTPS alone. Accept serves both protocols on the one port, for the
+                      time clients move to HTTPS or for a Gateway that cannot reach a backend over
+                      TLS.
+
+                      The block can be removed only while it says Accept: a listener that refuses
+                      clear text takes both protocols before it goes back to HTTP.
+                    enum:
+                    - Refuse
+                    - Accept
+                    type: string
+                  issuerRef:
+                    description: IssuerRef names the cert-manager issuer of the listener
+                      certificates.
+                    properties:
+                      kind:
+                        default: ClusterIssuer
+                        description: |-
+                          Kind selects the issuer scope. An Issuer is looked up in every namespace
+                          that requests a certificate from it; a ClusterIssuer has no namespace.
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
+                        type: string
+                      name:
+                        description: Name is the issuer's name.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - issuerRef
+                type: object
               trustBundleSecretRef:
                 description: |-
                   TrustBundleSecretRef names the Secret key that holds a PEM bundle of CA
@@ -4309,6 +4362,9 @@ spec:
                 from spec.database.host to spec.database.clusterRef
               rule: has(self.database.clusterRef) == has(oldSelf.database.clusterRef)
                 || (has(self.adoption) && has(self.database.clusterRef))
+            - message: spec.tls can be removed only while spec.tls.clearText is Accept
+              rule: '!has(oldSelf.tls) || has(self.tls) || oldSelf.tls.clearText ==
+                ''Accept'''
           status:
             description: KeystoneStatus defines the observed state of Keystone.
             properties:
@@ -4427,6 +4483,20 @@ spec:
                 description: TargetRelease is the upgrade target release during an
                   active upgrade.
                 type: string
+              tls:
+                description: |-
+                  TLS reports what the running pods serve. It is empty until every pod takes
+                  HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
+                  them refuse it.
+                properties:
+                  clearText:
+                    description: |-
+                      ClearText is Refuse once every pod of every listener refuses clear text,
+                      and Accept before that.
+                    type: string
+                required:
+                - clearText
+                type: object
               upgradePhase:
                 description: UpgradePhase is the current phase of a database upgrade.
                 enum:

@@ -2084,3 +2084,11 @@ func TestIntegration_WebhookRejectsAdoptionTransitions(t *testing.T) {
 		g.Expect(err.Error()).To(ContainSubstring("adoption.keyRotation cannot return to Paused once Released"))
 	})
 }
+
+func TestIntegration_CRD_ListenerTLSRules(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTest(t)
+	ns := "default"
+
+	commontestutil.ExpectListenerTLSRules(t, ctx, c, validIntegrationKeystone("keystone", ns))
+}

@@ -72,6 +72,10 @@ type KeystoneList struct {
 // Keystone starts on the database the existing Keystone owns; the validating
 // webhook rejects a create with spec.adoption and spec.database.clusterRef.
 // +kubebuilder:validation:XValidation:rule="has(self.database.clusterRef) == has(oldSelf.database.clusterRef) || (has(self.adoption) && has(self.database.clusterRef))",message="database mode is immutable; only an adopted Keystone moves from spec.database.host to spec.database.clusterRef"
+// An API that refuses clear text takes both protocols before it goes back to HTTP,
+// so its clients can follow. An operator from before spec.tls, whose apply would drop
+// the block, is held back by the same rule.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.tls) || has(self.tls) || oldSelf.tls.clearText == 'Accept'",message="spec.tls can be removed only while spec.tls.clearText is Accept"
 type KeystoneSpec struct {
 	// Deployment groups the pod-level knobs for the Keystone API Deployment
 	// (replicas, resources, rollout strategy, graceful-termination timings,
@@ -260,6 +264,19 @@ type KeystoneSpec struct {
 	// operator sets this field on the Keystone it owns.
 	// +optional
 	TrustBundleSecretRef *commonv1.SecretRefSpec `json:"trustBundleSecretRef,omitempty"`
+
+	// TLS makes the Keystone API serve HTTPS with a certificate that the
+	// cert-manager issuer it names signs. The port stays the same. With clearText:
+	// Accept, the Keystone API answers HTTP beside HTTPS. With Refuse, the
+	// default, it answers HTTPS alone, once every pod takes both and the Gateway
+	// that spec.gateway names verifies the certificate. ListenerTLSReady reports
+	// what it waits for.
+	//
+	// The block can be removed only while it says Accept. Without it, the Keystone
+	// API serves HTTP. The ControlPlane operator sets this field on the Keystone
+	// it owns.
+	// +optional
+	TLS *commonv1.ListenerTLSSpec `json:"tls,omitempty"`
 
 	// Autoscaling configures horizontal pod autoscaling for the Keystone API deployment.
 	// When set, a HorizontalPodAutoscaler is created targeting the deployment.
@@ -655,6 +672,12 @@ type KeystoneStatus struct {
 	// reconciled, so a stale status is distinguishable from a current one.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+
+	// TLS reports what the running pods serve. It is empty until every pod takes
+	// HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
+	// them refuse it.
+	// +optional
+	TLS *commonv1.ListenerTLSStatus `json:"tls,omitempty"`
 
 	// Endpoint is the Keystone API endpoint URL.
 	Endpoint string `json:"endpoint,omitempty"`

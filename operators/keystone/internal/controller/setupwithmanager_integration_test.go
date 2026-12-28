@@ -80,6 +80,8 @@ func TestSetupWithManager_StartsManagerWithAllWatches(t *testing.T) {
 	// conditional Owns/Watches branches.
 	g.Expect(r.gatewayAPIAvailable).To(BeTrue(),
 		"SetupWithManager must detect the Gateway API CRD from the RESTMapper")
+	g.Expect(r.backendTLSPolicyAvailable).To(BeTrue(),
+		"SetupWithManager must detect the BackendTLSPolicy CRD from the RESTMapper")
 	g.Expect(r.certManagerAvailable).To(BeTrue(),
 		"SetupWithManager must detect the cert-manager CRD from the RESTMapper")
 	g.Expect(r.vpaAvailable).To(BeTrue(),

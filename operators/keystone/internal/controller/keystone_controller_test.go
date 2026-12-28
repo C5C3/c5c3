@@ -73,6 +73,7 @@ func testScheme() *runtime.Scheme {
 	_ = mariadbv1alpha1.AddToScheme(s)
 	// Gateway API types are needed for reconcileHTTPRoute lifecycle tests.
 	_ = gatewayv1.Install(s)
+	_ = certmanagerv1.AddToScheme(s)
 	return s
 }
 
@@ -2051,7 +2052,7 @@ func TestReconcile_FinalizerReleaseOnAGoneCRStillDropsMetrics(t *testing.T) {
 
 	r := newTestReconciler(ks)
 	key := client.ObjectKeyFromObject(ks)
-	r.healthProbeCache.Store(key, ks.UID, internalAPIURL(ks), healthcheck.HealthCheckCacheTTL)
+	r.healthProbeCache.Store(key, ks.UID, internalAPIURL(ks, "http"), healthcheck.HealthCheckCacheTTL)
 	r.configRenderCache = map[types.NamespacedName]configRenderCacheEntry{key: {uid: ks.UID}}
 	_ = markKeystoneTerminating(t, r.Client, ks)
 	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), testutil.NotFoundOnUpdate())

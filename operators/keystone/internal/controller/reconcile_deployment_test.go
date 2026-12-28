@@ -37,6 +37,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -145,7 +146,7 @@ func TestReconcileDeployment_DeploymentAndServiceCreated(t *testing.T) {
 	ks := deployTestKeystone()
 	r := newDeployTestReconciler(s, ks)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	// Deployment just created, not ready yet — should requeue.
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -172,7 +173,7 @@ func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
 	const annotation = "keystone.c5c3.io/error-tracking-dsn-hash"
 	reconcileDSN := func(ks *keystonev1alpha1.Keystone, objs ...client.Object) (*KeystoneReconciler, error) {
 		r := newDeployTestReconciler(deployTestScheme(), append(objs, ks)...)
-		_, err := r.reconcileDeployment(t.Context(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+		_, err := r.reconcileDeployment(t.Context(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 		return r, err
 	}
 	appliedAnnotations := func(g *GomegaWithT, r *KeystoneReconciler, ks *keystonev1alpha1.Keystone) map[string]string {
@@ -200,7 +201,7 @@ func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
 		g.Expect(appliedAnnotations(g, r, ks)).To(HaveKeyWithValue(annotation, "d2ddd977c62b167352090a19f4934828e4c10eaaf6ffcc62b0e02732715862d2"))
 
 		g.Expect(r.Update(t.Context(), dsn("http://key@sentry.example.com/2"))).To(Succeed())
-		_, err = r.reconcileDeployment(t.Context(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+		_, err = r.reconcileDeployment(t.Context(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(appliedAnnotations(g, r, ks)).To(HaveKeyWithValue(annotation, "c44a7e9d978fbeae78d7470d27851272d757fd7df650df7b1c1fa5d1f8c26cb7"))
 	})
@@ -221,7 +222,7 @@ func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
 		r := newDeployTestReconciler(s, ks)
 		children := fake.NewClientBuilder().WithScheme(s).
 			WithObjects(ks.DeepCopy(), dsn("http://key@sentry.example.com/1")).Build()
-		_, err := r.reconcileDeployment(t.Context(), children, ks, "keystone-config-abc123", "", "", nil, nil)
+		_, err := r.reconcileDeployment(t.Context(), children, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 		deploy := &appsv1.Deployment{}
 		g.Expect(children.Get(t.Context(), client.ObjectKeyFromObject(ks), deploy)).To(Succeed())
@@ -246,7 +247,7 @@ func TestReconcileDeployment_NotReady_Requeues(t *testing.T) {
 	deploy := notReadyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
 
@@ -263,7 +264,7 @@ func TestReconcileDeployment_Ready_SetsEndpoint(t *testing.T) {
 	deploy := readyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero())
 
@@ -281,7 +282,7 @@ func TestReconcileDeployment_OwnerReferences(t *testing.T) {
 	ks := deployTestKeystone()
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Verify Deployment has owner reference.
@@ -311,7 +312,7 @@ func TestReconcileDeployment_DeploymentSpec(t *testing.T) {
 	// TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout).
 	r := newDeployTestReconciler(s, ks, readyDeployment(ks, "keystone-config-abc123"))
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var deploy appsv1.Deployment
@@ -532,7 +533,7 @@ func TestReconcileDeployment_AutoscalingPreservesLiveReplicas(t *testing.T) {
 	live.Status.ReadyReplicas = 5
 	r := newDeployTestReconciler(s, ks, live)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var deploy appsv1.Deployment
@@ -651,7 +652,7 @@ func TestReconcileDeployment_NotReady_ConditionMessageAndGeneration(t *testing.T
 	deploy := notReadyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
 
@@ -670,7 +671,7 @@ func TestReconcileDeployment_Ready_ConditionMessageAndGeneration(t *testing.T) {
 	deploy := readyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(BeZero())
 
@@ -689,7 +690,7 @@ func TestReconcileDeployment_ServiceCreatedAlongsideDeployment(t *testing.T) {
 	// Only pre-create the Keystone CR, not the Deployment or Service.
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Verify both Deployment and Service exist after a single reconcile call.
@@ -763,7 +764,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			ks := deployTestKeystone()
 			r := newDeployTestReconciler(s, ks, tc.deploy(ks))
 
-			_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+			_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 
 			key := types.NamespacedName{Name: "test-keystone", Namespace: "default"}
@@ -812,7 +813,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 
 	// Pass 1: the Deployment is fully converged, so the migration completes and
 	// the Service selector narrows.
-	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	var svc corev1.Service
 	g.Expect(r.Client.Get(ctx, key, &svc)).To(Succeed())
@@ -827,7 +828,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 	deploy.Status.ReadyReplicas = 0
 	g.Expect(r.Client.Status().Update(ctx, &deploy)).To(Succeed())
 
-	_, err = r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err = r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(r.Client.Get(ctx, key, &svc)).To(Succeed())
 	g.Expect(svc.Spec.Selector).To(HaveKeyWithValue(naming.LabelKeyComponent, naming.ComponentAPI),
@@ -855,7 +856,7 @@ func TestReconcileDeployment_SelectorNarrowsWithoutFullReadiness(t *testing.T) {
 	deploy.Status.Conditions = nil
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var svc corev1.Service
@@ -888,7 +889,7 @@ func TestReconcileDeployment_NarrowingLatchReadsUncached(t *testing.T) {
 	r.apiReader = fake.NewClientBuilder().WithScheme(s).
 		WithObjects(buildKeystoneService(ks, false, true)).Build()
 
-	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var svc corev1.Service
@@ -1101,7 +1102,7 @@ func TestReconcileDeployment_NoSecretReadRequired(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
 	g.Expect(secretGetCalled).To(BeFalse(),
@@ -1115,7 +1116,7 @@ func TestReconcileDeployment_PDBCreated(t *testing.T) {
 	ks.Spec.Deployment.Replicas = 3 // explicit: PDB expectations depend on this value
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var pdb policyv1.PodDisruptionBudget
@@ -1133,7 +1134,7 @@ func TestReconcileDeployment_PDBLabelsAndSelector(t *testing.T) {
 	ks := deployTestKeystone()
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var pdb policyv1.PodDisruptionBudget
@@ -1159,7 +1160,7 @@ func TestReconcileDeployment_PDBMinAvailableForMultipleReplicas(t *testing.T) {
 	ks.Spec.Deployment.Replicas = 3 // explicit: PDB expectations depend on this value
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var pdb policyv1.PodDisruptionBudget
@@ -1179,7 +1180,7 @@ func TestReconcileDeployment_PDBMaxUnavailableForSingleReplica(t *testing.T) {
 	ks.Spec.Deployment.Replicas = 1
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var pdb policyv1.PodDisruptionBudget
@@ -1202,7 +1203,7 @@ func TestReconcileDeployment_PDBUpdatedOnReplicaChange(t *testing.T) {
 	ctx := context.Background()
 
 	// First reconcile with replicas=3 → minAvailable=1.
-	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var pdb policyv1.PodDisruptionBudget
@@ -1213,7 +1214,7 @@ func TestReconcileDeployment_PDBUpdatedOnReplicaChange(t *testing.T) {
 
 	// Change to replicas=1 and re-reconcile → maxUnavailable=1.
 	ks.Spec.Deployment.Replicas = 1
-	_, err = r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err = r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	g.Expect(r.Client.Get(ctx, types.NamespacedName{
@@ -1245,7 +1246,7 @@ func TestReconcileDeployment_PDBSelectorMatchesDeploymentPods(t *testing.T) {
 	}
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var deploy appsv1.Deployment
@@ -1438,20 +1439,20 @@ func TestReconcileDeployment_PDBEnsureError(t *testing.T) {
 		Recorder: record.NewFakeRecorder(10),
 	}
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(ContainSubstring("ensuring PodDisruptionBudget"))
 	g.Expect(err.Error()).To(ContainSubstring("simulated PDB apply error"))
 }
 
-// TestUWSGICommand_NilUWSGI verifies that uwsgiCommand(nil, false) returns the
+// TestUWSGICommand_NilUWSGI verifies that uwsgiCommand(nil, false, nil) returns the
 // command with the defaults: --processes 2, --threads DefaultUWSGIThreads (4)
 // and --http-keepalive.
 func TestUWSGICommand_NilUWSGI(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand(nil, false)
+	cmd := uwsgiCommand(nil, false, nil)
 
 	g.Expect(cmd).To(ContainElement("--processes"))
 	g.Expect(cmd).To(ContainElement("2"))
@@ -1474,14 +1475,14 @@ func TestUWSGICommand_NilUWSGI(t *testing.T) {
 func TestUWSGICommand_StoredThreadsKept(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := uwsgiCommand(&keystonev1alpha1.UWSGISpec{Processes: 2, Threads: 1}, false)
+	cmd := uwsgiCommand(&keystonev1alpha1.UWSGISpec{Processes: 2, Threads: 1}, false, nil)
 
 	threadsIdx := indexOf(cmd, "--threads")
 	g.Expect(threadsIdx).NotTo(Equal(-1))
 	g.Expect(cmd[threadsIdx+1]).To(Equal("1"))
 
 	// A block that sets only processes still renders the default.
-	cmd = uwsgiCommand(&keystonev1alpha1.UWSGISpec{Processes: 3}, false)
+	cmd = uwsgiCommand(&keystonev1alpha1.UWSGISpec{Processes: 3}, false, nil)
 	threadsIdx = indexOf(cmd, "--threads")
 	g.Expect(threadsIdx).NotTo(Equal(-1))
 	g.Expect(cmd[threadsIdx+1]).To(Equal("4"))
@@ -1496,7 +1497,7 @@ func TestUWSGICommand_CustomValues(t *testing.T) {
 		Processes:     4,
 		Threads:       8,
 		HTTPKeepAlive: ptr.To(true),
-	}, false)
+	}, false, nil)
 
 	processesIdx := indexOf(cmd, "--processes")
 	g.Expect(processesIdx).NotTo(Equal(-1))
@@ -1518,7 +1519,7 @@ func TestUWSGICommand_KeepAliveDisabled(t *testing.T) {
 		Processes:     2,
 		Threads:       2,
 		HTTPKeepAlive: ptr.To(false),
-	}, false)
+	}, false, nil)
 
 	g.Expect(cmd).NotTo(ContainElement("--http-keepalive"))
 }
@@ -1532,7 +1533,7 @@ func TestUWSGICommand_KeepAliveEnabled(t *testing.T) {
 		Processes:     2,
 		Threads:       2,
 		HTTPKeepAlive: ptr.To(true),
-	}, false)
+	}, false, nil)
 
 	g.Expect(cmd).To(ContainElement("--http-keepalive"))
 }
@@ -1553,7 +1554,7 @@ func TestUWSGICommand_FixedFlagsAlwaysPresent(t *testing.T) {
 	}
 
 	for _, cfg := range configs {
-		cmd := uwsgiCommand(cfg, false)
+		cmd := uwsgiCommand(cfg, false, nil)
 
 		g.Expect(cmd[0]).To(Equal("uwsgi"), "first element must be 'uwsgi'")
 		g.Expect(cmd).To(ContainElement("--http"))
@@ -1713,7 +1714,7 @@ func TestReconcileDeployment_RollingUpdate_ReadyDeployment_TransitionsToContract
 	deploy := readyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Must requeue immediately (not RequeueAfter) so the next reconcile enters reconcileContract.
@@ -1748,7 +1749,7 @@ func TestReconcileDeployment_RollingUpdate_NotReady_Requeues(t *testing.T) {
 	deploy := notReadyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Must requeue with the standard polling interval.
@@ -1796,7 +1797,7 @@ func TestReconcileDeployment_RollingUpdate_SurgeReady_HoldsContract(t *testing.T
 	}
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Holds in RollingUpdate and requeues to wait for the old image to drain.
@@ -1829,7 +1830,7 @@ func TestReconcileDeployment_SurgeReadyOutsideUpgrade_HoldsDeploymentReady(t *te
 	deploy.Status.Replicas = *deploy.Spec.Replicas + 1
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
 
@@ -1861,7 +1862,7 @@ func TestReconcileDeployment_ProgressDeadlineExceeded_SurfacesStall(t *testing.T
 	})
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
 
@@ -1884,7 +1885,7 @@ func TestReconcileDeployment_NoUpgrade_Ready_SetsEndpoint(t *testing.T) {
 	deploy := readyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Normal path: no requeue.
@@ -1920,7 +1921,7 @@ func TestReconcileDeployment_OtherPhase_Ready_SetsEndpoint(t *testing.T) {
 	deploy := readyDeployment(ks, "keystone-config-abc123")
 	r := newDeployTestReconciler(s, ks, deploy)
 
-	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	result, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	// Normal path: no requeue.
@@ -1953,7 +1954,7 @@ func TestReconcileDeployment_ConditionObservedGeneration(t *testing.T) {
 
 	r := newDeployTestReconciler(s, ks)
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond := meta.FindStatusCondition(ks.Status.Conditions, "DeploymentReady")
@@ -1967,7 +1968,7 @@ func TestReconcileDeployment_ConditionObservedGeneration(t *testing.T) {
 	deploy := readyDeployment(ks2, "keystone-config-abc123")
 	r2 := newDeployTestReconciler(s, ks2, deploy)
 
-	_, err = r2.reconcileDeployment(context.Background(), r2.Client, ks2, "keystone-config-abc123", "", "", nil, nil)
+	_, err = r2.reconcileDeployment(context.Background(), r2.Client, ks2, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	cond2 := meta.FindStatusCondition(ks2.Status.Conditions, "DeploymentReady")
@@ -2116,7 +2117,7 @@ func TestUwsgiCommand_HarakiriSet(t *testing.T) {
 		Threads:       1,
 		HTTPKeepAlive: ptr.To(true),
 		Harakiri:      &harakiri,
-	}, false)
+	}, false, nil)
 
 	idx := indexOf(cmd, "--harakiri")
 	g.Expect(idx).NotTo(Equal(-1))
@@ -2133,7 +2134,7 @@ func TestUwsgiCommand_HarakiriNilOmitted(t *testing.T) {
 		Processes:     2,
 		Threads:       1,
 		HTTPKeepAlive: ptr.To(true),
-	}, false)
+	}, false, nil)
 
 	g.Expect(cmd).NotTo(ContainElement("--harakiri"))
 }
@@ -2150,7 +2151,7 @@ func TestUwsgiCommand_KeepAliveTimeoutSet(t *testing.T) {
 		Threads:              1,
 		HTTPKeepAlive:        ptr.To(true),
 		HTTPKeepAliveTimeout: &timeout,
-	}, false)
+	}, false, nil)
 
 	g.Expect(cmd).To(ContainElement("--http-keepalive=4"))
 	// Neither the bare flag nor any other token with the keep-alive prefix.
@@ -2167,7 +2168,7 @@ func TestUwsgiCommand_KeepAliveTimeoutNilOmitted(t *testing.T) {
 		Processes:     2,
 		Threads:       1,
 		HTTPKeepAlive: ptr.To(true),
-	}, false)
+	}, false, nil)
 
 	g.Expect(cmd).To(ContainElement("--http-keepalive"))
 	g.Expect(cmd).NotTo(ContainElement(HavePrefix("--http-keepalive=")))
@@ -2186,7 +2187,7 @@ func TestUwsgiCommand_KeepAliveTimeoutIgnoredWhenKeepAliveDisabled(t *testing.T)
 		Threads:              1,
 		HTTPKeepAlive:        ptr.To(false),
 		HTTPKeepAliveTimeout: &timeout,
-	}, false)
+	}, false, nil)
 
 	g.Expect(cmd).NotTo(ContainElement(HavePrefix("--http-keepalive")))
 }
@@ -2236,7 +2237,7 @@ func TestUwsgiCommand_IncludesLogMasterAndLogFormat(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 
-			cmd := uwsgiCommand(tc.spec, false)
+			cmd := uwsgiCommand(tc.spec, false, nil)
 
 			logMasterIdx := indexOf(cmd, "--log-master")
 			logFormatIdx := indexOf(cmd, "--log-format")
@@ -2291,8 +2292,8 @@ func TestUwsgiCommand_FlagOrderDeterministic(t *testing.T) {
 		HTTPKeepAliveTimeout: &timeout,
 	}
 
-	first := uwsgiCommand(spec, false)
-	second := uwsgiCommand(spec, false)
+	first := uwsgiCommand(spec, false, nil)
+	second := uwsgiCommand(spec, false, nil)
 
 	g.Expect(first).To(Equal(second))
 
@@ -2381,7 +2382,7 @@ func TestEnsureDeployment_StrategyConvergesFromServerDefault(t *testing.T) {
 	ctx := context.Background()
 
 	// First reconcile: the default 0/1 strategy overwrites the server default.
-	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var afterFirst appsv1.Deployment
@@ -2395,7 +2396,7 @@ func TestEnsureDeployment_StrategyConvergesFromServerDefault(t *testing.T) {
 	// Second reconcile: the Strategy block must remain identical — no further
 	// drift-triggered rollout (the stability contract from
 	// TestBuildKeystoneDeployment_StrategyStableAcrossReconciles held end-to-end).
-	_, err = r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+	_, err = r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var afterSecond appsv1.Deployment
@@ -3069,7 +3070,7 @@ func TestReconcileDeployment_PDBFallbackLogged(t *testing.T) {
 			}, funcr.Options{})
 			ctx := log.IntoContext(context.Background(), logger)
 
-			_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil)
+			_, err := r.reconcileDeployment(ctx, r.Client, ks, "keystone-config-abc123", "", "", nil, nil, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 
 			if tc.wantLogged {

@@ -23,6 +23,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -134,8 +135,9 @@ func dbReadinessProbe() *corev1.Probe {
 // stamped into a pod-template annotation in every credentials mode to roll the
 // Deployment on every DSN change. The DSN of spec.errorTracking is an env var
 // too and gets an annotation of its own (errorTrackingDSNHashAnnotation).
-func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection, trust *commontls.TrustBundle) (ctrl.Result, error) {
+func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash, domainsSecretName string, fed *federationProjection, trust *commontls.TrustBundle, listener listenertls.Rendering) (ctrl.Result, error) {
 	deploy := buildKeystoneDeployment(keystone, configMapName, dbConnectionHash, domainsSecretName, fed, trust)
+	applyListener(&deploy.Spec.Template, keystone, fed != nil, listener)
 	if err := errortracking.StampDSNHash(ctx, children, keystone.Namespace, keystone.Spec.ErrorTracking,
 		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
 		return ctrl.Result{}, err
@@ -255,7 +257,7 @@ func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children c
 	// Status.Endpoint derivation is delegated to keystoneStatusEndpoint so that
 	// the gateway-aware public URL is used when spec.gateway is set, and the
 	// cluster-local URL otherwise.
-	keystone.Status.Endpoint = keystoneStatusEndpoint(keystone)
+	keystone.Status.Endpoint = keystoneStatusEndpoint(keystone, listener.PublishedScheme())
 	conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -337,7 +339,7 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 			Name:            "keystone",
 			Image:           keystone.Spec.Image.Reference(),
 			ImagePullPolicy: keystone.Spec.Image.EffectivePullPolicy(),
-			Command:         uwsgiCommand(keystone.Spec.UWSGI, federationActive),
+			Command:         uwsgiCommand(keystone.Spec.UWSGI, federationActive, nil),
 			Env: slices.Concat([]corev1.EnvVar{buildDBConnectionEnvVar(keystone)},
 				database.SocketTimeoutEnvVars(keystone.Spec.ExtraConfig, "database"),
 				errorTrackingEnv(keystone)),
@@ -430,6 +432,9 @@ func buildKeystoneDeployment(keystone *keystonev1alpha1.Keystone, configMapName,
 	return deploy
 }
 
+// federationProxyContainerName names the sidecar.
+const federationProxyContainerName = "federation-proxy"
+
 // federationProxyTmpVolumeName is the emptyDir scratch space the sidecar's
 // Apache writes its pid file, mutexes, and runtime state into (the image's
 // httpd-base.conf pins every runtime path to /tmp so the root filesystem can
@@ -504,7 +509,7 @@ func keystoneStartupProbe(federationActive bool) *corev1.Probe {
 // plain TCP so Apache is only restarted when it is genuinely dead.
 func buildFederationProxyContainer(fed *federationProjection, resources corev1.ResourceRequirements) corev1.Container {
 	return corev1.Container{
-		Name:            "federation-proxy",
+		Name:            federationProxyContainerName,
 		Image:           fed.ProxyImage.Reference(),
 		ImagePullPolicy: fed.ProxyImage.EffectivePullPolicy(),
 		SecurityContext: deployment.RestrictedSecurityContext(),
@@ -676,8 +681,9 @@ func apiSelector(keystone *keystonev1alpha1.Keystone, narrowSelector bool) map[s
 // federationActive rebinds uWSGI to 127.0.0.1:5000 so only the sidecar may
 // reach it and no in-cluster client can bypass the header-stripping proxy. The
 // claim headers plus the ~4 KiB client-cookie session the spike measured fit
-// the --buffer-size the builder sets in every configuration.
-func uwsgiCommand(uwsgi *keystonev1alpha1.UWSGISpec, federationActive bool) []string {
+// the --buffer-size the builder sets in every configuration. tls makes the socket
+// serve HTTPS, and is nil behind the sidecar.
+func uwsgiCommand(uwsgi *keystonev1alpha1.UWSGISpec, federationActive bool, tls *deployment.UWSGITLSParams) []string {
 	bind := ":5000"
 	if federationActive {
 		bind = "127.0.0.1:5000"
@@ -687,9 +693,26 @@ func uwsgiCommand(uwsgi *keystonev1alpha1.UWSGISpec, federationActive bool) []st
 		UWSGI:          uwsgi,
 		DefaultThreads: keystonev1alpha1.DefaultUWSGIThreads,
 		Bind:           bind,
+		TLS:            tls,
 		WSGIFilePath:   "/var/lib/openstack/bin/keystone-wsgi-public",
 		TrailingArgs:   []string{"--pyargv=--config-dir=/etc/keystone/keystone.conf.d/"},
 	})
+}
+
+// applyListener makes the container behind the Service serve what listener decided:
+// uWSGI, or Apache in the federation sidecar with an identity backend. Behind the
+// sidecar uWSGI keeps its clear-text socket on the loopback interface.
+func applyListener(template *corev1.PodTemplateSpec, keystone *keystonev1alpha1.Keystone, federationActive bool, listener listenertls.Rendering) {
+	if !federationActive {
+		template.Spec.Containers[0].Command = uwsgiCommand(keystone.Spec.UWSGI, false, listener.UWSGI())
+		listener.ApplyTo(template, template.Spec.Containers[0].Name)
+		return
+	}
+	if listener.Mode == listenertls.ModeTLSOrClearText {
+		proxy := &template.Spec.Containers[len(template.Spec.Containers)-1]
+		proxy.Command = append(proxy.Command, "-DACCEPT_CLEAR_TEXT")
+	}
+	listener.ApplyTo(template, federationProxyContainerName)
 }
 
 // buildKeystoneService builds the Keystone API Service. The Service port

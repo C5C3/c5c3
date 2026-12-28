@@ -50,15 +50,16 @@ const (
 // so the fallback branch cannot produce https:///v3 post-admission.
 //
 // When spec.gateway is nil, the cluster-local Service DNS name is returned so
-// existing CRs without external exposure continue to report a usable URL.
-func keystoneStatusEndpoint(keystone *keystonev1alpha1.Keystone) string {
+// existing CRs without external exposure continue to report a usable URL. scheme is
+// the one of that name (listenertls.Rendering.PublishedScheme); a gateway serves HTTPS.
+func keystoneStatusEndpoint(keystone *keystonev1alpha1.Keystone, scheme string) string {
 	if keystone.Spec.Gateway != nil {
 		if pe := keystone.Spec.Bootstrap.PublicEndpoint; pe != "" {
 			return pe
 		}
 		return fmt.Sprintf("https://%s/v3", keystone.Spec.Gateway.Hostname)
 	}
-	return internalAPIURL(keystone)
+	return internalAPIURL(keystone, scheme)
 }
 
 // internalAPIURL returns the cluster-local Keystone API URL used by the
@@ -69,8 +70,8 @@ func keystoneStatusEndpoint(keystone *keystonev1alpha1.Keystone) string {
 // plane being healthy — all of which would conflate ingress health with API
 // readiness and break KeystoneAPIReady in environments where the operator pod
 // has no Internet egress.
-func internalAPIURL(keystone *keystonev1alpha1.Keystone) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:5000/v3", subResourceName(keystone), keystone.Namespace)
+func internalAPIURL(keystone *keystonev1alpha1.Keystone, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:5000/v3", scheme, subResourceName(keystone), keystone.Namespace)
 }
 
 // keystoneAPIPort is the backend Service port targeted by the HTTPRoute

@@ -30,6 +30,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -163,7 +164,7 @@ func TestReconcileHealthCheck_Healthy200_SetsConditionTrue(t *testing.T) {
 	r.HTTPClient = &rewritingDoer{inner: srv.Client(), target: srv.URL}
 	ks := newTestKeystoneForHealthCheck(srv.URL+"/v3", 1)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{}))
 
@@ -187,7 +188,7 @@ func TestReconcileHealthCheck_Unhealthy500_SetsConditionFalse(t *testing.T) {
 	r.HTTPClient = &rewritingDoer{inner: srv.Client(), target: srv.URL}
 	ks := newTestKeystoneForHealthCheck(srv.URL+"/v3", 1)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -211,7 +212,7 @@ func TestReconcileHealthCheck_Unhealthy503_SetsConditionFalse(t *testing.T) {
 	r.HTTPClient = &rewritingDoer{inner: srv.Client(), target: srv.URL}
 	ks := newTestKeystoneForHealthCheck(srv.URL+"/v3", 1)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -238,7 +239,7 @@ func TestReconcileHealthCheck_ConditionObservedGeneration(t *testing.T) {
 		r.HTTPClient = &rewritingDoer{inner: srv.Client(), target: srv.URL}
 		ks := newTestKeystoneForHealthCheck(srv.URL+"/v3", 7)
 
-		_, err := r.reconcileHealthCheck(context.Background(), ks)
+		_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 
 		cond := conditions.GetCondition(ks.Status.Conditions, conditionTypeKeystoneAPIReady)
@@ -255,7 +256,7 @@ func TestReconcileHealthCheck_ConditionObservedGeneration(t *testing.T) {
 		r.HTTPClient = &rewritingDoer{inner: srv.Client(), target: srv.URL}
 		ks := newTestKeystoneForHealthCheck(srv.URL+"/v3", 42)
 
-		_, err := r.reconcileHealthCheck(context.Background(), ks)
+		_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 		g.Expect(err).NotTo(HaveOccurred())
 
 		cond := conditions.GetCondition(ks.Status.Conditions, conditionTypeKeystoneAPIReady)
@@ -277,7 +278,7 @@ func TestReconcileHealthCheck_AlwaysTargetsInternalAPIURL_NoGateway(t *testing.T
 	r.HTTPClient = capture
 	ks := newTestKeystoneForHealthCheck("https://public.example.com/v3", 1)
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(capture.url).To(Equal("http://test-keystone.default.svc.cluster.local:5000/v3"),
 		"health check must probe the cluster-local Service URL regardless of Status.Endpoint")
@@ -298,7 +299,7 @@ func TestReconcileHealthCheck_AlwaysTargetsInternalAPIURL_GatewaySet(t *testing.
 		Hostname:  "keystone.example.com",
 	}
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(capture.url).To(Equal("http://test-keystone.default.svc.cluster.local:5000/v3"),
 		"health check must not probe the public Gateway URL; conflating ingress/DNS/cert health with API readiness is a regression")
@@ -311,7 +312,7 @@ func TestReconcileHealthCheck_EmptyEndpoint_SetsConditionFalse(t *testing.T) {
 	r := newHealthcheckTestReconciler()
 	ks := newTestKeystoneForHealthCheck("", 3)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -337,7 +338,7 @@ func TestReconcileHealthCheck_Timeout_SetsConditionFalse(t *testing.T) {
 	}
 	ks := newTestKeystoneForHealthCheck("http://test/v3", 5)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -363,7 +364,7 @@ func TestReconcileHealthCheck_OSDeadlineExceeded_SetsConditionFalse(t *testing.T
 	}
 	ks := newTestKeystoneForHealthCheck("http://test/v3", 5)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -392,7 +393,7 @@ func TestReconcileHealthCheck_ConnectionRefused_SetsConditionFalse(t *testing.T)
 	}
 	ks := newTestKeystoneForHealthCheck("http://test/v3", 4)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -421,7 +422,7 @@ func TestReconcileHealthCheck_DNSError_SetsConditionFalse(t *testing.T) {
 	}
 	ks := newTestKeystoneForHealthCheck("http://test/v3", 6)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -443,7 +444,7 @@ func TestReconcileHealthCheck_GenericNetworkError_SetsConditionFalse(t *testing.
 	}
 	ks := newTestKeystoneForHealthCheck("http://test/v3", 2)
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 
@@ -478,7 +479,7 @@ func TestReconcileHealthCheck_ParentContextCancelled_PropagatesWithoutFlipping(t
 
 	// Seed a cache entry, then age it past the TTL so this pass actually
 	// re-probes (a fresh entry would serve from cache and never hit the network).
-	r.healthProbeCache.Store(client.ObjectKeyFromObject(ks), ks.UID, internalAPIURL(ks), healthcheck.HealthCheckCacheTTL)
+	r.healthProbeCache.Store(client.ObjectKeyFromObject(ks), ks.UID, internalAPIURL(ks, "http"), healthcheck.HealthCheckCacheTTL)
 	key := client.ObjectKeyFromObject(ks)
 	clk = clk.Add(healthcheck.HealthCheckCacheTTL + time.Second)
 
@@ -487,7 +488,7 @@ func TestReconcileHealthCheck_ParentContextCancelled_PropagatesWithoutFlipping(t
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := r.reconcileHealthCheck(ctx, ks)
+	result, err := r.reconcileHealthCheck(ctx, ks, listenertls.Rendering{})
 	g.Expect(err).To(MatchError(context.Canceled),
 		"a cancelled parent context must propagate, not be reclassified as an API-health failure")
 	g.Expect(result).To(Equal(ctrl.Result{}))
@@ -514,7 +515,7 @@ func TestReconcileHealthCheck_ResponseBodyClosed_Success(t *testing.T) {
 	}
 	ks := newTestKeystoneForHealthCheck("http://test/v3", 1)
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(tracker.closed).To(BeTrue(), "response body should be closed after successful health check")
 }
@@ -531,7 +532,7 @@ func TestReconcileHealthCheck_ResponseBodyClosed_Error(t *testing.T) {
 	}
 	ks := newTestKeystoneForHealthCheck("http://test/v3", 1)
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(tracker.closed).To(BeTrue(), "response body should be closed after failed health check")
 }
@@ -551,13 +552,13 @@ func TestReconcileHealthCheck_CacheHit_SkipsProbe(t *testing.T) {
 	ks := newTestKeystoneForHealthCheck("http://ignored/v3", 1)
 	ks.UID = "uid-cache-hit"
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(doer.calls).To(Equal(1), "first pass must probe once")
 	g.Expect(conditions.GetCondition(ks.Status.Conditions, conditionTypeKeystoneAPIReady).Status).
 		To(Equal(metav1.ConditionTrue))
 
-	_, err = r.reconcileHealthCheck(context.Background(), ks)
+	_, err = r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(doer.calls).To(Equal(1), "cache hit within the TTL must not re-probe")
 	g.Expect(conditions.GetCondition(ks.Status.Conditions, conditionTypeKeystoneAPIReady).Status).
@@ -576,13 +577,13 @@ func TestReconcileHealthCheck_CacheExpiry_ReProbes(t *testing.T) {
 	ks := newTestKeystoneForHealthCheck("http://ignored/v3", 1)
 	ks.UID = "uid-expiry"
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(doer.calls).To(Equal(1))
 
 	clk = clk.Add(healthcheck.HealthCheckCacheTTL + time.Second)
 
-	_, err = r.reconcileHealthCheck(context.Background(), ks)
+	_, err = r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(doer.calls).To(Equal(2), "an expired cache entry must trigger a fresh probe")
 }
@@ -606,13 +607,13 @@ func TestReconcileHealthCheck_ProbeError_EvictsCache(t *testing.T) {
 	ks.UID = "uid-evict"
 	key := client.ObjectKeyFromObject(ks)
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(r.healthProbeCache.Has(key)).To(BeTrue(), "successful probe must be cached")
 
 	// Age past the TTL so the next pass re-probes and hits the error branch.
 	clk = clk.Add(healthcheck.HealthCheckCacheTTL + time.Second)
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 	g.Expect(doer.calls).To(Equal(2))
@@ -634,9 +635,9 @@ func TestReconcileHealthCheck_ConditionNotTrue_ReProbes(t *testing.T) {
 
 	// Seed a fresh, matching cache entry but leave the condition unset so the
 	// hit criterion "condition already True" fails.
-	r.healthProbeCache.Store(client.ObjectKeyFromObject(ks), ks.UID, internalAPIURL(ks), healthcheck.HealthCheckCacheTTL)
+	r.healthProbeCache.Store(client.ObjectKeyFromObject(ks), ks.UID, internalAPIURL(ks, "http"), healthcheck.HealthCheckCacheTTL)
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(doer.calls).To(Equal(1), "a non-True condition must force a probe even with a fresh cache entry")
 }
@@ -658,7 +659,7 @@ func TestReconcileHealthCheck_EndpointChange_ReProbes(t *testing.T) {
 	// internalAPIURL, so the endpoints differ and the entry must be a miss.
 	r.healthProbeCache.Store(client.ObjectKeyFromObject(ks), ks.UID, "http://stale.endpoint/v3", healthcheck.HealthCheckCacheTTL)
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(doer.calls).To(Equal(1), "an endpoint mismatch must force a probe")
 }
@@ -699,7 +700,7 @@ func TestReconcileHealthCheck_PlacedCR_ProbesThroughTheServiceProxy(t *testing.T
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: &rest.Config{Host: srv.URL}})
 	ks := placedKeystoneForHealthCheck()
 
-	result, err := r.reconcileHealthCheck(context.Background(), ks)
+	result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(result).To(Equal(ctrl.Result{}))
 
@@ -710,7 +711,7 @@ func TestReconcileHealthCheck_PlacedCR_ProbesThroughTheServiceProxy(t *testing.T
 	g.Expect(cond).NotTo(BeNil())
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(cond.Reason).To(Equal(conditionReasonAPIHealthy))
-	g.Expect(cond.Message).To(ContainSubstring(internalAPIURL(ks)),
+	g.Expect(cond.Message).To(ContainSubstring(internalAPIURL(ks, "http")),
 		"the condition keeps naming the Service URL, whoever executed the probe")
 }
 
@@ -733,9 +734,9 @@ func TestReconcileHealthCheck_PlacedCR_InjectedClientWinsOverTheProxy(t *testing
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: &rest.Config{Host: srv.URL}})
 	ks := placedKeystoneForHealthCheck()
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(stub.url).To(Equal(internalAPIURL(ks)), "the injected transport must have served the probe")
+	g.Expect(stub.url).To(Equal(internalAPIURL(ks, "http")), "the injected transport must have served the probe")
 	g.Expect(*paths).To(BeEmpty(), "an injected transport must not be replaced by the service proxy")
 
 	cond := conditions.GetCondition(ks.Status.Conditions, conditionTypeKeystoneAPIReady)
@@ -754,7 +755,7 @@ func TestReconcileHealthCheck_PlacedCR_UnbuildableTransportNamesTheCluster(t *te
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{})
 	ks := placedKeystoneForHealthCheck()
 
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(ContainSubstring(
 		`resolving the health-probe transport for target cluster "remote-a"`)))
@@ -793,7 +794,7 @@ func TestReconcileHealthCheck_PlacedCR_ProxyFailureReachesTheCondition(t *testin
 			r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: &rest.Config{Host: srv.URL}})
 			ks := placedKeystoneForHealthCheck()
 
-			result, err := r.reconcileHealthCheck(context.Background(), ks)
+			result, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(result.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
 			g.Expect(*paths).To(HaveLen(1))
@@ -820,11 +821,11 @@ func TestReconcileHealthCheck_UIDChange_ReProbes(t *testing.T) {
 	ks := newTestKeystoneForHealthCheck("http://ignored/v3", 1)
 	ks.UID = "uid-old"
 	healthyReadyCondition(ks)
-	r.healthProbeCache.Store(client.ObjectKeyFromObject(ks), ks.UID, internalAPIURL(ks), healthcheck.HealthCheckCacheTTL)
+	r.healthProbeCache.Store(client.ObjectKeyFromObject(ks), ks.UID, internalAPIURL(ks, "http"), healthcheck.HealthCheckCacheTTL)
 
 	// A CR recreated under the same name/namespace carries a new UID.
 	ks.UID = "uid-new"
-	_, err := r.reconcileHealthCheck(context.Background(), ks)
+	_, err := r.reconcileHealthCheck(context.Background(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(doer.calls).To(Equal(1), "a UID mismatch must force a probe")
 }
