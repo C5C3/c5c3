@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: Apache-2.0
 ---
 # The ControlPlane suites on one kind cluster: the infrastructure for the
-# ControlPlane path, K-ORC, the ten operators, then the thirteen suites under
+# ControlPlane path, K-ORC, the ten operators, then the fourteen suites under
 # tests/e2e/c5c3/ one chainsaw invocation after the other, the full chain
 # first. The images of both releases are loaded for the full chain's release
-# upgrade. The 480-minute wall and the suite budgets are explained in the
+# upgrade. The 510-minute wall and the suite budgets are explained in the
 # e2e-controlplane section of docs/reference/ci-cd/ci-workflow.md, and
 # tests/unit/ci/e2e_controlplane_suite_budget.bats holds every suite's
 # ceiling under it.
@@ -49,7 +49,7 @@ jobs:
     runs-on: self-hosted
     # Allow for setup, serial suites and a stalled suite's catch and cleanup.
     # See the e2e-controlplane section of docs/reference/ci-cd/ci-workflow.md.
-    timeout-minutes: 480
+    timeout-minutes: 510
     continue-on-error: false
     # Match the kind devstack footprint for the node budget check.
     env:
@@ -325,6 +325,14 @@ jobs:
           chainsaw test --config tests/e2e/chainsaw-config.yaml \
             --report-name chainsaw-report-remote-compute \
             tests/e2e/c5c3/remote-compute/
+        env:
+          E2E_REQUIRE_CONTROLPLANE_STACK: "true"
+      - name: Run API TLS E2E test
+        run: |
+          mkdir -p _output/reports
+          chainsaw test --config tests/e2e/chainsaw-config.yaml \
+            --report-name chainsaw-report-api-tls \
+            tests/e2e/c5c3/api-tls/
         env:
           E2E_REQUIRE_CONTROLPLANE_STACK: "true"
       - name: Collect the sizing measurement

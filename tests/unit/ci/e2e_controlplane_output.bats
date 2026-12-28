@@ -176,9 +176,11 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/messaging-tls/**"
   assert_contains "the filter lists the remote compute suite" \
     "$block" "tests/e2e/c5c3/remote-compute/**"
+  assert_contains "the filter lists the API TLS suite" \
+    "$block" "tests/e2e/c5c3/api-tls/**"
   assert_contains "the filter lists the bus probe both suites call" \
     "$block" "tests/e2e/c5c3/probe-bus-tls.sh"
-  assert_contains "the filter lists the listener probe the full-chain suite calls" \
+  assert_contains "the filter lists the listener probe the full-chain and API TLS suites call" \
     "$block" "tests/e2e/c5c3/probe-api-tls.sh"
   assert_contains "the filter lists the Job log script its suites share" \
     "$block" "tests/e2e/c5c3/completed-job-log.sh"
@@ -243,7 +245,7 @@ run_resolve() {
     "$block" "images/keystone-federation-proxy/**"
 }
 
-@test "the job schedules all thirteen chainsaw suites" {
+@test "the job schedules all fourteen chainsaw suites" {
   local block
   block=$(job_block e2e-controlplane)
 
@@ -299,14 +301,18 @@ run_resolve() {
     "$block" "tests/e2e/c5c3/remote-compute/"
   assert_contains "the remote compute suite reports under its own name" \
     "$block" "chainsaw-report-remote-compute"
+  assert_contains "the job runs the API TLS suite" \
+    "$block" "tests/e2e/c5c3/api-tls/"
+  assert_contains "the API TLS suite reports under its own name" \
+    "$block" "chainsaw-report-api-tls"
 
   # The `--` keeps grep from reading the pattern as flags. Matching the quoted
   # env form keeps the job's own prose comment about the unquoted
   # E2E_REQUIRE_CONTROLPLANE_STACK=true out of the count.
-  assert_eq "the job runs exactly twelve named reports" \
-    "12" "$(grep -c -- '--report-name' <<<"$block")"
-  assert_eq "all thirteen suites harden the presence guard" \
-    "13" "$(grep -c 'E2E_REQUIRE_CONTROLPLANE_STACK: "true"' <<<"$block")"
+  assert_eq "the job runs exactly thirteen named reports" \
+    "13" "$(grep -c -- '--report-name' <<<"$block")"
+  assert_eq "all fourteen suites harden the presence guard" \
+    "14" "$(grep -c 'E2E_REQUIRE_CONTROLPLANE_STACK: "true"' <<<"$block")"
 }
 
 @test "the job loads every service image at both ends of the full chain's release hop" {
