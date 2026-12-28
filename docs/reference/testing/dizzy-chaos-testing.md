@@ -217,7 +217,7 @@ under the service `mix`, as in [Watching the run](#watching-the-run).
 | `DIZZY_SCENARIO` | `<overlay>/dizzy-soak/scenario.yaml` | The scenario file `start` ships as the ConfigMap `dizzy-soak-scenario`. |
 | `DIZZY_ARGS` | empty | Extra dizzy flags, space-separated, such as `--set resources.servers=10`. Flags with embedded quoted spaces are not supported. |
 | `DIZZY_VERSION` | the pin of `hack/dizzy.sh` | The tag of the image `ghcr.io/b42labs/dizzy` the Job copies the binary from. |
-| `DIZZY_AUTH_URL` | `http://<DIZZY_CP_NAME>-keystone.<DIZZY_CP_NAMESPACE>.svc:5000/v3` | The Keystone URL of the soak's `clouds.yaml`. |
+| `DIZZY_AUTH_URL` | `https://<DIZZY_CP_NAME>-keystone.<DIZZY_CP_NAMESPACE>.svc:5000/v3` | The Keystone URL of the soak's `clouds.yaml`. |
 | `DIZZY_CP_NAME` | `controlplane` | The ControlPlane whose Keystone Service the default URL names. |
 | `DIZZY_CP_NAMESPACE` | `openstack` | The namespace of the ControlPlanes, the Secret `k-orc-clouds-yaml`, the fixtures and the soak's identity. |
 | `EXTERNAL_OVERLAY` | `deploy/overlays/metal-stack` | The overlay root; `start` applies its `dizzy-soak/`. |

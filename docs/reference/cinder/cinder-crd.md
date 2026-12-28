@@ -54,6 +54,7 @@ Suspended (`.spec.suspend`) and Age.
 | `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for options with no dedicated field. See [extraConfig](#extraconfig) |
 | `secretStoreRef` | `SecretStoreRefSpec` | no | Selects the External Secrets store `SecretsReady` is resolved against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used |
 | `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The API, scheduler, volume and backup pods and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
+| `tls` | [`*ListenerTLSSpec`](../keystone/keystone-crd.md#listenertlsspec) | no | HTTPS on port 8776, with a certificate that cert-manager issues. Unset, the API serves HTTP. A ControlPlane sets the block and moves it through the phases of [`spec.apiTLS`](../c5c3/controlplane-crd.md#apitlsspec). See [Listener TLS](#listener-tls) |
 | `targetClusterRef` | `TargetClusterRefSpec` | no | Names the registered target cluster that receives this Cinder's children: the Deployments, the ConfigMaps, the Secrets, the Jobs and the database CRs. The CR itself does not move, and neither do its status, its finalizers or the webhooks that admit it. An attached satellite carries no ref of its own and follows this one. Immutable (two CEL transition rules, mirrored by the webhook): adding, removing or renaming it strands the children on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Cinder. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the `spec.dbPurge` CronJob included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `spec.dbPurge.suspend` pauses the purge CronJob only, while the rest of the CR keeps reconciling. See [Suspension](./cinder-reconciler.md#suspension). |
 
@@ -189,7 +190,14 @@ because honoring them does the damage before any condition could report it.
 | `[service_user]` | `password` | Env-injected via `OS_SERVICE_USER__PASSWORD`, same reasoning |
 | `[nova]` | `password` | Env-injected via `OS_NOVA__PASSWORD`, same reasoning |
 | `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file`, `ssl_enforce_hostname_verification` | The operator derives them from `spec.messaging` and the broker, so an override turns off the encryption or the verification of the broker. An update that carries a stored value unchanged is admitted with a warning, and the rendered file holds the operator's value |
+| `[keystone_authtoken]`, `[service_user]`, `[nova]` | `insecure` | `true` turns off the check of the certificate of Keystone or Nova. `spec.trustBundleSecretRef` names the CA instead |
+| `[DEFAULT]` | `glance_api_insecure` | Same reasoning, for Glance |
+| `[barbican]` | `verify_ssl` | `false` turns off the check of the Barbican certificate |
 | `[cinder_sys_admin]`, `[privsep_osbrick]` | `helper_command`, `capabilities` | The helper command is what the service runs as root, and the capability set bounds what that helper may do |
+
+An update that carries such a key over from the stored object with the same value is
+admitted with a warning, so a CR from before the operator refused the key stays
+updatable. A new or changed value is refused.
 
 Option names are validated at admission against a per-release option catalog
 embedded in the operator (the release comes from `spec.openStackRelease`; a
@@ -652,6 +660,19 @@ the query of the transport URL, where they would win over the file. On an encryp
 connection the operator therefore refuses such a URL and reports `SecretsReady=False`
 with the reason `TransportURLRejected`.
 
+## Listener TLS
+
+`spec.tls` moves the API on port 8776 to HTTPS. With `clearText: Accept` it takes HTTP
+too, on the same port. [ListenerTLSSpec](../keystone/keystone-crd.md#listenertlsspec) describes the certificate,
+the steps from one protocol to the other and the policy for the Gateway, and
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) the condition that reports a wait.
+
+The certificate is valid for the names of the Service alone, so a client calls
+`https://{name}.{namespace}.svc:8776`. `status.endpoint` names HTTPS once the API refuses
+HTTP.
+
+The scheduler, the volume services and the backup service open no port and keep their pods.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the Cinder containers send their errors as events
@@ -707,7 +728,8 @@ services in the same pass, so every Deployment of every service rolls once.
 | `observedGeneration` | The `.metadata.generation` last reconciled |
 | `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
 | `messagingTLS` | How the pods connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. `verifyHostname` is `false` for a `secretRef` bus whose `tls` block has no `mode`, where the installed oslo.messaging decides. See [Message bus TLS](#message-bus-tls) |
-| `endpoint` | The Cinder API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
+| `endpoint` | The Cinder API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the API refuses HTTP |
+| `tls` | What the running pods serve, as [`ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus): absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after the upgrade completes (or after the first `db sync` on a fresh install) |
 | `targetRelease` | The release being upgraded to during an active transition. Set when the upgrade initiates, cleared on completion or abort |
 | `upgradePhase` | The current phase during an active release upgrade (`Expanding`, `Migrating`, `RollingUpdate`, `Contracting`); empty when no upgrade is in flight |
@@ -738,6 +760,9 @@ name:
 | DB-connection Secret | `{name}-db-connection` | Derived pymysql DSN, stable name |
 | Transport-URL Secret | `{name}-transport-url` | Derived `rabbit://` URL, stable name |
 | Broker CA Secret | `{name}-broker-ca` | The CA of the RabbitmqCluster under `ca.crt`. Only for a bus with `clusterRef` that serves TLS, while `tls.caBundleSecretRef` is unset |
+| Listener Certificate and Secret | `{name}-listener-tls` | Only with `spec.tls`, until the API serves HTTP alone again. cert-manager writes the key pair into the Secret |
+| BackendTLSPolicy | `{name}` | Only with `spec.gateway` and `spec.tls.clearText: Refuse` |
+| Gateway CA ConfigMap | `{name}-gateway-ca-<hash>` | The CA certificates the BackendTLSPolicy names. Immutable; the current one and the one before it are kept |
 | DB-sync Job | `{name}-db-sync` | `cinder-manage db sync` |
 | Upgrade Jobs | `{name}-db-expand`, `{name}-db-migrate`, `{name}-db-contract` | The three release-upgrade phases |
 | DB-purge CronJob | `{name}-db-purge` | `cinder-manage db purge <days>` |

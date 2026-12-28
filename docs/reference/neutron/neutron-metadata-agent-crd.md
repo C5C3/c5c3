@@ -70,7 +70,7 @@ shared secret both sides carry.
 | --- | --- | --- | --- | --- |
 | `host` | `string` | no | `""` (the oslo default) | The address of the Nova metadata API, rendered as `[DEFAULT] nova_metadata_host`. An empty value omits the key |
 | `port` | `int32` (Minimum=1, Maximum=65535) | no | `8775`, filled by the defaulting webhook | The port the Nova metadata API listens on, rendered as `[DEFAULT] nova_metadata_port`. 8775 is `nova-api-metadata`'s own default |
-| `protocol` | `string` (Enum=`http`;`https`) | no | `http`, filled by the defaulting webhook | The scheme the agent forwards the instance's request with. `https` is rendered as `[DEFAULT] nova_metadata_protocol`; `http` is `nova_metadata_protocol`'s own default and omits the key, so the webhook filling it into an agent stored before the field existed does not change that agent's config and roll its DaemonSet. `http` is what an agent reaching a co-located metadata API uses. A compute cluster reached through the gateway is addressed over TLS, so an agent proxying to one sets `https` |
+| `protocol` | `string` (Enum=`http`;`https`) | no | `https` on create, filled by the defaulting webhook | The scheme the agent forwards the instance's request with. `https` is rendered as `[DEFAULT] nova_metadata_protocol`; `http` is `nova_metadata_protocol`'s own default and omits the key. A Nova of a ControlPlane serves HTTPS. Name `http` for a Nova without [`spec.tls`](../nova/nova-crd.md#listener-tls). An update that names no protocol keeps `http` on an agent that was stored with it or without the field, so its DaemonSet does not roll |
 | `sharedSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil`; `key` webhook-defaulted to `shared_secret` | The Secret holding the value the agent signs forwarded requests with. Nova rejects an unsigned request when it carries a secret of its own, so the two values have to match. The value reaches the process as `OS_DEFAULT__METADATA_PROXY_SHARED_SECRET` and never enters the rendered ConfigMap; its digest rides the pod template as `neutron.c5c3.io/metadata-secret-hash`, so a changed value rolls the pods. The Secret a ControlPlane generates for its compute service (`{controlplane.Name}-nova-metadata-secret`) carries the value under `shared_secret`, so naming that Secret alone is enough. An agent on a compute cluster names the copy the ControlPlane delivers there instead, `{controlplane.Name}-nova-metadata-agent-secret` (see [On a compute cluster](#on-a-compute-cluster)) |
 | `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil`; `key` webhook-defaulted to `ca.crt` | A Secret in the agent's namespace, on the cluster its pods run on, holding the PEM bundle that signs the Nova metadata API's certificate: for an agent on a compute cluster, the issuer of the metadata Gateway listener's certificate. The operator mounts it into the agent container and renders its path as `[DEFAULT] auth_ca_cert = /etc/nova-metadata-ca/ca.crt`. Requires `protocol: https`. Without it, an `https` agent verifies the certificate against the [trust bundle](#the-trust-bundle), or against the image's default CA bundle when it has none |
 
@@ -290,10 +290,11 @@ a CPU request or limit keeps it.
 The mutating webhook does three things. It sets `spec.logging` and its
 baseline (`text` / `INFO` / `debug: false`) so no reconciler dereferences a nil
 pointer. Inside a present `spec.novaMetadata` it fills a zero `port` with 8775,
-an empty `protocol` with `http`, an empty `sharedSecretRef.key` with
+an empty `protocol` with `https`, an empty `sharedSecretRef.key` with
 `shared_secret`, and an empty `caBundleSecretRef.key` with `ca.crt`. A nil
 `spec.novaMetadata` stays nil, because the agent then renders none of those
-keys. Inside a present `spec.messaging.tls` it fills an empty
+keys. On an update the empty `protocol` becomes `http` when the stored agent says `http`
+or nothing, because its metadata API may not serve TLS. Inside a present `spec.messaging.tls` it fills an empty
 `caBundleSecretRef.key` with `ca.crt`, as the `Neutron` webhook does. A nil
 `spec.messaging` and a nil `tls` block stay nil.
 
@@ -339,7 +340,7 @@ The name bound, the chassis and the Nova metadata block:
 | `chassisRef.name must be set (the OVNChassis this agent runs alongside)` | `spec.chassisRef.name` is empty. The chassis is what puts the agent on a node and gives it the local Open vSwitch database to read |
 | `chassisRef is immutable` | An update renames `spec.chassisRef.name`, the webhook-layer twin of the CEL rule |
 | `port must be between 1 and 65535` | `spec.novaMetadata.port` outside the range. The defaulting webhook fills a zero with 8775, so this fires only for an object that bypassed it |
-| `protocol must be http or https` | `spec.novaMetadata.protocol` is neither. An empty value is admitted and left to the defaulting webhook, which fills `http`, and to the renderer, which omits the key for `http` and an empty value alike; the enum marker refuses anything else at the schema layer already |
+| `protocol must be http or https` | `spec.novaMetadata.protocol` is neither. An empty value is admitted and left to the defaulting webhook, which fills `https` on create, and to the renderer, which omits the key for `http` and an empty value alike; the enum marker refuses anything else at the schema layer already |
 | `sharedSecretRef.name must be set when spec.novaMetadata.sharedSecretRef is configured` | The ref is present with an empty `name` |
 | `caBundleSecretRef.name must be set when spec.novaMetadata.caBundleSecretRef is configured` | The CA ref is present with an empty `name` |
 | `caBundleSecretRef requires protocol https: the agent verifies the Nova metadata API's certificate only over TLS` | The CA ref is present and `spec.novaMetadata.protocol` is not `https`, including an empty protocol. The webhook-layer twin of the CEL rule |
@@ -447,11 +448,12 @@ not match `^[A-Za-z0-9_][A-Za-z0-9_.-]*$`.
 registry because the two kinds render different files: the agent's `[ovn]`
 section carries the Southbound half, and the Northbound half only while
 `spec.bgp` is set, and its `[DEFAULT]` carries the Nova metadata keys the API
-never writes. Thirteen of its entries are refused in `spec.extraConfig` outright:
+never writes. Fourteen of its entries are refused in `spec.extraConfig` outright:
 
 | Key | Owned by | Why the override is refused |
 | --- | --- | --- |
 | `[DEFAULT] metadata_proxy_shared_secret` | `spec.novaMetadata.sharedSecretRef` | The shared secret is env-injected from the referenced Secret, so a file override is ignored at runtime and copies credential material into the rendered ConfigMap |
+| `[DEFAULT] nova_metadata_insecure` | `spec.novaMetadata.caBundleSecretRef` | `true` turns off the check of the metadata API's certificate, so any server on the way receives the signed requests |
 | `[oslo_messaging_rabbit] ssl` | `spec.messaging.tls` | It follows the TLS of the broker, so an override either drops the encryption or demands TLS the broker does not speak |
 | `[oslo_messaging_rabbit] ssl_ca_file` | `spec.messaging.tls` | The operator mounts the CA bundle at this path; another path names a file the pod does not carry |
 | `[oslo_messaging_rabbit] ssl_enforce_hostname_verification` | `spec.messaging.tls` | Without the check every certificate of the CA passes for the broker |
@@ -475,6 +477,8 @@ whose object sets `spec.bgp`: the agent then renders the four keys, and the
 override would replace them. The three `[oslo_messaging_rabbit]` keys joined the
 list when the operator started deriving them from the message bus. A stored value
 of these does not reach the config file: the renderer writes the operator's value.
+`nova_metadata_insecure` was an ordinary `spec.extraConfig` key before the metadata API
+of a ControlPlane got a certificate. A stored value of it still reaches the config file.
 
 Every other entry in the registry is honored and reported: `[DEFAULT]`
 `state_path`, `debug`, `nova_metadata_host`, `nova_metadata_port`,
@@ -499,8 +503,7 @@ a file the pod does not carry. An agent that sets it there keeps its value,
 because `extraConfig` is merged last, and reports `ExtraConfigHealthy=False`
 with an `ExtraConfigOwnedKeyOverride` Warning event. Move the bundle into a
 Secret, name it in `spec.novaMetadata.caBundleSecretRef` and drop the entry
-from `spec.extraConfig`. `nova_metadata_insecure` has no typed field and stays
-an ordinary `spec.extraConfig` key.
+from `spec.extraConfig`.
 
 `metadata_workers` joined the registry the same way, with
 `spec.metadataWorkers`. An agent that sets it in `spec.extraConfig` keeps its

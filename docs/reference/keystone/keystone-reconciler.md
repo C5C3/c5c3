@@ -74,7 +74,8 @@ The controller watches the primary Keystone CR and all owned resources:
 | `VerticalPodAutoscaler` | `Owns()` (optional) | Registered only when the cluster serves the VerticalPodAutoscaler kind; reacts to changes of its spec |
 | `CronJob` | `Owns()` | Triggers reconciliation when owned CronJob changes |
 | `HTTPRoute` | `Owns()` (optional) | Registered only when the `gateway.networking.k8s.io/v1` CRD is installed; detected at startup via the manager's `RESTMapper`. A probe the API server does not answer (anything but a no-match) fails the operator's start after three attempts, so the operator never starts without the watch for a kind its cluster serves at that moment. That detection gates the local watch leg and answers for Keystone CRs whose children stay on the management cluster; a CR naming a target cluster is probed against that cluster's `RESTMapper` on every pass. Triggers reconciliation when owned HTTPRoute changes (only created when `spec.gateway` is set). |
-| `Certificate` | `Owns()` (optional) | Registered only when the `cert-manager.io/v1` CRD is installed; detected at startup via the manager's `RESTMapper`. A probe the API server does not answer (anything but a no-match) fails the operator's start after three attempts, so the operator never starts without the watch for a kind its cluster serves at that moment. As with the HTTPRoute leg, that detection gates the local watch and answers for CRs without a target cluster, while a CR that names one is probed against its target per pass. Triggers reconciliation when the managed `<name>-db-client` Certificate changes, so later issuance failures surface in `DatabaseTLSReady` (only created when managed DB TLS is enabled). |
+| `BackendTLSPolicy` | `Owns()` (optional) | Registered under the same rule as the `HTTPRoute` watch, for the `gateway.networking.k8s.io/v1` `BackendTLSPolicy` kind. The status the Gateway writes tells `ListenerTLS` when the API may refuse HTTP |
+| `Certificate` | `Owns()` (optional) | Registered only when the `cert-manager.io/v1` CRD is installed; detected at startup via the manager's `RESTMapper`. A probe the API server does not answer (anything but a no-match) fails the operator's start after three attempts, so the operator never starts without the watch for a kind its cluster serves at that moment. As with the HTTPRoute leg, that detection gates the local watch and answers for CRs without a target cluster, while a CR that names one is probed against its target per pass. Triggers reconciliation when the managed `<name>-db-client` Certificate or the listener Certificate `<name>-listener-tls` changes, so later issuance failures surface in `DatabaseTLSReady` and `ListenerTLSReady`. |
 | `Secret` | `Watches()` | Maps Secret events, the trust bundle included, to referencing Keystone CRs via the `KeystoneSecretNameIndexKey` field indexer, with an owner-ref fallback for rotation staging Secrets |
 | `MariaDB` | `Watches()` | Propagates upstream DB cluster health into `DatabaseReady` |
 | `ConfigMap` (policy) | `Watches()` | Maps an event on the ConfigMap `spec.policyOverrides.configMapRef` names to the Keystone CRs in that namespace that name it, through the `spec.policyOverrides.configMapRef.name` field index. The user owns that ConfigMap, so `Owns()` never sees it: an edit re-renders `policy.yaml`, and a missing ConfigMap that appears again ends the `ConfigError` wait at watch latency instead of after the error backoff. The ConfigMap is read on the cluster the workloads run on, so the watch is engaged on the management cluster and on every target cluster, and an event counts only when it comes from the cluster the Keystone projects onto |
@@ -240,6 +241,8 @@ RBAC markers on the reconciler generate the required ClusterRole:
 | `autoscaling.k8s.io` | `verticalpodautoscalers` | get, list, watch, create, update, patch, delete |
 | `gateway.networking.k8s.io` | `httproutes` | get, list, watch, create, update, patch, delete |
 | `gateway.networking.k8s.io` | `httproutes/status` | get |
+| `gateway.networking.k8s.io` | `backendtlspolicies` | get, list, watch, create, patch, delete |
+| `gateway.networking.k8s.io` | `backendtlspolicies/status` | get |
 
 ---
 
@@ -319,7 +322,7 @@ A pass runs the pipeline one entry after another. The figure draws the order,
 the two groups whose members all run, and the one exit every pass takes to the
 status write.
 
-![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. Secrets hands the trust bundle and DBConnectionSecret the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
+![The sub-reconciler pipeline of the Keystone operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, IdentityBackends, Config, a parallel group of FernetKeys, CredentialKeys and NetworkPolicy, then Database, PolicyValidation, Deployment, an unnamed prune step, a second parallel group of HTTPRoute, HealthCheck, HPA, VPA, Bootstrap and TrustFlush, and PasswordRotation. Every member of a group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady, and the prune step has none of its own. Secrets hands the trust bundle and DBConnectionSecret the hash of the database connection to Deployment, IdentityBackends hands on the name of the domains Secret and the federation projection, Config hands on the name of the ConfigMap, and Deployment sets status.endpoint, which HealthCheck waits for. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which IdentityBackends, Deployment, HealthCheck and Bootstrap read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-reconciler-pipeline.svg)
 
 The pass around the pipeline runs on `lifecycle.Service`
 (`internal/common/lifecycle`), the shared driver of the service controllers;
@@ -391,6 +394,7 @@ member, and the group returns the shortest requeue of its members.
 | Step | Function | Runs | Sets | Hands on | Requeue |
 | --- | --- | --- | --- | --- | --- |
 | `Secrets` | `reconcileSecrets` | in order | `SecretsReady` | `trust`, the bundle of `spec.trustBundleSecretRef` with its hash, to `Deployment` | 15s while the secret store, a credential Secret or the trust bundle is not ready |
+| `ListenerTLS` | `reconcileListenerTLS` | in order | `ListenerTLSReady`, not in `Ready` | what the API serves, to every later entry that renders the listener or calls the API | 15s while a new Deployment waits for its certificate. A wait for a rollout or the Gateway lets the pass go on |
 | `DatabaseTLS` | `reconcileDatabaseTLS` | in order | `DatabaseTLSReady` | `status.databaseTLS`, which `DBConnectionSecret` and every pod builder read | 15s while the MariaDB, its CA bundle or the client Certificate is missing, or the MariaDB serves no TLS |
 | `DBConnectionSecret` | `reconcileDBConnectionSecret` | in order | `SecretsReady` | `dbConnectionHash`, the SHA-256 of the DSN, to `Deployment` | 15s while the database credentials are not synced |
 | `IdentityBackends` | `reconcileIdentityBackends` | in order | `IdentityBackendsReady` | `domainsSecretName` and `federation` to `Config` and to every later entry that builds a pod | never |
@@ -406,7 +410,7 @@ member, and the group returns the shortest requeue of its members.
 | `HealthCheck` | `reconcileHealthCheck` | parallel group 2 | `KeystoneAPIReady` | nothing | 10s while the API does not answer |
 | `HPA` | `reconcileHPA` | parallel group 2 | `HPAReady` | nothing | never |
 | `VPA` | `reconcileVPA` | parallel group 2 | `VPAReady` | nothing | never |
-| `Bootstrap` | `reconcileBootstrap` | parallel group 2 | `BootstrapReady` | nothing | 60s while the bootstrap Job runs |
+| `Bootstrap` | `reconcileBootstrap` | parallel group 2 | `BootstrapReady` | `status.bootstrapEndpoints` | 60s while the bootstrap Job runs or an identity endpoint does not take its new URL |
 | `TrustFlush` | `reconcileTrustFlush` | parallel group 2 | `TrustFlushReady` | nothing | never |
 | `PasswordRotation` | `reconcilePasswordRotation` | in order | `PasswordRotationReady` | nothing | 1s after it applied a staged rotation |
 
@@ -574,6 +578,7 @@ output (other than conditions merged after the group completes).
 | Sub-Reconciler | Inputs | Condition Type | Dependencies | Parallel |
 | --- | --- | --- | --- | --- |
 | `reconcileSecrets` | CR spec | `SecretsReady` | none | no (must run first) |
+| `reconcileListenerTLS` | CR spec, live Deployment, certificate Secret, BackendTLSPolicy | `ListenerTLSReady` (*writes status.tls, returns the mode of the listener*) | Secrets | no |
 | `reconcileDatabaseTLS` | CR spec, MariaDB, MaxScale, CA bundle Secret | `DatabaseTLSReady` (*writes status.databaseTLS*) | Secrets | no |
 | `reconcileDBConnectionSecret` | database credentials Secret | `SecretsReady` (*returns dbConnectionHash*) | Secrets, DatabaseTLS | no |
 | `reconcileIdentityBackends` | backend CRs + bind/client Secrets + provider metadata | `IdentityBackendsReady` | DBConnectionSecret (position only — it must run before Config, whose `[identity]` options it drives) | no (never requeues: waiting states are watch-driven) |
@@ -1492,6 +1497,7 @@ after a full reconcile loop, every condition in the status carries the correct
 | --- | --- | --- |
 | `SecretsReady` | `reconcileSecrets`, `reconcileDBConnectionSecret`, and on failure `reconcileConfig` and the prune step | ESO-provided credentials are synced |
 | `DatabaseReady` | `reconcileDatabase` | MariaDB CRs ready and db_sync complete |
+| `ListenerTLSReady` | `reconcileListenerTLS` | The API serves what `spec.tls` asks for. It does not count into `Ready`. [ListenerTLSReady](./keystone-crd.md#listenertlsready) lists the reasons |
 | `DatabaseTLSReady` | `reconcileDatabaseTLS` | The TLS of the database connection is resolved into `status.databaseTLS`. [DatabaseTLSSpec](./keystone-crd.md#database-tls-resolution) lists the rules and the reasons |
 | `FernetKeysReady` | `reconcileFernetKeys` | Fernet Secret, script ConfigMap, CronJob, and PushSecret ensured |
 | `CredentialKeysReady` | `reconcileCredentialKeys` | Credential keys Secret, script ConfigMap, CronJob, and PushSecret ensured |
@@ -2443,7 +2449,7 @@ before returning the error so that the failure reason is visible in the CR statu
 func (r *KeystoneReconciler) reconcileDeployment(ctx context.Context, children client.Client,
    keystone *keystonev1alpha1.Keystone, configMapName, dbConnectionHash,
    domainsSecretName string, fed *federationProjection,
-   trust *commontls.TrustBundle) (ctrl.Result, error)
+   trust *commontls.TrustBundle, listener listenertls.Rendering) (ctrl.Result, error)
 ```
 
 **Purpose:** Ensure the Keystone API Deployment and Service exist with the correct
@@ -2568,6 +2574,11 @@ metadata is projected, and `federation-mellon` at
 `/etc/keystone-federation-proxy/mellon` when SAML files are projected. The
 Secret-backed mounts are read-only.
 
+With `spec.tls`, the container behind the Service mounts the listener certificate at
+`/etc/c5c3/listener-tls` (`defaultMode: 0400`): `keystone`, or `federation-proxy` when
+federation is active. The sidecar then ends TLS, and uWSGI keeps its HTTP socket on the
+loopback interface.
+
 **Pod-level Security:**
 
 | Field | Value |
@@ -2645,7 +2656,7 @@ When the Deployment has rolled out, `status.endpoint` is set via the
 
 | `spec.gateway` | Resulting `status.endpoint` |
 | --- | --- |
-| nil | `http://{name}.{namespace}.svc.cluster.local:5000/v3` |
+| nil | `http://{name}.{namespace}.svc.cluster.local:5000/v3`, with `https` once the API refuses HTTP |
 | set, `spec.bootstrap.publicEndpoint` set | The configured public endpoint |
 | set, `spec.bootstrap.publicEndpoint` empty (hostname `api.example.com`) | `https://api.example.com/v3` |
 
@@ -2943,7 +2954,8 @@ condition with a short requeue rather than a permanent error.
 from `reconcileDeployment`. When `spec.gateway` is set, the helper returns
 `spec.bootstrap.publicEndpoint` when non-empty, or `https://{hostname}/v3`
 otherwise. Without a Gateway, it returns the cluster-local
-`http://{name}.{namespace}.svc.cluster.local:5000/v3`. The gateway path
+`http://{name}.{namespace}.svc.cluster.local:5000/v3`, with `https` once the API refuses
+HTTP. The gateway path
 prefix from `spec.gateway.path` is used for HTTPRoute routing only; it is not
 appended to `status.endpoint`. The `https` scheme is emitted unconditionally
 when a gateway hostname is configured — gateways are the public-ingress hop
@@ -2982,7 +2994,7 @@ condition and requeue at a fixed interval.
 
 ```go
 func (r *KeystoneReconciler) reconcileHealthCheck(ctx context.Context,
-    keystone *keystonev1alpha1.Keystone) (ctrl.Result, error)
+    keystone *keystonev1alpha1.Keystone, listener listenertls.Rendering) (ctrl.Result, error)
 ```
 
 **Purpose:** Perform an HTTP GET to the Keystone cluster-local `/v3` Service URL
@@ -2991,7 +3003,8 @@ This catches cases where pods pass their readiness probe but the API is not
 functionally healthy.
 
 **Endpoint:** A non-empty `keystone.Status.Endpoint` is required before probing,
-but the GET uses `internalAPIURL()` (`http://{name}.{namespace}.svc.cluster.local:5000/v3`)
+but the GET uses `internalAPIURL()` (`http://{name}.{namespace}.svc.cluster.local:5000/v3`,
+with `https` as soon as the API serves it)
 even when `status.endpoint` advertises an external Gateway URL. If the status
 endpoint is empty, the health check sets `KeystoneAPIReady=False` with reason
 `EndpointNotReady` and requeues.
@@ -3019,6 +3032,9 @@ cluster is registered with. Conditions are unaffected: the message names the
 Service URL whether the request left from here or from there. The registered
 kubeconfig needs `get` on `services/proxy` in the workload namespace; without it
 the probe reports `APIUnhealthy` carrying the API server's forbidden message.
+Once the API serves HTTPS the probe goes through a port-forward to one of its pods, because
+the service proxy does not verify the certificate of a pod. The kubeconfig then needs `get`
+on `services`, `list` on `endpointslices` and `create` on `pods/portforward`.
 
 **HTTPDoer Interface:**
 
@@ -3031,10 +3047,11 @@ type HTTPDoer interface {
 The `HTTPDoer` interface abstracts `*http.Client` so that tests can inject mock
 HTTP servers via `httptest.NewServer`. `commonreconcile.HealthProbeDoer`, which
 all service operators share, returns the injected `HTTPClient` field if it is
-non-nil, and the client of the target API server for a placed Keystone. Any
+non-nil, and the client of the target API server for a placed Keystone that serves
+HTTP. Any
 other Keystone is probed with a client whose only roots are the bundle
-`spec.trustBundleSecretRef` names, or with `http.DefaultClient` when it names
-none. A bundle that is gone when the check runs sets `KeystoneAPIReady=False`
+`spec.trustBundleSecretRef` names. Without a bundle the client trusts the public roots,
+and `ca.crt` of the listener certificate when the API serves HTTPS. A bundle that is gone when the check runs sets `KeystoneAPIReady=False`
 with the reason `WaitingForTrustBundle`, requeues after 15 s and sends no
 request.
 
@@ -3222,11 +3239,12 @@ recommender's status writes do not wake the Keystone CR.
 
 ```go
 func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children client.Client,
-   keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) (ctrl.Result, error)
+   keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string,
+   listener listenertls.Rendering) (ctrl.Result, error)
 ```
 
 **Purpose:** Run the Keystone bootstrap Job that creates the initial admin user,
-project, roles, and service catalog entries.
+project, roles, and service catalog entries, and keep the URLs of the identity endpoints.
 
 **Adopted Keystone:** an adopted Keystone never runs the bootstrap Job.
 
@@ -3285,9 +3303,8 @@ the finished Job and runs it again.
 | Argument | Value Source |
 | --- | --- |
 | `OS_BOOTSTRAP_PASSWORD` (environment, no flag) | The script exports `BOOTSTRAP_PASSWORD` (the `password` key of the `spec.bootstrap.adminPasswordSecretRef` Secret) under this name, which keystone-manage bootstrap reads in place of the `--bootstrap-password` flag, so the password stays out of the process's command line |
-| `--bootstrap-admin-url` | `http://keystone.{namespace}.svc.cluster.local:5000/v3` |
-| `--bootstrap-internal-url` | `http://keystone.{namespace}.svc.cluster.local:5000/v3` |
-| `--bootstrap-public-url` | `spec.bootstrap.publicEndpoint` when set; otherwise `http://keystone.{namespace}.svc.cluster.local:5000/v3` |
+| `--bootstrap-admin-url`, `--bootstrap-internal-url` | `spec.bootstrap.internalEndpoint` when set; otherwise `http://{name}.{namespace}.svc.cluster.local:5000/v3`, with `https` when the API serves it |
+| `--bootstrap-public-url` | `spec.bootstrap.publicEndpoint` when set; otherwise the internal URL |
 | `--bootstrap-region-id` | `spec.bootstrap.region` |
 
 The Job mounts the config ConfigMap and Fernet keys. It also mounts the DB-TLS
@@ -3321,6 +3338,28 @@ precondition failure: the reconciler sets `BootstrapReady=False` with reason
 `AdminSecretInvalid`, emits a `Warning` event, and returns the error (requeue
 with backoff) rather than building a Job with empty credentials.
 
+#### The identity rows
+
+`keystone-manage bootstrap` creates the `admin`, `internal` and `public` endpoint of the
+identity service. A second run of the Job cannot change their URLs, because after a
+release upgrade the command fails on the admin user that exists. Once the Job is complete,
+`reconcileBootstrapEndpoints` (`bootstrap_endpoints.go`) therefore compares the
+URLs the spec asks for with `status.bootstrapEndpoints`. A Keystone without that record is
+compared with the URLs in the environment of its bootstrap Job.
+
+Only a difference leads to requests. The operator signs in as the admin user, finds the
+first service of type `identity`, as `keystone-manage bootstrap` does, and lists its
+endpoints in `spec.bootstrap.region`. An endpoint that carries the recorded URL gets the
+new one through `PATCH /v3/endpoints/{id}` and keeps its ID. One with another URL stays,
+and the event `EndpointKept` names it. After that the operator records the new URLs.
+Requests to a Keystone on a target cluster go through a port-forward, because the role of
+the operator there allows no `PATCH` through the service proxy.
+
+A failed request sets `BootstrapReady` to `False` with reason `EndpointUpdateFailed`, and
+the operator tries again after 60 seconds. The K-ORC `Endpoint` of a ControlPlane owns the
+same `public` row, so a ControlPlane derives both URLs from one phase
+([reconcileAPITLS](../c5c3/controlplane-reconciler.md#reconcileapitls)).
+
 **Pod-template annotation:** `cobaltcore.c5c3.io/admin-password-hash` is written to the
 Job's `Spec.Template.ObjectMeta.Annotations` (the pod template), not the Job's own
 metadata. See the [Labels and Annotations](#labels-and-annotations) table for the
@@ -3334,6 +3373,7 @@ cross-reconciler contract; the backing const is the unexported
 | `False` | `AdminSecretInvalid` | "Admin password Secret {ns}/{name} is missing, unreadable, or has an empty \"password\" value" | — (error returned) |
 | `False` | `BootstrapFailed` | "Keystone bootstrap job failed: {error}" | — (error returned) |
 | `False` | `BootstrapInProgress` | "Keystone bootstrap job is running" | 60s |
+| `False` | `EndpointUpdateFailed` | "Updating the identity endpoints in the catalog failed: {error}" | 60s |
 | `True` | `BootstrapComplete` | "Keystone bootstrap completed successfully" | — |
 | `True` | `BootstrapSkipped` | "An adopted Keystone keeps the catalog and the admin user of the existing Keystone; no bootstrap Job runs" (adopted, `Paused`) | — |
 | `False` | `AdminPasswordJobFailed` | "Admin password job {name}-admin-password failed: {error}" (adopted, `Released`; Warning event of the same reason) | — (error returned) |
@@ -3741,7 +3781,11 @@ condition:
   `reconcileDeployment`, and the ingress-port/IdP-egress rules in
   `reconcileNetworkPolicy`. A missing `spec.federation.proxyImage` parks
   every OIDC backend pending with a `FederationProxyImageMissing` Warning
-  (no hidden image default).
+  (no hidden image default). With `spec.tls`, `proxy.conf` ends in a TLS virtual host,
+  and `reconcileDeployment` starts Apache with `-DACCEPT_CLEAR_TEXT` while the listener
+  takes both protocols. The redirect URI and the SAML entity ID start with
+  `status.endpoint`. For a Keystone without a gateway they change to `https` when the API
+  begins to refuse HTTP, so the identity provider has to know the `https` form before.
 - **SAML** backends render into the same content-hashed `<name>-federation`
    Secret, with the IdP metadata, SP keypair, and deterministic SP metadata
    mounted into the `mod_auth_mellon` sidecar. The SP keypair comes from the
@@ -3824,7 +3868,8 @@ gate on `KeystoneAPIReady=True` (`WaitingForKeystoneAPI`), read the bootstrap
 admin password and the trust bundle `spec.trustBundleSecretRef` of the Keystone
 names (`WaitingForTrustBundle`), and drive the domain through the minimal
 identity client (`operators/keystone/internal/identity` — stdlib-only domain
-CRUD, authenticated per call with the bootstrap admin against `internalAPIURL`):
+CRUD, authenticated per call with the bootstrap admin against `internalAPIURL`, whose
+scheme follows `status.tls` of the Keystone):
 `Manage` creates the domain and reconciles description/enabled drift on its
 own domain (recorded `status.domainID`), never seizing a same-named foreign
 domain (`DomainAlreadyExists`); `Adopt` resolves by name and never mutates.
@@ -3876,8 +3921,10 @@ applies (Manage+Delete disables the domain before deleting it; Retain and
 Adopt leave it untouched — declarative groups follow the domain), then the
 finalizer releases. Teardowns whose Keystone or admin credential is gone fail
 open with a `DomainDeleteFailed` / `FederationTeardownFailed` Warning instead of
-holding the CR hostage. A missing trust bundle stops neither teardown: the
-Keystone API is plain HTTP inside the cluster, so the calls run without it.
+holding the CR hostage. Without a trust bundle, both teardowns still run against
+a Keystone that serves plain HTTP. A Keystone that reports `status.tls` is not
+called without its CA: the controller emits `DomainDeleteFailed` or
+`FederationTeardownFailed` and releases the finalizer.
 
 The controller is deliberately **not** wrapped by `instrumenter.Instrument` —
 those metrics and the `subReconcilerConditionTypes` map are
@@ -3891,6 +3938,7 @@ keystone-pipeline-scoped (the guard tests require map values to be members of
 | Sub-Reconciler | Transient State | RequeueAfter | Permanent Failure |
 | --- | --- | --- | --- |
 | `reconcileSecrets` | ESO not synced, trust bundle missing | 15s | API error → exponential backoff |
+| `reconcileListenerTLS` | Certificate not issued, rollout running, policy not accepted by the Gateway | 15s, 10s, 30s | Failed API read or write → exponential backoff |
 | `reconcileDatabaseTLS` | MariaDB, CA bundle or client Certificate missing, or MariaDB without TLS | 15s | Missing CA name on a `host` database, failed API read, or failed Certificate write → exponential backoff |
 | `reconcileDBConnectionSecret` | Database credentials not synced | 15s | API error → exponential backoff |
 | `reconcileIdentityBackends` | None: waiting states never requeue | — | List, render or create failure → exponential backoff |
@@ -3950,6 +3998,9 @@ For a Keystone CR named `{name}` the operator manages:
 | Secret | `{name}-oidc-crypto-passphrase` | Created with the first OIDC backend and kept afterwards |
 | Secret | `{name}-saml-sp` | Created with a SAML backend that names no certificate Secret of its own, and kept afterwards |
 | Secret | `{name}-saml-sp-metadata` | Only while a SAML backend is projected |
+| Certificate | `{name}-listener-tls` | Only with `spec.tls`, until the API serves HTTP alone again. cert-manager writes the Secret of the same name |
+| BackendTLSPolicy | `{name}` | Only with `spec.gateway` and `spec.tls.clearText: Refuse`, on a cluster that serves the kind |
+| ConfigMap | `{name}-gateway-ca-{hash}` | Beside the BackendTLSPolicy. Immutable; the current one and the one before it are kept |
 | Certificate | `{name}-db-client` | Only while the MariaDB of `spec.database.clusterRef` names a client issuer and `spec.database.tls` neither disables TLS nor names another client certificate. cert-manager writes the Secret of the same name |
 | Database | `{name}` | Only with `spec.database.clusterRef`; additionally cleaned up by the finalizer |
 | User | `{name}` | Only with `spec.database.clusterRef` and a credentials mode other than `Dynamic`; additionally cleaned up by the finalizer |
@@ -3988,7 +4039,7 @@ With `spec.errorTracking` set, every container that runs `spec.image` also reads
 | Workload | Mounts | Reads through env | Writes through the API |
 | --- | --- | --- | --- |
 | Deployment `{name}`, container `keystone` | The config ConfigMap, `{name}-fernet-keys`, `{name}-credential-keys`; the domains Secret and the database TLS Secrets when they exist | The database URL | Nothing |
-| Deployment `{name}`, sidecar `federation-proxy` | `{name}-federation-{hash}` | Nothing | Nothing |
+| Deployment `{name}`, sidecar `federation-proxy` | `{name}-federation-{hash}`, and with `spec.tls` the listener certificate, which the container `keystone` mounts without the sidecar | Nothing | Nothing |
 | Jobs `-db-sync`, `-schema-check`, `-db-expand`, `-db-migrate`, `-db-contract` | The config ConfigMap; the domains Secret and the database TLS Secrets when they exist | The database URL | Nothing |
 | Job `-bootstrap` | The config ConfigMap, `{name}-fernet-keys`; the domains Secret and the database TLS Secrets when they exist | The database URL, and `BOOTSTRAP_PASSWORD` from the admin password Secret | Nothing |
 | Job `-policy-validation` | The config ConfigMap; the domains Secret when it exists | No Secret without `spec.errorTracking` | Nothing |
@@ -4309,6 +4360,7 @@ responsible for driving:
 | `NetworkPolicy` | `NetworkPolicyReady` |
 | `Database` | `DatabaseReady` |
 | `DatabaseTLS` | `DatabaseTLSReady` |
+| `ListenerTLS` | `ListenerTLSReady` |
 | `PolicyValidation` | `PolicyValidReady` |
 | `Deployment` | `DeploymentReady` |
 | `HTTPRoute` | `HTTPRouteReady` |

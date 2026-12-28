@@ -230,7 +230,7 @@ conditions, and nothing is created for it.
 | Name | `<metadata.name>-credentials`, also reported in `status.secretName` |
 | Namespace | the order's own |
 | Cluster | the order's own |
-| Data keys | `clouds.yaml` and `password`, also reported in `status.secretKeys` |
+| Data keys | `clouds.yaml`, `password` and, for the in-cluster URL, `ca.crt`, also reported in `status.secretKeys` |
 | Ownership | a controller owner reference to the order; the garbage collector reaps the Secret with it |
 | Labels | `c5c3.io/keystoneuser-name` and `c5c3.io/keystoneuser-namespace` |
 | Backing path | `openstack/keystone/<controlplane namespace>/<name>-<hash>-user/service-accounts/credentials` in OpenBao |
@@ -238,15 +238,21 @@ conditions, and nothing is created for it.
 `clouds.yaml` names the auth URL, the user name, the password and the user's
 domain, and no project: the user has no project and no role, so authenticating
 with it yields an unscoped token. `password` carries the password on its own,
-for consumers that build their own configuration. The document carries no CA
-bundle; a consumer on another cluster than Keystone verifies the public
+for consumers that build their own configuration.
+
+`ca.crt` holds the CA certificates of the ControlPlane, the content of its Secret
+`{controlplane}-trust-bundle`. Mount the key and name the file in `OS_CACERT`, for
+example. `clouds.yaml` has no `cacert`, because its reader decides where the file is. The
+key is there whenever the document names the in-cluster URL, except in the phase
+`Disabled` of [`spec.apiTLS`](./controlplane-crd.md#apitlsspec), and a changed bundle
+rewrites it. A document with a public URL comes without it: the consumer verifies that
 endpoint against its own trust store.
 
 The auth URL is resolved for the cluster the order lives on:
 
 | Order on | Keystone | `auth_url` |
 | --- | --- | --- |
-| the cluster Keystone runs on | Managed | the in-cluster Service URL, `http://<cp>-keystone.<keystone namespace>.svc:5000/v3` |
+| the cluster Keystone runs on | Managed | the in-cluster Service URL, `https://<cp>-keystone.<keystone namespace>.svc:5000/v3`. It starts with `http` until the ControlPlane reaches the phase `WaitingForClients` of its [move to HTTPS](./controlplane-reconciler.md#reconcileapitls) |
 | any other cluster | Managed | `spec.services.keystone.publicEndpoint`, or `https://<gateway hostname>/v3` |
 | any cluster | External | `spec.services.keystone.external.authURL` |
 
@@ -261,8 +267,8 @@ written only once ESO reports a push of the current document. The PushSecret's
 `Ready` condition alone is not taken for that: after a rotation it still reads
 `True` from the push of the old password.
 
-The operator applies the Secret with Server-Side Apply and owns its two keys.
-An edited `password` or `clouds.yaml` is rewritten, and a deleted Secret is
+The operator applies the Secret with Server-Side Apply and owns its keys.
+An edited `password`, `clouds.yaml` or `ca.crt` is rewritten, and a deleted Secret is
 written again, both on the event the edit raises. A key somebody else adds
 stays. A [frozen](#consent) order repairs nothing.
 
@@ -302,6 +308,7 @@ namespace, so its protection at rest is the cluster's encryption configuration.
 | `DeliveryReady` | True | `Delivered` | The Secret beside the order carries the current password. |
 | `DeliveryReady` | False | `WaitingForServiceAccounts` | The user is not provisioned yet, the password of the current generation is not available, or the delivered Secret does not carry it yet. |
 | `DeliveryReady` | False | `KeystoneNotPublished` | The order lives on a cluster that cannot reach the in-cluster Keystone Service and the ControlPlane publishes no public endpoint. |
+| `DeliveryReady` | False | `WaitingForCABundle` | The Secret `{controlplane}-trust-bundle` does not exist yet, so the operator cannot deliver `ca.crt`. |
 | `DeliveryReady` | False | `BackupNotSynced` | ESO has not pushed the current password to OpenBao yet. |
 | `DeliveryReady` | False | `DeliveryRefused` | A Secret of the delivered name exists that the order does not own. |
 | `DeliveryReady` | False | `DeliveryError` | A Kubernetes-level failure writing or reading a delivery object, with the error text. |

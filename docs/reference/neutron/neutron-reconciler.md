@@ -6,7 +6,7 @@ quadrant: operator
 # Neutron Reconciler Architecture
 
 The neutron-operator runs two controllers over the shared table-driven pipeline
-(`internal/common/reconcile`): `NeutronReconciler` with seventeen sub-reconcilers
+(`internal/common/reconcile`): `NeutronReconciler` with eighteen sub-reconcilers
 and `NeutronMetadataAgentReconciler` with five. In both, the first step to return
 a non-zero result or an error short-circuits the chain. Pipeline exits,
 target-cluster failures that set conditions, and deletion passes that leave the
@@ -55,7 +55,7 @@ sync CronJob, and the two pipeline vectors carry no CR name.
 
 ### Neutron
 
-![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, TransportURLSecret, OVNEndpoints, NetworkPolicy, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step has one condition type; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests and the trust bundle, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, which NetworkPolicy reads, OVNEndpoints the resolved OVN endpoints, which NetworkPolicy, OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests and the trust bundle, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
+![The sub-reconciler pipeline of the Neutron operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, TransportURLSecret, OVNEndpoints, NetworkPolicy, OVNClientSecret, Config, OVNDBSync, Database, Deployment, Workers, BGPCleanup, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step has one condition type; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady, and OVNClientSecret through OVNEndpointsReady. Secrets hands on the service-user and Nova notifier digests and the trust bundle, DBConnectionSecret the DSN digest, TransportURLSecret its digest and the broker egress port, which NetworkPolicy reads, OVNEndpoints the resolved OVN endpoints, which NetworkPolicy, OVNClientSecret and Config read, OVNClientSecret the client digest, and Config the name of the ConfigMap. OVNDBSync and Database read the ConfigMap name, Deployment and Workers read it with the five digests and the trust bundle, BGPCleanup reads it with the OVN endpoints, and Deployment sets status.endpoint. Config sets status.bgpTopologyPresent, which BGPCleanup reads and clears. BGPCleanup never ends the pass: it hands its poll to the parallel group. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-neutron-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -65,6 +65,7 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the External Secrets store the CR selects, then the database and service-user credential Secrets and, while `spec.nova` is set, the Nova notifier Secret, and with [`spec.errorTracking`](#error-tracking) the DSN Secret, and digests the passwords the pods read from their environment; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the API serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
 | DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Materialises the pymysql DSN into the derived `{name}-db-connection` Secret and digests it. Reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Resolves the [TLS of the message bus](../cinder/cinder-crd.md#message-bus-tls) into `status.messagingTLS`, writes the `rabbit://` URL into `{name}-transport-url`, digests it, and returns the broker port the network policy opens. Reports through `SecretsReady` | `SecretsReady` |
@@ -78,7 +79,7 @@ describes that pattern in full.
 | Workers | Ensures the `{name}-periodic-workers` and `{name}-ovn-maintenance-worker` Deployments and waits until both have rolled out | `WorkersReady` |
 | BGPCleanup | [`reconcileBGPCleanup`](#reconcilebgpcleanup) removes the Northbound rows of the `ovn-bgp` plugin through the `{name}-bgp-cleanup` Job once `spec.bgp` is cleared and the three Deployments run the configuration without the plugin | `BGPReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's `Accepted` condition | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `NeutronAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local API root through the shared TTL probe cache. The URL is `https` as soon as the API serves it. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `NeutronAPIReady` |
 | HPA | Creates or removes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](#reconcilevpa) applies or removes the VerticalPodAutoscalers of the API and the two worker Deployments through the shared VPA flow | `VPAReady` |
 
@@ -172,10 +173,15 @@ aggregates thirteen, a `NeutronMetadataAgent` four.
 | `HPAReady` | `Neutron` | `HPAReady`, `HPANotRequired` | none (errors propagate) |
 | `VPAReady` | `Neutron` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `Neutron` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | none (errors propagate) |
+| `ListenerTLSReady`, not in `Ready` | `Neutron` | `ListenerTLSReady`, `NotRequired` | `CertificatePending`, `CertificateError`, `ListenerRollout`, `BackendTLSPolicyNotAccepted`, `GatewayAPINotInstalled` |
 | `ChassisReady` | `NeutronMetadataAgent` | `ChassisResolved` | `ChassisNotFound`, `ChassisReadError`, `ChassisOnAnotherCluster`, `ChassisNotReady`, `ChassisNotAttachedToFabric`, `CentralNotFound`, `CentralReadError`, `CentralNotExternallyReachable`, `CentralNotReady`, `TargetClusterUnavailable` |
 | `SecretsReady` | `NeutronMetadataAgent` | `SecretsAvailable` | `WaitingForNovaSharedSecret`, `WaitingForNovaMetadataCA`, `WaitingForMessagingCA`, `WaitingForErrorTrackingDSN`, `WaitingForTrustBundle`, `WaitingForMessagingCredentials`, `MessagingServesNoTLS`, `MessagingCANotAvailable`, `TransportURLRejected`, `ConfigError` |
 | `DaemonSetReady` | `NeutronMetadataAgent` | `DaemonSetReady` | `DaemonSetProgressing`, `DaemonSetError` |
 | `VPAReady` | `NeutronMetadataAgent` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
+
+`ListenerTLSReady` stays out of `Ready`, because a listener that waits for its
+certificate or its Gateway still serves its clients.
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) explains the reasons.
 
 `TargetClusterUnavailable` is set before any sub-reconciler runs, when
 `spec.targetClusterRef` names a cluster that is not registered or no longer
@@ -199,6 +205,7 @@ same metrics prefix (`instrumentation.go`):
 ```go
 var subReconcilerConditionTypes = map[string]string{
 	"Secrets":            "SecretsReady",
+	"ListenerTLS":        "ListenerTLSReady",
 	"DatabaseTLS":        "DatabaseTLSReady",
 	"DBConnectionSecret": "SecretsReady",
 	"TransportURLSecret": "SecretsReady",
@@ -222,7 +229,7 @@ var subReconcilerConditionTypes = map[string]string{
 }
 ```
 
-Twenty keys cover twenty-two sub-reconcilers. `Secrets` and `Config` appear once,
+Twenty-one keys cover twenty-three sub-reconcilers. `Secrets` and `Config` appear once,
 because both pipelines run a step of that name and both drive `SecretsReady`.
 Four steps share `SecretsReady` and two share `OVNEndpointsReady`: all of them
 produce artefacts the same downstream graph mounts, so collapsing them under one
@@ -296,6 +303,21 @@ controller falls back on its own rate limiter. One class is recorded first and
 then returned: a namespace the target cluster's cache refuses, which every pass
 fails on identically until the registration or the CR moves, and which would
 otherwise live only in the operator's log.
+
+### reconcileListenerTLS
+
+**File:** `operators/neutron/internal/controller/reconcile_listenertls.go`
+
+**Purpose:** Decide which protocols the API on port 9696 serves, through the shared
+`listenertls.Reconcile`. The step compares `spec.tls` with the live Deployment,
+requests the Certificate `{name}-listener-tls`, applies the BackendTLSPolicy of
+`spec.gateway`, and writes what every pod serves to `status.tls`. The Deployment step
+renders the result, and the health check picks the scheme of its URL from it.
+
+**Condition Contract:** `ListenerTLSReady` with the reasons of the
+[shared table](../keystone/keystone-crd.md#listenertlsready). A new Deployment waits
+for its certificate, so the step ends the pass then and requeues after
+`RequeueSecretPolling`. No other wait ends the pass.
 
 ### reconcileDatabaseTLS
 
@@ -1175,6 +1197,11 @@ client per CR and replaces it when the bundle changes. The pass that releases
 the finalizer drops it. A bundle that is gone when the health check runs sets
 `NeutronAPIReady=False` with the same reason.
 
+With `spec.tls` and no bundle, the client of the health check trusts the public roots and
+`ca.crt` of the listener certificate. A Neutron on a target cluster is probed through the API
+server while it serves HTTP, and through a port-forward to one of its pods once it serves
+HTTPS.
+
 A `NeutronMetadataAgent` reads its bundle from its own field or from the Secret
 the ControlPlane delivers; see [reconcileAgentSecrets](#reconcileagentsecrets).
 
@@ -1204,9 +1231,10 @@ A `NeutronMetadataAgent` has a block of its own; see
 
 | Constant | Value | Used by |
 | --- | --- | --- |
-| `RequeueSecretPolling` (`internal/common/reconcile/intervals.go`) | 15s | The secret-store and credential gates on both kinds, every wait of the DatabaseTLS step, the derived DSN and transport-URL waits, every polling arm of the two OVN steps and of the chassis step, and the target-cluster hold on both controllers |
-| `RequeueDeploymentPolling` (`internal/common/reconcile/intervals.go`) | 10s | Deployment and DaemonSet readiness polling: the API Deployment, the two workers, the metadata-agent DaemonSet, the wait for a Gateway to accept the route, and the BGP cleanup's wait for the plugin-free rollout and for its Job |
+| `RequeueSecretPolling` (`internal/common/reconcile/intervals.go`) | 15s | The secret-store and credential gates on both kinds, every wait of the DatabaseTLS step, the wait of ListenerTLS for a certificate, the derived DSN and transport-URL waits, every polling arm of the two OVN steps and of the chassis step, and the target-cluster hold on both controllers |
+| `RequeueDeploymentPolling` (`internal/common/reconcile/intervals.go`) | 10s | Deployment and DaemonSet readiness polling: the API Deployment, the two workers, the metadata-agent DaemonSet, the wait for a Gateway to accept the route, a rollout ListenerTLS waits for, and the BGP cleanup's wait for the plugin-free rollout and for its Job |
 | `RequeueHealthCheck` (`internal/common/healthcheck/healthcheck.go`) | 10s | Every not-ready outcome of the API probe. The probe itself is bounded by a 10s timeout, and a success is reused for 30s from the shared cache; a converged pass requeues when that cache entry expires |
+| `policyPolling` (`internal/common/listenertls/reconcile.go`) | 30s | The wait of ListenerTLS for the Gateway to apply its policy |
 | `RequeueDatabaseWait` (`requeue_intervals.go`) | 30s | The MariaDB cluster and CR gates, the `WaitingForConfig` gate, the db-sync Job wait, the tag-side image check, and the finalizer hold on the pass that issued a MariaDB Delete |
 | `RequeueUpgradeWait` (`requeue_intervals.go`) | 30s | The expand, migrate and contract Job waits |
 | `TLSRecheckInterval` (`internal/common/messaging/tls.go`) | 5m | Both kinds: reading the `RabbitmqCluster` of a managed bus again. It does not end the pass, and a shorter interval of another step wins |
@@ -1244,8 +1272,9 @@ joins the owned set only when the Gateway API kind is present on the management
 cluster, probed at setup through the RESTMapper. The local VPA `Owns` watch is
 added only when the management-cluster RESTMapper serves that kind, and it
 filters on spec-generation changes; recommender status updates do not wake the
-CR. The client `Certificate` of the database connection joins the owned set when
-the RESTMapper serves the cert-manager kind. A probe the API server does not
+CR. The `Certificate`s of the database client and the listener join the owned set
+when the RESTMapper serves the cert-manager kind, and the `BackendTLSPolicy` when it
+serves that one. A probe the API server does not
 answer (anything but a no-match) fails the operator's start after three
 attempts, so the operator never starts without the watch for a kind its cluster
 serves at that moment. Beyond the owned set it watches:

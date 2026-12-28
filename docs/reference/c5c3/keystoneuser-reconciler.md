@@ -197,9 +197,13 @@ ControlPlane a wait is replaced by the classified K-ORC failure.
    elsewhere; External mode uses
    `spec.services.keystone.external.authURL` on any cluster. Without a
    resolvable URL the step reports `KeystoneNotPublished` and writes nothing.
+   The scheme of the in-cluster endpoint follows `status.apiTLS.phase` of the
+   ControlPlane. With that endpoint the step also reads the trust bundle of the
+   ControlPlane, except in the phase `Disabled`, and reports `WaitingForCABundle` while
+   it does not exist.
 2. The password of the current generation is read from `<prefix>password-v<N>`.
 3. The source Secret `<prefix>source` gets the `clouds.yaml` without project
-   keys, the password and the individual auth fields.
+   keys, the password, the individual auth fields and the bundle as `ca.crt`.
 4. The PushSecret `<prefix>backup` pushes it to
    `openstack/keystone/<controlplane namespace>/<prefix without the trailing dash>/service-accounts/credentials`
    through the namespace's own store, with `deletionPolicy: Delete`. A changed
@@ -221,7 +225,7 @@ ControlPlane a wait is replaced by the classified K-ORC failure.
    reads `Delivered`.
 
 The apply in step 5 is the repair. Server-Side Apply with forced ownership
-gives the operator's field manager the two keys it applies, so an edited key is
+gives the operator's field manager the keys it applies, so an edited key is
 rewritten on the event the edit raises, a deleted Secret is applied again, and
 a key another field manager adds stays.
 

@@ -41,9 +41,10 @@ plain API-server shape.
 | `errorTracking` | [`*ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | Sends the errors of every container of this Placement to a Sentry-compatible backend. Unset, nothing is sent, and the defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.placement.errorTracking`. See [Error tracking](#error-tracking) |
 | `secretStoreRef` | `*SecretStoreRefSpec` | no | Selects the External Secrets store the operator resolves `SecretsReady` against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used. A namespaced store is resolved in the Placement's own namespace. Normally projected from the owning [ControlPlane](../c5c3/controlplane-crd.md) |
 | `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The API pods and every Job mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
+| `tls` | [`*ListenerTLSSpec`](../keystone/keystone-crd.md#listenertlsspec) | no | HTTPS on port 8778, with a certificate that cert-manager issues. Unset, the API serves HTTP. A ControlPlane sets the block and moves it through the phases of [`spec.apiTLS`](../c5c3/controlplane-crd.md#apitlsspec). See [Listener TLS](#listener-tls) |
 | `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster where the operator creates all Placement child resources, including the Deployment, Service, and database CRs. The CR itself does not move, and neither do its status, its finalizers, or the webhooks that admit it. When omitted the children are created on the local cluster the operator runs on, so an existing CR keeps its behavior without an edit. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands the children already created on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
 | `policyOverrides` | `*PolicySpec` | no | Custom oslo.policy rules. A CEL rule requires at least one of `rules` or `configMapRef`; when set, the operator renders a `policy.yaml` into the config ConfigMap and wires `[oslo_policy] policy_file` at it. Inline `rules` win over `configMapRef` entries of the same name |
-| `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for configuration not covered by explicit fields, the escape hatch for options with no dedicated knob. The render-time merge is `operator defaults < extraConfig`, so user values win. Overrides of operator-owned keys are honored but surfaced through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, with three exceptions the validating webhook refuses outright (see [Defaulting and validation](#defaulting-and-validation)). Option names are checked at admission against a per-release option catalog embedded in the operator, selected by `spec.openStackRelease`; a release with no embedded catalog skips the check with an admission warning. When a catalog is embedded, Placement exempts no section whole, so an unknown section or option is rejected with the section and key named. A deprecated-but-accepted option is admitted with a warning naming its replacement. Values are checked for one thing: a newline or carriage return in a section name, key, or value is rejected, because the rendered INI writes each verbatim and a newline would inject config lines past the ownership and catalog gates. Every rule here is webhook-only with no CEL backstop |
+| `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for configuration not covered by explicit fields, the escape hatch for options with no dedicated knob. The render-time merge is `operator defaults < extraConfig`, so user values win. Overrides of operator-owned keys are honored but surfaced through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, with four exceptions the validating webhook refuses outright (see [Defaulting and validation](#defaulting-and-validation)). Option names are checked at admission against a per-release option catalog embedded in the operator, selected by `spec.openStackRelease`; a release with no embedded catalog skips the check with an admission warning. When a catalog is embedded, Placement exempts no section whole, so an unknown section or option is rejected with the section and key named. A deprecated-but-accepted option is admitted with a warning naming its replacement. Values are checked for one thing: a newline or carriage return in a section name, key, or value is rejected, because the rendered INI writes each verbatim and a newline would inject config lines past the ownership and catalog gates. Every rule here is webhook-only with no CEL backstop |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Placement. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. It is the only pause switch a Placement has, since the CR runs no CronJob. `kubectl get placements` shows the value in the Suspended column. See [Suspension](./placement-reconciler.md#suspension). |
 
 ### ServiceUserSpec
@@ -155,13 +156,18 @@ them.
 guards are webhook-only: an empty section name or option key, a newline or
 carriage return in any section name, key, or value, and an override of a
 `Rejected` owned key. The rejection list is driven by the `Rejected` flag in
-`operators/placement/api/v1alpha1/config_ownership.go` and holds three entries:
+`operators/placement/api/v1alpha1/config_ownership.go` and holds four entries:
 
 | Key | Owned by | Why the override is refused |
 | --- | --- | --- |
 | `[api] auth_strategy` | operator-computed | `extraConfig` has the last word in the merge, so `noauth2` would put the API on the no-auth middleware: every request unauthenticated, with project and role taken from the `x-auth-token` header, and reachable from outside the cluster while `spec.gateway` is set |
 | `[DEFAULT] auth_strategy` | operator-computed | Placement's deprecated alias for the same option, still honored by oslo.config. Both guards key on the `(section, key)` pair, so registering the `[api]` entry alone would leave this spelling open. The operator never renders it |
 | `[keystone_authtoken] password` | `spec.serviceUser.secretRef` | The middleware reads the password from `OS_KEYSTONE_AUTHTOKEN__PASSWORD`, so a file value is inert at runtime and only leaks the service password into a namespace-readable ConfigMap |
+| `[keystone_authtoken] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the Keystone certificate, so any server on the way can answer a token validation |
+
+An update that carries such a key over from the stored object with the same value is
+admitted with a warning, so a CR from before the operator refused the key stays
+updatable. A new or changed value is refused.
 
 Every other owned key is honored and reported. The full registry covers
 `[DEFAULT]` (`use_stderr`, `debug`, `default_log_levels`, `log_config_append`),
@@ -255,6 +261,17 @@ characters or holds a character other than letters, digits and
 defaulting webhook does not touch the block: an unset `dsnSecretRef.key` stays
 unset in the stored CR and means `dsn`.
 
+## Listener TLS
+
+`spec.tls` moves the API on port 8778 to HTTPS. With `clearText: Accept` it takes HTTP
+too, on the same port. [ListenerTLSSpec](../keystone/keystone-crd.md#listenertlsspec) describes the certificate,
+the steps from one protocol to the other and the policy for the Gateway, and
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) the condition that reports a wait.
+
+The certificate is valid for the names of the Service alone, so a client calls
+`https://{name}.{namespace}.svc:8778`. `status.endpoint` names HTTPS once the API refuses
+HTTP.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the Placement containers send their errors as
@@ -299,7 +316,8 @@ services in the same pass, so every Deployment of every service rolls once.
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./placement-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
 | `databaseTLS` | How the pods connect to the database, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
-| `endpoint` | The Placement API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
+| `endpoint` | The Placement API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the API refuses HTTP |
+| `tls` | What the running pods serve, as [`ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus): absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after a successful db-sync |
 | `installedImage` | The `spec.image` reference that migrated the schema `installedRelease` names. A digest carries no parseable release, so without this field a `spec.openStackRelease` bump that left `spec.image` untouched would run no migration and still promote `installedRelease`; the release gate compares against it to refuse that transition |
 | `targetRelease` | The `spec.openStackRelease` a release bump is converging to. Stamped when the gate accepts the bump, cleared once `installedRelease` equals the spec release; empty in steady state |
@@ -331,9 +349,12 @@ The content-addressed and derived resources are the exceptions:
 | --- | --- | --- |
 | Config ConfigMap | `{name}-config-<hash>` | Immutable, content-hashed `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable); 3 historical retained |
 | DB-connection Secret | `{name}-db-connection` | Derived pymysql DSN, stable name |
+| Listener Certificate and Secret | `{name}-listener-tls` | Only with `spec.tls`, until the API serves HTTP alone again. cert-manager writes the key pair into the Secret |
+| BackendTLSPolicy | `{name}` | Only with `spec.gateway` and `spec.tls.clearText: Refuse` |
+| Gateway CA ConfigMap | `{name}-gateway-ca-<hash>` | The CA certificates the BackendTLSPolicy names. Immutable; the current one and the one before it are kept |
 | DB-sync Job | `{name}-db-sync` | `placement-manage db sync`, `db online_data_migrations`, and `placement-status upgrade check` |
 
-Three rows is the whole list. There is no backends Secret, because placement
+The list is complete. There is no backends Secret, because placement
 attaches no stores, and no purge CronJob, because `placement-manage` has no
 purge command and the schema keeps no soft-deleted rows to reclaim.
 

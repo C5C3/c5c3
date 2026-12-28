@@ -177,6 +177,23 @@ permitted` once and keep 1024. In every case the container has to run without
 an OOM kill
 ([open-files limit](../keystone/keystone-crd.md#open-files-limit)).
 
+<a id="uwsgi-tls"></a>
+
+**TLS in uWSGI:** `nix/lib/python-env.nix` builds uWSGI against the OpenSSL that Python
+links. The build sets `UWSGI_PROFILE_OVERRIDE=ssl=true`, so a missing OpenSSL header
+fails the build; without that setting, uWSGI leaves `--https` out. The same images carry
+`nix/lib/patches/uwsgi-2.0.31-https-accept-clear-text.patch`, which adds the option
+`--https-accept-clear-text`. An HTTPS socket of uWSGI closes a connection that starts with
+a clear-text request. With the option, the HTTP router reads the first byte of each
+connection and serves TLS and clear text on one port, which an operator uses while
+[`spec.tls.clearText`](../keystone/keystone-crd.md#listenertlsspec) is `Accept`. The
+application sees the scheme `https` for a TLS request alone. `assert_uwsgi_tls` in
+`tests/lib/uwsgi.sh`, which the verify scripts of the same eight images call, starts one
+server with the option and one without. It checks TLS 1.2 and 1.3 with a verified
+certificate, the refusal of TLS 1.0 and 1.1 and of clear text, a request in flight at
+SIGTERM on each, and that the image holds one OpenSSL. Upstream status: not reported;
+#2074 tracks the patch.
+
 **Interpreter patch:** every Python image runs a CPython 3.12.16 with
 `nix/lib/patches/cpython-3.12-clear-openssl-error-queue.patch`, which `flake.nix`
 applies. OpenSSL keeps one error queue for each thread. When a TLS connection fails
@@ -3835,12 +3852,22 @@ an OIDC or SAML `KeystoneIdentityBackend` is attached.
 The image is the FHS façade of `nix/lib/fhs-layout.nix` without a Python
 environment, plus `coreutils`. `/usr/sbin/apache2` is nixpkgs' `httpd`, the
 command the operator runs, and `/etc/keystone-federation-proxy/httpd-base.conf`
-loads the modules by their store paths, `mod_unixd` and `mod_log_config`
+loads the modules by their store paths, `mod_unixd`, `mod_log_config` and `mod_ssl`
 included. `/etc/keystone-federation-proxy/` with its `conf.d/` and `metadata/`
 mount points, `/var/www/html` and `/tmp` (mode 1777) are real directories. The
 image runs as UID 42424 and sets no `Cmd` and no `Entrypoint`; the operator
 renders the `apache2 -DFOREGROUND` command, and the scaffold listens on port
 5050.
+
+**Source patch:** the image builds Apache with
+`images/keystone-federation-proxy/patches/httpd-2.4.72-accept-clear-text.patch`. The
+sidecar owns the port of the Keystone Service, and stock `mod_ssl` answers a clear-text
+request on a TLS port with 400. A server that runs with `-DACCEPT_CLEAR_TEXT` reads the
+first byte of each connection and serves both protocols on the port, as uWSGI does with
+[`--https-accept-clear-text`](#uwsgi-tls). The operator sets the define while
+`spec.tls.clearText` is `Accept`. `test_tls_virtual_host` in
+`tests/container-images/verify_keystone_federation_proxy.sh` starts the image with the
+define and without it. Upstream status: not reported; #2074 tracks the patch.
 
 The move from the Docker image changed three versions:
 

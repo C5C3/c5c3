@@ -273,10 +273,17 @@ lists the keys of `compute-pool.conf` the operator owns.
 | `os_vif_ovs` | `ovsdb_connection` | rejected | the `/run/openvswitch` host mount |
 | `vnc` | `server_proxyclient_address` | rejected | `OS_VNC__SERVER_PROXYCLIENT_ADDRESS` from `status.hostIP` |
 | `keystone_authtoken`, `service_user`, `placement`, `neutron`, `cinder` | `password` | rejected | `OS_<SECTION>__PASSWORD` from the compute contract |
+| `keystone_authtoken`, `service_user`, `keystone`, `placement`, `neutron`, `cinder`, `glance` | `insecure` | rejected | `spec.endpointCABundleSecretRef` |
+| `glance` | `api_insecure` | rejected | `spec.endpointCABundleSecretRef` |
+| `barbican` | `verify_ssl` | rejected | `spec.endpointCABundleSecretRef` |
 | `libvirt` | `virt_type`, `cpu_mode`, `cpu_models`, `images_type` | reported | `spec.libvirt.*` |
 | `keystone_authtoken`, `service_user`, `placement`, `neutron`, `glance`, `cinder` | `cafile` | reported | `spec.endpointCABundleSecretRef` |
 | `barbican` | `verify_ssl_path` | reported | `spec.endpointCABundleSecretRef` |
 | `oslo_messaging_rabbit` | `ssl`, `ssl_ca_file`, `ssl_enforce_hostname_verification` | reported and dropped | the compute contract |
+
+An update that carries a rejected key over from the stored pool with the same value is
+admitted with a warning, so a pool from before the operator rejected the key stays
+updatable. A new or changed value is refused.
 
 A reported key is honored and surfaced through the `ExtraConfigHealthy`
 condition and a Warning event. The CA options are reported, with the typed field

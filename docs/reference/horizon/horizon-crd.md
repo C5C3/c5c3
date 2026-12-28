@@ -26,12 +26,13 @@ chart ships a synced copy (`make sync-crds` / `make verify-crd-sync`).
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](../keystone/keystone-crd.md#poddisruptionbudgetspec) | no | Budget of the dashboard PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound |
 | `logging` | `*LoggingSpec` | no | Django `LOGGING` dictConfig derivation: root `level`, `format`, `debug`, `perLoggerLevels`. Defaulted to `text`/`INFO`/`debug: false`. One stderr handler carries one formatter: `text` prints oslo.log's line format, `<date> <time>.<ms> <pid> <LEVEL> <logger> [-] <message>`, and `json` prints one JSON object per record through `oslo_log.formatters.JSONFormatter`, which the image must ship (both CobaltCore OpenStack Horizon images declare `oslo.log`). On an image without it, such as a custom image or a 2026.2 image built before `releases/2026.2/extra-packages.yaml` declared `oslo.log`, the dashboard fails to load with `Unable to configure formatter 'json'`, the new pods never turn Ready, and with the default rolling strategy the rollout stalls while the old pods keep serving. Move `spec.image` to an image that ships `oslo.log` before or with the operator upgrade, or keep `text` until then. The rendered `loggers` always name `django` at `INFO` (a `perLoggerLevels` entry for it wins), which drops the unformatted console handler Django's defaults attach to it, so each record is printed once, under `debug` too. The entry keeps Django's `mail_admins` handler, so with `debug` off a CR that sets `ADMINS` and the `EMAIL_*` settings through `extraConfig` still gets Django's error mails. Django sends each mail inside the request, on one of the two single-thread uWSGI processes, and its `EMAIL_TIMEOUT` default of `None` sets no SMTP timeout: a relay that accepts the connection and never answers blocks that process until an `EMAIL_TIMEOUT` set through `extraConfig` ends the wait. Unauthenticated requests produce mails too, through the `django.security` reports, for example a POST with more than 1000 fields or a disallowed `Host` header. `debug` maps to Django `DEBUG` and leaves the root level alone. A change of any field renders a new ConfigMap and rolls the Deployment |
 | `errorTracking` | [`*ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | Sends the errors of the dashboard to a Sentry-compatible backend. Unset, nothing is sent, and the defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.horizon.errorTracking`. See [Error tracking](#error-tracking) |
-| `extraConfig` | `map[string]JSON` | no | Free-form Django settings rendered after the operator defaults (user values win). `SECRET_KEY` is rejected by the webhook, and so are the session settings `spec.session` owns while it is set (see [SessionSpec](#sessionspec)). Overrides of operator-owned settings (for example `STATIC_ROOT`, `COMPRESS_OFFLINE`, `CACHES`, whose override drops the `template_fragments` alias, the image-scoped `KEY_PREFIX` and the pymemcache timeout `OPTIONS`, or `OPENSTACK_REQUEST_TIMEOUT`, the 30-second bound of every Keystone and service client the dashboard builds, which `OPENSTACK_REQUEST_TIMEOUT: 60` raises) are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event |
+| `extraConfig` | `map[string]JSON` | no | Free-form Django settings rendered after the operator defaults (user values win). `SECRET_KEY` and `OPENSTACK_SSL_NO_VERIFY` are rejected by the webhook, and so are the session settings `spec.session` owns while it is set (see [SessionSpec](#sessionspec)). Overrides of operator-owned settings (for example `STATIC_ROOT`, `COMPRESS_OFFLINE`, `CACHES`, whose override drops the `template_fragments` alias, the image-scoped `KEY_PREFIX` and the pymemcache timeout `OPTIONS`, or `OPENSTACK_REQUEST_TIMEOUT`, the 30-second bound of every Keystone and service client the dashboard builds, which `OPENSTACK_REQUEST_TIMEOUT: 60` raises) are honored but reported via the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event |
 | `websso` | `*WebSSOSpec` | no | Federated single-sign-on choices on the login page. When nil the operator renders no `WEBSSO_*` settings and the dashboard offers local credentials only. The c5c3 ControlPlane projects this from the federation backends attached to its Keystone child |
 | `multiDomain` | `*MultiDomainSpec` | no | Multi-domain login: the domain field (or dropdown) on the login form, needed when users live in domains other than the default one — typically LDAP-backed. When nil the operator renders no `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` settings |
 | `session` | [`*SessionSpec`](#sessionspec) | no | Selects the store of the dashboard's Django sessions. When nil the operator renders signed-cookie sessions, the same module as `backend: SignedCookies`. `backend: Cache` keeps the sessions in the Memcached of `spec.cache` (see [Cache sessions](./index.md#cache-sessions)). A move between signed cookies (a nil block or `SignedCookies`) and `Cache`, in either direction, renders a new ConfigMap and rolls the Deployment. It logs every user out, repeatedly while old and new pods serve side by side, until the rollout completes. The c5c3 ControlPlane projects it from `spec.services.horizon.session` |
 | `secretStoreRef` | `*SecretStoreRefSpec` | no | Selects the External Secrets store whose readiness gates `SecretsReady`: `kind` (`ClusterSecretStore` or `SecretStore`, default `ClusterSecretStore`) and a required non-empty `name`. When omitted, the operator uses the cluster-scoped `openbao-cluster-store`. A namespace-scoped operator cannot read a `ClusterSecretStore`, including this default; set `kind: SecretStore` and the name of a store in Horizon's namespace, or Horizon reports `SecretsReady=False` with reason `ClusterSecretStoreUnsupported`. The operator also waits for the ESO-synced `SECRET_KEY` Secret and creates no PushSecrets. The ControlPlane normally projects this field |
 | `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The Horizon pods mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
+| `tls` | [`*ListenerTLSSpec`](../keystone/keystone-crd.md#listenertlsspec) | no | HTTPS on port 8080, with a certificate that cert-manager issues. Unset, the dashboard serves HTTP. A ControlPlane sets the block and moves it through the phases of [`spec.apiTLS`](../c5c3/controlplane-crd.md#apitlsspec). See [Listener TLS](#listener-tls) |
 | `targetClusterRef` | `*TargetClusterRefSpec` | no | Names the registered target cluster where Horizon reconciles child resources: the Deployment, Service, ConfigMap, PodDisruptionBudget, and any configured HPA, VPA, NetworkPolicy, or HTTPRoute. The CR, status, finalizers, and admission webhooks stay on the management cluster. Horizon reads the ESO-provisioned `secretKeyRef` Secret on the selected cluster; it does not create that Secret. When omitted, children use the local cluster. `name` must be a non-empty DNS-1123 subdomain matching the registration Secret. **Immutable** (CEL transition rule): adding, removing, or renaming the ref strands children on the previously selected cluster; delete and recreate the CR instead. See [Target Clusters](../target-clusters.md) |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Horizon. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its deletion path as usual. Setting it to `false` or removing it resumes reconciliation. It is the only pause switch a Horizon has, since the CR runs no CronJob. `kubectl get horizons` shows the value in the Suspended column. See [Suspension](./horizon-reconciler.md#suspension). |
 
@@ -50,7 +51,10 @@ the `extraConfig`, PodDisruptionBudget, and session checks in more detail.
 
 The API server cannot apply CEL to `extraConfig` keys because the map values
 preserve unknown fields. The webhook rejects empty names, names that are not
-Python identifiers, and `SECRET_KEY`. The settings renderer rechecks the
+Python identifiers, `SECRET_KEY` and `OPENSTACK_SSL_NO_VERIFY`. The latter would make
+the dashboard accept any certificate of the APIs it calls. An update that carries it
+over from the stored object with the same value is admitted with a warning, so a CR
+from before the operator refused it stays updatable. The settings renderer rechecks the
 identifier grammar before writing `local_settings.py`.
 
 The validating webhook also holds `spec.image.tag` to a release floor when
@@ -246,6 +250,19 @@ gets no default, so a stored CR without it renders signed-cookie sessions.
 | --- | --- | --- | --- |
 | `backend` | `string` | yes | `SignedCookies` keeps the whole session in the `sessionid` cookie, signed with `SECRET_KEY` (`SESSION_ENGINE = "django.contrib.sessions.backends.signed_cookies"`), the same module a `nil` block renders. `Cache` renders `SESSION_ENGINE = "django.contrib.sessions.backends.cache"`, `SESSION_CACHE_ALIAS = "sessions"` and the `CACHES["sessions"]` alias described in the `cache` row; it requires the `PyMemcacheCache` cache backend. With `Cache` a failed Memcached read is a logout. Switching the store in either direction logs every user out, repeatedly while old and new pods serve side by side, until the rollout completes |
 
+## Listener TLS
+
+`spec.tls` moves the dashboard on port 8080 to HTTPS. With `clearText: Accept` it takes
+HTTP too, on the same port. [ListenerTLSSpec](../keystone/keystone-crd.md#listenertlsspec)
+describes the certificate, the steps from one protocol to the other and the policy for the
+Gateway, and [ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) the condition
+that reports a wait.
+
+A browser that opens `https://{name}.{namespace}.svc:8080` without the Gateway meets a
+certificate of the cluster's own CA. Django reads the protocol from the connection there.
+It trusts the header `X-Forwarded-Proto` only while `spec.gateway` is set, because without
+a Gateway every client could send it.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the dashboard sends its errors as events to a
@@ -291,7 +308,8 @@ services in the same pass, so every Deployment of every service rolls once.
 | --- | --- |
 | `conditions` | List-map keyed by `type`; see the [reconciler reference](./horizon-reconciler.md#conditions) for the vocabulary |
 | `observedGeneration` | The `.metadata.generation` last reconciled |
-| `endpoint` | The dashboard URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
+| `endpoint` | The dashboard URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the dashboard refuses HTTP |
+| `tls` | What the running pods serve, as [`ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus): absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
 
 While `spec.suspend` is `true`, `conditions` also holds `Suspended=True` with
 reason `ReconciliationSuspended`, and the operator removes it once the field is
@@ -305,8 +323,10 @@ HorizontalPodAutoscaler, NetworkPolicy, HTTPRoute) use the bare CR name with
 no suffix, matching the keystone convention. A Horizon CR named `horizon` in
 the `openstack` namespace is therefore reachable in-cluster at
 `horizon.openstack.svc.cluster.local:8080`, because the Service DNS name is
-the CR name. The immutable settings ConfigMap is the one derived name:
-`{name}-config-<content-hash>`.
+the CR name. Three names are derived: the immutable settings ConfigMap
+`{name}-config-<content-hash>`, the listener Certificate and its Secret
+`{name}-listener-tls`, and the ConfigMap `{name}-gateway-ca-<hash>` with the CA
+certificates for the Gateway. The last two exist only with [`spec.tls`](#listener-tls).
 
 ## Example
 

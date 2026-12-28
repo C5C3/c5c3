@@ -56,6 +56,7 @@ Suspended (`.spec.suspend`) and Age.
 | `extraConfig` | `map[string]map[string]string` | no | Free-form INI sections for options with no dedicated field. See [extraConfig](#extraconfig) |
 | `secretStoreRef` | `SecretStoreRefSpec` | no | Selects the External Secrets store `SecretsReady` is resolved against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. When omitted the shared cluster-scoped `openbao-cluster-store` is used |
 | `trustBundleSecretRef` | [`*SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The pods of all five Deployments and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. Unset, the pods use the image's trust stores. A ControlPlane sets it to `{controlplane}-trust-bundle`. It also travels to the computes, as the key `trust-bundle.crt` of the [compute contract](#compute-contract). See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
+| `tls` | [`*ListenerTLSSpec`](../keystone/keystone-crd.md#listenertlsspec) | no | HTTPS on the ports of the compute API, the metadata API and the console proxy, with certificates that cert-manager issues. Unset, they serve HTTP. A ControlPlane sets the block and moves it through the phases of [`spec.apiTLS`](../c5c3/controlplane-crd.md#apitlsspec). See [Listener TLS](#listener-tls) |
 | `targetClusterRef` | `TargetClusterRefSpec` | no | Names the registered target cluster that receives this Nova's children: the five Deployments, the Services, the ConfigMaps, the Secrets, the Jobs, the CronJob and the database CRs. The CR itself does not move, and neither do its status, its finalizers or the webhooks that admit it. Immutable (two CEL transition rules, mirrored by the webhook): adding, removing or renaming it strands the children on the previously selected cluster; delete and recreate instead. See [Target Clusters](../target-clusters.md) |
 | `suspend` | `bool` | no | Pauses the operator's reconciliation of this Nova. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the `spec.dbArchive` CronJob included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `spec.dbArchive.suspend` pauses the archive CronJob only, while the rest of the CR keeps reconciling. See [Suspension](./nova-reconciler.md#suspension). |
 
@@ -208,7 +209,15 @@ because honoring them does the damage before any condition could report it.
 | `[keystone_authtoken]`, `[service_user]`, `[placement]`, `[neutron]`, `[cinder]` | `password` | Each is env-injected through its own `OS_<SECTION>__PASSWORD` override |
 | `[neutron]` | `metadata_proxy_shared_secret` | Env-injected; a file value would copy the value a proxied request's signature is verified with into the ConfigMap every pod mounts |
 | `[oslo_messaging_rabbit]` | `ssl`, `ssl_ca_file`, `ssl_enforce_hostname_verification` | The operator derives them from `spec.messaging` and the broker, so an override turns off the encryption or the verification of the bus that carries every RPC call. An update that carries a stored value unchanged is admitted with a warning, and the rendered file holds the operator's value |
+| `[DEFAULT]` | `ssl_only`, `cert`, `key` | [`spec.tls`](#listener-tls) decides the protocols of the console proxy, and the operator mounts its certificate and key |
+| `[keystone_authtoken]`, `[service_user]`, `[keystone]`, `[placement]`, `[neutron]`, `[cinder]`, `[glance]` | `insecure` | `true` turns off the check of the certificate of the service the section calls. `spec.trustBundleSecretRef` names the CA instead |
+| `[glance]` | `api_insecure` | The deprecated name of `[glance] insecure` |
+| `[barbican]` | `verify_ssl` | `false` turns off the check of the Barbican certificate |
 | `[vnc]` | `novncproxy_host`, `novncproxy_port` | The proxy's Service routes to this address and port. Another one leaves the Service with a port nothing listens on while the pod stays Ready |
+
+An update that carries such a key over from the stored object with the same value is
+admitted with a warning, so a CR from before the operator refused the key stays
+updatable. A new or changed value is refused.
 
 Option names are validated at admission against a per-release option catalog
 embedded in the operator (the release comes from `spec.openStackRelease`; a
@@ -444,7 +453,7 @@ Every process reads the same `nova.conf`. These are its sections:
 | `[cache]` | `enabled = true`, the backend from `spec.cache.backend`, `memcache_servers` derived from the cache block, and `socket_timeout = 0.25`: every uWSGI thread has a cache client of its own and waits out this timeout while Memcached does not answer |
 | `[scheduler]` | `discover_hosts_in_cells_interval = 300`, the periodic that maps a newly registered compute node into the cell. The worker count is not here; it is the scheduler's own overlay |
 | `[filter_scheduler]` | `build_failure_weight_multiplier = 0` and `shuffle_best_same_weighed_hosts = true`. The first switches off the weigher that ranks a host by its `failed_builds` counter; the second spreads the first builds over hosts of equal weight. Only the scheduler reads the section, which stays in the shared document so `extraConfig` can override it |
-| `[vnc]` | `enabled` from `spec.consoleProxy.enabled`, and `novncproxy_base_url` while the proxy runs: the gateway hostname when one is set, the cluster-local Service URL otherwise |
+| `[vnc]` | `enabled` from `spec.consoleProxy.enabled`, and `novncproxy_base_url` while the proxy runs: the gateway hostname when one is set, the cluster-local Service URL otherwise, with `https` as soon as `status.tls` is set |
 
 `[DEFAULT] host` is absent, so every process registers under its own pod name.
 No password is in the file: the identity sections are rendered without one and
@@ -691,6 +700,34 @@ Each digest annotation is set only while its value is non-empty, so a pass that
 stopped at a credential gate leaves the annotation alone instead of clearing it
 and rolling every pod.
 
+## Listener TLS
+
+`spec.tls` moves the compute API on port 8774, the metadata API on port 8775 and the
+console proxy on port 6080 to HTTPS. With `clearText: Accept` they take HTTP too, on the
+same ports. [ListenerTLSSpec](../keystone/keystone-crd.md#listenertlsspec) describes the
+certificates, the steps from one protocol to the other and the policy for the Gateway, and
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) the condition that reports
+a wait.
+
+The three listeners change together: none refuses HTTP before all of them take both
+protocols, and `status.tls` speaks for all three. Each has its own certificate for the names
+of its Service. The scheduler and the conductor open no port and keep their pods.
+
+The API and the metadata API run in uWSGI. The console proxy ends TLS itself: its overlay
+sets `[DEFAULT] cert`, `key` and, while HTTP is refused, `ssl_only`. It reads the files for
+each connection, so a renewed certificate rolls the API and the metadata API but not the
+proxy. A change of the protocol does roll the proxy, and that closes the open consoles.
+
+`[vnc] novncproxy_base_url` names HTTPS as soon as `status.tls` is set, unless the console
+has a gateway. nova-compute hands this URL to users, so every compute pool rolls once and
+offers the HTTPS address before the proxy refuses HTTP. A new Nova that serves HTTPS alone
+names HTTPS in its own `nova.conf` from the start, so its Deployments roll out once. The
+connection from the proxy to the VNC server of a hypervisor stays as it is.
+
+A Neutron metadata agent calls the metadata API with the protocol in its own
+[`spec.novaMetadata.protocol`](../neutron/neutron-metadata-agent-crd.md). An agent that names
+`http` gets no answer once the API refuses HTTP.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the Nova containers send their errors as events
@@ -744,7 +781,8 @@ services in the same pass, so every Deployment of every service rolls once.
 | `apiDatabaseTLS` | How the pods connect to the `nova_api` schema, as [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus): the mode, the CA Secret and the client certificate Secret |
 | `databaseTLS` | The same for the cell schema |
 | `messagingTLS` | How the pods and the compute contract connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. See [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) |
-| `endpoint` | The Nova API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL |
+| `endpoint` | The Nova API URL: `https://{gateway.hostname}/` when a gateway is set, otherwise the cluster-local Service URL, with `https` once the API refuses HTTP |
+| `tls` | What the running pods serve, as [`ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus): absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
 | `installedRelease` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after the upgrade completes (or after the first `db-sync` on a fresh install) |
 | `targetRelease` | The release being upgraded to during an active transition. Set when the upgrade initiates, cleared on completion or abort |
 | `upgradePhase` | The current phase during an active release upgrade (`Expanding`, `Migrating`, `RollingUpdate`, `Contracting`); empty when no upgrade is in flight |
@@ -776,10 +814,11 @@ would break that mount on every rotation.
 
 [The remote contract](#the-remote-contract) can carry one key more,
 `endpoint-ca.crt`. This Secret never does. Its catalog rows name in-cluster
-Services over plain HTTP. Its `auth_url` is `spec.keystoneEndpoint`, and a URL
-that uses `https` is verified against `trust-bundle.crt`, or against the system
-trust store of the image without that key. A pool that names a bundle of its own
-uses that one.
+Services, over HTTPS once the ControlPlane has moved its catalog and over HTTP
+before. Its `auth_url` is `spec.keystoneEndpoint`, and a URL that uses `https`
+is verified against `trust-bundle.crt`, or against the system trust store of
+the image without that key. A pool that names a bundle of its own uses that
+one.
 
 `trust-bundle.crt` is the general trust store of the compute pods, and no option
 of the fragment names it. The pods mount it like the control plane does and
@@ -1005,6 +1044,9 @@ The other children carry a suffix:
 | Cell DB-connection Secret | `{name}-db-connection` | Derived pymysql DSN of the cell schema, stable name |
 | Transport-URL Secret | `{name}-transport-url` | Derived `rabbit://` URL, stable name |
 | Broker CA Secret | `{name}-broker-ca` | The CA of the RabbitmqCluster under `ca.crt`. Only for a bus with `clusterRef` that serves TLS, while `tls.caBundleSecretRef` is unset |
+| Listener Certificates and Secrets | `{name}-listener-tls`, `{name}-metadata-listener-tls`, `{name}-novncproxy-listener-tls` | Only with `spec.tls`, until the listeners serve HTTP alone again. cert-manager writes each key pair into the Secret |
+| BackendTLSPolicies | `{name}`, `{name}-metadata`, `{name}-console` | One beside each HTTPRoute, only with `spec.tls.clearText: Refuse` |
+| Gateway CA ConfigMap | `<policy>-gateway-ca-<hash>` | The CA certificates a BackendTLSPolicy names. Immutable; the current one and the one before it are kept |
 | Compute-contract Secret | `{name}-compute-config` | Stable name, updated in place |
 | Remote compute-contract Secret | `{name}-remote-compute-config` | Only while `spec.remoteCompute` is set; stable name, updated in place |
 | DB-sync Job | `{name}-db-sync` | Both schema migrations and the cell mapping |
@@ -1093,6 +1135,7 @@ the two `metadata.name` rules, the two empty-`name` reference rules
 control-character rule, the URL fields, the console gateway path, the two
 `spec.remoteCompute` rules (the `messaging.tls` requirement and the
 `https` pattern of its `keystoneEndpoint`, with and without a scheme), the
-`verticalAutoscaling` rules, and the `errorTracking` rules.
+`verticalAutoscaling` rules, the `errorTracking` rules, and the listener TLS
+rules.
 The functional suites that reconcile a Nova to Ready are described in
 [Nova E2E Test Suites](../testing/nova-e2e-tests.md).

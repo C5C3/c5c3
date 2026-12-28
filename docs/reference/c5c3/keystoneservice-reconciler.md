@@ -485,7 +485,9 @@ namespace, and `{prefix}` for the child-name prefix of
    assignments are Available, the operator copies the password into the Secret
    `<prefix>source` in the registration namespace and adds `username`,
    `project_name`, `user_domain_name`, `project_domain_name`, `auth_url`,
-   `region_name` and a `clouds.yaml`. This copy is the only step that crosses
+   `region_name`, a `clouds.yaml` and, for the in-cluster URL, the trust bundle of the
+   ControlPlane as `ca.crt`. Without the bundle `AccountReady` reports
+   `WaitingForCABundle`. This copy is the only step that crosses
    the namespace.
 5. The PushSecret `<prefix>backup` pushes the source Secret through the secret
    store of the registration namespace, by default the `SecretStore`
@@ -494,9 +496,9 @@ namespace, and `{prefix}` for the child-name prefix of
    Its deletion policy is `Delete`.
 6. The ExternalSecret `<metadata.name>-credentials` reads the properties
    `password` and `clouds.yaml` from that path into the Secret of the same name,
-   with a refresh of 1h. `AccountReady` turns `True` with reason
+   with a refresh of 1h, and `ca.crt` once a push has written it. `AccountReady` turns `True` with reason
    `AccountProvisioned` once the password in the consumer Secret equals the
-   generated one.
+   generated one and its `ca.crt` the current bundle.
 7. The service mounts `<metadata.name>-credentials`. It is the one child whose
    name carries no prefix.
 

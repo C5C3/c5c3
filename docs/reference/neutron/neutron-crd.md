@@ -74,8 +74,9 @@ of the fields below the plane fills and which it leaves to this CR.
 | `errorTracking` | [`*commonv1.ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | no | `nil` (nothing is sent) | Sends the errors of every container of this Neutron to a Sentry-compatible backend. The defaulting webhook does not create the block. A ControlPlane sets it from its own `spec.errorTracking` and from `spec.services.neutron.errorTracking`. A [`NeutronMetadataAgent`](./neutron-metadata-agent-crd.md) has a block of its own. See [Error tracking](#error-tracking) |
 | `secretStoreRef` | [`*commonv1.SecretStoreRefSpec`](../keystone/keystone-crd.md#secretstorerefspec) | no | `nil` (`openbao-cluster-store`) | Selects the External Secrets store the operator resolves `SecretsReady` against: `kind` (`ClusterSecretStore` \| `SecretStore`, default `ClusterSecretStore`) and a required `name`. A namespaced store is resolved in this Neutron's own namespace. The ControlPlane projects this field onto the Neutron it owns |
 | `trustBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | no | `nil` (the trust stores of the image) | A Secret key, `ca.crt` when `key` is empty, with a PEM bundle of CA certificates, in the namespace and on the cluster of the pods. The API and worker pods and every Job and CronJob mount it, and `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name the file, so the bundle replaces the trust stores of the image. A changed bundle rolls the pods. A ControlPlane sets it to `{controlplane}-trust-bundle`. See [Trust bundle](../keystone/keystone-crd.md#trust-bundle) |
+| `tls` | [`*ListenerTLSSpec`](../keystone/keystone-crd.md#listenertlsspec) | no | `nil` | HTTPS on port 9696, with a certificate that cert-manager issues. Unset, the API serves HTTP. A ControlPlane sets the block and moves it through the phases of [`spec.apiTLS`](../c5c3/controlplane-crd.md#apitlsspec). See [Listener TLS](#listener-tls) |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | no | `nil` (the local cluster) | Names the registered target cluster that receives this Neutron's children: the three Deployments, the ConfigMaps, the Secrets, and the database CRs. The CR itself stays on the management cluster, and so do its status and its finalizers. Immutable, enforced by two CEL transition rules and by the webhook. See [Target Clusters](../target-clusters.md) |
-| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for options with no dedicated field. The render-time merge is `operator defaults < extraConfig`, so a user value wins, and each section is routed to the file its consumer reads. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the seventeen keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator, except in the sections `servicePlugins` declares. See [Defaulting and validation](#defaulting-and-validation) |
+| `extraConfig` | `map[string]map[string]string` | no | `nil` | Free-form INI sections for options with no dedicated field. The render-time merge is `operator defaults < extraConfig`, so a user value wins, and each section is routed to the file its consumer reads. An override of an operator-owned key is honored and reported through the `ExtraConfigHealthy` condition and an `ExtraConfigOwnedKeyOverride` Warning event, except for the keys the webhook refuses outright. Option names are checked at admission against the per-release catalog embedded in the operator, except in the sections `servicePlugins` declares. See [Defaulting and validation](#defaulting-and-validation) |
 | `suspend` | `bool` | no | `false` | Pauses the operator's reconciliation of this Neutron. While it is `true` the operator creates, updates and deletes nothing for the CR: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, the `spec.ovnDBSync` CronJob included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `spec.ovnDBSync.suspend` pauses the OVN database sync CronJob only, while the rest of the CR keeps reconciling. See [Suspension](./neutron-reconciler.md#suspension). |
 
 `DeploymentSpec`, `AutoscalingSpec`, `NetworkPolicySpec`,
@@ -825,7 +826,7 @@ would already have done the damage by the time `ExtraConfigHealthy` could
 surface it, which is the case for a credential the rendering copies into the
 ConfigMap every pod mounts, a path or connection string that points a
 process somewhere the operator did not provision, and a switch that selects a
-security control. Those twenty are refused at admission for the `Neutron`
+security control. Those twenty-three are refused at admission for the `Neutron`
 kind:
 
 | Key | Owned by | Why the override is refused |
@@ -836,6 +837,9 @@ kind:
 | `[database] connection` | `spec.database` | The runtime value arrives through `OS_DATABASE__CONNECTION`, so a file value is inert and only copies the database password into the rendered ConfigMap |
 | `[keystone_authtoken] password` | `spec.serviceUser.secretRef` | The middleware reads the password from `OS_KEYSTONE_AUTHTOKEN__PASSWORD`, so a file value is inert and only copies the service password into the rendered ConfigMap |
 | `[nova] password` | `spec.nova.serviceUser.secretRef` | The notifier reads the password from `OS_NOVA__PASSWORD`, so a file value is inert and only copies the notifier password into the rendered ConfigMap |
+| `[keystone_authtoken] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the Keystone certificate, so any server on the way can answer a token validation |
+| `[nova] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the certificate of the Nova the notifier calls |
+| `[placement] insecure` | `spec.trustBundleSecretRef` | `true` turns off the check of the Placement certificate |
 | `[oslo_messaging_rabbit] ssl` | `spec.messaging.tls` | It follows the TLS of the broker, so an override either drops the encryption or demands TLS the broker does not speak |
 | `[oslo_messaging_rabbit] ssl_ca_file` | `spec.messaging.tls` | The operator mounts the CA bundle at this path; another path names a file the pod does not carry |
 | `[oslo_messaging_rabbit] ssl_enforce_hostname_verification` | `spec.messaging.tls` | Without the check every certificate of the CA passes for the broker |
@@ -856,7 +860,8 @@ value is admitted with a warning instead of refused. `[nova] password` joined th
 list when the operator started owning the notifier account, and before that
 `spec.extraConfig` was the documented way to configure the notifier. The three
 `[oslo_messaging_rabbit]` keys joined it when the operator started deriving them
-from the message bus. Refusing a stored key on every update, the finalizer
+from the message bus, and the three `insecure` keys when the service APIs got
+certificates. Refusing a stored key on every update, the finalizer
 removal on delete included, would leave such a CR with no update to remove it
 through. A new or changed value is still refused. A stored
 `[oslo_messaging_rabbit]` value does not reach `neutron.conf`: the renderer writes
@@ -873,6 +878,20 @@ and the nine `[nova]` keys it renders beside them, owned by `spec.nova`,
 remaining `[ovn]` keys `ovn_l3_scheduler` and `ovn_metadata_enabled`. The
 registry records key ownership regardless of whether a key is rendered on the
 current pass.
+
+## Listener TLS
+
+`spec.tls` moves the API on port 9696 to HTTPS. With `clearText: Accept` it takes HTTP
+too, on the same port. [ListenerTLSSpec](../keystone/keystone-crd.md#listenertlsspec) describes the certificate,
+the steps from one protocol to the other and the policy for the Gateway, and
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) the condition that reports a wait.
+
+The certificate is valid for the names of the Service alone, so a client calls
+`https://{name}.{namespace}.svc:9696`. `status.endpoint` names HTTPS once the API refuses
+HTTP.
+
+The workers open no port and keep their pods. `spec.tls` does not concern the connections to
+the OVN databases, whose certificates come from the `OVNCentral`.
 
 ## Error tracking
 
@@ -923,7 +942,8 @@ services in the same pass, so every Deployment of every service rolls once.
 | `observedGeneration` | `int64` | The `.metadata.generation` the controller last reconciled |
 | `databaseTLS` | [`DatabaseTLSStatus`](../keystone/keystone-crd.md#databasetlsstatus) | How the pods connect to the database: the mode, the CA Secret and the client certificate Secret |
 | `messagingTLS` | `MessagingTLSStatus` | How the pods connect to the message bus: `enabled`, `verifyHostname`, and the Secret with the CA bundle as `caBundleSecretName` and `caBundleSecretKey`. See [Message bus TLS](../cinder/cinder-crd.md#message-bus-tls) |
-| `endpoint` | `string` | The Neutron API URL, `http://{name}.{namespace}.svc.cluster.local:9696`. It is the cluster-local Service URL whether or not `spec.gateway` is set, and it is stamped once the API Deployment is available |
+| `endpoint` | `string` | The Neutron API URL, `http://{name}.{namespace}.svc.cluster.local:9696`, with `https` once the API refuses HTTP. It is the cluster-local Service URL whether or not `spec.gateway` is set, and it is stamped once the API Deployment is available |
+| `tls` | [`*ListenerTLSStatus`](../keystone/keystone-crd.md#listenertlsstatus) | What the running pods serve: absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone |
 | `installedRelease` | `string` | The OpenStack release whose schema is currently installed, promoted to `spec.openStackRelease` after a successful db-sync |
 | `installedImage` | `string` | The `spec.image` reference that migrated the schema `installedRelease` names. A digest carries no parseable release, so without this field a `spec.openStackRelease` bump that left `spec.image` untouched would run no migration and still promote `installedRelease`; the release gate compares against it to refuse that transition |
 | `targetRelease` | `string` | The `spec.openStackRelease` an active upgrade is converging to. Empty in steady state |
@@ -1065,6 +1085,9 @@ The derived and content-addressed children carry a suffix:
 | Transport-URL Secret | `{name}-transport-url` | The derived `rabbit://` URL, consumed through `OS_DEFAULT__TRANSPORT_URL` |
 | Broker CA Secret | `{name}-broker-ca` | The CA of the RabbitmqCluster under `ca.crt`. Only for a bus with `clusterRef` that serves TLS, while `tls.caBundleSecretRef` is unset |
 | OVN client Secret | `{name}-ovn-client` | The mirror of the client identity the `OVNCentral` publishes, carrying `tls.crt`, `tls.key` and `ca.crt` and nothing else. The source lives in the central's namespace, on a placed Neutron even on another cluster, so the pods mount the copy |
+| Listener Certificate and Secret | `{name}-listener-tls` | Only with `spec.tls`, until the API serves HTTP alone again. cert-manager writes the key pair into the Secret |
+| BackendTLSPolicy | `{name}` | Only with `spec.gateway` and `spec.tls.clearText: Refuse` |
+| Gateway CA ConfigMap | `{name}-gateway-ca-<hash>` | The CA certificates the BackendTLSPolicy names. Immutable; the current one and the one before it are kept |
 | DB-sync Job | `{name}-db-sync` | `neutron-db-manage upgrade head`. There is no schema-check Job: the alembic upgrade is idempotent, so a second read-only run would assert nothing |
 | Expand Job | `{name}-db-expand` | `neutron-db-manage upgrade --expand`, release upgrades only |
 | Migrate Job | `{name}-db-migrate` | `neutron-db-manage current`, release upgrades only |

@@ -263,8 +263,8 @@ its marker comment names. The four lease verbs `list`, `watch`, `patch` and
 No operator used a triple its role does not grant, apart from barbican's
 TokenRequest.
 
-Database TLS and bus TLS came after this audit and added four grants, which the
-tables do not list:
+Database TLS, bus TLS and API TLS came after this audit and added eight grants, which
+the tables do not list:
 
 | Operator | Kind | Verbs | Used by |
 | --- | --- | --- | --- |
@@ -272,6 +272,10 @@ tables do not list:
 | c5c3 | `pods` | `list` | `reconcileDatabaseTLS`, to read which CA each MariaDB pod runs with |
 | c5c3 | `pods` | `patch`, `delete` | `ensureTopologyTrust`, to restart the Messaging Topology Operator, and `reconcileMessagingTLS`, for the joint restart of the bus nodes |
 | c5c3 | `apps/statefulsets` | `get` | `reconcileMessagingTLS`, to read the StatefulSet of the bus |
+| keystone, horizon, glance, placement, barbican, neutron, cinder, nova | `gateway.networking.k8s.io/backendtlspolicies` | `get`, `list`, `watch`, `create`, `patch`, `delete` | `reconcileListenerTLS`, for the policy the Gateway verifies a service with |
+| keystone, horizon, glance, placement, barbican, neutron, cinder, nova | `gateway.networking.k8s.io/backendtlspolicies/status` | `get` | `reconcileListenerTLS`, to read whether the Gateway accepted the policy |
+| horizon | `cert-manager.io/certificates` | `get`, `list`, `watch`, `create`, `update`, `delete` | `reconcileListenerTLS`, for the certificate of the dashboard |
+| barbican | `configmaps` | `create`, `delete` | `reconcileListenerTLS`, for the CA certificates beside the policy |
 
 The keystone-operator held the grant on certificates already. Its e2e suites now
 exercise `create`, because the MariaDB of the kind stack serves TLS. The marker

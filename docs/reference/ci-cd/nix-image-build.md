@@ -204,6 +204,11 @@ atexit log drain of `core/uwsgi.c` holds the `--threaded-logger` thread's
 lock, so the last log lines are not replaced by heap memory (#1635). It also
 runs `patch --fuzz=0`, so a uWSGI release that moves the patched lines, or
 already carries the fix, fails the build instead of shipping without it.
+A third patch, `nix/lib/patches/uwsgi-2.0.31-https-accept-clear-text.patch`, lets an
+HTTPS socket serve clear text on the same port
+([TLS in uWSGI](./container-images.md#uwsgi-tls)). The row also adds `pkgs.openssl` to
+`buildInputs` and sets `UWSGI_PROFILE_OVERRIDE=ssl=true`, so a build without the OpenSSL
+headers fails.
 
 The interpreter of the venvs is the `python312` of `nixpkgs-images` with
 `nix/lib/patches/cpython-3.12-clear-openssl-error-queue.patch`, which `flake.nix`

@@ -545,6 +545,8 @@ to manage Keystone resources and their dependencies:
 | `external-secrets.io` | `clustersecretstores` | get, list, watch |
 | `gateway.networking.k8s.io` | `httproutes` | get, list, watch, create, update, patch, delete |
 | `gateway.networking.k8s.io` | `httproutes/status` | get |
+| `gateway.networking.k8s.io` | `backendtlspolicies` | get, list, watch, create, patch, delete |
+| `gateway.networking.k8s.io` | `backendtlspolicies/status` | get |
 | `keystone.openstack.c5c3.io` | `keystoneidentitybackends` | get, list, update, watch |
 | `keystone.openstack.c5c3.io` | `keystoneidentitybackends/status` | get, patch, update |
 | `keystone.openstack.c5c3.io` | `keystones` | get, list, patch, update, watch |
@@ -565,8 +567,8 @@ to manage Keystone resources and their dependencies:
   to the manager. **`pushsecrets`** includes `delete`: the OpenBao finalizer
   deletes key-backup PushSecrets when a Keystone CR is deleted so ESO stops
   pushing to OpenBao.
-- **`mariadbs`, `memcacheds`, `priorityclasses`, `pods`, and
-  `httproutes/status`** are read-only: the operator observes them but never
+- **`mariadbs`, `memcacheds`, `priorityclasses`, `pods`, `httproutes/status`, and
+  `backendtlspolicies/status`** are read-only: the operator observes them but never
   mutates them.
 
 The ClusterRoleBinding binds the ClusterRole to the operator's ServiceAccount in the

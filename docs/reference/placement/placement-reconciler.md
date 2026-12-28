@@ -6,7 +6,7 @@ quadrant: operator
 # Placement Reconciler Architecture
 
 The Placement controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with eleven sub-reconcilers. Every step is
+(`internal/common/reconcile`) with twelve sub-reconcilers. Every step is
 instrumented under the `placement_operator` metrics prefix, and the first step to
 return a non-zero result or an error short-circuits the chain. Conditions and the
 requeue are persisted on every exit path through the shared status skeleton,
@@ -32,7 +32,7 @@ that CR's finalizer completes.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, DatabaseTLS, DBConnectionSecret, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name, the two digests and the trust bundle and sets status.endpoint. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
+![The sub-reconciler pipeline of the Placement operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, Config, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, and Config the name of the ConfigMap, which Database reads. Deployment reads the ConfigMap name, the two digests and the trust bundle and sets status.endpoint. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-placement-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -43,13 +43,14 @@ describes that pattern in full.
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy (auto-derived DNS/database/Keystone/cache egress); refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the API serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
 | DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Config | Renders `placement.conf` (plus `policy.yaml` / `logging.conf` when applicable) into an immutable content-addressed ConfigMap and records the `ExtraConfigHealthy` guard. The history is pruned down to three only once the pass has converged. **Reports through `SecretsReady`** (failure reason `ConfigError`) | `SecretsReady` |
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, and promotes `installedRelease` | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, Service (port 8778), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` once every replica runs the current pod template (`deployment.RolledOut`); until then `DeploymentReady` stays `False` with `WaitingForDeployment` | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. It renders no request timeout, since placement answers short JSON requests and the gateway implementation's default is the right cap | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/` version document through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `PlacementAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/` version document through the shared TTL probe cache. The URL is `https` as soon as the API serves it. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `PlacementAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 
@@ -86,6 +87,7 @@ all nine conditions current and true gives `ReconcileError`; see
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
+| `ListenerTLSReady`, not in `Ready` | `ListenerTLSReady`, `NotRequired` | `CertificatePending`, `CertificateError`, `ListenerRollout`, `BackendTLSPolicyNotAccepted`, `GatewayAPINotInstalled` |
 
 `TargetClusterUnavailable` is set ahead of every sub-reconciler, when
 `spec.targetClusterRef` names a target cluster that is not registered or no
@@ -93,7 +95,11 @@ longer resolves. The message carries the resolver's error, the CR requeues after
 15 seconds and acquires no finalizer, and nothing is created on any cluster. See
 [Target Clusters](../target-clusters.md).
 
-One further condition is set and never aggregated. `ExtraConfigHealthy` reports
+`ListenerTLSReady` stays out of `Ready`, because a listener that waits for its
+certificate or its Gateway still serves its clients.
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) explains the reasons.
+
+`ExtraConfigHealthy` is never aggregated either. It reports
 whether `spec.extraConfig` overrides an operator-owned key: `True` with reason
 `NoOwnedKeysOverridden`, `False` with reason `OwnedKeysOverridden` and a message
 naming each overridden key. It stays out of the sub-condition list on purpose, so
@@ -285,6 +291,11 @@ one client per CR and replaces it when the bundle changes. The pass that
 releases the finalizer drops it. A bundle that is gone when the health check
 runs sets `PlacementAPIReady=False` with the same reason.
 
+With `spec.tls` and no bundle, the client of the health check trusts the public roots and
+`ca.crt` of the listener certificate. A Placement on a target cluster is probed through the API
+server while it serves HTTP, and through a port-forward to one of its pods once it serves
+HTTPS.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the API pods and the `db-sync` Job read the DSN
@@ -308,9 +319,9 @@ next pass stops at the gate.
 
 | Interval | Used by |
 | --- | --- |
-| 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, and every wait of DatabaseTLS |
-| 30s | MariaDB and db-sync database wait, and the finalizer hold on the pass that issued a MariaDB Delete |
+| 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry, a rollout ListenerTLS waits for |
+| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, every wait of DatabaseTLS, and the wait of ListenerTLS for a certificate |
+| 30s | MariaDB and db-sync database wait, the wait of ListenerTLS for the Gateway to apply its policy, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s TTL | Health-probe cache (a passing `/` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
 ## Rotation and deletion
@@ -372,9 +383,9 @@ attempts, so the operator never starts without the watch for a kind its
 cluster serves at that moment. That setup probe answers for CRs
 without a `spec.targetClusterRef`; a CR that names a target cluster has the
 kind probed against that cluster's RESTMapper on every pass, so the verdict
-follows the cluster that receives its children. The client `Certificate` of the
-database connection joins the `Owns` set under the same probe, for the
-cert-manager CRD. The CR's own status-only updates are filtered out, so a status
+follows the cluster that receives its children. The `Certificate`s of the
+database client and the listener join the `Owns` set under the same probe, for the
+cert-manager CRD, and so does the `BackendTLSPolicy` for its own CRD. The CR's own status-only updates are filtered out, so a status
 write does not re-wake the controller.
 
 Beyond the owned set it watches:

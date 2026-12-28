@@ -364,14 +364,16 @@ lives in.
 | --- | --- |
 | Name | `<metadata.name>-credentials`, also reported in `status.account.secretName` |
 | Namespace | the KeystoneService's own |
-| Data keys | `clouds.yaml` and `password` |
+| Data keys | `clouds.yaml`, `password` and, for the in-cluster URL, `ca.crt` |
 | Ownership | ESO, with `CreationPolicy: Owner` |
 | Backing path | `openstack/keystone/<namespace>/<name>/service-accounts/credentials` in OpenBao |
 
 `clouds.yaml` is a ready-to-use document naming the auth URL, the user, the
 project, and both domain names; `password` carries the same password on its
-own, for consumers that build their own configuration. The name is the one
-child name that carries no internal prefix, so it stays predictable from the
+own, for consumers that build their own configuration. `ca.crt` holds the CA certificates
+of the ControlPlane; the [KeystoneUser](./keystoneuser-crd.md#delivered-secret-contract)
+contract says when it is there and which URL the document names. The Secret's name is the
+one child name that carries no internal prefix, so it stays predictable from the
 CR's name alone.
 
 Because the Secret is owned by its ExternalSecret and not by the
@@ -451,6 +453,7 @@ idea.
 | `AccountReady` | False | `ProbingForCollision` | The user or project collision probe has not resolved yet. |
 | `AccountReady` | False | `SecretStoreNotReady` | The ControlPlane's secret store is not ready in this CR's namespace; the upstream secret backend is unreachable. |
 | `AccountReady` | False | `WaitingForServiceAccounts` | A project, user, Role import, or RoleAssignment is registered but not yet Available; K-ORC has not applied the current password yet, a password takeover is in progress, or the OpenBao round-trip has not created the consumer Secret yet. The message names the blocking dependency. |
+| `AccountReady` | False | `WaitingForCABundle` | The Secret `{controlplane}-trust-bundle` does not exist yet, so the operator cannot deliver `ca.crt`. |
 | `AccountReady` | False | `ServiceAccountsFailed` | K-ORC reported a terminal error on the account or one of its roles. A latched transport error is cleared first, so K-ORC retries. |
 | `AccountReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from the Project, the User or a role child failed, for example because the operator's RBAC lacks `patch` on the K-ORC status subresources. |
 | `AccountReady` | False | `ServiceAccountError` | A Kubernetes-level failure projecting or delivering the account. |

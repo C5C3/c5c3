@@ -6,7 +6,7 @@ quadrant: operator
 # Barbican Reconciler Architecture
 
 The Barbican controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with thirteen sub-reconcilers. Every step is
+(`internal/common/reconcile`) with fourteen sub-reconcilers. Every step is
 instrumented under the `barbican_operator` metrics prefix. Sequential steps
 stop at the first non-zero result or error; the parallel group runs all members
 and returns the shortest requeue. For pipeline outcomes, the shared status
@@ -41,7 +41,7 @@ deletion.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Barbican operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, SecretStores, NetworkPolicy, Config, DBClean, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, SecretStores the store projection, which NetworkPolicy and Config read, and Config the name of the config Secret, which DBClean and Database read. Deployment reads the projection, the two digests and the trust bundle and sets status.endpoint. SecretStores never ends the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-barbican-pipeline.svg)
+![The sub-reconciler pipeline of the Barbican operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, SecretStores, NetworkPolicy, Config, DBClean, Database, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, SecretStores the store projection, which NetworkPolicy and Config read, and Config the name of the config Secret, which DBClean and Database read. Deployment reads the projection, the two digests and the trust bundle and sets status.endpoint. SecretStores never ends the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Config, Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-barbican-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -51,6 +51,7 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected External Secrets store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the API serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
 | DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Creates the pymysql DSN in the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | SecretStores | Aggregates the attached, credential-ready `BarbicanSecretStore`s into the secret-store sections of `barbican.conf`, records what it projected, and resolves the OpenBao egress hosts | `SecretStoresReady` |
@@ -60,7 +61,7 @@ describes that pattern in full.
 | Database | Provisions the schema (MariaDB cluster gate, `Database`/`User`/`Grant` in managed mode), gates the requested release against the installed one, runs the `{name}-db-sync` Job, promotes `installedRelease`, then runs the `{name}-db-index` Job that builds the list-query indexes | `DatabaseReady` |
 | Deployment | Ensures the API Deployment, Service (port 9311), and PDB, narrows the Service selector to the API component once the rollout has converged, and stamps `status.endpoint` once every replica runs the current pod template (`deployment.RolledOut`); until then `DeploymentReady` stays `False` with `WaitingForDeployment`. It creates nothing while the projection is invalid | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. It renders no request timeout, since barbican answers short JSON requests and the gateway implementation's default is the right cap | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/healthcheck` app through the shared TTL probe cache. The paste composite routes that path outside the authtoken pipeline, so a 2xx means the WSGI app serves requests without a token or a database round trip. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `BarbicanAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/healthcheck` app through the shared TTL probe cache. The paste composite routes that path outside the authtoken pipeline, so a 2xx means the WSGI app serves requests without a token or a database round trip. The URL is `https` as soon as the API serves it. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `BarbicanAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 
@@ -124,6 +125,7 @@ all eleven conditions current and true gives `ReconcileError`; see
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
+| `ListenerTLSReady`, not in `Ready` | `ListenerTLSReady`, `NotRequired` | `CertificatePending`, `CertificateError`, `ListenerRollout`, `BackendTLSPolicyNotAccepted`, `GatewayAPINotInstalled` |
 
 `TargetClusterUnavailable` is set ahead of every sub-reconciler, when
 `spec.targetClusterRef` names a target cluster that is not registered or no
@@ -147,7 +149,11 @@ gate rejected the transition it is waiting for: nothing is running, the
 convergence is not coming, and the backlog grows until `spec.openStackRelease`
 and `spec.image` are corrected.
 
-One further condition is set and never aggregated. `ExtraConfigHealthy` reports
+`ListenerTLSReady` stays out of `Ready`, because a listener that waits for its
+certificate or its Gateway still serves its clients.
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) explains the reasons.
+
+`ExtraConfigHealthy` is never aggregated either. It reports
 whether `spec.extraConfig` overrides an operator-owned key: `True` with reason
 `NoOwnedKeysOverridden`, `False` with reason `OwnedKeysOverridden` and a message
 naming each overridden key. It stays out of the sub-condition list so an
@@ -399,6 +405,11 @@ one client per CR and replaces it when the bundle changes. The pass that
 releases the finalizer drops it. A bundle that is gone when the health check
 runs sets `BarbicanAPIReady=False` with the same reason.
 
+With `spec.tls` and no bundle, the client of the health check trusts the public roots and
+`ca.crt` of the listener certificate. A Barbican on a target cluster is probed through the API
+server while it serves HTTP, and through a port-forward to one of its pods once it serves
+HTTPS.
+
 The vault plugin of a store that names a CA bundle keeps verifying OpenBao with
 that file.
 
@@ -426,9 +437,9 @@ next pass stops at the gate.
 | Interval | Used by |
 | --- | --- |
 | 5s | The `{name}-db-index` Job wait |
-| 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, every wait of DatabaseTLS, the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
-| 30s | MariaDB and db-sync database wait, the finalizer hold on the pass that issued a MariaDB Delete, and every other waiting or failure state of the store controller |
+| 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry, a rollout ListenerTLS waits for |
+| 15s | ESO secret-gate polling (Secrets, DBConnectionSecret), the wait for the trust bundle, every wait of DatabaseTLS, the wait of ListenerTLS for a certificate, the store controller's `WaitingForParent` and `TargetClusterUnavailable` states, and its remote-children finalizer hold while a deleted store's target cluster does not resolve or nothing names it |
+| 30s | MariaDB and db-sync database wait, the wait of ListenerTLS for the Gateway to apply its policy, the finalizer hold on the pass that issued a MariaDB Delete, and every other waiting or failure state of the store controller |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 | 15m | Store credential revalidation: every pass for a brownfield store, and for a managed store whose secret ID has no TTL and therefore no refresh timer |
 
@@ -502,9 +513,9 @@ attempts, so the operator never starts without the watch for a kind its
 cluster serves at that moment. That setup probe answers for CRs
 without a `spec.targetClusterRef`; a CR that names a target cluster has the
 kind probed against that cluster's RESTMapper on every pass, so the verdict
-follows the cluster hosting its children. The client `Certificate` of the
-database connection joins the `Owns` set under the same probe, for the
-cert-manager CRD. The CR's own status-only updates are filtered out, so a status
+follows the cluster hosting its children. The `Certificate`s of the
+database client and the listener join the `Owns` set under the same probe, for the
+cert-manager CRD, and so does the `BackendTLSPolicy` for its own CRD. The CR's own status-only updates are filtered out, so a status
 write does not re-wake the controller.
 
 Beyond the owned set it watches:

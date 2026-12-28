@@ -66,7 +66,7 @@ The Secret's name is the cluster name a CR references.
 The figure shows where the Secret sits, what the target cluster grants in
 return, and what crosses between the two clusters.
 
-![A workload CR that names a target cluster. On the management cluster, the Secret {cluster} in the namespace c5c3-clusters registers the target: it carries the label sigs.k8s.io/multicluster-runtime-kubeconfig and a kubeconfig. The Keystone CR {name} sets spec.targetClusterRef to that name and stays on the management cluster with its status, its finalizers and its webhooks. On the target cluster, the chart target-cluster-access provides the ServiceAccount, the token and the Roles the kubeconfig uses, and the namespace of the CR receives every child: Deployment, Service, HTTPRoute, ConfigMaps, Secrets, Jobs, CronJobs and the database CRs, each marked with the labels openstack.c5c3.io/owner-kind, owner-name and owner-namespace and without an owner reference. Four routes cross the cluster boundary. The operator writes and watches the children through the target's API server, probes the service API through services/proxy, and reaches the OpenBao of a placed BarbicanSecretStore through pods/portforward. Clients and services on other clusters reach the workload by its public URL, through a Gateway or load balancer on the target.](../diagrams/controlplane-target-cluster.svg)
+![A workload CR that names a target cluster. On the management cluster, the Secret {cluster} in the namespace c5c3-clusters registers the target: it carries the label sigs.k8s.io/multicluster-runtime-kubeconfig and a kubeconfig. The Keystone CR {name} sets spec.targetClusterRef to that name and stays on the management cluster with its status, its finalizers and its webhooks. On the target cluster, the chart target-cluster-access provides the ServiceAccount, the token and the Roles the kubeconfig uses, and the namespace of the CR receives every child: Deployment, Service, HTTPRoute, ConfigMaps, Secrets, Jobs, CronJobs, the database CRs and, with spec.tls, the Certificate and the BackendTLSPolicy, each marked with the labels openstack.c5c3.io/owner-kind, owner-name and owner-namespace and without an owner reference. Four routes cross the cluster boundary. The operator writes and watches the children through the target's API server, probes a service API without spec.tls through services/proxy and one with spec.tls through pods/portforward, and reaches the OpenBao of a placed BarbicanSecretStore through pods/portforward. Clients and services on other clusters reach the workload by its public URL, through a Gateway or load balancer on the target.](../diagrams/controlplane-target-cluster.svg)
 
 ```yaml
 apiVersion: v1
@@ -413,6 +413,15 @@ every registered target cluster before the c5c3-operator, with the command
 above. See
 [The certificate authority on a target cluster](#the-certificate-authority-on-a-target-cluster).
 
+The same holds for `backendtlspolicies` in `gateway.networking.k8s.io`. Every service
+operator watches the kind on each cluster that serves it and writes the policy of a
+service with [`spec.tls`](./keystone/keystone-crd.md#listenertlsspec) and a `gateway` there.
+The Role of every placed namespace grants both, and `get` on the status. Without the
+grant the watch never syncs, which fails the cluster's engagement. A service with
+`spec.tls` is also called through `pods/portforward` (see
+[below](#calls-into-a-placed-service)). Upgrade the release on every registered target
+cluster before the service operators, with the command above.
+
 The OVN chassis layer (issue #903) needs a namespace it can run a node-level
 workload in, and `privilegedNamespaces` is the one value that provides it. Every
 entry is a namespace from `values.namespaces`; each gets its Namespace labelled
@@ -603,8 +612,11 @@ the posture the `privilegedNamespaces` entry above admits.
 [Node contract](./ovn/ovn-chassis-crd.md#node-contract) has the mount table and
 the per-container capabilities.
 
+<a id="calls-into-a-placed-service"></a>
+
 A placed CR's API health probe does not resolve over Service DNS from the
-management cluster, so it runs through the target's API server instead. The same
+management cluster, so it runs through the target's API server instead. The
+probe of an API without `spec.tls` takes the service proxy. The same
 credentials therefore need `get` on `services/proxy` in every namespace a
 service is placed in; without it the probe holds the CR's API-ready condition at
 `APIUnhealthy` with the API server's forbidden message.
@@ -617,6 +629,14 @@ provider, the mapping and the protocol, each a `DELETE` authorized as `delete`.
 The chart grants all three, because without them the teardown is refused on its
 first call and, since it retries an error rather than releasing the finalizer,
 the backend never leaves `Terminating`.
+
+An API with `spec.tls` cannot be verified over that route, because the API server
+accepts any certificate of a pod. The operators therefore reach it through a
+port-forward to a ready pod, over which TLS runs from the operator to the pod: for the
+health probe, for the identity calls of the keystone-operator, and for the compute API
+calls of a `NovaCompute` drain. The keystone-operator takes this route for a changed
+catalog row of a placed Keystone with and without `spec.tls`, because the chart grants
+no `patch` on `services/proxy`. The grants are the three the next paragraph names.
 
 A placed `BarbicanSecretStore` cannot take that route to its OpenBao. The
 operator verifies the instance's server certificate against the instance's own
