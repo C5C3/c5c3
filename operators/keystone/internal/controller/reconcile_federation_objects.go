@@ -16,8 +16,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	mcruntime "sigs.k8s.io/multicluster-runtime/pkg/multicluster"
 
-	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
+	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 	"github.com/c5c3/cobaltcore/operators/keystone/internal/identity"
 )
@@ -373,25 +373,18 @@ func (r *KeystoneIdentityBackendReconciler) ensureProtocol(ctx context.Context, 
 func (r *KeystoneIdentityBackendReconciler) teardownFederationObjects(ctx context.Context, keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend) (ctrl.Result, error) {
 	// A placed Keystone keeps both halves of this teardown on the target
 	// cluster: the admin-password Secret the spec references is created there,
-	// and the API is reachable only through that cluster's API server. Resolve
-	// it once and use it for both. A cluster that does not resolve fails open
+	// and the API is reachable only through that cluster's API server. A cluster that does not resolve fails open
 	// like a missing credential below — the federation objects are unreachable
 	// either way, and a finalizer must not hold the backend hostage to a
 	// cluster that is gone.
 	admin := r.Client
-	var proxy identity.HTTPDoer
-	if keystone.Spec.TargetClusterRef != nil && r.Resolver != nil {
+	placed := keystone.Spec.TargetClusterRef != nil && r.Resolver != nil
+	if placed {
 		target := keystone.Spec.TargetClusterRef.Name
 		cl, err := r.Resolver.GetCluster(ctx, mcruntime.ClusterName(target))
 		if err != nil {
 			r.Recorder.Eventf(backend, corev1.EventTypeWarning, "FederationTeardownFailed",
 				"Retaining federation objects of %q: target cluster %q does not resolve (%v)",
-				backend.EffectiveIdentityProviderName(), target, err)
-			return ctrl.Result{}, nil
-		}
-		if proxy, err = commonmulticluster.NewServiceProxyDoer(cl.GetConfig()); err != nil {
-			r.Recorder.Eventf(backend, corev1.EventTypeWarning, "FederationTeardownFailed",
-				"Retaining federation objects of %q: no transport to target cluster %q (%v)",
 				backend.EffectiveIdentityProviderName(), target, err)
 			return ctrl.Result{}, nil
 		}
@@ -409,18 +402,18 @@ func (r *KeystoneIdentityBackendReconciler) teardownFederationObjects(ctx contex
 		return ctrl.Result{}, err
 	}
 
-	// A placed Keystone is dialled through the target API server's service
-	// proxy; an unplaced one is dialled at its Service, with the client that
-	// trusts its bundle. The factory seam still wins wherever it is set, so a test
-	// binding it to the fake identity server drives this teardown as it always
-	// did.
-	doer := proxy
-	if doer == nil {
-		if doer, err = r.keystoneTrustDoer(ctx, keystone, backend); err != nil {
-			return ctrl.Result{}, err
+	// The API is unreachable without a transport to the target cluster, and a
+	// Keystone with TLS without its CA. Both fail open like the cases above.
+	doer, err := r.keystoneDoer(ctx, keystone, backend)
+	if err != nil {
+		if placed || errors.Is(err, commontls.ErrTrustBundleUnavailable) {
+			r.Recorder.Eventf(backend, corev1.EventTypeWarning, "FederationTeardownFailed",
+				"Retaining federation objects of %q: %v", backend.EffectiveIdentityProviderName(), err)
+			return ctrl.Result{}, nil
 		}
+		return ctrl.Result{}, err
 	}
-	idc := r.identityClient(internalAPIURL(keystone), creds, doer)
+	idc := r.identityClient(keystone, creds, doer)
 
 	idpName := backend.EffectiveIdentityProviderName()
 	protocolID := backend.EffectiveProtocolID()

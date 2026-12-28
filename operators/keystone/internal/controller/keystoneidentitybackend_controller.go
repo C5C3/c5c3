@@ -28,6 +28,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errorreport"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
@@ -132,28 +133,36 @@ type KeystoneIdentityBackendReconciler struct {
 	MaxConcurrentReconciles int
 }
 
-// identityClient builds the identity client for the given endpoint and
+// identityClient builds the identity client for the API of keystone and the given
 // credentials, honoring the injectable factory. doer is the transport the
-// production client runs on — the target cluster's service proxy for a placed
-// Keystone, keystoneTrustDoer's client for an unplaced one, which dials the
-// endpoint directly.
-func (r *KeystoneIdentityBackendReconciler) identityClient(endpoint string, creds identity.Credentials, doer identity.HTTPDoer) identity.Client {
+// production client runs on (keystoneDoer).
+func (r *KeystoneIdentityBackendReconciler) identityClient(keystone *keystonev1alpha1.Keystone, creds identity.Credentials, doer identity.HTTPDoer) identity.Client {
+	endpoint := internalAPIURL(keystone, listenertls.StatusScheme(keystone.Status.TLS))
 	if r.IdentityClientFactory != nil {
 		return r.IdentityClientFactory(endpoint, creds, doer)
 	}
 	return identity.NewHTTPClient(endpoint, creds, doer)
 }
 
-// keystoneTrustDoer returns the client that dials the API of keystone for
-// backend. It trusts the bundle spec.trustBundleSecretRef of keystone names, or
-// is http.DefaultClient when keystone names none. A bundle that is not there yet
-// returns commontls.ErrTrustBundleUnavailable. A terminating backend gets
-// http.DefaultClient instead: internalAPIURL is plain HTTP, so a missing bundle
-// must not leave the domain and the federation objects behind.
-func (r *KeystoneIdentityBackendReconciler) keystoneTrustDoer(ctx context.Context, keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend) (identity.HTTPDoer, error) {
-	doer, err := r.TrustClients.ResolveClient(ctx, r.Client, client.ObjectKeyFromObject(backend),
-		commontls.ServerCA{Namespace: keystone.Namespace, BundleRef: keystone.Spec.TrustBundleSecretRef}, "", nil)
-	if errors.Is(err, commontls.ErrTrustBundleUnavailable) && !backend.DeletionTimestamp.IsZero() {
+// keystoneDoer returns the client that calls the API of keystone for backend
+// (commonreconcile.ServiceDoer). A bundle that is not there yet returns
+// commontls.ErrTrustBundleUnavailable.
+//
+// A terminating backend gets http.DefaultClient instead while keystone serves plain
+// HTTP: a missing bundle must not leave the domain and the federation objects behind.
+// A Keystone that reports status.tls is not called without its CA.
+func (r *KeystoneIdentityBackendReconciler) keystoneDoer(ctx context.Context, keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend) (identity.HTTPDoer, error) {
+	doer, err := commonreconcile.ServiceDoer(ctx, commonreconcile.ProbeTransport{
+		Resolver:             r.Resolver,
+		TargetClusterRef:     keystone.Spec.TargetClusterRef,
+		TrustClients:         &r.TrustClients,
+		Reader:               r.Client,
+		Key:                  client.ObjectKeyFromObject(backend),
+		TrustBundleSecretRef: keystone.Spec.TrustBundleSecretRef,
+		TLS:                  keystone.Status.TLS != nil,
+		CertificateSecret:    listenertls.CertificateSecretName(subResourceName(keystone)),
+	})
+	if errors.Is(err, commontls.ErrTrustBundleUnavailable) && !backend.DeletionTimestamp.IsZero() && keystone.Status.TLS == nil {
 		return http.DefaultClient, nil
 	}
 	return doer, err
@@ -208,7 +217,7 @@ func (r *KeystoneIdentityBackendReconciler) reconcileNormal(ctx context.Context,
 		return ctrl.Result{}, err
 	}
 
-	doer, err := r.keystoneTrustDoer(ctx, keystone, backend)
+	doer, err := r.keystoneDoer(ctx, keystone, backend)
 	if err != nil {
 		if errors.Is(err, commontls.ErrTrustBundleUnavailable) {
 			r.setDomainReady(backend, metav1.ConditionFalse, commontls.ReasonWaitingForTrustBundle, err.Error())
@@ -217,7 +226,7 @@ func (r *KeystoneIdentityBackendReconciler) reconcileNormal(ctx context.Context,
 		return ctrl.Result{}, err
 	}
 
-	idc := r.identityClient(internalAPIURL(keystone), creds, doer)
+	idc := r.identityClient(keystone, creds, doer)
 	if result, err := r.ensureDomain(ctx, backend, idc); !result.IsZero() || err != nil {
 		return result, err
 	}
@@ -558,11 +567,16 @@ func (r *KeystoneIdentityBackendReconciler) applyDomainDeletionPolicy(ctx contex
 		}
 		return ctrl.Result{}, err
 	}
-	doer, err := r.keystoneTrustDoer(ctx, keystone, backend)
+	doer, err := r.keystoneDoer(ctx, keystone, backend)
+	if errors.Is(err, commontls.ErrTrustBundleUnavailable) {
+		r.Recorder.Eventf(backend, corev1.EventTypeWarning, "DomainDeleteFailed",
+			"Retaining domain %q: %v", backend.Spec.Domain.Name, err)
+		return ctrl.Result{}, nil
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	idc := r.identityClient(internalAPIURL(keystone), creds, doer)
+	idc := r.identityClient(keystone, creds, doer)
 
 	// Disable first — keystone forbids deleting an enabled domain — then
 	// delete (the disable-before-delete contract). A domain already gone

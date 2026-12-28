@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/networkpolicy"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -871,9 +872,11 @@ func (r *KeystoneReconciler) renderOIDCBackend(ctx context.Context, children cli
 
 // federationRedirectURI returns the absolute redirect URI clients are sent
 // back to — the user-facing endpoint (gateway/public when configured,
-// cluster-local otherwise), which is also where the IdP redirects browsers.
-func federationRedirectURI(keystone *keystonev1alpha1.Keystone) string {
-	return strings.TrimSuffix(keystoneStatusEndpoint(keystone), "/v3") + federationRedirectURIPath
+// cluster-local otherwise), which is also where the IdP redirects browsers. The
+// identity provider compares it with the registered one, so the cluster-local URL
+// turns https only with a listener that refuses clear text.
+func federationRedirectURI(keystone *keystonev1alpha1.Keystone, listener listenertls.Rendering) string {
+	return strings.TrimSuffix(keystoneStatusEndpoint(keystone, listener.PublishedScheme()), "/v3") + federationRedirectURIPath
 }
 
 // renderProxyConf assembles the operator-rendered federation virtual host body
@@ -884,9 +887,10 @@ func federationRedirectURI(keystone *keystonev1alpha1.Keystone) string {
 // server-level directives + protected Locations render only when an OIDC backend
 // is present, and the mellon <Location> blocks render for the SAML backend. Both
 // render lists must be name-sorted; at least one must be non-empty. passphrase
-// is the OIDCCryptoPassphrase (empty for a SAML-only projection).
-func renderProxyConf(keystone *keystonev1alpha1.Keystone, oidcRenders []oidcRender, samlRenders []samlRender, passphrase string) []byte {
-	redirectURI := federationRedirectURI(keystone)
+// is the OIDCCryptoPassphrase (empty for a SAML-only projection). A listener with a
+// certificate adds a TLS virtual host on the port of the sidecar.
+func renderProxyConf(keystone *keystonev1alpha1.Keystone, oidcRenders []oidcRender, samlRenders []samlRender, passphrase string, listener listenertls.Rendering) []byte {
+	redirectURI := federationRedirectURI(keystone, listener)
 
 	// Merge the per-backend strip lists (OIDC + SAML) into one deterministic set.
 	seen := map[string]struct{}{}
@@ -944,6 +948,12 @@ func renderProxyConf(keystone *keystonev1alpha1.Keystone, oidcRenders []oidcRend
 		w("RequestHeader unset %q early", h)
 	}
 	w("")
+	if listener.ServesTLS() {
+		// Keystone sees plain HTTP from the proxy and builds its links from
+		// X-Forwarded-Proto. A Gateway sends the header, a client in the cluster
+		// does not.
+		w("RequestHeader setifempty X-Forwarded-Proto expr=%%{REQUEST_SCHEME}")
+	}
 	w("ProxyPreserveHost On")
 	// mellon owns its endpoint path — exclude it from the reverse-proxy catch-all
 	// so mod_auth_mellon (not uWSGI) serves the SP metadata/ACS/logout endpoints.
@@ -1049,6 +1059,19 @@ func renderProxyConf(keystone *keystonev1alpha1.Keystone, oidcRenders []oidcRend
 		writeMellonProtectedLocation(w, fmt.Sprintf("/v3/auth/OS-FEDERATION/websso/%s", rd.protocolID), rd)
 	}
 
+	if listener.ServesTLS() {
+		// The virtual host inherits every directive above. While clear text is
+		// accepted, the sidecar runs with -DACCEPT_CLEAR_TEXT (applyListener) and
+		// this host answers both protocols.
+		w("")
+		w("<VirtualHost *:%d>", federationProxyPort)
+		w("    SSLEngine on")
+		w("    SSLCertificateFile %s", listenertls.CertFilePath)
+		w("    SSLCertificateKeyFile %s", listenertls.KeyFilePath)
+		w("    SSLProtocol -all +TLSv1.2 +TLSv1.3")
+		w("</VirtualHost>")
+	}
+
 	return []byte(b.String())
 }
 
@@ -1100,7 +1123,7 @@ func (r *KeystoneReconciler) ensureOIDCCryptoPassphrase(ctx context.Context, chi
 // deployment builders consume. At least one of oidcRenders / samlRenders must be
 // non-empty; both must be name-sorted. remoteIDAttribute is the OIDC [openid]
 // remote_id_attribute (empty when SAML-only).
-func (r *KeystoneReconciler) buildFederationProjection(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, oidcRenders []oidcRender, samlRenders []samlRender, remoteIDAttribute string, proxyImage commonv1.ImageSpec) (*federationProjection, error) {
+func (r *KeystoneReconciler) buildFederationProjection(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, oidcRenders []oidcRender, samlRenders []samlRender, remoteIDAttribute string, proxyImage commonv1.ImageSpec, listener listenertls.Rendering) (*federationProjection, error) {
 	// Only OIDC needs the crypto passphrase (client-cookie session/state); a
 	// SAML-only Keystone must not create the passphrase Secret.
 	var passphrase string
@@ -1113,7 +1136,7 @@ func (r *KeystoneReconciler) buildFederationProjection(ctx context.Context, chil
 	}
 
 	data := map[string][]byte{
-		"proxy.conf": renderProxyConf(keystone, oidcRenders, samlRenders, passphrase),
+		"proxy.conf": renderProxyConf(keystone, oidcRenders, samlRenders, passphrase, listener),
 	}
 	items := make([]corev1.KeyToPath, 0, 3*len(oidcRenders))
 	seenPorts := map[int32]struct{}{}

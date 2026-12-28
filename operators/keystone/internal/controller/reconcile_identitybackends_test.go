@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	commonconditions "github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -32,7 +33,7 @@ import (
 // it runs reconcileIdentityBackends and unwraps the domains Secret name from
 // the projection struct.
 func reconcileIdentityBackendsDomains(ctx context.Context, r *KeystoneReconciler, ks *keystonev1alpha1.Keystone) (string, error) {
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	return projection.DomainsSecretName, err
 }
 
@@ -121,7 +122,7 @@ func TestIdentityBackendListReadsManagementCluster(t *testing.T) {
 		WithObjects(testBindSecret("corp-ldap")).
 		Build()
 
-	projection, err := r.reconcileIdentityBackends(context.Background(), children, ks)
+	projection, err := r.reconcileIdentityBackends(context.Background(), children, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.DomainsSecretName).To(HavePrefix("test-keystone-domains-"),
 		"the backend was found, so its domain config was rendered")

@@ -123,7 +123,8 @@ func setupEnvTestWithControllerAndIdentity(t testing.TB, opts ...func(*KeystoneR
 				// envtest loads the fake HTTPRoute CRD from internal/common/testutil/fake_crds/gateway-api,
 				// so the Gateway API kind is available to the reconciler. Mirror
 				// what SetupWithManager would set from the RESTMapper at startup
-				gatewayAPIAvailable: true,
+				gatewayAPIAvailable:       true,
+				backendTLSPolicyAvailable: true,
 				// The fake VerticalPodAutoscaler CRD loads into every envtest
 				// too, so the VPA latch is true as it would be at startup.
 				vpaAvailable: true,
@@ -154,6 +155,8 @@ func setupEnvTestWithControllerAndIdentity(t testing.TB, opts ...func(*KeystoneR
 				Owns(&autoscalingv2.HorizontalPodAutoscaler{}).
 				Owns(&vpav1.VerticalPodAutoscaler{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 				Owns(&gatewayv1.HTTPRoute{}).
+				Owns(&gatewayv1.BackendTLSPolicy{}).
+				Owns(&certmanagerv1.Certificate{}).
 				Owns(&batchv1.CronJob{}).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToKeystoneWithBackendsMapper(mgr.GetClient()),
@@ -6128,4 +6131,54 @@ func TestIntegration_AdoptedKeystone_DeletionWithoutCredentialBackup(t *testing.
 	g.Eventually(func() bool {
 		return apierrors.IsNotFound(c.Get(ctx, key, &keystonev1alpha1.Keystone{}))
 	}, eventuallyTimeout, pollInterval).Should(BeTrue(), "the adopted Keystone should be removed")
+}
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	listenerTLSWalk(t, ctx, c, "keystone", ":5000").Run(t, ctx)
+}
+
+// With an identity backend the sidecar is the listener of the same Service.
+func TestIntegration_ListenerTLS_WalksTheFederationSidecar(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _, identityServer := setupEnvTestWithControllerAndIdentity(t)
+	identityServer.SeedRole("member")
+	walk := listenerTLSWalk(t, ctx, c, federationProxyContainerName, "")
+	ns := walk.CR.GetNamespace()
+	g.Expect(c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "corp-oidc-client", Namespace: ns},
+		Data:       map[string][]byte{"clientSecret": []byte("rp-secret")},
+	})).To(Succeed())
+	g.Expect(c.Create(ctx, integrationOIDCBackend("corp-oidc", ns, walk.CR.GetName(), "corp"))).To(Succeed())
+	driveReRenderUntil(t, ctx, c, walk.CR.GetName(), ns, "the sidecar serves",
+		backendConditionIs(ctx, c, types.NamespacedName{Name: "corp-oidc", Namespace: ns}, "Ready", metav1.ConditionTrue),
+		eventuallyLongTimeout)
+
+	walk.Run(t, ctx)
+}
+
+// listenerTLSWalk creates a Keystone behind a Gateway and returns the walk over the
+// container that serves its port. bind is empty for the sidecar.
+func listenerTLSWalk(t *testing.T, ctx context.Context, c client.Client, container, bind string) commontestutil.ListenerTLSWalk {
+	t.Helper()
+	g := NewGomegaWithT(t)
+
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{GenerateName: "test-listener-tls-"}}
+	g.Expect(c.Create(ctx, ns)).To(Succeed())
+	createPrerequisites(t, ctx, c, ns.Name)
+	ks := integrationKeystoneWithGateway("test-keystone", ns.Name, "keystone.example.com")
+	ks.Spec.Gateway.ParentRef.Name = commontestutil.ListenerTLSGateway
+	ks.Spec.Federation = &keystonev1alpha1.FederationSpec{
+		ProxyImage: &commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone-federation-proxy", Tag: "latest"},
+	}
+	g.Expect(c.Create(ctx, ks)).To(Succeed())
+
+	return commontestutil.ListenerTLSWalk{
+		Client: c, CR: ks,
+		Listeners: []commontestutil.WalkedListener{{Name: ks.Name, Container: container, Bind: bind, Route: ks.Name}},
+	}
 }

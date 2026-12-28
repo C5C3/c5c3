@@ -104,7 +104,7 @@ func TestKeystoneStatusEndpoint_GatewayNil_ReturnsClusterLocal(t *testing.T) {
 	ks := hrTestKeystone()
 	// Gateway is nil by default.
 
-	endpoint := keystoneStatusEndpoint(ks)
+	endpoint := keystoneStatusEndpoint(ks, "http")
 
 	g.Expect(endpoint).To(Equal("http://test-keystone.default.svc.cluster.local:5000/v3"),
 		"spec.gateway unset must produce the in-cluster Service DNS endpoint")
@@ -115,7 +115,7 @@ func TestKeystoneStatusEndpoint_GatewaySet_ReturnsHTTPSHostnameEndpoint(t *testi
 	ks := hrTestKeystone()
 	ks.Spec.Gateway = hrTestGateway()
 
-	endpoint := keystoneStatusEndpoint(ks)
+	endpoint := keystoneStatusEndpoint(ks, "http")
 
 	g.Expect(endpoint).To(Equal("https://keystone.example.com/v3"),
 		"spec.gateway.Hostname must drive the public HTTPS endpoint")
@@ -130,7 +130,7 @@ func TestKeystoneStatusEndpoint_PublicEndpointSet_OverridesHostnameDefault(t *te
 	// publicEndpoint can express it.
 	ks.Spec.Bootstrap.PublicEndpoint = "https://keystone.example.com:8443/v3"
 
-	endpoint := keystoneStatusEndpoint(ks)
+	endpoint := keystoneStatusEndpoint(ks, "http")
 
 	g.Expect(endpoint).To(Equal("https://keystone.example.com:8443/v3"),
 		"spec.bootstrap.publicEndpoint must take precedence over the synthesised https://{hostname}/v3 default")
@@ -146,7 +146,7 @@ func TestKeystoneStatusEndpoint_PublicEndpointEmpty_FallsBackToHostnameDefault(t
 	// CRs.
 	ks.Spec.Bootstrap.PublicEndpoint = ""
 
-	endpoint := keystoneStatusEndpoint(ks)
+	endpoint := keystoneStatusEndpoint(ks, "http")
 
 	g.Expect(endpoint).To(Equal("https://keystone.example.com/v3"),
 		"empty publicEndpoint must fall back to https://{hostname}/v3")
@@ -161,7 +161,7 @@ func TestKeystoneStatusEndpoint_PublicEndpointWithoutGateway_ReturnsClusterLocal
 	// operator's health-check actually verifies).
 	ks.Spec.Bootstrap.PublicEndpoint = "https://keystone.example.com/v3"
 
-	endpoint := keystoneStatusEndpoint(ks)
+	endpoint := keystoneStatusEndpoint(ks, "http")
 
 	g.Expect(endpoint).To(Equal("http://test-keystone.default.svc.cluster.local:5000/v3"),
 		"publicEndpoint without spec.gateway must not override the cluster-local fallback")
@@ -842,7 +842,7 @@ func TestInternalAPIURL_UsesBareCRName(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := hrTestKeystone()
 
-	url := internalAPIURL(ks)
+	url := internalAPIURL(ks, "http")
 
 	expected := fmt.Sprintf("http://%s.%s.svc.cluster.local:5000/v3", ks.Name, ks.Namespace)
 	g.Expect(url).To(Equal(expected),

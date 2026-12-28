@@ -22,6 +22,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/satellite"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -201,7 +202,8 @@ func setIdentityBackendsWaitingForRollout(keystone *keystonev1alpha1.Keystone, r
 // the per-backend metadata / SP-key documents) — and sets the aggregated
 // IdentityBackendsReady condition on the Keystone CR. It returns the
 // projection (zero-valued fields when nothing of that type is projected) for
-// the downstream config/deployment/job builders.
+// the downstream config/deployment/job builders. listener decides the virtual host
+// and the URLs of the federation sidecar.
 //
 // CONTRACT: this step never returns a requeue and never returns an error for
 // waiting states (pending domains, missing bind/client Secrets, unreachable
@@ -211,7 +213,7 @@ func setIdentityBackendsWaitingForRollout(keystone *keystonev1alpha1.Keystone, r
 // this pipeline has not created yet. Wake-ups are watch-driven (backend
 // status flips re-enqueue the Keystone). Only genuine infrastructure
 // failures (List/render/create errors) surface as errors.
-func (r *KeystoneReconciler) reconcileIdentityBackends(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone) (identityBackendsProjection, error) {
+func (r *KeystoneReconciler) reconcileIdentityBackends(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, listener listenertls.Rendering) (identityBackendsProjection, error) {
 	logger := log.FromContext(ctx)
 
 	// The attached backends are sibling configuration CRs on the management
@@ -352,7 +354,7 @@ func (r *KeystoneReconciler) reconcileIdentityBackends(ctx context.Context, chil
 						backend.Name, strings.Join(samlBackendNames, ", ")))
 					continue
 				}
-				render, err := r.renderSAMLBackend(ctx, children, keystone, backend)
+				render, err := r.renderSAMLBackend(ctx, children, keystone, backend, listener)
 				if err != nil {
 					// A missing metadata/certificate Secret, an unreachable or
 					// mismatched IdP metadata document, or a control character in
@@ -470,7 +472,7 @@ func (r *KeystoneReconciler) reconcileIdentityBackends(ctx context.Context, chil
 		projection.DomainsSecretName = name
 	}
 	if len(oidcRenders) > 0 || len(samlRenders) > 0 {
-		fed, err := r.buildFederationProjection(ctx, children, keystone, oidcRenders, samlRenders, fedRemoteIDAttribute, *proxyImage)
+		fed, err := r.buildFederationProjection(ctx, children, keystone, oidcRenders, samlRenders, fedRemoteIDAttribute, *proxyImage, listener)
 		if err != nil {
 			return identityBackendsProjection{}, err
 		}

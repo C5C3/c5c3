@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -263,10 +264,10 @@ func TestSecretToKeystoneMapper_EnqueuesOnTheTrustBundle(t *testing.T) {
 func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	g := NewGomegaWithT(t)
 	ks := trustingKeystone()
-	ks.Status.Endpoint = internalAPIURL(ks)
+	ks.Status.Endpoint = internalAPIURL(ks, "http")
 	r := newTestReconciler(ks)
 
-	res, err := r.reconcileHealthCheck(t.Context(), ks)
+	res, err := r.reconcileHealthCheck(t.Context(), ks, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -279,7 +280,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	ks.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), ks)
+	_, err = r.reconcileHealthCheck(t.Context(), ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(ks.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))

@@ -26,6 +26,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -99,9 +100,10 @@ func samlSPEndpointPath(backend *keystonev1alpha1.KeystoneIdentityBackend) strin
 
 // samlSPEndpointBaseURL returns the absolute mellon endpoint base URL — the
 // user-facing endpoint (gateway/public when configured, cluster-local
-// otherwise) — under which the SP metadata/ACS/logout endpoints live.
-func samlSPEndpointBaseURL(keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend) string {
-	return strings.TrimSuffix(keystoneStatusEndpoint(keystone), "/v3") + samlSPEndpointPath(backend)
+// otherwise) — under which the SP metadata/ACS/logout endpoints live. The SP entity
+// ID starts with it, so it changes when federationRedirectURI does.
+func samlSPEndpointBaseURL(keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend, listener listenertls.Rendering) string {
+	return strings.TrimSuffix(keystoneStatusEndpoint(keystone, listener.PublishedScheme()), "/v3") + samlSPEndpointPath(backend)
 }
 
 // samlStripHeaders derives the inbound header set the proxy must unset for a
@@ -406,7 +408,7 @@ func (r *KeystoneReconciler) resolveSAMLIdPMetadata(ctx context.Context, childre
 // keypair (consumed from spec or operator-generated), the deterministic SP
 // metadata, and the resolved+verified IdP metadata, plus the proxy.conf
 // parameters (strip headers, forwarded attribute env mappings).
-func (r *KeystoneReconciler) renderSAMLBackend(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend) (samlRender, error) {
+func (r *KeystoneReconciler) renderSAMLBackend(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend, listener listenertls.Rendering) (samlRender, error) {
 	s := backend.Spec.SAML
 	if s == nil {
 		// The webhook + CEL union rule prevent this; fail loudly rather than
@@ -423,7 +425,7 @@ func (r *KeystoneReconciler) renderSAMLBackend(ctx context.Context, children cli
 	}
 
 	endpointPath := samlSPEndpointPath(backend)
-	endpointBase := samlSPEndpointBaseURL(keystone, backend)
+	endpointBase := samlSPEndpointBaseURL(keystone, backend, listener)
 	spEntityID := endpointBase + "/metadata"
 	spMetadata := renderSAMLSPMetadata(spEntityID, endpointBase, spCertDER)
 

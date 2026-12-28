@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	commonconditions "github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -59,7 +60,7 @@ func TestRenderSAMLBackend_SecretRefSource(t *testing.T) {
 	backend := testProjectableSAMLBackend("corp-saml")
 	r := newTestReconciler(ks, backend, testSAMLIdPMetadataSecret("corp-saml"))
 
-	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend)
+	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rd.idpName).To(Equal("corp-saml"))
 	g.Expect(rd.protocolID).To(Equal("mapped"))
@@ -115,7 +116,7 @@ func TestRenderSAMLBackend_InlineSource(t *testing.T) {
 	}
 	r := newTestReconciler(ks, backend)
 
-	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend)
+	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(string(rd.idpMetadata)).To(ContainSubstring(testSAMLIdPEntityID))
 }
@@ -131,7 +132,7 @@ func TestRenderSAMLBackend_URLSource(t *testing.T) {
 	r := newTestReconciler(ks, backend)
 	r.HTTPClient = &metadataDoer{body: testSAMLIdPMetadataXML(testSAMLIdPEntityID)}
 
-	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend)
+	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(string(rd.idpMetadata)).To(ContainSubstring(testSAMLIdPEntityID))
 }
@@ -150,7 +151,7 @@ func TestRenderSAMLBackend_EntityIDMismatchSkips(t *testing.T) {
 	r := newTestReconciler(ks, backend)
 	r.HTTPClient = &metadataDoer{body: testSAMLIdPMetadataXML("https://evil.example.com/idp")}
 
-	_, err := r.renderSAMLBackend(ctx, r.Client, ks, backend)
+	_, err := r.renderSAMLBackend(ctx, r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).To(MatchError(errProviderMetadataUnavailable))
 	g.Expect(err.Error()).NotTo(ContainSubstring("evil.example.com"), "must not echo the fetched entityID")
 }
@@ -210,13 +211,13 @@ func TestRenderSAMLBackend_LastKnownGoodHit(t *testing.T) {
 	r := newTestReconciler(ks, backend, testLastKnownGoodSecret(ks, map[string][]byte{"corp-saml.idp-metadata.xml": doc}))
 	r.HTTPClient = doer
 
-	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend)
+	rd, err := r.renderSAMLBackend(ctx, r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(rd.idpMetadata).To(Equal(doc))
 	expectEvent(g, r, "Warning FederationMetadataStale")
 	g.Expect(doer.calls).To(Equal(1), "the cold cache tried the IdP once")
 
-	cached, err := r.renderSAMLBackend(ctx, r.Client, ks, backend)
+	cached, err := r.renderSAMLBackend(ctx, r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(cached.idpMetadata).To(Equal(doc), "the fallback seeded the cache with the persisted document")
 	g.Expect(doer.calls).To(Equal(1), "the seeded cache answers without a fetch")
@@ -232,7 +233,7 @@ func TestRenderSAMLBackend_LastKnownGoodMiss(t *testing.T) {
 	r := newTestReconciler(ks, backend)
 	r.HTTPClient = doer
 
-	_, err := r.renderSAMLBackend(context.Background(), r.Client, ks, backend)
+	_, err := r.renderSAMLBackend(context.Background(), r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).To(MatchError(errProviderMetadataUnavailable))
 	expectNoEvent(g, r)
 	g.Expect(doer.calls).To(Equal(1))
@@ -250,7 +251,7 @@ func TestRenderSAMLBackend_LastKnownGoodEntityIDMismatchIsNotReused(t *testing.T
 	}))
 	r.HTTPClient = doer
 
-	_, err := r.renderSAMLBackend(context.Background(), r.Client, ks, backend)
+	_, err := r.renderSAMLBackend(context.Background(), r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).To(MatchError(errProviderMetadataUnavailable))
 	g.Expect(err.Error()).NotTo(ContainSubstring("other.example.com"))
 	expectNoEvent(g, r)
@@ -269,7 +270,7 @@ func TestRenderSAMLBackend_RejectsAggregateMetadata(t *testing.T) {
 	}
 	r := newTestReconciler(ks, backend)
 
-	_, err := r.renderSAMLBackend(ctx, r.Client, ks, backend)
+	_, err := r.renderSAMLBackend(ctx, r.Client, ks, backend, listenertls.Rendering{})
 	g.Expect(err).To(MatchError(errProviderMetadataUnavailable))
 }
 
@@ -347,7 +348,7 @@ func TestReconcileIdentityBackends_SAMLRendersFederationSecret(t *testing.T) {
 	backend := testProjectableSAMLBackend("corp-saml")
 	r := newTestReconciler(ks, backend, testSAMLIdPMetadataSecret("corp-saml"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.DomainsSecretName).To(BeEmpty(), "no LDAP backend is attached")
 	g.Expect(projection.Federation).NotTo(BeNil())
@@ -384,7 +385,7 @@ func TestReconcileIdentityBackends_SAMLMissingMetadataSecretSkips(t *testing.T) 
 	backend := testProjectableSAMLBackend("corp-saml")
 	r := newTestReconciler(ks, backend) // no metadata Secret
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.Federation).To(BeNil())
 
@@ -402,7 +403,7 @@ func TestReconcileIdentityBackends_SAMLMissingProxyImagePending(t *testing.T) {
 	backend := testProjectableSAMLBackend("corp-saml")
 	r := newTestReconciler(ks, backend, testSAMLIdPMetadataSecret("corp-saml"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.Federation).To(BeNil())
 	cond := commonconditions.GetCondition(ks.Status.Conditions, conditionTypeIdentityBackendsReady)
@@ -419,7 +420,7 @@ func TestReconcileIdentityBackends_TwoSAMLBackendsSkipped(t *testing.T) {
 	b := testProjectableSAMLBackend("b-saml")
 	r := newTestReconciler(ks, a, b, testSAMLIdPMetadataSecret("a-saml"), testSAMLIdPMetadataSecret("b-saml"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.Federation).To(BeNil())
 	cond := commonconditions.GetCondition(ks.Status.Conditions, conditionTypeIdentityBackendsReady)
@@ -443,7 +444,7 @@ func TestReconcileIdentityBackends_SAMLExportSecretDeletedOnDetach(t *testing.T)
 	stale := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "test-keystone-saml-sp-metadata", Namespace: "default"}}
 	r := newTestReconciler(ks, deleting, stale)
 
-	_, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	_, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	var gone corev1.Secret
 	g.Expect(r.Get(ctx, client.ObjectKey{Namespace: "default", Name: "test-keystone-saml-sp-metadata"}, &gone)).NotTo(Succeed())
@@ -481,7 +482,7 @@ func TestRenderProxyConf_SAMLOnly(t *testing.T) {
 		stripHeaders: []string{"MELLON-IDP", "MELLON_IDP"},
 		forwardEnvs:  []string{"MELLON_IDP"},
 	}
-	conf := string(renderProxyConf(ks, nil, []samlRender{rd}, ""))
+	conf := string(renderProxyConf(ks, nil, []samlRender{rd}, "", listenertls.Rendering{}))
 
 	// No OIDC server-level directives and no passphrase for a SAML-only render.
 	g.Expect(conf).NotTo(ContainSubstring("OIDCCryptoPassphrase"))
@@ -522,7 +523,7 @@ func TestRenderProxyConf_OIDCAndSAMLCoexist(t *testing.T) {
 		stripHeaders: []string{"MELLON-IDP", "MELLON_IDP"},
 		forwardEnvs:  []string{"MELLON_IDP"},
 	}}
-	conf := string(renderProxyConf(ks, oidc, saml, "pass-phrase"))
+	conf := string(renderProxyConf(ks, oidc, saml, "pass-phrase", listenertls.Rendering{}))
 
 	// Both modules' directives coexist.
 	g.Expect(conf).To(ContainSubstring(`OIDCCryptoPassphrase "pass-phrase"`))

@@ -22,6 +22,7 @@ import (
 
 	commonconditions "github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/config"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
@@ -132,7 +133,7 @@ func TestRenderProxyConf_DirectivesAndLocations(t *testing.T) {
 		},
 	}
 
-	conf := string(renderProxyConf(ks, renders, nil, "pass-phrase"))
+	conf := string(renderProxyConf(ks, renders, nil, "pass-phrase", listenertls.Rendering{}))
 
 	// Server-level directives from the spike-validated parameter set.
 	g.Expect(conf).To(ContainSubstring(`OIDCCryptoPassphrase "pass-phrase"`))
@@ -162,7 +163,7 @@ func TestRenderProxyConf_DirectivesAndLocations(t *testing.T) {
 	// The explicit tlsVerify opt-out renders the validate-off directive.
 	optOut := renders[:1]
 	optOut[0].introspectionTLS = false
-	g.Expect(string(renderProxyConf(ks, optOut, nil, "pass-phrase"))).To(
+	g.Expect(string(renderProxyConf(ks, optOut, nil, "pass-phrase", listenertls.Rendering{}))).To(
 		ContainSubstring("OIDCOAuthSSLValidateServer Off"),
 	)
 	optOut[0].introspectionTLS = true
@@ -182,7 +183,7 @@ func TestRenderProxyConf_DirectivesAndLocations(t *testing.T) {
 	g.Expect(conf).NotTo(ContainSubstring(`<Location "/v3/auth/OS-FEDERATION/websso/`))
 
 	// A single backend pins the global websso path.
-	single := string(renderProxyConf(ks, renders[:1], nil, "pass-phrase"))
+	single := string(renderProxyConf(ks, renders[:1], nil, "pass-phrase", listenertls.Rendering{}))
 	g.Expect(single).To(ContainSubstring(`<Location "/v3/auth/OS-FEDERATION/websso/openid">`))
 }
 
@@ -205,7 +206,7 @@ func TestRenderProxyConf_QuotesIntrospectionClientIDWithSpace(t *testing.T) {
 		stateInputHeaders: "none",
 	}}
 
-	conf := string(renderProxyConf(ks, renders, nil, "pass-phrase"))
+	conf := string(renderProxyConf(ks, renders, nil, "pass-phrase", listenertls.Rendering{}))
 
 	// The space-bearing clientID must render as a single quoted Apache
 	// argument; unquoted it is two arguments — a config-parse error that
@@ -232,7 +233,7 @@ func TestRenderProxyConf_XForwardedHeadersGatedOnGateway(t *testing.T) {
 	}}
 
 	// No gateway: the sidecar must not trust inbound X-Forwarded-* headers.
-	noGateway := string(renderProxyConf(testFederationKeystone(), renders, nil, "pass-phrase"))
+	noGateway := string(renderProxyConf(testFederationKeystone(), renders, nil, "pass-phrase", listenertls.Rendering{}))
 	g.Expect(noGateway).NotTo(ContainSubstring("OIDCXForwardedHeaders"))
 
 	// A declared Gateway is the trust boundary: honor the forwarded host/scheme.
@@ -241,7 +242,7 @@ func TestRenderProxyConf_XForwardedHeadersGatedOnGateway(t *testing.T) {
 		ParentRef: keystonev1alpha1.GatewayParentRefSpec{Name: "public-gateway"},
 		Hostname:  "keystone.example.com",
 	}
-	withGateway := string(renderProxyConf(ks, renders, nil, "pass-phrase"))
+	withGateway := string(renderProxyConf(ks, renders, nil, "pass-phrase", listenertls.Rendering{}))
 	g.Expect(withGateway).To(ContainSubstring("OIDCXForwardedHeaders X-Forwarded-Host X-Forwarded-Proto"))
 }
 
@@ -751,7 +752,7 @@ func TestReconcileIdentityBackends_OIDCRendersFederationSecret(t *testing.T) {
 	backend.Spec.OIDC.Endpoints.IntrospectionEndpoint = "https://idp.example.com/introspect"
 	r := newTestReconciler(ks, backend, testOIDCClientSecret("corp-oidc"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.DomainsSecretName).To(BeEmpty(), "no LDAP backend is attached")
 	g.Expect(projection.Federation).NotTo(BeNil())
@@ -793,7 +794,7 @@ func TestReconcileIdentityBackends_OIDCRendersFederationSecret(t *testing.T) {
 	// The Deployment converges onto the federation projection. The second pass
 	// reuses the passphrase (stable content hash) and may then report True.
 	g.Expect(r.Client.Create(ctx, testProjectedDeployment(ks, "", projection.Federation.SecretName))).To(Succeed())
-	projection2, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection2, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection2.Federation.SecretName).To(Equal(projection.Federation.SecretName))
 
@@ -818,7 +819,7 @@ func TestReconcileIdentityBackends_SameIssuerSkipsCollidingSet(t *testing.T) {
 	g.Expect(a.Spec.OIDC.Issuer).To(Equal(b.Spec.OIDC.Issuer), "fixture precondition: shared issuer")
 	r := newTestReconciler(ks, a, b, testOIDCClientSecret("alpha-oidc"), testOIDCClientSecret("beta-oidc"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.Federation).To(BeNil(), "the colliding same-issuer set must not be projected")
 
@@ -844,7 +845,7 @@ func TestReconcileIdentityBackends_MetadataOutageReusesLastKnownGood(t *testing.
 	r.HTTPClient = doer
 
 	// First reconcile fetches and persists the discovery document.
-	first, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	first, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(first.Federation).NotTo(BeNil())
 
@@ -852,7 +853,7 @@ func TestReconcileIdentityBackends_MetadataOutageReusesLastKnownGood(t *testing.
 	r.federationMetadataCache = nil
 	doer.fail = true
 
-	second, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	second, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(second.Federation).NotTo(BeNil(), "federation must not be torn down by a transient metadata outage")
 	g.Expect(second.Federation.SecretName).To(Equal(first.Federation.SecretName), "last-known-good metadata reproduces the same Secret")
@@ -861,7 +862,7 @@ func TestReconcileIdentityBackends_MetadataOutageReusesLastKnownGood(t *testing.
 	// The fallback seeds the cache, so a subsequent reconcile serves from it
 	// without re-hitting the still-failing IdP.
 	callsBefore := doer.calls
-	third, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	third, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(third.Federation).NotTo(BeNil())
 	g.Expect(doer.calls).To(Equal(callsBefore), "cache seeded by the fallback prevents re-hammering the IdP")
@@ -945,7 +946,7 @@ func TestReconcileIdentityBackends_MixedLDAPAndOIDC(t *testing.T) {
 	oidc := testProjectableOIDCBackend("corp-oidc")
 	r := newTestReconciler(ks, ldap, oidc, testBindSecret("corp-ldap"), testOIDCClientSecret("corp-oidc"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.DomainsSecretName).To(HavePrefix("test-keystone-domains-"))
 	g.Expect(projection.Federation).NotTo(BeNil())
@@ -963,7 +964,7 @@ func TestReconcileIdentityBackends_OIDCWithoutProxyImageStaysPending(t *testing.
 	backend := testProjectableOIDCBackend("corp-oidc")
 	r := newTestReconciler(ks, backend, testOIDCClientSecret("corp-oidc"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.Federation).To(BeNil(), "no sidecar may be projected without an image")
 
@@ -981,7 +982,7 @@ func TestReconcileIdentityBackends_OIDCMissingClientSecretSkips(t *testing.T) {
 	backend := testProjectableOIDCBackend("corp-oidc")
 	r := newTestReconciler(ks, backend) // client Secret deliberately absent
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred(), "a missing client Secret is a per-backend fault, not a pipeline failure")
 	g.Expect(projection.Federation).To(BeNil())
 
@@ -1000,7 +1001,7 @@ func TestReconcileIdentityBackends_OIDCControlCharSkips(t *testing.T) {
 	backend.Spec.OIDC.RemoteIDAttribute = "HTTP_OIDC_ISS\nOIDCOAuthClientSecret pwned"
 	r := newTestReconciler(ks, backend, testOIDCClientSecret("corp-oidc"))
 
-	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks)
+	projection, err := r.reconcileIdentityBackends(ctx, r.Client, ks, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(projection.Federation).To(BeNil())
 	expectEvent(g, r, "Warning IdentityBackendSkipped")

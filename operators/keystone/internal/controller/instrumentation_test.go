@@ -17,6 +17,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 )
 
 // findMetricByLabels searches the gather output for a MetricFamily with the
@@ -165,6 +166,9 @@ func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	for _, ct := range subConditionTypes {
 		known[ct] = struct{}{}
 	}
+	// An API that waits for a Gateway still serves its clients.
+	g.Expect(subConditionTypes).NotTo(ContainElement(listenertls.ConditionType))
+	known[listenertls.ConditionType] = struct{}{}
 
 	for name, condType := range subReconcilerConditionTypes {
 		_, ok := known[condType]

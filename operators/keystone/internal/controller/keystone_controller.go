@@ -48,6 +48,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/gateway"
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
 	"github.com/c5c3/cobaltcore/internal/common/lifecycle"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
@@ -340,6 +341,13 @@ type KeystoneReconciler struct {
 	// kind Certificate" on a cluster without cert-manager (issue #475).
 	certManagerAvailable bool
 
+	// backendTLSPolicyAvailable is set during SetupWithManager from the management
+	// cluster's RESTMapper and reports whether it serves the
+	// gateway.networking.k8s.io/v1 BackendTLSPolicy kind. It gates the local watch,
+	// and it tells the step ListenerTLS whether a Gateway can reach a local API that
+	// refuses clear text.
+	backendTLSPolicyAvailable bool
+
 	// MaxConcurrentReconciles bounds how many Keystone CRs reconcile
 	// concurrently. It is threaded from the --max-concurrent-reconciles flag
 	// (see internal/common/bootstrap) and applied to the controller's
@@ -411,6 +419,7 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 	deployment.VPAGVK,
 	networkingv1.SchemeGroupVersion.WithKind("NetworkPolicy"),
 	httpRouteGVK,
+	gateway.BackendTLSPolicyGVK,
 	database.CertificateGVK,
 	esov1alpha1.SchemeGroupVersion.WithKind("PushSecret"),
 	mariadbv1alpha1.GroupVersion.WithKind("Database"),
@@ -426,9 +435,9 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 // operator only reads them and updates the object (finalizer add/remove).
 // +kubebuilder:rbac:groups=keystone.openstack.c5c3.io,resources=keystoneidentitybackends,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=keystone.openstack.c5c3.io,resources=keystoneidentitybackends/status,verbs=get;update;patch
-// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_deployment.go:105 (reconcileDeployment) to delete deployments.
+// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_deployment.go:106 (reconcileDeployment) to delete deployments.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_deployment.go:149 (reconcileDeployment) to delete services.
+// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_deployment.go:151 (reconcileDeployment) to delete services.
 // +kubebuilder:rbac:groups=core,resources=services,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;delete
 // Unexercised by the e2e suites; used by internal/common/rotation/rotation.go:248 (EnsureRBAC) to patch secrets.
@@ -453,8 +462,8 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 // names (an uncached Get) and to re-render keystone.conf when the list changes.
 // +kubebuilder:rbac:groups=memcached.c5c3.io,resources=memcacheds,verbs=get;list;watch
 // Required so the operator can issue the client Certificate Keystone presents
-// to a MariaDB that names a client issuer, and delete it when the connection no
-// longer needs it.
+// to a MariaDB that names a client issuer and the certificate of spec.tls, and
+// delete each when nothing needs it any more.
 // Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_databasetls.go:31 (reconcileDatabaseTLS) to update and delete certificates.
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;delete
 // The operator only reads ExternalSecrets, to attribute a missing or unsynced
@@ -471,7 +480,7 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 // (default) or a namespaced SecretStore via spec.secretStoreRef, so both kinds
 // must be watchable.
 // +kubebuilder:rbac:groups=external-secrets.io,resources=clustersecretstores;secretstores,verbs=get;list;watch
-// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_deployment.go:154 (reconcileDeployment) to delete poddisruptionbudgets.
+// Unexercised by the e2e suites; used by operators/keystone/internal/controller/reconcile_deployment.go:156 (reconcileDeployment) to delete poddisruptionbudgets.
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=autoscaling,resources=horizontalpodautoscalers,verbs=get;list;watch;create;patch;delete
 // Unexercised by the e2e suites; used by internal/common/deployment/vpa_flow.go:190 (ReconcileVPAs) to create and patch verticalpodautoscalers.
@@ -484,6 +493,12 @@ var KeystoneRemoteChildKinds = []schema.GroupVersionKind{
 // Required so the operator can observe the Accepted condition set by the
 // upstream Gateway controller and reflect it in HTTPRouteReady.
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes/status,verbs=get
+// Required so a Gateway verifies the API when it refuses clear text.
+// Unexercised by the e2e suites of this operator; used by internal/common/gateway/backendtls.go:98 (EnsureBackendTLSPolicies) to create, patch and delete backendtlspolicies.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies,verbs=get;list;watch;create;patch;delete
+// Required so the operator can observe the Accepted and ResolvedRefs conditions
+// the Gateway controller sets, before the API refuses clear text.
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=backendtlspolicies/status,verbs=get
 // Unexercised by the e2e suites; used by internal/common/rotation/rotation.go:269 (EnsureRBAC) to update rolebindings.
 // Unexercised by the e2e suites; used by internal/common/rotation/rotation.go:248 (EnsureRBAC) to update roles.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;delete
@@ -565,6 +580,8 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 	// trust is the bundle spec.trustBundleSecretRef names, resolved by
 	// reconcileSecrets (nil without one). reconcileDeployment mounts it.
 	var trust *commontls.TrustBundle
+	// listener is what reconcileListenerTLS decided for the Service of the API.
+	var listener listenertls.Result
 	pipeline := []commonreconcile.Step{
 		{Name: "Secrets", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			var (
@@ -573,6 +590,13 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 			)
 			res, trust, err = r.reconcileSecrets(ctx, children, keystone)
 			return res, err
+		}},
+		// reconcileListenerTLS decides which protocols the Service of the API serves. It
+		// runs before IdentityBackends, which renders the virtual host and the redirect
+		// URI of the federation sidecar. A wait for the Gateway does not stop the pipeline.
+		{Name: "ListenerTLS", Fn: func(ctx context.Context) (res ctrl.Result, err error) {
+			listener, err = r.reconcileListenerTLS(ctx, children, keystone)
+			return listener.Stop, err
 		}},
 		// reconcileDatabaseTLS resolves how Keystone connects to its database
 		// into status.databaseTLS and issues the client certificate. It runs
@@ -604,7 +628,7 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 		// result so first-install can bring the API up, and backend status
 		// flips re-enqueue this Keystone via the backend watch.
 		{Name: "IdentityBackends", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			projection, err := r.reconcileIdentityBackends(ctx, children, keystone)
+			projection, err := r.reconcileIdentityBackends(ctx, children, keystone, listener.Listeners[0])
 			domainsSecretName = projection.DomainsSecretName
 			federation = projection.Federation
 			return ctrl.Result{}, err
@@ -664,7 +688,7 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 			return r.reconcilePolicyValidation(ctx, children, keystone, configMapName, domainsSecretName)
 		}},
 		{Name: "Deployment", Fn: func(ctx context.Context) (ctrl.Result, error) {
-			return r.reconcileDeployment(ctx, children, keystone, configMapName, dbConnectionHash, domainsSecretName, federation, trust)
+			return r.reconcileDeployment(ctx, children, keystone, configMapName, dbConnectionHash, domainsSecretName, federation, trust, listener.Listeners[0])
 		}},
 		// Prune stale immutable ConfigMaps and domains Secrets once every
 		// Deployment replica runs the current revisions: reconcileDeployment
@@ -725,7 +749,7 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 					Name:          "HealthCheck",
 					ConditionType: conditionTypeKeystoneAPIReady,
 					Fn: func(ctx context.Context, ks *keystonev1alpha1.Keystone) (ctrl.Result, error) {
-						return r.reconcileHealthCheck(ctx, ks)
+						return r.reconcileHealthCheck(ctx, ks, listener.Listeners[0])
 					},
 				},
 				{
@@ -775,7 +799,7 @@ func (r *KeystoneReconciler) reconcileService(ctx context.Context, children clie
 	result, err := commonreconcile.RunPipeline(ctx, instrumenter.Instrument, pipeline)
 	result = healthcheck.ScheduleReprobe(result, err, &r.healthProbeCache,
 		client.ObjectKeyFromObject(keystone))
-	return result, err
+	return commonreconcile.ShortestRequeue(result, listener.Recheck), err
 }
 
 // finalize runs the two named cleanup flows of a deleting Keystone in order:
@@ -1062,6 +1086,11 @@ func (r *KeystoneReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcont
 		setupLog.Info("Gateway API not installed; HTTPRoute watch disabled, spec.gateway will be rejected via HTTPRouteReady condition")
 	}
 
+	r.backendTLSPolicyAvailable, err = gateway.ProbeBackendTLSPolicy(local.GetRESTMapper(), setupLog)
+	if err != nil {
+		return err
+	}
+
 	r.vpaAvailable, err = vpawatch.ProbeLocal(local.GetRESTMapper(), setupLog)
 	if err != nil {
 		return err
@@ -1083,16 +1112,16 @@ func (r *KeystoneReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcont
 	// Detect cert-manager so the operator can Owns(Certificate), which reports
 	// a later issuance failure in DatabaseTLSReady, and so reconcileDatabaseTLS
 	// knows whether a client Certificate can exist. Only a MariaDB that names a
-	// client issuer needs one, so the operator must run on clusters without
-	// cert-manager (issue #475).
+	// client issuer and spec.tls need one, so the operator must run on clusters
+	// without cert-manager (issue #475).
 	r.certManagerAvailable, err = gateway.IsGVKAvailable(local.GetRESTMapper(), database.CertificateGVK)
 	if err != nil {
 		return err
 	}
 	if r.certManagerAvailable {
-		setupLog.Info("cert-manager detected; enabling Certificate watch for DatabaseTLSReady")
+		setupLog.Info("cert-manager detected; enabling the Certificate watch")
 	} else {
-		setupLog.Info("cert-manager not installed; Certificate watch disabled, managed DB-TLS Certificates will not be reconciled")
+		setupLog.Info("cert-manager not installed; Certificate watch disabled, no database client certificate and no listener certificate can be issued")
 	}
 
 	// Register the Keystone field indexer before Watches so
@@ -1153,6 +1182,10 @@ func (r *KeystoneReconciler) setupWithOptions(mgr mcmanager.Manager, opts crcont
 
 	if r.gatewayAPIAvailable {
 		b = b.Owns(&gatewayv1.HTTPRoute{}, engageLocal, engageNoProviders)
+	}
+
+	if r.backendTLSPolicyAvailable {
+		b = b.Owns(&gatewayv1.BackendTLSPolicy{}, engageLocal, engageNoProviders)
 	}
 
 	if r.certManagerAvailable {

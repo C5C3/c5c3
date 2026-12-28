@@ -461,6 +461,11 @@ func (in *KeystoneSpec) DeepCopyInto(out *KeystoneSpec) {
 		*out = new(types.SecretRefSpec)
 		**out = **in
 	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSSpec)
+		**out = **in
+	}
 	if in.Autoscaling != nil {
 		in, out := &in.Autoscaling, &out.Autoscaling
 		*out = new(AutoscalingSpec)
@@ -535,6 +540,11 @@ func (in *KeystoneStatus) DeepCopyInto(out *KeystoneStatus) {
 		for i := range *in {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
+	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSStatus)
+		**out = **in
 	}
 	if in.DatabaseTLS != nil {
 		in, out := &in.DatabaseTLS, &out.DatabaseTLS
