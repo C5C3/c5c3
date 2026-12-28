@@ -28,11 +28,11 @@ func TestCinderStatusEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cinder := validCinder()
 
-	g.Expect(cinderStatusEndpoint(cinder)).To(Equal(internalCinderURL(cinder)),
+	g.Expect(cinderStatusEndpoint(cinder, "http")).To(Equal(internalCinderURL(cinder, "http")),
 		"a CR without external exposure still advertises a usable address")
 
 	cinder.Spec.Gateway = cinderGatewaySpec()
-	g.Expect(cinderStatusEndpoint(cinder)).To(Equal("https://cinder.127-0-0-1.nip.io/"))
+	g.Expect(cinderStatusEndpoint(cinder, "http")).To(Equal("https://cinder.127-0-0-1.nip.io/"))
 }
 
 func TestReconcileHTTPRoute_GatewayNilDeletesAndNotRequired(t *testing.T) {

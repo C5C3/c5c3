@@ -658,7 +658,7 @@ func networkPolicyStep(g Gomega, r *CinderReconciler, cinder *cinderv1alpha1.Cin
 		names = append(names, step.Name)
 	}
 	g.Expect(names).WithOffset(1).To(Equal([]string{
-		"Secrets", "DatabaseTLS", "DBConnectionSecret", "TransportURLSecret", "Backends", "BackupBackend", "NetworkPolicy",
+		"Secrets", "ListenerTLS", "DatabaseTLS", "DBConnectionSecret", "TransportURLSecret", "Backends", "BackupBackend", "NetworkPolicy",
 		"Config", "Database", "Scheduler", "VolumeServices", "BackupService", "Deployment", "DBPurge", "",
 	}))
 	return steps[slices.Index(names, "NetworkPolicy")]

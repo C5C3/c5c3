@@ -12,6 +12,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 )
 
 // TestSubReconcilerConditionTypesCoversAllNames is one half of the drift guard:
@@ -22,8 +23,11 @@ import (
 func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	g := NewGomegaWithT(t)
 
+	// An API that waits for a Gateway still serves its clients.
+	g.Expect(subConditionTypes).NotTo(ContainElement(listenertls.ConditionType))
+	known := append(slices.Clone(subConditionTypes), listenertls.ConditionType)
 	for name, condType := range subReconcilerConditionTypes {
-		g.Expect(subConditionTypes).To(ContainElement(condType),
+		g.Expect(known).To(ContainElement(condType),
 			"sub_reconciler %q maps to condition_type %q, which subConditionTypes does not "+
 				"aggregate. update the list or fix the mapping", name, condType)
 	}

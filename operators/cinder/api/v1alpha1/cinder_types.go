@@ -84,6 +84,10 @@ type CinderList struct {
 // A VerticalPodAutoscaler beside the HPA would act on the utilization signal
 // the HPA scales on, so the two are rejected together.
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.api) && has(self.api.deployment) && has(self.api.deployment.verticalAutoscaling))",message="spec.api.deployment.verticalAutoscaling cannot be set while spec.autoscaling scales the same Deployment"
+// An API that refuses clear text takes both protocols before it goes back to HTTP,
+// so its clients can follow. An operator from before spec.tls, whose apply would drop
+// the block, is held back by the same rule.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.tls) || has(self.tls) || oldSelf.tls.clearText == 'Accept'",message="spec.tls can be removed only while spec.tls.clearText is Accept"
 type CinderSpec struct {
 	// OpenStackRelease names the OpenStack release this operator deploys and
 	// drives. It governs install/upgrade release tracking:
@@ -342,6 +346,19 @@ type CinderSpec struct {
 	// +optional
 	TrustBundleSecretRef *commonv1.SecretRefSpec `json:"trustBundleSecretRef,omitempty"`
 
+	// TLS makes the Cinder API serve HTTPS with a certificate that the
+	// cert-manager issuer it names signs. The port stays the same. With clearText:
+	// Accept, the Cinder API answers HTTP beside HTTPS. With Refuse, the default,
+	// it answers HTTPS alone, once every pod takes both and the Gateway that
+	// spec.gateway names verifies the certificate. ListenerTLSReady reports what
+	// it waits for.
+	//
+	// The block can be removed only while it says Accept. Without it, the Cinder
+	// API serves HTTP. The ControlPlane operator sets this field on the Cinder it
+	// owns.
+	// +optional
+	TLS *commonv1.ListenerTLSSpec `json:"tls,omitempty"`
+
 	// Suspend pauses the operator's reconciliation of this resource. While it is
 	// true the operator creates, updates and deletes nothing for it: no
 	// provisioning, no rollout of spec changes, no release upgrade or schema
@@ -583,6 +600,12 @@ type CinderStatus struct {
 	// the config follow it.
 	// +optional
 	MessagingTLS *commonv1.MessagingTLSStatus `json:"messagingTLS,omitempty"`
+
+	// TLS reports what the running pods serve. It is empty until every pod takes
+	// HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
+	// them refuse it.
+	// +optional
+	TLS *commonv1.ListenerTLSStatus `json:"tls,omitempty"`
 
 	// Endpoint is the Cinder API endpoint URL clients use.
 	Endpoint string `json:"endpoint,omitempty"`

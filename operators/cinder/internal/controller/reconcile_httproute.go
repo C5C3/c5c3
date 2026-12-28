@@ -34,11 +34,11 @@ const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 // spec.gateway is set, https://{hostname}/ (implicit port 443, the Gateway
 // listener terminates TLS). Otherwise the cluster-local Service URL, so a CR
 // without external exposure still reports a usable address.
-func cinderStatusEndpoint(cinder *cinderv1alpha1.Cinder) string {
+func cinderStatusEndpoint(cinder *cinderv1alpha1.Cinder, scheme string) string {
 	if cinder.Spec.Gateway != nil {
 		return fmt.Sprintf("https://%s/", cinder.Spec.Gateway.Hostname)
 	}
-	return internalCinderURL(cinder)
+	return internalCinderURL(cinder, scheme)
 }
 
 // reconcileHTTPRoute ensures the HTTPRoute that exposes the Cinder API through a

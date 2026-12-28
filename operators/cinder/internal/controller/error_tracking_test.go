@@ -144,9 +144,9 @@ func TestErrorTracking_ExecProbesSendNothing(t *testing.T) {
 	}
 }
 
-// errorTrackingSteps are the steps that read the DSN and that apply the four
-// Deployments.
-var errorTrackingSteps = []string{"Secrets", "Scheduler", "VolumeServices", "BackupService", "Deployment"}
+// errorTrackingSteps are the steps that read the DSN, decide the listener and
+// apply the four Deployments.
+var errorTrackingSteps = []string{"Secrets", "ListenerTLS", "Scheduler", "VolumeServices", "BackupService", "Deployment"}
 
 // runErrorTrackingSteps runs errorTrackingSteps with one volume backend and a
 // backup target in state. children is the client of the cluster the pods run on.

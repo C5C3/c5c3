@@ -1133,3 +1133,11 @@ func TestIntegration_CRD_ErrorTrackingSchema(t *testing.T) {
 			return obj.Spec.ErrorTracking, err
 		})
 }
+
+func TestIntegration_CRD_ListenerTLSRules(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	c, ctx, _ := setupEnvTestNoWebhook(t)
+	ns := newNamespace(t, ctx, c, "listener-tls-")
+
+	commontestutil.ExpectListenerTLSRules(t, ctx, c, integrationCinder("cinder", ns))
+}

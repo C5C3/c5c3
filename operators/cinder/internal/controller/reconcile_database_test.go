@@ -30,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -226,6 +227,7 @@ func TestPipelineSteps_StampTheSizingTheDatabaseStepLowersTo(t *testing.T) {
 		art:        workloadArtifacts(),
 		egressPort: testEgressPort,
 		backends:   []backendProjection{testBackendProjection("nfs")},
+		listener:   listenertls.Result{Listeners: []listenertls.Rendering{{}}},
 	}
 	steps := map[string]commonreconcile.Step{}
 	for _, step := range r.pipelineSteps(r.Client, cinder, state) {

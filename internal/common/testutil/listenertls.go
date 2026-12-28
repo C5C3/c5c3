@@ -16,11 +16,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsclient "k8s.io/apiextensions-apiserver/pkg/client/clientset/clientset"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -151,6 +153,55 @@ func (w ListenerTLSWalk) Run(t *testing.T, ctx context.Context) {
 		}
 		w.expectStatus(ctx, g, "", metav1.ConditionTrue, "NotRequired")
 		w.expectReady(ctx, g)
+	})
+}
+
+// DeleteBackendTLSPolicyKind takes the kind BackendTLSPolicy away from the API server
+// behind cfg, before an operator probes for it.
+func DeleteBackendTLSPolicyKind(t testing.TB, cfg *rest.Config) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	crds, err := apiextensionsclient.NewForConfig(cfg)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	const resource = "backendtlspolicies"
+	g.Expect(crds.ApiextensionsV1().CustomResourceDefinitions().
+		Delete(t.Context(), resource+"."+gatewayv1.GroupName, metav1.DeleteOptions{})).To(gomega.Succeed())
+	g.Eventually(func(g gomega.Gomega) {
+		served, err := crds.Discovery().ServerResourcesForGroupVersion(gatewayv1.GroupVersion.String())
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(served.APIResources).NotTo(gomega.ContainElement(gomega.HaveField("Name", resource)))
+	}, listenerTLSTimeout, listenerTLSPoll).Should(gomega.Succeed(), "discovery no longer names the kind")
+}
+
+// RunWithoutPolicyKind asks for TLS alone in a cluster that does not serve the kind
+// BackendTLSPolicy. The listeners keep both protocols for the Gateway, and refuse clear
+// text once the CR names no Gateway.
+func (w ListenerTLSWalk) RunWithoutPolicyKind(t *testing.T, ctx context.Context) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	eventually := func(description string, assert func(g gomega.Gomega)) {
+		t.Helper()
+		g.Eventually(func(g gomega.Gomega) {
+			w.play(ctx, g, true)
+			assert(g)
+		}, listenerTLSTimeout, listenerTLSPoll).Should(gomega.Succeed(), description)
+	}
+
+	w.patchTLS(ctx, g, `{"issuerRef":{"name":"listener-ca"},"clearText":"Accept"}`)
+	eventually("clearText: Accept needs no policy", func(g gomega.Gomega) {
+		w.expectMode(ctx, g, "tls-or-clear-text")
+		w.expectStatus(ctx, g, "Accept", metav1.ConditionTrue, "ListenerTLSReady")
+	})
+	w.patchTLS(ctx, g, `{"clearText":"Refuse"}`)
+	eventually("the listeners keep both protocols for a Gateway without the kind", func(g gomega.Gomega) {
+		w.expectMode(ctx, g, "tls-or-clear-text")
+		w.expectStatus(ctx, g, "Accept", metav1.ConditionFalse, "GatewayAPINotInstalled")
+		w.expectReady(ctx, g)
+	})
+	w.patchSpec(ctx, g, `{"gateway":null}`)
+	eventually("without a Gateway the listeners refuse clear text", func(g gomega.Gomega) {
+		w.expectMode(ctx, g, "tls")
+		w.expectStatus(ctx, g, "Refuse", metav1.ConditionTrue, "ListenerTLSReady")
 	})
 }
 

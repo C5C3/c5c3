@@ -406,7 +406,7 @@ func TestBuildCinderNetworkPolicy_PodSelectorCoversEveryComponent(t *testing.T) 
 	}
 	backup := &backupProjection{name: "backup-a", secretName: "b"}
 	covered := map[string]map[string]string{
-		"API": buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0).Spec.Template.Labels,
+		"API": buildCinderDeployment(cinder, workloadArtifacts(), workloadDigests{}, 0, nil).Spec.Template.Labels,
 		"scheduler": buildSchedulerDeployment(cinder, workloadArtifacts(), workloadDigests{},
 			testEgressPort, 0).Spec.Template.Labels,
 		"volume": buildVolumeDeployment(cinder, backend, workloadArtifacts(), workloadDigests{},
