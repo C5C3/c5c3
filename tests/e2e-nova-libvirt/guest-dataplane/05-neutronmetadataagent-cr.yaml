@@ -28,5 +28,6 @@ spec:
   novaMetadata:
     host: nova-pool-metadata.openstack.svc.cluster.local
     port: 8775
+    protocol: http
     sharedSecretRef:
       name: nova-pool-metadata-secret

@@ -233,7 +233,7 @@ tests:
 
   # The Accepted condition is written by the upstream Gateway controller, so
   # get is all the operator needs on the status subresource.
-  - it: should grant get on the httproutes status subresource
+  - it: should grant get on the status subresource of httproutes and backendtlspolicies
     asserts:
       - contains:
           path: rules
@@ -241,9 +241,30 @@ tests:
             apiGroups:
               - gateway.networking.k8s.io
             resources:
+              - backendtlspolicies/status
               - httproutes/status
             verbs:
               - get
+
+  # The operator writes one BackendTLSPolicy per route when spec.tls refuses clear
+  # text.
+  - it: should grant write access on httproutes and backendtlspolicies
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - gateway.networking.k8s.io
+            resources:
+              - backendtlspolicies
+              - httproutes
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - patch
+              - watch
 
   # The webhook resolves spec.priorityClassName at admission time.
   - it: should grant read-only on priorityclasses

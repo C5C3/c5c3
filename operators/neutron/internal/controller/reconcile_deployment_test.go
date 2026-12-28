@@ -26,6 +26,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -47,7 +48,7 @@ func neutronKey(neutron *neutronv1alpha1.Neutron) client.ObjectKey {
 // status of a completed rollout: every replica updated, ready, available,
 // counted, and the Available condition set.
 func readyNeutronDeployment(neutron *neutronv1alpha1.Neutron) *appsv1.Deployment {
-	deploy := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+	deploy := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil)
 	markDeploymentRolledOut(deploy)
 	return deploy
 }
@@ -93,7 +94,7 @@ func TestReconcileDeployment_CreatesWorkloadAndWaitsForRollout(t *testing.T) {
 	r := newNeutronTestReconciler(neutron)
 
 	res, err := r.reconcileDeployment(context.Background(), r.Client, neutron,
-		deploymentConfigMapName, "", "", "", "", "", nil)
+		deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -119,7 +120,7 @@ func TestReconcileDeployment_ReadyStampsTheEndpoint(t *testing.T) {
 	r := newNeutronTestReconciler(neutron, readyNeutronDeployment(neutron))
 
 	res, err := r.reconcileDeployment(context.Background(), r.Client, neutron,
-		deploymentConfigMapName, "", "", "", "", "", nil)
+		deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -127,7 +128,7 @@ func TestReconcileDeployment_ReadyStampsTheEndpoint(t *testing.T) {
 	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 	g.Expect(cond.Reason).To(Equal(conditionReasonDeploymentReady))
 	g.Expect(neutron.Status.Endpoint).To(Equal("http://neutron.openstack.svc.cluster.local:9696"))
-	g.Expect(neutron.Status.Endpoint).To(Equal(internalNeutronURL(neutron)))
+	g.Expect(neutron.Status.Endpoint).To(Equal(internalNeutronURL(neutron, "http")))
 }
 
 // TestReconcileDeployment_ApplyFailureWrapsTheError covers the error path: the
@@ -140,7 +141,7 @@ func TestReconcileDeployment_ApplyFailureWrapsTheError(t *testing.T) {
 	r := failingApplyReconciler(boom, "Deployment", neutron.Name, neutron)
 
 	_, err := r.reconcileDeployment(context.Background(), r.Client, neutron,
-		deploymentConfigMapName, "", "", "", "", "", nil)
+		deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(boom))
 	g.Expect(err).To(MatchError(ContainSubstring("ensuring Deployment:")))
@@ -152,7 +153,7 @@ func TestReconcileDeployment_ApplyFailureWrapsTheError(t *testing.T) {
 func TestBuildNeutronDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildNeutronDeployment(validNeutron(), deploymentConfigMapName, "", "", "", "", "", nil)
+	deploy := buildNeutronDeployment(validNeutron(), deploymentConfigMapName, "", "", "", "", "", nil, nil)
 
 	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "132"))
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
@@ -165,7 +166,7 @@ func TestBuildNeutronDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 func TestBuildNeutronDeployment_UWSGICommand(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	command := buildNeutronDeployment(validNeutron(), deploymentConfigMapName, "", "", "", "", "", nil).
+	command := buildNeutronDeployment(validNeutron(), deploymentConfigMapName, "", "", "", "", "", nil, nil).
 		Spec.Template.Spec.Containers[0].Command
 
 	g.Expect(command[:2]).To(Equal([]string{"uwsgi", "--http"}))
@@ -205,7 +206,7 @@ func TestBuildNeutronDeployment_UWSGIThreadDefault(t *testing.T) {
 			neutron := validNeutron()
 			neutron.Spec.APIServer = tc.apiServer
 
-			command := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil).
+			command := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil).
 				Spec.Template.Spec.Containers[0].Command
 
 			g.Expect(threadsOf(command)).To(Equal(tc.want))
@@ -245,7 +246,7 @@ func TestBuildNeutronDeployment_WSGIMarkerFilesByRelease(t *testing.T) {
 			neutron := validNeutron()
 			neutron.Spec.OpenStackRelease = tc.release
 
-			pod := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil).
+			pod := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil).
 				Spec.Template.Spec
 			command := pod.Containers[0].Command
 
@@ -272,7 +273,7 @@ func TestBuildNeutronDeployment_EnvAndProbes(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := validNeutron()
 
-	container := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil).
+	container := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil).
 		Spec.Template.Spec.Containers[0]
 
 	var names []string
@@ -321,7 +322,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 	t.Run("the default bounds the API database sockets", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		env := buildNeutronDeployment(validNeutron(), deploymentConfigMapName, "", "", "", "", "", nil).
+		env := buildNeutronDeployment(validNeutron(), deploymentConfigMapName, "", "", "", "", "", nil, nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(BeEmpty())
@@ -338,7 +339,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 			"database": {"connection_parameters": "read_timeout=60&write_timeout=60"},
 		}
 
-		env := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil).
+		env := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(ContainElement(HaveField("Name", "OS_DATABASE__CONNECTION_PARAMETERS")))
@@ -472,7 +473,7 @@ func TestBuildNeutronService_And_PDB_SelectTheAPIComponent(t *testing.T) {
 	g.Expect(pdb.Spec.Selector.MatchExpressions).To(Equal(naming.ExcludeJobPods()),
 		"Job pods carry no readiness probe, so counting them would raise disruptionsAllowed")
 
-	deploy := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+	deploy := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil)
 	g.Expect(deploy.Spec.Selector.MatchLabels).To(Equal(want),
 		"the three Deployments of one CR must not select each other's pods")
 }
@@ -492,7 +493,7 @@ func TestTopologySpreadSelectorMatchesTheAPIDeployment(t *testing.T) {
 	// rejects; admission runs the defaulter first.
 	neutron := validNeutron()
 	g.Expect((&neutronv1alpha1.NeutronWebhook{}).Default(ctx, neutron)).To(Succeed())
-	api := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+	api := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil)
 
 	admitted := neutron.DeepCopy()
 	admitted.Spec.Deployment.TopologySpreadConstraints = spreadOver(api.Spec.Selector.MatchLabels)
@@ -548,7 +549,7 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilTheImageIsDrained(t *testing
 		surging.Status.Replicas++
 		r := newNeutronTestReconciler(neutron, surging)
 
-		res, err := r.reconcileDeployment(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+		res, err := r.reconcileDeployment(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -564,7 +565,7 @@ func TestReconcileDeployment_RollingUpdateHoldsUntilTheImageIsDrained(t *testing
 		neutron := upgrading()
 		r := newNeutronTestReconciler(neutron, readyNeutronDeployment(neutron))
 
-		res, err := r.reconcileDeployment(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+		res, err := r.reconcileDeployment(ctx, r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueNextPass))
@@ -591,7 +592,7 @@ func TestReconcileDeployment_WaitsForTheRolloutToComplete(t *testing.T) {
 	surging.Status.Replicas++
 	r := newNeutronTestReconciler(neutron, surging)
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -626,7 +627,7 @@ func TestReconcileDeployment_StalledRolloutReportsTheDeadline(t *testing.T) {
 		neutron := validNeutron()
 		r := newNeutronTestReconciler(neutron, stalled(neutron))
 
-		res, err := r.reconcileDeployment(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+		res, err := r.reconcileDeployment(context.Background(), r.Client, neutron, deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -671,7 +672,7 @@ func TestBuildNeutronDeployment_RendersResourceDefaults(t *testing.T) {
 			neutron := validNeutron()
 			neutron.Spec.APIServer = tc.apiServer
 
-			deploy := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+			deploy := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults(tc.want)))
 		})
@@ -851,7 +852,7 @@ func TestNeutronWorkloads_MountTheBrokerCA(t *testing.T) {
 func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
 	const annotation = "neutron.c5c3.io/error-tracking-dsn-hash"
 	reconcileDSN := func(r *NeutronReconciler, children client.Client, neutron *neutronv1alpha1.Neutron) error {
-		_, err := r.reconcileDeployment(t.Context(), children, neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+		_, err := r.reconcileDeployment(t.Context(), children, neutron, deploymentConfigMapName, "", "", "", "", "", nil, listenertls.Rendering{})
 		return err
 	}
 	appliedAnnotations := func(g *GomegaWithT, c client.Client) map[string]string {

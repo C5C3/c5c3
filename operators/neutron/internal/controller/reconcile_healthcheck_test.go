@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	mctestutil "github.com/c5c3/cobaltcore/internal/common/testutil/multicluster"
 )
 
@@ -51,7 +52,7 @@ func TestReconcileHealthCheck_EndpointNotConfigured(t *testing.T) {
 	neutron := validNeutron() // status.endpoint still empty
 	r := newNeutronTestReconciler(neutron)
 
-	res, err := r.reconcileHealthCheck(context.Background(), neutron)
+	res, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -72,7 +73,7 @@ func TestReconcileHealthCheck_Healthy(t *testing.T) {
 	r := newNeutronTestReconciler(neutron)
 	r.HTTPClient = stub
 
-	res, err := r.reconcileHealthCheck(context.Background(), neutron)
+	res, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -90,7 +91,7 @@ func TestReconcileHealthCheck_Non2xxUnhealthy(t *testing.T) {
 	r := newNeutronTestReconciler(neutron)
 	r.HTTPClient = &stubDoer{status: http.StatusServiceUnavailable}
 
-	res, err := r.reconcileHealthCheck(context.Background(), neutron)
+	res, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -127,7 +128,7 @@ func TestReconcileHealthCheck_TransportErrorsClassified(t *testing.T) {
 			r := newNeutronTestReconciler(neutron)
 			r.HTTPClient = &stubDoer{err: tc.err}
 
-			res, err := r.reconcileHealthCheck(context.Background(), neutron)
+			res, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 
 			g.Expect(err).NotTo(HaveOccurred(), "an unreachable API requeues rather than failing the pass")
 			g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))
@@ -151,7 +152,7 @@ func TestReconcileHealthCheck_CancelledContextPropagates(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := r.reconcileHealthCheck(ctx, neutron)
+	_, err := r.reconcileHealthCheck(ctx, neutron, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(context.Canceled))
 	g.Expect(neutronCondition(neutron, conditionTypeNeutronAPIReady)).To(BeNil(),
@@ -167,18 +168,18 @@ func TestReconcileHealthCheck_CacheHitSkipsProbe(t *testing.T) {
 	r.HTTPClient = stub
 
 	// First pass probes and populates the cache.
-	_, err := r.reconcileHealthCheck(context.Background(), neutron)
+	_, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	stub.lastURL = ""
 
 	// Second pass within the TTL serves from cache, firing no HTTP GET.
-	_, err = r.reconcileHealthCheck(context.Background(), neutron)
+	_, err = r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stub.lastURL).To(BeEmpty(), "cache hit must not fire a probe")
 
 	// Eviction forces the next pass to re-probe.
 	r.healthProbeCache.Evict(client.ObjectKeyFromObject(neutron))
-	_, err = r.reconcileHealthCheck(context.Background(), neutron)
+	_, err = r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(stub.lastURL).To(Equal(probeEndpoint), "eviction must force a re-probe")
 }
@@ -212,7 +213,7 @@ func TestReconcileHealthCheck_PlacedCR_ProbesThroughTheServiceProxy(t *testing.T
 	r := newNeutronTestReconciler(neutron)
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: &rest.Config{Host: srv.URL}})
 
-	res, err := r.reconcileHealthCheck(context.Background(), neutron)
+	res, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
@@ -241,7 +242,7 @@ func TestReconcileHealthCheck_PlacedCR_UnbuildableTransportNamesTheCluster(t *te
 	r := newNeutronTestReconciler(neutron)
 	r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{})
 
-	_, err := r.reconcileHealthCheck(context.Background(), neutron)
+	_, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 
 	g.Expect(err).To(MatchError(ContainSubstring(
 		`resolving the health-probe transport for target cluster "remote-a"`)))
@@ -282,7 +283,7 @@ func TestReconcileHealthCheck_PlacedCR_ProxyFailureReachesTheCondition(t *testin
 			r := newNeutronTestReconciler(neutron)
 			r.Resolver = mctestutil.ResolverFor(mctestutil.TargetCluster{Config: &rest.Config{Host: srv.URL}})
 
-			res, err := r.reconcileHealthCheck(context.Background(), neutron)
+			res, err := r.reconcileHealthCheck(context.Background(), neutron, listenertls.Rendering{})
 
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(res.RequeueAfter).To(Equal(healthcheck.RequeueHealthCheck))

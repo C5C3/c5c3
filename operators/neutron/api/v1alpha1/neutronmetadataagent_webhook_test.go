@@ -6,14 +6,19 @@ package v1alpha1
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
+
 	"github.com/onsi/gomega"
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -57,7 +62,7 @@ func TestNeutronMetadataAgentDefault_NovaMetadata(t *testing.T) {
 	}
 	g.Expect(w.Default(context.Background(), present)).To(gomega.Succeed())
 	g.Expect(present.Spec.NovaMetadata.Port).To(gomega.Equal(DefaultNovaMetadataPort))
-	g.Expect(present.Spec.NovaMetadata.Protocol).To(gomega.Equal(DefaultNovaMetadataProtocol))
+	g.Expect(present.Spec.NovaMetadata.Protocol).To(gomega.Equal("https"))
 	g.Expect(present.Spec.NovaMetadata.SharedSecretRef.Key).To(gomega.Equal("shared_secret"))
 
 	explicit := validNeutronMetadataAgent()
@@ -87,6 +92,37 @@ func TestNeutronMetadataAgentDefault_NovaMetadata(t *testing.T) {
 	}
 	g.Expect(w.Default(context.Background(), caExplicit)).To(gomega.Succeed())
 	g.Expect(caExplicit.Spec.NovaMetadata.CABundleSecretRef.Key).To(gomega.Equal("bundle.pem"))
+}
+
+// A new agent speaks https to the metadata API. An update keeps the http of a stored
+// agent, whether its block names it or predates the field.
+func TestNeutronMetadataAgentDefault_ProtocolOnUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		stored, updated *NovaMetadataSpec
+		want            string
+	}{
+		{"stored with http", &NovaMetadataSpec{Protocol: "http"}, &NovaMetadataSpec{Protocol: "http"}, "http"},
+		{"stored with http, updated without the field", &NovaMetadataSpec{Protocol: "http"}, &NovaMetadataSpec{}, "http"},
+		{"stored without the field", &NovaMetadataSpec{Host: "nova"}, &NovaMetadataSpec{Host: "nova"}, "http"},
+		{"stored with https, updated without the field", &NovaMetadataSpec{Protocol: "https"}, &NovaMetadataSpec{}, "https"},
+		{"stored without the block", nil, &NovaMetadataSpec{Host: "nova"}, "https"},
+		{"moved to https", &NovaMetadataSpec{Protocol: "http"}, &NovaMetadataSpec{Protocol: "https"}, "https"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			stored, updated := validNeutronMetadataAgent(), validNeutronMetadataAgent()
+			stored.Spec.NovaMetadata, updated.Spec.NovaMetadata = tc.stored, tc.updated
+			raw, err := json.Marshal(stored)
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+			ctx := admission.NewContextWithRequest(t.Context(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				Operation: admissionv1.Update, OldObject: runtime.RawExtension{Raw: raw},
+			}})
+
+			g.Expect((&NeutronMetadataAgentWebhook{}).Default(ctx, updated)).To(gomega.Succeed())
+			g.Expect(updated.Spec.NovaMetadata.Protocol).To(gomega.Equal(tc.want))
+		})
+	}
 }
 
 // The CA key of a spec.messaging.tls block is filled the way the Neutron

@@ -29,6 +29,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
@@ -259,7 +260,7 @@ func TestReconcileBGPCleanup_WaitsForThePluginFreeRollout(t *testing.T) {
 		{
 			name: "the API Deployment mounts the previous ConfigMap",
 			mutate: func(n *neutronv1alpha1.Neutron, _ []client.Object) []client.Object {
-				api := buildNeutronDeployment(n, "neutron-config-with-bgp", "", "", "", "", "", nil)
+				api := buildNeutronDeployment(n, "neutron-config-with-bgp", "", "", "", "", "", nil, nil)
 				markDeploymentRolledOut(api)
 				return append(readyWorkerDeployments(n), api)
 			},
@@ -578,12 +579,12 @@ func TestNeutronReconcile_BGPCleanupRunsAfterWorkers(t *testing.T) {
 	r := &NeutronReconciler{}
 
 	var names []string
-	for _, step := range r.pipelineSteps(nil, validNeutron(), new(string), new(ctrl.Result)) {
+	for _, step := range r.pipelineSteps(nil, validNeutron(), new(string), new(ctrl.Result), new(listenertls.Result)) {
 		names = append(names, step.Name)
 	}
 
 	g.Expect(names).To(Equal([]string{
-		"Secrets", "DatabaseTLS", "DBConnectionSecret", "TransportURLSecret", "OVNEndpoints",
+		"Secrets", "ListenerTLS", "DatabaseTLS", "DBConnectionSecret", "TransportURLSecret", "OVNEndpoints",
 		"NetworkPolicy", "OVNClientSecret", "Config", "OVNDBSync", "Database", "Deployment", "Workers",
 		"BGPCleanup", "",
 	}))
@@ -597,7 +598,8 @@ func TestNeutronReconcile_WaitingCleanupRunsTheParallelGroup(t *testing.T) {
 	g := NewGomegaWithT(t)
 	neutron := detachedNeutron()
 	r := newNeutronTestReconciler(neutron)
-	steps := r.pipelineSteps(r.Client, neutron, new(string), new(ctrl.Result))
+	listener := &listenertls.Result{Listeners: []listenertls.Rendering{{}}}
+	steps := r.pipelineSteps(r.Client, neutron, new(string), new(ctrl.Result), listener)
 	cleanup := slices.IndexFunc(steps, func(s commonreconcile.Step) bool { return s.Name == "BGPCleanup" })
 	g.Expect(cleanup).To(BeNumerically(">=", 0))
 
@@ -607,7 +609,7 @@ func TestNeutronReconcile_WaitingCleanupRunsTheParallelGroup(t *testing.T) {
 	g.Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 	g.Expect(res.RequeueAfter).To(BeNumerically("<=", commonreconcile.RequeueDeploymentPolling))
 	g.Expect(neutronCondition(neutron, conditionTypeBGPReady).Reason).To(Equal(conditionReasonBGPCleanupPending))
-	for _, sub := range r.parallelSteps(r.Client) {
+	for _, sub := range r.parallelSteps(r.Client, new(listenertls.Result)) {
 		g.Expect(neutronCondition(neutron, sub.ConditionType)).NotTo(BeNil(),
 			"the parallel member %s ran while the cleanup waits", sub.Name)
 	}

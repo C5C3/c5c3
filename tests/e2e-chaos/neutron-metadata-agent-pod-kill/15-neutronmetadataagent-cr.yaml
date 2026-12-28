@@ -33,5 +33,6 @@ spec:
   novaMetadata:
     host: nova-meta-chaos-metadata.openstack.svc.cluster.local
     port: 8775
+    protocol: http
     sharedSecretRef:
       name: nova-meta-chaos-metadata-secret

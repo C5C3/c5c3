@@ -24,6 +24,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -43,6 +44,9 @@ const neutronAppName = "neutron"
 // neutronAPIPort is the TCP port neutron-server serves its API on, the upstream
 // default every client and every catalog entry assumes.
 const neutronAPIPort int32 = 9696
+
+// neutronAPIContainerName is the container that runs the Neutron API.
+const neutronAPIContainerName = "neutron-api"
 
 // neutronWSGIModule is the uWSGI --module value: the import path of the WSGI
 // application object the neutron image ships. It has to stay in lockstep with
@@ -138,8 +142,8 @@ func apiSelectorLabels(neutron *neutronv1alpha1.Neutron) map[string]string {
 
 // internalNeutronURL is the cluster-local Service URL of the Neutron API: what
 // status.endpoint reports and what an in-cluster client dials.
-func internalNeutronURL(neutron *neutronv1alpha1.Neutron) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", neutron.Name, neutron.Namespace, neutronAPIPort)
+func internalNeutronURL(neutron *neutronv1alpha1.Neutron, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d", scheme, neutron.Name, neutron.Namespace, neutronAPIPort)
 }
 
 // reconcileDeployment ensures the Neutron API Deployment, Service, and PDB exist
@@ -160,10 +164,11 @@ func internalNeutronURL(neutron *neutronv1alpha1.Neutron) string {
 func (r *NeutronReconciler) reconcileDeployment(ctx context.Context, children client.Client,
 	neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
-	trust *commontls.TrustBundle,
+	trust *commontls.TrustBundle, listener listenertls.Rendering,
 ) (ctrl.Result, error) {
 	deploy := buildNeutronDeployment(neutron, configMapName,
-		dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest, trust)
+		dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest, trust, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, neutronAPIContainerName)
 	if err := errortracking.StampDSNHash(ctx, children, neutron.Namespace, neutron.Spec.ErrorTracking,
 		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
 		return ctrl.Result{}, err
@@ -248,7 +253,7 @@ func (r *NeutronReconciler) reconcileDeployment(ctx context.Context, children cl
 		return ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}, nil
 	}
 
-	neutron.Status.Endpoint = internalNeutronURL(neutron)
+	neutron.Status.Endpoint = internalNeutronURL(neutron, listener.PublishedScheme())
 	conditions.SetCondition(&neutron.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -278,10 +283,11 @@ func neutronAPIMemory(neutron *neutronv1alpha1.Neutron) resource.Quantity {
 // the writable state directory mount beside it; and the database URL, the
 // transport URL, and the service-user password are injected via env vars so no
 // credential material enters the config document. The container mounts trust, and
-// its hash on the pod template restarts the pods when the bundle changes.
+// its hash on the pod template restarts the pods when the bundle changes. tls is the
+// certificate of the uWSGI socket, nil for HTTP.
 func buildNeutronDeployment(neutron *neutronv1alpha1.Neutron,
 	configMapName, dsnDigest, authtokenDigest, transportDigest, ovnClientDigest, novaNotifierDigest string,
-	trust *commontls.TrustBundle,
+	trust *commontls.TrustBundle, tls *deployment.UWSGITLSParams,
 ) *appsv1.Deployment {
 	volumes, mounts := neutronWorkloadVolumes(neutron, configMapName)
 	if neutronReleaseKeepsWSGIMarkersInFiles(neutron.Spec.OpenStackRelease) {
@@ -300,10 +306,10 @@ func buildNeutronDeployment(neutron *neutronv1alpha1.Neutron,
 		Autoscaling:    neutron.Spec.Autoscaling,
 		DefaultMemory:  neutronAPIMemory(neutron),
 		Container: deployment.ContainerParams{
-			Name:            "neutron-api",
+			Name:            neutronAPIContainerName,
 			Image:           neutron.Spec.Image.Reference(),
 			ImagePullPolicy: neutron.Spec.Image.EffectivePullPolicy(),
-			Command:         neutronUWSGICommand(neutron),
+			Command:         neutronUWSGICommand(neutron, tls),
 			Env:             neutronAPIEnv(neutron),
 			Ports: []corev1.ContainerPort{{
 				Name:          "neutron-api",
@@ -386,7 +392,7 @@ func neutronAPIEnv(neutron *neutronv1alpha1.Neutron) []corev1.EnvVar {
 // uwsgi.ini the config step renders into the same ConfigMap, which carries the
 // start-time marker the API reports its uptime from. A marker-file release
 // ignores that marker and gets neutronWSGIMarkerCleanupHook after it.
-func neutronUWSGICommand(neutron *neutronv1alpha1.Neutron) []string {
+func neutronUWSGICommand(neutron *neutronv1alpha1.Neutron, tls *deployment.UWSGITLSParams) []string {
 	var uwsgi *neutronv1alpha1.UWSGISpec
 	if neutron.Spec.APIServer != nil {
 		uwsgi = neutron.Spec.APIServer.UWSGI
@@ -403,6 +409,7 @@ func neutronUWSGICommand(neutron *neutronv1alpha1.Neutron) []string {
 		Bind:           fmt.Sprintf(":%d", neutronAPIPort),
 		Module:         neutronWSGIModule,
 		TrailingArgs:   trailing,
+		TLS:            tls,
 	})
 }
 

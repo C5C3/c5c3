@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/c5c3/cobaltcore/internal/common/healthcheck"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
@@ -30,8 +31,8 @@ const (
 // means the WSGI app is serving requests. The probe target is always the
 // in-cluster Service URL, independent of spec.gateway: it verifies API
 // readiness, not the ingress/DNS/cert/Gateway path status.endpoint may advertise
-// externally.
-func (r *NeutronReconciler) reconcileHealthCheck(ctx context.Context, neutron *neutronv1alpha1.Neutron) (ctrl.Result, error) {
+// externally. The probe uses HTTPS as soon as listener serves it.
+func (r *NeutronReconciler) reconcileHealthCheck(ctx context.Context, neutron *neutronv1alpha1.Neutron, listener listenertls.Rendering) (ctrl.Result, error) {
 	doer, err := commonreconcile.HealthProbeDoer(ctx, commonreconcile.ProbeTransport{
 		Injected:             r.HTTPClient,
 		Resolver:             r.Resolver,
@@ -40,6 +41,8 @@ func (r *NeutronReconciler) reconcileHealthCheck(ctx context.Context, neutron *n
 		Reader:               r.Client,
 		Key:                  client.ObjectKeyFromObject(neutron),
 		TrustBundleSecretRef: neutron.Spec.TrustBundleSecretRef,
+		TLS:                  listener.ServesTLS(),
+		CertificateSecret:    listenertls.CertificateSecretName(neutron.Name),
 	})
 	if err != nil {
 		return commonreconcile.WaitForTrustBundle(&neutron.Status.Conditions, neutron.Generation, conditionTypeNeutronAPIReady, err)
@@ -52,7 +55,7 @@ func (r *NeutronReconciler) reconcileHealthCheck(ctx context.Context, neutron *n
 		UID:                neutron.UID,
 		Subject:            "Neutron API",
 		EndpointConfigured: neutron.Status.Endpoint != "",
-		ProbeEndpoint:      internalNeutronURL(neutron) + "/",
+		ProbeEndpoint:      internalNeutronURL(neutron, listener.RequestScheme()) + "/",
 		Conditions:         &neutron.Status.Conditions,
 		Generation:         neutron.Generation,
 		ConditionType:      conditionTypeNeutronAPIReady,

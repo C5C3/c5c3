@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/messaging"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil/simulators"
@@ -178,7 +179,7 @@ func TestPipelineSteps_ManagedBusRecheckDoesNotStopThePass(t *testing.T) {
 		Build()
 	r := &NeutronReconciler{Client: c, Scheme: testScheme(), Recorder: record.NewFakeRecorder(10)}
 	var poll ctrl.Result
-	step := transportURLStep(t, r.pipelineSteps(r.Client, neutron, new(string), &poll))
+	step := transportURLStep(t, r.pipelineSteps(r.Client, neutron, new(string), &poll, new(listenertls.Result)))
 
 	res, err := step.Fn(ctx)
 	g.Expect(err).NotTo(HaveOccurred())
@@ -286,7 +287,7 @@ func TestMessaging_FollowsTheTLSBlock(t *testing.T) {
 			}
 			g.Expect(keys).To(Equal(tc.wantKeys))
 
-			volumes := buildNeutronDeployment(neutron, "config", "", "", "", "", "", nil).Spec.Template.Spec.Volumes
+			volumes := buildNeutronDeployment(neutron, "config", "", "", "", "", "", nil, nil).Spec.Template.Spec.Volumes
 			i := slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == "rabbitmq-ca" })
 			if len(tc.wantKeys) == 0 {
 				g.Expect(i).To(Equal(-1))

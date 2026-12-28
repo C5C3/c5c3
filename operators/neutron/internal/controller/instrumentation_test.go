@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	. "github.com/onsi/gomega"
 
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -29,6 +30,9 @@ func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	for _, ct := range append(append([]string{}, subConditionTypes...), agentSubConditionTypes...) {
 		known[ct] = struct{}{}
 	}
+	// An API that waits for a Gateway still serves its clients.
+	g.Expect(subConditionTypes).NotTo(ContainElement(listenertls.ConditionType))
+	known[listenertls.ConditionType] = struct{}{}
 
 	for name, condType := range subReconcilerConditionTypes {
 		_, ok := known[condType]
@@ -66,10 +70,10 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 	// from parallelSteps below. The arguments of both methods are the outputs of
 	// earlier steps, and none of them is read here: only the step names and the
 	// members' condition types are.
-	for _, step := range r.pipelineSteps(r.Client, validNeutron(), new(string), new(ctrl.Result)) {
+	for _, step := range r.pipelineSteps(r.Client, validNeutron(), new(string), new(ctrl.Result), new(listenertls.Result)) {
 		add(step.Name)
 	}
-	for _, sub := range r.parallelSteps(r.Client) {
+	for _, sub := range r.parallelSteps(r.Client, new(listenertls.Result)) {
 		add(sub.Name)
 		g.Expect(subReconcilerConditionTypes[sub.Name]).To(Equal(sub.ConditionType),
 			"parallel member %q reports condition %q but the metrics map says %q",

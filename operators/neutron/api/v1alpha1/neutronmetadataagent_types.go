@@ -253,8 +253,9 @@ type NovaMetadataSpec struct {
 
 	// Protocol is the scheme the agent forwards the instance's request with,
 	// rendered as [DEFAULT] nova_metadata_protocol. The defaulting webhook fills
-	// it with "http" when the block is set. A compute cluster reached through the
-	// gateway is addressed over TLS, so an agent proxying to one sets "https".
+	// it with "https". An update that names no protocol keeps the "http" of an
+	// agent that was stored with it or without the field. An agent of a Nova that
+	// serves its metadata API without TLS sets "http".
 	// +optional
 	// +kubebuilder:validation:Enum=http;https
 	Protocol string `json:"protocol,omitempty"`

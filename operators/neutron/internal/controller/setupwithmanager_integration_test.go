@@ -106,6 +106,8 @@ func TestSetupWithManager_AllControllersStart(t *testing.T) {
 		"registerController callback must have constructed the NeutronMetadataAgent reconciler")
 	g.Expect(neutron.gatewayAPIAvailable).To(BeTrue(),
 		"SetupWithManager must detect the Gateway API HTTPRoute CRD served from fake_crds/gateway-api")
+	g.Expect(neutron.backendTLSPolicyAvailable).To(BeTrue(),
+		"SetupWithManager must detect the BackendTLSPolicy CRD served from fake_crds/gateway-api")
 	g.Expect(neutron.certManagerAvailable).To(BeTrue(),
 		"SetupWithManager must detect the cert-manager CRD served from fake_crds/cert-manager")
 	g.Expect(neutron.vpaAvailable).To(BeTrue(),

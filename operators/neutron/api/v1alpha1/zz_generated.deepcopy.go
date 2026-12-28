@@ -438,6 +438,11 @@ func (in *NeutronSpec) DeepCopyInto(out *NeutronSpec) {
 		*out = new(types.SecretRefSpec)
 		**out = **in
 	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSSpec)
+		**out = **in
+	}
 	if in.ExtraConfig != nil {
 		in, out := &in.ExtraConfig, &out.ExtraConfig
 		*out = make(map[string]map[string]string, len(*in))
@@ -486,6 +491,11 @@ func (in *NeutronStatus) DeepCopyInto(out *NeutronStatus) {
 	if in.MessagingTLS != nil {
 		in, out := &in.MessagingTLS, &out.MessagingTLS
 		*out = new(types.MessagingTLSStatus)
+		**out = **in
+	}
+	if in.TLS != nil {
+		in, out := &in.TLS, &out.TLS
+		*out = new(types.ListenerTLSStatus)
 		**out = **in
 	}
 }

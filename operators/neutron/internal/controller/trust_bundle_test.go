@@ -20,6 +20,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -55,8 +56,8 @@ func trustBundlePrerequisites() []client.Object {
 func runTrustBundleSteps(t *testing.T, r *NeutronReconciler, neutron *neutronv1alpha1.Neutron) {
 	t.Helper()
 	var configMapName string
-	for _, step := range r.pipelineSteps(r.Client, neutron, &configMapName, new(ctrl.Result)) {
-		if slices.Contains([]string{"Secrets", "Deployment", "Workers"}, step.Name) {
+	for _, step := range r.pipelineSteps(r.Client, neutron, &configMapName, new(ctrl.Result), new(listenertls.Result)) {
+		if slices.Contains([]string{"Secrets", "ListenerTLS", "Deployment", "Workers"}, step.Name) {
 			if _, err := step.Fn(t.Context()); err != nil {
 				t.Fatalf("running step %s: %v", step.Name, err)
 			}
@@ -70,7 +71,7 @@ func neutronPodTemplates(neutron *neutronv1alpha1.Neutron, trust *commontls.Trus
 	jobs := neutronJobSetParams(neutron, deploymentConfigMapName)
 	templates := map[string]testutil.PodTemplate{
 		"api": {
-			PodTemplateSpec: buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", trust).Spec.Template,
+			PodTemplateSpec: buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", trust, nil).Spec.Template,
 			Rolls:           true,
 		},
 		"ovn-db-sync": {PodTemplateSpec: buildOVNDBSyncCronJob(neutron, deploymentConfigMapName).Spec.JobTemplate.Spec.Template},
@@ -252,7 +253,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	neutron.Status.Endpoint = probeEndpoint
 	r := newNeutronTestReconciler(neutron)
 
-	res, err := r.reconcileHealthCheck(t.Context(), neutron)
+	res, err := r.reconcileHealthCheck(t.Context(), neutron, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -265,7 +266,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	neutron.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), neutron)
+	_, err = r.reconcileHealthCheck(t.Context(), neutron, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(neutron.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))

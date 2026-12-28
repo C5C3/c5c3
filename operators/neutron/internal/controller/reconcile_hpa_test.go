@@ -72,7 +72,7 @@ func TestReconcileHPA_EnabledCreatesHPA(t *testing.T) {
 
 	// The Deployment leaves replicas unset while the HPA owns the count, so the
 	// two controllers do not fight over it every reconcile.
-	g.Expect(buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil).Spec.Replicas).To(BeNil())
+	g.Expect(buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil).Spec.Replicas).To(BeNil())
 }
 
 // One Neutron owns three Deployments and only the API one is autoscaled, so the
@@ -84,7 +84,7 @@ func TestBuildNeutronHPA_TargetsTheAPIDeploymentAlone(t *testing.T) {
 
 	hpa := buildNeutronHPA(neutron)
 
-	api := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil)
+	api := buildNeutronDeployment(neutron, deploymentConfigMapName, "", "", "", "", "", nil, nil)
 	g.Expect(hpa.Spec.ScaleTargetRef.Name).To(Equal(api.Name))
 	for _, component := range []string{componentPeriodicWorkers, componentOVNMaintenanceWorker} {
 		worker := buildWorkerDeployment(neutron, component, nil, deploymentConfigMapName, "", "", "", "", "", nil)

@@ -11,6 +11,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	neutronmetrics "github.com/c5c3/cobaltcore/operators/neutron/internal/metrics"
 )
 
@@ -32,6 +33,9 @@ import (
 // helper falls back to instrumentation.ConditionTypeUnknown ("UNKNOWN") rather
 // than an empty label so the drift surfaces in alerts.
 //
+// ListenerTLSReady is the one value outside those lists: an API that waits for a Gateway
+// still serves its clients, so it must not hold Ready.
+//
 // "DBConnectionSecret", "TransportURLSecret" and "Config" deliberately reuse
 // "SecretsReady" rather than introducing a dedicated ConfigReady condition. All
 // three sub-reconcilers produce Secret artefacts consumed by every downstream
@@ -47,6 +51,7 @@ import (
 //nolint:gosec // G101 false positive: "Secrets"/"SecretsReady" are symbolic
 var subReconcilerConditionTypes = map[string]string{
 	"Secrets":            "SecretsReady",
+	"ListenerTLS":        listenertls.ConditionType,
 	"DatabaseTLS":        conditionTypeDatabaseTLSReady,
 	"DBConnectionSecret": "SecretsReady",
 	"TransportURLSecret": "SecretsReady",

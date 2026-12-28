@@ -6,9 +6,11 @@ package v1alpha1
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 
+	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -28,8 +30,9 @@ const (
 	// when spec.novaMetadata is set without one.
 	DefaultNovaMetadataPort int32 = 8775
 	// DefaultNovaMetadataProtocol is the scheme spec.novaMetadata is resolved to
-	// when it is set without one. It is nova_metadata_protocol's own default.
-	DefaultNovaMetadataProtocol = "http"
+	// when it is set without one. A Nova of a ControlPlane serves its metadata API
+	// over TLS, while a Nova of its own needs spec.tls for that.
+	DefaultNovaMetadataProtocol = "https"
 	// defaultSharedSecretKey is the Secret key spec.novaMetadata.sharedSecretRef
 	// is defaulted to.
 	defaultSharedSecretKey = "shared_secret"
@@ -76,7 +79,7 @@ func (w *NeutronMetadataAgentWebhook) SetupWebhookWithManager(mgr ctrl.Manager) 
 // nil spec.novaMetadata stays nil, because the agent then renders none of the
 // keys and the oslo defaults apply. The CA key of a spec.messaging.tls block is
 // filled the same way, and a nil spec.messaging or tls block stays nil.
-func (w *NeutronMetadataAgentWebhook) Default(_ context.Context, obj *NeutronMetadataAgent) error {
+func (w *NeutronMetadataAgentWebhook) Default(ctx context.Context, obj *NeutronMetadataAgent) error {
 	if obj.Spec.Logging == nil {
 		obj.Spec.Logging = &LoggingSpec{}
 	}
@@ -87,7 +90,7 @@ func (w *NeutronMetadataAgentWebhook) Default(_ context.Context, obj *NeutronMet
 			obj.Spec.NovaMetadata.Port = DefaultNovaMetadataPort
 		}
 		if obj.Spec.NovaMetadata.Protocol == "" {
-			obj.Spec.NovaMetadata.Protocol = DefaultNovaMetadataProtocol
+			obj.Spec.NovaMetadata.Protocol = novaMetadataProtocol(ctx)
 		}
 		if obj.Spec.NovaMetadata.SharedSecretRef != nil && obj.Spec.NovaMetadata.SharedSecretRef.Key == "" {
 			obj.Spec.NovaMetadata.SharedSecretRef.Key = defaultSharedSecretKey
@@ -103,6 +106,22 @@ func (w *NeutronMetadataAgentWebhook) Default(_ context.Context, obj *NeutronMet
 		}
 	}
 	return nil
+}
+
+// novaMetadataProtocol returns the protocol of a spec.novaMetadata that names none. An
+// update keeps the http of the stored agent, also of one from before the field existed:
+// its metadata API may not serve TLS.
+func novaMetadataProtocol(ctx context.Context) string {
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil || req.Operation != admissionv1.Update {
+		return DefaultNovaMetadataProtocol
+	}
+	var stored NeutronMetadataAgent
+	if err := json.Unmarshal(req.OldObject.Raw, &stored); err != nil ||
+		stored.Spec.NovaMetadata == nil || stored.Spec.NovaMetadata.Protocol == DefaultNovaMetadataProtocol {
+		return DefaultNovaMetadataProtocol
+	}
+	return "http"
 }
 
 // ValidateCreate implements admission.Validator[*NeutronMetadataAgent].

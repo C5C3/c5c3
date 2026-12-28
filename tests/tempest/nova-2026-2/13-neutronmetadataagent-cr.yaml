@@ -33,5 +33,6 @@ spec:
   novaMetadata:
     host: nova-tempest-2026-2-metadata.openstack.svc.cluster.local
     port: 8775
+    protocol: http
     sharedSecretRef:
       name: nova-tempest-2026-2-metadata-secret
