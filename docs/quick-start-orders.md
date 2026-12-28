@@ -169,7 +169,8 @@ and when `spec.passwordGeneration` is raised. There is no grace period: the old
 one stops the moment Keystone holds the new one;
 [Rotate the password](./guides/order-resources-from-a-controlplane.md#rotate-the-password)
 shows it. The document's `auth_url` is the Keystone Service
-inside the cluster, `http://controlplane-keystone.openstack.svc:5000/v3`, and
+inside the cluster, `https://controlplane-keystone.openstack.svc:5000/v3`, which the
+Job verifies with the `ca.crt` of the same Secret, and
 it carries no project, so a token issued with it is unscoped. Issue one from a
 Job in `workflow`:
 
@@ -288,7 +289,7 @@ kubectl get keystoneapplicationcredential workflow-appcred -n workflow \
 kubectl get secret workflow-appcred-credentials -n workflow -o json \
   | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque",
          metadata: {name: "workflow-appcred-gen1", namespace: .metadata.namespace},
-         data: {"clouds.yaml": .data["clouds.yaml"]}}' \
+         data: {"clouds.yaml": .data["clouds.yaml"], "ca.crt": .data["ca.crt"]}}' \
   | kubectl apply -f -
 sed -e 's|@TENANT_NS@|workflow|g' tests/e2e/c5c3/keystone-user/11-openstack-appcred-verify-job.yaml \
   | kubectl apply -f -
@@ -297,8 +298,8 @@ kubectl logs -n workflow job/workflow-appcred-verify
 ```
 
 The Secret `workflow-appcred-credentials` carries `clouds.yaml`,
-`application_credential_id` and `application_credential_secret`, and the Job's
-token is scoped to `workflow-project`. The status reads generation 1, the next
+`application_credential_id`, `application_credential_secret` and `ca.crt`, and the
+Job's token is scoped to `workflow-project`. The status reads generation 1, the next
 rotation three minutes after the credential became Available, and an expiry
 five minutes after it: the interval plus the grace period. The copy
 `workflow-appcred-gen1` is the generation-1 document; Step 7 uses it to show
@@ -374,7 +375,7 @@ done
 kubectl get secret workflow-appcred-credentials -n workflow -o json \
   | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque",
          metadata: {name: "workflow-appcred-gen1", namespace: .metadata.namespace},
-         data: {"clouds.yaml": .data["clouds.yaml"]}}' \
+         data: {"clouds.yaml": .data["clouds.yaml"], "ca.crt": .data["ca.crt"]}}' \
   | kubectl apply -f -
 kubectl patch keystoneapplicationcredential workflow-appcred -n workflow --type merge \
   -p "{\"spec\":{\"credentialGeneration\":$((gen + 1))}}"

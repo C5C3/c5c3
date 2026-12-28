@@ -352,6 +352,7 @@ the last federation backend restores the plain uWSGI-only pod.
 | Backend stays pending, `FederationProxyImageMissing` | `spec.federation.proxyImage` is not set on the Keystone CR. |
 | Second SAML backend rejected at admission | At most one SAML backend per Keystone is supported. |
 | IdP rejects the SAML authentication request | The SP was not registered, or its `clientId`/`entityID` at the IdP does not match the exported SP `entityID`. |
+| The IdP rejects every request after a TLS upgrade | A Keystone without a `gateway` builds its SP `entityID` and endpoints from its in-cluster address, whose scheme changes to `https` when the API stops taking HTTP. Export the SP metadata again and register it at the IdP. An IdP that takes several service providers can hold both before the change. |
 
 ## Tested by
 

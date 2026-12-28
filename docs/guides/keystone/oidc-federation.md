@@ -41,7 +41,8 @@ examples below is one that devstack produces.
 - An OIDC identity provider reachable from the cluster (this guide uses a
   Keycloak realm) with a **confidential client** registered for keystone.
   For browser WebSSO, register the exact redirect URI
-  `<keystone endpoint base>/v3/OS-FEDERATION/redirect_uri`. The kind fixture
+  `<keystone endpoint base>/v3/OS-FEDERATION/redirect_uri`. The base is the
+  address in `status.endpoint` of the Keystone, without `/v3`. The kind fixture
   instead registers `http://keystone-oidc.openstack.svc.cluster.local:5000/*`
   for its e2e Keystone; this guide's CLI bearer flow does not use a redirect URI.
 - **A managed Keystone workload and federation proxy image.** On a managed
@@ -429,6 +430,11 @@ explicit `spec.oidc.endpoints`; discovery fails even for public IdPs.
   absolute `redirect_uri` from the request URL. With an exact registered URI,
   host-header manipulation causes login to fail. Avoid wildcard redirect URIs
   in production.
+- **Register the `https` form before the API stops taking HTTP.** Behind a `gateway` the
+  redirect URI has the public `https` URL. Without one it has the in-cluster address,
+  whose scheme changes from `http` to `https` with the last phase of an
+  [API TLS upgrade](../day-2-operations.md#operator-upgrade-api-tls), or when you set
+  `spec.tls` on a standalone Keystone. Register both forms before that.
 - **Expose Keystone through `spec.gateway` when a proxy sits in front.** The
   sidecar honors inbound `X-Forwarded-Host` / `X-Forwarded-Proto` for URL
   computation only when `spec.gateway` is set; that Gateway is the trust

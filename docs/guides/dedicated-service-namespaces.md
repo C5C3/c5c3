@@ -316,7 +316,7 @@ openstack --insecure token issue
 
 Horizon authenticates users against the Keystone in the other namespace. The
 horizon-operator sets Horizon's identity endpoint to the namespace-qualified
-Service DNS name `http://controlplane-keystone.openstack-internal.svc:5000/v3`,
+Service DNS name `https://controlplane-keystone.openstack-internal.svc:5000/v3`,
 which resolves from any namespace. To check it, open
 `https://horizon.127-0-0-1.nip.io:8443/` and log in with the user `admin`, the
 password read above, and the domain `Default`, as in the Quick Start.

@@ -283,10 +283,11 @@ kubectl get secret controlplane-nova-hypervisor-operator-auth -n openstack -o js
 
 The ControlPlane projects the account (user `hypervisor-operator`, role
 `admin`) only once the Nova child is `Ready`, and writes the Secret once the
-account exists. `jq` lists its seven keys: `auth_url`, `password`,
+account exists. `jq` lists its eight keys: `auth_url`, `ca.crt`, `password`,
 `project_domain_name`, `project_name`, `region_name`, `user_domain_name` and
-`username`. Step 7 maps each onto hvo's chart. When step 1 handed over a bundle,
-the Secret has an eighth key, `ca.crt`, which step 7 mounts.
+`username`. Step 7 mounts `ca.crt` and maps each other key onto hvo's chart. `ca.crt`
+holds the trust bundle of the ControlPlane, which includes the public root
+certificates, and the bundle of step 1 if you handed one over.
 
 The Secret carries a cloud-admin password. Nova and Placement read the `admin`
 role cloud-wide, so anyone who can read the Secret, on this cluster or on a
@@ -539,13 +540,14 @@ reads the variable (patch 0004, see
 [openstack-hypervisor-operator](../../reference/ci-cd/container-images.md#openstack-hypervisor-operator)).
 The volume projects `ca.crt` and no other key, so the password stays out of it.
 
-Keep the variable, the mount and the volume only while the ControlPlane is
-handed a bundle. Without one the auth Secret has no `ca.crt`, and a volume item
-that names a missing key keeps the pod in `ContainerCreating`. With a
-certificate from a public CA, reduce the patch to `imagePullPolicy: Always`,
-which every release needs: the image tag moves when its patches change. Take the
-three parts out of the release before you clear `endpointCABundleSecretRef` in
-the ControlPlane. Clearing it also takes `endpoint-ca.crt` out of the contract
+Keep the patch also with a certificate from a public CA, because `ca.crt` holds the
+public roots too. `imagePullPolicy: Always` is in it because the image tag moves when
+its patches change. The Secret loses `ca.crt` in one case: when the ControlPlane has no
+bundle from step 1 and returns to HTTP with `spec.apiTLS.mode: disabled`. A volume item
+that names a missing key keeps the pod in `ContainerCreating`, so take the variable, the
+mount and the volume out of the release before that.
+
+Clearing `endpointCABundleSecretRef` takes `endpoint-ca.crt` out of the contract
 that running `nova-compute` pods mount. Each of them fails its `https` OpenStack
 calls until it restarts, so plan the change as an outage. A `RollingUpdate` pool
 restarts its nodes one after the other. Delete the pods of an `OnDelete` pool as
@@ -688,8 +690,9 @@ runs as uid 42438 and exits at start on a host without that account.
 [Lab hypervisors](../../reference/infrastructure/infrastructure-manifests.md#lab-hypervisors)
 records each item and the patched images this repository publishes for hvo and
 kvm-node-agent. `deploy/overlays/metal-stack/hypervisor/hvo-release.yaml` is the
-release of that lab. It sets `osAuthUrl` by value and no `OS_CACERT`, because
-hvo there runs beside Keystone and dials in-cluster addresses over plain HTTP.
+release of that lab. hvo there runs beside Keystone, so the release sets the
+in-cluster `osAuthUrl` by value and takes `OS_CACERT` from the Secret
+`controlplane-trust-bundle`.
 
 ## Onboarding latency
 
@@ -908,7 +911,9 @@ order:
 1. Add the new CA to the bundle and keep the old one.
 2. Wait until the pools have rolled, and until the copied auth Secret on the
    compute cluster holds both CAs. Delete the pods of an `OnDelete` pool.
-3. Restart hvo, and wait for the rollout:
+3. Restart hvo, and wait for the rollout. The first command counts the certificates
+   in the Secret, the public roots included. The number is higher by one once the new
+   CA is there:
 
    ```bash
    kubectl --context "$COMPUTE_CONTEXT" get secret \

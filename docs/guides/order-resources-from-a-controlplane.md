@@ -172,7 +172,7 @@ kubectl get secret workflow-credentials -n workflow \
 clouds:
   "admin":
     auth:
-      auth_url: "http://controlplane-keystone.openstack.svc:5000/v3"
+      auth_url: "https://controlplane-keystone.openstack.svc:5000/v3"
       username: "workflow"
       password: "<generated>"
       user_domain_name: "Default"
@@ -186,6 +186,14 @@ cloud entry is named after the ControlPlane's
 `korc.adminCredential.cloudCredentialsRef.cloudName`; the credentials inside it
 belong to the ordered user. A `password` key sits beside `clouds.yaml` for a
 service that builds its own configuration.
+
+The key `ca.crt` holds the CA certificates that verify Keystone and the internal
+addresses of its catalog, together with the public root certificates. Mount it and
+name the file in `OS_CACERT`, as the Job below does. An order placed on another
+cluster gets the public Keystone URL and no `ca.crt`. On a ControlPlane that still
+moves to HTTPS, `ca.crt` arrives while the URL still says `http://`, and the owner of the
+ControlPlane releases the switch once your service trusts the file
+([Operator upgrade: API TLS](./day-2-operations.md#release-the-catalog)).
 
 The namespace holds no secret store, no client certificate and no ESO object:
 
@@ -215,6 +223,8 @@ spec:
           env:
             - name: OS_CLIENT_CONFIG_FILE
               value: /etc/openstack/clouds.yaml
+            - name: OS_CACERT
+              value: /etc/openstack/ca.crt
           command: ["/bin/sh", "-c"]
           args:
             - openstack --os-cloud admin token issue
@@ -362,6 +372,8 @@ with them:
           env:
             - name: OS_CLIENT_CONFIG_FILE
               value: /etc/openstack/clouds.yaml
+            - name: OS_CACERT
+              value: /etc/openstack/ca.crt
             - name: OS_PROJECT_NAME
               value: workflow-project
             - name: OS_PROJECT_DOMAIN_NAME
@@ -403,8 +415,8 @@ kubectl get keystoneapplicationcredential workflow-appcred -n workflow \
 
 Without the role the order reports `CredentialReady=False/NoRoleOnProject` and
 creates nothing. Once it is `Ready`, the Secret `workflow-appcred-credentials`
-carries `clouds.yaml`, `application_credential_id` and
-`application_credential_secret`:
+carries `clouds.yaml`, `application_credential_id`,
+`application_credential_secret` and `ca.crt`:
 
 ```bash
 kubectl get secret workflow-appcred-credentials -n workflow \
@@ -415,7 +427,7 @@ kubectl get secret workflow-appcred-credentials -n workflow \
 clouds:
   "admin":
     auth:
-      auth_url: "http://controlplane-keystone.openstack.svc:5000/v3"
+      auth_url: "https://controlplane-keystone.openstack.svc:5000/v3"
       application_credential_id: "<id>"
       application_credential_secret: "<generated>"
     auth_type: v3applicationcredential

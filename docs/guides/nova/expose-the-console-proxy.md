@@ -220,6 +220,20 @@ as in step 1. `openstack console url show` then fails for every server.
 To turn the proxy back on, set `enabled` back to `true` (or remove the
 `consoleProxy` block) and repeat step 1.
 
+## HTTPS between the Gateway and the proxy
+
+On a ControlPlane the proxy serves HTTPS with a certificate from the CA of the
+ControlPlane, and the nova operator creates the `BackendTLSPolicy`
+`controlplane-nova-console`, with which the Gateway verifies it
+([`spec.apiTLS`](../../reference/c5c3/controlplane-crd.md#apitlsspec)). The console
+URL does not change, and neither does the connection from the proxy to the hypervisor.
+
+A console that is open ends when the pod of the proxy restarts. That happens on every
+change of the Nova configuration and up to three times while an existing ControlPlane
+[moves to HTTPS](../day-2-operations.md#operator-upgrade-api-tls). Fetch a new URL to
+continue. The proxy reads a renewed certificate for new connections, so a renewal alone
+restarts nothing.
+
 ## Tested by
 
 The console-proxy suite runs the path of steps 1 to 3 against a standalone

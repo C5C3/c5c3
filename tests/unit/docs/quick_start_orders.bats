@@ -278,6 +278,8 @@ record() {
 
   assert_contains "Step 6 keeps the generation-1 copy Step 7 mounts" "$(step_text 1 6)" \
     'metadata: {name: "workflow-appcred-gen1", namespace: .metadata.namespace},'
+  assert_contains "the copy keeps the CA file the verify Job names in OS_CACERT" "$(step_text 1 6)" \
+    'data: {"clouds.yaml": .data["clouds.yaml"], "ca.crt": .data["ca.crt"]}}'
   # Step 7 rewrites the verify Job with sed, which changes nothing silently
   # once the Job no longer holds the string it replaces.
   assert_file_contains_fixed "the verify Job Step 7 renames is named workflow-appcred-verify" \
@@ -305,6 +307,7 @@ record() {
 [ "$got" = "$id" ] && break
 [ "$got" = "$id" ] || echo "the Secret did not take credential $id within three minutes"
 metadata: {name: "workflow-appcred-gen1", namespace: .metadata.namespace},
+data: {"clouds.yaml": .data["clouds.yaml"], "ca.crt": .data["ca.crt"]}}
 -p "{\"spec\":{\"credentialGeneration\":$((gen + 1))}}"
 --for=jsonpath="{.status.credentialGeneration}"=$((gen + 1))
 secretName: workflow-appcred-credentials|secretName: workflow-appcred-gen1|

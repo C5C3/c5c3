@@ -952,6 +952,9 @@ field is unset:
 | `PasswordRotationReady` | Scheduled admin-password rotation reconciled, or `RotationDisabled` when `spec.passwordRotation` is unset |
 | `IdentityBackendsReady` | Attached identity backends projected, or `IdentityBackendsNotRequired` when none is attached |
 
+`ListenerTLSReady` reports on HTTPS of the API and does not count into `Ready`. It reads
+`NotRequired` here, because the CR has no `spec.tls`.
+
 Watch the conditions with:
 
 ```bash
@@ -1149,8 +1152,10 @@ The numbers are those of the figure at the top of this section.
    on port `5000` as its backend. Until the Gateway accepts the route, the CR
    reports `HTTPRouteReady=False` with the reason `HTTPRouteNotAccepted`, and a
    hostname without a route answers `404`.
-6. Service and pods. Envoy forwards the request over plain HTTP to the pods
-   behind the Service `keystone`.
+6. Service and pods. Envoy forwards the request to the pods behind the Service
+   `keystone`. It uses plain HTTP, because the CR of Step 7 sets no
+   [`spec.tls`](./reference/keystone/keystone-crd.md#listenertlsspec). The service
+   resources of a `ControlPlane` set it, and Envoy reaches their pods over HTTPS.
 
 The catalog decides where the request after the token goes. Keystone hands the
 client the public URL of each service, and for the identity service that is
