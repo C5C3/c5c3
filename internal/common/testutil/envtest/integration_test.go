@@ -118,6 +118,8 @@ func TestSetupEnvTest_CRDsInstalled(t *testing.T) {
 	for _, ec := range allExpectedCRDs() {
 		g.Expect(installed).To(HaveKey(ec.name), "expected CRD %q to be installed", ec.name)
 	}
+	// Not in allExpectedCRDs, whose kinds are created without a spec: this one requires it.
+	g.Expect(installed).To(HaveKey("backendtlspolicies.gateway.networking.k8s.io"))
 }
 
 // TestSetupEnvTest_CreateUnstructuredObjects verifies that the client can

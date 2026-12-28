@@ -38,6 +38,17 @@ const crdTypes = `types:
     - {name: metadata, type: {namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta}}
     - {name: spec, type: {map: {elementType: {namedType: __untyped_atomic_}}}}
     elementType: {namedType: __untyped_atomic_}
+- name: io.k8s.sigs.gateway-api.apis.v1.BackendTLSPolicy
+  map:
+    fields:
+    - {name: metadata, type: {namedType: io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta}}
+    - name: spec
+      type:
+        map:
+          fields:
+          - {name: validation, type: {map: {elementType: {namedType: __untyped_atomic_}}}}
+          elementType: {namedType: __untyped_atomic_}
+    elementType: {namedType: __untyped_atomic_}
 - name: io.k8s.autoscaler.vertical-pod-autoscaler.pkg.apis.autoscaling.k8s.io.v1.VerticalPodAutoscaler
   map:
     fields:
