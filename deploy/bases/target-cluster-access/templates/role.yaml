@@ -50,10 +50,15 @@ rules:
       - get
       - list
   # core - pods/portforward
-  # The TCP tunnel a placed BarbicanSecretStore dials its OpenBao instance over.
-  # The service proxy cannot carry it: the operator verifies the instance's own
-  # certificate against the instance's CA bundle, and through the proxy the
-  # handshake would terminate at the API server instead.
+  # The TCP tunnel for the calls that verify the certificate of a pod. A placed
+  # BarbicanSecretStore dials its OpenBao instance over it. An API with spec.tls
+  # is reached over it as well: by the health probe of its operator, by the
+  # identity client of the keystone-operator, and by the compute client a
+  # NovaCompute drains its nodes with. The keystone-operator also moves the
+  # bootstrapped endpoint rows over it, with and without spec.tls.
+  #
+  # The service proxy cannot carry these calls. Through the proxy the handshake
+  # would end at the API server, which accepts any certificate of the pod.
   - apiGroups:
       - ""
     resources:
@@ -71,8 +76,9 @@ rules:
       - create
   # core - services/proxy
   # A placed CR's Service DNS name resolves on this cluster and nowhere else, so
-  # every HTTP call into a placed service runs through this API server instead of
-  # dialling the name directly.
+  # an HTTP call into a placed service without spec.tls runs through this API
+  # server instead of dialling the name directly. A service with spec.tls is
+  # called through pods/portforward above.
   #
   # The verb is the request's method, so the three that route through here are
   # three grants: get carries the API health probes, create the keystone token
@@ -200,8 +206,8 @@ rules:
       - delete
   # cert-manager.io - certificates
   # The database client certificate, the mTLS certificate the dynamic-credential
-  # generator presents, and the server and CA certificates of a dedicated OpenBao
-  # instance.
+  # generator presents, the certificate of a service API with spec.tls, and the
+  # server and CA certificates of a dedicated OpenBao instance.
   - apiGroups:
       - cert-manager.io
     resources:
@@ -389,6 +395,29 @@ rules:
       - gateway.networking.k8s.io
     resources:
       - httproutes/status
+    verbs:
+      - get
+  # gateway.networking.k8s.io - backendtlspolicies
+  # The policy that tells the Gateway to use TLS to the pods of a placed service
+  # with spec.tls, and which CA signed their certificate.
+  - apiGroups:
+      - gateway.networking.k8s.io
+    resources:
+      - backendtlspolicies
+    verbs:
+      - get
+      - list
+      - watch
+      - create
+      - patch
+      - delete
+  # gateway.networking.k8s.io - backendtlspolicies/status (read-only)
+  # The Accepted condition the Gateway controller writes. The operator refuses
+  # clear text only once the Gateway has accepted the policy.
+  - apiGroups:
+      - gateway.networking.k8s.io
+    resources:
+      - backendtlspolicies/status
     verbs:
       - get
   # discovery.k8s.io - endpointslices (read-only)
