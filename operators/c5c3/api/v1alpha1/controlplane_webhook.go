@@ -4306,13 +4306,11 @@ func validateServiceTargetClusters(cp *ControlPlane) field.ErrorList {
 				"credentials cross a cluster boundary to reach it"))
 	}
 
-	// The private-CA bundle verifying a placed Keystone's endpoint. It is only ever
-	// consulted during a TLS handshake, and a co-located Keystone is dialled over
-	// its in-cluster Service URL, which performs none — accepting the pair would
-	// hand the operator positive confirmation that trust is enforced while nothing
-	// verifies anything, the same hazard the External-mode plaintext rule rejects.
+	// The private-CA bundle verifying a placed Keystone's endpoint. The operator
+	// verifies a co-located Keystone with the CA of the ControlPlane, which the
+	// bundle would have no effect on.
 	//
-	// The second rule is the same hazard from the other side. The bundle reaches
+	// The second rule covers the services. The bundle reaches
 	// K-ORC and nothing else: it is projected as the inline cacert key into the two
 	// K-ORC credentials Secrets, while a service that does not share Keystone's
 	// cluster gets that same https URL as its projected spec.keystoneEndpoint and
@@ -4326,8 +4324,8 @@ func validateServiceTargetClusters(cp *ControlPlane) field.ErrorList {
 		ref, caPath := ks.CABundleSecretRef, ksPath.Child("caBundleSecretRef")
 		if ksRef == nil {
 			allErrs = append(allErrs, field.Forbidden(caPath,
-				"forbidden without services.keystone.targetClusterRef: a co-located Keystone is reached over its "+
-					"in-cluster Service URL, which performs no TLS handshake the bundle could verify"))
+				"forbidden without services.keystone.targetClusterRef: the operator verifies a co-located Keystone "+
+					"with the CA of the ControlPlane"))
 		} else if unsharedWithKeystone {
 			allErrs = append(allErrs, field.Forbidden(caPath,
 				"forbidden while a service does not share Keystone's target cluster: the bundle is projected into "+

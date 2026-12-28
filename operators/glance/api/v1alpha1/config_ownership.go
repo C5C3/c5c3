@@ -26,7 +26,8 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //     by the time the condition surfaces it. Those are Rejected, and the
 //     validating webhook blocks them at admission: [keystone_authtoken] password,
 //     because the service password would land in the namespace-readable
-//     ConfigMap; the six [import_filtering_opts] keys, because a silently
+//     ConfigMap; [keystone_authtoken] insecure, because it turns off the check
+//     of the Keystone certificate; the six [import_filtering_opts] keys, because a silently
 //     loosened web-download filter is the very thing spec.importFiltering exists
 //     to make visible; the three [DEFAULT] image_cache_* keys, because each
 //     of them ends in an evicted pod or in database rows nothing reclaims; and
@@ -35,7 +36,7 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 
 // OwnedConfigKeys is the registry of glance-api.conf keys the operator owns.
 // Reported entries are honored-but-surfaced when overridden in spec.extraConfig;
-// the Rejected entries ([keystone_authtoken] password, the six
+// the Rejected entries ([keystone_authtoken] password and insecure, the six
 // [import_filtering_opts] keys, the three [DEFAULT] image_cache_* keys and the
 // four image-import plugin keys) are blocked at admission instead. The entries
 // mirror the defaults map built by operatorDefaults (the
@@ -95,6 +96,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// rendering it would leak the service password into the namespace-readable
 	// ConfigMap before the ExtraConfigHealthy condition could surface it.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and leaks credential material into a namespace-readable ConfigMap"},
+	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [glance_store]
 	{Section: "glance_store", Key: "default_backend", OwnedBy: "operator-computed"},

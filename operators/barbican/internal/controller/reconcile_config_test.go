@@ -436,11 +436,14 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	}
 
 	// Reverse check: every registered key is rendered by operatorDefaults or on
-	// the extras list. The extras are credential keys the renderer never emits:
+	// the extras list. [keystone_authtoken] insecure is registered because it turns
+	// off the check of the Keystone certificate. The other extras are credential keys
+	// the renderer never emits:
 	// [keystone_authtoken] password and [vault_plugin] approle_secret_id arrive
 	// through their env overrides, and [vault_plugin] root_token_id is registered
 	// only so the webhook rejects it.
 	reverseExtras := map[[2]string]struct{}{
+		{"keystone_authtoken", "insecure"}:    {},
 		{"keystone_authtoken", "password"}:    {},
 		{"vault_plugin", "approle_secret_id"}: {},
 		{"vault_plugin", "root_token_id"}:     {},

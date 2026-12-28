@@ -1309,3 +1309,15 @@ func TestBarbicanValidate_ErrorTracking(t *testing.T) {
 		})
 	}
 }
+
+// These options turn off the verification of a server or take over the listener.
+func TestBarbicanValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	testutil.ExpectRejectedOptions(t, &BarbicanWebhook{}, "spec.extraConfig",
+		func(section, key, value string) *Barbican {
+			cr := validBarbican()
+			cr.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+			return cr
+		},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+	)
+}

@@ -121,7 +121,7 @@ func (w *PlacementWebhook) ValidateCreate(ctx context.Context, obj *Placement) (
 	warnings, createErrs := validateExtraConfigOptions(field.NewPath("spec"), obj)
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	createErrs = append(createErrs, floorErrs...)
-	return warnings, w.validate(ctx, obj, createErrs)
+	return warnings, w.validate(ctx, obj, nil, createErrs)
 }
 
 // ValidateUpdate implements admission.Validator[*Placement].
@@ -134,6 +134,10 @@ func (w *PlacementWebhook) ValidateCreate(ctx context.Context, obj *Placement) (
 //
 // spec.targetClusterRef is compared across both revisions here, the webhook-layer
 // twin of the two transition CEL rules on PlacementSpec.
+//
+// A Rejected extraConfig key the update carries over unchanged is reported as a
+// warning rather than refused, so a CR admitted before the operator started owning
+// that key stays updatable.
 //
 // spec.openStackRelease is held to the release floor
 // (validation.OpenStackReleaseFloor): a change to a release below
@@ -155,20 +159,26 @@ func (w *PlacementWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *P
 		oldObj.Spec.TargetClusterRef,
 		newObj.Spec.TargetClusterRef,
 	)...)
+	warnings = append(warnings, config.CarriedRejectedKeyWarnings(
+		field.NewPath("spec"), newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig, OwnedConfigKeys)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
 	updateErrs = append(updateErrs, floorErrs...)
 	warnings = append(warnings, floorWarnings...)
-	return warnings, w.validate(ctx, newObj, updateErrs)
+	return warnings, w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, updateErrs)
 }
 
 // validate runs all validation rules against the Placement spec, accumulating
 // every violation so users see the full list in one admission response.
 // ctx is required for cluster-scoped lookups (PriorityClass validation).
+// oldExtraConfig is the stored object's spec.extraConfig on update and nil on
+// create: a Rejected key it already holds with the same value is admitted.
 // extra carries the errors accumulated by the caller (the extraConfig
 // option-catalog check, and on update the targetClusterRef immutability check)
 // so they aggregate into the single Invalid error alongside the rest.
-func (w *PlacementWebhook) validate(ctx context.Context, p *Placement, extra field.ErrorList) error {
+func (w *PlacementWebhook) validate(
+	ctx context.Context, p *Placement, oldExtraConfig map[string]map[string]string, extra field.ErrorList,
+) error {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -400,7 +410,7 @@ func (w *PlacementWebhook) validate(ctx context.Context, p *Placement, extra fie
 
 	// extraConfig sanity: the shape rules and the Rejected owned keys. extraConfig is
 	// a preserve-unknown-fields map, so the webhook is the sole admission-time gate.
-	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, p.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, p.Spec.ExtraConfig, oldExtraConfig, OwnedConfigKeys)...)
 
 	// Validate that resource requests do not exceed limits.
 	if p.Spec.Deployment.Resources != nil && p.Spec.Deployment.Resources.Limits != nil {

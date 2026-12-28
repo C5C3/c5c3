@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -110,9 +111,9 @@ func joinPaths(paths []*field.Path) string {
 // operator-owned keys the ControlPlane projects, and warns on honored-but-owned
 // overrides — attributing every finding to the concrete block(s) that carry it.
 //
-// old is the stored object on update and nil on create. It is read by the arms
-// whose registry gained a Rejected key a stored ControlPlane may already carry
-// (see rejectedINIKey).
+// old is the stored object on update and nil on create. A Rejected key it already
+// carries with the same value is admitted with a warning (see rejectedINIKey), on
+// every service but Keystone.
 func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, field.ErrorList) {
 	var warnings admission.Warnings
 	var errs field.ErrorList
@@ -193,11 +194,17 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 	if gl := cp.Spec.Services.Glance; gl != nil {
 		blocks := []iniBlock{{cp.Spec.GlobalExtraConfig, globalPath}, {gl.ExtraConfig, glancePath}}
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, gl.ExtraConfig)
+		var stored map[string]map[string]string
+		if old != nil && old.Spec.Services.Glance != nil {
+			stored = MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Glance.ExtraConfig)
+		}
 		for _, owned := range config.FindOwnedOverrides(merged, glancev1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// Every Rejected glance key is always forbidden: rendering
+			// Every Rejected glance key is forbidden, except a value the update
+			// carries over unchanged (rejectedINIKey): rendering
 			// [keystone_authtoken] password would leak the service password into the
-			// namespace-readable ConfigMap, rendering an [import_filtering_opts]
+			// namespace-readable ConfigMap, [keystone_authtoken] insecure would turn
+			// off the check of the Keystone certificate, rendering an [import_filtering_opts]
 			// key would loosen the web-download URI filter past every gate
 			// services.glance.importFiltering puts in front of it, rendering a
 			// [DEFAULT] image_cache_* key ends in an evicted glance-api pod or in
@@ -209,9 +216,8 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// order, the output-format enum, and the oslo Dict syntax the injected
 			// property names are validated against.
 			if owned.Rejected {
-				for _, p := range paths {
-					errs = append(errs, field.Forbidden(p, rejectedOwnedKeyMessage(owned)))
-				}
+				w, e := rejectedINIKey(owned, paths, merged, stored)
+				warnings, errs = append(warnings, w...), append(errs, e...)
 				continue
 			}
 			warnings = append(warnings, ownedINIWarning(owned, paths))
@@ -222,20 +228,25 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 	if pl := cp.Spec.Services.Placement; pl != nil {
 		blocks := []iniBlock{{cp.Spec.GlobalExtraConfig, globalPath}, {pl.ExtraConfig, placementPath}}
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, pl.ExtraConfig)
+		var stored map[string]map[string]string
+		if old != nil && old.Spec.Services.Placement != nil {
+			stored = MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Placement.ExtraConfig)
+		}
 		for _, owned := range config.FindOwnedOverrides(merged, placementv1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// Every Rejected placement key is always forbidden: rendering
+			// Every Rejected placement key is forbidden, except a value the update
+			// carries over unchanged (rejectedINIKey): rendering
 			// [keystone_authtoken] password would leak the service password into the
-			// namespace-readable ConfigMap, and rendering auth_strategy (the [api]
+			// namespace-readable ConfigMap, [keystone_authtoken] insecure would turn
+			// off the check of the Keystone certificate, and rendering auth_strategy (the [api]
 			// spelling placement reads, or the deprecated [DEFAULT] alias oslo.config
 			// still honors) puts the API on the named auth middleware, where noauth2
 			// drops token validation entirely and takes project and role from the
 			// x-auth-token header, on an endpoint services.placement.gateway can
 			// publish outside the cluster.
 			if owned.Rejected {
-				for _, p := range paths {
-					errs = append(errs, field.Forbidden(p, rejectedOwnedKeyMessage(owned)))
-				}
+				w, e := rejectedINIKey(owned, paths, merged, stored)
+				warnings, errs = append(warnings, w...), append(errs, e...)
 				continue
 			}
 			warnings = append(warnings, ownedINIWarning(owned, paths))
@@ -246,19 +257,24 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 	if bn := cp.Spec.Services.Barbican; bn != nil {
 		blocks := []iniBlock{{cp.Spec.GlobalExtraConfig, globalPath}, {bn.ExtraConfig, barbicanPath}}
 		merged := MergedExtraConfig(cp.Spec.GlobalExtraConfig, bn.ExtraConfig)
+		var stored map[string]map[string]string
+		if old != nil && old.Spec.Services.Barbican != nil {
+			stored = MergedExtraConfig(old.Spec.GlobalExtraConfig, old.Spec.Services.Barbican.ExtraConfig)
+		}
 		for _, owned := range config.FindOwnedOverrides(merged, barbicanv1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// The three Rejected barbican keys are the credential ones:
-			// [keystone_authtoken] password and the two [vault_plugin] secrets
+			// Every Rejected barbican key is forbidden, except a value the update
+			// carries over unchanged (rejectedINIKey). [keystone_authtoken] insecure
+			// would turn off the check of the Keystone certificate. The other three
+			// are the credential ones: [keystone_authtoken] password and the two [vault_plugin] secrets
 			// (approle_secret_id, root_token_id). None is read from the file at
 			// runtime — each arrives through an env override — so rendering one
 			// gains nothing and copies credential material into the config Secret
 			// every API pod mounts. root_token_id additionally replaces the
 			// mount-scoped AppRole with an unscoped credential.
 			if owned.Rejected {
-				for _, p := range paths {
-					errs = append(errs, field.Forbidden(p, rejectedOwnedKeyMessage(owned)))
-				}
+				w, e := rejectedINIKey(owned, paths, merged, stored)
+				warnings, errs = append(warnings, w...), append(errs, e...)
 				continue
 			}
 			warnings = append(warnings, ownedINIWarning(owned, paths))
@@ -297,7 +313,8 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// [nova] password became Rejected when the neutron operator started owning
 			// the notifier account, and before that it was the documented way to
 			// configure the notifier. The TLS keys of [oslo_messaging_rabbit] became
-			// Rejected when the operators started deriving them from the broker.
+			// Rejected when the operators started deriving them from the broker. The
+			// insecure keys turn off the check of a server certificate.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
@@ -332,7 +349,8 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// submitter's choosing with the privsep context's privileges. The TLS keys
 			// of [oslo_messaging_rabbit] decide whether the bus is encrypted and
 			// against what the broker is verified; the operator derives them from the
-			// broker.
+			// broker. The insecure keys, [DEFAULT] glance_api_insecure and [barbican]
+			// verify_ssl turn off the check of a server certificate.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
@@ -369,7 +387,8 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 		}
 		for _, owned := range config.FindOwnedOverrides(merged, novav1alpha1.OwnedConfigKeys) {
 			paths := contributingKeyPaths(owned.Section, owned.Key, blocks...)
-			// Every Rejected nova key is forbidden. [DEFAULT] transport_url,
+			// Every Rejected nova key is forbidden, except a value the update carries
+			// over unchanged (rejectedINIKey). [DEFAULT] transport_url,
 			// the two [database] / [api_database] connection strings, the five
 			// client passwords and the metadata shared secret arrive through env
 			// overrides at runtime, so rendering one is inert and only copies
@@ -380,6 +399,9 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// the console proxy: a directory the pod does not carry leaves the
 			// browser on a blank page, and a listen address the Service does not
 			// route to fails every console session while the Deployment stays Ready.
+			// [DEFAULT] ssl_only, cert and key belong to the listener of the proxy, and
+			// the insecure keys and [barbican] verify_ssl turn off the check of a
+			// server certificate.
 			if owned.Rejected {
 				w, e := rejectedINIKey(owned, paths, merged, stored)
 				warnings, errs = append(warnings, w...), append(errs, e...)
@@ -411,6 +433,10 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 		for name := range hz.ExtraConfig {
 			names = append(names, name)
 		}
+		var storedSettings map[string]apiextensionsv1.JSON
+		if old != nil && old.Spec.Services.Horizon != nil {
+			storedSettings = old.Spec.Services.Horizon.ExtraConfig
+		}
 		for _, owned := range config.FindOwnedSettingOverrides(names, horizonv1alpha1.OwnedConfigKeys) {
 			settingPath := horizonPath.Key(owned.Key)
 			// Every Rejected Horizon setting (SECRET_KEY and the websso /
@@ -422,7 +448,16 @@ func validateExtraConfigOwnership(cp, old *ControlPlane) (admission.Warnings, fi
 			// is unset or disabled, from the attached LDAP backends, so whether a
 			// collision materializes is not decidable at admission; admitting the
 			// key would plant a runtime HorizonProjectionRejected wedge.
+			//
+			// A value the update carries over unchanged is admitted with a warning, as
+			// in rejectedINIKey.
 			if owned.Rejected {
+				if value := hz.ExtraConfig[owned.Key]; horizonv1alpha1.CarriedSettingOver(storedSettings, owned.Key, value) {
+					warnings = append(warnings, fmt.Sprintf("%s is managed via %s and is no longer accepted in extraConfig; "+
+						"the value this ControlPlane was admitted with is kept so it stays updatable, but a new or changed "+
+						"value is rejected, so remove the override (set at %s)", owned.Key, owned.OwnedBy, settingPath))
+					continue
+				}
 				errs = append(errs, field.Forbidden(settingPath, rejectedHorizonMessage(owned)))
 				continue
 			}
@@ -539,11 +574,15 @@ func novaSiblingSectionOwner(cp *ControlPlane, section string) (string, bool) {
 
 // rejectedHorizonMessage renders the Forbidden detail for a Rejected Horizon
 // setting: SECRET_KEY is managed via services.horizon.secretKeyRef, the
-// multi-domain settings via services.horizon.multiDomain, and the websso
-// settings are owned by the identity-backend projection.
+// multi-domain settings via services.horizon.multiDomain, the websso settings are
+// owned by the identity-backend projection, and OPENSTACK_SSL_NO_VERIFY has the
+// message of the registry.
 func rejectedHorizonMessage(owned config.OwnedKey) string {
 	if owned.Key == "SECRET_KEY" {
 		return "SECRET_KEY is managed via services.horizon.secretKeyRef and must not be set in extraConfig"
+	}
+	if owned.Key == horizonv1alpha1.SettingSSLNoVerify {
+		return rejectedOwnedKeyMessage(owned)
 	}
 	if slices.Contains(horizonv1alpha1.MultiDomainSettingNames, owned.Key) {
 		return fmt.Sprintf("%s is managed via services.horizon.multiDomain and must not be set in extraConfig "+

@@ -77,6 +77,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// no process serves.
 	{Section: "DEFAULT", Key: "host", OwnedBy: "operator-computed", Impact: "the volumes a backend owns are keyed by this identity, so renaming it strands them on a host no service backs"},
 	{Section: "DEFAULT", Key: "glance_api_servers", OwnedBy: "spec.glanceEndpoint", Impact: "the address is what create-volume-from-image reads the image through; another one points the request at an image service this deployment does not own"},
+	{Section: "DEFAULT", Key: "glance_api_insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Glance certificate, so any server on the way to it can answer in its place"},
 	// glance_request_timeout is the bound of cinder's Glance session; cinder never
 	// reads [glance] timeout. Reported: an override is how a deployment whose image
 	// transfers legitimately stall longer raises it.
@@ -122,6 +123,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// from the OS_KEYSTONE_AUTHTOKEN__PASSWORD env override, so a file value is
 	// inert at runtime. It is Rejected for the same reason transport_url is.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [service_user] — rendered by keystoneauth.ServiceUserSection. It is what
 	// lets cinder present its own token alongside the user's when it calls
@@ -139,6 +141,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// inert at runtime. Rejected for the same reason its keystone_authtoken twin
 	// is.
 	{Section: "service_user", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the service-user password is env-injected via OS_SERVICE_USER__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "service_user", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [nova] — rendered while spec.keystoneEndpoint is set, from the same
 	// service account: the credentials cinder-volume calls Nova with on its
@@ -155,6 +158,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "nova", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Nova that stops answering into a failed call after 60 seconds per attempt; without it an assisted snapshot or volume event call on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
 	// password is env-injected via OS_NOVA__PASSWORD; rejected like its twins.
 	{Section: "nova", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the Nova client password is env-injected via OS_NOVA__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "nova", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Nova certificate, so any server on the way to it can answer in its place"},
 
 	// [key_manager] / [barbican] — rendered while spec.keyManager is set.
 	{Section: "key_manager", Key: "backend", OwnedBy: "spec.keyManager.type", Impact: "the backend is what castellan stores volume-encryption keys in; another one either has no keys the deployment wrote or is not configured at all, and every encrypted volume becomes unreadable"},
@@ -165,6 +169,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// build applies; against an unpatched image the key is a registered option
 	// nothing reads.
 	{Section: "barbican", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Barbican that stops answering into a failed call after 60 seconds per attempt; without it a volume-encryption key read or write on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
+	{Section: "barbican", Key: "verify_ssl", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "false turns off the verification of the Barbican certificate, so any server on the way to it can answer in its place"},
 
 	// [oslo_messaging_rabbit] — rendered by messaging.RabbitSection.
 	//

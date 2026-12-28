@@ -787,9 +787,8 @@ type ServiceKeystoneSpec struct {
 	//
 	// Required only by the deployment's trust posture, never by admission: a
 	// publicly trusted certificate needs no bundle. It is forbidden without
-	// targetClusterRef (a co-located Keystone is dialled over its in-cluster
-	// Service URL, which performs no TLS handshake for a bundle to verify) and
-	// forbidden in External mode (external.caBundleSecretRef is that mode's
+	// targetClusterRef (the operator verifies a co-located Keystone with the CA of
+	// the ControlPlane) and forbidden in External mode (external.caBundleSecretRef is that mode's
 	// field). Both are webhook enforced.
 	// +optional
 	CABundleSecretRef *commonv1.SecretRefSpec `json:"caBundleSecretRef,omitempty"`

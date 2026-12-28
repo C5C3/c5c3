@@ -5,6 +5,7 @@
 package v1alpha1
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/url"
@@ -186,7 +187,7 @@ func DefaultMultiDomain(md *MultiDomainSpec) {
 // none and is skipped.
 func (w *HorizonWebhook) ValidateCreate(ctx context.Context, obj *Horizon) (admission.Warnings, error) {
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "image", "tag"), "", obj.Spec.Image.Tag)
-	return nil, w.validate(ctx, obj, floorErrs)
+	return nil, w.validate(ctx, obj, nil, floorErrs)
 }
 
 // ValidateUpdate implements admission.Validator[*Horizon].
@@ -198,6 +199,10 @@ func (w *HorizonWebhook) ValidateCreate(ctx context.Context, obj *Horizon) (admi
 // change to a release below release.MinimumSupported is rejected, and an
 // unchanged tag below it is admitted with a warning, so an unrelated edit never
 // wedges the CR.
+//
+// An OPENSTACK_SSL_NO_VERIFY the update carries over unchanged is reported as a
+// warning rather than refused, so a CR admitted before the operator started owning
+// that setting stays updatable.
 func (w *HorizonWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Horizon) (admission.Warnings, error) {
 	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
 		func(obj *Horizon) *HorizonSpec { return &obj.Spec }); err != nil || skip {
@@ -211,16 +216,20 @@ func (w *HorizonWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Hor
 	)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "image", "tag"), oldObj.Spec.Image.Tag, newObj.Spec.Image.Tag)
-	return floorWarnings, w.validate(ctx, newObj, append(updateErrs, floorErrs...))
+	warnings := carriedSSLNoVerifyWarning(newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig)
+	return append(warnings, floorWarnings...), w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, append(updateErrs, floorErrs...))
 }
 
 // validate runs all validation rules against the Horizon spec, accumulating
 // every violation so users see the full list in one admission response.
 // ctx is required for cluster-scoped lookups (PriorityClass validation).
-// extra carries the errors accumulated by the caller (the release floor, and on
+// oldExtraConfig is the stored object's spec.extraConfig on update and nil on
+// create. extra carries the errors accumulated by the caller (the release floor, and on
 // update the targetClusterRef immutability check) so they aggregate into the
 // single Invalid error alongside the rest.
-func (w *HorizonWebhook) validate(ctx context.Context, h *Horizon, extra field.ErrorList) error {
+func (w *HorizonWebhook) validate(
+	ctx context.Context, h *Horizon, oldExtraConfig map[string]apiextensionsv1.JSON, extra field.ErrorList,
+) error {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -275,6 +284,13 @@ func (w *HorizonWebhook) validate(ctx context.Context, h *Horizon, extra field.E
 		allErrs = append(allErrs, field.Forbidden(
 			specPath.Child("extraConfig").Key("SECRET_KEY"),
 			"SECRET_KEY is managed via spec.secretKeyRef and must not be set in extraConfig",
+		))
+	}
+	if value, ok := h.Spec.ExtraConfig[SettingSSLNoVerify]; ok && !CarriedSettingOver(oldExtraConfig, SettingSSLNoVerify, value) {
+		allErrs = append(allErrs, field.Forbidden(
+			specPath.Child("extraConfig").Key(SettingSSLNoVerify),
+			SettingSSLNoVerify+" is managed via spec.trustBundleSecretRef and must not be set in extraConfig "+
+				"(the dashboard would accept any certificate of the APIs it calls)",
 		))
 	}
 	// extraConfig keys are emitted verbatim as assignment targets in the
@@ -702,6 +718,28 @@ func ValidateSession(sessionPath, extraConfigPath *field.Path, session *SessionS
 		))
 	}
 	return errs
+}
+
+// CarriedSettingOver is config.CarriedOver for the flat settings of the dashboard: it
+// reports whether carried, the extraConfig of the stored object, already holds the
+// setting name with this same value.
+func CarriedSettingOver(carried map[string]apiextensionsv1.JSON, name string, value apiextensionsv1.JSON) bool {
+	stored, ok := carried[name]
+	return ok && bytes.Equal(stored.Raw, value.Raw)
+}
+
+// carriedSSLNoVerifyWarning returns the warning for an OPENSTACK_SSL_NO_VERIFY that
+// carried, the extraConfig of the stored object, already held with the same value. It
+// is the flat counterpart of config.CarriedRejectedKeyWarnings.
+func carriedSSLNoVerifyWarning(extraConfig, carried map[string]apiextensionsv1.JSON) admission.Warnings {
+	value, ok := extraConfig[SettingSSLNoVerify]
+	if !ok || !CarriedSettingOver(carried, SettingSSLNoVerify, value) {
+		return nil
+	}
+	return admission.Warnings{fmt.Sprintf("%s: %s is managed via spec.trustBundleSecretRef and is no longer accepted "+
+		"in extraConfig; the value this object was admitted with is kept so the object stays updatable, but a new or "+
+		"changed value is rejected, so remove the override",
+		field.NewPath("spec", "extraConfig").Key(SettingSSLNoVerify), SettingSSLNoVerify)}
 }
 
 // validateExtraConfigCollision rejects an extraConfig entry that names a Django

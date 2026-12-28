@@ -320,14 +320,6 @@ func TestNeutronMetadataAgentValidateCreate_AcceptedShapes(t *testing.T) {
 				}
 			},
 		},
-		{
-			name: "extraConfig nova_metadata_insecure is admitted",
-			mutate: func(o *NeutronMetadataAgent) {
-				o.Spec.ExtraConfig = map[string]map[string]string{
-					"DEFAULT": {"nova_metadata_insecure": "true"},
-				}
-			},
-		},
 	}
 
 	for _, tc := range tests {
@@ -1021,4 +1013,16 @@ func TestNeutronMetadataAgentValidate_ErrorTracking(t *testing.T) {
 			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.message)))
 		})
 	}
+}
+
+// These options turn off the verification of a server or take over the listener.
+func TestNeutronMetadataAgentValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	testutil.ExpectRejectedOptions(t, &NeutronMetadataAgentWebhook{}, "spec.extraConfig",
+		func(section, key, value string) *NeutronMetadataAgent {
+			cr := validNeutronMetadataAgent()
+			cr.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+			return cr
+		},
+		testutil.RejectedOption{Section: "DEFAULT", Key: "nova_metadata_insecure", Value: "true", Owner: "spec.novaMetadata.caBundleSecretRef"},
+	)
 }

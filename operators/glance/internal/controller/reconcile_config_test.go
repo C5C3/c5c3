@@ -1153,8 +1153,10 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	// Reverse check: every registered key is rendered by operatorDefaults or on
 	// the extras list. keystone_authtoken/password is never rendered —
 	// keystoneauth.Section omits it — but is registered because a user putting
-	// it in spec.extraConfig leaks the credential.
+	// it in spec.extraConfig leaks the credential, and keystone_authtoken/insecure
+	// because it turns off the check of the Keystone certificate.
 	reverseExtras := map[[2]string]struct{}{
+		{"keystone_authtoken", "insecure"}: {},
 		{"keystone_authtoken", "password"}: {},
 	}
 	for _, o := range glancev1alpha1.OwnedConfigKeys {

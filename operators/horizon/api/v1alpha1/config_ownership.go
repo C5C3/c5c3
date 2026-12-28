@@ -36,6 +36,10 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //     overridable per the ingress path — so a user override of either must stay
 //     silent rather than be reported or rejected.
 
+// SettingSSLNoVerify is the Django setting that makes the dashboard accept any
+// certificate of the APIs it calls.
+const SettingSSLNoVerify = "OPENSTACK_SSL_NO_VERIFY"
+
 // sessionEngineImpact and sessionCacheAliasImpact are the Impacts of the two
 // reported session keys. Each names what its extraConfig override does
 // instead of the typed spec.session block.
@@ -50,9 +54,9 @@ const (
 
 // OwnedConfigKeys is the registry of local_settings.py Django settings the
 // operator owns. Reported entries are honored-but-surfaced when overridden in
-// spec.extraConfig; the Rejected entries — SECRET_KEY and the settings backing
-// the typed spec.websso and spec.multiDomain blocks — are blocked at admission
-// by the validating webhook. The Rejected websso/multiDomain entries are built
+// spec.extraConfig; the Rejected entries — SECRET_KEY, OPENSTACK_SSL_NO_VERIFY and
+// the settings backing the typed spec.websso and spec.multiDomain blocks — are
+// blocked at admission by the validating webhook. The Rejected websso/multiDomain entries are built
 // from the exported WebSSOSettingNames / MultiDomainSettingNames lists, so the
 // setting names stay a single source of truth shared with the renderer and the
 // webhook rather than a second copy that could drift.
@@ -74,6 +78,7 @@ func buildOwnedConfigKeys() []config.OwnedKey {
 		{Key: "OPENSTACK_REQUEST_TIMEOUT", OwnedBy: "operator-computed", Impact: "the bound turns a service that stops answering into Horizon's own error after 30 seconds; without it a dashboard request waits out the kernel's retransmission limit, about 15 minutes, or Glance's 600 seconds, and holds the worker that serves it"},
 		// Rejected: blocked at admission by the validating webhook.
 		{Key: "SECRET_KEY", Rejected: true, OwnedBy: "spec.secretKeyRef"},
+		{Key: SettingSSLNoVerify, Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "True turns off the verification of every API certificate, so any server on the way to an API receives the credentials of the user"},
 	}
 	for _, name := range WebSSOSettingNames {
 		keys = append(keys, config.OwnedKey{Key: name, Rejected: true, OwnedBy: "spec.websso"})

@@ -25,13 +25,13 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //   - An entry is Reported (honored-but-surfaced through the ExtraConfigHealthy
 //     condition) unless honoring the override would already have done the damage
 //     by the time the condition surfaces it. The Rejected entries are
-//     [keystone_authtoken] password and auth_strategy in both of its spellings,
-//     blocked by the validating webhook at admission.
+//     [keystone_authtoken] password and insecure, and auth_strategy in both of
+//     its spellings, blocked by the validating webhook at admission.
 
 // OwnedConfigKeys is the registry of placement.conf keys the operator owns.
 // Reported entries are honored-but-surfaced when overridden in spec.extraConfig;
-// the Rejected entries ([keystone_authtoken] password and both auth_strategy
-// spellings) are blocked at admission instead. The [keystone_authtoken] entries
+// the Rejected entries ([keystone_authtoken] password and insecure, and both
+// auth_strategy spellings) are blocked at admission instead. The [keystone_authtoken] entries
 // mirror the map keystoneauth.Section renders, and [oslo_policy] policy_file
 // mirrors what config.InjectOsloPolicyConfig injects.
 var OwnedConfigKeys = []config.OwnedKey{
@@ -85,6 +85,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// rendering it would leak the service password into the namespace-readable
 	// ConfigMap before the ExtraConfigHealthy condition could surface it.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and leaks credential material into a namespace-readable ConfigMap"},
+	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [oslo_policy]
 	{Section: "oslo_policy", Key: "policy_file", OwnedBy: "operator-computed"},

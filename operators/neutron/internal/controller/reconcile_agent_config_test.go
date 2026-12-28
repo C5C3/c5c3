@@ -503,9 +503,9 @@ func TestAgentOperatorDefaults_RenderEveryOwnedKey(t *testing.T) {
 	defaults := agentOperatorDefaults(cr, resolvedForBGPAgentConfig())
 
 	for _, owned := range neutronv1alpha1.MetadataAgentOwnedConfigKeys {
-		if owned.Key == "metadata_proxy_shared_secret" {
-			// The one owned key the operator deliberately never renders: it
-			// reaches the process as an env override instead.
+		if owned.Key == "metadata_proxy_shared_secret" || owned.Key == "nova_metadata_insecure" {
+			// The operator renders neither: the secret reaches the process as an env
+			// override, and the other key turns off the check of a certificate.
 			g.Expect(defaults[owned.Section]).NotTo(HaveKey(owned.Key))
 			continue
 		}
@@ -635,9 +635,9 @@ func TestReconcileAgentConfig_CarriedWorkaroundKeepsTheConfigMap(t *testing.T) {
 	g.Expect(cond.Message).To(ContainSubstring("[agent] root_helper"))
 }
 
-// nova_metadata_insecure has no typed field, so an extraConfig value is rendered
-// and is no override of anything the operator owns.
-func TestReconcileAgentConfig_InsecureOverrideStaysHealthy(t *testing.T) {
+// Admission keeps the nova_metadata_insecure an agent was stored with, so it is still
+// rendered, and ExtraConfigHealthy names it.
+func TestReconcileAgentConfig_ACarriedInsecureIsRenderedAndReported(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cr := withNovaMetadata("shared_secret")
 	cr.Spec.NovaMetadata.Protocol = "https"
@@ -649,9 +649,8 @@ func TestReconcileAgentConfig_InsecureOverrideStaysHealthy(t *testing.T) {
 
 	cond := agentCondition(cr, config.ConditionTypeExtraConfigHealthy)
 	g.Expect(cond).NotTo(BeNil())
-	g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
-	g.Expect(cond.Reason).To(Equal(config.ConditionReasonNoOwnedKeysOverridden))
-	g.Expect(collectEvents(r.Recorder.(*record.FakeRecorder))).To(BeEmpty())
+	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(cond.Message).To(ContainSubstring("[DEFAULT] nova_metadata_insecure"))
 }
 
 // TestReconcileAgentConfig_BGPRendersTheOVNAgentFile pins the spec.bgp render:

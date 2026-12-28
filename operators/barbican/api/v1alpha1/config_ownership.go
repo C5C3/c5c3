@@ -25,8 +25,9 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //     condition) unless honoring the override would already have done the damage
 //     by the time the condition surfaces it. The Rejected entries are the three
 //     credential keys — [keystone_authtoken] password, [vault_plugin]
-//     approle_secret_id and [vault_plugin] root_token_id — blocked by the
-//     validating webhook at admission.
+//     approle_secret_id and [vault_plugin] root_token_id — and
+//     [keystone_authtoken] insecure, which turns off the check of the Keystone
+//     certificate. The validating webhook blocks them at admission.
 //
 //   - Only fixed section names appear here. The per-store [secretstore:<name>]
 //     sections take their names from the attached BarbicanSecretStore CRs, so
@@ -35,8 +36,8 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 
 // OwnedConfigKeys is the registry of barbican.conf keys the operator owns.
 // Reported entries are honored-but-surfaced when overridden in spec.extraConfig;
-// the Rejected entries ([keystone_authtoken] password and the two [vault_plugin]
-// credential keys) are blocked at admission instead. The [keystone_authtoken]
+// the Rejected entries ([keystone_authtoken] password and insecure, and the two
+// [vault_plugin] credential keys) are blocked at admission instead. The [keystone_authtoken]
 // entries mirror the map keystoneauth.Section renders, and [oslo_policy]
 // policy_file mirrors what config.InjectOsloPolicyConfig injects.
 var OwnedConfigKeys = []config.OwnedKey{
@@ -80,6 +81,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// rendering it would copy the service password into the config Secret every
 	// API pod mounts, before the ExtraConfigHealthy condition could surface it.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [secretstore] — the process-global store registry, derived from the
 	// BarbicanSecretStore CRs attached to this Barbican. stores_lookup_suffix is

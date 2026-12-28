@@ -6,11 +6,16 @@ package v1alpha1
 
 import (
 	"context"
+	"strconv"
 	"testing"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
 	. "github.com/onsi/gomega"
 
+	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
+	horizonv1alpha1 "github.com/c5c3/cobaltcore/operators/horizon/api/v1alpha1"
 	neutronv1alpha1 "github.com/c5c3/cobaltcore/operators/neutron/api/v1alpha1"
 )
 
@@ -1450,4 +1455,108 @@ func TestControlPlaneExtraConfigCatalogInputsChanged_Nova(t *testing.T) {
 			g.Expect(controlPlaneExtraConfigCatalogInputsChanged(tc.oldCP, tc.newCP)).To(Equal(tc.expected))
 		})
 	}
+}
+
+// The ControlPlane refuses what its children refuse, and keeps a value that is stored.
+func TestControlPlaneValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	for _, tc := range []struct {
+		service     string
+		fixture     func() *ControlPlane
+		extraConfig func(cp *ControlPlane) *map[string]map[string]string
+		options     []testutil.RejectedOption
+	}{
+		{
+			service: "glance", fixture: glanceControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Glance.ExtraConfig },
+			options: []testutil.RejectedOption{
+				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+			},
+		},
+		{
+			service: "placement", fixture: placementControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Placement.ExtraConfig },
+			options: []testutil.RejectedOption{
+				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+			},
+		},
+		{
+			service: "barbican", fixture: barbicanControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Barbican.ExtraConfig },
+			options: []testutil.RejectedOption{
+				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+			},
+		},
+		{
+			service: "neutron", fixture: neutronControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Neutron.ExtraConfig },
+			options: []testutil.RejectedOption{
+				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "nova", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+			},
+		},
+		{
+			service: "cinder", fixture: cinderControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Cinder.ExtraConfig },
+			options: []testutil.RejectedOption{
+				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "nova", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "DEFAULT", Key: "glance_api_insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "barbican", Key: "verify_ssl", Value: "false", Owner: "spec.trustBundleSecretRef"},
+			},
+		},
+		{
+			service: "nova", fixture: novaControlPlane,
+			extraConfig: func(cp *ControlPlane) *map[string]map[string]string { return &cp.Spec.Services.Nova.ExtraConfig },
+			options: []testutil.RejectedOption{
+				{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "neutron", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "glance", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "cinder", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "keystone", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "glance", Key: "api_insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+				{Section: "barbican", Key: "verify_ssl", Value: "false", Owner: "spec.trustBundleSecretRef"},
+				{Section: "DEFAULT", Key: "ssl_only", Value: "false", Owner: "spec.tls"},
+				{Section: "DEFAULT", Key: "cert", Value: "/tmp/tls.crt", Owner: "spec.tls"},
+				{Section: "DEFAULT", Key: "key", Value: "/tmp/tls.key", Owner: "spec.tls"},
+			},
+		},
+	} {
+		t.Run(tc.service, func(t *testing.T) {
+			testutil.ExpectRejectedOptions(t, &ControlPlaneWebhook{}, "spec.services."+tc.service+".extraConfig",
+				func(section, key, value string) *ControlPlane {
+					cp := tc.fixture()
+					*tc.extraConfig(cp) = map[string]map[string]string{section: {key: value}}
+					return cp
+				}, tc.options...)
+		})
+	}
+	t.Run("horizon", func(t *testing.T) {
+		testutil.ExpectRejectedOptions(t, &ControlPlaneWebhook{}, "spec.services.horizon.extraConfig",
+			func(_, key, value string) *ControlPlane {
+				cp := validControlPlane()
+				cp.Spec.Services.Horizon = &ServiceHorizonSpec{
+					ExtraConfig: map[string]apiextensionsv1.JSON{key: {Raw: []byte(strconv.Quote(value))}},
+				}
+				return cp
+			},
+			testutil.RejectedOption{Key: horizonv1alpha1.SettingSSLNoVerify, Value: "true", Owner: "spec.trustBundleSecretRef"})
+	})
+	t.Run("a global value that is stored", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		stored := glanceControlPlane()
+		stored.Spec.GlobalExtraConfig = map[string]map[string]string{"keystone_authtoken": {"insecure": "true"}}
+		warnings, err := (&ControlPlaneWebhook{}).ValidateUpdate(t.Context(), stored, stored.DeepCopy())
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(warnings).To(ContainElement(ContainSubstring("spec.globalExtraConfig[keystone_authtoken][insecure]")))
+
+		// A service that is new to the ControlPlane has no stored value to keep.
+		added := stored.DeepCopy()
+		added.Spec.Services.Placement = placementControlPlane().Spec.Services.Placement
+		_, err = (&ControlPlaneWebhook{}).ValidateUpdate(t.Context(), stored, added)
+		g.Expect(err).To(MatchError(ContainSubstring("spec.globalExtraConfig[keystone_authtoken][insecure]: Forbidden")))
+	})
 }

@@ -338,7 +338,7 @@ func (w *GlanceWebhook) ValidateCreate(ctx context.Context, obj *Glance) (admiss
 	)...)
 	floorErrs, _ := validation.OpenStackReleaseFloor(field.NewPath("spec", "openStackRelease"), "", obj.Spec.OpenStackRelease)
 	createErrs = append(createErrs, floorErrs...)
-	return warnings, w.validate(ctx, obj, createErrs)
+	return warnings, w.validate(ctx, obj, nil, createErrs)
 }
 
 // validateNameLength bounds metadata.name by the child object with the tightest
@@ -370,6 +370,10 @@ func validateNameLength(name string) field.ErrorList {
 // spec.targetClusterRef is compared across both revisions here, the webhook-layer
 // twin of the two transition CEL rules on GlanceSpec.
 //
+// A Rejected extraConfig key the update carries over unchanged is reported as a
+// warning rather than refused, so a CR admitted before the operator started owning
+// that key stays updatable.
+//
 // spec.openStackRelease is held to the release floor
 // (validation.OpenStackReleaseFloor): a change to a release below
 // release.MinimumSupported is rejected, and an unchanged value below it is
@@ -395,21 +399,27 @@ func (w *GlanceWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *Glan
 		field.NewPath("spec", "importFiltering"), newObj.Spec.ImportFiltering,
 	)...)
 	warnings = append(warnings, warnDBPurgeRetention(oldObj.Spec.DBPurge, newObj.Spec.DBPurge)...)
+	warnings = append(warnings, config.CarriedRejectedKeyWarnings(
+		field.NewPath("spec"), newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig, OwnedConfigKeys)...)
 	floorErrs, floorWarnings := validation.OpenStackReleaseFloor(
 		field.NewPath("spec", "openStackRelease"), oldObj.Spec.OpenStackRelease, newObj.Spec.OpenStackRelease)
 	updateErrs = append(updateErrs, floorErrs...)
 	warnings = append(warnings, floorWarnings...)
-	return warnings, w.validate(ctx, newObj, updateErrs)
+	return warnings, w.validate(ctx, newObj, oldObj.Spec.ExtraConfig, updateErrs)
 }
 
 // validate runs all validation rules against the Glance spec, accumulating
 // every violation so users see the full list in one admission response.
 // ctx is required for cluster-scoped lookups (PriorityClass validation).
+// oldExtraConfig is the stored object's spec.extraConfig on update and nil on
+// create: a Rejected key it already holds with the same value is admitted.
 // extra carries errors accumulated by the caller (the extraConfig option-catalog
 // check, on create the metadata.name bound, and on update the targetClusterRef
 // immutability check) so they aggregate into the single Invalid error alongside
 // the rest.
-func (w *GlanceWebhook) validate(ctx context.Context, g *Glance, extra field.ErrorList) error {
+func (w *GlanceWebhook) validate(
+	ctx context.Context, g *Glance, oldExtraConfig map[string]map[string]string, extra field.ErrorList,
+) error {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 
@@ -701,7 +711,7 @@ func (w *GlanceWebhook) validate(ctx context.Context, g *Glance, extra field.Err
 
 	// extraConfig sanity: the shape rules and the Rejected owned keys. extraConfig is
 	// a preserve-unknown-fields map, so the webhook is the sole admission-time gate.
-	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, g.Spec.ExtraConfig, nil, OwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, g.Spec.ExtraConfig, oldExtraConfig, OwnedConfigKeys)...)
 
 	// Validate that resource requests do not exceed limits.
 	if g.Spec.Deployment.Resources != nil && g.Spec.Deployment.Resources.Limits != nil {
