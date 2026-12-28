@@ -1,0 +1,37 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A client of the ControlPlane's APIs (see api_client.py). The test replaces
+# @NAME@, @SECRET@ and @ARGS@: catalog-client signs in with the document of
+# k-orc-clouds-yaml, and gateway-client and the latency pod with the one of the
+# KeystoneUser order. Each mounts its whole Secret, whose CA key appears during
+# the walk and goes on the way back.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "@NAME@"
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 1
+  automountServiceAccountToken: false
+  containers:
+  - name: client
+    image: ghcr.io/c5c3/tempest:2026.1
+    imagePullPolicy: IfNotPresent
+    command: ["python3", "-u", "/scripts/api_client.py"]
+    args: [@ARGS@]
+    volumeMounts:
+    - {name: scripts, mountPath: /scripts, readOnly: true}
+    - {name: document, mountPath: /etc/openstack, readOnly: true}
+    resources:
+      requests:
+        cpu: 20m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+  volumes:
+  - name: scripts
+    configMap: {name: api-tls-scripts}
+  - name: document
+    secret: {secretName: "@SECRET@"}

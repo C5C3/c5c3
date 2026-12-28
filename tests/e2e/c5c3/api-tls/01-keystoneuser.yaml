@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The order that holds the move in WaitingForRelease: its Secret names the
+# in-cluster Keystone URL, and the operator cannot see whether the consumer
+# trusts the CA. The Gateway client of 03-client-pod.yaml signs in with the
+# user name and the password of that Secret. The test replaces @CP_NS@.
+apiVersion: c5c3.io/v1alpha1
+kind: KeystoneUser
+metadata:
+  name: walk
+spec:
+  controlPlaneRef:
+    name: cp
+    namespace: "@CP_NS@"
