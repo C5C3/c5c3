@@ -17,6 +17,7 @@ import (
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/c5c3/cobaltcore/internal/common/instrumentation"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 )
 
 // findMetricByLabels searches the gather output for a MetricFamily with the
@@ -113,6 +114,9 @@ func TestSubReconcilerConditionTypesCoversAllNames(t *testing.T) {
 	for _, ct := range subConditionTypes {
 		known[ct] = struct{}{}
 	}
+	// An API that waits for a Gateway still serves its clients.
+	g.Expect(subConditionTypes).NotTo(ContainElement(listenertls.ConditionType))
+	known[listenertls.ConditionType] = struct{}{}
 
 	for name, condType := range subReconcilerConditionTypes {
 		_, ok := known[condType]
@@ -136,12 +140,12 @@ func TestPipelineStepNamesAreMapped(t *testing.T) {
 	// The parallel-group step carries no name of its own by design: it
 	// self-instruments its members (see commonreconcile.Step), which are
 	// collected from parallelSteps below.
-	for _, step := range r.pipelineSteps(r.Client, testPlacement(), new(string)) {
+	for _, step := range r.pipelineSteps(r.Client, testPlacement(), new(pipelineOutputs)) {
 		if step.Name != "" {
 			names = append(names, step.Name)
 		}
 	}
-	for _, sub := range r.parallelSteps(r.Client) {
+	for _, sub := range r.parallelSteps(r.Client, new(pipelineOutputs)) {
 		names = append(names, sub.Name)
 		g.Expect(subReconcilerConditionTypes[sub.Name]).To(Equal(sub.ConditionType),
 			"parallel member %q reports condition %q but the metrics map says %q",

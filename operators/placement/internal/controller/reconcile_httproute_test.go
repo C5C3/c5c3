@@ -111,10 +111,10 @@ func TestPlacementStatusEndpoint(t *testing.T) {
 	g := NewGomegaWithT(t)
 	placement := testPlacement()
 
-	g.Expect(placementStatusEndpoint(placement)).To(Equal("http://test-placement.default.svc.cluster.local:8778/"))
+	g.Expect(placementStatusEndpoint(placement, "http")).To(Equal("http://test-placement.default.svc.cluster.local:8778/"))
 
 	placement.Spec.Gateway = placementGatewaySpec()
-	g.Expect(placementStatusEndpoint(placement)).To(Equal("https://placement.127-0-0-1.nip.io/"))
+	g.Expect(placementStatusEndpoint(placement, "http")).To(Equal("https://placement.127-0-0-1.nip.io/"))
 }
 
 // --- Remote children: the Gateway API answer comes from the target cluster ---

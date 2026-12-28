@@ -227,7 +227,9 @@ hpa_json() {
     "$(starting_with "$AUTOSCALING" 'sel=')" "app.kubernetes.io/name=${app},"
   assert_eq "the block sets dep=controlplane-placement once" "1" \
     "$(count_items "$AUTOSCALING" 'dep=controlplane-placement')"
-  assert_eq "the Placement operator names its container placement-api" 'Name: "placement-api",' \
+  assert_eq "the Placement operator names its container placement-api" "placement-api" \
+    "$(sed -n 's/^const placementContainerName = "\(.*\)"$/\1/p' "$deployment")"
+  assert_eq "the container takes its name from placementContainerName" 'Name: placementContainerName,' \
     "$(grep -A1 -F 'Container: deployment.ContainerParams{' "$deployment" | tail -n 1 | sed 's/^[[:space:]]*//; s/:[[:space:]]*/: /')"
   assert_file_contains_fixed "BuildVPA renders RequestsOnly" \
     "$vpa_flow" 'ContainerControlledValuesRequestsOnly'

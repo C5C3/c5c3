@@ -67,6 +67,9 @@ spec:
               down. Moving a service between clusters is not a supported mutation.
               A VerticalPodAutoscaler beside the HPA would act on the utilization signal
               the HPA scales on, so the two are rejected together.
+              An API that refuses clear text takes both protocols before it goes back to HTTP,
+              so its clients can follow. An operator from before spec.tls, whose apply would drop
+              the block, is held back by the same rule.
             properties:
               apiServer:
                 description: |-
@@ -3821,6 +3824,56 @@ spec:
                 required:
                 - name
                 type: object
+              tls:
+                description: |-
+                  TLS makes the Placement API serve HTTPS with a certificate that the
+                  cert-manager issuer it names signs. The port stays the same. With clearText:
+                  Accept, the Placement API answers HTTP beside HTTPS. With Refuse, the
+                  default, it answers HTTPS alone, once every pod takes both and the Gateway
+                  that spec.gateway names verifies the certificate. ListenerTLSReady reports
+                  what it waits for.
+
+                  The block can be removed only while it says Accept. Without it, the
+                  Placement API serves HTTP. The ControlPlane operator sets this field on the
+                  Placement it owns.
+                properties:
+                  clearText:
+                    default: Refuse
+                    description: |-
+                      ClearText says what a listener does with a clear-text request. Refuse
+                      serves HTTPS alone. Accept serves both protocols on the one port, for the
+                      time clients move to HTTPS or for a Gateway that cannot reach a backend over
+                      TLS.
+
+                      The block can be removed only while it says Accept: a listener that refuses
+                      clear text takes both protocols before it goes back to HTTP.
+                    enum:
+                    - Refuse
+                    - Accept
+                    type: string
+                  issuerRef:
+                    description: IssuerRef names the cert-manager issuer of the listener
+                      certificates.
+                    properties:
+                      kind:
+                        default: ClusterIssuer
+                        description: |-
+                          Kind selects the issuer scope. An Issuer is looked up in every namespace
+                          that requests a certificate from it; a ClusterIssuer has no namespace.
+                        enum:
+                        - Issuer
+                        - ClusterIssuer
+                        type: string
+                      name:
+                        description: Name is the issuer's name.
+                        minLength: 1
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - issuerRef
+                type: object
               trustBundleSecretRef:
                 description: |-
                   TrustBundleSecretRef names the Secret key that holds a PEM bundle of CA
@@ -3872,6 +3925,9 @@ spec:
             - message: spec.deployment.verticalAutoscaling cannot be set while spec.autoscaling
                 scales the same Deployment
               rule: '!(has(self.autoscaling) && has(self.deployment) && has(self.deployment.verticalAutoscaling))'
+            - message: spec.tls can be removed only while spec.tls.clearText is Accept
+              rule: '!has(oldSelf.tls) || has(self.tls) || oldSelf.tls.clearText ==
+                ''Accept'''
           status:
             description: PlacementStatus defines the observed state of Placement.
             properties:
@@ -3990,6 +4046,20 @@ spec:
                   It is set while the db-sync for that release runs and cleared once
                   InstalledRelease equals the spec release.
                 type: string
+              tls:
+                description: |-
+                  TLS reports what the running pods serve. It is empty until every pod takes
+                  HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
+                  them refuse it.
+                properties:
+                  clearText:
+                    description: |-
+                      ClearText is Refuse once every pod of every listener refuses clear text,
+                      and Accept before that.
+                    type: string
+                required:
+                - clearText
+                type: object
             type: object
         type: object
     served: true

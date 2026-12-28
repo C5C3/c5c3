@@ -97,8 +97,9 @@ func setupEnvTestWithController(t testing.TB, opts ...func(*PlacementReconciler)
 				// The fake VerticalPodAutoscaler CRD loads into every envtest too,
 				// so the VPA latch is true as it would be at startup.
 				vpaAvailable: true,
-				// The cert-manager CRDs load into every envtest as well.
-				certManagerAvailable: true,
+				// The cert-manager and BackendTLSPolicy CRDs load into every envtest as well.
+				certManagerAvailable:      true,
+				backendTLSPolicyAvailable: true,
 			}
 			for _, opt := range opts {
 				opt(r)
@@ -115,6 +116,7 @@ func setupEnvTestWithController(t testing.TB, opts ...func(*PlacementReconciler)
 				Owns(&networkingv1.NetworkPolicy{}).
 				Owns(&batchv1.Job{}).
 				Owns(&gatewayv1.HTTPRoute{}).
+				Owns(&gatewayv1.BackendTLSPolicy{}).
 				Owns(&certmanagerv1.Certificate{}).
 				Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 					secretToPlacementMapper(mgr.GetClient()),
@@ -394,4 +396,25 @@ func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
 	placement.Spec.Database.Host = ""
 	placement.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
 	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, placement, "mariadb")
+}
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t)
+	ns := createTestNamespace(t, ctx, c)
+	createPlacementPrerequisites(t, ctx, c, ns)
+	placement := integrationPlacement("placement", ns)
+	placement.Spec.Gateway = &commonv1.GatewaySpec{
+		ParentRef: commonv1.GatewayParentRefSpec{Name: commontestutil.ListenerTLSGateway}, Hostname: "placement.example.com",
+	}
+	g.Expect(c.Create(ctx, placement)).To(Succeed(), "create Placement CR")
+
+	commontestutil.ListenerTLSWalk{
+		Client: c, CR: placement,
+		Listeners: []commontestutil.WalkedListener{
+			{Name: "placement", Container: "placement-api", Bind: ":8778", Route: "placement"},
+		},
+	}.Run(t, ctx)
 }

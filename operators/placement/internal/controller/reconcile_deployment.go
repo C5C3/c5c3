@@ -25,6 +25,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -42,6 +43,9 @@ const placementAppName = "placement"
 // It is the single source of truth for the container port, the Service port, the
 // HTTPRoute backend port, the readiness/liveness probes, and the status URL.
 const placementAPIPort int32 = 8778
+
+// placementContainerName names the container that serves placementAPIPort.
+const placementContainerName = "placement-api"
 
 // placementConfigMountPath is placementConfigDir without its trailing slash: the
 // in-pod mount point of the config volume and the value of the
@@ -135,8 +139,11 @@ func componentLabels(placement *placementv1alpha1.Placement, component string) m
 // is omitted when its digest is empty (the requeue/error paths upstream). The DSN
 // of spec.errorTracking is an env var too and gets an annotation of its own
 // (errorTrackingDSNHashAnnotation).
-func (r *PlacementReconciler) reconcileDeployment(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) (ctrl.Result, error) {
-	deploy := buildPlacementDeployment(placement, configMapName, dsnDigest, authtokenDigest, trust)
+//
+// listener is what the API serves in this pass.
+func (r *PlacementReconciler) reconcileDeployment(ctx context.Context, children client.Client, placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle, listener listenertls.Rendering) (ctrl.Result, error) {
+	deploy := buildPlacementDeployment(placement, configMapName, dsnDigest, authtokenDigest, trust, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, placementContainerName)
 	if err := errortracking.StampDSNHash(ctx, children, placement.Namespace, placement.Spec.ErrorTracking,
 		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
 		return ctrl.Result{}, err
@@ -213,7 +220,7 @@ func (r *PlacementReconciler) reconcileDeployment(ctx context.Context, children 
 	// Status.Endpoint derivation is delegated to placementStatusEndpoint so the
 	// gateway-aware public URL is used when spec.gateway is set, and the
 	// cluster-local URL otherwise.
-	placement.Status.Endpoint = placementStatusEndpoint(placement)
+	placement.Status.Endpoint = placementStatusEndpoint(placement, listener.PublishedScheme())
 	conditions.SetCondition(&placement.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -243,8 +250,9 @@ func placementAPIMemory(placement *placementv1alpha1.Placement) resource.Quantit
 // and the database TLS files are projected only when database TLS is enabled.
 // The database URL and the service-user password are injected via env vars so no
 // credential material enters the ConfigMap. The API container mounts trust, and
-// its hash on the pod template restarts the pods when the bundle changes.
-func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) *appsv1.Deployment {
+// its hash on the pod template restarts the pods when the bundle changes. tls is the
+// certificate of the uWSGI socket, nil for HTTP.
+func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapName, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle, tls *deployment.UWSGITLSParams) *appsv1.Deployment {
 	deploy := deployment.BuildWorkload(deployment.WorkloadParams{
 		Namespace:      placement.Namespace,
 		Name:           subResourceName(placement),
@@ -256,10 +264,10 @@ func buildPlacementDeployment(placement *placementv1alpha1.Placement, configMapN
 		Autoscaling:    placement.Spec.Autoscaling,
 		DefaultMemory:  placementAPIMemory(placement),
 		Container: deployment.ContainerParams{
-			Name:            "placement-api",
+			Name:            placementContainerName,
 			Image:           placement.Spec.Image.Reference(),
 			ImagePullPolicy: placement.Spec.Image.EffectivePullPolicy(),
-			Command:         placementUWSGICommand(placement.Spec.APIServer),
+			Command:         placementUWSGICommand(placement.Spec.APIServer, tls),
 			Env: slices.Concat([]corev1.EnvVar{
 				// The WSGI entry's init_application() resolves its config as
 				// $OS_PLACEMENT_CONFIG_DIR/placement.conf, so this is what points
@@ -373,9 +381,10 @@ func placementRootProbeHandler() corev1.ProbeHandler {
 }
 
 // placementUWSGICommand constructs the uWSGI container command for the
-// Placement API container from the given apiServer spec. Token emission and
-// default resolution are owned by deployment.BuildUWSGICommand; this function
-// only assembles the placement parameters.
+// Placement API container from the given apiServer spec. tls is the certificate of
+// its socket, nil for HTTP. Token emission and default resolution are owned by
+// deployment.BuildUWSGICommand; this function only assembles the placement
+// parameters.
 //
 // The builder's --buffer-size 65535 (deployment.UWSGIBufferSize) is what lets
 // nova-compute's trait query through: GET /traits?name=in:<trait>,... names
@@ -387,7 +396,7 @@ func placementRootProbeHandler() corev1.ProbeHandler {
 // placement's own _get_config_files never reads sys.argv, so a --pyargv value
 // would be parsed by nothing and silently ignored. The config location travels
 // in the OS_PLACEMENT_CONFIG_DIR env var instead.
-func placementUWSGICommand(apiServer *placementv1alpha1.APIServerSpec) []string {
+func placementUWSGICommand(apiServer *placementv1alpha1.APIServerSpec, tls *deployment.UWSGITLSParams) []string {
 	var uwsgi *placementv1alpha1.UWSGISpec
 	if apiServer != nil {
 		uwsgi = apiServer.UWSGI
@@ -397,6 +406,7 @@ func placementUWSGICommand(apiServer *placementv1alpha1.APIServerSpec) []string 
 		UWSGI:          uwsgi,
 		DefaultThreads: placementv1alpha1.DefaultUWSGIThreads,
 		Bind:           fmt.Sprintf(":%d", placementAPIPort),
+		TLS:            tls,
 		WSGIFilePath:   placementWSGIScriptPath,
 	})
 }

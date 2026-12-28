@@ -738,6 +738,7 @@ func TestPinPlacementDeployment(t *testing.T) {
 
 			got, err := yaml.Marshal(buildPlacementDeployment(
 				tc.placement(), pinConfigMapName, tc.dsnDigest, tc.authtokenDigest, nil,
+				nil,
 			))
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(string(got)).To(Equal(tc.golden),
