@@ -64,14 +64,10 @@ func (r *ControlPlaneReconciler) messagingTLSGate(
 	if err != nil || len(orders) == 0 {
 		return messagingTLSReport{}, err
 	}
-	named := strings.Join(orders[:min(len(orders), maxListedOrders)], ", ")
-	if more := len(orders) - maxListedOrders; more > 0 {
-		named += fmt.Sprintf(" and %d more", more)
-	}
 	return wait(c5c3v1alpha1.MessagingTLSPhaseWaitingForOrderRelease, fmt.Sprintf(
 		"the consumers of %d RabbitMQVhost order(s) may still connect in clear text: %s; "+
 			"set spec.infrastructure.messagingClearText to %s once they connect with TLS",
-		len(orders), named, c5c3v1alpha1.MessagingClearTextPolicyRefuse))
+		len(orders), listed(orders), c5c3v1alpha1.MessagingClearTextPolicyRefuse))
 }
 
 // messagingClient is what the gate reads from one projected service resource.

@@ -52,6 +52,10 @@ func novaMetadataAgentSecretName(cp *c5c3v1alpha1.ControlPlane) string {
 	return novaName(cp) + "-metadata-agent-secret"
 }
 
+// novaMetadataServiceName returns the name the nova operator gives the Service in front of
+// the metadata API of cp.
+func novaMetadataServiceName(cp *c5c3v1alpha1.ControlPlane) string { return novaName(cp) + "-metadata" }
+
 // novaMetadataAgentTargets returns the places the metadata shared secret has to
 // be delivered to: one per cluster a qualifying NeutronMetadataAgent runs on, in
 // the OVN central's namespace, sorted by cluster name.

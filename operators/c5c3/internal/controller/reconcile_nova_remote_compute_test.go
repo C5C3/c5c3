@@ -1112,6 +1112,7 @@ func TestReconcile_RevokesTheRemoteLoginWhenThePrefixEndsThePass(t *testing.T) {
 		newTestCA(t, "internal").secret(internalCAName(cp), cp.Namespace))
 	s := novaTestScheme(t)
 	g.Expect(mariadbv1alpha1.AddToScheme(s)).To(Succeed())
+	registerServiceKinds(t, s)
 	r := &ControlPlaneReconciler{
 		Client:   fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(cp).Build(),
 		Scheme:   s,

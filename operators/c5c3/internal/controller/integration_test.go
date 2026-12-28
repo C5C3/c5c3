@@ -815,18 +815,35 @@ func simulateCloudsYamlMaterializedWhenPresent(t testing.TB, ctx context.Context
 	case apierrors.IsNotFound(err):
 		materialized = &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: childNamespace(cp)},
-			Data:       map[string][]byte{appCredCloudsYAMLKey: src.Data[appCredCloudsYAMLKey]},
+			Data:       src.Data,
 		}
 		g.Expect(c.Create(ctx, materialized)).To(Succeed(), "materialize the k-orc clouds.yaml Secret")
 	case err == nil:
-		if materialized.Data == nil {
-			materialized.Data = map[string][]byte{}
-		}
-		materialized.Data[appCredCloudsYAMLKey] = src.Data[appCredCloudsYAMLKey]
+		materialized.Data = src.Data
 		g.Expect(c.Update(ctx, materialized)).To(Succeed(), "refresh the materialized k-orc clouds.yaml Secret")
 	default:
 		g.Expect(err).NotTo(HaveOccurred(), "get materialized k-orc clouds.yaml Secret")
 	}
+}
+
+// expectCloudsYamlExternalSecret waits for the ExternalSecret that brings the credentials
+// of K-ORC back, and expects it to read the clouds.yaml and the CA certificates from the
+// OpenBao path of cp. The CA certificates join once their push was requested.
+func expectCloudsYamlExternalSecret(
+	t testing.TB, ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane,
+) *esov1.ExternalSecret {
+	t.Helper()
+	es := &esov1.ExternalSecret{}
+	NewGomegaWithT(t).Eventually(func(g Gomega) {
+		g.Expect(c.Get(ctx, client.ObjectKey{Namespace: childNamespace(cp), Name: korcCloudsYamlSecretName}, es)).To(Succeed())
+		g.Expect(es.Spec.Data).To(HaveLen(2), "clouds.yaml and the CA certificates")
+		for i, key := range []string{appCredCloudsYAMLKey, korcCACertKey} {
+			g.Expect(es.Spec.Data[i].SecretKey).To(Equal(key))
+			g.Expect(es.Spec.Data[i].RemoteRef.Property).To(Equal(key))
+			g.Expect(es.Spec.Data[i].RemoteRef.Key).To(Equal(adminAppCredentialRemoteKeyFor(cp)))
+		}
+	}, itEventuallyTimeout, itPollInterval).Should(Succeed())
+	return es
 }
 
 // simulateCatalogServiceEndpointAvailableWhenPresent waits for the owned K-ORC
@@ -1674,7 +1691,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 		return c.Get(ctx, horizonKey, projectedHorizon)
 	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "Horizon child should be projected once KeystoneReady")
 	g.Expect(projectedHorizon.Spec.KeystoneEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
+		Equal(fmt.Sprintf("https://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
 		"keystoneEndpoint must be the cluster-local convention URL (same as the K-ORC auth_url)",
 	)
 	g.Expect(projectedHorizon.Spec.Cache.ClusterRef).NotTo(BeNil())
@@ -1698,15 +1715,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// Assert its operator-rendered shape, then simulate the ESO sync (no ESO
 	// controller in envtest) so WaitForExternalSecret reports Ready and Phase 4 can
 	// progress.
-	cloudsYamlES := &esov1.ExternalSecret{}
-	g.Eventually(func() error {
-		return c.Get(ctx, client.ObjectKey{Namespace: ns.Name, Name: korcCloudsYamlSecretName}, cloudsYamlES)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "operator must create the k-orc clouds.yaml ExternalSecret")
-	g.Expect(cloudsYamlES.Spec.Data).To(HaveLen(1), "clouds.yaml ExternalSecret must declare exactly one Data entry")
-	g.Expect(cloudsYamlES.Spec.Data[0].SecretKey).To(Equal(appCredCloudsYAMLKey))
-	g.Expect(cloudsYamlES.Spec.Data[0].RemoteRef.Key).To(Equal(adminAppCredentialRemoteKeyFor(cp)),
-		"clouds.yaml ExternalSecret must read the per-CR OpenBao path")
-	g.Expect(cloudsYamlES.Spec.Data[0].RemoteRef.Property).To(Equal(appCredCloudsYAMLKey))
+	cloudsYamlES := expectCloudsYamlExternalSecret(t, ctx, c, cp)
 	owner := metav1.GetControllerOf(cloudsYamlES)
 	g.Expect(owner).NotTo(BeNil(), "clouds.yaml ExternalSecret must be controller-owned by the ControlPlane")
 	g.Expect(owner.Kind).To(Equal("ControlPlane"))
@@ -1825,7 +1834,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// Keystone endpoint: the cluster-local convention URL of the projected Keystone
 	// child (the same URL K-ORC authenticates against), never the external one.
 	g.Expect(projectedGlance.Spec.KeystoneEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
+		Equal(fmt.Sprintf("https://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
 		"keystoneEndpoint must be the cluster-local Keystone Service URL",
 	)
 
@@ -1943,7 +1952,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// Keystone endpoint: derived TOP-DOWN from the naming convention (the same URL
 	// K-ORC authenticates against), never read from the Keystone child's status.
 	g.Expect(projectedPlacement.Spec.KeystoneEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
+		Equal(fmt.Sprintf("https://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
 		"keystoneEndpoint must be the cluster-local Keystone Service URL",
 	)
 	g.Expect(projectedPlacement.Spec.KeystonePublicEndpoint).To(BeEmpty(),
@@ -2317,7 +2326,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// Keystone endpoint: derived TOP-DOWN from the naming convention, because
 	// Barbican validates every token against it from inside the cluster.
 	g.Expect(projectedBarbican.Spec.KeystoneEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
+		Equal(fmt.Sprintf("https://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
 		"keystoneEndpoint must be the cluster-local Keystone Service URL",
 	)
 	g.Expect(projectedBarbican.Spec.KeystonePublicEndpoint).To(BeEmpty(),
@@ -2478,7 +2487,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// Keystone endpoint: derived TOP-DOWN from the naming convention, because
 	// Neutron validates every token against it from inside the cluster.
 	g.Expect(projectedNeutron.Spec.KeystoneEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
+		Equal(fmt.Sprintf("https://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
 		"keystoneEndpoint must be the cluster-local Keystone Service URL",
 	)
 	g.Expect(projectedNeutron.Spec.KeystonePublicEndpoint).To(BeEmpty(),
@@ -2610,7 +2619,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// Keystone endpoint: derived TOP-DOWN from the naming convention, because Cinder
 	// validates every token against it from inside the cluster.
 	g.Expect(projectedCinder.Spec.KeystoneEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
+		Equal(fmt.Sprintf("https://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
 		"keystoneEndpoint must be the cluster-local Keystone Service URL",
 	)
 	g.Expect(projectedCinder.Spec.KeystonePublicEndpoint).To(BeEmpty(),
@@ -2649,12 +2658,12 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// fetches image data from and the Barbican one castellan stores volume keys
 	// through, each derived from the sibling child's naming convention.
 	g.Expect(projectedCinder.Spec.GlanceEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:9292", glanceName(cp), ns.Name)))
+		Equal(fmt.Sprintf("https://%s.%s.svc:9292", glanceName(cp), ns.Name)))
 	g.Expect(projectedCinder.Spec.KeyManager).NotTo(BeNil(), "a declared Barbican gives Cinder a key manager")
 	g.Expect(projectedCinder.Spec.KeyManager.Type).To(Equal(cinderv1alpha1.KeyManagerTypeBarbican))
 	g.Expect(projectedCinder.Spec.KeyManager.Barbican).NotTo(BeNil())
 	g.Expect(projectedCinder.Spec.KeyManager.Barbican.Endpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:9311", barbicanName(cp), ns.Name)))
+		Equal(fmt.Sprintf("https://%s.%s.svc:9311", barbicanName(cp), ns.Name)))
 
 	// The internal tenant the image-volume cache owns its cached volumes as. Both
 	// IDs come off the registration's account status, which is the one place they
@@ -2979,7 +2988,7 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 	// Keystone endpoint: derived TOP-DOWN from the naming convention, because Nova
 	// validates every token against it from inside the cluster.
 	g.Expect(projectedNova.Spec.KeystoneEndpoint).To(
-		Equal(fmt.Sprintf("http://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
+		Equal(fmt.Sprintf("https://%s.%s.svc:5000/v3", keystoneName(cp), ns.Name)),
 		"keystoneEndpoint must be the cluster-local Keystone Service URL",
 	)
 	g.Expect(projectedNova.Spec.KeystonePublicEndpoint).To(BeEmpty(),
@@ -3291,9 +3300,9 @@ func TestIntegration_FullReconcile_ManagedToReady(t *testing.T) {
 		serviceType string
 		url         string
 	}{
-		{glanceReg, "image", fmt.Sprintf("http://%s.%s.svc:9292", glanceName(final), ns.Name)},
-		{placementReg, "placement", fmt.Sprintf("http://%s.%s.svc:8778", placementName(final), ns.Name)},
-		{barbicanReg, "key-manager", fmt.Sprintf("http://%s.%s.svc:9311", barbicanName(final), ns.Name)},
+		{glanceReg, "image", fmt.Sprintf("https://%s.%s.svc:9292", glanceName(final), ns.Name)},
+		{placementReg, "placement", fmt.Sprintf("https://%s.%s.svc:8778", placementName(final), ns.Name)},
+		{barbicanReg, "key-manager", fmt.Sprintf("https://%s.%s.svc:9311", barbicanName(final), ns.Name)},
 	} {
 		rowSvc := &orcv1alpha1.Service{}
 		g.Expect(c.Get(ctx, types.NamespacedName{
@@ -4208,13 +4217,7 @@ func driveControlPlaneToAdminCredentialReady(
 	// the meaningful multi-CP check here; full distinctness across CRs is asserted by
 	// the caller via the PushSecret RemoteKeys. Assert the per-CR path, then simulate
 	// its ESO sync so Phase 4 can progress.
-	cloudsYamlES := &esov1.ExternalSecret{}
-	g.Eventually(func() error {
-		return c.Get(ctx, client.ObjectKey{Namespace: ns, Name: korcCloudsYamlSecretName}, cloudsYamlES)
-	}, itEventuallyTimeout, itPollInterval).Should(Succeed(), "operator must create the k-orc clouds.yaml ExternalSecret")
-	g.Expect(cloudsYamlES.Spec.Data).To(HaveLen(1), "clouds.yaml ExternalSecret must declare exactly one Data entry")
-	g.Expect(cloudsYamlES.Spec.Data[0].RemoteRef.Key).To(Equal(adminAppCredentialRemoteKeyFor(cp)),
-		"clouds.yaml ExternalSecret must read this CR's per-CR OpenBao path")
+	expectCloudsYamlExternalSecret(t, ctx, c, cp)
 	g.Expect(simulators.SimulateExternalSecretSync(ctx, c,
 		client.ObjectKey{Namespace: ns, Name: korcCloudsYamlSecretName})).
 		To(Succeed(), "simulate k-orc clouds.yaml ExternalSecret sync")
@@ -6923,7 +6926,7 @@ func TestIntegration_FederationBackendWakesReconcileAndProjectsWebSSO(t *testing
 	// The browser follows the SSO redirect, so it must target the external
 	// Keystone endpoint — never the cluster-local Service URL.
 	g.Expect(h.Spec.WebSSO.KeystoneURL).To(Equal("https://keystone.example.com/v3"))
-	g.Expect(h.Spec.KeystoneEndpoint).To(HavePrefix("http://" + keystoneName(cp)))
+	g.Expect(h.Spec.KeystoneEndpoint).To(HavePrefix("https://" + keystoneName(cp)))
 
 	// Detaching the backend clears the block, so the SSO button disappears.
 	g.Expect(c.Delete(ctx, oidcBackend)).To(Succeed())
