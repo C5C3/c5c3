@@ -151,7 +151,8 @@ func (r *KeystoneIdentityBackendReconciler) identityClient(endpoint string, cred
 // http.DefaultClient instead: internalAPIURL is plain HTTP, so a missing bundle
 // must not leave the domain and the federation objects behind.
 func (r *KeystoneIdentityBackendReconciler) keystoneTrustDoer(ctx context.Context, keystone *keystonev1alpha1.Keystone, backend *keystonev1alpha1.KeystoneIdentityBackend) (identity.HTTPDoer, error) {
-	doer, err := r.TrustClients.ResolveClient(ctx, r.Client, client.ObjectKeyFromObject(backend), keystone.Namespace, keystone.Spec.TrustBundleSecretRef)
+	doer, err := r.TrustClients.ResolveClient(ctx, r.Client, client.ObjectKeyFromObject(backend),
+		commontls.ServerCA{Namespace: keystone.Namespace, BundleRef: keystone.Spec.TrustBundleSecretRef}, "", nil)
 	if errors.Is(err, commontls.ErrTrustBundleUnavailable) && !backend.DeletionTimestamp.IsZero() {
 		return http.DefaultClient, nil
 	}
