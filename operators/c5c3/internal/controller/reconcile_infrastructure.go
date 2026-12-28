@@ -693,8 +693,8 @@ func novaCacheDeclaredAt(cp *c5c3v1alpha1.ControlPlane) string {
 //
 // Every MariaDB it owns also carries the restricted security contexts of
 // applyMariaDBSecurity, so its pods are admitted in a namespace that enforces
-// the restricted Pod Security profile, and in spec.args the keepalive options
-// of mariaDBKeepaliveArgs, which end the session of a dead client. Any other
+// the restricted Pod Security profile, and in spec.args the options of
+// mariaDBSessionArgs, which end the session of a dead client. Any other
 // argument in spec.args stays.
 //
 // It projects spec.affinity and spec.podDisruptionBudget from the
@@ -775,7 +775,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 		}
 		mariadb.Spec.Storage = mariadbv1alpha1.Storage{Size: &size}
 		mariadb.Spec.MyCnf = myCnf
-		mariadb.Spec.Args = withMariaDBKeepaliveArgs(nil)
+		mariadb.Spec.Args = withMariaDBSessionArgs(nil)
 		applyMariaDBPod(mariadb, pod)
 		applyMariaDBSecurity(mariadb, galeraEnabled)
 		applyMariaDBAvailability(mariadb, av)
@@ -798,7 +798,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 		//  1. It is OWNED by this ControlPlane (we created it on an earlier pass):
 		//     re-assert the spec-derived projection — spec.replicas, the derived
 		//     Galera topology and applier thread count, the my.cnf of a sizing
-		//     with a connection limit, the keepalive options, the resources and
+		//     with a connection limit, the session options, the resources and
 		//     placement of the sizing, the restricted security contexts, and
 		//     the anti-affinity and disruption budget — so
 		//     external drift on the owned cluster is corrected back to the
@@ -831,7 +831,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 			currentGalera := mariadb.Spec.Galera != nil && mariadb.Spec.Galera.Enabled
 			if mariadb.Spec.Replicas != replicas || currentGalera != galeraEnabled ||
 				!mariaDBApplierThreadsMatch(mariadb, galeraEnabled, threads) ||
-				!mariaDBMyCnfMatch(mariadb, myCnf) || !mariaDBKeepaliveMatches(mariadb) ||
+				!mariaDBMyCnfMatch(mariadb, myCnf) || !mariaDBSessionArgsMatch(mariadb) ||
 				!mariaDBPodMatches(mariadb, pod) || !mariaDBSecurityMatches(mariadb, galeraEnabled) ||
 				!mariaDBAvailabilityMatches(mariadb, av) {
 				mariadb.Spec.Replicas = replicas
@@ -864,7 +864,7 @@ func (r *ControlPlaneReconciler) ensureMariaDB(
 						mariadb.Spec.MyCnfConfigMapKeyRef = nil
 					}
 				}
-				mariadb.Spec.Args = withMariaDBKeepaliveArgs(mariadb.Spec.Args)
+				mariadb.Spec.Args = withMariaDBSessionArgs(mariadb.Spec.Args)
 				applyMariaDBPod(mariadb, pod)
 				applyMariaDBSecurity(mariadb, galeraEnabled)
 				applyMariaDBAvailability(mariadb, av)
@@ -1047,27 +1047,45 @@ func applyMariaDBSecurity(m *mariadbv1alpha1.MariaDB, galeraEnabled bool) {
 	}
 }
 
-// mariaDBKeepaliveArgs returns the server options that make a MariaDB probe a
-// client connection after 60 seconds without traffic and drop it after six
-// unanswered probes, ten seconds apart: the limits
-// database.KeepaliveSysctls gives the Job pods at the other end.
+// mariaDBSessionArgs returns the server options that end the session of a dead
+// client. A client cut off by a network partition or a dead node closes its
+// side unheard, and the server keeps its session with the locks of its open
+// transaction. A DROP DATABASE waits for those locks, and the mariadb-operator
+// reconciles one Database at a time, so no other database is created until the
+// session ends.
 //
-// A client cut off by a network partition or a dead node closes its side
-// unheard. Without the options the server keeps the session, and the locks of
-// its open transaction, for the two hours the kernel waits before its first
-// probe. A DROP DATABASE waits for those locks, and the mariadb-operator
-// reconciles one Database at a time, so no other database is created until
-// then. The probes are answered by the client's kernel, so a client that is
-// alive keeps its session however long it stays idle.
-func mariaDBKeepaliveArgs() []string {
-	return []string{"--tcp-keepalive-time=60", "--tcp-keepalive-interval=10", "--tcp-keepalive-probes=6"}
+// The three keepalive options make the server probe a connection after 60
+// seconds without traffic and drop it after six unanswered probes, ten seconds
+// apart: the limits database.KeepaliveSysctls gives the Job pods at the other
+// end. Without them the kernel waits two hours before its first probe. The
+// client's kernel answers the probes, so a client that is alive keeps a
+// session without a transaction however long it stays idle.
+//
+// The kernel sends no probe while an answer is unacknowledged, so the session
+// of a client that vanished with an answer on its way would stay until the
+// retransmission limit tcp_retries2. The transaction limit covers it: the
+// server closes a connection with an open transaction 60 seconds after its last
+// answer, acknowledged or not, and rolls the transaction back. That holds for
+// a live client too. A statement that is still running finishes first.
+//
+// The transaction limit comes first. The operator build that knows the
+// keepalive options alone moves them to the end of spec.args, so any other
+// order makes a rollback to that build restart every owned MariaDB.
+//
+// tests/unit/deploy/mariadb_keepalive.bats reads the options out of this
+// function, so the list stays literal.
+func mariaDBSessionArgs() []string {
+	return []string{
+		"--idle-transaction-timeout=60",
+		"--tcp-keepalive-time=60", "--tcp-keepalive-interval=10", "--tcp-keepalive-probes=6",
+	}
 }
 
-// withMariaDBKeepaliveArgs returns args with mariaDBKeepaliveArgs at the end,
+// withMariaDBSessionArgs returns args with mariaDBSessionArgs at the end,
 // where they override an earlier value of the same option. Every other
 // argument stays, in its order.
-func withMariaDBKeepaliveArgs(args []string) []string {
-	want := mariaDBKeepaliveArgs()
+func withMariaDBSessionArgs(args []string) []string {
+	want := mariaDBSessionArgs()
 	out := make([]string, 0, len(args)+len(want))
 	for _, arg := range args {
 		if !slices.Contains(want, arg) {
@@ -1077,10 +1095,10 @@ func withMariaDBKeepaliveArgs(args []string) []string {
 	return append(out, want...)
 }
 
-// mariaDBKeepaliveMatches reports whether m already carries what
-// withMariaDBKeepaliveArgs writes.
-func mariaDBKeepaliveMatches(m *mariadbv1alpha1.MariaDB) bool {
-	return slices.Equal(m.Spec.Args, withMariaDBKeepaliveArgs(m.Spec.Args))
+// mariaDBSessionArgsMatch reports whether m already carries what
+// withMariaDBSessionArgs writes.
+func mariaDBSessionArgsMatch(m *mariadbv1alpha1.MariaDB) bool {
+	return slices.Equal(m.Spec.Args, withMariaDBSessionArgs(m.Spec.Args))
 }
 
 // mariaDBSecurityMatches reports whether m already carries what
