@@ -1006,6 +1006,8 @@ test_changes_job_gates_matrix_jobs() {
     "$plumbing_globs" "hack/ci-resolve-hvo-commit.sh"
   assert_contains "the plumbing filter covers the kna commit resolver" \
     "$plumbing_globs" "hack/ci-resolve-kna-commit.sh"
+  assert_contains "the plumbing filter covers the scanner install" \
+    "$plumbing_globs" "hack/ci-seed-tool-cache.sh"
 
   local gen_needs gen_env
   gen_needs=$(yq_raw '.jobs["generate-matrix"]["needs"][]' "$WORKFLOW" || true)
@@ -1053,6 +1055,8 @@ test_changes_job_gates_matrix_jobs() {
     "$pr_paths" "hack/ci-resolve-hvo-commit.sh"
   assert_contains "the pull-request trigger names the kna commit resolver" \
     "$pr_paths" "hack/ci-resolve-kna-commit.sh"
+  assert_contains "the pull-request trigger names the scanner install" \
+    "$pr_paths" "hack/ci-seed-tool-cache.sh"
   assert_contains "the pull-request trigger names one composite action" \
     "$pr_paths" ".github/actions/build-nix-image/**"
   assert_contains "the pull-request trigger names the setup-nix action" \

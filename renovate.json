@@ -447,6 +447,34 @@
     {
       "customType": "regex",
       "managerFilePatterns": [
+        "/hack/ci-seed-tool-cache\\.sh$/"
+      ],
+      "matchStrings": [
+        "GRYPE_VERSION=\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "anchore/grype",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "anchore/grype",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/hack/ci-seed-tool-cache\\.sh$/"
+      ],
+      "matchStrings": [
+        "SYFT_VERSION=\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
+      ],
+      "depNameTemplate": "anchore/syft",
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "anchore/syft",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
         "/tests/e2e/keystone/ldap-domain-backend/00-openldap\\.yaml$/",
         "/tests/e2e-controlplane-sso/01-openldap\\.yaml$/"
       ],
@@ -1644,6 +1672,15 @@
       "automerge": false,
       "minimumReleaseAge": "3 days",
       "groupName": "bgp-fabric lab"
+    },
+    {
+      "description": "grype and syft of the image scans. A bump needs the checksums of the new release in the same file, and the image jobs stay red until a human has copied them",
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["hack/ci-seed-tool-cache.sh"],
+      "matchPackageNames": ["anchore/grype", "anchore/syft"],
+      "automerge": false,
+      "minimumReleaseAge": "3 days",
+      "groupName": "image scanners"
     }
   ]
 }

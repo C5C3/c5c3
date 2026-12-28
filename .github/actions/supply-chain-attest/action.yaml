@@ -59,6 +59,21 @@ runs:
           exit 1
         fi
 
+    # anchore/sbom-action and anchore/scan-action look into the runner's tool
+    # cache before they download syft and grype with an unpinned install.sh and
+    # without a retry. hack/ci-seed-tool-cache.sh puts a pinned, checksummed
+    # build there.
+    - name: Install syft
+      if: inputs.scan-mode == 'sbom'
+      id: syft
+      shell: bash
+      run: hack/ci-seed-tool-cache.sh syft
+
+    - name: Install grype
+      id: grype
+      shell: bash
+      run: hack/ci-seed-tool-cache.sh grype
+
     - name: Generate SBOM
       if: inputs.scan-mode == 'sbom'
       uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
@@ -67,6 +82,7 @@ runs:
         format: cyclonedx-json
         output-file: ${{ inputs.sbom-output-file }}
         upload-artifact: false
+        syft-version: ${{ steps.syft.outputs.syft-version }}
 
     - name: Scan for vulnerabilities (SBOM)
       if: inputs.scan-mode == 'sbom'
@@ -77,6 +93,7 @@ runs:
         severity-cutoff: high
         fail-build: false
         output-format: sarif
+        grype-version: ${{ steps.grype.outputs.grype-version }}
 
     - name: Scan for vulnerabilities (image)
       if: inputs.scan-mode == 'image'
@@ -87,6 +104,7 @@ runs:
         severity-cutoff: high
         fail-build: false
         output-format: sarif
+        grype-version: ${{ steps.grype.outputs.grype-version }}
 
     # Push events only. Code scanning compares a pull request's SARIF
     # categories with those on the default branch, and they can never match
