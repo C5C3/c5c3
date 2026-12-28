@@ -907,7 +907,7 @@ e2e-prometheus:
 # E2E_REQUIRE_CONTROLPLANE_STACK=true to make the suite's presence guard fail
 # loudly (as the CI job does) rather than SKIP.
 #
-# The thirteen suites run as separate invocations, as they do in CI: the shared
+# The fourteen suites run as separate invocations, as they do in CI: the shared
 # chainsaw config sets failFast, so a red registration suite would otherwise
 # abort the full-chain suite, and running them in sequence also keeps their
 # identity planes from converging on one node at the same time.
@@ -927,6 +927,7 @@ e2e-controlplane:
 	chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-report-deletion-orchestration tests/e2e/c5c3/deletion-orchestration/
 	chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-report-messaging-tls tests/e2e/c5c3/messaging-tls/
 	chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-report-remote-compute tests/e2e/c5c3/remote-compute/
+	chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-report-api-tls tests/e2e/c5c3/api-tls/
 
 .PHONY: e2e-external-keystone
 # e2e-external-keystone runs the External-mode ControlPlane suite against a plain
