@@ -49,11 +49,11 @@ tests:
     asserts:
       - lengthEqual:
           path: rules
-          count: 26
+          count: 28
         documentIndex: 0
       - lengthEqual:
           path: rules
-          count: 26
+          count: 28
         documentIndex: 1
 
   # The c5c3-operator copies the internal CA of a ControlPlane into every namespace
@@ -414,7 +414,7 @@ tests:
         documentIndex: 1
       - lengthEqual:
           path: rules
-          count: 26
+          count: 28
         documentIndex: 1
 
   # A namespace that hosts no node-level workload carries no DaemonSet write.
@@ -621,6 +621,35 @@ tests:
               - gateway.networking.k8s.io
             resources:
               - httproutes/status
+            verbs:
+              - get
+
+  - it: should grant the policies for the TLS hop from the Gateway, without update
+    set:
+      namespaces:
+        - openstack
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - gateway.networking.k8s.io
+            resources:
+              - backendtlspolicies
+            verbs:
+              - get
+              - list
+              - watch
+              - create
+              - patch
+              - delete
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - gateway.networking.k8s.io
+            resources:
+              - backendtlspolicies/status
             verbs:
               - get
 
