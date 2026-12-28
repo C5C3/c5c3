@@ -881,6 +881,32 @@ the delete, so the keystone-operator also renders a `cache_time` of 60 s
 ([CacheSpec](../keystone/keystone-crd.md#cachespec)). Upstream status: not yet
 proposed.
 
+**Source patch:**
+`patches/keystone/2026.1/0014-materialize-lazy-sql-backend-queries.patch`
+makes two listings of Keystone's SQL drivers return their database connection
+(#2133). In 29.1.0, `get_enabled_service_providers` in
+`keystone/federation/backends/sql.py` and `get_domain_mapping_list` in
+`keystone/identity/mapping_backends/sql.py` return a query that nobody has run
+yet. The caller runs it after the session is closed. The query then takes
+another connection from the pool and opens a transaction, and both stay until
+Python's garbage collector runs. Keystone calls the first method when it renders
+a token and its cache has no entry, and the second when it lists the users or
+groups of an LDAP backend. A worker whose pool is used up answers token requests
+with 500 until it is restarted. The patch reads the rows while the session is
+open. One upstream test moves:
+`test_get_domain_mapping_list_by_group_entity_type` in
+`keystone/tests/unit/test_backend_id_mapping_sql.py` takes the first element of
+the returned list, which has no `.first()`. The patch leaves out upstream's
+regression tests for the leak, because the garbage collector can hide the leak
+from them on Python 3.12. `test_lazy_query_patch_applied` in
+`tests/container-images/verify_keystone.sh` turns the collector off, runs both
+listings in the built image and asserts that no connection stays checked out.
+2026.2 has no twin, because 30.0.0 contains the change. The patch needs no
+operator configuration. Upstream status: merged on master as
+[openstack/keystone change 992782](https://review.opendev.org/c/openstack/keystone/+/992782)
+([bug 2152932](https://bugs.launchpad.net/keystone/+bug/2152932)).
+`stable/2026.1` does not contain it. The patch retires once the pinned tag does.
+
 ### horizon
 
 **Location:** `images/horizon/image.nix`, built from the lock

@@ -1,0 +1,113 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Materialize lazy SQL backend queries
+
+Backport of upstream commit 8e78573a95 (master, 2026-06-10, Change-Id
+I60a1cdb25effb793a6ed4181400eb451e471861b, by Sean Mooney). Keystone
+30.0.0 contains it, 29.1.0 does not, no newer 29.x tag exists that could
+be pinned instead, and stable/2026.1 does not carry it.
+
+`get_enabled_service_providers` (keystone/federation/backends/sql.py) and
+`get_domain_mapping_list` (keystone/identity/mapping_backends/sql.py)
+return an unevaluated query from inside `sql.session_for_read()`. The
+caller runs it after the session is closed. The closed session takes
+another connection from the pool and opens a transaction, and a reference
+cycle keeps both until Python's garbage collector runs. Keystone calls the
+first method when it renders a token and its cache has no entry, and the
+second when it lists users or groups of an identity backend that needs ID
+mappings, such as LDAP. With the collector off, three calls of the first
+left three idle sessions with an open transaction on MariaDB 12.3.3
+(C5C3/c5c3#2133). A worker that uses up its pool this way answers token
+requests with 500 until it is restarted.
+
+The patch adds `.all()` to both queries. The rows are read while the
+session is open, and the connection goes back to the pool with it. The
+callers only iterate over the result, so a list serves them as well. The
+added and removed lines are those of upstream, release note included.
+
+Tests: test_get_domain_mapping_list_by_group_entity_type in
+keystone/tests/unit/test_backend_id_mapping_sql.py takes the first element
+of the list, which has no `.first()`. The upstream commit also turns two
+tests of keystone/tests/unit/token/test_mysql_pool_reproducer.py around.
+Its parent commit c384c163d6 added that file, 29.1.0 does not have it, and
+the patch leaves it out. On Python 3.12 its token test passes without the
+fix, because the collector ends the leaked session before the test looks,
+and its mapping test does not fail but waits for the metadata lock of the
+leaked transaction.
+
+Proof: test_lazy_query_patch_applied in
+tests/container-images/verify_keystone.sh turns the collector off in the
+built image, runs both listings with no rows, with rows and with a failing
+query, and asserts that no connection stays checked out. Without the patch
+three calls leave three in each of the six cases.
+
+No 2026.2 twin: 30.0.0 carries the commit.
+
+Applies to keystone 29.1.0 (2026.1).
+
+Upstream status: merged on master as 8e78573a95 (2026-06-10, change
+992782, Closes-Bug: #2152932), not backported to stable/2026.1. The patch
+retires once the pinned tag contains it.
+
+diff --git a/keystone/federation/backends/sql.py b/keystone/federation/backends/sql.py
+index b138baa13..9bcd7aea7 100644
+--- a/keystone/federation/backends/sql.py
++++ b/keystone/federation/backends/sql.py
+@@ -426,4 +426,4 @@ class Federation(base.FederationDriverBase):
+         with sql.session_for_read() as session:
+             service_providers = session.query(ServiceProviderModel)
+             service_providers = service_providers.filter_by(enabled=True)
+-            return service_providers
++            return service_providers.all()
+diff --git a/keystone/identity/mapping_backends/sql.py b/keystone/identity/mapping_backends/sql.py
+index 6fc4e6c18..66b222f5a 100644
+--- a/keystone/identity/mapping_backends/sql.py
++++ b/keystone/identity/mapping_backends/sql.py
+@@ -63,7 +63,7 @@ class Mapping(base.MappingDriverBase):
+         if entity_type is not None:
+             filters['entity_type'] = entity_type
+         with sql.session_for_read() as session:
+-            return session.query(IDMapping).filter_by(**filters)
++            return session.query(IDMapping).filter_by(**filters).all()
+ 
+     def get_id_mapping(self, public_id):
+         with sql.session_for_read() as session:
+diff --git a/keystone/tests/unit/test_backend_id_mapping_sql.py b/keystone/tests/unit/test_backend_id_mapping_sql.py
+index e853fa1c3..1b2cc0cfc 100644
+--- a/keystone/tests/unit/test_backend_id_mapping_sql.py
++++ b/keystone/tests/unit/test_backend_id_mapping_sql.py
+@@ -515,14 +515,13 @@ class SqlIDMapping(test_backend_sql.SqlTests):
+         # issues especially in attribute mappers.
+         with sql.session_for_read():
+             # List group mappings for domainB. Given the data set, this should
+-            # only return a single reference, so don't both iterating the query
+-            # response.
++            # only return a single reference.
+             domain_b_mappings_group = (
+                 PROVIDERS.id_mapping_api.get_domain_mapping_list(
+                     self.domainB['id'], entity_type=mapping.EntityType.GROUP
+                 )
+             )
+-            domain_b_mappings_group = domain_b_mappings_group.first().to_dict()
++            domain_b_mappings_group = domain_b_mappings_group[0].to_dict()
+         self.assertCountEqual(local_entities[2], domain_b_mappings_group)
+ 
+     def _assert_repeated_create_id_mapping(self, use_bytes: bool):
+diff --git a/releasenotes/notes/bug-2152932-lazy-query-db-connections.yaml b/releasenotes/notes/bug-2152932-lazy-query-db-connections.yaml
+new file mode 100644
+index 000000000..9a3f9d634
+--- /dev/null
++++ b/releasenotes/notes/bug-2152932-lazy-query-db-connections.yaml
+@@ -0,0 +1,11 @@
++---
++security:
++  - |
++    [`bug 2152932 <https://bugs.launchpad.net/keystone/+bug/2152932>`_]
++    Fixed a database connection leak that could affect deployments using a
++    MySQL backend for federation service provider or identity mapping data.
++    Under sustained token validation or federation-related API activity,
++    keystone workers could retain database connections longer than intended
++    and eventually exhaust their local connection pools. Operators may have
++    observed intermittent API failures, request timeouts, or MySQL connection
++    exhaustion until affected worker processes were restarted.

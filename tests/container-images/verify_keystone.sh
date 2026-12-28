@@ -1263,6 +1263,118 @@ if stale:
   assert_eq "no thread reads an invalidated entry under another region ID" "0" "$exit_code"
 }
 
+# --- Test 21: the two listings of bug 2152932 return their connection ---
+test_lazy_query_patch_applied() {
+  echo "Test: a token rendering and a mapping listing return their connection"
+  # Proves the image build applied
+  # patches/keystone/2026.1/0014-materialize-lazy-sql-backend-queries.patch
+  # (#2133). Keystone 30.0.0 carries the upstream commit, so 2026.2 has no
+  # patch and must pass as well. Upstream 29.1.0 returns an unevaluated query
+  # from inside a session block. The caller runs it after the session is
+  # closed, which takes another connection and opens a transaction, and both
+  # stay until the garbage collector runs. The program turns the collector
+  # off, runs both queries as their callers do and counts the connections that
+  # are still checked out. The database is a file, because oslo.db gives an
+  # in-memory database one shared connection that is never returned.
+  local exit_code=0 err=""
+  err=$(docker run --rm "$IMAGE" /var/lib/openstack/bin/python -c '
+import gc
+import importlib
+import inspect
+import pkgutil
+import sys
+from unittest import mock
+
+import sqlalchemy
+from oslo_db import exception as db_exception
+
+import keystone
+import keystone.conf
+from keystone.common import sql
+from keystone.federation import core as federation_core
+from keystone.federation.backends import sql as federation_sql
+from keystone.identity.mapping_backends import mapping
+from keystone.identity.mapping_backends import sql as mapping_sql
+
+CONF = keystone.conf.CONF
+keystone.conf.configure()
+CONF([], project="keystone", default_config_files=[], default_config_dirs=[])
+sql.initialize()
+CONF.set_override("connection", "sqlite:////tmp/keystone.db", group="database")
+for module in pkgutil.walk_packages(keystone.__path__, "keystone."):
+    name = module.name
+    if ".tests" not in name and name.endswith((".sql", ".sql_model")):
+        importlib.import_module(name)
+with sql.session_for_write() as session:
+    engine = session.get_bind()
+    sql.ModelBase.metadata.create_all(bind=engine)
+
+federation = federation_sql.Federation()
+id_mapping = mapping_sql.Mapping()
+# The method under the cache decorator: what a token rendering runs when the
+# cache has no entry.
+enabled_providers = inspect.unwrap(
+    federation_core.Manager.get_enabled_service_providers)
+
+
+def service_providers():
+    return [sp["id"] for sp in enabled_providers(mock.Mock(driver=federation))]
+
+
+def mapped_users():
+    return [ref.local_id for ref in id_mapping.get_domain_mapping_list(
+        "domain", entity_type=mapping.EntityType.USER)]
+
+
+held = []
+sqlalchemy.event.listen(
+    engine.pool, "checkout", lambda *args: held.append(None))
+sqlalchemy.event.listen(engine.pool, "checkin", lambda *args: held.pop())
+leaks = []
+CALLS = 3
+
+
+def check(call, case, want):
+    for _ in range(CALLS):
+        try:
+            got = call()
+        except db_exception.DBNonExistentTable:
+            got = "DBNonExistentTable"
+        if got != want:
+            sys.exit("%s, %s: got %s, want %s"
+                     % (call.__name__, case, got, want))
+    if held:
+        leaks.append("%s, %s: %d calls left %d connections checked out"
+                     % (call.__name__, case, CALLS, len(held)))
+    # A leaked transaction locks the file against the next write.
+    gc.collect()
+
+
+gc.disable()
+check(service_providers, "no rows", [])
+check(mapped_users, "no rows", [])
+for name, enabled in ("on", True), ("off", False):
+    federation.create_sp(name, {
+        "enabled": enabled, "description": "", "relay_state_prefix": "",
+        "auth_url": "https://sp.example/v3", "sp_url": "https://sp.example"})
+for kind in mapping.EntityType.USER, mapping.EntityType.GROUP:
+    id_mapping.create_id_mapping(
+        {"domain_id": "domain", "local_id": kind, "entity_type": kind}, kind)
+check(service_providers, "with rows", ["on"])
+check(mapped_users, "with rows", ["user"])
+with sql.session_for_write() as session:
+    for table in "service_provider", "id_mapping":
+        session.execute(sqlalchemy.text("DROP TABLE " + table))
+check(service_providers, "failing query", "DBNonExistentTable")
+check(mapped_users, "failing query", "DBNonExistentTable")
+if leaks:
+    sys.exit("\n      ".join(leaks))' \
+    2>&1 > /dev/null) || exit_code=$?
+  [ "$exit_code" -eq 0 ] || echo "    $err"
+
+  assert_eq "no connection stays checked out after either listing" "0" "$exit_code"
+}
+
 # --- Run all tests ---
 echo "=== keystone container verification tests ==="
 echo "Image: $IMAGE"
@@ -1306,6 +1418,8 @@ echo ""
 test_pymemcache_delete_on_every_server
 echo ""
 test_region_id_patch_applied
+echo ""
+test_lazy_query_patch_applied
 echo ""
 echo "=== Results: $PASS passed, $FAIL failed ==="
 
