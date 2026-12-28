@@ -9,9 +9,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
 	mariadbv1alpha1 "github.com/mariadb-operator/mariadb-operator/v26/api/v1alpha1"
@@ -3214,10 +3216,19 @@ func wantMariaDBSessionArgs() []string {
 	}
 }
 
+// wantMariaDBRecovery is the recovery block a pass writes into a Galera MariaDB
+// that has none.
+func wantMariaDBRecovery() *mariadbv1alpha1.GaleraRecovery {
+	return &mariadbv1alpha1.GaleraRecovery{
+		Enabled: true, ClusterHealthyTimeout: &metav1.Duration{Duration: 3 * time.Minute},
+	}
+}
+
 // ownedGaleraMariaDB is a live 3-replica Galera MariaDB that carries the pod,
-// mariadb and agent contexts, the session options, a defaulted agent port,
-// SST method and applier thread count, the required hostname anti-affinity and
-// a budget of one pod, and the given init image without an init context.
+// mariadb and agent contexts, the session options, the startup probe of its
+// volume size, the donor and recovery settings, a defaulted agent port, SST
+// method and applier thread count, the required hostname anti-affinity and a
+// budget of one pod, and the given init image without an init context.
 func ownedGaleraMariaDB(initImage string) *mariadbv1alpha1.MariaDB {
 	size := resource.MustParse("512Mi")
 	m := &mariadbv1alpha1.MariaDB{
@@ -3235,17 +3246,39 @@ func ownedGaleraMariaDB(initImage string) *mariadbv1alpha1.MariaDB {
 						},
 						Port: 5555,
 					},
-					InitContainer:  mariadbv1alpha1.InitContainer{Image: initImage},
-					ReplicaThreads: 1,
+					AvailableWhenDonor: ptr.To(true),
+					InitContainer:      mariadbv1alpha1.InitContainer{Image: initImage},
+					Recovery:           wantMariaDBRecovery(),
+					ReplicaThreads:     1,
 				},
 			},
 		},
 	}
+	m.Spec.StartupProbe = &mariadbv1alpha1.Probe{PeriodSeconds: 10, FailureThreshold: 30}
 	m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
 	m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
 	m.Spec.Args = wantMariaDBSessionArgs()
 	m.Spec.Affinity = wantMariaDBAffinity(m.Name, c5c3v1alpha1.AntiAffinityRequired)
 	m.Spec.PodDisruptionBudget = wantMariaDBBudget(intstr.FromInt32(1))
+	return m
+}
+
+// ownedSingleMariaDB is a live single-instance MariaDB that carries everything
+// a pass writes to an instance without Galera: the pod and mariadb contexts and
+// the session options.
+func ownedSingleMariaDB() *mariadbv1alpha1.MariaDB {
+	size := resource.MustParse("512Mi")
+	m := &mariadbv1alpha1.MariaDB{
+		ObjectMeta: metav1.ObjectMeta{Name: "openstack-db"},
+		Spec: mariadbv1alpha1.MariaDBSpec{
+			Replicas: 1,
+			Galera:   &mariadbv1alpha1.Galera{Enabled: false},
+			Storage:  mariadbv1alpha1.Storage{Size: &size},
+		},
+	}
+	m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
+	m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
+	m.Spec.Args = wantMariaDBSessionArgs()
 	return m
 }
 
@@ -3668,19 +3701,7 @@ func TestEnsureMariaDB_ApplierThreads(t *testing.T) {
 
 	t.Run("an owned single instance is not written for the sizing's count", func(t *testing.T) {
 		g := NewGomegaWithT(t)
-		size := resource.MustParse("512Mi")
-		seed := &mariadbv1alpha1.MariaDB{
-			ObjectMeta: metav1.ObjectMeta{Name: "openstack-db"},
-			Spec: mariadbv1alpha1.MariaDBSpec{
-				Replicas: 1,
-				Galera:   &mariadbv1alpha1.Galera{Enabled: false},
-				Storage:  mariadbv1alpha1.Storage{Size: &size},
-			},
-		}
-		seed.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
-		seed.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
-		seed.Spec.Args = wantMariaDBSessionArgs()
-		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 1, threads(4), seed, nil)
+		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 1, threads(4), ownedSingleMariaDB(), nil)
 		_, err := pass()
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(*updates).To(BeZero(), "a MariaDB without Galera has no appliers to size")
@@ -3819,21 +3840,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		{name: "an owned Galera MariaDB", replicas: 3, seed: func() *mariadbv1alpha1.MariaDB {
 			return settledGalera(nil)
 		}},
-		{name: "an owned single-instance MariaDB", replicas: 1, seed: func() *mariadbv1alpha1.MariaDB {
-			size := resource.MustParse("512Mi")
-			m := &mariadbv1alpha1.MariaDB{
-				ObjectMeta: metav1.ObjectMeta{Name: "openstack-db"},
-				Spec: mariadbv1alpha1.MariaDBSpec{
-					Replicas: 1,
-					Galera:   &mariadbv1alpha1.Galera{Enabled: false},
-					Storage:  mariadbv1alpha1.Storage{Size: &size},
-				},
-			}
-			m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
-			m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
-			m.Spec.Args = wantMariaDBSessionArgs()
-			return m
-		}},
+		{name: "an owned single-instance MariaDB", replicas: 1, seed: ownedSingleMariaDB},
 	} {
 		t.Run(tc.name+" without a my.cnf takes the limit with one Update, then none", func(t *testing.T) {
 			g := NewGomegaWithT(t)
@@ -3963,6 +3970,311 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 		_, err = pass()
 		g.Expect(err).NotTo(HaveOccurred())
 		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.MyCnf).To(HaveValue(Equal(standardMyCnf)))
+	})
+}
+
+// TestEnsureMariaDB_MemberLoss pins the settings that keep a Galera cluster a
+// ControlPlane owns up when it loses a member: the startup probe sized by the
+// volume, spec.galera.availableWhenDonor and the recovery timeout. They come on
+// create and on every later pass, a single instance gets none of them, and an
+// adopted MariaDB is never written.
+func TestEnsureMariaDB_MemberLoss(t *testing.T) {
+	// settled is an owned Galera MariaDB that carries everything a pass writes.
+	settled := func() *mariadbv1alpha1.MariaDB {
+		m := ownedGaleraMariaDB("img:1")
+		m.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		return m
+	}
+	// liveDefaults is settled as an earlier c5c3-operator left it: without a
+	// startup probe, and with the mariadb-operator's donor and recovery defaults.
+	liveDefaults := func() *mariadbv1alpha1.MariaDB {
+		m := settled()
+		m.Spec.StartupProbe = nil
+		m.Spec.Galera.AvailableWhenDonor = ptr.To(false)
+		m.Spec.Galera.Recovery = &mariadbv1alpha1.GaleraRecovery{
+			Enabled:               true,
+			ClusterHealthyTimeout: &metav1.Duration{Duration: 30 * time.Second},
+			PodSyncTimeout:        &metav1.Duration{Duration: 5 * time.Minute},
+		}
+		return m
+	}
+	size512Mi := &c5c3v1alpha1.DatabaseSizingSpec{StorageSize: "512Mi"}
+	wantProbe := &mariadbv1alpha1.Probe{PeriodSeconds: 10, FailureThreshold: 30}
+
+	t.Run("a fresh Galera MariaDB carries them and settles under the mariadb-operator defaulting", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, size512Mi, nil, nil)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		m := getMariaDB(g, c, cp.Namespace)
+		g.Expect(m.Spec.Storage.Size.String()).To(Equal("512Mi"))
+		g.Expect(m.Spec.StartupProbe).To(Equal(wantProbe))
+		g.Expect(m.Spec.Galera.AvailableWhenDonor).To(HaveValue(BeTrue()))
+		g.Expect(m.Spec.Galera.Recovery).To(Equal(wantMariaDBRecovery()))
+
+		env := &environment.OperatorEnv{
+			MariadbOperatorImage: "mariadb-operator:test",
+			RelatedMariadbImage:  "mariadb:test",
+			MariadbGaleraLibPath: "/usr/lib/galera/libgalera_smm.so",
+		}
+		g.Expect(m.SetDefaults(env)).To(Succeed())
+		g.Expect(c.Update(context.Background(), m)).To(Succeed())
+		defaulted := *updates
+		want := getMariaDB(g, c, cp.Namespace)
+
+		_, err = pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(Equal(defaulted + 1))
+		want.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
+		live := getMariaDB(g, c, cp.Namespace)
+		g.Expect(live.Spec).To(Equal(want.Spec), "the pass writes the init context only")
+		g.Expect(live.Spec.Galera.Recovery.ClusterHealthyTimeout.Duration).To(Equal(3 * time.Minute))
+
+		for range 2 {
+			_, err = pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(Equal(defaulted+1), "a settled Galera cluster is not written again")
+		}
+	})
+
+	t.Run("a fresh Galera MariaDB with a volume of 100Gi gets one failure per GiB", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, c, cp, _, pass := newEnsureMariaDBPass(t, g, 3, &c5c3v1alpha1.DatabaseSizingSpec{StorageSize: "100Gi"}, nil, nil)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.StartupProbe).To(
+			Equal(&mariadbv1alpha1.Probe{PeriodSeconds: 10, FailureThreshold: 100}))
+	})
+
+	t.Run("the live defaults are corrected with one Update, then none", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, nil, liveDefaults(), nil)
+		for range 2 {
+			_, err := pass()
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(*updates).To(Equal(1))
+		}
+		m := getMariaDB(g, c, cp.Namespace)
+		g.Expect(m.Spec.StartupProbe).To(Equal(wantProbe))
+		g.Expect(m.Spec.Galera.AvailableWhenDonor).To(HaveValue(BeTrue()))
+		wantRecovery := wantMariaDBRecovery()
+		wantRecovery.PodSyncTimeout = &metav1.Duration{Duration: 5 * time.Minute}
+		g.Expect(m.Spec.Galera.Recovery).To(Equal(wantRecovery), "the recovery block is updated in place")
+		g.Expect(m.Spec.Galera.Agent.Port).To(Equal(int32(5555)), "spec.galera is updated in place")
+		g.Expect(m.Spec.Galera.SST).To(Equal(mariadbv1alpha1.SSTMariaBackup), "spec.galera is updated in place")
+	})
+
+	// Each case changes one field of a settled MariaDB and names what the pass
+	// has to leave behind.
+	for _, tc := range []struct {
+		name  string
+		drift func(*mariadbv1alpha1.MariaDB)
+		want  func(*mariadbv1alpha1.MariaDB)
+	}{
+		{
+			name:  "a missing startup probe comes back",
+			drift: func(m *mariadbv1alpha1.MariaDB) { m.Spec.StartupProbe = nil },
+		},
+		{
+			name:  "another probe period is replaced",
+			drift: func(m *mariadbv1alpha1.MariaDB) { m.Spec.StartupProbe.PeriodSeconds = 5 },
+		},
+		{
+			name:  "another failure threshold is replaced",
+			drift: func(m *mariadbv1alpha1.MariaDB) { m.Spec.StartupProbe.FailureThreshold = 3 },
+		},
+		{
+			name:  "availableWhenDonor false is replaced",
+			drift: func(m *mariadbv1alpha1.MariaDB) { m.Spec.Galera.AvailableWhenDonor = ptr.To(false) },
+		},
+		{
+			name:  "a hand-set rsync, which blocks the writes of a donor, takes availableWhenDonor back",
+			drift: func(m *mariadbv1alpha1.MariaDB) { m.Spec.Galera.SST = mariadbv1alpha1.SSTRsync },
+			want: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.Galera.SST = mariadbv1alpha1.SSTRsync
+				m.Spec.Galera.AvailableWhenDonor = ptr.To(false)
+			},
+		},
+		{
+			name:  "a hand-set mysqldump, which blocks the writes of a donor, takes availableWhenDonor back",
+			drift: func(m *mariadbv1alpha1.MariaDB) { m.Spec.Galera.SST = mariadbv1alpha1.SSTMysqldump },
+			want: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.Galera.SST = mariadbv1alpha1.SSTMysqldump
+				m.Spec.Galera.AvailableWhenDonor = ptr.To(false)
+			},
+		},
+		{
+			name: "another clusterHealthyTimeout is replaced",
+			drift: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.Galera.Recovery.ClusterHealthyTimeout = &metav1.Duration{Duration: 30 * time.Second}
+			},
+		},
+		{
+			name:  "a missing recovery block comes back enabled",
+			drift: func(m *mariadbv1alpha1.MariaDB) { m.Spec.Galera.Recovery = nil },
+		},
+		{
+			name: "an administrator's recovery.enabled false stays beside the timeout",
+			drift: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.Galera.Recovery = &mariadbv1alpha1.GaleraRecovery{Enabled: false}
+			},
+			want: func(m *mariadbv1alpha1.MariaDB) { m.Spec.Galera.Recovery.Enabled = false },
+		},
+		{
+			name: "hand-set delay and timeout of the probe stay",
+			drift: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.StartupProbe = &mariadbv1alpha1.Probe{InitialDelaySeconds: 40, TimeoutSeconds: 15}
+			},
+			want: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.StartupProbe.InitialDelaySeconds = 40
+				m.Spec.StartupProbe.TimeoutSeconds = 15
+			},
+		},
+		{
+			name: "a volume enlarged by hand gets the threshold of its size",
+			drift: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.Storage.Size = ptr.To(resource.MustParse("100Gi"))
+			},
+			want: func(m *mariadbv1alpha1.MariaDB) {
+				m.Spec.Storage.Size = ptr.To(resource.MustParse("100Gi"))
+				m.Spec.StartupProbe.FailureThreshold = 100
+			},
+		},
+	} {
+		t.Run(tc.name+", with one Update", func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			seed, want := settled(), settled()
+			tc.drift(seed)
+			if tc.want != nil {
+				tc.want(want)
+			}
+			_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, nil, seed, nil)
+			for range 2 {
+				_, err := pass()
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(*updates).To(Equal(1))
+			}
+			live := getMariaDB(g, c, cp.Namespace)
+			g.Expect(live.Spec.Storage.Size.Cmp(*want.Spec.Storage.Size)).To(BeZero())
+			live.Spec.Storage = want.Spec.Storage
+			g.Expect(live.Spec).To(Equal(want.Spec))
+		})
+	}
+
+	t.Run("a fresh single instance gets none of them", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		_, c, cp, _, pass := newEnsureMariaDBPass(t, g, 1, size512Mi, nil, nil)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		m := getMariaDB(g, c, cp.Namespace)
+		g.Expect(m.Spec.StartupProbe).To(BeNil())
+		g.Expect(m.Spec.Galera.AvailableWhenDonor).To(BeNil())
+		g.Expect(m.Spec.Galera.Recovery).To(BeNil())
+	})
+
+	t.Run("a single instance with a hand-set startup probe is not written", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		seed := ownedSingleMariaDB()
+		own := &mariadbv1alpha1.Probe{PeriodSeconds: 5, FailureThreshold: 7}
+		seed.Spec.StartupProbe = own.DeepCopy()
+		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 1, nil, seed, nil)
+		_, err := pass()
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(*updates).To(BeZero())
+		g.Expect(getMariaDB(g, c, cp.Namespace).Spec.StartupProbe).To(Equal(own))
+	})
+
+	t.Run("a MariaDB without spec.galera matches only while it runs no Galera", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		m := &mariadbv1alpha1.MariaDB{}
+		g.Expect(mariaDBMemberLossMatches(m, false)).To(BeTrue())
+		g.Expect(mariaDBMemberLossMatches(m, true)).To(BeFalse())
+	})
+
+	t.Run("an adopted Galera MariaDB is not written", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = 3
+		foreign := liveDefaults()
+		foreign.Namespace = cp.Namespace
+		foreign.Spec.Args = nil
+		updates := 0
+		c := infraClientBuilder(t, s, cp).WithObjects(cp, foreign).
+			WithInterceptorFuncs(mariadbUpdateInterceptor(&updates, nil)).Build()
+		before := getMariaDB(g, c, cp.Namespace)
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, nil, cp.Namespace, false)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(updates).To(BeZero())
+		g.Expect(getMariaDB(g, c, cp.Namespace)).To(Equal(before))
+	})
+
+	t.Run("a refused Update is returned wrapped and leaves the MariaDB as it is", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		conflict := apierrors.NewConflict(schema.GroupResource{Group: "k8s.mariadb.com", Resource: "mariadbs"},
+			"openstack-db", errors.New("the object has been modified"))
+		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 3, nil, liveDefaults(), conflict)
+		before := getMariaDB(g, c, cp.Namespace)
+		ready, err := pass()
+		g.Expect(ready).To(BeFalse())
+		g.Expect(err).To(MatchError(`updating owned MariaDB "openstack-db": ` + conflict.Error()))
+		g.Expect(apierrors.IsConflict(err)).To(BeTrue(), "the conflict must stay visible to the caller")
+		g.Expect(*updates).To(Equal(1))
+		g.Expect(getMariaDB(g, c, cp.Namespace)).To(Equal(before))
+	})
+
+	t.Run("a refused create is returned wrapped", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		cause := errors.New("create rejected")
+		s := infraTestScheme(t)
+		cp := managedInfraControlPlane()
+		cp.Spec.Infrastructure.Database.Replicas = 3
+		var refused *mariadbv1alpha1.MariaDB
+		c := infraClientBuilder(t, s, cp).WithObjects(cp).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if m, ok := obj.(*mariadbv1alpha1.MariaDB); ok {
+						refused = m.DeepCopy()
+						return cause
+					}
+					return cl.Create(ctx, obj, opts...)
+				},
+			}).Build()
+		r := &ControlPlaneReconciler{Client: c, Scheme: s}
+		_, err := r.ensureMariaDB(context.Background(), c, cp, &cp.Spec.Infrastructure.Database, size512Mi, cp.Namespace, false)
+		g.Expect(err).To(MatchError(cause))
+		g.Expect(err.Error()).To(Equal(`creating MariaDB "openstack-db": create rejected`))
+		g.Expect(refused).NotTo(BeNil())
+		g.Expect(refused.Spec.StartupProbe).To(Equal(wantProbe), "the refused MariaDB carried the settings")
+	})
+}
+
+// TestMariaDBStartupFailureThreshold pins the size rule of the startup probe:
+// one failure per GiB, rounded up, never below 30 and never above an int32.
+func TestMariaDBStartupFailureThreshold(t *testing.T) {
+	for _, tc := range []struct {
+		size string
+		want int32
+	}{
+		{size: "0", want: 30},
+		{size: "512Mi", want: 30},
+		{size: "30Gi", want: 30},
+		{size: "31Gi", want: 31},
+		{size: "31745Mi", want: 32},
+		{size: "100Gi", want: 100},
+		{size: "1Ti", want: 1024},
+		{size: "4194304Ti", want: math.MaxInt32},
+		{size: "9999999Ti", want: math.MaxInt32},
+	} {
+		t.Run(tc.size, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+			g.Expect(mariaDBStartupFailureThreshold(ptr.To(resource.MustParse(tc.size)))).To(Equal(tc.want))
+		})
+	}
+	t.Run("nil", func(t *testing.T) {
+		g := NewGomegaWithT(t)
+		g.Expect(mariaDBStartupFailureThreshold(nil)).To(Equal(int32(30)))
 	})
 }
 
