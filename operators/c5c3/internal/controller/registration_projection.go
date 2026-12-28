@@ -991,14 +991,16 @@ func publishAccountCredentials(
 	// The document is read on the cluster it is delivered to, so its auth_url is
 	// resolved for that cluster: a consumer beside a placed service cannot reach
 	// the management cluster's in-cluster Keystone Service DNS name.
-	cloudsYAML := []byte(buildServiceAccountCloudsYAML(cp, pub.userName, pub.projectName, pub.domain, string(password), pub.deliveryRef))
+	scheme := apiSchemesOf(cp).orders
+	cloudsYAML := []byte(buildServiceAccountCloudsYAML(scheme, cp, pub.userName, pub.projectName, pub.domain,
+		string(password), pub.deliveryRef))
 	if err := pub.ensureSourceSecret(ctx, func(secret *corev1.Secret) error {
 		secret.Data[serviceAccountPasswordKey] = password
 		secret.Data["username"] = []byte(pub.userName)
 		secret.Data["project_name"] = []byte(pub.projectName)
 		secret.Data["user_domain_name"] = []byte(pub.domain)
 		secret.Data["project_domain_name"] = []byte(pub.domain)
-		secret.Data["auth_url"] = []byte(korcAuthURL(cp, pub.deliveryRef))
+		secret.Data["auth_url"] = []byte(korcAuthURL(scheme, cp, pub.deliveryRef))
 		secret.Data["region_name"] = []byte(korcRegion(cp))
 		secret.Data[appCredCloudsYAMLKey] = cloudsYAML
 		return nil

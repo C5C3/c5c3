@@ -175,14 +175,14 @@ func barbicanStoreDataDeletionAllowed(cp *c5c3v1alpha1.ControlPlane) bool {
 // which is the cluster Barbican is placed on against the one Keystone runs on,
 // the rule keystoneEndpointFor holds for every service.
 func barbicanKeystoneEndpoint(cp *c5c3v1alpha1.ControlPlane) string {
-	return keystoneEndpointFor(cp, cp.BarbicanTargetClusterRef())
+	return keystoneEndpointFor(apiSchemesOf(cp).services, cp, cp.BarbicanTargetClusterRef())
 }
 
 // barbicanEndpointURL renders the in-cluster URL of the projected Barbican API
 // Service by naming convention (the Barbican API listens on 9311), the
 // cross-service endpoint contract the catalog registers against.
-func barbicanEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
-	return managedServiceURL(barbicanName(cp), cp.BarbicanNamespace(), 9311, "")
+func barbicanEndpointURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	return managedServiceURL(scheme, barbicanName(cp), cp.BarbicanNamespace(), 9311, "")
 }
 
 // barbicanSecretStoreDedicated reports whether the Barbican service stores its
@@ -437,6 +437,12 @@ func (r *ControlPlaneReconciler) reconcileBarbican(ctx context.Context, cp *c5c3
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	barbican.Spec.TargetClusterRef = cp.Spec.Services.Barbican.TargetClusterRef.DeepCopy()
 	barbican.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+	var live barbicanv1alpha1.Barbican
+	listenerTLS, err := r.projectedListenerTLS(ctx, cp, client.ObjectKeyFromObject(barbican), &live, &live.Status.TLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	barbican.Spec.TLS = listenerTLS
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the per-service
 	// block, per-service winning key by key). Assigned unconditionally, following

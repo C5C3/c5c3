@@ -315,7 +315,7 @@ func managedCatalogRows(cp *c5c3v1alpha1.ControlPlane) []managedCatalogServiceRo
 		endpoints: []managedCatalogEndpointRow{{
 			iface:  "public",
 			crName: keystoneEndpointName(cp),
-			url:    keystoneCatalogURL(cp),
+			url:    keystoneCatalogURL(apiSchemesOf(cp).catalog, cp),
 		}},
 	}}
 }
@@ -467,18 +467,18 @@ func keystoneRegionName(cp *c5c3v1alpha1.ControlPlane) string {
 // across namespaces unchanged. What does NOT come for free is reachability —
 // namespaces are where NetworkPolicy is attached, so a default-deny namespace
 // must explicitly allow this flow.
-func keystoneEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
-	return managedServiceURL(keystoneName(cp), cp.KeystoneNamespace(), 5000, "/v3")
+func keystoneEndpointURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	return managedServiceURL(scheme, keystoneName(cp), cp.KeystoneNamespace(), 5000, "/v3")
 }
 
 // managedServiceURL renders the in-cluster URL of a projected Service by
-// convention: http://{name}.{namespace}.svc:{port}{path}. Deriving the address
+// convention: {scheme}://{name}.{namespace}.svc:{port}{path}. Deriving the address
 // top-down from the naming convention rather than reading a producing CR's
 // status is the cross-service endpoint contract (see internal/common/naming),
 // so a second service (e.g. glance-api on 9292) registers its catalog URL the
 // same way without a status watch.
-func managedServiceURL(name, namespace string, port int32, path string) string {
-	return fmt.Sprintf("http://%s.%s.svc:%d%s", name, namespace, port, path)
+func managedServiceURL(scheme, name, namespace string, port int32, path string) string {
+	return fmt.Sprintf("%s://%s.%s.svc:%d%s", scheme, name, namespace, port, path)
 }
 
 // keystoneCatalogURL returns the URL registered for the K-ORC identity catalog
@@ -486,11 +486,11 @@ func managedServiceURL(name, namespace string, port int32, path string) string {
 // so the catalog matches what Keystone's own bootstrap advertises when exposed
 // via a Gateway; absent external exposure it falls back to the in-cluster
 // Service URL (keystoneEndpointURL).
-func keystoneCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
+func keystoneCatalogURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
 	if pe := keystonePublicEndpoint(cp.Spec.Services.Keystone); pe != "" {
 		return pe
 	}
-	return keystoneEndpointURL(cp)
+	return keystoneEndpointURL(scheme, cp)
 }
 
 // glanceCatalogURL returns the URL registered for the K-ORC image catalog PUBLIC
@@ -503,14 +503,14 @@ func keystoneCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
 // and falls back to that same in-cluster URL when Glance is not exposed via a
 // Gateway. Unlike keystoneCatalogURL there is no "/v3" path suffix — the Glance
 // API is served at the root.
-func glanceCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
+func glanceCatalogURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
 	if pe := cp.Spec.Services.Glance.PublicEndpoint; pe != "" {
 		return pe
 	}
 	if gw := cp.Spec.Services.Glance.Gateway; gw != nil {
 		return fmt.Sprintf("https://%s", gw.Hostname)
 	}
-	return glanceEndpointURL(cp)
+	return glanceEndpointURL(scheme, cp)
 }
 
 // placementCatalogURL returns the URL registered for the K-ORC placement catalog
@@ -523,14 +523,14 @@ func glanceCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
 // hostname ("https://{gateway.hostname}"), and falls back to that same in-cluster
 // URL when Placement is not exposed via a Gateway. Unlike keystoneCatalogURL there
 // is no "/v3" path suffix — the Placement API is served at the root.
-func placementCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
+func placementCatalogURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
 	if pe := cp.Spec.Services.Placement.PublicEndpoint; pe != "" {
 		return pe
 	}
 	if gw := cp.Spec.Services.Placement.Gateway; gw != nil {
 		return fmt.Sprintf("https://%s", gw.Hostname)
 	}
-	return placementEndpointURL(cp)
+	return placementEndpointURL(scheme, cp)
 }
 
 // barbicanCatalogURL returns the URL registered for the K-ORC key-manager catalog
@@ -544,14 +544,14 @@ func placementCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
 // in-cluster URL when Barbican is not exposed via a Gateway. Unlike
 // keystoneCatalogURL there is no "/v3" path suffix: the Barbican API is served at
 // the root.
-func barbicanCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
+func barbicanCatalogURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
 	if pe := cp.Spec.Services.Barbican.PublicEndpoint; pe != "" {
 		return pe
 	}
 	if gw := cp.Spec.Services.Barbican.Gateway; gw != nil {
 		return fmt.Sprintf("https://%s", gw.Hostname)
 	}
-	return barbicanEndpointURL(cp)
+	return barbicanEndpointURL(scheme, cp)
 }
 
 // neutronCatalogURL returns the URL registered for the K-ORC network catalog
@@ -565,14 +565,14 @@ func barbicanCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
 // Neutron is not exposed via a Gateway. Unlike keystoneCatalogURL there is no
 // "/v3" path suffix: the Neutron API is served at the root, and clients discover
 // "/v2.0" themselves.
-func neutronCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
+func neutronCatalogURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
 	if pe := cp.Spec.Services.Neutron.PublicEndpoint; pe != "" {
 		return pe
 	}
 	if gw := cp.Spec.Services.Neutron.Gateway; gw != nil {
 		return fmt.Sprintf("https://%s", gw.Hostname)
 	}
-	return neutronEndpointURL(cp)
+	return neutronEndpointURL(scheme, cp)
 }
 
 // cinderCatalogURL returns the URL registered for the K-ORC block-storage PUBLIC
@@ -595,8 +595,8 @@ func neutronCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
 // every client would call a path cinder's routes do not map and read the 404
 // with no condition on the plane naming the cause. Trimming the slash keeps the
 // version prefix joined exactly once.
-func cinderCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
-	origin := cinderEndpointURL(cp)
+func cinderCatalogURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	origin := cinderEndpointURL(scheme, cp)
 	if pe := cp.Spec.Services.Cinder.PublicEndpoint; pe != "" {
 		origin = pe
 	} else if gw := cp.Spec.Services.Cinder.Gateway; gw != nil {
@@ -617,8 +617,8 @@ func cinderCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
 // cinderCatalogURL joins "/v3" and normalized the same way. A publicEndpoint
 // carrying the trailing slash the webhook admits would otherwise register
 // "https://nova.example.com//v2.1", a path nova's routes do not map.
-func novaCatalogURL(cp *c5c3v1alpha1.ControlPlane) string {
-	origin := novaEndpointURL(cp)
+func novaCatalogURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	origin := novaEndpointURL(scheme, cp)
 	if pe := cp.Spec.Services.Nova.PublicEndpoint; pe != "" {
 		origin = pe
 	} else if gw := cp.Spec.Services.Nova.Gateway; gw != nil {

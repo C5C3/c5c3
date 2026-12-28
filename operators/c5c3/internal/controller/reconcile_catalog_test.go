@@ -35,7 +35,7 @@ func TestManagedCatalogRows_IdentityOnly(t *testing.T) {
 	ep := row.endpoints[0]
 	g.Expect(ep.iface).To(Equal("public"))
 	g.Expect(ep.crName).To(Equal(keystoneEndpointName(cp)), "the identity row keeps its legacy Endpoint CR name")
-	g.Expect(ep.url).To(Equal(keystoneCatalogURL(cp)))
+	g.Expect(ep.url).To(Equal(keystoneCatalogURL("http", cp)))
 }
 
 // TestManagedCatalogRows_BuiltinServicesAddNoRow covers the edge the identity-only
@@ -93,7 +93,7 @@ func TestManagedCatalogBuilders_IdentityShapeUnchanged(t *testing.T) {
 	g.Expect(endpoint.Spec.Import).To(BeNil())
 	g.Expect(endpoint.Spec.Resource).NotTo(BeNil())
 	g.Expect(endpoint.Spec.Resource.Interface).To(Equal("public"))
-	g.Expect(endpoint.Spec.Resource.URL).To(Equal(keystoneCatalogURL(cp)))
+	g.Expect(endpoint.Spec.Resource.URL).To(Equal(keystoneCatalogURL("http", cp)))
 	g.Expect(endpoint.Spec.Resource.ServiceRef).To(Equal(orcv1alpha1.KubernetesNameRef(keystoneServiceName(cp))))
 	g.Expect(endpoint.Spec.Resource.Enabled).To(HaveValue(BeTrue()))
 }
@@ -111,7 +111,7 @@ func TestManagedCatalogBuilders_SyntheticImageRow(t *testing.T) {
 	ns := childNamespace(cp)
 	credRef := orcv1alpha1.CloudCredentialsReference{SecretName: "k-orc-clouds-yaml", CloudName: "admin"}
 
-	wantURL := managedServiceURL("glance-api", ns, 9292, "")
+	wantURL := managedServiceURL("http", "glance-api", ns, 9292, "")
 	row := managedCatalogServiceRow{
 		serviceType: "image",
 		serviceName: "glance",
@@ -145,9 +145,9 @@ func TestManagedCatalogBuilders_SyntheticImageRow(t *testing.T) {
 func TestManagedServiceURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	g.Expect(managedServiceURL("cp-keystone", "openstack", 5000, "/v3")).
+	g.Expect(managedServiceURL("http", "cp-keystone", "openstack", 5000, "/v3")).
 		To(Equal("http://cp-keystone.openstack.svc:5000/v3"))
-	g.Expect(managedServiceURL("glance-api", "openstack", 9292, "")).
+	g.Expect(managedServiceURL("http", "glance-api", "openstack", 9292, "")).
 		To(Equal("http://glance-api.openstack.svc:9292"), "an empty path adds no trailing slash")
 }
 

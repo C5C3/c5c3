@@ -39,7 +39,7 @@ func kacPushed(
 	order *c5c3v1alpha1.KeystoneApplicationCredential, cp *c5c3v1alpha1.ControlPlane, cluster, id, secret string,
 ) *esov1alpha1.PushSecret {
 	ref := keystoneApplicationCredentialRef(order, cluster)
-	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML(cp, id, secret, ref.clusterRef())))
+	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML("http", cp, id, secret, ref.clusterRef())))
 	return &esov1alpha1.PushSecret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: keystoneApplicationCredentialPushSecretName(order, cluster), Namespace: "default",

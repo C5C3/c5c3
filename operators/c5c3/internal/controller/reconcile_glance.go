@@ -96,14 +96,14 @@ func glanceDeletionAllowed(cp *c5c3v1alpha1.ControlPlane) bool {
 // which is the cluster Glance is placed on against the one Keystone runs on,
 // the rule keystoneEndpointFor holds for every service.
 func glanceKeystoneEndpoint(cp *c5c3v1alpha1.ControlPlane) string {
-	return keystoneEndpointFor(cp, cp.GlanceTargetClusterRef())
+	return keystoneEndpointFor(apiSchemesOf(cp).services, cp, cp.GlanceTargetClusterRef())
 }
 
 // glanceEndpointURL renders the in-cluster URL of the projected Glance API
 // Service by naming convention (glance-api listens on 9292), the cross-service
 // endpoint contract a later catalog package registers against.
-func glanceEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
-	return managedServiceURL(glanceName(cp), cp.GlanceNamespace(), 9292, "")
+func glanceEndpointURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	return managedServiceURL(scheme, glanceName(cp), cp.GlanceNamespace(), 9292, "")
 }
 
 // glanceBackendName returns the deterministic name of the GlanceBackend child
@@ -268,6 +268,12 @@ func (r *ControlPlaneReconciler) reconcileGlance(ctx context.Context, cp *c5c3v1
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	glance.Spec.TargetClusterRef = cp.Spec.Services.Glance.TargetClusterRef.DeepCopy()
 	glance.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+	var live glancev1alpha1.Glance
+	listenerTLS, err := r.projectedListenerTLS(ctx, cp, client.ObjectKeyFromObject(glance), &live, &live.Status.TLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	glance.Spec.TLS = listenerTLS
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the
 	// per-service block, per-service winning key by key). Assigned

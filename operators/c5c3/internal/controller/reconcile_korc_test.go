@@ -702,7 +702,7 @@ func TestReconcileAdminCredential_PushSecretBuiltAndReady(t *testing.T) {
 	// (syncedResourceVersion), so ESO re-materialises immediately rather than at the
 	// hourly refresh (closing the stale-credential window after a re-mint) and gets
 	// re-nudged once more after the re-push actually lands in OpenBao.
-	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML(cp, "test-ac-id", "generated-app-cred-secret", nil)))
+	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML("http", cp, "test-ac-id", "generated-app-cred-secret", nil)))
 	es := &esov1.ExternalSecret{}
 	g.Expect(c.Get(context.Background(), types.NamespacedName{
 		Name: korcCloudsYamlSecretName, Namespace: childNamespace(cp),
@@ -761,7 +761,7 @@ func TestReconcileAdminCredential_DefersUntilCloudsYamlMaterialized(t *testing.T
 	g.Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 	g.Expect(cond.Reason).To(Equal("WaitingForCloudsYamlSync"))
 
-	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML(cp, "test-ac-id", "generated-app-cred-secret", nil)))
+	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML("http", cp, "test-ac-id", "generated-app-cred-secret", nil)))
 	es := &esov1.ExternalSecret{}
 	g.Expect(c.Get(context.Background(), types.NamespacedName{
 		Name: korcCloudsYamlSecretName, Namespace: childNamespace(cp),
@@ -786,7 +786,7 @@ func TestReconcileAdminCredential_SemanticMatchToleratesNormalizedCloudsYaml(t *
 
 	// Round-trip the assembled clouds.yaml through YAML to simulate an ESO/OpenBao
 	// re-serialisation: byte-different, semantically identical.
-	assembled := []byte(buildAppCredCloudsYAML(cp, "test-ac-id", "generated-app-cred-secret", nil))
+	assembled := []byte(buildAppCredCloudsYAML("http", cp, "test-ac-id", "generated-app-cred-secret", nil))
 	var generic map[string]interface{}
 	g.Expect(yaml.Unmarshal(assembled, &generic)).To(Succeed())
 	reserialized, err := yaml.Marshal(generic)
@@ -910,7 +910,7 @@ func TestReconcileAdminCredential_ForceSyncRekeyedAfterRepush(t *testing.T) {
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(korcRequeueAfter))
 
-	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML(cp, "test-ac-id", "generated-app-cred-secret", nil)))
+	sum := sha256.Sum256([]byte(buildAppCredCloudsYAML("http", cp, "test-ac-id", "generated-app-cred-secret", nil)))
 	hash := hex.EncodeToString(sum[:])
 	es := &esov1.ExternalSecret{}
 	g.Expect(c.Get(context.Background(), types.NamespacedName{
@@ -2535,7 +2535,7 @@ func materializedCloudsYamlSecret(cp *c5c3v1alpha1.ControlPlane, acID, value str
 	return &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: childNamespace(cp)},
 		Data: map[string][]byte{
-			appCredCloudsYAMLKey: []byte(buildAppCredCloudsYAML(cp, acID, value, nil)),
+			appCredCloudsYAMLKey: []byte(buildAppCredCloudsYAML("http", cp, acID, value, nil)),
 		},
 	}
 }
@@ -2603,7 +2603,7 @@ func TestKeystoneEndpointURL_DerivesFromProjectedService(t *testing.T) {
 	cp := &c5c3v1alpha1.ControlPlane{
 		ObjectMeta: metav1.ObjectMeta{Name: "controlplane", Namespace: "openstack"},
 	}
-	g.Expect(keystoneEndpointURL(cp)).
+	g.Expect(keystoneEndpointURL("http", cp)).
 		To(Equal("http://controlplane-keystone.openstack.svc:5000/v3"))
 }
 
@@ -2621,7 +2621,7 @@ func TestKeystoneCatalogURL_PrefersPublicEndpoint(t *testing.T) {
 	}
 
 	// No external exposure → in-cluster Service URL (unchanged behaviour).
-	g.Expect(keystoneCatalogURL(cp)).
+	g.Expect(keystoneCatalogURL("http", cp)).
 		To(Equal("http://controlplane-keystone.openstack.svc:5000/v3"))
 
 	// A gateway without an explicit publicEndpoint → derived default-443 URL.
@@ -2629,12 +2629,12 @@ func TestKeystoneCatalogURL_PrefersPublicEndpoint(t *testing.T) {
 		ParentRef: commonv1.GatewayParentRefSpec{Name: "openstack-gw"},
 		Hostname:  "keystone.127-0-0-1.nip.io",
 	}
-	g.Expect(keystoneCatalogURL(cp)).
+	g.Expect(keystoneCatalogURL("http", cp)).
 		To(Equal("https://keystone.127-0-0-1.nip.io/v3"))
 
 	// An explicit publicEndpoint (carrying the kind :8443 host port) wins.
 	cp.Spec.Services.Keystone.PublicEndpoint = "https://keystone.127-0-0-1.nip.io:8443/v3"
-	g.Expect(keystoneCatalogURL(cp)).
+	g.Expect(keystoneCatalogURL("http", cp)).
 		To(Equal("https://keystone.127-0-0-1.nip.io:8443/v3"))
 }
 
@@ -2869,7 +2869,7 @@ func TestSeedBootstrapCloudsYAML_DoesNotOverwriteMintedCloudsYaml(t *testing.T) 
 
 	s := korcTestScheme(t)
 	cp := korcControlPlane()
-	minted := []byte(buildAppCredCloudsYAML(cp, "ac-id", "minted-secret", nil))
+	minted := []byte(buildAppCredCloudsYAML("http", cp, "ac-id", "minted-secret", nil))
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: adminAppCredentialSecretName(cp), Namespace: childNamespace(cp)},
 		Data: map[string][]byte{
@@ -2981,7 +2981,7 @@ func TestSeedBootstrapCloudsYAML_RenderedDocumentParsesWithInternalEndpointAndPr
 			g.Expect(ok).To(BeTrue(), "rendered clouds.yaml must contain the \"admin\" cloud")
 			g.Expect(parsed.EndpointType).To(Equal("internal"))
 			g.Expect(parsed.Auth.AuthURL).To(Equal(tc.wantAuthURL))
-			g.Expect(parsed.Auth.AuthURL).To(Equal(keystoneEndpointURL(tc.cp)))
+			g.Expect(parsed.Auth.AuthURL).To(Equal(keystoneEndpointURL("http", tc.cp)))
 		})
 	}
 }
@@ -3177,7 +3177,7 @@ func TestReconcileKORC_SteadyStateDoesNotOverwriteMintedCloudsYaml(t *testing.T)
 
 	s := korcTestScheme(t)
 	cp := korcControlPlane()
-	minted := []byte(buildAppCredCloudsYAML(cp, "ac-id-steady", "minted-secret-value", nil))
+	minted := []byte(buildAppCredCloudsYAML("http", cp, "ac-id-steady", "minted-secret-value", nil))
 	// Fully steady-state app-cred Secret: owner ref + value + minted clouds.yaml, so
 	// ensureAppCredentialSecret and the seed are both no-ops and only a regression
 	// that re-writes clouds.yaml would bump the ResourceVersion.

@@ -195,7 +195,7 @@ func TestKeystoneApplicationCredentialProvision_WritesTheMintDocument(t *testing
 			g.Expect(cloud.Auth.ProjectName).To(Equal(kpTestName))
 			g.Expect(cloud.Auth.UserDomainName).To(Equal(adminDomainName(cp)))
 			g.Expect(cloud.Auth.ProjectDomainName).To(Equal(adminDomainName(cp)))
-			g.Expect(cloud.Auth.AuthURL).To(Equal(korcAuthURL(cp, nil)),
+			g.Expect(cloud.Auth.AuthURL).To(Equal(korcAuthURL("http", cp, nil)),
 				"K-ORC reads the mint document on the management cluster")
 			g.Expect(secret.Data).NotTo(HaveKey(korcCACertKey), "a co-located Keystone has no bundle")
 		})

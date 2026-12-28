@@ -1417,9 +1417,9 @@ func TestReconcileBarbican_ProjectsTheRegistration(t *testing.T) {
 	g.Expect(ks.Spec.Catalog.Adopt).To(BeFalse(), "a colliding catalog row must fail loud, never be adopted")
 	g.Expect(ks.Spec.Catalog.Endpoints).To(HaveLen(2))
 	g.Expect(ks.Spec.Catalog.Endpoints[0].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypeInternal))
-	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal(barbicanEndpointURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal(barbicanEndpointURL("http", cp)))
 	g.Expect(ks.Spec.Catalog.Endpoints[1].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypePublic))
-	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(barbicanCatalogURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(barbicanCatalogURL("http", cp)))
 
 	g.Expect(ks.Spec.Account).NotTo(BeNil())
 	g.Expect(ks.Spec.Account.UserName).To(Equal("barbican"))
@@ -1680,7 +1680,7 @@ func TestReconcileBarbican_InvalidRejectionSurfacesDistinctReason(t *testing.T) 
 func TestBarbicanEndpointURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := barbicanControlPlane()
-	g.Expect(barbicanEndpointURL(cp)).To(Equal("http://cp-barbican.default.svc:9311"))
+	g.Expect(barbicanEndpointURL("http", cp)).To(Equal("http://cp-barbican.default.svc:9311"))
 }
 
 // --- the secret store ---

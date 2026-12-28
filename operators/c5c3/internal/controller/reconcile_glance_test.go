@@ -1711,9 +1711,9 @@ func TestReconcileGlance_ProjectsTheRegistration(t *testing.T) {
 	g.Expect(ks.Spec.Catalog.Adopt).To(BeFalse(), "a colliding catalog row must fail loud, never be adopted")
 	g.Expect(ks.Spec.Catalog.Endpoints).To(HaveLen(2))
 	g.Expect(ks.Spec.Catalog.Endpoints[0].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypeInternal))
-	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal(glanceEndpointURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal(glanceEndpointURL("http", cp)))
 	g.Expect(ks.Spec.Catalog.Endpoints[1].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypePublic))
-	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(glanceCatalogURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(glanceCatalogURL("http", cp)))
 
 	g.Expect(ks.Spec.Account).NotTo(BeNil())
 	g.Expect(ks.Spec.Account.UserName).To(Equal("glance"))
@@ -1913,7 +1913,7 @@ func TestReconcileGlance_NilBlockProjectsNoRegistration(t *testing.T) {
 func TestGlanceEndpointURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := glanceControlPlane()
-	g.Expect(glanceEndpointURL(cp)).To(Equal("http://cp-glance.default.svc:9292"))
+	g.Expect(glanceEndpointURL("http", cp)).To(Equal("http://cp-glance.default.svc:9292"))
 }
 
 // --- GlanceBackend projection and prune (Commit B) ---

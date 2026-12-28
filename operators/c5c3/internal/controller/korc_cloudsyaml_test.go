@@ -60,7 +60,7 @@ func TestBuildAppCredCloudsYAML_ManagedGolden(t *testing.T) {
 	g := NewWithT(t)
 	cp := korcControlPlane()
 
-	g.Expect(buildAppCredCloudsYAML(cp, "ac-id", "ac-secret", nil)).To(Equal(managedAppCredCloudsYAMLGolden),
+	g.Expect(buildAppCredCloudsYAML("http", cp, "ac-id", "ac-secret", nil)).To(Equal(managedAppCredCloudsYAMLGolden),
 		"managed-mode app-credential clouds.yaml must stay byte-identical")
 }
 
@@ -84,7 +84,7 @@ func TestBuildCloudsYAML_ManagedIgnoresExternalBlock(t *testing.T) {
 		EndpointType: c5c3v1alpha1.ExternalEndpointTypeAdmin,
 	}
 
-	g.Expect(buildAppCredCloudsYAML(cp, "ac-id", "ac-secret", nil)).To(Equal(managedAppCredCloudsYAMLGolden))
+	g.Expect(buildAppCredCloudsYAML("http", cp, "ac-id", "ac-secret", nil)).To(Equal(managedAppCredCloudsYAMLGolden))
 	g.Expect(buildPasswordCloudsYAML(cp, testAdminPassword)).To(Equal(managedPasswordCloudsYAMLGolden))
 }
 
@@ -133,7 +133,7 @@ func TestBuildAppCredCloudsYAML_External(t *testing.T) {
 			cp.Spec.Region = tc.region
 			cp.Spec.Services.Keystone.External.EndpointType = tc.endpointType
 
-			got := buildAppCredCloudsYAML(cp, "ac-id", "ac-secret", nil)
+			got := buildAppCredCloudsYAML("http", cp, "ac-id", "ac-secret", nil)
 
 			g.Expect(got).To(ContainSubstring(`auth_url: "https://keystone.example.com/v3"`),
 				"External mode must dial the external authURL, never the Service DNS")
@@ -204,7 +204,7 @@ var cloudsYAMLBuilders = []struct {
 	{
 		name: "app-credential",
 		build: func(cp *c5c3v1alpha1.ControlPlane) string {
-			return buildAppCredCloudsYAML(cp, "ac-id", "ac-secret", nil)
+			return buildAppCredCloudsYAML("http", cp, "ac-id", "ac-secret", nil)
 		},
 	},
 	{
@@ -313,7 +313,7 @@ func TestKORCAuthURL_PlacedKeystoneIsReachedPublicly(t *testing.T) {
 		cp := placed()
 		cp.Spec.Services.Keystone.PublicEndpoint = "https://keystone.127-0-0-1.nip.io:8443/v3"
 
-		g.Expect(korcAuthURL(cp, nil)).To(Equal("https://keystone.127-0-0-1.nip.io:8443/v3"))
+		g.Expect(korcAuthURL("http", cp, nil)).To(Equal("https://keystone.127-0-0-1.nip.io:8443/v3"))
 	})
 
 	t.Run("gateway alone", func(t *testing.T) {
@@ -324,7 +324,7 @@ func TestKORCAuthURL_PlacedKeystoneIsReachedPublicly(t *testing.T) {
 			Hostname:  "keystone.example.com",
 		}
 
-		g.Expect(korcAuthURL(cp, nil)).To(Equal("https://keystone.example.com/v3"),
+		g.Expect(korcAuthURL("http", cp, nil)).To(Equal("https://keystone.example.com/v3"),
 			"a placed Keystone without a publicEndpoint is reached over its gateway hostname")
 	})
 
@@ -333,7 +333,7 @@ func TestKORCAuthURL_PlacedKeystoneIsReachedPublicly(t *testing.T) {
 		cp := korcControlPlane()
 		cp.Spec.Services.Keystone.PublicEndpoint = "https://keystone.example.com/v3"
 
-		g.Expect(korcAuthURL(cp, nil)).To(Equal("http://cp-keystone.default.svc:5000/v3"),
+		g.Expect(korcAuthURL("http", cp, nil)).To(Equal("http://cp-keystone.default.svc:5000/v3"),
 			"a co-located K-ORC must never dial the externally routable endpoint")
 	})
 
@@ -341,7 +341,7 @@ func TestKORCAuthURL_PlacedKeystoneIsReachedPublicly(t *testing.T) {
 		g := NewWithT(t)
 		cp := korcExternalControlPlane()
 
-		g.Expect(korcAuthURL(cp, nil)).To(Equal("https://keystone.example.com/v3"))
+		g.Expect(korcAuthURL("http", cp, nil)).To(Equal("https://keystone.example.com/v3"))
 	})
 }
 
@@ -448,7 +448,7 @@ func TestBuildUserCloudsYAML(t *testing.T) {
 func TestBuildApplicationCredentialCloudsYAML(t *testing.T) {
 	t.Run("a nil ref renders the admin document byte for byte", func(t *testing.T) {
 		g := NewWithT(t)
-		g.Expect(buildAppCredCloudsYAML(korcControlPlane(), "ac-id", "ac-secret", nil)).
+		g.Expect(buildAppCredCloudsYAML("http", korcControlPlane(), "ac-id", "ac-secret", nil)).
 			To(Equal(managedAppCredCloudsYAMLGolden))
 	})
 
@@ -477,7 +477,7 @@ func TestBuildApplicationCredentialCloudsYAML(t *testing.T) {
 			g := NewWithT(t)
 			cp := tc.cp()
 
-			rendered := buildAppCredCloudsYAML(cp, "ac-id", "ac-secret", tc.ref)
+			rendered := buildAppCredCloudsYAML("http", cp, "ac-id", "ac-secret", tc.ref)
 
 			clouds := parseCloudsYAML(g, rendered)
 			g.Expect(clouds[korcCloudName(cp)].Auth.AuthURL).To(Equal(tc.want))
@@ -511,7 +511,7 @@ func TestKORCEndpointType_AdoptedKeystone(t *testing.T) {
 	cp.Spec.Services.Keystone.Adoption.EndpointType = c5c3v1alpha1.ExternalEndpointTypePublic
 	g.Expect(korcEndpointType(cp)).To(Equal("public"),
 		"an adopted catalog may publish no internal identity endpoint, so Managed mode follows the adoption")
-	g.Expect(korcAuthURL(cp, nil)).To(Equal("http://cp-keystone.default.svc:5000/v3"),
+	g.Expect(korcAuthURL("http", cp, nil)).To(Equal("http://cp-keystone.default.svc:5000/v3"),
 		"the auth URL is the in-cluster Keystone after the switch")
 
 	cp.Spec.Services.Keystone.Adoption.EndpointType = ""
@@ -535,7 +535,7 @@ func TestKORCResolvers_WebhookBypassFallbacks(t *testing.T) {
 		}
 
 		g.Expect(korcEndpointType(cp)).To(Equal("public"))
-		g.Expect(korcAuthURL(cp, nil)).To(BeEmpty(),
+		g.Expect(korcAuthURL("http", cp, nil)).To(BeEmpty(),
 			"an External CR with no external block has no auth_url to render")
 	})
 
@@ -545,7 +545,7 @@ func TestKORCResolvers_WebhookBypassFallbacks(t *testing.T) {
 		cp.Spec.Services.Keystone = nil
 
 		g.Expect(korcEndpointType(cp)).To(Equal("internal"))
-		g.Expect(korcAuthURL(cp, nil)).To(Equal("http://cp-keystone.default.svc:5000/v3"))
+		g.Expect(korcAuthURL("http", cp, nil)).To(Equal("http://cp-keystone.default.svc:5000/v3"))
 	})
 
 	t.Run("empty region defaults to RegionOne", func(t *testing.T) {
@@ -563,7 +563,7 @@ func TestKORCResolvers_WebhookBypassFallbacks(t *testing.T) {
 
 		g.Expect(korcCloudName(cp)).To(Equal("admin"))
 		g.Expect(buildPasswordCloudsYAML(cp, testAdminPassword)).To(ContainSubstring("\n  \"admin\":\n"))
-		g.Expect(buildAppCredCloudsYAML(cp, "ac-id", "ac-secret", nil)).To(ContainSubstring("\n  \"admin\":\n"))
+		g.Expect(buildAppCredCloudsYAML("http", cp, "ac-id", "ac-secret", nil)).To(ContainSubstring("\n  \"admin\":\n"))
 	})
 
 	t.Run("empty identities default to the stock Keystone bootstrap ones", func(t *testing.T) {

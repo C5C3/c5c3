@@ -52,11 +52,11 @@ const defaultRegion = "RegionOne"
 // It returns "" for an External-mode CR with no external block; admission forbids
 // that shape, and rendering an empty auth_url fails loud at K-ORC rather than
 // silently pointing somewhere else.
-func korcAuthURL(cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSpec) string {
+func korcAuthURL(scheme string, cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSpec) string {
 	if cp.IsExternalKeystone() {
 		return externalKeystoneAuthURL(cp)
 	}
-	return keystoneEndpointFor(cp, ref)
+	return keystoneEndpointFor(scheme, cp, ref)
 }
 
 // korcEndpointType resolves the clouds.yaml endpoint_type both builders render.
@@ -158,7 +158,7 @@ func korcCloudName(cp *c5c3v1alpha1.ControlPlane) string {
 // order on a target cluster gets the auth_url korcAuthURL resolves for that
 // cluster, which is the published endpoint off Keystone's own cluster.
 func buildAppCredCloudsYAML(
-	cp *c5c3v1alpha1.ControlPlane, acID, secret string, ref *commonv1.TargetClusterRefSpec,
+	scheme string, cp *c5c3v1alpha1.ControlPlane, acID, secret string, ref *commonv1.TargetClusterRefSpec,
 ) string {
 	return fmt.Sprintf(`clouds:
   %q:
@@ -170,7 +170,7 @@ func buildAppCredCloudsYAML(
     region_name: %q
     endpoint_type: %s
     identity_api_version: 3
-`, korcCloudName(cp), korcAuthURL(cp, ref), acID, secret, korcRegion(cp), korcEndpointType(cp))
+`, korcCloudName(cp), korcAuthURL(scheme, cp, ref), acID, secret, korcRegion(cp), korcEndpointType(cp))
 }
 
 // buildPasswordCloudsYAML assembles the password-based clouds.yaml the admin
@@ -196,8 +196,8 @@ func buildAppCredCloudsYAML(
 // It is read by K-ORC, which runs on the management cluster, so the document is
 // built for a consumer there (a nil ref).
 func buildPasswordCloudsYAML(cp *c5c3v1alpha1.ControlPlane, password string) string {
-	return buildServiceAccountCloudsYAML(cp, adminUserName(cp), adminProjectName(cp), adminDomainName(cp),
-		password, nil)
+	return buildServiceAccountCloudsYAML(apiSchemesOf(cp).services, cp, adminUserName(cp), adminProjectName(cp),
+		adminDomainName(cp), password, nil)
 }
 
 // buildServiceAccountCloudsYAML assembles a ready-to-use password-based
@@ -223,7 +223,7 @@ func buildPasswordCloudsYAML(cp *c5c3v1alpha1.ControlPlane, password string) str
 // a service does not share Keystone's cluster, so a private CA can never be the
 // answer for an endpoint reached from over there.
 func buildServiceAccountCloudsYAML(
-	cp *c5c3v1alpha1.ControlPlane, userName, projectName, domainName, password string,
+	scheme string, cp *c5c3v1alpha1.ControlPlane, userName, projectName, domainName, password string,
 	ref *commonv1.TargetClusterRefSpec,
 ) string {
 	return fmt.Sprintf(`clouds:
@@ -238,7 +238,7 @@ func buildServiceAccountCloudsYAML(
     region_name: %q
     endpoint_type: %s
     identity_api_version: 3
-`, korcCloudName(cp), korcAuthURL(cp, ref), userName, password,
+`, korcCloudName(cp), korcAuthURL(scheme, cp, ref), userName, password,
 		projectName, domainName, domainName,
 		korcRegion(cp), korcEndpointType(cp))
 }
@@ -263,6 +263,6 @@ func buildUserCloudsYAML(
     region_name: %q
     endpoint_type: %s
     identity_api_version: 3
-`, korcCloudName(cp), korcAuthURL(cp, ref), userName, password, domainName,
+`, korcCloudName(cp), korcAuthURL(apiSchemesOf(cp).orders, cp, ref), userName, password, domainName,
 		korcRegion(cp), korcEndpointType(cp))
 }

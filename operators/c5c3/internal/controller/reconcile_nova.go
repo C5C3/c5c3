@@ -153,15 +153,15 @@ func novaMessagingCASecretName(cp *c5c3v1alpha1.ControlPlane) string {
 // against the one Keystone runs on, the rule keystoneEndpointFor holds for every
 // service.
 func novaKeystoneEndpoint(cp *c5c3v1alpha1.ControlPlane) string {
-	return keystoneEndpointFor(cp, cp.NovaTargetClusterRef())
+	return keystoneEndpointFor(apiSchemesOf(cp).services, cp, cp.NovaTargetClusterRef())
 }
 
 // novaEndpointURL renders the in-cluster URL of the projected Nova API Service
 // by naming convention, the cross-service endpoint contract the catalog
 // registers against. It carries no path: the catalog rows append the "/v2.1" the
 // compute API is served under (see novaCatalogURL).
-func novaEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
-	return managedServiceURL(novaName(cp), cp.NovaNamespace(), novaAPIPort, "")
+func novaEndpointURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	return managedServiceURL(scheme, novaName(cp), cp.NovaNamespace(), novaAPIPort, "")
 }
 
 // novaComputeConfigSecretName returns the name of the Secret the nova operator
@@ -558,6 +558,12 @@ func (r *ControlPlaneReconciler) reconcileNova(ctx context.Context, cp *c5c3v1al
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	nv.Spec.TargetClusterRef = cp.Spec.Services.Nova.TargetClusterRef.DeepCopy()
 	nv.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+	var live novav1alpha1.Nova
+	listenerTLS, err := r.projectedListenerTLS(ctx, cp, client.ObjectKeyFromObject(nv), &live, &live.Status.TLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	nv.Spec.TLS = listenerTLS
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the
 	// per-service block, per-service winning key by key). Assigned

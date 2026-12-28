@@ -1393,11 +1393,11 @@ func TestKeystoneEndpointURL_FollowsTheServiceNamespace(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	cp := keystoneControlPlane()
-	g.Expect(keystoneEndpointURL(cp)).To(Equal("http://cp-keystone.default.svc:5000/v3"),
+	g.Expect(keystoneEndpointURL("http", cp)).To(Equal("http://cp-keystone.default.svc:5000/v3"),
 		"an unassigned Keystone resolves in the ControlPlane's namespace, as before")
 
 	cp.Spec.Services.Keystone.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{Name: "identity"}
-	g.Expect(keystoneEndpointURL(cp)).To(Equal("http://cp-keystone.identity.svc:5000/v3"))
+	g.Expect(keystoneEndpointURL("http", cp)).To(Equal("http://cp-keystone.identity.svc:5000/v3"))
 }
 
 // TestReconcileKeystone_NoSizingProjectsTodaysChild pins the no-roll guarantee:

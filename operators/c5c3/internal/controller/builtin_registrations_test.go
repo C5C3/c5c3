@@ -83,7 +83,7 @@ func TestBuiltinRegistration_RolesParameter(t *testing.T) {
 	g.Expect(ks.Spec.Catalog.Endpoints[0].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypeInternal))
 	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal("http://cp-cinder.default.svc:8776/v3"))
 	g.Expect(ks.Spec.Catalog.Endpoints[1].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypePublic))
-	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(cinderCatalogURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(cinderCatalogURL("http", cp)))
 }
 
 // TestBuiltinRegistration_PlacedCinder covers the placed block-storage service:
@@ -128,7 +128,7 @@ func TestBuiltinRegistration_PlacedNova(t *testing.T) {
 	g.Expect(ks.Spec.Catalog.Endpoints[0].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypeInternal))
 	g.Expect(ks.Spec.Catalog.Endpoints[0].URL).To(Equal("http://cp-nova.default.svc:8774/v2.1"))
 	g.Expect(ks.Spec.Catalog.Endpoints[1].Interface).To(Equal(c5c3v1alpha1.ExternalEndpointTypePublic))
-	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(novaCatalogURL(cp)))
+	g.Expect(ks.Spec.Catalog.Endpoints[1].URL).To(Equal(novaCatalogURL("http", cp)))
 	g.Expect(ks.Spec.Account.UserName).To(Equal("nova"))
 	g.Expect(ks.Spec.Account.Project.Name).To(Equal("service-nova"))
 	g.Expect(ks.Spec.Account.Project.Create).To(BeTrue())

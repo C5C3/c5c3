@@ -299,6 +299,12 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	// own CEL transition rule), so re-projecting it can never trip that freeze.
 	keystone.Spec.TargetClusterRef = cp.Spec.Services.Keystone.TargetClusterRef.DeepCopy()
 	keystone.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+	var live keystonev1alpha1.Keystone
+	listenerTLS, err := r.projectedListenerTLS(ctx, cp, client.ObjectKeyFromObject(keystone), &live, &live.Status.TLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	keystone.Spec.TLS = listenerTLS
 
 	// Project the federation proxy (mod_auth_openidc sidecar) image and its
 	// resources (spec.sizing.keystone.federationProxy) so attaching an OIDC
@@ -363,6 +369,9 @@ func (r *ControlPlaneReconciler) reconcileKeystone(ctx context.Context, cp *c5c3
 	// clearing any previously-projected gateway.
 	keystone.Spec.Gateway = cp.Spec.Services.Keystone.Gateway.DeepCopy()
 	keystone.Spec.Bootstrap.PublicEndpoint = keystonePublicEndpoint(cp.Spec.Services.Keystone)
+	// The keystone-operator writes the internal and the admin identity row with this URL.
+	// It has the form of keystoneCatalogURL, because K-ORC may own a row with the same one.
+	keystone.Spec.Bootstrap.InternalEndpoint = keystoneEndpointURL(apiSchemesOf(cp).catalog, cp)
 
 	// Project the resolved spec.sizing.keystone onto the API Deployment, the
 	// uWSGI, autoscaling and podDisruptionBudget blocks, and the Job pods. What stays unprojected is

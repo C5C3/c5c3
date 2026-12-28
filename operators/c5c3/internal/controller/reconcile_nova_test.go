@@ -198,10 +198,10 @@ func TestNovaEndpointURL(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	cp := novaControlPlane()
-	g.Expect(novaEndpointURL(cp)).To(Equal("http://cp-nova.default.svc:8774"))
+	g.Expect(novaEndpointURL("http", cp)).To(Equal("http://cp-nova.default.svc:8774"))
 
 	cp.Spec.Services.Nova.Namespace = &c5c3v1alpha1.ServiceNamespaceSpec{Name: "compute"}
-	g.Expect(novaEndpointURL(cp)).To(Equal("http://cp-nova.compute.svc:8774"),
+	g.Expect(novaEndpointURL("http", cp)).To(Equal("http://cp-nova.compute.svc:8774"),
 		"a placed service is reached in the namespace it was assigned")
 }
 
@@ -243,7 +243,7 @@ func TestNovaCatalogURL(t *testing.T) {
 			cp.Spec.Services.Nova.PublicEndpoint = tc.publicEndpoint
 			cp.Spec.Services.Nova.Gateway = tc.gateway
 
-			got := novaCatalogURL(cp)
+			got := novaCatalogURL("http", cp)
 
 			g.Expect(got).To(Equal(tc.want))
 			g.Expect(strings.Count(got, "/v2.1")).To(Equal(1), "the version prefix is appended exactly once")
@@ -263,7 +263,7 @@ func TestNovaCatalogURL_MetadataGatewayIsNoCatalogRow(t *testing.T) {
 		Gateway: &commonv1.GatewaySpec{Hostname: "nova-console.example.com"},
 	}
 
-	g.Expect(novaCatalogURL(cp)).To(Equal("http://cp-nova.default.svc:8774/v2.1"),
+	g.Expect(novaCatalogURL("http", cp)).To(Equal("http://cp-nova.default.svc:8774/v2.1"),
 		"only the API gateway decides the catalog row")
 }
 

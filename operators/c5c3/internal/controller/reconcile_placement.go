@@ -88,14 +88,14 @@ func placementDeletionAllowed(cp *c5c3v1alpha1.ControlPlane) bool {
 // which is the cluster Placement is placed on against the one Keystone runs on,
 // the rule keystoneEndpointFor holds for every service.
 func placementKeystoneEndpoint(cp *c5c3v1alpha1.ControlPlane) string {
-	return keystoneEndpointFor(cp, cp.PlacementTargetClusterRef())
+	return keystoneEndpointFor(apiSchemesOf(cp).services, cp, cp.PlacementTargetClusterRef())
 }
 
 // placementEndpointURL renders the in-cluster URL of the projected Placement API
 // Service by naming convention (the Placement API listens on 8778), the
 // cross-service endpoint contract the catalog registers against.
-func placementEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
-	return managedServiceURL(placementName(cp), cp.PlacementNamespace(), 8778, "")
+func placementEndpointURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	return managedServiceURL(scheme, placementName(cp), cp.PlacementNamespace(), 8778, "")
 }
 
 // reconcilePlacement projects spec.services.placement into an owned Placement CR
@@ -240,6 +240,12 @@ func (r *ControlPlaneReconciler) reconcilePlacement(ctx context.Context, cp *c5c
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	pl.Spec.TargetClusterRef = cp.Spec.Services.Placement.TargetClusterRef.DeepCopy()
 	pl.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+	var live placementv1alpha1.Placement
+	listenerTLS, err := r.projectedListenerTLS(ctx, cp, client.ObjectKeyFromObject(pl), &live, &live.Status.TLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	pl.Spec.TLS = listenerTLS
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the
 	// per-service block, per-service winning key by key). Assigned

@@ -125,14 +125,14 @@ func neutronDeletionAllowed(cp *c5c3v1alpha1.ControlPlane) bool {
 // the cluster Neutron is placed on against the one Keystone runs on, the rule
 // keystoneEndpointFor holds for every service.
 func neutronKeystoneEndpoint(cp *c5c3v1alpha1.ControlPlane) string {
-	return keystoneEndpointFor(cp, cp.NeutronTargetClusterRef())
+	return keystoneEndpointFor(apiSchemesOf(cp).services, cp, cp.NeutronTargetClusterRef())
 }
 
 // neutronEndpointURL renders the in-cluster URL of the projected Neutron API
 // Service by naming convention (the Neutron API listens on 9696), the
 // cross-service endpoint contract the catalog registers against.
-func neutronEndpointURL(cp *c5c3v1alpha1.ControlPlane) string {
-	return managedServiceURL(neutronName(cp), cp.NeutronNamespace(), 9696, "")
+func neutronEndpointURL(scheme string, cp *c5c3v1alpha1.ControlPlane) string {
+	return managedServiceURL(scheme, neutronName(cp), cp.NeutronNamespace(), 9696, "")
 }
 
 // reconcileNeutron projects spec.services.neutron into an owned Neutron CR and
@@ -322,6 +322,12 @@ func (r *ControlPlaneReconciler) reconcileNeutron(ctx context.Context, cp *c5c3v
 	// yields nil and leaves the child unplaced (see the Keystone projection).
 	nn.Spec.TargetClusterRef = cp.Spec.Services.Neutron.TargetClusterRef.DeepCopy()
 	nn.Spec.TrustBundleSecretRef = trustBundleSecretRef(cp)
+	var live neutronv1alpha1.Neutron
+	listenerTLS, err := r.projectedListenerTLS(ctx, cp, client.ObjectKeyFromObject(nn), &live, &live.Status.TLS)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	nn.Spec.TLS = listenerTLS
 
 	// Project the merged extraConfig (globalExtraConfig unioned with the
 	// per-service block, per-service winning key by key). Assigned
