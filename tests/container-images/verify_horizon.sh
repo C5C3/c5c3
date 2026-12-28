@@ -6,7 +6,7 @@
 # Verify horizon container image meets requirements
 # Usage: bash tests/container-images/verify_horizon.sh [image_name]
 # Default image: c5c3/horizon:25.7.0
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -103,6 +103,7 @@ test_uwsgi_runnable() {
   assert_uwsgi_imports openstack_dashboard
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 }
 
 # --- Test 7: the rendered pymemcache OPTIONS bound Django's cache ---

@@ -39,6 +39,13 @@
 # 368 MiB under the host's fs.nr_open, under a lower soft limit, and under a
 # hard limit below 65536, where setrlimit fails and uWSGI serves with the
 # runtime's limit.
+#
+# A resource with spec.tls serves its API with --https, and with
+# --https-accept-clear-text beside it while spec.tls.clearText says Accept
+# (UWSGITLSParams). uwsgiconfig.py builds the HTTPS router only with OpenSSL,
+# and the second option comes from
+# nix/lib/patches/uwsgi-2.0.31-https-accept-clear-text.patch: an image built
+# without either exits at start with "unrecognized option".
 
 # assert_uwsgi_imports <module>
 # Assert that `uwsgi --pyrun` imports <module>. Needs $IMAGE and the caller's
@@ -364,4 +371,186 @@ assert_uwsgi_max_fd() {
   uwsgi_max_fd_case "$max_fd" "soft below (nofile=1024:524288)" 1024:524288 "$max_fd" ""
   uwsgi_max_fd_case "$max_fd" "hard below (nofile=1024:4096)" 1024:4096 1024 \
     "setrlimit(): Operation not permitted"
+}
+
+# assert_uwsgi_tls
+# Assert that uwsgi serves HTTPS with --https, and both protocols on one port
+# with --https-accept-clear-text, that a request in flight at SIGTERM still
+# answers 200 in both, and that the image holds one OpenSSL. The certificate is
+# made with the openssl of the host; the client in the container trusts it
+# alone and checks the host name. Needs $IMAGE and the caller's PASS/FAIL
+# counters.
+assert_uwsgi_tls() {
+  local dir app client script output openssl_count
+  dir=$(mktemp -d)
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+    -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+    -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>/dev/null
+  app=$(
+    cat <<'EOF'
+import time
+
+
+def application(environ, start_response):
+    if environ["PATH_INFO"] == "/slow":
+        time.sleep(2)
+    body = environ["wsgi.url_scheme"].encode()
+    start_response("200 OK", [("Content-Length", str(len(body)))])
+    return [body]
+EOF
+  )
+  client=$(
+    cat <<'EOF'
+import http.client
+import os
+import signal
+import socket
+import ssl
+import sys
+import threading
+import time
+
+TLS_ONLY, BOTH = 5000, 5001
+
+
+def context(low=None, high=None):
+    ctx = ssl.create_default_context(cafile="/tmp/tls.crt")
+    if low is not None:
+        # The client offers the old versions only at security level 0.
+        ctx.set_ciphers("ALL:@SECLEVEL=0")
+        ctx.minimum_version = low
+        ctx.maximum_version = high
+    return ctx
+
+
+def get(port, ctx=None, path="/"):
+    """Return "<status> <scheme the application saw>", or the error."""
+    try:
+        if ctx is None:
+            conn = http.client.HTTPConnection("localhost", port, timeout=15)
+        else:
+            conn = http.client.HTTPSConnection("localhost", port, timeout=15,
+                                               context=ctx)
+        conn.request("GET", path)
+        reply = conn.getresponse()
+        result = "%d %s" % (reply.status, reply.read().decode())
+        conn.close()
+        return result
+    except ssl.SSLError as exc:
+        # An alert is the answer of the server. Without one the client itself
+        # refused, which would say nothing about the server.
+        return "alert" if "ALERT" in (exc.reason or "") else "error %r" % exc
+    except (OSError, http.client.HTTPException) as exc:
+        return "no response" if isinstance(
+            exc, (http.client.RemoteDisconnected, ConnectionResetError)
+        ) else "error %r" % exc
+
+
+def garbage(port):
+    """Send the first byte of a handshake record, then no handshake."""
+    with socket.create_connection(("localhost", port), timeout=15) as sock:
+        sock.sendall(b"\x16" + b"x" * 64)
+        try:
+            while True:
+                data = sock.recv(1024)
+                if not data:
+                    return "closed"
+                if data.startswith(b"HTTP"):
+                    return "HTTP response"
+        except ConnectionResetError:
+            return "closed"
+
+
+def wait_ready(log, port):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            with open(log, errors="replace") as lines:
+                if "WSGI app 0 (mountpoint='') ready" in lines.read():
+                    socket.create_connection(("localhost", port), 1).close()
+                    return
+        except OSError:
+            pass
+        time.sleep(0.2)
+    sys.exit("uwsgi did not start: %s" % log)
+
+
+tls_only, both = int(sys.argv[1]), int(sys.argv[2])
+wait_ready("/tmp/tls-only.log", TLS_ONLY)
+wait_ready("/tmp/both.log", BOTH)
+verified = context()
+V = ssl.TLSVersion
+print("https=%s" % get(TLS_ONLY, verified))
+print("tls12=%s" % get(TLS_ONLY, context(V.TLSv1_2, V.TLSv1_2)))
+print("tls13=%s" % get(TLS_ONLY, context(V.TLSv1_3, V.TLSv1_3)))
+print("tls11=%s" % get(TLS_ONLY, context(V.TLSv1, V.TLSv1_1)))
+print("clear=%s" % get(TLS_ONLY))
+print("both_https=%s" % get(BOTH, verified))
+print("both_clear=%s" % get(BOTH))
+print("garbage=%s" % garbage(BOTH))
+print("after_garbage=%s, %s" % (get(BOTH, verified), get(BOTH)))
+
+results = {}
+threads = []
+for name, port, ctx in (("slow_https", TLS_ONLY, verified),
+                        ("slow_both_https", BOTH, verified),
+                        ("slow_both_clear", BOTH, None)):
+    threads.append(threading.Thread(
+        target=lambda n=name, p=port, c=ctx: results.update(
+            {n: get(p, c, "/slow")})))
+    threads[-1].start()
+time.sleep(1)
+for master in (tls_only, both):
+    os.kill(master, signal.SIGTERM)
+for thread in threads:
+    thread.join()
+for name, result in sorted(results.items()):
+    print("%s=%s" % (name, result))
+EOF
+  )
+  script=$(
+    cat <<'EOF'
+printf '%s\n' "$UWSGI_TLS_APP" > /tmp/app.py
+printf '%s\n' "$UWSGI_TLS_CLIENT" > /tmp/client.py
+printf '%s\n' "$UWSGI_TLS_CRT" > /tmp/tls.crt
+printf '%s\n' "$UWSGI_TLS_KEY" > /tmp/tls.key
+serve() {
+  uwsgi "$@" --http-keepalive --log-master --wsgi-file /tmp/app.py \
+    --max-fd 65536 --master --lazy-apps --need-app \
+    --hook-master-start "unix_signal:15 gracefully_kill_them_all" \
+    --shutdown-sockets --threaded-logger --processes 1 --threads 4
+}
+serve --https :5000,/tmp/tls.crt,/tmp/tls.key > /tmp/tls-only.log 2>&1 &
+tls_only=$!
+serve --https :5001,/tmp/tls.crt,/tmp/tls.key --https-accept-clear-text > /tmp/both.log 2>&1 &
+both=$!
+/var/lib/openstack/bin/python /tmp/client.py "$tls_only" "$both" || tail -n 20 /tmp/tls-only.log /tmp/both.log
+EOF
+  )
+  # A docker run that fails leaves the results empty, and the assertions
+  # below fail on that.
+  output=$(docker run --rm -e UWSGI_TLS_APP="$app" -e UWSGI_TLS_CLIENT="$client" \
+    -e UWSGI_TLS_CRT="$(cat "$dir/tls.crt")" -e UWSGI_TLS_KEY="$(cat "$dir/tls.key")" \
+    "$IMAGE" sh -c "$script" 2>&1) || true
+  rm -r "$dir"
+  uwsgi_tls_result() { sed -n "s/^$1=//p" <<<"$output"; }
+  if ! grep -q '^slow_https=' <<<"$output"; then tail -n 40 <<<"$output" | sed 's/^/    /'; fi
+  assert_eq "--https answers a verified HTTPS request" "200 https" "$(uwsgi_tls_result https)"
+  assert_eq "--https speaks TLS 1.2" "200 https" "$(uwsgi_tls_result tls12)"
+  assert_eq "--https speaks TLS 1.3" "200 https" "$(uwsgi_tls_result tls13)"
+  assert_eq "--https refuses TLS 1.0 and 1.1" "alert" "$(uwsgi_tls_result tls11)"
+  assert_eq "--https gives a clear-text request no HTTP response" "no response" "$(uwsgi_tls_result clear)"
+  assert_eq "--https-accept-clear-text answers HTTPS, and the application sees https" \
+    "200 https" "$(uwsgi_tls_result both_https)"
+  assert_eq "--https-accept-clear-text answers HTTP, and the application sees http" \
+    "200 http" "$(uwsgi_tls_result both_clear)"
+  assert_eq "a connection that sends the byte 22 and then garbage is closed" "closed" "$(uwsgi_tls_result garbage)"
+  assert_eq "the server keeps answering after it" "200 https, 200 http" "$(uwsgi_tls_result after_garbage)"
+  assert_eq "an HTTPS request in flight at SIGTERM answers 200" "200 https" "$(uwsgi_tls_result slow_https)"
+  assert_eq "an HTTPS request in flight at SIGTERM answers 200 beside clear text" \
+    "200 https" "$(uwsgi_tls_result slow_both_https)"
+  assert_eq "a clear-text request in flight at SIGTERM answers 200" "200 http" "$(uwsgi_tls_result slow_both_clear)"
+
+  openssl_count=$(docker run --rm "$IMAGE" sh -c 'ls -d /nix/store/*/lib/libssl.so.3 | wc -l' 2>&1) || true
+  assert_eq "the image holds one OpenSSL" "1" "$openssl_count"
 }

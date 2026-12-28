@@ -6,7 +6,7 @@
 # Verify keystone container image meets requirements
 # Usage: bash tests/container-images/verify_keystone.sh [image_name]
 # Default image: c5c3/keystone:29.0.0
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -77,6 +77,7 @@ test_runtime_libraries_present() {
   assert_uwsgi_imports keystone
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 }
 
 # --- Test 5: the implied-role patch is applied ---

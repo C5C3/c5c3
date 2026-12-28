@@ -172,15 +172,25 @@ let
     # atexit log drain also swaps the log buffer and reads the pipe beside
     # the --threaded-logger thread, so the last lines of a container log came
     # out as heap memory; the second patch drains under the thread's lock.
+    # uwsgiconfig.py builds the HTTPS router only where the compiler finds
+    # openssl/ssl.h, and leaves it out without a word otherwise; ssl=true
+    # turns a missing header into a build error. It is the OpenSSL that Python
+    # links, so the closure keeps one copy. An HTTPS socket serves TLS
+    # alone, so the third patch adds --https-accept-clear-text, with which one
+    # port answers both protocols while a ControlPlane moves its clients to
+    # HTTPS (#2074).
     # A uWSGI bump that moves the patched lines, or already carries a fix,
     # fails here with "Hunk #1 FAILED" or "Reversed (or previously applied)
     # patch detected".
     uwsgi = {
       buildSystem.setuptools = [ ];
+      buildInputs = [ pkgs.openssl ];
       attrs = {
+        UWSGI_PROFILE_OVERRIDE = "ssl=true";
         patches = [
           ./patches/uwsgi-2.0.31-retry-write-poll-on-eintr.patch
           ./patches/uwsgi-2.0.31-flush-logs-under-threaded-logger-lock.patch
+          ./patches/uwsgi-2.0.31-https-accept-clear-text.patch
         ];
         patchFlags = [
           "-p1"

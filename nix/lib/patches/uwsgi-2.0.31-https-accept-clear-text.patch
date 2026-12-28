@@ -1,0 +1,126 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Let an HTTPS socket take clear text beside TLS
+
+uWSGI 2.0.31 serves one protocol per socket. An `--https` socket closes
+a connection that starts with a clear-text request, and an `--http`
+socket never completes a TLS handshake. A ControlPlane that moves its
+APIs to HTTPS keeps every port and every Service, so while its clients
+move, one port has to answer both protocols
+(`spec.tls.clearText: Accept`).
+
+The patch adds the option `--https-accept-clear-text`. With it, the HTTP
+router waits for the first byte of a connection on an HTTPS socket and
+peeks at it. 22 is the content type of a TLS handshake record, and no
+HTTP request starts with it: the router then sets the TLS session up as
+it does without the option. Any other byte hands the connection to the
+hook that serves an `--http` socket. A connection without a byte ends at
+the router's headers timeout, as on an `--http` socket.
+`hr_https_add_vars` tests the TLS session where it tested the mode of the
+socket, so an application sees `HTTPS=on` and the scheme `https` for a
+TLS request alone. Without the option the router runs the code of the
+release.
+
+Measured with uWSGI 2.0.31 built from the sdist with this patch: 2,000
+connections that alternated between the protocols carried 10,000
+requests without a failure, 128 MiB uploads arrived whole in both
+protocols, and SIGTERM drained the requests in flight of both.
+
+`assert_uwsgi_tls` in tests/lib/uwsgi.sh, which the verify scripts of the
+eight uWSGI API images call, starts a server with and without the option.
+
+nix/lib/python-env.nix applies the patch to the uwsgi source of every
+lock with `patch --fuzz=0`. A uWSGI release that moves these lines fails
+the build there.
+
+Applies to uWSGI 2.0.31 (nix/base-requirements.txt).
+
+Upstream status: not reported; tracked in #2074.
+
+diff --git a/plugins/http/common.h b/plugins/http/common.h
+index c59328d..358e2d6 100644
+--- a/plugins/http/common.h
++++ b/plugins/http/common.h
+@@ -30,6 +30,7 @@ struct uwsgi_http {
+ #ifdef UWSGI_SSL
+         char *https_session_context;
+         int https_export_cert;
++        int https_accept_clear_text;
+ #endif
+ 
+         struct uwsgi_string_list *stud_prefix;
+@@ -165,6 +166,9 @@ ssize_t hr_ssl_write(struct corerouter_peer *);
+ int hr_https_add_vars(struct http_session *, struct corerouter_peer *, struct uwsgi_buffer *);
+ void hr_setup_ssl(struct http_session *, struct uwsgi_gateway_socket *);
+ 
++ssize_t hr_read(struct corerouter_peer *);
++ssize_t hr_tls_or_clear_text(struct corerouter_peer *);
++
+ #endif
+ 
+ #ifdef UWSGI_SPDY
+diff --git a/plugins/http/http.c b/plugins/http/http.c
+index 3a627fb..bad23d1 100644
+--- a/plugins/http/http.c
++++ b/plugins/http/http.c
+@@ -15,6 +15,7 @@ struct uwsgi_option http_options[] = {
+ 	{"https", required_argument, 0, "add an https router/server on the specified address with specified certificate and key", uwsgi_opt_https, &uhttp, 0},
+ 	{"https2", required_argument, 0, "add an https/spdy router/server using keyval options", uwsgi_opt_https2, &uhttp, 0},
+ 	{"https-export-cert", no_argument, 0, "export uwsgi variable HTTPS_CC containing the raw client certificate", uwsgi_opt_true, &uhttp.https_export_cert, 0},
++	{"https-accept-clear-text", no_argument, 0, "serve plain HTTP beside HTTPS on the https sockets, chosen by the first byte of a connection", uwsgi_opt_true, &uhttp.https_accept_clear_text, 0},
+ 	{"https-session-context", required_argument, 0, "set the session id context to the specified value", uwsgi_opt_set_str, &uhttp.https_session_context, 0},
+ 	{"http-to-https", required_argument, 0, "add an http router/server on the specified address and redirect all of the requests to https", uwsgi_opt_http_to_https, &uhttp, 0},
+ #endif
+@@ -1035,6 +1036,12 @@ int http_alloc_session(struct uwsgi_corerouter *ucr, struct uwsgi_gateway_socket
+ 	switch(ugs->mode) {
+ #ifdef UWSGI_SSL
+ 		case UWSGI_HTTP_SSL:
++			if (uhttp.https_accept_clear_text) {
++				if (uwsgi_cr_set_hooks(cs->main_peer, hr_tls_or_clear_text, NULL))
++					return -1;
++				cs->close = hr_session_close;
++				break;
++			}
+ 			hr_setup_ssl(hr, ugs);
+ 			break;
+ #endif
+diff --git a/plugins/http/https.c b/plugins/http/https.c
+index a8ff4da..32ed18c 100644
+--- a/plugins/http/https.c
++++ b/plugins/http/https.c
+@@ -176,7 +176,7 @@ void uwsgi_opt_http_to_https(char *opt, char *value, void *cr) {
+ 
+ int hr_https_add_vars(struct http_session *hr, struct corerouter_peer *peer, struct uwsgi_buffer *out) {
+ // HTTPS (adapted from nginx)
+-        if (hr->session.ugs->mode == UWSGI_HTTP_SSL) {
++        if (hr->ssl) {
+                 if (uwsgi_buffer_append_keyval(out, "HTTPS", 5, "on", 2)) return -1;
+ #ifdef SSL_CTRL_SET_TLSEXT_HOSTNAME
+ 			const char *servername = SSL_get_servername(hr->ssl, TLSEXT_NAMETYPE_host_name);
+@@ -441,6 +441,25 @@ ssize_t hr_ssl_shutdown(struct corerouter_peer *peer) {
+         return -1;
+ }
+ 
++// The first byte of a TLS connection is 22, the content type of a handshake
++// record. No HTTP request starts with it.
++ssize_t hr_tls_or_clear_text(struct corerouter_peer *main_peer) {
++	unsigned char first;
++	ssize_t len = recv(main_peer->fd, &first, 1, MSG_PEEK);
++	if (len < 0) {
++		cr_try_again;
++		uwsgi_cr_error(main_peer, "hr_tls_or_clear_text()");
++		return -1;
++	}
++	if (len == 0) return 0;
++	if (first == 22) {
++		hr_setup_ssl((struct http_session *) main_peer->session, main_peer->session->ugs);
++		return hr_ssl_read(main_peer);
++	}
++	if (uwsgi_cr_set_hooks(main_peer, hr_read, NULL)) return -1;
++	return hr_read(main_peer);
++}
++
+ void hr_setup_ssl(struct http_session *hr, struct uwsgi_gateway_socket *ugs) {
+  	hr->ssl = SSL_new(ugs->ctx);
+         SSL_set_fd(hr->ssl, hr->session.main_peer->fd);

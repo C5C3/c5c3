@@ -6,7 +6,7 @@
 # Verify barbican container image meets requirements
 # Usage: bash tests/container-images/verify_barbican.sh [image_name]
 # Default image: c5c3/barbican:22.0.0
-# Requires: Docker daemon running, curl, jq
+# Requires: Docker daemon running, curl, jq, openssl
 
 set -euo pipefail
 
@@ -166,6 +166,7 @@ test_uwsgi_runnable() {
   assert_uwsgi_imports barbican
   assert_uwsgi_graceful_shutdown
   assert_uwsgi_max_fd
+  assert_uwsgi_tls
 }
 
 # --- Test 9: a clean-up batch that lost to a concurrent write is retried ---
