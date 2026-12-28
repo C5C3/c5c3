@@ -5,7 +5,7 @@
 # Chainsaw E2E test for a release upgrade whose expand phase fails for good.
 # Verifies:
 #   (1) Fresh deployment at 2026.1 reaches Ready and sets installedRelease
-#   (2) A sequential upgrade to 2026.2 whose expand Job is OOM-killed on every
+#   (2) A sequential upgrade to 2026.2 whose expand Job exits 1 on every
 #       attempt ends with the Job Failed/BackoffLimitExceeded, and the CR
 #       reports DatabaseReady=False/ExpandFailed with the Job's error while
 #       upgradePhase stays Expanding between installedRelease 2026.1 and
@@ -76,7 +76,7 @@ spec:
           done
           echo "=== Events ==="
           kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true
-  # ── Step 3: Patch the tag and a 16Mi Job memory limit ─────────────────
+  # ── Step 3: Patch the tag and an invalid [database] option ────────────
   - try:
     - patch:
         file: 01-patch-expand-failure.yaml
@@ -96,8 +96,9 @@ spec:
             (conditions[?type == 'DatabaseReady']):
             - status: "False"
               reason: ExpandFailed
-    # Five attempts with the Job controller's backoff between them take
-    # about three minutes, inside the 8m assert timeout.
+    # The Job controller waits 10, 20, 40 and 80 s between the five attempts,
+    # and each attempt exits within seconds, so the wait takes about three
+    # minutes, inside the 8m assert timeout.
     - assert:
         resource:
           apiVersion: batch/v1
@@ -122,8 +123,8 @@ spec:
               echo "ERROR: DatabaseReady does not name the failed expand Job"
               exit 1 ;;
           esac
-          # For diagnosis only: how each attempt ended (OOMKilled, or a
-          # StartError when the container's init already hit the limit).
+          # For diagnosis only: how each attempt ended. "Error exit 1" is
+          # keystone-manage refusing the option.
           echo "=== Expand Job pods ==="
           kubectl get pods -n $NAMESPACE -l job-name=keystone-db-expand-failure-db-expand \
             -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.containerStatuses[0].state.terminated.reason}{" exit "}{.status.containerStatuses[0].state.terminated.exitCode}{"\n"}{end}' || true
@@ -139,6 +140,7 @@ spec:
           for pod in $(kubectl get pods -n $NAMESPACE -l job-name=keystone-db-expand-failure-db-expand -o name 2>/dev/null); do
             echo "--- $pod ---"
             kubectl describe -n $NAMESPACE "$pod" 2>&1 | tail -30 || true
+            kubectl logs -n $NAMESPACE "$pod" --tail=20 2>&1 || true
           done
           echo "=== Events ==="
           kubectl get events -n $NAMESPACE --sort-by='.lastTimestamp' 2>&1 | tail -30 || true

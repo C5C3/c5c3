@@ -3,11 +3,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Patch that starts a sequential upgrade from 2026.1 to 2026.2 whose expand
-# Job cannot succeed. The Job runs the real 2026.2 image, and a memory limit
-# of 16Mi, given alone, is its request as well, so the kernel OOM-kills the
-# container on every one of its five attempts and the Job fails with
-# BackoffLimitExceeded. An unpullable image would only wedge the pod in
-# ImagePullBackOff, which never exhausts the backoffLimit (see upgrade-abort).
+# Job cannot succeed. The Job runs the real 2026.2 image. [database]
+# max_pool_size is an integer option, so keystone-manage refuses the value
+# "invalid" before it connects to the database and exits 1. All five attempts
+# end that way, and the Job fails with BackoffLimitExceeded. The webhook
+# admits the patch because it checks the names in spec.extraConfig against
+# the option catalog of the release, not the values.
+#
+# Three other ways to break the Job do not end it in a predictable time: an
+# unpullable image wedges the pod in ImagePullBackOff (see upgrade-abort), an
+# unreachable database is retried forever because the operator renders
+# [database] max_retries -1, and a container that the kernel has to OOM-kill
+# can stay alive for minutes just below its memory limit.
 apiVersion: keystone.openstack.c5c3.io/v1alpha1
 kind: Keystone
 metadata:
@@ -16,7 +23,6 @@ metadata:
 spec:
   image:
     tag: "2026.2"
-  jobs:
-    resources:
-      limits:
-        memory: 16Mi
+  extraConfig:
+    database:
+      max_pool_size: "invalid"
