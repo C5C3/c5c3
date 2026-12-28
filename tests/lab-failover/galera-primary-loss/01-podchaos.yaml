@@ -4,7 +4,8 @@
 
 # PodChaos of galera-primary-loss: two of the three members of MariaDB
 # openstack-db, which step 3 renders in for @POD_A@ and @POD_B@, are down
-# for 180 s.
+# for 360 s. GaleraReady=False can take 235 s from the start of the fault, so
+# the fault has to last longer than that.
 apiVersion: chaos-mesh.org/v1alpha1
 kind: PodChaos
 metadata:
@@ -13,7 +14,7 @@ metadata:
 spec:
   action: pod-failure
   mode: all
-  duration: "180s"
+  duration: "360s"
   selector:
     pods:
       openstack-ha:
