@@ -113,11 +113,11 @@ func TestInternalBarbicanURLIgnoresTheGateway(t *testing.T) {
 	barbican := testBarbican()
 	want := "http://test-barbican.openstack.svc.cluster.local:9311"
 
-	g.Expect(internalBarbicanURL(barbican)).To(Equal(want))
+	g.Expect(internalBarbicanURL(barbican, "http")).To(Equal(want))
 
 	barbican.Spec.Gateway = barbicanGatewaySpec()
-	g.Expect(internalBarbicanURL(barbican)).To(Equal(want))
-	g.Expect(barbicanPublicEndpoint(barbican)).To(Equal("https://barbican.127-0-0-1.nip.io"),
+	g.Expect(internalBarbicanURL(barbican, "http")).To(Equal(want))
+	g.Expect(barbicanPublicEndpoint(barbican, "http")).To(Equal("https://barbican.127-0-0-1.nip.io"),
 		"the advertised endpoint does follow the gateway")
 }
 

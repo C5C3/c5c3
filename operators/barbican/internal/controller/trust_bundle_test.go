@@ -18,6 +18,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	"github.com/c5c3/cobaltcore/internal/common/database"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
 	commontls "github.com/c5c3/cobaltcore/internal/common/tls"
@@ -55,7 +56,7 @@ func runTrustBundleSteps(t *testing.T, r *BarbicanReconciler, barbican *barbican
 	t.Helper()
 	out := &pipelineOutputs{configSecretName: deploymentConfigSecretName}
 	for _, step := range r.pipelineSteps(r.Client, barbican, out) {
-		if slices.Contains([]string{"Secrets", "SecretStores", "Deployment"}, step.Name) {
+		if slices.Contains([]string{"Secrets", "ListenerTLS", "SecretStores", "Deployment"}, step.Name) {
 			if _, err := step.Fn(t.Context()); err != nil {
 				t.Fatalf("running step %s: %v", step.Name, err)
 			}
@@ -69,7 +70,7 @@ func barbicanPodTemplates(barbican *barbicanv1alpha1.Barbican, trust *commontls.
 	jobs := barbicanJobSetParams(barbican, dbConfigSecretName)
 	return map[string]testutil.PodTemplate{
 		"api": {
-			PodTemplateSpec: buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "dsn", "authtoken", trust).Spec.Template,
+			PodTemplateSpec: buildBarbicanDeployment(barbican, validProjection(), deploymentConfigSecretName, "dsn", "authtoken", trust, nil).Spec.Template,
 			Rolls:           true,
 		},
 		"db-sync":  {PodTemplateSpec: database.SyncJob(jobs).Spec.Template},
@@ -236,7 +237,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	barbican.Status.Endpoint = probeEndpoint
 	r := newBarbicanTestReconciler(barbican)
 
-	res, err := r.reconcileHealthCheck(t.Context(), barbican)
+	res, err := r.reconcileHealthCheck(t.Context(), barbican, listenertls.Rendering{})
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueSecretPolling))
@@ -249,7 +250,7 @@ func TestReconcileHealthCheck_WaitsForTheTrustBundle(t *testing.T) {
 	barbican.Status.Endpoint = ""
 	_, bundle := testutil.TLSServer(t)
 	g.Expect(r.Create(t.Context(), trustBundleSecret(map[string][]byte{"ca.crt": bundle}))).To(Succeed())
-	_, err = r.reconcileHealthCheck(t.Context(), barbican)
+	_, err = r.reconcileHealthCheck(t.Context(), barbican, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	cond = conditions.GetCondition(barbican.Status.Conditions, cond.Type)
 	g.Expect(cond.Reason).To(Equal(conditionReasonEndpointNotReady))

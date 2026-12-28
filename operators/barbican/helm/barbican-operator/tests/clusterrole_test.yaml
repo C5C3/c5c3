@@ -152,7 +152,7 @@ tests:
               - list
               - watch
 
-  - it: should grant read-only on httproutes/status
+  - it: should grant read-only on the status of httproutes and backendtlspolicies
     asserts:
       - contains:
           path: rules
@@ -160,9 +160,48 @@ tests:
             apiGroups:
               - gateway.networking.k8s.io
             resources:
+              - backendtlspolicies/status
               - httproutes/status
             verbs:
               - get
+
+  # The operator writes one BackendTLSPolicy per route when spec.tls refuses clear
+  # text.
+  - it: should grant write access on httproutes and backendtlspolicies
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - gateway.networking.k8s.io
+            resources:
+              - backendtlspolicies
+              - httproutes
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - patch
+              - watch
+
+  # The ConfigMap a Gateway reads the CA of the API from is immutable, so the
+  # operator creates and deletes one and never patches it.
+  - it: should grant create and delete on configmaps without patch
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups:
+              - ""
+            resources:
+              - configmaps
+            verbs:
+              - create
+              - delete
+              - get
+              - list
+              - watch
 
   - it: should grant read-only on priorityclasses for webhook validation
     asserts:

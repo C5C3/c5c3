@@ -35,8 +35,8 @@ const requeueHTTPRouteAccepted = commonreconcile.RequeueDeploymentPolling
 // spec.gateway: the operator must verify API readiness without relying on
 // external DNS, TLS trust for Gateway-terminated certs, or the Gateway data
 // plane being healthy.
-func internalBarbicanURL(barbican *barbicanv1alpha1.Barbican) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", subResourceName(barbican), barbican.Namespace, barbicanAPIPort)
+func internalBarbicanURL(barbican *barbicanv1alpha1.Barbican, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d", scheme, subResourceName(barbican), barbican.Namespace, barbicanAPIPort)
 }
 
 // reconcileHTTPRoute ensures the HTTPRoute that exposes the Barbican API through

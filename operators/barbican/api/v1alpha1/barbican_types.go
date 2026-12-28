@@ -51,6 +51,10 @@ type BarbicanList struct {
 // A VerticalPodAutoscaler beside the HPA would act on the utilization signal
 // the HPA scales on, so the two are rejected together.
 // +kubebuilder:validation:XValidation:rule="!(has(self.autoscaling) && has(self.deployment) && has(self.deployment.verticalAutoscaling))",message="spec.deployment.verticalAutoscaling cannot be set while spec.autoscaling scales the same Deployment"
+// An API that refuses clear text takes both protocols before it goes back to HTTP,
+// so its clients can follow. An operator from before spec.tls, whose apply would drop
+// the block, is held back by the same rule.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.tls) || has(self.tls) || oldSelf.tls.clearText == 'Accept'",message="spec.tls can be removed only while spec.tls.clearText is Accept"
 type BarbicanSpec struct {
 	// OpenStackRelease names the OpenStack release this operator deploys and
 	// drives. It governs install/upgrade release tracking:
@@ -243,6 +247,19 @@ type BarbicanSpec struct {
 	// +optional
 	TrustBundleSecretRef *commonv1.SecretRefSpec `json:"trustBundleSecretRef,omitempty"`
 
+	// TLS makes the Barbican API serve HTTPS with a certificate that the
+	// cert-manager issuer it names signs. The port stays the same. With clearText:
+	// Accept, the Barbican API answers HTTP beside HTTPS. With Refuse, the
+	// default, it answers HTTPS alone, once every pod takes both and the Gateway
+	// that spec.gateway names verifies the certificate. ListenerTLSReady reports
+	// what it waits for.
+	//
+	// The block can be removed only while it says Accept. Without it, the Barbican
+	// API serves HTTP. The ControlPlane operator sets this field on the Barbican
+	// it owns.
+	// +optional
+	TLS *commonv1.ListenerTLSSpec `json:"tls,omitempty"`
+
 	// PolicyOverrides defines custom oslo.policy rules for the service.
 	// When set, the operator renders a policy.yaml and configures
 	// oslo_policy.policy_file automatically.
@@ -434,6 +451,12 @@ type BarbicanStatus struct {
 	// The connection string and every pod that connects follow it.
 	// +optional
 	DatabaseTLS *commonv1.DatabaseTLSStatus `json:"databaseTLS,omitempty"`
+
+	// TLS reports what the running pods serve. It is empty until every pod takes
+	// HTTPS, says Accept while a pod may still take HTTP, and Refuse once all of
+	// them refuse it.
+	// +optional
+	TLS *commonv1.ListenerTLSStatus `json:"tls,omitempty"`
 
 	// Endpoint is the Barbican API endpoint URL clients use.
 	Endpoint string `json:"endpoint,omitempty"`
