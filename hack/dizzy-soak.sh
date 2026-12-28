@@ -80,9 +80,10 @@ SOAK_STOP_TIMEOUT=600
 SOAK_POLL_INTERVAL=5
 
 # The scenario file start ships, set by soak_preflight, and a temporary
-# clouds.yaml, removed on exit.
+# clouds.yaml and CA bundle, removed on exit.
 SOAK_SCENARIO_FILE=""
 SOAK_CLOUDS_TMP=""
+SOAK_CA_TMP=""
 
 # ---------------------------------------------------------------------------
 # soak_usage — Print the subcommands and settings to stderr.
@@ -107,7 +108,7 @@ Settings (environment):
   DIZZY_ARGS                  extra dizzy flags, such as --set resources.servers=10.
   DIZZY_VERSION               dizzy image tag (default the pin of hack/dizzy.sh).
   DIZZY_AUTH_URL              Keystone URL (default
-                              http://<DIZZY_CP_NAME>-keystone.<DIZZY_CP_NAMESPACE>.svc:5000/v3).
+                              https://<DIZZY_CP_NAME>-keystone.<DIZZY_CP_NAMESPACE>.svc:5000/v3).
   DIZZY_CP_NAME               ControlPlane name (default controlplane).
   DIZZY_CP_NAMESPACE          ControlPlane namespace (default openstack).
   EXTERNAL_OVERLAY            overlay root (default deploy/overlays/metal-stack).
@@ -319,21 +320,41 @@ soak_preflight() {
 }
 
 # soak_apply <what> <kubectl create args...> — Apply what `kubectl create
-# ARGS --dry-run=client -o yaml` renders, so a second start replaces it.
+# ARGS --dry-run=client -o yaml` renders, so a second start replaces it. A
+# client-side apply would copy the CA bundle into an annotation, and
+# Kubernetes limits those to 256 KiB.
 soak_apply() {
   local what="$1"
   shift
-  if ! kubectl create "$@" -n "${SOAK_NAMESPACE}" --dry-run=client -o yaml | kubectl apply -f - >/dev/null; then
+  if ! kubectl create "$@" -n "${SOAK_NAMESPACE}" --dry-run=client -o yaml |
+    kubectl apply --server-side --force-conflicts -f - >/dev/null; then
     soak_fail "cannot apply ${what} in ${SOAK_NAMESPACE} (kubectl's error is above)"
+  fi
+}
+
+# soak_write_ca — Write the CA bundle of the ControlPlane, which verifies the
+# internal APIs and holds the public roots too, to SOAK_CA_TMP.
+soak_write_ca() {
+  local encoded secret="${DIZZY_CP_NAME}-trust-bundle"
+  if ! encoded="$(soak_read kubectl get secret "${secret}" -n "${DIZZY_CP_NAMESPACE}" \
+      -o jsonpath='{.data.ca\.crt}')"; then
+    soak_fail "cannot read the Secret ${DIZZY_CP_NAMESPACE}/${secret}" "${encoded}"
+  fi
+  if [[ -z "${encoded}" ]]; then
+    soak_fail "the Secret ${DIZZY_CP_NAMESPACE}/${secret} has an empty ca.crt key"
+  fi
+  SOAK_CA_TMP="$(mktemp "${TMPDIR:-/tmp}/dizzy-soak-ca.XXXXXX")"
+  if ! printf '%s' "${encoded}" | base64 -d >"${SOAK_CA_TMP}"; then
+    soak_fail "the Secret ${DIZZY_CP_NAMESPACE}/${secret} holds no valid base64 ca.crt"
   fi
 }
 
 # soak_write_clouds — Write the clouds.yaml of the soak's user to
 # SOAK_CLOUDS_TMP, mode 600. The password is a single-quoted YAML scalar with
-# a ' doubled.
+# a ' doubled. cacert names the CA bundle where job.yaml mounts it.
 soak_write_clouds() {
   local encoded password escaped
-  local auth_url="${DIZZY_AUTH_URL:-http://${DIZZY_CP_NAME}-keystone.${DIZZY_CP_NAMESPACE}.svc:5000/v3}"
+  local auth_url="${DIZZY_AUTH_URL:-https://${DIZZY_CP_NAME}-keystone.${DIZZY_CP_NAMESPACE}.svc:5000/v3}"
   if ! encoded="$(soak_read kubectl get secret "${SOAK_PASSWORD_SECRET}" -n "${DIZZY_CP_NAMESPACE}" \
       -o jsonpath='{.data.password}')"; then
     soak_fail "cannot read the Secret ${DIZZY_CP_NAMESPACE}/${SOAK_PASSWORD_SECRET}" "${encoded}"
@@ -360,6 +381,7 @@ clouds:
     identity_api_version: 3
     interface: internal
     region_name: RegionOne
+    cacert: /etc/openstack/ca.crt
 EOF
 }
 
@@ -370,7 +392,7 @@ EOF
 soak_start() {
   local out
   soak_preflight
-  trap 'rm -f "${SOAK_CLOUDS_TMP:-}"' EXIT
+  trap 'rm -f "${SOAK_CLOUDS_TMP:-}" "${SOAK_CA_TMP:-}"' EXIT
 
   # A finished soak's Job, and a reader pod a report left behind, which
   # would hold the claim.
@@ -415,8 +437,9 @@ soak_start() {
   fi
 
   soak_write_clouds
+  soak_write_ca
   soak_apply "the Secret dizzy-soak-clouds" secret generic dizzy-soak-clouds \
-    --from-file=clouds.yaml="${SOAK_CLOUDS_TMP}"
+    --from-file=clouds.yaml="${SOAK_CLOUDS_TMP}" --from-file=ca.crt="${SOAK_CA_TMP}"
   soak_apply "the ConfigMap dizzy-soak-runner" configmap dizzy-soak-runner \
     --from-file=dizzy-soak-runner.sh="${SOAK_SCRIPT_DIR}/dizzy-soak-runner.sh"
   soak_apply "the ConfigMap dizzy-soak-scenario" configmap dizzy-soak-scenario \

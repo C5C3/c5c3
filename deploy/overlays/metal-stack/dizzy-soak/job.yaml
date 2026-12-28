@@ -109,6 +109,8 @@ spec:
             items:
               - key: clouds.yaml
                 path: clouds.yaml
+              - key: ca.crt
+                path: ca.crt
         - name: reports
           persistentVolumeClaim:
             claimName: dizzy-soak-reports

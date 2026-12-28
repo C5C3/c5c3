@@ -27,7 +27,8 @@ spec:
 ---
 # Serves 169.254.169.254 to the servers of every chassis node. It proxies to
 # the in-cluster Nova metadata API with the shared secret the ControlPlane
-# generates, and trusts the CA bundle the ControlPlane keeps in its namespace.
+# generates, and verifies its certificate with the CA bundle the ControlPlane
+# keeps in its namespace.
 apiVersion: neutron.openstack.c5c3.io/v1alpha1
 kind: NeutronMetadataAgent
 metadata:
@@ -43,7 +44,7 @@ spec:
   novaMetadata:
     host: controlplane-nova-metadata.openstack.svc
     port: 8775
-    protocol: http
+    protocol: https
     sharedSecretRef:
       name: controlplane-nova-metadata-secret
   trustBundleSecretRef:

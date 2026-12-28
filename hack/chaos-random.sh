@@ -931,12 +931,13 @@ SH
       containers: [{
         name: "stuck", image: $image, imagePullPolicy: "IfNotPresent",
         command: ["/bin/bash", "-c", $script],
-        env: [{name: "OS_CLOUD", value: "admin"}, {name: "HOME", value: "/tmp"}],
+        env: [{name: "OS_CLOUD", value: "admin"}, {name: "OS_CACERT", value: "/etc/openstack/cacert"}, {name: "HOME", value: "/tmp"}],
         resources: {requests: {cpu: "50m", memory: "128Mi"}, limits: {memory: "512Mi"}},
         securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: ["ALL"]}},
         volumeMounts: [{name: "clouds", mountPath: "/etc/openstack", readOnly: true}, {name: "tmp", mountPath: "/tmp"}]
       }],
-      volumes: [{name: "clouds", secret: {secretName: "k-orc-clouds-yaml", items: [{key: "clouds.yaml", path: "clouds.yaml"}]}},
+      volumes: [{name: "clouds", secret: {secretName: "k-orc-clouds-yaml", items: [
+                  {key: "clouds.yaml", path: "clouds.yaml"}, {key: "cacert", path: "cacert"}]}},
                 {name: "tmp", emptyDir: {}}]
     }}}}'
 }

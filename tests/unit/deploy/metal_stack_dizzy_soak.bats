@@ -255,8 +255,9 @@ names_no_version() {
     "$(job_value "$pod.volumes[] | select(.name == \"runner\") | .configMap.name")"
   assert_eq "scenario is the key scenario.yaml of dizzy-soak-scenario" "dizzy-soak-scenario scenario.yaml" \
     "$(job_value "$pod.volumes[] | select(.name == \"scenario\") | .configMap.name + \" \" + .configMap.items[0].key")"
-  assert_eq "clouds is the key clouds.yaml of dizzy-soak-clouds" "dizzy-soak-clouds clouds.yaml" \
-    "$(job_value "$pod.volumes[] | select(.name == \"clouds\") | .secret.secretName + \" \" + .secret.items[0].key")"
+  assert_eq "clouds is the clouds.yaml and the CA bundle of dizzy-soak-clouds" "dizzy-soak-clouds clouds.yaml ca.crt" \
+    "$(job_value "$pod.volumes[] | select(.name == \"clouds\") | .secret.secretName + \" \" +
+      (.secret.items | map(.key) | join(\" \"))")"
   assert_eq "reports is the claim dizzy-soak-reports" "dizzy-soak-reports" \
     "$(job_value "$pod.volumes[] | select(.name == \"reports\") | .persistentVolumeClaim.claimName")"
 

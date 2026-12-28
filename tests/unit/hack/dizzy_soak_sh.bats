@@ -27,7 +27,8 @@
 #      it is absent, from stdin, stops with the identity's state when K-ORC
 #      does not make it Available, and otherwise applies the clouds.yaml (the
 #      keys of the soak's cloud, a ' doubled, mode 600, removed after a
-#      successful and a failed start), the runner, the scenario and the
+#      successful and a failed start) with the CA bundle of the ControlPlane,
+#      without which it stops, the runner, the scenario and the
 #      settings, creates the Job with the dizzy image of DIZZY_VERSION, and
 #      waits for its pod.
 #   4. status prints none, running, complete or failed and exits 1 only for
@@ -134,6 +135,8 @@ pods_json() {
 #   KUBECTL_PASSWORD_SECRET non-empty: dizzy-soak-user-password exists
 #   KUBECTL_PASSWORD       the password that Secret holds (default the one
 #                          start created, else s3cr3t)
+#   KUBECTL_CA             the CA bundle of the ControlPlane (default ca-pem),
+#                          or missing: its Secret is NotFound
 #   KUBECTL_WAIT_RC        non-empty: the wait for the identity times out
 #   KUBECTL_CREATE_FAIL    the name whose `create --dry-run` fails
 #   KUBECTL_POD_PHASE      the phase of the soak's pod (default Running; in
@@ -153,7 +156,7 @@ kubectl_rules() {
     job_body available=True kind report
   # Without KUBECTL_PASSWORD: Bash 3.2 sets a local without a value to "".
   local KUBECTL_VERSION_RC KUBECTL_NO_NAMESPACE KUBECTL_CP KUBECTL_NO_KORC_SECRET KUBECTL_FIXTURES KUBECTL_JOB \
-    KUBECTL_STOP_RESULT KUBECTL_PASSWORD_SECRET KUBECTL_WAIT_RC KUBECTL_CREATE_FAIL KUBECTL_POD_PHASE \
+    KUBECTL_STOP_RESULT KUBECTL_PASSWORD_SECRET KUBECTL_CA=ca-pem KUBECTL_WAIT_RC KUBECTL_CREATE_FAIL KUBECTL_POD_PHASE \
     KUBECTL_PODS_RC KUBECTL_RUNS="20261012T081500Z 20261013T081500Z" KUBECTL_CP_RC KUBECTL_CP_NO_VERDICT \
     KUBECTL_STDERR_NOISE
   for assignment in "$@"; do
@@ -199,7 +202,7 @@ job='${KUBECTL_JOB:-none}' stop_result='${KUBECTL_STOP_RESULT:-complete}' pod_ph
       printf "%s\n" "$stdin" >"$CAPTURE_DIR/reader-pod.json"
     fi
 '
-  rule 'apply -f -' --exec 'cat >>"$CAPTURE_DIR/applied.yaml"'
+  rule 'apply --server-side --force-conflicts -f -' --exec 'cat >>"$CAPTURE_DIR/applied.yaml"'
   rule 'create *--dry-run=client -o yaml' --exec 'cap="$CAPTURE_DIR"
     if [ "$1 $2" = "create secret" ]; then name="$4"; else name="$3"; fi
     for arg in "$@"; do
@@ -228,6 +231,11 @@ job='${KUBECTL_JOB:-none}' stop_result='${KUBECTL_STOP_RESULT:-complete}' pod_ph
     if [ -f "$STUB_DIR/state/password" ]; then cat "$STUB_DIR/state/password"
     else printf s3cr3t; fi | base64 | tr -d "\n"
 '
+  fi
+  rule 'get secret *-trust-bundle -n openstack -o jsonpath=*' \
+    --out-raw "$(printf '%s' "$KUBECTL_CA" | base64 | tr -d '\n')"
+  if [ "$KUBECTL_CA" = missing ]; then
+    refuse 'get secret controlplane-trust-bundle *' 'Error from server (NotFound): secrets "controlplane-trust-bundle" not found'
   fi
   rule 'get -f *' --out 'NAME                                     READY   STATUS
 user.openstack.k-orc.cloud/dizzy-soak     False   Waiting for Project/dizzy-soak to be ready'
@@ -521,7 +529,8 @@ preflight_fails() {
     "create secret generic dizzy-soak-user-password|apply -k|wait -f|create secret generic dizzy-soak-clouds|create configmap dizzy-soak-runner|create configmap dizzy-soak-scenario|create configmap dizzy-soak-config|create -f -" \
     "$(grep -oE '^kubectl (create secret generic [a-z-]+|create configmap [a-z-]+|apply -k|wait -f|create -f -)' "$STUB_DIR/calls.log" |
       sed 's/^kubectl //' | paste -sd '|' -)"
-  assert_eq "each object goes through kubectl apply" "4" "$(grep -c '^kubectl apply -f -$' "$STUB_DIR/calls.log")"
+  assert_eq "each object goes through a server-side apply, which copies nothing into an annotation" "4" \
+    "$(grep -c '^kubectl apply --server-side --force-conflicts -f -$' "$STUB_DIR/calls.log")"
 
   # The clouds.yaml.
   local clouds
@@ -530,7 +539,7 @@ preflight_fails() {
     'clouds:' \
     '  dizzy-soak:' \
     '    auth:' \
-    '      auth_url: http://controlplane-keystone.openstack.svc:5000/v3' \
+    '      auth_url: https://controlplane-keystone.openstack.svc:5000/v3' \
     '      username: dizzy-soak' \
     "      password: '${password}'" \
     '      project_name: dizzy-soak' \
@@ -538,7 +547,9 @@ preflight_fails() {
     '      project_domain_name: Default' \
     '    identity_api_version: 3' \
     '    interface: internal' \
-    '    region_name: RegionOne')" "$clouds"
+    '    region_name: RegionOne' \
+    '    cacert: /etc/openstack/ca.crt')" "$clouds"
+  assert_eq "beside the CA bundle of the ControlPlane" "ca-pem" "$(cat "$tmp/capture/dizzy-soak-clouds.ca.crt")"
   assert_eq "the file has mode 600 when kubectl reads it" "-rw-------" "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml.mode")"
   assert_eq "and is gone after start" "false" \
     "$([[ -e "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml.path")" ]] && echo true || echo false)"
@@ -599,7 +610,8 @@ preflight_fails() {
   new_case "$tmp"
   run run_soak "$tmp" start -- DIZZY_CP_NAME=cp2 DIZZY_CP_NAMESPACE=openstack
   assert_contains "DIZZY_CP_NAME names the Keystone Service" "$(cat "$tmp/capture/dizzy-soak-clouds.clouds.yaml")" \
-    "      auth_url: http://cp2-keystone.openstack.svc:5000/v3"
+    "      auth_url: https://cp2-keystone.openstack.svc:5000/v3"
+  assert_contains "and the Secret with the CA bundle" "$(stub_calls)" "kubectl get secret cp2-trust-bundle -n openstack"
 
   new_case "$tmp"
   run run_soak "$tmp" start -- KUBECTL_JOB=complete
@@ -626,6 +638,19 @@ preflight_fails() {
   assert_contains "and kubectl's line" "$(cat "$tmp/stdout")" "timed out waiting for the condition on users/dizzy-soak"
   assert_contains "then the identity's state" "$(cat "$tmp/stdout")" "user.openstack.k-orc.cloud/dizzy-soak     False"
   assert_contains "from kubectl get -f" "$(stub_calls)" "kubectl get -f $OVERLAY/dizzy-soak/identity.yaml"
+  assert_not_contains "no Job is created" "$(stub_calls)" "create -f -"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_CA=missing
+  assert_eq "without the Secret of the CA bundle start exits 1" "1" "$status"
+  assert_contains "with its message" "$(errors "$tmp")" "ERROR: cannot read the Secret openstack/controlplane-trust-bundle"
+  assert_eq "and leaves no temporary file" "" "$(ls "$tmp/tmpdir")"
+  assert_not_contains "no Job is created" "$(stub_calls)" "create -f -"
+
+  new_case "$tmp"
+  run run_soak "$tmp" start -- KUBECTL_CA=
+  assert_eq "with an empty CA bundle start exits 1" "1" "$status"
+  assert_eq "with its message" "ERROR: the Secret openstack/controlplane-trust-bundle has an empty ca.crt key" "$(errors "$tmp")"
   assert_not_contains "no Job is created" "$(stub_calls)" "create -f -"
 
   new_case "$tmp"

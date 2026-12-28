@@ -16,7 +16,8 @@
 #      the overlay, document by document, once both are parsed (yq). The
 #      tutorial and the full-ControlPlane suite therefore run one Deployment.
 #   5. Every secretKeyRef and the compute-config volume name the quick start's
-#      contract Secret, controlplane-nova-compute-config (yq).
+#      contract Secret, controlplane-nova-compute-config (yq), and
+#      SSL_CERT_FILE and REQUESTS_CA_BUNDLE the CA bundle in its mount.
 #   6. kustomize build of the overlay renders the ConfigMap and the Deployment
 #      in openstack and nothing else (kustomize, yq).
 #   7. Nothing applies the overlay by default: no non-comment line of
@@ -158,6 +159,13 @@ count_fake_compute_objects() {
   local volume_secret
   volume_secret="$(yq -N -r 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(.name == "compute-config") | .secret.secretName' "$OVERLAY_MANIFEST")"
   assert_eq "the compute-config volume mounts $CONTRACT_SECRET" "$CONTRACT_SECRET" "$volume_secret"
+
+  local container='select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "nova-compute")'
+  local mount
+  mount="$(yq -N -r "$container | .volumeMounts[] | select(.name == \"compute-config\") | .mountPath" "$OVERLAY_MANIFEST")"
+  assert_eq "both CA variables name the bundle of the contract" "SSL_CERT_FILE=${mount}/trust-bundle.crt
+REQUESTS_CA_BUNDLE=${mount}/trust-bundle.crt" \
+    "$(yq -N -r "$container | .env[] | select(.name | test(\"_CERT_FILE\$|_CA_BUNDLE\$\")) | .name + \"=\" + .value" "$OVERLAY_MANIFEST")"
 }
 
 # --- Test 6: kustomize build renders the two objects in openstack ---

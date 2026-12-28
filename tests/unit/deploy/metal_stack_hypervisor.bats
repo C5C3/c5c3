@@ -31,9 +31,10 @@
 #   8. The hvo release feeds the auth Secret into the six chart values, sets
 #      the lab values, a fullnameOverride and an onboarding timeout of "0",
 #      which keeps hvo from deleting a Node, and its post-renderer sets
-#      OS_INTERFACE to internal and the pull policy on the manager and nothing
-#      else on the pod: no host alias, no volume, and no gateway hostname or
-#      lab service address anywhere in the render. A second post-renderer
+#      OS_INTERFACE to internal, the CA bundle of the ControlPlane and the pull
+#      policy on the manager and nothing else on the pod: no host alias, and no
+#      gateway hostname or lab service address anywhere in the render. The URL
+#      of Keystone is https. A second post-renderer
 #      patch appends --default-high-availability=false to the manager's
 #      arguments, and the values set no argument list. The ServiceMonitor and
 #      the PrometheusRules are on, the dashboards and the custom-resource
@@ -504,7 +505,7 @@ test_ca_and_compute() {
   assert_eq "the metadata agent runs beside lab-chassis" "lab-chassis" \
     "$(val NeutronMetadataAgent lab-metadata-agent "$agent.chassisRef.name")"
   assert_eq "the metadata agent proxies to the in-cluster Nova metadata API" \
-    "http://controlplane-nova-metadata.openstack.svc:8775" \
+    "https://controlplane-nova-metadata.openstack.svc:8775" \
     "$(val NeutronMetadataAgent lab-metadata-agent "$agent.novaMetadata.protocol + \"://\" + $agent.novaMetadata.host + \":\" + ($agent.novaMetadata.port | tostring)")"
   assert_eq "the metadata agent signs with the ControlPlane's shared secret" \
     "controlplane-nova-metadata-secret" \
@@ -572,7 +573,7 @@ test_hvo_release() {
     "$(val HelmRelease "$release" '.spec.values.fullnameOverride')"
   assert_eq "no image tag: the chart's appVersion names it" "false" \
     "$(val HelmRelease "$release" '.spec.values.controllerManager.manager.image | has("tag")')"
-  assert_eq "osAuthUrl is the in-cluster Keystone URL" "http://controlplane-keystone.openstack.svc:5000/v3" \
+  assert_eq "osAuthUrl is the in-cluster Keystone URL" "https://controlplane-keystone.openstack.svc:5000/v3" \
     "$(val HelmRelease "$release" "$env.osAuthUrl")"
   assert_eq "the certificates go to hypervisor-system" "hypervisor-system" \
     "$(val HelmRelease "$release" "$env.certificateNamespace")"
@@ -595,18 +596,23 @@ test_hvo_release() {
   assert_eq "the post-renderer patches the Deployment" "Deployment" \
     "$(val HelmRelease "$release" '.spec.postRenderers[0].kustomize.patches[0].target.kind')"
   # Patch 0003 lets OS_INTERFACE pick the catalog's internal endpoints, the
-  # in-cluster Service URLs over plain HTTP, so the pod needs no alias and no
-  # gateway certificate.
-  assert_eq "the post-renderer adds one environment variable to the manager, OS_INTERFACE=internal" "OS_INTERFACE=internal" \
+  # in-cluster Service URLs, so the pod needs no alias and no gateway
+  # certificate. The CA of the ControlPlane signs what they serve.
+  assert_eq "the post-renderer adds the interface and the CA bundle to the manager's environment" \
+    "OS_INTERFACE=internal
+OS_CACERT=/etc/openstack-ca/ca.crt" \
     "$(hvo_patch '.spec.template.spec.containers[] | select(.name == "manager") | .env[] | .name + "=" + .value')"
   assert_eq "the manager pulls its image on every start: the tag moves to each main build" "Always" \
     "$(hvo_patch '.spec.template.spec.containers[] | select(.name == "manager") | .imagePullPolicy')"
   assert_eq "the pod gets no host alias" "false" \
     "$(hvo_patch '.spec.template.spec | has("hostAliases")')"
-  assert_eq "the pod gets no volume" "false" \
-    "$(hvo_patch '.spec.template.spec | has("volumes")')"
-  assert_eq "the manager mounts nothing" "false" \
-    "$(hvo_patch '.spec.template.spec.containers[] | select(.name == "manager") | has("volumeMounts")')"
+  assert_eq "the pod gets one volume, ca.crt of the ControlPlane's trust bundle" \
+    "openstack-ca controlplane-trust-bundle ca.crt=ca.crt" \
+    "$(hvo_patch '.spec.template.spec.volumes[] | .name + " " + .secret.secretName + " " +
+      (.secret.items | map(.key + "=" + .path) | join(","))')"
+  assert_eq "the manager mounts it read-only where OS_CACERT points" "openstack-ca /etc/openstack-ca true" \
+    "$(hvo_patch '.spec.template.spec.containers[] | select(.name == "manager") | .volumeMounts[] |
+      .name + " " + .mountPath + " " + (.readOnly | tostring)')"
   assert_eq "the render names no gateway hostname and no lab service address" "" \
     "$(printf '%s\n' "$RENDERED" | grep -E '127-0-0-1\.nip\.io|10\.248\.')"
 
