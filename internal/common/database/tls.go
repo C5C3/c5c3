@@ -490,10 +490,8 @@ func awaitClientCertificate(ctx context.Context, p TLSFlowParams, name string, t
 // the Certificate kind.
 var errCertificateProbe = errors.New("probing the target cluster for the Certificate kind")
 
-// deleteIssuedCertificate deletes Certificate name if the owner controls it, and
-// with it the Secret cert-manager wrote, which the Certificate owns. A
-// Certificate of that name that somebody else created stays. A cluster that does
-// not serve the kind has none.
+// deleteIssuedCertificate deletes Certificate name if the owner controls it
+// (commontls.DeleteCertificate). A cluster that does not serve the kind has none.
 func deleteIssuedCertificate(ctx context.Context, p TLSFlowParams, name string) error {
 	serves, err := multicluster.ChildrenServeKind(p.Client, p.CertManagerAvailable, CertificateGVK)
 	if err != nil {
@@ -502,26 +500,8 @@ func deleteIssuedCertificate(ctx context.Context, p TLSFlowParams, name string) 
 	if !serves {
 		return nil
 	}
-
 	key := client.ObjectKey{Namespace: p.Owner.GetNamespace(), Name: name}
-	cert := &certmanagerv1.Certificate{}
-	if err := p.Client.Get(ctx, key, cert); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("getting database client Certificate %s: %w", key, err)
-	}
-	owned, err := multicluster.Controls(p.Scheme, p.Owner, cert)
-	if err != nil {
-		return fmt.Errorf("checking the owner of database client Certificate %s: %w", key, err)
-	}
-	if !owned {
-		return nil
-	}
-	if err := client.IgnoreNotFound(p.Client.Delete(ctx, cert)); err != nil {
-		return fmt.Errorf("deleting database client Certificate %s: %w", key, err)
-	}
-	return nil
+	return commontls.DeleteCertificate(ctx, p.Client, p.Scheme, p.Owner, key, "database client Certificate")
 }
 
 func lookupFailed(err error) tlsOutcome {
