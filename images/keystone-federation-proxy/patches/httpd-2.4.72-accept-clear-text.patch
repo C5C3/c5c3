@@ -1,0 +1,95 @@
+SPDX-FileCopyrightText: Copyright 2026 SAP SE or an SAP affiliate company
+SPDX-License-Identifier: Apache-2.0
+
+Let a TLS virtual host take clear text beside TLS
+
+Apache 2.4.72 serves one protocol per port. A virtual host with
+`SSLEngine on` answers a clear-text request with 400, "You're speaking
+plain HTTP to an SSL-enabled server port". The keystone-federation-proxy
+sidecar owns the port of the Keystone Service, and a ControlPlane that
+moves its APIs to HTTPS keeps that port, so while its clients move, it
+has to answer both protocols (`spec.tls.clearText: Accept`).
+
+With the patch, mod_ssl waits for the first byte of a client connection
+when the server was started with `-DACCEPT_CLEAR_TEXT`, and peeks at it.
+22 is the content type of a TLS handshake record, and no HTTP request
+starts with it. On any other byte mod_ssl declines the connection, and
+Apache serves it as it serves a virtual host without `SSLEngine`. The
+wait holds a worker thread for at most the `Timeout` of the server. The
+functions that name the scheme and the default port of a request ask for
+the TLS session of its connection (`modssl_request_is_tls`), so
+`REQUEST_SCHEME` is `http` for a clear-text request. Without the define
+mod_ssl runs the code of the release.
+
+Measured with Apache 2.4.72 built with this patch: 3,000 requests that
+alternated between the protocols succeeded beside 60 connections that
+sent nothing, and a clear-text request got 400 without the define.
+
+tests/container-images/verify_keystone_federation_proxy.sh starts the
+image with and without the define.
+
+images/keystone-federation-proxy/image.nix applies the patch to the
+apacheHttpd_2_4 of the nixpkgs-images revision flake.lock pins, with
+`patch --fuzz=0`. An Apache release that moves these lines fails the
+build there.
+
+Applies to Apache HTTP Server 2.4.72.
+
+Upstream status: not reported; tracked in #2074.
+
+diff --git a/modules/ssl/mod_ssl.c b/modules/ssl/mod_ssl.c
+index 7e0b013..c4bedd2 100644
+--- a/modules/ssl/mod_ssl.c
++++ b/modules/ssl/mod_ssl.c
+@@ -33,7 +33,11 @@
+ 
+ #include "mod_proxy.h" /* for proxy_hook_section_post_config() */
+ 
++#include "apr_portable.h"
++
+ #include <assert.h>
++#include <poll.h>
++#include <sys/socket.h>
+ 
+ static int modssl_running_statically = 0;
+ 
+@@ -656,6 +660,27 @@ static apr_port_t ssl_hook_default_port(const request_rec *r)
+     return modssl_request_is_tls(r, NULL) ? 443 : 0;
+ }
+ 
++/* The first byte of a TLS connection is 22, the content type of a handshake
++ * record. No HTTP request starts with it. A client that sends nothing before
++ * the timeout counts as clear text and runs into the request timeout.
++ */
++static int ssl_starts_handshake(void *csd, apr_interval_time_t timeout)
++{
++    apr_os_sock_t fd;
++    struct pollfd pfd;
++    unsigned char first;
++
++    if (!csd || apr_os_sock_get(&fd, csd) != APR_SUCCESS) {
++        return 1;
++    }
++    pfd.fd = fd;
++    pfd.events = POLLIN;
++    if (poll(&pfd, 1, (int) apr_time_as_msec(timeout)) <= 0) {
++        return 0;
++    }
++    return recv(fd, &first, 1, MSG_PEEK) == 1 && first == 22;
++}
++
+ static int ssl_hook_pre_connection(conn_rec *c, void *csd)
+ {
+     SSLSrvConfigRec *sc;
+@@ -668,6 +693,11 @@ static int ssl_hook_pre_connection(conn_rec *c, void *csd)
+         return DECLINED;
+     }
+ 
++    if (!sslconn && ap_exists_config_define("ACCEPT_CLEAR_TEXT")
++        && !ssl_starts_handshake(csd, c->base_server->timeout)) {
++        return DECLINED;
++    }
++
+     if (sslconn) {
+         sc = mySrvConfig(sslconn->server);
+     }
