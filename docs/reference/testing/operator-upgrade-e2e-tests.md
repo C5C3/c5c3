@@ -282,7 +282,7 @@ MariaDB at `WaitingForServices`, where the first pass ends.
 | 2 | `start-writer` | Stashes the UID of the MariaDB, creates the table `walk.writes` and starts the pod `galera-writer`. It inserts a row every second through the Service `cp-galera-db-primary` and verifies the server against the mounted CA bundle |
 | 3 | `helm-upgrade-operator` | As step 3 of the [suite contract](#suite-contract) |
 | 4 | `walk-to-enforced` | Polls every 5 seconds, for up to 1980 seconds, until the phase is `Enforced`. It fails when the UID changes, when `GaleraReady` is not `True` at a poll, or when the four rollouts do not come in order. The log of the writer then has to hold a row from before the upgrade, one from each rollout and one from after them, no certificate error, and no gap of more than 120 seconds |
-| 5 | `assert-enforced` | Compares `spec.tls` with the issuer of the ControlPlane. Each of the three nodes serves a certificate that verifies against the CA of the ControlPlane alone, belongs to a primary component of three, refuses clear text with error 3159 and carries `encrypt=3` in the `[sst]` section |
+| 5 | `assert-enforced` | Compares `spec.tls` with the issuer of the ControlPlane. Each of the three nodes serves a certificate that verifies against the CA of the ControlPlane alone, belongs to a primary component of three, refuses clear text with error 3159 and carries `encrypt=3` in the `[sst]` section. Each node also reports `@@idle_transaction_timeout` as 60 and has a startup probe with a period of 10 seconds and 30 failures, the minimum its 512Mi volume gets. `spec.galera` of the MariaDB carries `availableWhenDonor: true`, `recovery.enabled: true` and a `clusterHealthyTimeout` of `3m0s` |
 
 ## The CRD window
 

@@ -24,7 +24,11 @@
 #     waits longer than 120 s for a write, and never sees a server certificate
 #     it cannot verify;
 #   - at the end the three nodes form one cluster, serve certificates of the
-#     ControlPlane's CA, refuse clear text and encrypt their state transfers.
+#     ControlPlane's CA, refuse clear text and encrypt their state transfers;
+#   - the upgraded operator has also written the settings the released one leaves
+#     at their defaults: every node closes a connection whose transaction is idle
+#     for 60 seconds and has the startup probe of its volume size, and
+#     spec.galera carries availableWhenDonor and the recovery timeout.
 #
 # The walk rests on three properties that only a cluster shows: cert-manager
 # replaces the certificate in the Secret the mariadb-operator filled, a node with
@@ -233,6 +237,13 @@ spec:
           if [ "${GOT}" != "${WANT}" ]; then echo "FAIL: spec.tls is ${GOT}, want ${WANT}"; exit 1; fi
           echo "OK: spec.tls names the issuer of the ControlPlane, refuses clear text and encrypts state transfers"
 
+          # What keeps the cluster up when it loses a member (applyMariaDBMemberLoss).
+          WANT='{"availableWhenDonor":true,"recovery":{"clusterHealthyTimeout":"3m0s","enabled":true}}'
+          GOT="$(kubectl get mariadb cp-galera-db -n "${NAMESPACE}" -o json | jq -cS '.spec.galera
+            | {availableWhenDonor, recovery: (.recovery | {enabled, clusterHealthyTimeout})}')"
+          if [ "${GOT}" != "${WANT}" ]; then echo "FAIL: spec.galera has ${GOT}, want ${WANT}"; exit 1; fi
+          echo "OK: a donor stays available, and the recovery waits three minutes"
+
           # The ControlPlane's CA alone, so a certificate of the former CA fails.
           CA="$(kubectl get secret cp-galera-db-ca-trust -n "${NAMESPACE}" -o json | jq -r '.data["ca.crt"] | @base64d')"
           for i in 0 1 2; do
@@ -245,7 +256,8 @@ spec:
                 SELECT CONCAT_WS(\" \",
                   (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = \"wsrep_cluster_size\"),
                   (SELECT VARIABLE_VALUE FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = \"wsrep_cluster_status\"),
-                  (SELECT COUNT(*) > 0 FROM walk.writes))"
+                  (SELECT COUNT(*) > 0 FROM walk.writes));
+                SELECT CONCAT(\"idle_transaction_timeout=\", @@global.idle_transaction_timeout)"
               if out="$(mariadb -uroot -hlocalhost --protocol=tcp --skip-ssl -e "SELECT 1" 2>&1)"; then
                 echo "clear text accepted"
               else
@@ -263,6 +275,16 @@ spec:
             if ! grep -qE '^encrypt ?= ?3$' <<<"${OUT}"; then
               echo "FAIL: the state transfer of cp-galera-db-${i} is not encrypted"; exit 1
             fi
+            if ! grep -qx 'idle_transaction_timeout=60' <<<"${OUT}"; then
+              echo "FAIL: cp-galera-db-${i} has $(grep '^idle_transaction_timeout=' <<<"${OUT}" || echo "no idle_transaction_timeout"), want 60"; exit 1
+            fi
+            # The volume has 512Mi, so the threshold is the minimum of 30.
+            PROBE="$(kubectl get pod "cp-galera-db-${i}" -n "${NAMESPACE}" -o json | jq -r '.spec.containers[]
+              | select(.name == "mariadb") | .startupProbe | "\(.periodSeconds) \(.failureThreshold)"')"
+            if [ "${PROBE}" != "10 30" ]; then
+              echo "FAIL: the startup probe of cp-galera-db-${i} has period and threshold '${PROBE}', want '10 30'"; exit 1
+            fi
           done
           echo "OK: three nodes in one cluster, with certificates of the ControlPlane's CA and without clear text"
+          echo "OK: every node ends an idle transaction after 60 s and has 30 startup probes 10 s apart"
     catch: *diagnostics
