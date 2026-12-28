@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1388,4 +1389,16 @@ func TestHorizonValidate_ErrorTracking(t *testing.T) {
 			g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(tc.message)))
 		})
 	}
+}
+
+// OPENSTACK_SSL_NO_VERIFY makes the dashboard accept any certificate of an API.
+func TestHorizonValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	testutil.ExpectRejectedOptions(t, &HorizonWebhook{}, "spec.extraConfig",
+		func(_, key, value string) *Horizon {
+			cr := validHorizon()
+			cr.Spec.ExtraConfig = map[string]apiextensionsv1.JSON{key: {Raw: []byte(strconv.Quote(value))}}
+			return cr
+		},
+		testutil.RejectedOption{Key: SettingSSLNoVerify, Value: "true", Owner: "spec.trustBundleSecretRef"},
+	)
 }

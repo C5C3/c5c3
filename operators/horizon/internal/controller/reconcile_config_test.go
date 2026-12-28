@@ -699,14 +699,15 @@ func TestDefaultSettings_RegistryDriftGuard(t *testing.T) {
 			"horizonv1alpha1.OwnedConfigKeys or the drift-guard exception list", name)
 	}
 
-	// Reverse check: every registered key is rendered by defaultSettings or is
-	// SECRET_KEY — the only extras entry, which enters the render through the
-	// env-var preamble (spec.secretKeyRef), never through defaultSettings.
+	// Reverse check: every registered key is rendered by defaultSettings, but for
+	// SECRET_KEY, which enters the render through the env-var preamble
+	// (spec.secretKeyRef), and OPENSTACK_SSL_NO_VERIFY, which is registered because
+	// it turns off the check of the API certificates.
 	for _, o := range horizonv1alpha1.OwnedConfigKeys {
 		if _, ok := settings[o.Key]; ok {
 			continue
 		}
-		if o.Key == secretKeySettingName {
+		if o.Key == secretKeySettingName || o.Key == horizonv1alpha1.SettingSSLNoVerify {
 			continue
 		}
 		t.Errorf("registry key %s is not rendered by defaultSettings: remove it "+

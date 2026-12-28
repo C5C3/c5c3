@@ -2411,3 +2411,26 @@ func TestNovaValidate_ErrorTracking(t *testing.T) {
 		})
 	}
 }
+
+// These options turn off the verification of a server or take over the listener.
+func TestNovaValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	testutil.ExpectRejectedOptions(t, &NovaWebhook{}, "spec.extraConfig",
+		func(section, key, value string) *Nova {
+			cr := validNova()
+			cr.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+			return cr
+		},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "neutron", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "glance", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "cinder", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "keystone", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "glance", Key: "api_insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "barbican", Key: "verify_ssl", Value: "false", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "DEFAULT", Key: "ssl_only", Value: "false", Owner: "spec.tls"},
+		testutil.RejectedOption{Section: "DEFAULT", Key: "cert", Value: "/tmp/tls.crt", Owner: "spec.tls"},
+		testutil.RejectedOption{Section: "DEFAULT", Key: "key", Value: "/tmp/tls.key", Owner: "spec.tls"},
+	)
+}

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/c5c3/cobaltcore/internal/common/config"
 	"github.com/c5c3/cobaltcore/internal/common/validation"
 	commonwebhook "github.com/c5c3/cobaltcore/internal/common/webhook"
 )
@@ -89,7 +90,7 @@ func (w *NovaComputeWebhook) ValidateCreate(ctx context.Context, obj *NovaComput
 		return nil, err
 	}
 	createErrs = append(createErrs, validateNovaComputeNameLength(obj.Name)...)
-	return warnings, w.validate(obj, createErrs)
+	return warnings, w.validate(obj, nil, createErrs)
 }
 
 // validateNovaComputeNameLength bounds metadata.name by the label value it
@@ -113,6 +114,10 @@ func validateNovaComputeNameLength(name string) field.ErrorList {
 // NovaComputeSpec. The extraConfig catalog check re-runs only when the overlay
 // changed, so a CR whose overlay went stale against a newer catalog is not
 // rejected by an unrelated update such as a selector change.
+//
+// A Rejected extraConfig key the update carries over unchanged is reported as a
+// warning rather than refused, so a pool admitted before the operator started owning
+// that key stays updatable.
 func (w *NovaComputeWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj *NovaCompute) (admission.Warnings, error) {
 	if skip, err := commonwebhook.IsDeletingWithUnchangedSpec(ctx, oldObj, newObj, w,
 		func(obj *NovaCompute) *NovaComputeSpec { return &obj.Spec }); err != nil || skip {
@@ -148,7 +153,10 @@ func (w *NovaComputeWebhook) ValidateUpdate(ctx context.Context, oldObj, newObj 
 		updateErrs = append(updateErrs, catalogErrs...)
 	}
 
-	return warnings, w.validate(newObj, updateErrs)
+	warnings = append(warnings, config.CarriedRejectedKeyWarnings(
+		field.NewPath("spec"), newObj.Spec.ExtraConfig, oldObj.Spec.ExtraConfig, NovaComputeOwnedConfigKeys)...)
+
+	return warnings, w.validate(newObj, oldObj.Spec.ExtraConfig, updateErrs)
 }
 
 // novaComputeCatalogCheck validates the extraConfig option names against the
@@ -183,10 +191,15 @@ func (w *NovaComputeWebhook) novaComputeCatalogCheck(ctx context.Context, obj *N
 
 // validate runs all validation rules against the NovaCompute spec,
 // accumulating every violation so users see the full list in one admission
-// response. extra carries the errors accumulated by the caller (the catalog
-// check, on create the metadata.name bound, on update the immutability checks)
-// so they aggregate into the single Invalid error alongside the rest.
-func (w *NovaComputeWebhook) validate(nc *NovaCompute, extra field.ErrorList) error {
+// response.
+// oldExtraConfig is the stored object's spec.extraConfig on update and nil on
+// create: a Rejected key it already holds with the same value is admitted.
+// extra carries the errors accumulated by the caller (the catalog check, on create
+// the metadata.name bound, on update the immutability checks) so they aggregate into
+// the single Invalid error alongside the rest.
+func (w *NovaComputeWebhook) validate(
+	nc *NovaCompute, oldExtraConfig map[string]map[string]string, extra field.ErrorList,
+) error {
 	specPath := field.NewPath("spec")
 
 	allErrs := validation.TargetClusterRef(specPath.Child("targetClusterRef"), nc.Spec.TargetClusterRef)
@@ -226,7 +239,7 @@ func (w *NovaComputeWebhook) validate(nc *NovaCompute, extra field.ErrorList) er
 		))
 	}
 
-	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, nc.Spec.ExtraConfig, nil, NovaComputeOwnedConfigKeys)...)
+	allErrs = append(allErrs, validation.ExtraConfigShape(specPath, nc.Spec.ExtraConfig, oldExtraConfig, NovaComputeOwnedConfigKeys)...)
 
 	allErrs = append(allErrs, validation.ErrorTracking(specPath.Child("errorTracking"), nc.Spec.ErrorTracking)...)
 

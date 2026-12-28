@@ -1548,3 +1548,19 @@ func TestCinderValidate_ErrorTracking(t *testing.T) {
 		})
 	}
 }
+
+// These options turn off the verification of a server or take over the listener.
+func TestCinderValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	testutil.ExpectRejectedOptions(t, &CinderWebhook{}, "spec.extraConfig",
+		func(section, key, value string) *Cinder {
+			cr := validCinder()
+			cr.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+			return cr
+		},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "nova", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "DEFAULT", Key: "glance_api_insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "barbican", Key: "verify_ssl", Value: "false", Owner: "spec.trustBundleSecretRef"},
+	)
+}

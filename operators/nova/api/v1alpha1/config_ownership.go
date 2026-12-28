@@ -28,8 +28,9 @@ import "github.com/c5c3/cobaltcore/internal/common/config"
 //     connection strings, the credential material, and the switches that select
 //     a security control: rendering one copies a credential into the config
 //     Secret every pod mounts, points a process at a database the operator did
-//     not provision, takes the broker connection off TLS, or moves the console
-//     proxy off the address its Service routes to. All of it is done the moment
+//     not provision, takes the broker connection off TLS, turns off the check of
+//     a server certificate, or moves the console proxy off the address its
+//     Service routes to. All of it is done the moment
 //     the pods load the file, while ExtraConfigHealthy is informational and
 //     excluded from the Ready aggregation.
 //
@@ -60,6 +61,9 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// ships at this path, and a path the pod does not carry leaves the browser
 	// with a blank page and no error from the proxy itself.
 	{Section: "DEFAULT", Key: "web", Rejected: true, OwnedBy: "operator-computed", Impact: "the console proxy serves the noVNC client from this directory; another path either is empty or is not the client the image ships"},
+	{Section: "DEFAULT", Key: "ssl_only", Rejected: true, OwnedBy: "spec.tls", Impact: "the option decides whether the console proxy takes clear text beside TLS, which spec.tls.clearText does for every listener of the CR"},
+	{Section: "DEFAULT", Key: "cert", Rejected: true, OwnedBy: "spec.tls", Impact: "the operator mounts the certificate of the console proxy at this path; another path names no file in the pod"},
+	{Section: "DEFAULT", Key: "key", Rejected: true, OwnedBy: "spec.tls", Impact: "the operator mounts the private key of the console proxy at this path; another path names no file in the pod"},
 	// transport_url is never emitted into the file: it arrives through the
 	// OS_DEFAULT__TRANSPORT_URL env override sourced from the transport-URL
 	// Secret, so a file value is inert at runtime. It is Rejected because
@@ -105,6 +109,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// from the OS_KEYSTONE_AUTHTOKEN__PASSWORD env override, so a file value is
 	// inert at runtime. It is Rejected for the same reason transport_url is.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [service_user] — rendered by keystoneauth.ServiceUserSection. It is what
 	// lets nova present its own token alongside the user's when it calls
@@ -123,6 +128,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// inert at runtime. Rejected for the same reason its keystone_authtoken twin
 	// is.
 	{Section: "service_user", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the service-user password is env-injected via OS_SERVICE_USER__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "service_user", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [placement] — the credentials and the request bound rendered by
 	// keystoneauth.ClientSection plus the two keys that address the service.
@@ -140,6 +146,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// Placement calls legitimately run longer raises the bound.
 	{Section: "placement", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound is what turns a Placement that drops packets into a build that fails closed; without it a build on an established connection waits out the kernel's retransmission ladder, about 15 minutes"},
 	{Section: "placement", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the client password is env-injected via OS_PLACEMENT__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "placement", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Placement certificate, so any server on the way to it can answer in its place"},
 
 	// [neutron] — the client credentials plus the metadata-proxy pair. Nova
 	// creates and binds a port for every instance through this section.
@@ -155,6 +162,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "neutron", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Neutron that stops answering into a failed call after 60 seconds per attempt; without it a port create or bind for a boot on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
 	{Section: "neutron", Key: "service_metadata_proxy", OwnedBy: "operator-computed", Impact: "the switch is what makes the metadata API trust the proxied request headers, so turning it off leaves every instance without metadata"},
 	{Section: "neutron", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the client password is env-injected via OS_NEUTRON__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "neutron", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Neutron certificate, so any server on the way to it can answer in its place"},
 	// metadata_proxy_shared_secret is what the metadata API verifies the proxied
 	// request signature against. It is env-injected, so a file value is inert at
 	// runtime and only copies the secret into the config Secret every pod mounts.
@@ -167,6 +175,9 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "glance", Key: "valid_interfaces", OwnedBy: "spec.endpoints.glance", Impact: "the interface decides which catalog entry nova resolves; the public one commonly names an address the pods cannot reach"},
 	{Section: "glance", Key: "endpoint_override", OwnedBy: "spec.endpoints.glance.override", Impact: "the address is where the instance images are read; another one holds none of the images this deployment boots from"},
 	{Section: "glance", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Glance that stops answering into a failed call after 60 seconds per attempt; without it an image download for a boot on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
+	// api_insecure is the deprecated name of insecure.
+	{Section: "glance", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Glance certificate, so any server on the way to it can answer in its place"},
+	{Section: "glance", Key: "api_insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Glance certificate, so any server on the way to it can answer in its place"},
 
 	// [cinder] — rendered while spec.endpoints.cinder is enabled. The section
 	// addresses the volume service by catalog entry rather than by interface,
@@ -182,6 +193,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	{Section: "cinder", Key: "endpoint_template", OwnedBy: "spec.endpoints.cinder.override", Impact: "the template is where the volume attachments are made; another one addresses a volume service this deployment does not own"},
 	{Section: "cinder", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Cinder that stops answering into a failed call after 60 seconds per attempt; without it a volume attach or detach on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
 	{Section: "cinder", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the client password is env-injected via OS_CINDER__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "cinder", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Cinder certificate, so any server on the way to it can answer in its place"},
 
 	// [key_manager] / [barbican] — rendered while spec.endpoints.barbican is
 	// enabled. It is what lets nova read the key of an encrypted volume.
@@ -195,11 +207,13 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// build applies; against an unpatched image the key is a registered option
 	// nothing reads.
 	{Section: "barbican", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Barbican that stops answering into a failed call after 60 seconds per attempt; without it a volume-encryption key read on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
+	{Section: "barbican", Key: "verify_ssl", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "false turns off the verification of the Barbican certificate, so any server on the way to it can answer in its place"},
 
 	// [keystone] — the session the quota-set and flavor-access APIs look a
 	// project up through. Only the API reads it, with the token of the request
 	// it serves, so the operator renders the request bound alone.
 	{Section: "keystone", Key: "timeout", OwnedBy: "operator-computed", Impact: "the bound turns a Keystone that stops answering into a failed call after 60 seconds per attempt; without it the project lookup of a quota or flavor-access request on an established connection waits out the kernel's retransmission limit, about 15 minutes, and holds the worker that sent it"},
+	{Section: "keystone", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [oslo_messaging_rabbit] — rendered by messaging.RabbitSection.
 	{Section: "oslo_messaging_rabbit", Key: "rabbit_quorum_queue", OwnedBy: "operator-computed", Impact: "the queue type is fixed when the queue is declared, so a mismatch with the broker's existing queues fails the declaration"},
@@ -264,12 +278,11 @@ var OwnedConfigKeys = []config.OwnedKey{
 // service-user password into a ConfigMap. The four [libvirt] tuning entries and
 // the seven CA options are reported, not rejected: each has a typed field
 // (spec.libvirt and spec.endpointCABundleSecretRef), and an override is honored
-// and surfaced through ExtraConfigHealthy. Rejecting the CA options would refuse
-// the next update of every pool that set one before the field existed. For the same
-// reason the three TLS keys of the message bus are reported, but an override of them
-// is dropped: the pool file never holds one, and the contract fragment decides. The
-// live-migration entries are Rejected, because they select whether a migration
-// is encrypted.
+// and surfaced through ExtraConfigHealthy. The three TLS keys of the message bus are
+// reported too, but an override of them is dropped: the pool file never holds one, and
+// the contract fragment decides. The live-migration entries are Rejected, because they
+// select whether a migration is encrypted, and so are the options that turn off the
+// verification of an endpoint.
 //
 // [DEFAULT] compute_driver and [vnc] server_listen are rendered as defaults and
 // are not owned: the e2e suites run the fake driver through spec.extraConfig,
@@ -327,4 +340,15 @@ var NovaComputeOwnedConfigKeys = []config.OwnedKey{
 	{Section: "placement", Key: "password", Rejected: true, OwnedBy: "the compute contract", Impact: "the password is env-injected via OS_PLACEMENT__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered ConfigMap"},
 	{Section: "neutron", Key: "password", Rejected: true, OwnedBy: "the compute contract", Impact: "the password is env-injected via OS_NEUTRON__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered ConfigMap"},
 	{Section: "cinder", Key: "password", Rejected: true, OwnedBy: "the compute contract", Impact: "the password is env-injected via OS_CINDER__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered ConfigMap"},
+	// The options that turn off the verification of an endpoint. api_insecure is the
+	// deprecated name of [glance] insecure.
+	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
+	{Section: "service_user", Key: "insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
+	{Section: "placement", Key: "insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Placement certificate, so any server on the way to it can answer in its place"},
+	{Section: "neutron", Key: "insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Neutron certificate, so any server on the way to it can answer in its place"},
+	{Section: "cinder", Key: "insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Cinder certificate, so any server on the way to it can answer in its place"},
+	{Section: "keystone", Key: "insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
+	{Section: "glance", Key: "insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Glance certificate, so any server on the way to it can answer in its place"},
+	{Section: "glance", Key: "api_insecure", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "true turns off the verification of the Glance certificate, so any server on the way to it can answer in its place"},
+	{Section: "barbican", Key: "verify_ssl", Rejected: true, OwnedBy: "spec.endpointCABundleSecretRef", Impact: "false turns off the verification of the Barbican certificate, so any server on the way to it can answer in its place"},
 }

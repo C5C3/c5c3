@@ -1343,3 +1343,15 @@ func TestPlacementValidate_ErrorTracking(t *testing.T) {
 		})
 	}
 }
+
+// These options turn off the verification of a server or take over the listener.
+func TestPlacementValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	testutil.ExpectRejectedOptions(t, &PlacementWebhook{}, "spec.extraConfig",
+		func(section, key, value string) *Placement {
+			cr := validPlacement()
+			cr.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+			return cr
+		},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+	)
+}

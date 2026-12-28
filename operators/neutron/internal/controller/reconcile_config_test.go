@@ -600,12 +600,16 @@ func TestOperatorDefaults_RegistryDriftGuard(t *testing.T) {
 	}
 
 	// Reverse check: every registered key is rendered by operatorDefaults or on
-	// the extras list. All three extras are credential material the renderer
-	// never emits — [DEFAULT] transport_url, [keystone_authtoken] password and
-	// [nova] password arrive through their env overrides — and all three are
-	// registered because a user putting them in spec.extraConfig would copy the
-	// credential into the rendered config.
+	// the extras list. The insecure keys are registered because they turn off the
+	// check of a server certificate. The other three extras are credential material
+	// the renderer never emits — [DEFAULT] transport_url, [keystone_authtoken]
+	// password and [nova] password arrive through their env overrides — and all
+	// three are registered because a user putting them in spec.extraConfig would
+	// copy the credential into the rendered config.
 	reverseExtras := map[[2]string]struct{}{
+		{"keystone_authtoken", "insecure"}: {},
+		{"nova", "insecure"}:               {},
+		{"placement", "insecure"}:          {},
 		{"DEFAULT", "transport_url"}:       {},
 		{"keystone_authtoken", "password"}: {},
 		{"nova", "password"}:               {},

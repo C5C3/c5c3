@@ -2266,3 +2266,17 @@ func TestNeutronValidate_ErrorTracking(t *testing.T) {
 		})
 	}
 }
+
+// These options turn off the verification of a server or take over the listener.
+func TestNeutronValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	testutil.ExpectRejectedOptions(t, &NeutronWebhook{}, "spec.extraConfig",
+		func(section, key, value string) *Neutron {
+			cr := validNeutron()
+			cr.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+			return cr
+		},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "nova", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+		testutil.RejectedOption{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.trustBundleSecretRef"},
+	)
+}

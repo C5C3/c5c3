@@ -101,6 +101,7 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// from the OS_KEYSTONE_AUTHTOKEN__PASSWORD env override, so a file value is
 	// inert at runtime. It is Rejected for the same reason transport_url is.
 	{Section: "keystone_authtoken", Key: "password", Rejected: true, OwnedBy: "spec.serviceUser.secretRef", Impact: "the middleware password is env-injected via OS_KEYSTONE_AUTHTOKEN__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "keystone_authtoken", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Keystone certificate, so any server on the way to it can answer in its place"},
 
 	// [nova] — the account the port notifier posts os-server-external-events
 	// with, rendered by keystoneauth.ClientSection while spec.nova is set and
@@ -120,6 +121,9 @@ var OwnedConfigKeys = []config.OwnedKey{
 	// reads it from the OS_NOVA__PASSWORD env override, so a file value is inert
 	// at runtime. It is Rejected for the same reason the two other passwords are.
 	{Section: "nova", Key: "password", Rejected: true, OwnedBy: "spec.nova.serviceUser.secretRef", Impact: "the notifier password is env-injected via OS_NOVA__PASSWORD; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "nova", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Nova certificate, so any server on the way to it can answer in its place"},
+	// [placement] — the operator renders no other key of this client.
+	{Section: "placement", Key: "insecure", Rejected: true, OwnedBy: "spec.trustBundleSecretRef", Impact: "true turns off the verification of the Placement certificate, so any server on the way to it can answer in its place"},
 
 	// [oslo_messaging_notifications] / [oslo_messaging_rabbit]
 	//
@@ -200,6 +204,7 @@ var MetadataAgentOwnedConfigKeys = []config.OwnedKey{
 	// copy the secret the agent signs forwarded requests with into the config
 	// Secret every agent pod mounts.
 	{Section: "DEFAULT", Key: "metadata_proxy_shared_secret", Rejected: true, OwnedBy: "spec.novaMetadata.sharedSecretRef", Impact: "the shared secret is env-injected from the referenced Secret; a file override is ignored at runtime and copies credential material into the rendered config Secret"},
+	{Section: "DEFAULT", Key: "nova_metadata_insecure", Rejected: true, OwnedBy: "spec.novaMetadata.caBundleSecretRef", Impact: "true turns off the verification of the metadata API certificate, so any server on the way to it can answer in its place"},
 
 	// [agent]
 	{Section: "agent", Key: "root_helper", OwnedBy: "operator-computed", Impact: "the agent starts privsep-helper through this command; sudo drops /var/lib/openstack/bin from PATH, so the oslo default of sudo finds no privsep-helper and the agent provisions no network"},

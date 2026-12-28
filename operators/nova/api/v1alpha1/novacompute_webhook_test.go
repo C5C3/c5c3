@@ -578,13 +578,13 @@ func TestNovaComputeWebhook_ValidateUpdate(t *testing.T) {
 			"live_migration_with_native_tls is managed via operator-computed and must not be set in extraConfig")
 	})
 
-	t.Run("a deleting pool that carries a now-rejected key releases its finalizer", func(t *testing.T) {
+	t.Run("a deleting pool with a now-invalid extraConfig releases its finalizer", func(t *testing.T) {
 		w, _ := novaComputeWebhookWith(referencedNova())
 		stale := validNovaCompute()
-		stale.Spec.ExtraConfig = map[string]map[string]string{"libvirt": {"live_migration_tunnelled": "false"}}
+		stale.Spec.ExtraConfig = map[string]map[string]string{"libvirt": {"": "false"}}
 		testutil.AssertFinalizerRemoval(t, w, stale, func(obj *NovaCompute) {
 			obj.Spec.NodeSelector = map[string]string{"openstack.c5c3.io/nova-compute-pool": "b"}
-		}, "spec.extraConfig[libvirt][live_migration_tunnelled]: Forbidden")
+		}, "extraConfig key must not be empty")
 	})
 
 	t.Run("an overlong name is not re-checked on update", func(t *testing.T) {
@@ -656,4 +656,25 @@ func TestNovaComputeValidate_ErrorTracking(t *testing.T) {
 			g.Expect(err).To(MatchError(ContainSubstring(tc.message)))
 		})
 	}
+}
+
+// These options turn off the verification of a server or take over the listener.
+func TestNovaComputeValidate_RefusesOptionsThatSkipVerification(t *testing.T) {
+	w, _ := novaComputeWebhookWith(referencedNova())
+	testutil.ExpectRejectedOptions(t, w, "spec.extraConfig",
+		func(section, key, value string) *NovaCompute {
+			cr := validNovaCompute()
+			cr.Spec.ExtraConfig = map[string]map[string]string{section: {key: value}}
+			return cr
+		},
+		testutil.RejectedOption{Section: "keystone_authtoken", Key: "insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "service_user", Key: "insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "placement", Key: "insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "neutron", Key: "insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "glance", Key: "insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "cinder", Key: "insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "keystone", Key: "insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "glance", Key: "api_insecure", Value: "true", Owner: "spec.endpointCABundleSecretRef"},
+		testutil.RejectedOption{Section: "barbican", Key: "verify_ssl", Value: "false", Owner: "spec.endpointCABundleSecretRef"},
+	)
 }
