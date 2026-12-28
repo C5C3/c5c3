@@ -46,9 +46,14 @@ patches:
         galera:
           enabled: false
           # A single replica runs no Galera, so drop the base's applier
-          # thread count the way maxScaleRef is dropped below; spec.galera
-          # renders as {enabled: false}.
+          # thread count, donor and recovery settings the way maxScaleRef is
+          # dropped below; spec.galera renders as {enabled: false}.
           replicaThreads: null
+          availableWhenDonor: null
+          recovery: null
+        # The base's startup probe leaves time for a state transfer from
+        # another member, and a single replica has none.
+        startupProbe: null
         # The base's MaxScale CR is deleted by the next patch; drop the
         # reference to it as well.
         maxScaleRef: null
