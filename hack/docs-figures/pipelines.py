@@ -33,6 +33,8 @@ FIGURES = {
         name="Sub-reconciler pipeline of the Glance operator",
         entries=[
             seq("Secrets", "sets SecretsReady", "hands on authTokenDigest and the trust bundle"),
+            seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the API serves"),
+            seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.databaseTLS"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("Backends", "sets BackendsReady", "hands on the backend projection", "never ends the pass"),
             seq("Config", "reports through SecretsReady", "reads the projection", "hands on configMapName"),
@@ -46,6 +48,8 @@ FIGURES = {
         name="Sub-reconciler pipeline of the Barbican operator",
         entries=[
             seq("Secrets", "sets SecretsReady", "hands on authtokenDigest and the trust bundle"),
+            seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the API serves"),
+            seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.databaseTLS"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("SecretStores", "sets SecretStoresReady", "hands on the store projection", "never ends the pass"),
             seq("NetworkPolicy", "sets NetworkPolicyReady", "reads the projection"),
@@ -61,6 +65,8 @@ FIGURES = {
         entries=[
             seq("NetworkPolicy", "sets NetworkPolicyReady", "builds from the spec alone"),
             seq("Secrets", "sets SecretsReady", "hands on authtokenDigest and the trust bundle"),
+            seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the API serves"),
+            seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.databaseTLS"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("Config", "reports through SecretsReady", "hands on configMapName"),
             seq("Database", "sets DatabaseReady", "reads configMapName"),
@@ -73,6 +79,7 @@ FIGURES = {
         entries=[
             seq("NetworkPolicy", "sets NetworkPolicyReady", "builds from the spec alone"),
             seq("Secrets", "sets SecretsReady", "hands on secretKeyHash and the trust bundle"),
+            seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the dashboard serves"),
             seq("Config", "sets ConfigReady", "hands on configMapName", "never requeues"),
             seq("Deployment", "sets DeploymentReady", "reads configMapName, secretKeyHash and the trust bundle", "requeues until every pod runs the current template", "sets status.endpoint"),
             seq("(prune)", "no name and no condition of its own", "drops old ConfigMaps; a failure flips ConfigReady"),
@@ -84,6 +91,7 @@ FIGURES = {
         name="Sub-reconciler pipeline of the Cinder operator",
         entries=[
             seq("Secrets", "sets SecretsReady", "hands on authTokenDigest and the trust bundle"),
+            seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the API serves"),
             seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.databaseTLS"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("TransportURLSecret", "reports through SecretsReady", "writes status.messagingTLS", "hands on transportDigest and egressPort"),
@@ -104,6 +112,7 @@ FIGURES = {
         name="Sub-reconciler pipeline of the Nova operator",
         entries=[
             seq("Secrets", "sets SecretsReady", "hands on the values and two digests"),
+            seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the three listeners serve"),
             seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.apiDatabaseTLS and status.databaseTLS"),
             seq("DBConnectionSecrets", "reports through SecretsReady", "hands on apiDSNDigest and cellDSNDigest"),
             seq("TransportURLSecret", "reports through SecretsReady", "writes status.messagingTLS", "hands on transportURL, its digest and egressPort"),
@@ -146,6 +155,7 @@ FIGURES = {
         name="Sub-reconciler pipeline of the Neutron operator",
         entries=[
             seq("Secrets", "sets SecretsReady", "hands on authtokenDigest, novaNotifierDigest and the trust bundle"),
+            seq("ListenerTLS", "sets ListenerTLSReady, which Ready leaves out", "writes status.tls", "hands on what the API serves"),
             seq("DatabaseTLS", "sets DatabaseTLSReady", "writes status.databaseTLS"),
             seq("DBConnectionSecret", "reports through SecretsReady", "hands on dsnDigest"),
             seq("TransportURLSecret", "reports through SecretsReady", "writes status.messagingTLS", "hands on transportDigest and egressPort"),

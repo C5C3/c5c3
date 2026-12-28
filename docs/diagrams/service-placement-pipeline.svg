@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1449" viewBox="0 0 1808 1449" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Placement operator">
+<svg xmlns="http://www.w3.org/2000/svg" width="1808" height="1563" viewBox="0 0 1808 1563" font-family="'IBM Plex Sans', Arial, Helvetica, sans-serif" role="img" aria-label="Sub-reconciler pipeline of the Placement operator">
 <title>Sub-reconciler pipeline of the Placement operator</title>
-<rect width="1808" height="1449" fill="#F6F5F1"/>
-<rect x="100" y="40" width="1290" height="1135" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<rect width="1808" height="1563" fill="#F6F5F1"/>
+<rect x="100" y="40" width="1290" height="1249" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
 <text x="119" y="79.36" font-size="26" font-weight="700" fill="#2B3440">Pipeline</text>
 <text x="119" y="111.2" font-size="20" font-weight="400" fill="#55606E">one entry after another; the first that returns a requeue or an error ends the pass</text>
 <circle cx="50" cy="178" r="10" fill="#17202B"/>
@@ -17,64 +17,71 @@
 <text x="375" y="278.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Secrets</text>
 <text x="530" y="264.2" font-size="20" font-weight="400" fill="#55606E">sets SecretsReady</text>
 <text x="530" y="290.2" font-size="20" font-weight="400" fill="#55606E">hands on authtokenDigest and the trust bundle</text>
-<polyline points="375,298 375,323.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,334 367.8,319 382.2,319" fill="#3A4452"/>
-<rect x="240" y="334" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="370.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseTLS</text>
-<text x="530" y="356.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseTLSReady</text>
-<text x="530" y="382.2" font-size="20" font-weight="400" fill="#55606E">writes status.databaseTLS</text>
-<polyline points="375,390 375,415.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,426 367.8,411 382.2,411" fill="#3A4452"/>
-<rect x="240" y="426" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="462.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBConnectionSecret</text>
-<text x="530" y="448.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="474.2" font-size="20" font-weight="400" fill="#55606E">hands on dsnDigest</text>
-<polyline points="375,482 375,507.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,518 367.8,503 382.2,503" fill="#3A4452"/>
-<rect x="240" y="518" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="554.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
-<text x="530" y="540.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
-<text x="530" y="566.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
-<polyline points="375,574 375,599.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,610 367.8,595 382.2,595" fill="#3A4452"/>
-<rect x="240" y="610" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="646.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
-<text x="530" y="632.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
-<text x="530" y="658.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
-<polyline points="375,666 375,702.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,713 367.8,698 382.2,698" fill="#3A4452"/>
-<rect x="240" y="713" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="375" y="749.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
-<text x="530" y="722.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
-<text x="530" y="748.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the two digests and the trust bundle</text>
-<text x="530" y="774.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
-<polyline points="375,769 375,805.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="375,816 367.8,801 382.2,801" fill="#3A4452"/>
-<rect x="120" y="816" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
-<text x="139" y="855.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
-<text x="139" y="887.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
-<rect x="140" y="909" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="945.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
-<text x="140" y="992.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
-<rect x="420" y="909" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="525" y="945.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
-<text x="420" y="992.2" font-size="20" font-weight="400" fill="#55606E">sets PlacementAPIReady</text>
-<rect x="700" y="909" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="805" y="945.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
-<text x="700" y="992.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
-<rect x="140" y="1043" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="245" y="1079.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
-<text x="140" y="1126.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
-<rect x="1330" y="1215" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
-<text x="1440" y="1251.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
-<text x="1330" y="1300.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
-<text x="1330" y="1326.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
-<polyline points="375,1151 375,1243 1319.5,1243" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1330,1243 1315,1250.2 1315,1235.8" fill="#3A4452"/>
-<text x="820" y="1226.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
-<polyline points="1390,178 1440,178 1440,1204.5" fill="none" stroke="#3A4452" stroke-width="3"/>
-<polygon points="1440,1215 1432.8,1200 1447.2,1200" fill="#3A4452"/>
+<polyline points="375,298 375,334.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,345 367.8,330 382.2,330" fill="#3A4452"/>
+<rect x="240" y="345" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="381.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">ListenerTLS</text>
+<text x="530" y="354.2" font-size="20" font-weight="400" fill="#55606E">sets ListenerTLSReady, which Ready leaves out</text>
+<text x="530" y="380.2" font-size="20" font-weight="400" fill="#55606E">writes status.tls</text>
+<text x="530" y="406.2" font-size="20" font-weight="400" fill="#55606E">hands on what the API serves</text>
+<polyline points="375,401 375,437.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,448 367.8,433 382.2,433" fill="#3A4452"/>
+<rect x="240" y="448" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="484.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DatabaseTLS</text>
+<text x="530" y="470.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseTLSReady</text>
+<text x="530" y="496.2" font-size="20" font-weight="400" fill="#55606E">writes status.databaseTLS</text>
+<polyline points="375,504 375,529.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,540 367.8,525 382.2,525" fill="#3A4452"/>
+<rect x="240" y="540" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="576.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">DBConnectionSecret</text>
+<text x="530" y="562.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="588.2" font-size="20" font-weight="400" fill="#55606E">hands on dsnDigest</text>
+<polyline points="375,596 375,621.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,632 367.8,617 382.2,617" fill="#3A4452"/>
+<rect x="240" y="632" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="668.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Config</text>
+<text x="530" y="654.2" font-size="20" font-weight="400" fill="#55606E">reports through SecretsReady</text>
+<text x="530" y="680.2" font-size="20" font-weight="400" fill="#55606E">hands on configMapName</text>
+<polyline points="375,688 375,713.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,724 367.8,709 382.2,709" fill="#3A4452"/>
+<rect x="240" y="724" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="760.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Database</text>
+<text x="530" y="746.2" font-size="20" font-weight="400" fill="#55606E">sets DatabaseReady</text>
+<text x="530" y="772.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName</text>
+<polyline points="375,780 375,816.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,827 367.8,812 382.2,812" fill="#3A4452"/>
+<rect x="240" y="827" width="270" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="375" y="863.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">Deployment</text>
+<text x="530" y="836.2" font-size="20" font-weight="400" fill="#55606E">sets DeploymentReady</text>
+<text x="530" y="862.2" font-size="20" font-weight="400" fill="#55606E">reads configMapName, the two digests and the trust bundle</text>
+<text x="530" y="888.2" font-size="20" font-weight="400" fill="#55606E">sets status.endpoint</text>
+<polyline points="375,883 375,919.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="375,930 367.8,915 382.2,915" fill="#3A4452"/>
+<rect x="120" y="930" width="840" height="335" rx="13" fill="#EEF0F3" stroke="#7D8794" stroke-width="2"/>
+<text x="139" y="969.36" font-size="26" font-weight="700" fill="#2B3440">Parallel group</text>
+<text x="139" y="1001.2" font-size="20" font-weight="400" fill="#55606E">every member starts; the shortest requeue is returned</text>
+<rect x="140" y="1023" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1059.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HTTPRoute</text>
+<text x="140" y="1106.2" font-size="20" font-weight="400" fill="#55606E">sets HTTPRouteReady</text>
+<rect x="420" y="1023" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="525" y="1059.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HealthCheck</text>
+<text x="420" y="1106.2" font-size="20" font-weight="400" fill="#55606E">sets PlacementAPIReady</text>
+<rect x="700" y="1023" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="805" y="1059.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">HPA</text>
+<text x="700" y="1106.2" font-size="20" font-weight="400" fill="#55606E">sets HPAReady</text>
+<rect x="140" y="1157" width="210" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="245" y="1193.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">VPA</text>
+<text x="140" y="1240.2" font-size="20" font-weight="400" fill="#55606E">sets VPAReady</text>
+<rect x="1330" y="1329" width="220" height="56" rx="6" fill="#FDFCF9" stroke="#3A4452" stroke-width="2"/>
+<text x="1440" y="1365.64" font-size="24" font-weight="700" fill="#2B3440" text-anchor="middle">status write</text>
+<text x="1330" y="1414.2" font-size="20" font-weight="400" fill="#55606E">aggregates Ready from the sub-conditions</text>
+<text x="1330" y="1440.2" font-size="20" font-weight="400" fill="#55606E">writes the status only when it changed</text>
+<polyline points="375,1265 375,1357 1319.5,1357" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1330,1357 1315,1364.2 1315,1349.8" fill="#3A4452"/>
+<text x="820" y="1340.2" font-size="20" font-weight="400" fill="#2B3440">every entry returned zero</text>
+<polyline points="1390,178 1440,178 1440,1318.5" fill="none" stroke="#3A4452" stroke-width="3"/>
+<polygon points="1440,1329 1432.8,1314 1447.2,1314" fill="#3A4452"/>
 <text x="1456" y="237.2" font-size="20" font-weight="400" fill="#2B3440">first requeue or error</text>
-<text x="40" y="1376.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
-<text x="40" y="1402.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
+<text x="40" y="1490.2" font-size="20" font-weight="400" fill="#55606E">A step label is the sub_reconciler value of the operator's metrics.</text>
+<text x="40" y="1516.2" font-size="20" font-weight="400" fill="#55606E">The Keystone operator draws the same pattern with two parallel groups in service-reconciler-pipeline.</text>
 </svg>

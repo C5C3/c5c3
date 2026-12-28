@@ -74,7 +74,7 @@
 <path d="M1100 640 H1284 L1300 656 V688 H1100 Z" fill="#F7E8F0" stroke="#B0387F" stroke-width="2"/>
 <polyline points="1284,640 1284,656 1300,656" fill="none" stroke="#B0387F" stroke-width="2"/>
 <text x="1200" y="672.64" font-size="24" font-weight="600" fill="#8A2B63" text-anchor="middle">{prefix}source</text>
-<text x="1320" y="671.2" font-size="20" font-weight="400" fill="#55606E">password, clouds.yaml and six more keys</text>
+<text x="1320" y="671.2" font-size="20" font-weight="400" fill="#55606E">password, clouds.yaml, ca.crt and more</text>
 <polyline points="1280,296 1280,640" fill="none" stroke="#7D8794" stroke-width="2"/>
 <polygon points="1280,280 1275.3,288 1280,296 1284.7,288" fill="#7D8794"/>
 <polyline points="1048,296 1048,520 940,520" fill="none" stroke="#7D8794" stroke-width="2" stroke-dasharray="2 6"/>
