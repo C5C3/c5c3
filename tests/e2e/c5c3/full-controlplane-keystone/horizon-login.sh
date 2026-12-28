@@ -19,6 +19,11 @@
 # LOGIN_CLIENT_IMAGE from it, runs under its set -euo pipefail, and a failed
 # check ends the step.
 
+# api_ca prints the CA certificate that signed the listeners of the services.
+api_ca() {
+  kubectl get secret "${CP_NAME}-internal-ca" -n "${CP_NS}" -o 'jsonpath={.data.ca\.crt}' | base64 -d
+}
+
 # Link 2c's dashboard login, run again by Link 8e after the release hop.
 # A real login POST is the only check that exercises the dashboard's
 # server-side Keystone path end-to-end: Django authenticates against
@@ -56,7 +61,8 @@ horizon_login_round_trip() {
     -o 'jsonpath={.data.password}' | base64 -d)"
   kubectl run cp-horizon-login --image="${LOGIN_CLIENT_IMAGE}" --rm -i --restart=Never \
     -n "${CP_NS}" \
-    --env "HORIZON_BASE=http://${HORIZON_CR}.${CP_NS}.svc:8080" \
+    --env "HORIZON_BASE=https://${HORIZON_CR}.${CP_NS}.svc:8080" \
+    --env "API_CA=$(api_ca)" \
     --env "OS_PASSWORD=${ADMIN_PW}" \
     --env "HORIZON_SESSION_BACKEND=${HORIZON_SESSION_BACKEND:-SignedCookies}" \
     --command -- python3 - <<'PYEOF'
@@ -64,6 +70,7 @@ import http.client
 import http.cookiejar
 import os
 import re
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -83,6 +90,8 @@ base = os.environ['HORIZON_BASE']
 login_url = base + '/auth/login/'
 jar = http.cookiejar.CookieJar()
 opener = urllib.request.build_opener(
+    urllib.request.HTTPSHandler(
+        context=ssl.create_default_context(cadata=os.environ['API_CA'])),
     urllib.request.HTTPCookieProcessor(jar), NoRedirect())
 body = opener.open(login_url).read().decode()
 token = re.search('name="csrfmiddlewaretoken" value="([^"]+)"', body).group(1)

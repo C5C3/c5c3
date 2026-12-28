@@ -843,6 +843,34 @@ FIXTURES: tuple[Fixture, ...] = (
             '      ssl: "false"\n'
         ),
     ),
+    Fixture(
+        filename="43-tls-issuerref-name-empty.yaml",
+        comment=(
+            "spec.tls without an issuer name. No issuer could sign the certificate of the\n"
+            "listener, so the MinLength marker of IssuerRefSpec.Name rejects the empty\n"
+            "string."
+        ),
+        name="neutron-tls-issuerref-name-empty",
+        extra=(
+            "  tls:\n"
+            "    issuerRef:\n"
+            '      name: ""\n'
+        ),
+    ),
+    Fixture(
+        filename="44-tls-cleartext-invalid.yaml",
+        comment=(
+            "spec.tls.clearText outside the enum. The schema names the two values,\n"
+            "Refuse and Accept."
+        ),
+        name="neutron-tls-cleartext-invalid",
+        extra=(
+            "  tls:\n"
+            "    issuerRef:\n"
+            "      name: openstack-api-ca-issuer\n"
+            "    clearText: Maybe\n"
+        ),
+    ),
 )
 
 

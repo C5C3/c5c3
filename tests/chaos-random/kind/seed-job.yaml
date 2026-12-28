@@ -49,6 +49,8 @@ spec:
           env:
             - name: OS_CLOUD
               value: admin
+            - name: OS_CACERT
+              value: /etc/openstack/cacert
             - name: HOME
               value: /tmp
           volumeMounts:
@@ -91,5 +93,7 @@ spec:
             items:
               - key: clouds.yaml
                 path: clouds.yaml
+              - key: cacert
+                path: cacert
         - name: tmp
           emptyDir: {}

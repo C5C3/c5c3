@@ -266,6 +266,8 @@ tests_controlplane:
   # The messaging-tls and remote-compute suites connect to the bus through
   # this script.
   - 'tests/e2e/c5c3/probe-bus-tls.sh'
+  # The full-chain suite checks the ten listeners through this script.
+  - 'tests/e2e/c5c3/probe-api-tls.sh'
   # The keystone-service, keystone-service-foreign-namespace and
   # keystone-user suites read their verify Jobs through this script.
   - 'tests/e2e/c5c3/completed-job-log.sh'
@@ -279,6 +281,8 @@ tests_controlplane:
   - '.github/workflows/ci-e2e-controlplane.yaml'
 tests_controlplane_sso:
   - 'tests/e2e-controlplane-sso/**'
+  # The suite checks the listeners of Keystone and Horizon through this script.
+  - 'tests/e2e/c5c3/probe-api-tls.sh'
   - '.github/workflows/ci-e2e-controlplane-sso.yaml'
   - '.github/actions/tests/deploy-keystone-controlplane-operators/**'
 tests_external_keystone:

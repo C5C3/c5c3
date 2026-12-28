@@ -611,15 +611,16 @@ lf_baseline() {
 lf_workload_start() {
   local svc="${NAMESPACE}.svc"
   CHAOS_WORKLOAD_ADMIN_SECRET="${LF_CP}-keystone-admin-credentials" \
+    CHAOS_WORKLOAD_CA_SECRET="${LF_CP}-trust-bundle" \
     "$LF_WORKLOAD" start "$1" -- --streams "$2" \
-    --keystone "http://${LF_CP}-keystone.${svc}:5000/v3" \
-    --http "http://${LF_CP}-horizon.${svc}:8080/auth/login/" \
-    --glance "http://${LF_CP}-glance.${svc}:9292" \
-    --placement "http://${LF_CP}-placement.${svc}:8778" \
-    --barbican "http://${LF_CP}-barbican.${svc}:9311" \
-    --neutron "http://${LF_CP}-neutron.${svc}:9696" \
-    --cinder "http://${LF_CP}-cinder.${svc}:8776" \
-    --nova "http://${LF_CP}-nova.${svc}:8774/v2.1" \
+    --keystone "https://${LF_CP}-keystone.${svc}:5000/v3" \
+    --http "https://${LF_CP}-horizon.${svc}:8080/auth/login/" \
+    --glance "https://${LF_CP}-glance.${svc}:9292" \
+    --placement "https://${LF_CP}-placement.${svc}:8778" \
+    --barbican "https://${LF_CP}-barbican.${svc}:9311" \
+    --neutron "https://${LF_CP}-neutron.${svc}:9696" \
+    --cinder "https://${LF_CP}-cinder.${svc}:8776" \
+    --nova "https://${LF_CP}-nova.${svc}:8774/v2.1" \
     --image-ref "$LF_SEED_IMAGE" --flavor "$LF_SEED_FLAVOR"
 }
 

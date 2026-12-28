@@ -226,18 +226,22 @@ spec:
           {"apiVersion": "v1", "spec": {"automountServiceAccountToken": false,
             "containers": [{"name": "${POD}",
             "env": [{"name": "OS_PASSWORD", "valueFrom": {"secretKeyRef":
-              {"name": "cp-db-kill-keystone-admin-credentials", "key": "password"}}}],
+              {"name": "cp-db-kill-keystone-admin-credentials", "key": "password"}}},
+              {"name": "SSL_CERT_FILE", "value": "/etc/openstack-ca/ca.crt"}],
+            "volumeMounts": [{"name": "ca", "mountPath": "/etc/openstack-ca", "readOnly": true}],
             "resources": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"memory": "256Mi"}},
             "securityContext": {"runAsNonRoot": true, "runAsUser": 42424, "runAsGroup": 42424,
               "allowPrivilegeEscalation": false, "capabilities": {"drop": ["ALL"]},
-              "seccompProfile": {"type": "RuntimeDefault"}}}]}}
+              "seccompProfile": {"type": "RuntimeDefault"}}}],
+            "volumes": [{"name": "ca", "secret": {"secretName": "cp-db-kill-trust-bundle",
+              "items": [{"key": "ca.crt", "path": "ca.crt"}]}}]}}
           EOF
           )"
           kubectl delete pod "$POD" -n "$NAMESPACE" --ignore-not-found --wait=true
           trap 'kubectl delete pod "$POD" -n "$NAMESPACE" --ignore-not-found --wait=false >/dev/null 2>&1 || true' EXIT
           kubectl run "$POD" -n "$NAMESPACE" --image=ghcr.io/c5c3/tempest:2026.1 --restart=Never \
             --override-type=strategic --overrides="$OVERRIDES" \
-            --command -- python3 -c "$PY" "http://cp-db-kill-keystone.${NAMESPACE}.svc:5000/v3"
+            --command -- python3 -c "$PY" "https://cp-db-kill-keystone.${NAMESPACE}.svc:5000/v3"
           phase=""
           deadline=$(( $(date +%s) + 240 ))
           while true; do
@@ -279,7 +283,7 @@ spec:
   - try:
     - script:
         timeout: 6m
-        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-db-kill-keystone-admin-credentials ../lib/workload.sh start controlplane-provisioning-mariadb-kill -- --streams token --keystone "http://cp-db-kill-keystone.${NAMESPACE}.svc:5000/v3"
+        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-db-kill-keystone-admin-credentials CHAOS_WORKLOAD_CA_SECRET=cp-db-kill-trust-bundle ../lib/workload.sh start controlplane-provisioning-mariadb-kill -- --streams token --keystone "https://cp-db-kill-keystone.${NAMESPACE}.svc:5000/v3"
     - script:
         timeout: 15m
         content: ../lib/workload.sh verify controlplane-provisioning-mariadb-kill

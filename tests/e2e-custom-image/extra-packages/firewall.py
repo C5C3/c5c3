@@ -12,11 +12,12 @@ run it in the container neutron-api, with the password of admin on stdin:
       kubectl exec -i -n openstack deploy/controlplane-neutron -c neutron-api -- \\
         python -c "$(cat firewall.py)" create
 
-It signs in as admin of the project admin (domain Default) through the
-Keystone of the cluster and sends every call of the Network API to the
-neutron-api of the same pod, so the image under test answers. Every object
-is named fwaas-demo and is looked up in the project of the token. The
-password never reaches an argument.
+It signs in as admin of the project admin (domain Default) at the Keystone
+URL in the neutron.conf of the pod, and sends every call of the Network API
+to the Service of Neutron on the scheme of that URL. So it follows a
+ControlPlane that serves HTTP and one that serves HTTPS. Every object is
+named fwaas-demo and is looked up in the project of the token. The password
+never reaches an argument.
 
 create makes a network with the subnet 192.0.2.0/24, a router with an
 interface on that subnet, a rule that allows tcp/22, a policy with that
@@ -47,6 +48,7 @@ object named fwaas-demo on create, or an error of the SDK.
 """
 
 # region firewall
+import configparser
 import sys
 
 import openstack
@@ -60,15 +62,24 @@ password = sys.stdin.read().rstrip("\n")
 if not password:
     sys.exit("no password on stdin")
 
+# The Keystone URL neutron-api uses. The API of Neutron answers on its scheme
+# too, also while the ControlPlane moves from HTTP to HTTPS or back.
+conf = configparser.ConfigParser(interpolation=None, strict=False)
+with open("/etc/neutron/neutron.conf", encoding="utf-8") as file:
+    conf.read_file(file)
+auth_url = conf["keystone_authtoken"]["auth_url"]
+scheme = auth_url.partition("://")[0]
+
 conn = openstack.connect(
-    auth_url="http://controlplane-keystone.openstack.svc:5000/v3",
+    auth_url=auth_url,
     username="admin",
     password=password,
     project_name="admin",
     user_domain_name="Default",
     project_domain_name="Default",
-    # The neutron-api of this pod, which runs the image under test.
-    network_endpoint_override="http://127.0.0.1:9696",
+    # Every neutron-api behind this Service runs the image under test. The
+    # certificate names the Service, not the loopback address of this pod.
+    network_endpoint_override=f"{scheme}://controlplane-neutron.openstack.svc:9696",
 )
 net = conn.network
 project = conn.current_project_id

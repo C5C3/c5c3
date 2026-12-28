@@ -1700,6 +1700,29 @@ suite_dir() {
   assert_not_contains "and no pod is started" "$(calls)" "run chaos-wl-t-five"
 }
 
+@test "start mounts the Secret of CHAOS_WORKLOAD_CA_SECRET as the CA of the pod, and nothing without it" {
+  new_stub
+  printf 'READY token\n' >"$KSTUB/state/log"
+  wl "$TMP_DIR" CHAOS_WORKLOAD_CA_SECRET=cp-x-trust-bundle -- \
+    start t-ca -- --streams token --keystone https://k:5000/v3
+  assert_eq "start with CHAOS_WORKLOAD_CA_SECRET exits 0" "0" "$WL_RC"
+  assert_contains "Python reads the CA from the mounted file" "$(calls)" \
+    "--env SSL_CERT_FILE=/etc/openstack-ca/ca.crt"
+  assert_contains "the admin password stays in the env" "$(calls)" "--env OS_PASSWORD=s3cret"
+  assert_eq "the pod mounts ca.crt of that Secret" "ca cp-x-trust-bundle ca.crt" \
+    "$(jq_py '" ".join([d["spec"]["volumes"][0]["name"], d["spec"]["volumes"][0]["secret"]["secretName"], d["spec"]["volumes"][0]["secret"]["items"][0]["key"]])' <"$KSTUB/state/overrides")"
+  assert_eq "read-only at the directory of the file" "ca /etc/openstack-ca True" \
+    "$(jq_py '" ".join(str(d["spec"]["containers"][0]["volumeMounts"][0][k]) for k in ("name", "mountPath", "readOnly"))' <"$KSTUB/state/overrides")"
+
+  new_stub
+  printf 'READY token\n' >"$KSTUB/state/log"
+  wl "$TMP_DIR" -- start t-plain -- --streams token --keystone http://k:5000/v3
+  assert_eq "start without it exits 0" "0" "$WL_RC"
+  assert_not_contains "no CA in the env" "$(calls)" "SSL_CERT_FILE"
+  assert_eq "no volume" "False False" \
+    "$(jq_py 'str("volumes" in d["spec"]) + " " + str("volumeMounts" in d["spec"]["containers"][0])' <"$KSTUB/state/overrides")"
+}
+
 # --- Test 14 --------------------------------------------------------------
 @test "start fails on a pod that ended before READY and on a READY that never comes" {
   new_stub

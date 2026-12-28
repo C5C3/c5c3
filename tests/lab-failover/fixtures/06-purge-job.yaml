@@ -56,7 +56,9 @@ spec:
               type: RuntimeDefault
           env:
             - name: OS_AUTH_URL
-              value: http://cp-ha-keystone.openstack-ha.svc:5000/v3
+              value: https://cp-ha-keystone.openstack-ha.svc:5000/v3
+            - name: OS_CACERT
+              value: /etc/openstack-ca/ca.crt
             - name: OS_IDENTITY_API_VERSION
               value: "3"
             - name: OS_USERNAME
@@ -75,6 +77,10 @@ spec:
             # The attachments API needs volume 3.27.
             - name: OS_VOLUME_API_VERSION
               value: "3.27"
+          volumeMounts:
+            - name: ca
+              mountPath: /etc/openstack-ca
+              readOnly: true
           command: ["/bin/bash", "-c"]
           args:
             - |
@@ -120,3 +126,11 @@ spec:
                 openstack image delete "${id}"
               done
               echo "OK: no image of cp-ha left"
+      volumes:
+        # The CA certificates the plane publishes in its namespace.
+        - name: ca
+          secret:
+            secretName: cp-ha-trust-bundle
+            items:
+              - key: ca.crt
+                path: ca.crt

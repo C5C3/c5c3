@@ -944,6 +944,8 @@ skip_late_checks() {
 @test "the metadata agent of the kind plane names the trust bundle of its ControlPlane" {
   assert_eq "spec.trustBundleSecretRef.name" "controlplane-trust-bundle" \
     "$(yq '.spec.trustBundleSecretRef.name' "$PROJECT_ROOT/tests/chaos-random/kind/metadata-agent.yaml")"
+  assert_eq "spec.novaMetadata.protocol" "https" \
+    "$(yq '.spec.novaMetadata.protocol' "$PROJECT_ROOT/tests/chaos-random/kind/metadata-agent.yaml")"
 }
 
 # ---------------------------------------------------------------------------

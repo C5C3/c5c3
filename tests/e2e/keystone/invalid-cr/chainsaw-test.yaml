@@ -20,7 +20,8 @@
 # transition rules reject. The adoption fixtures follow the same split:
 # 44-47 are rejected at creation, and 48-adoption-base is admitted under the
 # name "adoption-fields" so that 49 to 51 are rejected as UPDATEs of it.
-# The error-tracking fixtures 54 to 56 are rejected at creation.
+# The error-tracking fixtures 54 to 56, the listener TLS fixtures 58 and 59
+# and 60-bootstrap-internalendpoint-not-url are rejected at creation.
 # To prevent scaffold drift across these fixtures
 # (sourcery-ai review #1), they are generated from a single source of truth
 # in `_generate.py`. After editing the canonical scaffold or any per-fixture
@@ -679,3 +680,31 @@ spec:
             ($error != null): true
             (contains($error, 'spec.database')): true
             (contains($error, 'database.tls.caBundleSecretRef.name must be set')): true
+  # An empty spec.tls.issuerRef.name must be rejected (MinLength marker).
+  - try:
+    - apply:
+        file: 58-tls-issuerref-name-empty.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.tls.issuerRef.name')): true
+            (contains($error, 'should be at least 1 chars long')): true
+  # A spec.tls.clearText outside Refuse and Accept must be rejected (enum).
+  - try:
+    - apply:
+        file: 59-tls-cleartext-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.tls.clearText')): true
+            (contains($error, 'Unsupported value')): true
+  # A spec.bootstrap.internalEndpoint without a scheme must be rejected (Pattern
+  # marker).
+  - try:
+    - apply:
+        file: 60-bootstrap-internalendpoint-not-url.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.bootstrap.internalEndpoint')): true
+            (contains($error, 'should match')): true

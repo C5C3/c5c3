@@ -262,6 +262,17 @@ BOOTSTRAP_BAD_PUBLIC_ENDPOINT = """\
     publicEndpoint: not-a-url
 """
 
+# Bootstrap whose internalEndpoint names a host without a scheme, rejected by the
+# BootstrapSpec.InternalEndpoint Pattern marker.
+BOOTSTRAP_BAD_INTERNAL_ENDPOINT = """\
+  bootstrap:
+    adminUser: admin
+    adminPasswordSecretRef:
+      name: keystone-admin
+    region: RegionOne
+    internalEndpoint: keystone.openstack.svc:5000/v3
+"""
+
 
 # spec.adoption of a Keystone that takes over the database and the Fernet keys
 # of an existing 2026.1 Keystone. The scaffold's image tag names 2026.1, so the
@@ -1229,6 +1240,41 @@ FIXTURES: list[Fixture] = [
 # Nothing in the cluster says which CA signed an external server's certificate.
 # The CEL rule on spec.database answers before the validating webhook with
 # "database.tls.caBundleSecretRef.name must be set".""",
+    ),
+    Fixture(
+        filename="58-tls-issuerref-name-empty.yaml",
+        name="invalid-tls-issuerref-name-empty",
+        trailing=(
+            "  tls:\n"
+            "    issuerRef:\n"
+            '      name: ""\n'
+        ),
+        comment="""\
+# spec.tls without an issuer name. No issuer could sign the certificate of the
+# listener, so the MinLength marker of IssuerRefSpec.Name rejects the empty
+# string.""",
+    ),
+    Fixture(
+        filename="59-tls-cleartext-invalid.yaml",
+        name="invalid-tls-cleartext-invalid",
+        trailing=(
+            "  tls:\n"
+            "    issuerRef:\n"
+            "      name: openstack-api-ca-issuer\n"
+            "    clearText: Maybe\n"
+        ),
+        comment="""\
+# spec.tls.clearText outside the enum. The schema names the two values,
+# Refuse and Accept.""",
+    ),
+    Fixture(
+        filename="60-bootstrap-internalendpoint-not-url.yaml",
+        name="invalid-bootstrap-internal-endpoint",
+        bootstrap=BOOTSTRAP_BAD_INTERNAL_ENDPOINT,
+        comment="""\
+# spec.bootstrap.internalEndpoint without a scheme. The Pattern marker of
+# BootstrapSpec.InternalEndpoint (^https?://) rejects it, because the value
+# becomes a row of the service catalog.""",
     ),
 ]
 

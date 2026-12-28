@@ -104,7 +104,7 @@ spec:
               reason: Enforced
     - script:
         timeout: 6m
-        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-rmq-cascade-keystone-admin-credentials ../lib/workload.sh start rabbitmq-operator-cascading-failure -- --streams token --keystone "http://cp-rmq-cascade-keystone.${NAMESPACE}.svc:5000/v3"
+        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-rmq-cascade-keystone-admin-credentials CHAOS_WORKLOAD_CA_SECRET=cp-rmq-cascade-trust-bundle ../lib/workload.sh start rabbitmq-operator-cascading-failure -- --streams token --keystone "https://cp-rmq-cascade-keystone.${NAMESPACE}.svc:5000/v3"
     catch:
     - &cp-dump
       script:

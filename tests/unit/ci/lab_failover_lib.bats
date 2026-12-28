@@ -100,7 +100,7 @@ setup() {
 # seq_rules <rule> <a,b,...> declares the answers of a sequence, the last one
 # repeated. A test declares what it changes before run_lib, and run_lib
 # declares the defaults again after the run. The stub workload.sh appends its
-# argv and CHAOS_WORKLOAD_ADMIN_SECRET to the calls.
+# argv, CHAOS_WORKLOAD_ADMIN_SECRET and CHAOS_WORKLOAD_CA_SECRET to the calls.
 # The defaults are plain strings, read into the rules as they are.
 cluster_default='{"running_nodes":["rabbit@a","rabbit@b","rabbit@c"],"partitions":{},"alarms":[]}'
 queues_default='[{"name":"q1","type":"quorum","members":["a","b","c"],"online":["a","b","c"]},{"name":"c1","type":"classic","members":"","online":""}]'
@@ -257,7 +257,7 @@ default_rules() {
   endpoints_rule 3
   evict_rule ok
   stub_script workload.sh <<'SH'
-echo "workload.sh CHAOS_WORKLOAD_ADMIN_SECRET=${CHAOS_WORKLOAD_ADMIN_SECRET:-} $*" >>"$STUB_STATE/calls"
+echo "workload.sh CHAOS_WORKLOAD_ADMIN_SECRET=${CHAOS_WORKLOAD_ADMIN_SECRET:-} CHAOS_WORKLOAD_CA_SECRET=${CHAOS_WORKLOAD_CA_SECRET:-} $*" >>"$STUB_STATE/calls"
 SH
 }
 
@@ -630,8 +630,8 @@ calls() {
 @test "lf_workload_start starts the harness against the plane as its admin" {
   run_lib -- "LF_WORKLOAD='$STUB_DIR/bin/workload.sh'; lf_workload_start galera-member-loss token,server"
   assert_eq "it returns 0" "0" "$LF_RC"
-  assert_eq "it passes the id, the streams, the endpoints, the admin Secret and the seed" \
-    "workload.sh CHAOS_WORKLOAD_ADMIN_SECRET=cp-ha-keystone-admin-credentials start galera-member-loss -- --streams token,server --keystone http://cp-ha-keystone.openstack-ha.svc:5000/v3 --http http://cp-ha-horizon.openstack-ha.svc:8080/auth/login/ --glance http://cp-ha-glance.openstack-ha.svc:9292 --placement http://cp-ha-placement.openstack-ha.svc:8778 --barbican http://cp-ha-barbican.openstack-ha.svc:9311 --neutron http://cp-ha-neutron.openstack-ha.svc:9696 --cinder http://cp-ha-cinder.openstack-ha.svc:8776 --nova http://cp-ha-nova.openstack-ha.svc:8774/v2.1 --image-ref 4e0a0000-0000-4000-8000-000000001393 --flavor m1.nano" \
+  assert_eq "it passes the id, the streams, the endpoints, the admin Secret, the CA and the seed" \
+    "workload.sh CHAOS_WORKLOAD_ADMIN_SECRET=cp-ha-keystone-admin-credentials CHAOS_WORKLOAD_CA_SECRET=cp-ha-trust-bundle start galera-member-loss -- --streams token,server --keystone https://cp-ha-keystone.openstack-ha.svc:5000/v3 --http https://cp-ha-horizon.openstack-ha.svc:8080/auth/login/ --glance https://cp-ha-glance.openstack-ha.svc:9292 --placement https://cp-ha-placement.openstack-ha.svc:8778 --barbican https://cp-ha-barbican.openstack-ha.svc:9311 --neutron https://cp-ha-neutron.openstack-ha.svc:9696 --cinder https://cp-ha-cinder.openstack-ha.svc:8776 --nova https://cp-ha-nova.openstack-ha.svc:8774/v2.1 --image-ref 4e0a0000-0000-4000-8000-000000001393 --flavor m1.nano" \
     "$(calls)"
 }
 

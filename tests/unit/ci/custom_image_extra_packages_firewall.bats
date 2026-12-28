@@ -8,14 +8,16 @@
 # docs/guides/add-packages-to-a-service-image.md run in the container
 # neutron-api. Here it runs with the python3 of the host and a fake package
 # openstack on PYTHONPATH, which logs every call and answers from the
-# environment:
-#   - create signs in as admin with the password of stdin and the
-#     neutron-api of the pod as the endpoint of the Network API, looks every
-#     object up in the project of the token, creates the network, the subnet
-#     192.0.2.0/24, the router, its interface, the rule for tcp/22, the
-#     policy and the group on the port of the interface in that order, and
-#     prints the port group of the group with every "-" of its id replaced by
-#     "_" and its status;
+# environment, and with a neutron.conf of the test in place of the one of the
+# pod:
+#   - create signs in as admin with the password of stdin at the Keystone
+#     neutron.conf names, looks every object up in the project of the token,
+#     creates the network, the subnet 192.0.2.0/24, the router, its
+#     interface, the rule for tcp/22, the policy and the group on the port of
+#     the interface in that order, and prints the port group of the group with
+#     every "-" of its id replaced by "_" and its status;
+#   - the endpoint of the Network API is the Service of Neutron on the scheme
+#     of that Keystone, http and https alike;
 #   - delete empties the ports of the group before it deletes the group, and
 #     deletes the policy before the rule, the interface before the router and
 #     the network last; with none of the objects, with the network alone, and
@@ -46,6 +48,7 @@ setup() {
   export FAKE_OPENSTACK_LOG="$BATS_TEST_TMPDIR/calls.log"
   export FAKE_OPENSTACK_GROUP_ID="$GROUP_ID"
   unset FAKE_OPENSTACK_EXISTING FAKE_OPENSTACK_RAISE FAKE_OPENSTACK_STATUS FAKE_OPENSTACK_PORTS
+  neutron_conf https
   cat >"$BATS_TEST_TMPDIR/py/openstack/exceptions.py" <<'PY'
 class SDKException(Exception):
     pass
@@ -150,6 +153,29 @@ PY
 # Helpers
 # ---------------------------------------------------------------------------
 
+# neutron_conf <scheme> — write the neutron.conf of the test, which names the
+# Keystone of the cluster with that scheme. An option set twice and a "%" are
+# valid in a file of oslo.config.
+neutron_conf() {
+  cat >"$BATS_TEST_TMPDIR/neutron.conf" <<CONF
+[DEFAULT]
+logging_context_format_string = %(asctime)s %(message)s
+
+[keystone_authtoken]
+auth_type = password
+auth_url = $1://controlplane-keystone.openstack.svc:5000/v3
+
+[service_providers]
+service_provider = first
+service_provider = second
+CONF
+}
+
+# firewall_text — firewall.py, reading the neutron.conf of the test.
+firewall_text() {
+  sed "s|/etc/neutron/neutron.conf|$BATS_TEST_TMPDIR/neutron.conf|" "$FIREWALL_PY"
+}
+
 # run_firewall <stdin> [<argument>...] — run firewall.py as the pod runs it,
 # with python -c, the fake first on PYTHONPATH and the text on stdin.
 run_firewall() {
@@ -157,14 +183,14 @@ run_firewall() {
   shift
   cd "$BATS_TEST_TMPDIR"
   run --separate-stderr env PYTHONPATH="$BATS_TEST_TMPDIR/py" \
-    python3 -c "$(cat "$FIREWALL_PY")" "$@" <<<"$input"
+    python3 -c "$(firewall_text)" "$@" <<<"$input"
 }
 
 # run_firewall_empty_stdin [<argument>...] — the same with nothing on stdin.
 run_firewall_empty_stdin() {
   cd "$BATS_TEST_TMPDIR"
   run --separate-stderr env PYTHONPATH="$BATS_TEST_TMPDIR/py" \
-    python3 -c "$(cat "$FIREWALL_PY")" "$@" </dev/null
+    python3 -c "$(firewall_text)" "$@" </dev/null
 }
 
 # calls [<extended regular expression>] — the logged calls, those that match
@@ -215,12 +241,17 @@ create_firewall_group name=fwaas-demo ingress_firewall_policy_id=firewall_policy
   assert_eq "and reads the group back last" "get_firewall_group $GROUP_ID" "$(calls | tail -n 1)"
 }
 
-@test "create signs in as admin with the password of stdin against the neutron-api of the pod" {
-  run_firewall s3cret create
-  assert_eq "firewall.py exits 0" 0 "$status"
-  assert_eq "the one connect" \
-    'connect {"auth_url": "http://controlplane-keystone.openstack.svc:5000/v3", "network_endpoint_override": "http://127.0.0.1:9696", "password": "s3cret", "project_domain_name": "Default", "project_name": "admin", "user_domain_name": "Default", "username": "admin"}' \
-    "$(calls '^connect ')"
+@test "create signs in as admin with the password of stdin at the Keystone of neutron.conf, and reaches Neutron on its scheme" {
+  local scheme
+  for scheme in http https; do
+    rm -f "$FAKE_OPENSTACK_LOG"
+    neutron_conf "$scheme"
+    run_firewall s3cret create
+    assert_eq "$scheme: firewall.py exits 0" 0 "$status"
+    assert_eq "$scheme: the one connect" \
+      'connect {"auth_url": "'"$scheme"'://controlplane-keystone.openstack.svc:5000/v3", "network_endpoint_override": "'"$scheme"'://controlplane-neutron.openstack.svc:9696", "password": "s3cret", "project_domain_name": "Default", "project_name": "admin", "user_domain_name": "Default", "username": "admin"}' \
+      "$(calls '^connect ')"
+  done
 }
 
 @test "create prints a status other than ACTIVE as it is" {

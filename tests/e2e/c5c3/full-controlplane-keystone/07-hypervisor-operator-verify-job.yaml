@@ -96,6 +96,8 @@ spec:
                 secretKeyRef:
                   name: controlplane-keystone-nova-hypervisor-operator-auth
                   key: password
+            - name: OS_CACERT
+              value: /etc/openstack-ca/ca.crt
             - name: OS_INTERFACE
               value: public
             - name: OS_IDENTITY_API_VERSION
@@ -151,7 +153,8 @@ spec:
                       project_name=project,
                       project_domain_name=project_domain,
                   )
-                  catalog = auth.get_access(session.Session(auth=auth)).service_catalog
+                  catalog = auth.get_access(
+                      session.Session(auth=auth, verify=os.environ["OS_CACERT"])).service_catalog
                   return {
                       t: len(catalog.get_endpoints(service_type=t, interface="public").get(t, []))
                       for t in ("compute", "placement")
@@ -221,3 +224,14 @@ spec:
               grep -qx hvo-smoke-test <<<"${NETWORKS}" \
                 || { echo "ERROR: hvo-smoke-test is not among the non-shared networks: ${NETWORKS}"; exit 1; }
               echo "OK: hvo test scope"
+          volumeMounts:
+            - name: openstack-ca
+              mountPath: /etc/openstack-ca
+              readOnly: true
+      volumes:
+        - name: openstack-ca
+          secret:
+            secretName: controlplane-keystone-nova-hypervisor-operator-auth
+            items:
+              - key: ca.crt
+                path: ca.crt

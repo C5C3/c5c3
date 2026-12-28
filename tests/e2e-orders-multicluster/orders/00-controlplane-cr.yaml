@@ -61,6 +61,10 @@ spec:
   services:
     keystone:
       publicEndpoint: "@PUBLIC_ENDPOINT@"
+  # The NodePort that publishes Keystone passes the connection on to the pod,
+  # and the clients of the target clusters speak plain HTTP to it.
+  apiTLS:
+    clearText: Accept
   sizing:
     profile: Minimal
   korc:

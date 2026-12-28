@@ -134,7 +134,7 @@ spec:
             - status: "True"
     - script:
         timeout: 6m
-        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-korc-out-keystone-admin-credentials ../lib/workload.sh start korc-provisioning-outage -- --streams token --keystone "http://cp-korc-out-keystone.${NAMESPACE}.svc:5000/v3"
+        content: CHAOS_WORKLOAD_ADMIN_SECRET=cp-korc-out-keystone-admin-credentials CHAOS_WORKLOAD_CA_SECRET=cp-korc-out-trust-bundle ../lib/workload.sh start korc-provisioning-outage -- --streams token --keystone "https://cp-korc-out-keystone.${NAMESPACE}.svc:5000/v3"
     - script:
         timeout: 1m
         content: ../lib/workload.sh mark korc-provisioning-outage fault-start

@@ -44,6 +44,8 @@ spec:
         env:
         - name: OS_CLIENT_CONFIG_FILE
           value: /etc/openstack/clouds.yaml
+        - name: OS_CACERT
+          value: /etc/openstack/ca.crt
         - name: CATALOG_ENTRY
           value: "@CATALOG_ENTRY@"
         - name: ENDPOINT_URL

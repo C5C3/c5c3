@@ -754,7 +754,7 @@ spec:
             "$(condition_reason keystoneuser "${ORDER}" "${TENANT_NS}" DeliveryReady)"
           assert_eq "status names the delivered Secret" "${CREDS_SECRET}" \
             "$(kubectl get keystoneuser "${ORDER}" -n "${TENANT_NS}" -o jsonpath='{.status.secretName}')"
-          assert_eq "status names both keys" "clouds.yaml password" \
+          assert_eq "status names the three keys" "clouds.yaml password ca.crt" \
             "$(kubectl get keystoneuser "${ORDER}" -n "${TENANT_NS}" -o jsonpath='{.status.secretKeys[*]}')"
           assert_nonempty "Keystone resolved the user id" \
             "$(kubectl get keystoneuser "${ORDER}" -n "${TENANT_NS}" -o jsonpath='{.status.userID}')"
@@ -953,7 +953,7 @@ spec:
             assert_nonempty "status reports ${field}" "$(appcred_status "${field}")"
           done
           assert_eq "status names the delivered Secret" "${APPCRED_SECRET}" "$(appcred_status secretName)"
-          assert_eq "status names the three keys" "clouds.yaml application_credential_id application_credential_secret" \
+          assert_eq "status names the four keys" "clouds.yaml application_credential_id application_credential_secret ca.crt" \
             "$(appcred_status 'secretKeys[*]')"
           assert_eq "one K-ORC ApplicationCredential sits in the plane's namespace" "1" \
             "$(count_of applicationcredentials.openstack.k-orc.cloud "${CP_NS}" "${APPCRED_SELECTOR}")"
@@ -992,7 +992,7 @@ spec:
           kubectl get secret "${APPCRED_SECRET}" -n "${TENANT_NS}" -o json \
             | jq '{apiVersion: "v1", kind: "Secret", type: "Opaque",
                    metadata: {name: "workflow-appcred-old", namespace: .metadata.namespace},
-                   data: {"clouds.yaml": .data["clouds.yaml"]}}' \
+                   data: {"clouds.yaml": .data["clouds.yaml"], "ca.crt": .data["ca.crt"]}}' \
             | kubectl apply -f -
           OLD_ID="$(appcred_status credentialID)"
 

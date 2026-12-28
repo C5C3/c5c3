@@ -55,7 +55,9 @@ spec:
               type: RuntimeDefault
           env:
             - name: OS_AUTH_URL
-              value: http://cp-ha-keystone.openstack-ha.svc:5000/v3
+              value: https://cp-ha-keystone.openstack-ha.svc:5000/v3
+            - name: OS_CACERT
+              value: /etc/openstack-ca/ca.crt
             - name: OS_IDENTITY_API_VERSION
               value: "3"
             - name: OS_USERNAME
@@ -71,6 +73,10 @@ spec:
                 secretKeyRef:
                   name: cp-ha-keystone-admin-credentials
                   key: password
+          volumeMounts:
+            - name: ca
+              mountPath: /etc/openstack-ca
+              readOnly: true
           command: ["/bin/bash", "-c"]
           args:
             - |
@@ -101,3 +107,11 @@ spec:
                 exit 1
               fi
               echo "OK: seed image ${SEED_ID} registered and active"
+      volumes:
+        # The CA certificates the plane publishes in its namespace.
+        - name: ca
+          secret:
+            secretName: cp-ha-trust-bundle
+            items:
+              - key: ca.crt
+                path: ca.crt

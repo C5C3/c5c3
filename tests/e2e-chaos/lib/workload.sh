@@ -43,6 +43,10 @@
 #                                   admin password from (keystone-admin); a
 #                                   managed ControlPlane materializes it as
 #                                   <cp>-keystone-admin-credentials
+#   CHAOS_WORKLOAD_CA_SECRET        a Secret in NAMESPACE whose ca.crt the pod
+#                                   trusts for https URLs (none); a managed
+#                                   ControlPlane publishes it as
+#                                   <cp>-trust-bundle
 #
 # docs/reference/testing/chaos-e2e-tests.md describes the harness.
 
@@ -55,6 +59,8 @@ WORKLOAD_PY="${LIB_DIR}/workload.py"
 . "${LIB_DIR}/consistency.sh"
 DEFAULT_IMAGE="ghcr.io/c5c3/tempest:2026.1"
 STOP_FILE=/tmp/chaos-workload.stop
+# Where the pod mounts the Secret of CHAOS_WORKLOAD_CA_SECRET.
+CA_DIR=/etc/openstack-ca
 # How long verify keeps observing past fault_end + recovery, or past its own
 # start without marks, before it creates the stop file.
 OBSERVE_SLACK=30
@@ -126,8 +132,15 @@ read_clock() {
 
 # The pod's resources and securityContext. kubectl run names the container
 # after the pod, and a strategic merge keeps the image and command it set.
-# workload.py never calls the Kubernetes API, so the pod mounts no token.
+# workload.py never calls the Kubernetes API, so the pod mounts no token. With
+# CHAOS_WORKLOAD_CA_SECRET it mounts that Secret, whose ca.crt SSL_CERT_FILE
+# names.
 overrides() {
+  local mounts="" volumes=""
+  if [ -n "${CHAOS_WORKLOAD_CA_SECRET:-}" ]; then
+    mounts=", \"volumeMounts\": [{\"name\": \"ca\", \"mountPath\": \"${CA_DIR}\", \"readOnly\": true}]"
+    volumes=", \"volumes\": [{\"name\": \"ca\", \"secret\": {\"secretName\": \"${CHAOS_WORKLOAD_CA_SECRET}\", \"items\": [{\"key\": \"ca.crt\", \"path\": \"ca.crt\"}]}}]"
+  fi
   cat <<EOF
 {"apiVersion": "v1", "spec": {"automountServiceAccountToken": false,
   "containers": [{"name": "${POD}",
@@ -136,7 +149,7 @@ overrides() {
   "securityContext": {"runAsNonRoot": true, "runAsUser": 42424,
                       "runAsGroup": 42424, "allowPrivilegeEscalation": false,
                       "capabilities": {"drop": ["ALL"]},
-                      "seccompProfile": {"type": "RuntimeDefault"}}}]}}
+                      "seccompProfile": {"type": "RuntimeDefault"}}${mounts}}]${volumes}}}
 EOF
 }
 
@@ -174,6 +187,9 @@ cmd_start() {
       exit 1
     fi
     env_args=(--env "OS_PASSWORD=${password}")
+  fi
+  if [ -n "${CHAOS_WORKLOAD_CA_SECRET:-}" ]; then
+    env_args+=(--env "SSL_CERT_FILE=${CA_DIR}/ca.crt")
   fi
 
   kubectl run "$POD" -n "$NAMESPACE" --image="${CHAOS_WORKLOAD_IMAGE:-$DEFAULT_IMAGE}" \

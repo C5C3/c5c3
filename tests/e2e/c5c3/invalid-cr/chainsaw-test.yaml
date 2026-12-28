@@ -2053,6 +2053,24 @@ spec:
             ($error != null): true
             (contains($error, 'spec.services.nova.errorTracking.ignoreLoggers')): true
             (contains($error, 'more than 64 distinct entries')): true
+  # A spec.apiTLS.mode outside the enum must be rejected (schema enum).
+  - try:
+    - apply:
+        file: 241-api-tls-mode-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.apiTLS.mode')): true
+            (contains($error, 'Unsupported value')): true
+  # A spec.apiTLS.clearText outside the enum must be rejected (schema enum).
+  - try:
+    - apply:
+        file: 242-api-tls-clear-text-invalid.yaml
+        expect:
+        - check:
+            ($error != null): true
+            (contains($error, 'spec.apiTLS.clearText')): true
+            (contains($error, 'Unsupported value')): true
 ---
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test

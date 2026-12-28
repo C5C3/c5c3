@@ -105,7 +105,7 @@ spec:
   openStackRelease: "{release}"
 {image_pull_policy}{region}{region_description}{global_extra_config}{error_tracking}{infrastructure}  services:
     keystone:
-{keystone}{horizon}{glance}{placement}{barbican}{neutron}{cinder}{nova}{sizing}{certificate_authority}{namespace_assignments}  korc:
+{keystone}{horizon}{glance}{placement}{barbican}{neutron}{cinder}{nova}{sizing}{certificate_authority}{api_tls}{namespace_assignments}  korc:
     adminCredential:
       cloudCredentialsRef:
         cloudName: admin
@@ -468,6 +468,8 @@ class Fixture:
     sizing: str = ""
     # The spec.certificateAuthority block (indent 2, trailing newline) or "".
     certificate_authority: str = ""
+    # The spec.apiTLS block (indent 2, trailing newline) or "".
+    api_tls: str = ""
     # The spec.imagePullPolicy line (indent 2, trailing newline) or "".
     image_pull_policy: str = ""
     # The spec.region line (indent 2, trailing newline) or "".
@@ -505,6 +507,7 @@ class Fixture:
             nova=self.nova,
             sizing=self.sizing,
             certificate_authority=self.certificate_authority,
+            api_tls=self.api_tls,
             namespace_assignments=self.namespace_assignments,
             service_registrations=self.service_registrations,
             korc_password_secret=self.korc_password_secret,
@@ -4323,6 +4326,28 @@ FIXTURES: tuple[Fixture, ...] = (
             + "              mode: verify-full\n"
         ),
         infrastructure=DATABASE_MOVE_INFRA,
+    ),
+    Fixture(
+        filename="241-api-tls-mode-invalid.yaml",
+        comment=(
+            "spec.apiTLS.mode must be verify-full or disabled, so the enum of the schema\n"
+            "rejects require: a client that checks no certificate is not offered."
+        ),
+        name="cp-api-tls-mode-invalid",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        api_tls="  apiTLS:\n    mode: require\n",
+    ),
+    Fixture(
+        filename="242-api-tls-clear-text-invalid.yaml",
+        comment=(
+            "spec.apiTLS.clearText must be WaitForOrders, Refuse or Accept, so the enum of\n"
+            "the schema rejects any other value."
+        ),
+        name="cp-api-tls-clear-text-invalid",
+        keystone="      mode: Managed\n",
+        infrastructure=MANAGED_INFRA,
+        api_tls="  apiTLS:\n    clearText: Never\n",
     ),
     # --- transition wave K: the declare of a database move
     #     (Test: c5c3-invalid-cr-database-move) ---

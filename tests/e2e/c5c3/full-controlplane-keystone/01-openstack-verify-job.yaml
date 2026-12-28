@@ -70,6 +70,12 @@ spec:
           env:
             - name: OS_CLIENT_CONFIG_FILE
               value: /etc/openstack/clouds.yaml
+            # The CA certificates K-ORC verifies the APIs with, from the same
+            # Secret. SSL_CERT_FILE is for the metadata request below.
+            - name: OS_CACERT
+              value: /etc/openstack/cacert
+            - name: SSL_CERT_FILE
+              value: /etc/openstack/cacert
             # The metadata shared secret the ControlPlane generated for its own
             # compute service. The Job signs its metadata request with it, which
             # is the only way to prove the generated value reached the Nova side:
@@ -442,7 +448,7 @@ spec:
               import urllib.error
               import urllib.request
 
-              URL = ("http://controlplane-keystone-nova-metadata.openstack.svc:8775"
+              URL = ("https://controlplane-keystone-nova-metadata.openstack.svc:8775"
                      "/openstack/latest/meta_data.json")
               server_id = os.environ["SERVER_ID"]
               secret = os.environ["METADATA_SHARED_SECRET"]
