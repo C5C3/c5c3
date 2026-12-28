@@ -120,6 +120,30 @@ func TestIntegration_EnsureObject_convergesWithoutRewrite(t *testing.T) {
 	g.Expect(counted.applies).To(Equal(2), "the unknown option must be applied away, once")
 	g.Expect(c.Get(ctx, client.ObjectKeyFromObject(planted), planted)).To(Succeed())
 	g.Expect(planted.Object["spec"]).To(HaveKeyWithValue("rules", ConsistOf(Not(HaveKey("futureOption")))))
+
+	// A policy of a Gateway is recognized as well, and one whose CA moves from a
+	// ConfigMap to the public roots is applied once.
+	policy := func(validation gatewayv1.BackendTLSPolicyValidation) *gatewayv1.BackendTLSPolicy {
+		validation.Hostname = "api.test.svc"
+		return &gatewayv1.BackendTLSPolicy{
+			TypeMeta:   metav1.TypeMeta{APIVersion: gatewayv1.GroupVersion.String(), Kind: "BackendTLSPolicy"},
+			ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: ns.Name},
+			Spec: gatewayv1.BackendTLSPolicySpec{
+				TargetRefs: []gatewayv1.LocalPolicyTargetReferenceWithSectionName{{
+					LocalPolicyTargetReference: gatewayv1.LocalPolicyTargetReference{Kind: "Service", Name: "api"},
+				}},
+				Validation: validation,
+			},
+		}
+	}
+	fromConfigMap := gatewayv1.BackendTLSPolicyValidation{
+		CACertificateRefs: []gatewayv1.LocalObjectReference{{Kind: "ConfigMap", Name: "ca"}},
+	}
+	publicRoots := gatewayv1.BackendTLSPolicyValidation{WellKnownCACertificates: ptr.To(gatewayv1.WellKnownCACertificatesSystem)}
+	for _, validation := range []gatewayv1.BackendTLSPolicyValidation{fromConfigMap, fromConfigMap, publicRoots, publicRoots} {
+		g.Expect(EnsureObjectIfChanged(ctx, counted, scheme, owner, policy(validation), FieldManager)).To(Succeed())
+	}
+	g.Expect(counted.applies).To(Equal(4), "a converged policy must not be applied")
 }
 
 // TestIntegration_EnsureObject_takesOverFromUpdate verifies that EnsureObject can

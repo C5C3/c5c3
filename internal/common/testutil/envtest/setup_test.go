@@ -87,6 +87,7 @@ func TestCommonExternalSchemes_registersFiveExternalGroups(t *testing.T) {
 		{Group: "external-secrets.io", Version: "v1alpha1", Kind: "PushSecret"},
 		{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"},
 		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"},
+		{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "BackendTLSPolicy"},
 	} {
 		g.Expect(s.Recognizes(gvk)).To(BeTrue(), "CommonExternalSchemes should register %s", gvk)
 	}
