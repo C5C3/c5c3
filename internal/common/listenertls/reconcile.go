@@ -406,21 +406,26 @@ func (f *flow) ensureCertificate(ctx context.Context, l *listener, key client.Ob
 	return nil
 }
 
-// certificate renders the certificate of l. The names are the ones a client inside the
-// cluster calls the Service by, and the API server limits the common name, the name of
-// the Service, to 63 characters.
+// ServiceHosts returns the names a client inside the cluster calls a Service by, which are
+// the names in the certificate of its listener.
+func ServiceHosts(service, namespace string) []string {
+	return []string{
+		service,
+		service + "." + namespace,
+		service + "." + namespace + ".svc",
+		service + "." + namespace + ".svc.cluster.local",
+	}
+}
+
+// certificate renders the certificate of l. The API server limits the common name, the
+// name of the Service, to 63 characters.
 func (f *flow) certificate(l *listener, key client.ObjectKey) *certmanagerv1.Certificate {
 	return &certmanagerv1.Certificate{
 		ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: f.Labels},
 		Spec: certmanagerv1.CertificateSpec{
-			SecretName: key.Name,
-			CommonName: l.Name,
-			DNSNames: []string{
-				l.Name,
-				l.Name + "." + key.Namespace,
-				l.Name + "." + key.Namespace + ".svc",
-				l.Name + "." + key.Namespace + ".svc.cluster.local",
-			},
+			SecretName:  key.Name,
+			CommonName:  l.Name,
+			DNSNames:    ServiceHosts(l.Name, key.Namespace),
 			Duration:    &metav1.Duration{Duration: certificateDuration},
 			RenewBefore: &metav1.Duration{Duration: certificateRenewBefore},
 			PrivateKey:  &certmanagerv1.CertificatePrivateKey{Algorithm: certmanagerv1.ECDSAKeyAlgorithm, Size: 256},

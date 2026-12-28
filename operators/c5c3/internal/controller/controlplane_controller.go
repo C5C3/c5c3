@@ -157,7 +157,10 @@ const (
 	// conditionTypeMessagingTLSReady reports the TLS state of the managed message bus. It
 	// is not in subConditionTypes, for the same reason.
 	conditionTypeMessagingTLSReady = "MessagingTLSReady"
-	conditionTypeReady             = "Ready"
+	// conditionTypeAPITLSReady reports the TLS state of the service APIs. It is not in
+	// subConditionTypes, for the same reason.
+	conditionTypeAPITLSReady = "APITLSReady"
+	conditionTypeReady       = "Ready"
 )
 
 // controlPlaneORCFinalizer blocks the ControlPlane CR from leaving etcd until
@@ -346,7 +349,7 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 
 // +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes,verbs=get;list;watch;update
 // +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes/status,verbs=get;update
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:368 (reconcileKORC) to update controlplanes/finalizers.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:366 (reconcileKORC) to update controlplanes/finalizers.
 // +kubebuilder:rbac:groups=c5c3.io,resources=controlplanes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=c5c3.io,resources=credentialrotations,verbs=get;list;watch
 // +kubebuilder:rbac:groups=c5c3.io,resources=credentialrotations/status,verbs=get;update
@@ -404,32 +407,32 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // operator and reconciled by the keystone-operator, never written here.
 // +kubebuilder:rbac:groups=keystone.openstack.c5c3.io,resources=keystoneidentitybackends,verbs=get;list;watch
 // The ControlPlane reconciler projects and Owns a Horizon child.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_horizon.go:685 (deleteOrphanedHorizon) to delete horizons.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_horizon.go:686 (deleteOrphanedHorizon) to delete horizons.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_horizon.go:207 (reconcileHorizon) to update horizons.
 // +kubebuilder:rbac:groups=horizon.openstack.c5c3.io,resources=horizons,verbs=get;list;watch;create;update;delete
 // glancebackends, glances:
 // The ControlPlane reconciler projects and Owns a Glance child plus one
 // GlanceBackend child per services.glance.backends entry. Both are
 // operator-written children, so both get the verbs the projection writes with.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:425 (deleteOrphanedGlance) to delete glances.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:431 (deleteOrphanedGlance) to delete glances.
 // +kubebuilder:rbac:groups=glance.openstack.c5c3.io,resources=glances,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:535 (reconcileGlanceBackends) to delete glancebackends.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_glance.go:541 (reconcileGlanceBackends) to delete glancebackends.
 // +kubebuilder:rbac:groups=glance.openstack.c5c3.io,resources=glancebackends,verbs=get;list;watch;create;patch;delete
 // The ControlPlane reconciler projects and Owns a Placement child. Placement has
 // no satellite kind, so placements is the single operator-written child kind.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_placement.go:373 (deleteOrphanedPlacement) to delete placements.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_placement.go:379 (deleteOrphanedPlacement) to delete placements.
 // +kubebuilder:rbac:groups=placement.openstack.c5c3.io,resources=placements,verbs=get;list;watch;create;patch;delete
 // barbicans, barbicansecretstores:
 // The ControlPlane reconciler projects and Owns a Barbican child plus the
 // BarbicanSecretStore that points it at its secret backend. Both are
 // operator-written children, so both get the verbs the projection writes with.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:724 (deleteOrphanedBarbican) to delete barbicans.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:730 (deleteOrphanedBarbican) to delete barbicans.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicans,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:637 (reconcileBarbicanSecretStore) to delete barbicansecretstores.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:643 (reconcileBarbicanSecretStore) to delete barbicansecretstores.
 // +kubebuilder:rbac:groups=barbican.openstack.c5c3.io,resources=barbicansecretstores,verbs=get;list;watch;create;patch;delete
 // The ControlPlane reconciler projects and Owns a Neutron child, the network
 // service the OVN control plane below carries the logical model for.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_neutron.go:566 (deleteOrphanedNeutron) to delete neutrons.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_neutron.go:572 (deleteOrphanedNeutron) to delete neutrons.
 // +kubebuilder:rbac:groups=neutron.openstack.c5c3.io,resources=neutrons,verbs=get;list;watch;create;patch;delete
 // cinders, cinderbackends, cinderbackupbackends:
 // The ControlPlane reconciler projects and Owns a Cinder child plus one
@@ -438,9 +441,9 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // all three get the verbs the projection writes with.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:282 (reconcileCinderBackends) to delete cinderbackends.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:322 (reconcileCinderBackupBackend) to delete cinderbackupbackends.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:758 (deleteOrphanedCinder) to delete cinders.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_cinder.go:764 (deleteOrphanedCinder) to delete cinders.
 // +kubebuilder:rbac:groups=cinder.openstack.c5c3.io,resources=cinders;cinderbackends;cinderbackupbackends,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova.go:914 (deleteOrphanedNova) to delete novas.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_nova.go:920 (deleteOrphanedNova) to delete novas.
 // +kubebuilder:rbac:groups=nova.openstack.c5c3.io,resources=novas,verbs=get;list;watch;create;patch;delete
 // The NovaComputes of a projected Nova are user-authored and only READ, to find
 // the clusters the compute contract has to be mirrored to: read-only verbs.
@@ -460,11 +463,11 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // may carry a quota and a LimitRange, and a same-named tenant this ControlPlane
 // did not create there is refused. A Server-Side Apply that creates the tenant is
 // authorized as create as well as patch.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:751 (deleteOrphanedBarbican) to delete openbaoclusters.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:757 (deleteOrphanedBarbican) to delete openbaoclusters.
 // +kubebuilder:rbac:groups=kubebao.org,resources=openbaoclusters,verbs=get;list;watch;create;update;delete
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:358 (ensureBarbicanOpenBaoTenant) to create openbaotenants.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican_openbao.go:364 (ensureBarbicanOpenBaoTenant) to create and patch openbaotenants.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:815 (deleteOwnedEnsembleObject) to delete openbaotenants.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:821 (deleteOwnedEnsembleObject) to delete openbaotenants.
 // +kubebuilder:rbac:groups=kubebao.org,resources=openbaotenants,verbs=get;list;watch;create;patch;delete
 // The legacy openbao.org group is read by name only, before a dedicated instance
 // is created: one left there by an openbao-operator older than 0.7.0 holds the
@@ -495,8 +498,8 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // object before deleting. Removing the grant entirely needs the binding to move
 // to the openbao-operator, which already creates the ServiceAccount it binds.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:1419 (deleteBarbicanAuthDelegatorBinding) to delete clusterrolebindings.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:815 (deleteOwnedEnsembleObject) to delete rolebindings and roles.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:805 (deleteOwnedEnsembleObject) to get rolebindings and roles.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:821 (deleteOwnedEnsembleObject) to delete rolebindings and roles.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_barbican.go:811 (deleteOwnedEnsembleObject) to get rolebindings and roles.
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterrolebindings,verbs=get;create;patch;delete
 // Kubernetes refuses a binding to a ClusterRole whose permissions the author
 // does not hold. bind on that single name is the narrow exception that lets the
@@ -518,10 +521,10 @@ var controlPlaneRemoteChildKinds = []schema.GroupVersionKind{
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_delete.go:2470 (forceRemoveKORCFinalizers) to update domains, endpoints, regions and services.
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=applicationcredentials;services;endpoints;users;domains;regions,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=projects;roles;roleassignments,verbs=get;list;watch;create;patch;delete
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:389 (reconcileKORC) to patch applicationcredentials/status.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:232 (reconcileKORC) to patch domains/status.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:387 (reconcileKORC) to patch applicationcredentials/status.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_korc.go:230 (reconcileKORC) to patch domains/status.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/reconcile_catalog.go:195 (reconcileCatalog) to patch endpoints/status, regions/status and services/status.
-// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/registration_projection.go:819 (applyAccountRole) to patch roleassignments/status and roles/status.
+// Unexercised by the e2e suites; used by operators/c5c3/internal/controller/registration_projection.go:827 (applyAccountRole) to patch roleassignments/status and roles/status.
 // Unexercised by the e2e suites; used by operators/c5c3/internal/controller/keystoneuser_provision.go:165 (provisionUser) to patch users/status.
 // +kubebuilder:rbac:groups=openstack.k-orc.cloud,resources=applicationcredentials/status;services/status;endpoints/status;users/status;domains/status;projects/status;roles/status;roleassignments/status;regions/status,verbs=patch
 // +kubebuilder:rbac:groups=external-secrets.io,resources=externalsecrets;pushsecrets,verbs=get;list;watch;create;update;patch;delete
@@ -795,7 +798,8 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	// produces, because the tenant-store trio depends on cert-manager and OpenBao
 	// alone.
 	//
-	// DatabaseTLS follows both phases, outside the pipeline: see its call below.
+	// DatabaseTLS, MessagingTLS and APITLS follow both phases, outside the pipeline: see
+	// their calls below.
 	//
 	// Either phase's outcome funnels through updateStatus, so conditions and
 	// the requeue/error are persisted by construction on every exit path. Every
@@ -844,6 +848,11 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 		{Name: "AdminPassword", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileAdminPassword(ctx, &cp)
+		}},
+		// Keystone is the first service with an API, so an empty status.apiTLS is filled
+		// here. APITLS moves the phase on after the pipeline.
+		{Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return ctrl.Result{}, r.ensureAPITLSPhase(ctx, &cp)
 		}},
 		{Name: "Keystone", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileKeystone(ctx, &cp)
@@ -986,12 +995,13 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 	}
 
-	// DatabaseTLS and MessagingTLS run on every pass, also on one the pipeline ended
+	// DatabaseTLS, MessagingTLS and APITLS run on every pass, also on one the pipeline ended
 	// early. A member of the tail group would never run on a new ControlPlane whose
 	// OpenBao connection lacks the CA of its MariaDB: DBCredentials, in the prefix,
 	// waits for the credential that only a connection with the CA can issue. A bus
 	// whose nodes do not come back from a restart ends every pass in the prefix, where
-	// Infrastructure waits for it, and MessagingTLS has to take the change back.
+	// Infrastructure waits for it, and MessagingTLS has to take the change back. APITLS
+	// takes a phase back in the same way when a service does not come up with it.
 	//
 	// The unnamed step behind the pipeline runs on every pass too, because Nova is
 	// behind Keystone, and the broker login of the compute clusters must not stay valid
@@ -1009,6 +1019,9 @@ func (r *ControlPlaneReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		}},
 		{Name: "MessagingTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
 			return r.reconcileMessagingTLS(ctx, &cp)
+		}},
+		{Name: "APITLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+			return r.reconcileAPITLS(ctx, &cp)
 		}},
 	})
 	return r.updateStatus(ctx, &cp, statusBefore, result, err)

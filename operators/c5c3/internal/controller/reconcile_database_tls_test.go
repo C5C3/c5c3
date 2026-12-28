@@ -107,7 +107,7 @@ func (h *databaseTLSHarness) surroundings() []client.Object {
 func (h *databaseTLSHarness) build(objs ...client.Object) {
 	h.t.Helper()
 	scheme := korcTestScheme(h.t)
-	NewWithT(h.t).Expect(errors.Join(keystonev1alpha1.AddToScheme(scheme), novav1alpha1.AddToScheme(scheme))).To(Succeed())
+	registerServiceKinds(h.t, scheme)
 	h.ControlPlaneReconciler = &ControlPlaneReconciler{
 		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 			WithStatusSubresource(&c5c3v1alpha1.ControlPlane{}, &mariadbv1alpha1.MariaDB{}, &keystonev1alpha1.Keystone{}, &novav1alpha1.Nova{}).

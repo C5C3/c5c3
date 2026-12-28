@@ -181,8 +181,9 @@ func readCABundle(ctx context.Context, c client.Client, namespace string, ref *c
 // generated once and preserved across reconciles — regenerating it would force a
 // re-mint and invalidate the stored clouds.yaml.
 //
-// The CA bundle K-ORC verifies Keystone with is projected alongside as "cacert". This Secret is the PushSecret's source and ESO pushes it WHOLE, so the
-// bundle reaches OpenBao next to the assembled clouds.yaml with no extra plumbing.
+// The CA bundle K-ORC verifies Keystone with is projected alongside as "cacert". This
+// Secret is the PushSecret's source and ESO pushes it WHOLE, so the bundle reaches
+// OpenBao next to the assembled clouds.yaml with no extra plumbing.
 func (r *ControlPlaneReconciler) ensureAppCredentialSecret(ctx context.Context, cp *c5c3v1alpha1.ControlPlane, caBundle string) error {
 	if err := r.ensureOwnedSecret(ctx, r.Client, cp, adminAppCredentialSecretName(cp), childNamespace(cp), func(secret *corev1.Secret) error {
 		if len(secret.Data[appCredSecretValueKey]) == 0 {

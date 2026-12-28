@@ -760,7 +760,13 @@ func encryptStateTransfers(myCnf *string) *string {
 // the last writes into the instance. A restart of the instance would fail the cutover,
 // which runs once.
 func databaseCutoverRuns(cp *c5c3v1alpha1.ControlPlane, instance *databaseInstance) bool {
-	if cp.KeystoneDatabaseMove() == nil || cp.Status.Adoption == nil || !instance.servesKeystone() {
+	return instance.servesKeystone() && keystoneCutoverRuns(cp)
+}
+
+// keystoneCutoverRuns reports whether the source of a declared database move is frozen and
+// Keystone has not switched to the target yet.
+func keystoneCutoverRuns(cp *c5c3v1alpha1.ControlPlane) bool {
+	if cp.KeystoneDatabaseMove() == nil || cp.Status.Adoption == nil {
 		return false
 	}
 	move := cp.Status.Adoption.DatabaseMove

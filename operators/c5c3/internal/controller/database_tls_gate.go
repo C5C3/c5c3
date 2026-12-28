@@ -30,6 +30,15 @@ import (
 // maxListedOrders bounds the orders a message names.
 const maxListedOrders = 5
 
+// listed names the first maxListedOrders of names and counts the rest.
+func listed(names []string) string {
+	named := strings.Join(names[:min(len(names), maxListedOrders)], ", ")
+	if more := len(names) - maxListedOrders; more > 0 {
+		named += fmt.Sprintf(" and %d more", more)
+	}
+	return named
+}
+
 // databaseTLSGate reports the phase that keeps an instance from refusing clear text,
 // and an empty report when nothing does: every service on it connects with TLS, every
 // connection of the OpenBao database engine verifies it, and no MariaDBDatabase order
@@ -73,14 +82,10 @@ func (r *ControlPlaneReconciler) databaseTLSGate(
 	if len(orders) == 0 {
 		return databaseTLSReport{}, nil
 	}
-	named := strings.Join(orders[:min(len(orders), maxListedOrders)], ", ")
-	if more := len(orders) - maxListedOrders; more > 0 {
-		named += fmt.Sprintf(" and %d more", more)
-	}
 	return wait(c5c3v1alpha1.DatabaseTLSPhaseWaitingForOrderRelease, fmt.Sprintf(
 		"the consumers of %d MariaDBDatabase order(s) may still connect in clear text: %s; "+
 			"set spec.infrastructure.databaseClearText to %s once they connect with TLS",
-		len(orders), named, c5c3v1alpha1.DatabaseClearTextPolicyRefuse))
+		len(orders), listed(orders), c5c3v1alpha1.DatabaseClearTextPolicyRefuse))
 }
 
 // databaseClient is what the gate reads from one projected service resource.
