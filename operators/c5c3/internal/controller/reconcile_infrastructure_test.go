@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -3204,14 +3205,17 @@ func wantMariaDBContainerSecurityContext() *mariadbv1alpha1.SecurityContext {
 	}
 }
 
-// wantMariaDBKeepaliveArgs are the server options that end the session of a
+// wantMariaDBSessionArgs are the server options that end the session of a
 // dead client, spelled out apart from the production helper.
-func wantMariaDBKeepaliveArgs() []string {
-	return []string{"--tcp-keepalive-time=60", "--tcp-keepalive-interval=10", "--tcp-keepalive-probes=6"}
+func wantMariaDBSessionArgs() []string {
+	return []string{
+		"--idle-transaction-timeout=60",
+		"--tcp-keepalive-time=60", "--tcp-keepalive-interval=10", "--tcp-keepalive-probes=6",
+	}
 }
 
 // ownedGaleraMariaDB is a live 3-replica Galera MariaDB that carries the pod,
-// mariadb and agent contexts, the keepalive options, a defaulted agent port,
+// mariadb and agent contexts, the session options, a defaulted agent port,
 // SST method and applier thread count, the required hostname anti-affinity and
 // a budget of one pod, and the given init image without an init context.
 func ownedGaleraMariaDB(initImage string) *mariadbv1alpha1.MariaDB {
@@ -3239,7 +3243,7 @@ func ownedGaleraMariaDB(initImage string) *mariadbv1alpha1.MariaDB {
 	}
 	m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
 	m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
-	m.Spec.Args = wantMariaDBKeepaliveArgs()
+	m.Spec.Args = wantMariaDBSessionArgs()
 	m.Spec.Affinity = wantMariaDBAffinity(m.Name, c5c3v1alpha1.AntiAffinityRequired)
 	m.Spec.PodDisruptionBudget = wantMariaDBBudget(intstr.FromInt32(1))
 	return m
@@ -3675,7 +3679,7 @@ func TestEnsureMariaDB_ApplierThreads(t *testing.T) {
 		}
 		seed.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
 		seed.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
-		seed.Spec.Args = wantMariaDBKeepaliveArgs()
+		seed.Spec.Args = wantMariaDBSessionArgs()
 		_, c, cp, updates, pass := newEnsureMariaDBPass(t, g, 1, threads(4), seed, nil)
 		_, err := pass()
 		g.Expect(err).NotTo(HaveOccurred())
@@ -3827,7 +3831,7 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 			}
 			m.Spec.PodSecurityContext = wantMariaDBPodSecurityContext()
 			m.Spec.SecurityContext = wantMariaDBContainerSecurityContext()
-			m.Spec.Args = wantMariaDBKeepaliveArgs()
+			m.Spec.Args = wantMariaDBSessionArgs()
 			return m
 		}},
 	} {
@@ -3962,10 +3966,10 @@ func TestEnsureMariaDB_MaxConnections(t *testing.T) {
 	})
 }
 
-// TestEnsureMariaDB_KeepaliveArgs pins the server options that end the session
+// TestEnsureMariaDB_SessionArgs pins the server options that end the session
 // of a client that went away without closing its connection. Such a session
 // keeps the locks of its open transaction, and a DROP DATABASE waits for them.
-func TestEnsureMariaDB_KeepaliveArgs(t *testing.T) {
+func TestEnsureMariaDB_SessionArgs(t *testing.T) {
 	settled := func(args ...string) *mariadbv1alpha1.MariaDB {
 		m := ownedGaleraMariaDB("img:1")
 		m.Spec.Galera.InitContainer.SecurityContext = wantMariaDBContainerSecurityContext()
@@ -3980,7 +3984,7 @@ func TestEnsureMariaDB_KeepaliveArgs(t *testing.T) {
 			_, err := pass()
 			g.Expect(err).NotTo(HaveOccurred())
 			m := getMariaDB(g, c, cp.Namespace)
-			g.Expect(m.Spec.Args).To(Equal(wantMariaDBKeepaliveArgs()))
+			g.Expect(m.Spec.Args).To(Equal(wantMariaDBSessionArgs()))
 			g.Expect(m.Spec.MyCnf).To(BeNil(), "spec.myCnf stays free for its own settings")
 
 			_, err = pass()
@@ -3989,7 +3993,7 @@ func TestEnsureMariaDB_KeepaliveArgs(t *testing.T) {
 		})
 	}
 
-	ours := wantMariaDBKeepaliveArgs()
+	ours := wantMariaDBSessionArgs()
 	for name, tc := range map[string]struct {
 		live, want []string
 		updates    int
@@ -4002,10 +4006,20 @@ func TestEnsureMariaDB_KeepaliveArgs(t *testing.T) {
 			[]string{"--tcp-keepalive-time=7200"}, append([]string{"--tcp-keepalive-time=7200"}, ours...), 1,
 		},
 		"a value behind them moves to the front": {
-			append(wantMariaDBKeepaliveArgs(), "--tcp-keepalive-time=7200"),
+			append(wantMariaDBSessionArgs(), "--tcp-keepalive-time=7200"),
 			append([]string{"--tcp-keepalive-time=7200"}, ours...), 1,
 		},
 		"a missing option comes back": {ours[:2], ours, 1},
+		"the three keepalive options alone get the transaction limit": {
+			ours[1:], ours, 1,
+		},
+		"another argument stays in front of the four when the transaction limit joins": {
+			append([]string{"--general-log"}, ours[1:]...), append([]string{"--general-log"}, ours...), 1,
+		},
+		"another transaction limit stays in front, where the server overrides it with the later one": {
+			append([]string{"--idle-transaction-timeout=600"}, ours[1:]...),
+			append([]string{"--idle-transaction-timeout=600"}, ours...), 1,
+		},
 		"an owned MariaDB that carries them is not written": {
 			append([]string{"--general-log"}, ours...), append([]string{"--general-log"}, ours...), 0,
 		},
@@ -4040,20 +4054,36 @@ func TestEnsureMariaDB_KeepaliveArgs(t *testing.T) {
 	})
 }
 
-// TestMariaDBKeepaliveArgs_MatchTheJobPods keeps both ends of a database
-// connection on the same limits: the server's, and those of the Job pods.
-func TestMariaDBKeepaliveArgs_MatchTheJobPods(t *testing.T) {
+// TestMariaDBSessionArgs_KeepaliveMatchesTheJobPods keeps both ends of a
+// database connection on the same keepalive limits: the server's, and those of
+// the Job pods. The transaction limit has no counterpart in a pod.
+func TestMariaDBSessionArgs_KeepaliveMatchesTheJobPods(t *testing.T) {
 	g := NewGomegaWithT(t)
 	option := map[string]string{
 		"net.ipv4.tcp_keepalive_time":   "--tcp-keepalive-time",
 		"net.ipv4.tcp_keepalive_intvl":  "--tcp-keepalive-interval",
 		"net.ipv4.tcp_keepalive_probes": "--tcp-keepalive-probes",
 	}
-	var want []string
+	want := []string{"--idle-transaction-timeout=60"}
 	for _, sysctl := range database.KeepaliveSysctls() {
 		want = append(want, option[sysctl.Name]+"="+sysctl.Value)
 	}
-	g.Expect(mariaDBKeepaliveArgs()).To(Equal(want))
+	g.Expect(mariaDBSessionArgs()).To(Equal(want))
+}
+
+// TestMariaDBSessionArgs_SurviveARollback pins the order of the options. The
+// operator build that knows the three keepalive options alone moves them to the
+// end of spec.args and writes the MariaDB when that changes the list. spec.args
+// is part of the pod template, so such a write restarts the database.
+func TestMariaDBSessionArgs_SurviveARollback(t *testing.T) {
+	g := NewGomegaWithT(t)
+	keepalive := []string{"--tcp-keepalive-time=60", "--tcp-keepalive-interval=10", "--tcp-keepalive-probes=6"}
+	live := withMariaDBSessionArgs([]string{"--general-log"})
+	rolledBack := slices.DeleteFunc(slices.Clone(live), func(arg string) bool {
+		return slices.Contains(keepalive, arg)
+	})
+	rolledBack = append(rolledBack, keepalive...)
+	g.Expect(rolledBack).To(Equal(live))
 }
 
 // TestMariaDBMyCnf_DatabaseMove pins the spec.myCnf of the target of a

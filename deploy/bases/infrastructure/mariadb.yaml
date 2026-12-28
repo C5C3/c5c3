@@ -54,16 +54,19 @@ spec:
   myCnf: |
     [mariadb]
     max_connections=1000
-  # The server probes a client connection after 60 seconds without traffic and
-  # drops it after six unanswered probes, ten seconds apart. Without the
-  # options it keeps the session of a client cut off by a partition or a dead
-  # node for two hours, with the locks of its open transaction. A DROP DATABASE
-  # waits for those locks, and mariadb-operator reconciles one Database at a
-  # time, so no other database is created until then. The options are those of
-  # mariaDBKeepaliveArgs in
+  # The options end the session of a client cut off by a partition or a dead
+  # node. Its open transaction keeps locks, a DROP DATABASE waits for them, and
+  # mariadb-operator reconciles one Database at a time, so no other database is
+  # created until the session ends. The server probes a client connection after
+  # 60 seconds without traffic and drops it after six unanswered probes, ten
+  # seconds apart. The kernel sends no probe while an answer is unacknowledged,
+  # so the server also closes a connection with an open transaction 60 seconds
+  # after its last answer. That includes a live client, which then gets error
+  # 2006 or 2013. The options are those of mariaDBSessionArgs in
   # operators/c5c3/internal/controller/reconcile_infrastructure.go, and
   # tests/unit/deploy/mariadb_keepalive.bats keeps the two equal.
   args:
+    - --idle-transaction-timeout=60
     - --tcp-keepalive-time=60
     - --tcp-keepalive-interval=10
     - --tcp-keepalive-probes=6
