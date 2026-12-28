@@ -26,6 +26,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/errortracking"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
@@ -52,6 +53,9 @@ const glanceAppName = "glance"
 // HTTPRoute backend port, the readiness/liveness probes, the NetworkPolicy
 // ingress port, and the status/health-check URLs.
 const glanceAPIPort int32 = 9292
+
+// glanceContainerName is the container that runs the Glance API.
+const glanceContainerName = "glance-api"
 
 // Pod-template annotation keys stamped with content digests so an env-var-
 // consumed credential change rolls the Deployment (the value is not
@@ -156,7 +160,7 @@ func componentLabels(glance *glancev1alpha1.Glance, component string) map[string
 // is omitted when its digest is empty (the requeue/error paths upstream). The DSN
 // of spec.errorTracking is an env var too and gets an annotation of its own
 // (errorTrackingDSNHashAnnotation).
-func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) (ctrl.Result, error) {
+func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children client.Client, glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle, listener listenertls.Rendering) (ctrl.Result, error) {
 	// Invalid projection on first install: no rendered config exists and no live
 	// Deployment mounts a last-good one. Wait for a ready default backend rather
 	// than creating a Deployment that would crash-loop on an empty config.
@@ -171,7 +175,8 @@ func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children cli
 		return ctrl.Result{}, nil
 	}
 
-	deploy := buildGlanceDeployment(glance, art, dsnDigest, authtokenDigest, trust)
+	deploy := buildGlanceDeployment(glance, art, dsnDigest, authtokenDigest, trust, listener.UWSGI())
+	listener.ApplyTo(&deploy.Spec.Template, glanceContainerName)
 	if err := errortracking.StampDSNHash(ctx, children, glance.Namespace, glance.Spec.ErrorTracking,
 		errorTrackingDSNHashAnnotation, &deploy.Spec.Template); err != nil {
 		return ctrl.Result{}, err
@@ -271,7 +276,7 @@ func (r *GlanceReconciler) reconcileDeployment(ctx context.Context, children cli
 	// Status.Endpoint derivation is delegated to glanceStatusEndpoint so the
 	// gateway-aware public URL is used when spec.gateway is set, and the
 	// cluster-local URL otherwise.
-	glance.Status.Endpoint = glanceStatusEndpoint(glance)
+	glance.Status.Endpoint = glanceStatusEndpoint(glance, listener.PublishedScheme())
 	conditions.SetCondition(&glance.Status.Conditions, metav1.Condition{
 		Type:               "DeploymentReady",
 		Status:             metav1.ConditionTrue,
@@ -325,8 +330,9 @@ func effectiveStagingSizeLimit(glance *glancev1alpha1.Glance) *resource.Quantity
 // one built before the cache existed.
 //
 // Both containers mount trust, and its hash on the pod template restarts the
-// pods when the bundle changes.
-func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle) *appsv1.Deployment {
+// pods when the bundle changes. tls is the certificate of the uWSGI socket, nil for
+// HTTP.
+func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, dsnDigest, authtokenDigest string, trust *commontls.TrustBundle, tls *deployment.UWSGITLSParams) *appsv1.Deployment {
 	selector := selectorLabels(glance)
 	labels := componentLabels(glance, naming.ComponentAPI)
 
@@ -350,10 +356,10 @@ func buildGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts, d
 		Autoscaling:    glance.Spec.Autoscaling,
 		DefaultMemory:  glanceAPIMemory(glance),
 		Container: deployment.ContainerParams{
-			Name:            "glance-api",
+			Name:            glanceContainerName,
 			Image:           glance.Spec.Image.Reference(),
 			ImagePullPolicy: glance.Spec.Image.EffectivePullPolicy(),
-			Command:         glanceUWSGICommand(glance.Spec.APIServer),
+			Command:         glanceUWSGICommand(glance.Spec.APIServer, tls),
 			Env: slices.Concat([]corev1.EnvVar{
 				database.ConnectionEnvVar(glance.Name, glance.Status.DatabaseTLS),
 				keystoneauth.PasswordEnvVar(glance.Spec.ServiceUser.SecretRef.Name, effectiveServiceUserKey(glance)),
@@ -701,7 +707,7 @@ const glanceUWSGIChunkedInputLimit = "16777216"
 // container from the given apiServer spec. Token emission and default
 // resolution are owned by deployment.BuildUWSGICommand; this function only
 // assembles the glance parameters.
-func glanceUWSGICommand(apiServer *glancev1alpha1.APIServerSpec) []string {
+func glanceUWSGICommand(apiServer *glancev1alpha1.APIServerSpec, tls *deployment.UWSGITLSParams) []string {
 	var uwsgi *glancev1alpha1.UWSGISpec
 	if apiServer != nil {
 		uwsgi = apiServer.UWSGI
@@ -730,6 +736,7 @@ func glanceUWSGICommand(apiServer *glancev1alpha1.APIServerSpec) []string {
 		},
 		WSGIFilePath: glanceWSGIScriptPath,
 		TrailingArgs: []string{"--pyargv", glanceUWSGIPyargv},
+		TLS:          tls,
 	})
 }
 

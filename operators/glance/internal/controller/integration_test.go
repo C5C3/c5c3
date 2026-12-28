@@ -663,3 +663,26 @@ func TestIntegration_DatabaseTLS_FollowsTheMariaDB(t *testing.T) {
 	glance.Spec.Database.ClusterRef = &corev1.LocalObjectReference{Name: "mariadb"}
 	commontestutil.ExpectDatabaseTLSFollowsMariaDB(t, ctx, c, glance, "mariadb")
 }
+
+func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
+	testutil.SkipIfEnvTestUnavailable(t)
+	g := NewGomegaWithT(t)
+
+	c, ctx, _ := setupEnvTestWithController(t, true)
+	ns := createTestNamespace(t, ctx, c)
+	createGlancePrerequisites(t, ctx, c, ns)
+	glance := integrationGlance("glance", ns)
+	glance.Spec.Gateway = &commonv1.GatewaySpec{
+		ParentRef: commonv1.GatewayParentRefSpec{Name: commontestutil.ListenerTLSGateway}, Hostname: "glance.example.com",
+	}
+	g.Expect(c.Create(ctx, glance)).To(Succeed(), "create Glance CR")
+	g.Expect(c.Create(ctx, integrationS3CredentialsSecret("store", ns))).To(Succeed(), "create S3 credentials Secret")
+	g.Expect(c.Create(ctx, integrationBackend("store", ns, "glance", true))).To(Succeed(), "create GlanceBackend CR")
+
+	commontestutil.ListenerTLSWalk{
+		Client: c, CR: glance,
+		Listeners: []commontestutil.WalkedListener{
+			{Name: "glance", Container: "glance-api", Bind: ":9292", Route: "glance"},
+		},
+	}.Run(t, ctx)
+}

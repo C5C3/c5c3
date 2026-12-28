@@ -30,6 +30,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/keystoneauth"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/naming"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	"github.com/c5c3/cobaltcore/internal/common/testutil"
@@ -55,7 +56,7 @@ func testArtifacts() configArtifacts {
 // readyGlanceDeployment builds the Deployment buildGlanceDeployment would
 // produce and marks it available so EnsureDeployment reports ready.
 func readyGlanceDeployment(glance *glancev1alpha1.Glance, art configArtifacts) *appsv1.Deployment {
-	deploy := buildGlanceDeployment(glance, art, "", "", nil)
+	deploy := buildGlanceDeployment(glance, art, "", "", nil, nil)
 	replicas := int32(glance.Spec.Deployment.Replicas)
 	deploy.Spec.Replicas = &replicas
 	deploy.Generation = 1
@@ -94,7 +95,7 @@ func TestGlanceLaunchCommand_UWSGIOnEveryRelease(t *testing.T) {
 		t.Run("release "+release, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 
-			deploy := buildGlanceDeployment(deployGlance(release), testArtifacts(), "", "", nil)
+			deploy := buildGlanceDeployment(deployGlance(release), testArtifacts(), "", "", nil, nil)
 			cmd := deploy.Spec.Template.Spec.Containers[0].Command
 			g.Expect(cmd[0]).To(Equal("uwsgi"))
 			// Fixed uWSGI flags for the WSGI launch mode. The entry point is the
@@ -142,7 +143,7 @@ func TestGlanceUWSGICommand_CustomKnobsHonored(t *testing.T) {
 			Harakiri:             ptr.To(int32(45)),
 		},
 	}
-	cmd := glanceUWSGICommand(apiServer)
+	cmd := glanceUWSGICommand(apiServer, nil)
 
 	procs, _ := argAfter(cmd, "--processes")
 	g.Expect(procs).To(Equal("4"))
@@ -166,7 +167,7 @@ func TestGlanceUWSGICommand_KeepAliveDisabledDropsTimeout(t *testing.T) {
 			HTTPKeepAliveTimeout: ptr.To(int32(30)),
 		},
 	}
-	cmd := glanceUWSGICommand(apiServer)
+	cmd := glanceUWSGICommand(apiServer, nil)
 
 	// With keep-alive disabled, no keep-alive token is emitted, so the timeout
 	// goes with it.
@@ -179,7 +180,7 @@ func TestGlanceUWSGICommand_KeepAliveDisabledDropsTimeout(t *testing.T) {
 func TestGlanceUWSGICommand_NilAPIServerUsesDefaults(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	cmd := glanceUWSGICommand(nil)
+	cmd := glanceUWSGICommand(nil, nil)
 	procs, _ := argAfter(cmd, "--processes")
 	g.Expect(procs).To(Equal("2"))
 	threads, _ := argAfter(cmd, "--threads")
@@ -195,7 +196,7 @@ func TestGlanceUWSGICommand_StoredThreadsKept(t *testing.T) {
 
 	cmd := glanceUWSGICommand(&glancev1alpha1.APIServerSpec{
 		UWSGI: &glancev1alpha1.UWSGISpec{Processes: 2, Threads: 1},
-	})
+	}, nil)
 	threads, _ := argAfter(cmd, "--threads")
 	g.Expect(threads).To(Equal("1"))
 }
@@ -206,7 +207,7 @@ func TestGlanceUWSGICommand_StoredThreadsKept(t *testing.T) {
 func TestBuildGlanceDeployment_StampsTheConnectionCapSizing(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil)
+	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil, nil)
 
 	g.Expect(deploy.Annotations).To(HaveKeyWithValue(deployment.SQLConnectionCapAnnotation, "74"), "(2+2)*18+2")
 	g.Expect(deploy.Spec.Template.Annotations).NotTo(HaveKey(deployment.SQLConnectionCapAnnotation))
@@ -216,7 +217,7 @@ func TestBuildGlanceDeployment_Volumes(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	art := testArtifacts()
-	deploy := buildGlanceDeployment(deployGlance("2026.1"), art, "", "", nil)
+	deploy := buildGlanceDeployment(deployGlance("2026.1"), art, "", "", nil, nil)
 	volumesByName := map[string]corev1.Volume{}
 	for _, v := range deploy.Spec.Template.Spec.Volumes {
 		volumesByName[v.Name] = v
@@ -330,7 +331,7 @@ func TestBuildGlanceDeployment_UnboundedStaging(t *testing.T) {
 
 	glance := deployGlance("2026.1")
 	glance.Spec.Staging = &glancev1alpha1.StagingSpec{Unbounded: true}
-	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil)
+	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil)
 
 	volumesByName := map[string]corev1.Volume{}
 	for _, v := range deploy.Spec.Template.Spec.Volumes {
@@ -354,7 +355,7 @@ func TestBuildGlanceDeployment_ExplicitStagingSizeLimit(t *testing.T) {
 
 	glance := deployGlance("2026.1")
 	glance.Spec.Staging = &glancev1alpha1.StagingSpec{SizeLimit: ptr.To(resource.MustParse("25Gi"))}
-	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil)
+	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil)
 
 	volumesByName := map[string]corev1.Volume{}
 	for _, v := range deploy.Spec.Template.Spec.Volumes {
@@ -379,7 +380,7 @@ func TestBuildGlanceDeployment_DBTLSVolumeWhenEnabled(t *testing.T) {
 	glance := deployGlance("2026.1")
 	glance.Spec.Database.TLS = dbTLSSpec("verify-full")
 	glance.Status.DatabaseTLS = database.DeclaredTLS(&glance.Spec.Database)
-	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil)
+	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil)
 
 	var found bool
 	for _, v := range deploy.Spec.Template.Spec.Volumes {
@@ -410,7 +411,7 @@ func TestBuildGlanceDeployment_ImageCacheVolumeAndSidecar(t *testing.T) {
 
 	glance := deployGlance("2026.1")
 	glance.Spec.ImageCache = &glancev1alpha1.ImageCacheSpec{SizeLimit: ptr.To(resource.MustParse("256Mi"))}
-	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil)
+	deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil)
 	podSpec := deploy.Spec.Template.Spec
 
 	volumesByName := map[string]corev1.Volume{}
@@ -625,7 +626,7 @@ func TestBuildGlanceDeployment_ImageCacheEmptyBlockDefaults(t *testing.T) {
 
 	glance := deployGlance("2026.1")
 	glance.Spec.ImageCache = &glancev1alpha1.ImageCacheSpec{}
-	podSpec := buildGlanceDeployment(glance, testArtifacts(), "", "", nil).Spec.Template.Spec
+	podSpec := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil).Spec.Template.Spec
 
 	var cacheVolume *corev1.EmptyDirVolumeSource
 	for _, v := range podSpec.Volumes {
@@ -657,7 +658,7 @@ func TestBuildGlanceDeployment_ImageCacheDisabledUnchanged(t *testing.T) {
 
 	glance := deployGlance("2026.1")
 	glance.Spec.ImageCache = nil
-	podSpec := buildGlanceDeployment(glance, testArtifacts(), "", "", nil).Spec.Template.Spec
+	podSpec := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil).Spec.Template.Spec
 
 	g.Expect(podSpec.Containers).To(HaveLen(1))
 	g.Expect(podSpec.Containers[0].Name).To(Equal("glance-api"))
@@ -678,7 +679,7 @@ func TestBuildGlanceDeployment_ImageCacheDisabledUnchanged(t *testing.T) {
 func TestBuildGlanceDeployment_EnvVars(t *testing.T) {
 	g := NewGomegaWithT(t)
 
-	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil)
+	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil, nil)
 	env := deploy.Spec.Template.Spec.Containers[0].Env
 	names := map[string]corev1.EnvVar{}
 	for _, e := range env {
@@ -701,7 +702,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 	t.Run("the default bounds the API database sockets", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 
-		env := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil).
+		env := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil, nil).
 			Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(BeEmpty())
@@ -718,7 +719,7 @@ func TestAPIContainer_SocketTimeoutEnv(t *testing.T) {
 			"database": {"connection_parameters": "read_timeout=60&write_timeout=60"},
 		}
 
-		env := buildGlanceDeployment(glance, testArtifacts(), "", "", nil).Spec.Template.Spec.Containers[0].Env
+		env := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil).Spec.Template.Spec.Containers[0].Env
 
 		g.Expect(env).NotTo(ContainElement(HaveField("Name", "OS_DATABASE__CONNECTION_PARAMETERS")))
 	})
@@ -728,17 +729,17 @@ func TestBuildGlanceDeployment_HashAnnotations(t *testing.T) {
 	g := NewGomegaWithT(t)
 
 	// Both digests stamped when non-empty.
-	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "dsn-digest", "auth-digest", nil)
+	deploy := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "dsn-digest", "auth-digest", nil, nil)
 	ann := deploy.Spec.Template.Annotations
 	g.Expect(ann).To(HaveKeyWithValue(dbConnectionHashAnnotation, "dsn-digest"))
 	g.Expect(ann).To(HaveKeyWithValue(authTokenHashAnnotation, "auth-digest"))
 
 	// Both omitted when empty — no annotation, no spurious rollout.
-	deployEmpty := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil)
+	deployEmpty := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "", nil, nil)
 	g.Expect(deployEmpty.Spec.Template.Annotations).To(BeEmpty())
 
 	// Only the populated digest is stamped.
-	deployAuthOnly := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "auth-digest", nil)
+	deployAuthOnly := buildGlanceDeployment(deployGlance("2026.1"), testArtifacts(), "", "auth-digest", nil, nil)
 	g.Expect(deployAuthOnly.Spec.Template.Annotations).To(HaveKeyWithValue(authTokenHashAnnotation, "auth-digest"))
 	g.Expect(deployAuthOnly.Spec.Template.Annotations).NotTo(HaveKey(dbConnectionHashAnnotation))
 }
@@ -748,7 +749,7 @@ func TestBuildGlanceDeployment_ProbesOnHealthcheck(t *testing.T) {
 		t.Run(release, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 
-			deploy := buildGlanceDeployment(deployGlance(release), testArtifacts(), "", "", nil)
+			deploy := buildGlanceDeployment(deployGlance(release), testArtifacts(), "", "", nil, nil)
 			c := deploy.Spec.Template.Spec.Containers[0]
 			g.Expect(c.Name).To(Equal("glance-api"))
 			g.Expect(c.Ports[0].ContainerPort).To(Equal(glanceAPIPort))
@@ -781,7 +782,7 @@ func TestBuildGlanceDeployment_StartupProbeCoversColdStart(t *testing.T) {
 		t.Run(release, func(t *testing.T) {
 			g := NewGomegaWithT(t)
 
-			deploy := buildGlanceDeployment(deployGlance(release), testArtifacts(), "", "", nil)
+			deploy := buildGlanceDeployment(deployGlance(release), testArtifacts(), "", "", nil, nil)
 			var api *corev1.Container
 			for i, c := range deploy.Spec.Template.Spec.Containers {
 				if c.Name == "glance-api" {
@@ -809,7 +810,7 @@ func TestReconcileDeployment_ServiceAndPDBEnsured(t *testing.T) {
 	glance := deployGlance("2026.1")
 	r := newGlanceTestReconciler(glance)
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, testArtifacts(), "", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, testArtifacts(), "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	// Fresh Deployment is not ready yet — requeue.
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -851,13 +852,13 @@ func TestReconcileDeployment_PDBSelectorCoversAPIPodsOnly(t *testing.T) {
 	r := newGlanceTestReconciler(glance)
 	art := testArtifacts()
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var pdb policyv1.PodDisruptionBudget
 	g.Expect(r.Get(context.Background(), types.NamespacedName{Namespace: "default", Name: "test-glance"}, &pdb)).To(Succeed())
 
-	g.Expect(pdbSelects(g, &pdb, buildGlanceDeployment(glance, art, "", "", nil).Spec.Template.Labels)).To(BeTrue(),
+	g.Expect(pdbSelects(g, &pdb, buildGlanceDeployment(glance, art, "", "", nil, nil).Spec.Template.Labels)).To(BeTrue(),
 		"the budget must cover the API pods")
 	g.Expect(pdbSelects(g, &pdb, commonLabels(glance))).To(BeTrue(),
 		"the budget must cover API pods from a template predating the component label")
@@ -918,7 +919,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			art := testArtifacts()
 			r := newGlanceTestReconciler(glance, tc.deploy(glance, art))
 
-			_, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+			_, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 
 			key := types.NamespacedName{Namespace: "default", Name: "test-glance"}
@@ -935,7 +936,7 @@ func TestReconcileDeployment_SelectorsNarrowOnlyAfterRollout(t *testing.T) {
 			}
 			// Either way the API pods must satisfy the Service selector, or it
 			// has no backends at all.
-			apiPodLabels := buildGlanceDeployment(glance, art, "", "", nil).Spec.Template.Labels
+			apiPodLabels := buildGlanceDeployment(glance, art, "", "", nil, nil).Spec.Template.Labels
 			g.Expect(labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(apiPodLabels))).To(BeTrue())
 			// The budget covers the API pods in BOTH phases, the pre-upgrade
 			// ones included. Anything else leaves the pods that are actually
@@ -965,7 +966,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 
 	// Pass 1: the Deployment is fully converged, so the migration completes and
 	// the Service selector narrows.
-	_, err := r.reconcileDeployment(ctx, r.Client, glance, art, "", "", nil)
+	_, err := r.reconcileDeployment(ctx, r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	var svc corev1.Service
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
@@ -980,7 +981,7 @@ func TestReconcileDeployment_NarrowedServiceSelectorNeverWidens(t *testing.T) {
 	deploy.Status.ReadyReplicas = 0
 	g.Expect(r.Status().Update(ctx, &deploy)).To(Succeed())
 
-	_, err = r.reconcileDeployment(ctx, r.Client, glance, art, "", "", nil)
+	_, err = r.reconcileDeployment(ctx, r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(r.Get(ctx, key, &svc)).To(Succeed())
 	g.Expect(svc.Spec.Selector).To(HaveKeyWithValue(naming.LabelKeyComponent, naming.ComponentAPI),
@@ -994,7 +995,7 @@ func TestReconcileDeployment_ReadyStampsEndpoint(t *testing.T) {
 	art := testArtifacts()
 	r := newGlanceTestReconciler(glance, readyGlanceDeployment(glance, art))
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 	cond := meta.FindStatusCondition(glance.Status.Conditions, "DeploymentReady")
@@ -1016,7 +1017,7 @@ func TestReconcileDeployment_GatewayEndpointStamped(t *testing.T) {
 	art := testArtifacts()
 	r := newGlanceTestReconciler(glance, readyGlanceDeployment(glance, art))
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(glance.Status.Endpoint).To(Equal("https://glance.127-0-0-1.nip.io/"))
 }
@@ -1028,7 +1029,7 @@ func TestReconcileDeployment_InvalidProjectionNoDeploymentWaitsForBackends(t *te
 	r := newGlanceTestReconciler(glance)
 
 	// Empty artefacts (invalid projection, first install): no Deployment yet.
-	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, configArtifacts{}, "", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, configArtifacts{}, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 	cond := meta.FindStatusCondition(glance.Status.Conditions, "DeploymentReady")
@@ -1050,7 +1051,7 @@ func TestReconcileDeployment_InvalidProjectionLiveDeploymentReAppliesLastGood(t 
 	lastGood := configArtifacts{configMapName: "glance-config-lastgood", backendsSecretName: "glance-backends-lastgood"}
 	r := newGlanceTestReconciler(glance, readyGlanceDeployment(glance, lastGood))
 
-	_, err := r.reconcileDeployment(context.Background(), r.Client, glance, lastGood, "", "", nil)
+	_, err := r.reconcileDeployment(context.Background(), r.Client, glance, lastGood, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 
 	var deploy appsv1.Deployment
@@ -1079,7 +1080,7 @@ func TestReconcileDeployment_RollingUpdateFlipsToContracting(t *testing.T) {
 	art := testArtifacts()
 	r := newGlanceTestReconciler(glance, readyGlanceDeployment(glance, art))
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res).To(Equal(ctrl.Result{RequeueAfter: commonreconcile.RequeueNextPass}))
 
@@ -1113,7 +1114,7 @@ func TestReconcileDeployment_RollingUpdateSurgeReadyHoldsContract(t *testing.T) 
 	// Surge-ready but not converged: Available=True and ReadyReplicas at the
 	// desired count (so IsDeploymentReady is true) while UpdatedReplicas lags and a
 	// surge pod is still counted — the exact window IsDeploymentReady tolerates.
-	deploy := buildGlanceDeployment(glance, art, "", "", nil)
+	deploy := buildGlanceDeployment(glance, art, "", "", nil, nil)
 	replicas := int32(glance.Spec.Deployment.Replicas)
 	deploy.Spec.Replicas = &replicas
 	deploy.Generation = 1
@@ -1127,7 +1128,7 @@ func TestReconcileDeployment_RollingUpdateSurgeReadyHoldsContract(t *testing.T) 
 	}
 	r := newGlanceTestReconciler(glance, deploy)
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	// Holds in RollingUpdate and requeues to wait for the old image to drain.
 	g.Expect(res.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
@@ -1154,7 +1155,7 @@ func TestReconcileDeployment_EmptyPhaseNoFlipStampsEndpoint(t *testing.T) {
 	art := testArtifacts()
 	r := newGlanceTestReconciler(glance, readyGlanceDeployment(glance, art))
 
-	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+	res, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(res.IsZero()).To(BeTrue())
 
@@ -1203,7 +1204,7 @@ func TestBuildGlanceDeployment_RendersResourceDefaults(t *testing.T) {
 			glance := deployGlance(tc.release)
 			glance.Spec.APIServer = tc.apiServer
 
-			deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil)
+			deploy := buildGlanceDeployment(glance, testArtifacts(), "", "", nil, nil)
 
 			g.Expect(deploy.Spec.Template.Spec.Containers[0].Resources).To(Equal(testutil.RenderedResourceDefaults(tc.want)))
 		})
@@ -1306,7 +1307,7 @@ func TestGlanceWorkloads_ImagePullPolicy(t *testing.T) {
 	podSpecs := func(o *glancev1alpha1.Glance) map[string]corev1.PodSpec {
 		o.Spec.ImageCache = &glancev1alpha1.ImageCacheSpec{SizeLimit: ptr.To(resource.MustParse("256Mi"))}
 		return map[string]corev1.PodSpec{
-			"api":       buildGlanceDeployment(o, testArtifacts(), "", "", nil).Spec.Template.Spec,
+			"api":       buildGlanceDeployment(o, testArtifacts(), "", "", nil, nil).Spec.Template.Spec,
 			"db-sync":   database.SyncJob(glanceJobSetParams(o, dbPurgeConfigMapName)).Spec.Template.Spec,
 			"db-expand": database.BuildJob(glanceJobSetParams(o, dbPurgeConfigMapName), o.Spec.Image.Repository+":2026.2", "db-expand", nil, 4).Spec.Template.Spec,
 			"db-purge":  dbPurgeCronJob(o, dbPurgeConfigMapName).Spec.JobTemplate.Spec.Template.Spec,
@@ -1366,7 +1367,7 @@ func TestDeploymentReadyRejectsStaleRollout(t *testing.T) {
 				deploy.Status.UpdatedReplicas--
 			}
 			r := newGlanceTestReconciler(glance, deploy)
-			result, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil)
+			result, err := r.reconcileDeployment(context.Background(), r.Client, glance, art, "", "", nil, listenertls.Rendering{})
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(result.RequeueAfter).To(Equal(commonreconcile.RequeueDeploymentPolling))
 			cond := meta.FindStatusCondition(glance.Status.Conditions, "DeploymentReady")
@@ -1384,7 +1385,7 @@ func TestDeploymentReadyRejectsStaleRollout(t *testing.T) {
 func TestReconcileDeployment_ErrorTrackingDSNHash(t *testing.T) {
 	const annotation = "glance.c5c3.io/error-tracking-dsn-hash"
 	reconcileDSN := func(r *GlanceReconciler, children client.Client, glance *glancev1alpha1.Glance) error {
-		_, err := r.reconcileDeployment(t.Context(), children, glance, testArtifacts(), "", "", nil)
+		_, err := r.reconcileDeployment(t.Context(), children, glance, testArtifacts(), "", "", nil, listenertls.Rendering{})
 		return err
 	}
 	appliedAnnotations := func(g *GomegaWithT, c client.Client) map[string]string {

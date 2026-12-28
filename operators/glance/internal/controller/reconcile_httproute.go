@@ -41,11 +41,11 @@ const glanceRouteRequestTimeout = "4h"
 // spec.gateway is set, https://{hostname}/ (implicit port 443, the Gateway
 // listener terminates TLS). Otherwise the cluster-local Service DNS URL so CRs
 // without external exposure still report a usable address.
-func glanceStatusEndpoint(glance *glancev1alpha1.Glance) string {
+func glanceStatusEndpoint(glance *glancev1alpha1.Glance, scheme string) string {
 	if glance.Spec.Gateway != nil {
 		return fmt.Sprintf("https://%s/", glance.Spec.Gateway.Hostname)
 	}
-	return internalGlanceURL(glance)
+	return internalGlanceURL(glance, scheme)
 }
 
 // internalGlanceURL returns the cluster-local Glance API URL used by the
@@ -53,8 +53,8 @@ func glanceStatusEndpoint(glance *glancev1alpha1.Glance) string {
 // spec.gateway: the operator must verify API readiness without relying on
 // external DNS, TLS trust for Gateway-terminated certs, or the Gateway data
 // plane being healthy.
-func internalGlanceURL(glance *glancev1alpha1.Glance) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/", subResourceName(glance), glance.Namespace, glanceAPIPort)
+func internalGlanceURL(glance *glancev1alpha1.Glance, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:%d/", scheme, subResourceName(glance), glance.Namespace, glanceAPIPort)
 }
 
 // reconcileHTTPRoute ensures the HTTPRoute that exposes the Glance API through a
