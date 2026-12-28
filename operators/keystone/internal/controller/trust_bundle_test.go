@@ -98,7 +98,7 @@ func keystonePodTemplates(ks *keystonev1alpha1.Keystone, fed *federationProjecti
 		"db-expand":               jobPod(buildExpandJob(ks, cm, domains, "2026.1")),
 		"db-migrate":              jobPod(buildMigrateJob(ks, cm, domains, "2026.1")),
 		"db-contract":             jobPod(buildContractJob(ks, cm, domains, "2026.1")),
-		"bootstrap":               jobPod(buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash")),
+		"bootstrap":               jobPod(buildBootstrapJob(ks, cm, domains, "keystone-fernet-keys", "hash", "http")),
 		"admin-password":          jobPod(buildAdminPasswordJob(ks, cm, domains, "keystone-fernet-keys", "hash")),
 		"policy-validation":       jobPod(buildPolicyValidationJob(ks, cm, domains)),
 		"fernet-rotate":           cronPod(fernetRotationCronJob(ks, cm, "keystone-scripts", domains)),

@@ -21,6 +21,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	"github.com/c5c3/cobaltcore/internal/common/deployment"
 	"github.com/c5c3/cobaltcore/internal/common/job"
+	"github.com/c5c3/cobaltcore/internal/common/listenertls"
 	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	keystonev1alpha1 "github.com/c5c3/cobaltcore/operators/keystone/api/v1alpha1"
 )
@@ -88,6 +89,13 @@ exec keystone-manage --config-dir=/etc/keystone/keystone.conf.d/ bootstrap \
 // gate, forcing the idempotent bootstrap Job to re-run.
 const adminPasswordHashAnnotation = "cobaltcore.c5c3.io/admin-password-hash" //nolint:gosec // annotation key, not a credential
 
+// bootstrapInternalURLEnv and bootstrapPublicURLEnv name the variables of the bootstrap
+// Job with the URLs it writes. recordedEndpoints reads them back.
+const (
+	bootstrapInternalURLEnv = "BOOTSTRAP_INTERNAL_URL"
+	bootstrapPublicURLEnv   = "BOOTSTRAP_PUBLIC_URL"
+)
+
 // reconcileBootstrap ensures the Keystone bootstrap Job runs with
 // keystone-manage bootstrap and admin credentials. An adopted Keystone runs no
 // bootstrap Job: the existing Keystone holds the catalog and the admin user,
@@ -95,7 +103,10 @@ const adminPasswordHashAnnotation = "cobaltcore.c5c3.io/admin-password-hash" //n
 // is Paused it reports BootstrapReady=True with reason BootstrapSkipped before
 // the admin Secret is read; once Released, reconcileAdoptedAdminPassword
 // applies the admin password instead.
-func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string) (ctrl.Result, error) {
+//
+// Once the Job is complete, reconcileBootstrapEndpoints moves the endpoints it wrote
+// when their URLs change.
+func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children client.Client, keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName string, listener listenertls.Rendering) (ctrl.Result, error) {
 	if keyRotationPaused(keystone) {
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 			Type:               "BootstrapReady",
@@ -125,8 +136,8 @@ func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children cl
 	// 'default-admin'), which would hold BootstrapReady — and the aggregate
 	// Ready — False for the whole upgrade. Identity bootstrap is one-time; the
 	// only input that must force a re-run is a rotated admin password
-	// The bootstrap Job emits no db_sync metrics, so the observed Job is discarded.
-	done, _, err := job.RunJobWithRerunKey(ctx, children, r.Scheme, keystone, buildBootstrapJob(keystone, configMapName, domainsSecretName, fernetSecretName, adminPasswordHash), adminPasswordHash)
+	desired := buildBootstrapJob(keystone, configMapName, domainsSecretName, fernetSecretName, adminPasswordHash, listener.RequestScheme())
+	done, observed, err := job.RunJobWithRerunKey(ctx, children, r.Scheme, keystone, desired, adminPasswordHash)
 	if err != nil {
 		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
 			Type:               "BootstrapReady",
@@ -146,6 +157,17 @@ func (r *KeystoneReconciler) reconcileBootstrap(ctx context.Context, children cl
 			ObservedGeneration: keystone.Generation,
 			Reason:             "BootstrapInProgress",
 			Message:            "Keystone bootstrap job is running",
+		})
+		return ctrl.Result{RequeueAfter: RequeueBootstrapWait}, nil
+	}
+
+	if err := r.reconcileBootstrapEndpoints(ctx, children, keystone, observed, listener); err != nil {
+		conditions.SetCondition(&keystone.Status.Conditions, metav1.Condition{
+			Type:               "BootstrapReady",
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: keystone.Generation,
+			Reason:             "EndpointUpdateFailed",
+			Message:            fmt.Sprintf("Updating the identity endpoints in the catalog failed: %v", err),
 		})
 		return ctrl.Result{RequeueAfter: RequeueBootstrapWait}, nil
 	}
@@ -268,18 +290,32 @@ func (r *KeystoneReconciler) adminPasswordDigest(ctx context.Context, children c
 // tracks any future change to the sub-resource naming convention — divergence
 // between the bootstrap URL and the actual Service hostname is impossible by
 // construction.
-func bootstrapServiceURL(keystone *keystonev1alpha1.Keystone) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:5000/v3", subResourceName(keystone), keystone.Namespace)
+func bootstrapServiceURL(keystone *keystonev1alpha1.Keystone, scheme string) string {
+	return fmt.Sprintf("%s://%s.%s.svc.cluster.local:5000/v3", scheme, subResourceName(keystone), keystone.Namespace)
 }
 
-func buildBootstrapJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName, fernetSecretName, adminPasswordHash string) *batchv1.Job {
-	backoffLimit := int32(4)
-
-	internalURL := bootstrapServiceURL(keystone)
-	publicURL := internalURL
-	if keystone.Spec.Bootstrap.PublicEndpoint != "" {
-		publicURL = keystone.Spec.Bootstrap.PublicEndpoint
+// bootstrapEndpoints returns the URLs the identity endpoints of the catalog should
+// carry. scheme is the one of the in-cluster URL, which spec.bootstrap.internalEndpoint
+// replaces.
+func bootstrapEndpoints(keystone *keystonev1alpha1.Keystone, scheme string) keystonev1alpha1.BootstrapEndpointsStatus {
+	endpoints := keystonev1alpha1.BootstrapEndpointsStatus{
+		Internal: keystone.Spec.Bootstrap.InternalEndpoint,
+		Public:   keystone.Spec.Bootstrap.PublicEndpoint,
 	}
+	if endpoints.Internal == "" {
+		endpoints.Internal = bootstrapServiceURL(keystone, scheme)
+	}
+	if endpoints.Public == "" {
+		endpoints.Public = endpoints.Internal
+	}
+	return endpoints
+}
+
+// buildBootstrapJob returns the Job that runs keystone-manage bootstrap. scheme is the
+// one of bootstrapEndpoints.
+func buildBootstrapJob(keystone *keystonev1alpha1.Keystone, configMapName, domainsSecretName, fernetSecretName, adminPasswordHash, scheme string) *batchv1.Job {
+	backoffLimit := int32(4)
+	endpoints := bootstrapEndpoints(keystone, scheme)
 
 	// The bootstrap container runs the package-level bootstrapScript, which pipes
 	// the embedded pre-insert Python (scripts/bootstrap_db_seed.py) to python3
@@ -310,9 +346,9 @@ func buildBootstrapJob(keystone *keystonev1alpha1.Keystone, configMapName, domai
 				// printf-style placeholders and shell-quoting concerns
 				env: []corev1.EnvVar{
 					{Name: "BOOTSTRAP_REGION_ID", Value: keystone.Spec.Bootstrap.Region},
-					{Name: "BOOTSTRAP_ADMIN_URL", Value: internalURL},
-					{Name: "BOOTSTRAP_INTERNAL_URL", Value: internalURL},
-					{Name: "BOOTSTRAP_PUBLIC_URL", Value: publicURL},
+					{Name: "BOOTSTRAP_ADMIN_URL", Value: endpoints.Internal},
+					{Name: bootstrapInternalURLEnv, Value: endpoints.Internal},
+					{Name: bootstrapPublicURLEnv, Value: endpoints.Public},
 				},
 			}),
 		},

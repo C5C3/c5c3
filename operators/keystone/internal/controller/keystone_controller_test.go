@@ -287,7 +287,7 @@ func testCompletedBootstrapJob(configMapName string) runtime.Object {
 	// during full reconcile.
 	sum := sha256.Sum256([]byte("admin-password"))
 	adminHash := hex.EncodeToString(sum[:])
-	desired := buildBootstrapJob(ks, configMapName, "", fmt.Sprintf("%s-fernet-keys", ks.Name), adminHash)
+	desired := buildBootstrapJob(ks, configMapName, "", fmt.Sprintf("%s-fernet-keys", ks.Name), adminHash, "http")
 	now := metav1.Now()
 	j := desired.DeepCopy()
 	j.Annotations = map[string]string{

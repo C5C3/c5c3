@@ -119,7 +119,7 @@ func setupEnvTestWithControllerAndIdentity(t testing.TB, opts ...func(*KeystoneR
 				Client:     mgr.GetClient(),
 				Scheme:     mgr.GetScheme(),
 				Recorder:   mgr.GetEventRecorderFor("keystone-controller"),
-				HTTPClient: testHealthyHTTPClient(),
+				HTTPClient: &catalogDoer{server: identityServer},
 				// envtest loads the fake HTTPRoute CRD from internal/common/testutil/fake_crds/gateway-api,
 				// so the Gateway API kind is available to the reconciler. Mirror
 				// what SetupWithManager would set from the RESTMapper at startup
@@ -6136,8 +6136,8 @@ func TestIntegration_AdoptedKeystone_DeletionWithoutCredentialBackup(t *testing.
 func TestIntegration_ListenerTLS_WalksToHTTPSAndBack(t *testing.T) {
 	testutil.SkipIfEnvTestUnavailable(t)
 
-	c, ctx, _ := setupEnvTestWithController(t)
-	listenerTLSWalk(t, ctx, c, "keystone", ":5000").Run(t, ctx)
+	c, ctx, _, identityServer := setupEnvTestWithControllerAndIdentity(t)
+	listenerTLSWalk(t, ctx, c, identityServer, "keystone", ":5000").Run(t, ctx)
 }
 
 // With an identity backend the sidecar is the listener of the same Service.
@@ -6147,7 +6147,7 @@ func TestIntegration_ListenerTLS_WalksTheFederationSidecar(t *testing.T) {
 
 	c, ctx, _, identityServer := setupEnvTestWithControllerAndIdentity(t)
 	identityServer.SeedRole("member")
-	walk := listenerTLSWalk(t, ctx, c, federationProxyContainerName, "")
+	walk := listenerTLSWalk(t, ctx, c, identityServer, federationProxyContainerName, "")
 	ns := walk.CR.GetNamespace()
 	g.Expect(c.Create(ctx, &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "corp-oidc-client", Namespace: ns},
@@ -6162,8 +6162,9 @@ func TestIntegration_ListenerTLS_WalksTheFederationSidecar(t *testing.T) {
 }
 
 // listenerTLSWalk creates a Keystone behind a Gateway and returns the walk over the
-// container that serves its port. bind is empty for the sidecar.
-func listenerTLSWalk(t *testing.T, ctx context.Context, c client.Client, container, bind string) commontestutil.ListenerTLSWalk {
+// container that serves its port. bind is empty for the sidecar. The identity
+// endpoints of the catalog are https once the listener refuses clear text.
+func listenerTLSWalk(t *testing.T, ctx context.Context, c client.Client, identityServer *identityfake.Server, container, bind string) commontestutil.ListenerTLSWalk {
 	t.Helper()
 	g := NewGomegaWithT(t)
 
@@ -6175,10 +6176,22 @@ func listenerTLSWalk(t *testing.T, ctx context.Context, c client.Client, contain
 	ks.Spec.Federation = &keystonev1alpha1.FederationSpec{
 		ProxyImage: &commonv1.ImageSpec{Repository: "ghcr.io/c5c3/keystone-federation-proxy", Tag: "latest"},
 	}
+	service := identityServer.SeedService("identity")
+	for _, iface := range []string{"admin", "internal", "public"} {
+		identityServer.SeedEndpoint(service, ks.Spec.Bootstrap.Region, iface, bootstrapServiceURL(ks, "http"))
+	}
 	g.Expect(c.Create(ctx, ks)).To(Succeed())
 
 	return commontestutil.ListenerTLSWalk{
 		Client: c, CR: ks,
 		Listeners: []commontestutil.WalkedListener{{Name: ks.Name, Container: container, Bind: bind, Route: ks.Name}},
+		AtTLS: func(ctx context.Context, g Gomega) {
+			var stored keystonev1alpha1.Keystone
+			g.Expect(c.Get(ctx, client.ObjectKeyFromObject(ks), &stored)).To(Succeed())
+			wanted := bootstrapServiceURL(ks, "https")
+			g.Expect(stored.Status.BootstrapEndpoints).To(HaveValue(Equal(
+				keystonev1alpha1.BootstrapEndpointsStatus{Internal: wanted, Public: wanted})))
+			g.Expect(identityServer.Endpoints()).To(HaveEach(HaveSuffix(" " + wanted)))
+		},
 	}
 }

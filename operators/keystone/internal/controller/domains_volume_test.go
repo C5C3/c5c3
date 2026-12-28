@@ -70,7 +70,7 @@ func TestDomainsVolumeThreading(t *testing.T) {
 			name:          "BootstrapJob",
 			containerName: "bootstrap",
 			podSpec: func(n string) corev1.PodSpec {
-				return buildBootstrapJob(deployTestKeystone(), "keystone-config-abc123", n, "keystone-fernet-keys", "hash").Spec.Template.Spec
+				return buildBootstrapJob(deployTestKeystone(), "keystone-config-abc123", n, "keystone-fernet-keys", "hash", "http").Spec.Template.Spec
 			},
 		},
 		{

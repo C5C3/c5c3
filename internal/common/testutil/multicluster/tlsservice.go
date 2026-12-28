@@ -35,14 +35,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// PlacedTLSService is a Service that serves HTTPS on a target cluster. Its pod is
-// reached through a port-forward of that cluster's API server and in no other way.
+// PlacedTLSService is a Service on a target cluster. Its pod is reached through a
+// port-forward of that cluster's API server and in no other way.
 type PlacedTLSService struct {
 	// Config addresses the API server.
 	Config *rest.Config
 	// Objects are what the dialer reads: the Service and its EndpointSlice.
 	Objects []client.Object
-	// CA is the PEM certificate that verifies the pod.
+	// CA is the PEM certificate that verifies the pod, and empty for one in clear text.
 	CA []byte
 
 	mu    sync.Mutex
@@ -59,9 +59,22 @@ func NewPlacedTLSService(t testing.TB, key types.NamespacedName, port int32, han
 	// A refused handshake is part of what the callers test, so it is not logged.
 	pod.Config.ErrorLog = log.New(io.Discard, "", 0)
 	pod.StartTLS()
+	s := newPlacedService(t, key, port, pod)
+	s.CA = ca
+	return s
+}
+
+// NewPlacedService is NewPlacedTLSService with a pod that serves plain HTTP.
+func NewPlacedService(t testing.TB, key types.NamespacedName, port int32, handler http.Handler) *PlacedTLSService {
+	t.Helper()
+	return newPlacedService(t, key, port, httptest.NewServer(handler))
+}
+
+func newPlacedService(t testing.TB, key types.NamespacedName, port int32, pod *httptest.Server) *PlacedTLSService {
+	t.Helper()
 	t.Cleanup(pod.Close)
 
-	s := &PlacedTLSService{CA: ca}
+	s := &PlacedTLSService{}
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		s.mu.Lock()
 		s.paths = append(s.paths, req.URL.Path)
