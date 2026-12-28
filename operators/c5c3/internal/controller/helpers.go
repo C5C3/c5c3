@@ -397,10 +397,16 @@ func sameTargetCluster(a, b *commonv1.TargetClusterRefSpec) bool {
 // leaves Keystone's cluster. Derived top-down from the naming convention, never
 // read from the child's status.
 func keystoneEndpointFor(scheme string, cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSpec) string {
-	if sameTargetCluster(ref, cp.KeystoneTargetClusterRef()) {
+	if reachesKeystoneService(cp, ref) {
 		return keystoneEndpointURL(scheme, cp)
 	}
 	return keystonePublicEndpoint(cp.Spec.Services.Keystone)
+}
+
+// reachesKeystoneService reports whether a client on the cluster ref names can use the
+// in-cluster Service of the Keystone cp runs.
+func reachesKeystoneService(cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSpec) bool {
+	return !cp.IsExternalKeystone() && sameTargetCluster(ref, cp.KeystoneTargetClusterRef())
 }
 
 // mariaDBDatabaseEndpoint returns the address a MariaDBDatabase order on

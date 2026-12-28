@@ -41,7 +41,9 @@ spec:
           ControlPlane assigns to a service owner. The operator creates the user in the
           ControlPlane's admin domain, keeps its password in OpenBao, and writes the
           credentials into the Secret <metadata.name>-credentials beside the order, with
-          the keys clouds.yaml and password.
+          the keys clouds.yaml and password. When clouds.yaml names the in-cluster
+          Keystone, the Secret holds the trust bundle of the ControlPlane as ca.crt too:
+          mount it and name its file in OS_CACERT.
 
           The order lives in the assigned namespace, on the cluster that namespace is
           assigned on: the management cluster or a registered target cluster. Status,
@@ -286,7 +288,9 @@ spec:
               secretKeys:
                 description: |-
                   SecretKeys lists the keys of the delivered Secret once it carries the
-                  current password: clouds.yaml and password.
+                  current password: clouds.yaml and password, and ca.crt while clouds.yaml
+                  names the in-cluster Keystone of a ControlPlane whose APIs serve HTTPS or
+                  change over to it.
                 items:
                   type: string
                 type: array

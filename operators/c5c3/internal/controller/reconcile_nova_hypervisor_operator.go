@@ -18,6 +18,7 @@ import (
 	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
+	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 	novav1alpha1 "github.com/c5c3/cobaltcore/operators/nova/api/v1alpha1"
 )
@@ -67,10 +68,10 @@ func novaHypervisorOperatorCredentialsSecretName(cp *c5c3v1alpha1.ControlPlane) 
 // auth_url is the Keystone URL the catalog advertises: the public one once
 // Keystone is published, the in-cluster one before.
 //
-// A non-empty endpointCA becomes an eighth key, ca.crt. The chart has no value
+// A non-empty caBundle becomes an eighth key, ca.crt. The chart has no value
 // for it: the release mounts the key and names the file in OS_CACERT.
 func desiredNovaHypervisorOperatorAuthSecret(
-	cp *c5c3v1alpha1.ControlPlane, password, endpointCA []byte,
+	cp *c5c3v1alpha1.ControlPlane, password, caBundle []byte,
 ) *corev1.Secret {
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -88,8 +89,8 @@ func desiredNovaHypervisorOperatorAuthSecret(
 			"password":            password,
 		},
 	}
-	if len(endpointCA) > 0 {
-		secret.Data[database.TLSCAFileName] = endpointCA
+	if len(caBundle) > 0 {
+		secret.Data[database.TLSCAFileName] = caBundle
 	}
 	stampControlPlaneChildLabels(secret, cp)
 	return secret
@@ -157,9 +158,24 @@ func (r *ControlPlaneReconciler) reconcileNovaHypervisorOperator(
 		fail(reasonWaitingForRemoteEndpointCA, novaEndpointCAField+": "+waitMessage)
 		return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 	}
+	caBundle := endpointCA
+	if deliversTrustBundle(cp) {
+		trustBundle, err := readCABundle(ctx, r.Client, cp.Namespace, trustBundleSecretRef(cp))
+		if secrets.IsMissingSecretOrKey(err) {
+			fail(reasonKeystoneOrderWaitingForCABundle, describeTrustBundle(cp)+" is not yet available")
+			return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
+		}
+		if err != nil {
+			fail(reasonHypervisorOperatorError, err.Error())
+			return ctrl.Result{}, true, fmt.Errorf("reading the trust bundle: %w", err)
+		}
+		// The operator follows the catalog, whose rows can name an in-cluster address, a
+		// public one, or one the endpoint CA signed. The trust bundle ends with a newline.
+		caBundle = append([]byte(trustBundle), endpointCA...)
+	}
 
 	if err := r.ensureUnownedOrOwned(ctx, source, cp,
-		desiredNovaHypervisorOperatorAuthSecret(cp, password, endpointCA)); err != nil {
+		desiredNovaHypervisorOperatorAuthSecret(cp, password, caBundle)); err != nil {
 		fail(reasonHypervisorOperatorError, err.Error())
 		return ctrl.Result{}, true, fmt.Errorf("writing the hypervisor operator auth Secret into namespace %q: %w",
 			novaNS, err)
@@ -171,7 +187,7 @@ func (r *ControlPlaneReconciler) reconcileNovaHypervisorOperator(
 			fail(commonmulticluster.TargetClusterUnavailable, err.Error())
 			return ctrl.Result{RequeueAfter: infraRequeueAfter}, true, nil
 		}
-		mirror := desiredNovaHypervisorOperatorAuthSecret(cp, password, endpointCA)
+		mirror := desiredNovaHypervisorOperatorAuthSecret(cp, password, caBundle)
 		mirror.Namespace = target.Namespace
 		mirror.Labels[novav1alpha1.ComputeConfigMirrorLabel] = "true"
 		if err := r.ensureUnownedOrOwned(ctx, delivery, cp, mirror); err != nil {

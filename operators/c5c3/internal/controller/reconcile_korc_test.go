@@ -8,9 +8,11 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -44,6 +46,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
@@ -3557,10 +3560,10 @@ func TestReconcileKORC_ExternalCABundleProjectedIntoBothSecrets(t *testing.T) {
 		"projecting the CA must not disturb the generated application-credential value")
 }
 
-// TestReconcileKORC_ManagedModeCarriesNoCacert is the byte-identical guard: a
-// managed ControlPlane dials the in-cluster Service over plain HTTP, so neither
-// owned Secret may grow a "cacert" key — not even when a stale external block
-// lingers after a mode flip.
+// TestReconcileKORC_ManagedModeCarriesNoCacert is the byte-identical guard: before the
+// ControlPlane has a phase of the API TLS move, K-ORC dials the in-cluster Service over
+// plain HTTP, so neither owned Secret may grow a "cacert" key — not even when a stale
+// external block lingers after a mode flip.
 func TestReconcileKORC_ManagedModeCarriesNoCacert(t *testing.T) {
 	g := NewGomegaWithT(t)
 	cp := korcControlPlane()
@@ -3573,6 +3576,85 @@ func TestReconcileKORC_ManagedModeCarriesNoCacert(t *testing.T) {
 
 	g.Expect(getOwnedSecret(t, c, cp, adminPasswordCloudSecretName(cp)).Data).NotTo(HaveKey(korcCACertKey))
 	g.Expect(getOwnedSecret(t, c, cp, adminAppCredentialSecretName(cp)).Data).NotTo(HaveKey(korcCACertKey))
+}
+
+// TestReconcileKORC_TrustBundleBeforeTheHTTPSURL walks the credentials of K-ORC through the
+// phases of the API TLS move, for a ControlPlane whose Keystone it created and for one that
+// adopts an installation. The bundle, public roots included, is there a phase before the
+// URL says https, and the read-back is declared only after its push was triggered.
+func TestReconcileKORC_TrustBundleBeforeTheHTTPSURL(t *testing.T) {
+	const bundle = "a public root\nthe CA of the ControlPlane\n"
+	adopting := korcControlPlane()
+	adopting.Spec.Services.Keystone.Adoption = &c5c3v1alpha1.KeystoneAdoptionSpec{}
+	for name, cp := range map[string]*c5c3v1alpha1.ControlPlane{"managed": korcControlPlane(), "adopting": adopting} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			var writes []string
+			c := fake.NewClientBuilder().WithScheme(korcTestScheme(t)).WithObjects(cp, adminPasswordSecret()).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						if _, isPush := obj.(*esov1alpha1.PushSecret); isPush {
+							writes = append(writes, "push "+obj.GetAnnotations()[adminAppCredentialCACertHashAnnotation])
+						}
+						return c.Update(ctx, obj, opts...)
+					},
+					Apply: func(ctx context.Context, c client.WithWatch, obj runtime.ApplyConfiguration, opts ...client.ApplyOption) error {
+						if raw, err := json.Marshal(obj); err == nil && bytes.Contains(raw, []byte(`"property":"cacert"`)) {
+							writes = append(writes, "read back")
+						}
+						return c.Apply(ctx, obj, opts...)
+					},
+				}).Build()
+			r := &ControlPlaneReconciler{Client: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(10)}
+			url := func() string {
+				var doc struct {
+					Clouds map[string]deliveredCloud `json:"clouds"`
+				}
+				data := getOwnedSecret(t, c, cp, adminPasswordCloudSecretName(cp)).Data
+				g.Expect(yaml.Unmarshal(data[appCredCloudsYAMLKey], &doc)).To(Succeed())
+				return doc.Clouds["admin"].Auth.AuthURL
+			}
+			pass := func(phase c5c3v1alpha1.APITLSPhase) *metav1.Condition {
+				_, err := r.reconcileKORC(t.Context(), withAPITLSPhase(cp, phase))
+				g.Expect(err).NotTo(HaveOccurred())
+				return conditions.GetCondition(cp.Status.Conditions, conditionTypeKORCReady)
+			}
+			secrets := func() []map[string][]byte {
+				return []map[string][]byte{
+					getOwnedSecret(t, c, cp, adminPasswordCloudSecretName(cp)).Data,
+					getOwnedSecret(t, c, cp, adminAppCredentialSecretName(cp)).Data,
+				}
+			}
+
+			pass("")
+			g.Expect(secrets()).To(HaveEach(Not(HaveKey("cacert"))))
+
+			cond := pass(apisCertificates)
+			g.Expect(cond.Reason).To(Equal("WaitingForCABundle"))
+			g.Expect(cond.Message).To(HavePrefix("the trust bundle Secret default/cp-trust-bundle is not yet available"))
+
+			g.Expect(c.Create(t.Context(), &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "cp-trust-bundle", Namespace: "default"},
+				Data:       map[string][]byte{"ca.crt": []byte(bundle)},
+			})).To(Succeed())
+			writes = nil
+			pass(apisCertificates)
+			g.Expect(url()).To(Equal("http://cp-keystone.default.svc:5000/v3"))
+			g.Expect(secrets()).To(HaveEach(HaveKeyWithValue("cacert", []byte(bundle))))
+			g.Expect(writes).To(HaveExactElements("push "+caCertPushTrigger(bundle), "read back"))
+
+			pass(apisServices)
+			g.Expect(url()).To(Equal("https://cp-keystone.default.svc:5000/v3"))
+			g.Expect(secrets()).To(HaveEach(HaveKeyWithValue("cacert", []byte(bundle))))
+
+			pass(apisClearTextUses)
+			g.Expect(url()).To(Equal("http://cp-keystone.default.svc:5000/v3"))
+			g.Expect(secrets()).To(HaveEach(HaveKey("cacert")))
+
+			pass(apisDisabled)
+			g.Expect(secrets()).To(HaveEach(Not(HaveKey("cacert"))))
+		})
+	}
 }
 
 // TestReconcileKORC_CABundleRemovalDropsCacertKey proves the projection converges
@@ -3837,8 +3919,7 @@ func TestReadExternalCABundle_NoRefReadsNothing(t *testing.T) {
 // would fail verification on every mint, and K-ORC swallows the resulting list
 // failures into an import that hangs on "created externally" rather than failing
 // loud. The bundle is read from the ControlPlane's OWN namespace, where the
-// credentials Secrets it lands in live, and a co-located Keystone keeps reading
-// nothing at all: its in-cluster URL performs no handshake.
+// credentials Secrets it lands in live. A co-located Keystone ignores the field.
 func TestReadKeystoneCABundle_PlacedManagedKeystone(t *testing.T) {
 	g := NewGomegaWithT(t)
 	s := korcTestScheme(t)
@@ -3861,12 +3942,22 @@ func TestReadKeystoneCABundle_PlacedManagedKeystone(t *testing.T) {
 	g.Expect(bundle).To(Equal(testCABundle),
 		"a placed Keystone's bundle must reach the K-ORC credentials Secrets")
 
+	bundle, err = readKeystoneCABundle(context.Background(), c, withAPITLSPhase(placed(), apisEnforced))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(bundle).To(Equal(testCABundle),
+		"the bundle the user names wins: a placed Keystone answers K-ORC at its external endpoint")
+
 	colocated := placed()
 	colocated.Spec.Services.Keystone.TargetClusterRef = nil
 	bundle, err = readKeystoneCABundle(context.Background(), c, colocated)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(bundle).To(BeEmpty(),
-		"an in-cluster Keystone performs no TLS handshake, so the bundle stays out of the Secret")
+		"an in-cluster Keystone that serves HTTP needs no bundle")
+
+	colocated = withAPITLSPhase(colocated, apisCertificates)
+	_, err = readKeystoneCABundle(context.Background(), c, colocated)
+	g.Expect(secrets.IsMissingSecretOrKey(err)).To(BeTrue(),
+		"with HTTPS the bundle is the trust bundle of the ControlPlane, not the one of the field: %v", err)
 }
 
 // TestReadExternalCABundle_KeyDefaultsToCACrt covers the webhook-bypass shape: a CR

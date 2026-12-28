@@ -33,6 +33,11 @@ import (
 // PushSecret while both exist.
 const keystoneServicePushContentHashAnnotation = "c5c3.io/keystoneservice-push-hash" //nolint:gosec // G101 false positive: annotation key, not a credential.
 
+// keystoneServicePushSyncedBeforeAnnotation records the PushSecret's
+// status.syncedResourceVersion as it was when the content hash was stamped, for the reason
+// keystoneUserPushSyncedBeforeAnnotation gives.
+const keystoneServicePushSyncedBeforeAnnotation = "c5c3.io/keystoneservice-push-synced-before"
+
 // ensureAccount projects the declared account block: the Keystone identity (a
 // domain handle, a project, a probe-gated user with an operator-generated
 // password, and the role assignments) and the delivery of its credentials into
@@ -230,7 +235,18 @@ func (r *KeystoneServiceReconciler) ensureAccount(
 
 	// (f) Publish: assemble, mirror to OpenBao, materialize, and gate on the
 	// materialized password matching the generation K-ORC applied.
-	published, err := r.publishKeystoneServiceAccount(ctx, ks, cp, userName, account.Project.Name, domain, gen)
+	caBundle, err := keystoneServiceCABundle(ctx, r.Client, ks, cp)
+	if err != nil {
+		if secrets.IsMissingSecretOrKey(err) {
+			fail(reasonKeystoneOrderWaitingForCABundle, fmt.Sprintf(
+				"the service account is provisioned in Keystone, but %s is not yet available", describeTrustBundle(cp)))
+			return requeue, nil
+		}
+		fail(reasonServiceAccountError, fmt.Sprintf("reading the trust bundle: %v", err))
+		return ctrl.Result{}, err
+	}
+	published, err := r.publishKeystoneServiceAccount(
+		ctx, ks, cp, userName, account.Project.Name, domain, caBundle, gen)
 	if err != nil {
 		fail(reasonServiceAccountError, fmt.Sprintf("delivering the account credentials: %v", err))
 		return ctrl.Result{}, err
@@ -615,6 +631,17 @@ func (r *KeystoneServiceReconciler) ensureKeystoneServiceRoles(
 	return ready, nil
 }
 
+// keystoneServiceCABundle returns what orderCABundle returns for ks, and "" for the account
+// of a service cp runs itself: that service mounts the trust bundle already.
+func keystoneServiceCABundle(
+	ctx context.Context, c client.Client, ks *c5c3v1alpha1.KeystoneService, cp *c5c3v1alpha1.ControlPlane,
+) (string, error) {
+	if isControlPlaneChild(ks, cp) {
+		return "", nil
+	}
+	return orderCABundle(ctx, c, cp, nil)
+}
+
 // publishKeystoneServiceAccount assembles the source Secret, mirrors it to the
 // per-CR OpenBao path, materializes the consumer Secret, and reports whether the
 // materialized password matches the current generation — so a rotated-away
@@ -625,7 +652,7 @@ func (r *KeystoneServiceReconciler) ensureKeystoneServiceRoles(
 // registration's consumer is the workload beside it.
 func (r *KeystoneServiceReconciler) publishKeystoneServiceAccount(
 	ctx context.Context, ks *c5c3v1alpha1.KeystoneService, cp *c5c3v1alpha1.ControlPlane,
-	userName, projectName, domain string, gen int64,
+	userName, projectName, domain, caBundle string, gen int64,
 ) (bool, error) {
 	sourceName := keystoneServiceSourceSecretName(ks)
 	return publishAccountCredentials(ctx, cp, accountPublication{
@@ -641,11 +668,14 @@ func (r *KeystoneServiceReconciler) publishKeystoneServiceAccount(
 		// nil target-cluster ref: a registration is delivered on the management
 		// cluster, so the document resolves the in-cluster auth URL.
 		deliveryRef: nil,
+		caBundle:    caBundle,
 
 		sourceSecretName:      sourceName,
 		credentialsSecretName: keystoneServiceCredentialsSecretName(ks),
 		pushSecret:            keystoneServicePushSecret(ks, cp),
-		pushHashAnnotation:    keystoneServicePushContentHashAnnotation,
+
+		pushHashAnnotation:         keystoneServicePushContentHashAnnotation,
+		pushSyncedBeforeAnnotation: keystoneServicePushSyncedBeforeAnnotation,
 
 		ensureSourceSecret: func(ctx context.Context, mutate func(*corev1.Secret) error) error {
 			return r.ensureKeystoneServiceSecret(ctx, ks, sourceName, ks.Namespace, mutate)
@@ -654,7 +684,7 @@ func (r *KeystoneServiceReconciler) publishKeystoneServiceAccount(
 			return secrets.EnsurePushSecret(ctx, r.Client, r.Scheme, ks, ps)
 		},
 		ensureExternalSecret: func(ctx context.Context) error {
-			return r.ensureKeystoneServiceExternalSecret(ctx, ks, cp)
+			return r.ensureKeystoneServiceExternalSecret(ctx, ks, cp, caBundle != "")
 		},
 	})
 }
@@ -673,13 +703,13 @@ func keystoneServicePushSecret(ks *c5c3v1alpha1.KeystoneService, cp *c5c3v1alpha
 // ensureKeystoneServiceExternalSecret create-or-updates the ExternalSecret that
 // materializes the consumer Secret from the per-CR OpenBao path. It reads back
 // the "password" and "clouds.yaml" properties — the documented consumption
-// contract a service reads its credentials through.
+// contract a service reads its credentials through — and, with withCABundle, "ca.crt".
 func (r *KeystoneServiceReconciler) ensureKeystoneServiceExternalSecret(
-	ctx context.Context, ks *c5c3v1alpha1.KeystoneService, cp *c5c3v1alpha1.ControlPlane,
+	ctx context.Context, ks *c5c3v1alpha1.KeystoneService, cp *c5c3v1alpha1.ControlPlane, withCABundle bool,
 ) error {
 	name := keystoneServiceCredentialsSecretName(ks)
 	es := accountExternalSecretSpec(name, ks.Namespace,
-		keystoneServiceRemoteKeyFor(ks), effectiveControlPlaneStoreRef(cp))
+		keystoneServiceRemoteKeyFor(ks), effectiveControlPlaneStoreRef(cp), withCABundle)
 	if err := apply.EnsureObject(ctx, r.Client, r.Scheme, ks, es, apply.FieldManager); err != nil {
 		return fmt.Errorf("ensuring the registration ExternalSecret %q: %w", name, err)
 	}

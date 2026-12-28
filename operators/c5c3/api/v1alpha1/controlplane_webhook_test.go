@@ -8157,9 +8157,9 @@ func TestKeystoneCABundleSecretRef(t *testing.T) {
 		g.Expect(err.Error()).To(ContainSubstring("spec.services.keystone.caBundleSecretRef.name"))
 	})
 
-	// A co-located Keystone is dialled over its in-cluster Service URL, which
-	// performs no handshake: accepting a bundle there would report trust nothing
-	// verifies, the hazard the External-mode plaintext rule rejects.
+	// A co-located Keystone is dialled over its in-cluster Service URL, whose
+	// certificate the trust bundle of the ControlPlane verifies: a second bundle
+	// there would report trust nothing uses.
 	t.Run("forbidden without a targetClusterRef", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := placed()
@@ -8217,8 +8217,9 @@ func TestKeystoneCABundleSecretRef(t *testing.T) {
 	})
 
 	// Co-located on the target, every service reaches Keystone over its in-cluster
-	// Service URL, which performs no handshake at all: only K-ORC, back on the
-	// management cluster, dials the https endpoint, and the bundle reaches it.
+	// Service URL, which the trust bundle of the ControlPlane verifies: only K-ORC,
+	// back on the management cluster, dials the external endpoint, and the bundle
+	// reaches it.
 	t.Run("accepted when every service shares Keystone's cluster", func(t *testing.T) {
 		g := NewGomegaWithT(t)
 		cp := placed()

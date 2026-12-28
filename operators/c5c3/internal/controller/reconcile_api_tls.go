@@ -57,6 +57,14 @@ func apiTLSPhase(cp *c5c3v1alpha1.ControlPlane) c5c3v1alpha1.APITLSPhase {
 	return cp.Status.APITLS.Phase
 }
 
+// deliversTrustBundle reports whether the clients of the in-cluster URLs get the trust
+// bundle of cp. They have it a phase before the first URL says https and keep it until the
+// last one has gone back to http.
+func deliversTrustBundle(cp *c5c3v1alpha1.ControlPlane) bool {
+	phase := apiTLSPhase(cp)
+	return phase != "" && phase != c5c3v1alpha1.APITLSPhaseDisabled
+}
+
 // apiListenerTLS is the spec.tls the phase of cp gives a service resource, and nil for a
 // listener that serves HTTP alone. serves says whether the resource reports status.tls: on
 // the way back to HTTP a resource without it loses the block at once, which starts a

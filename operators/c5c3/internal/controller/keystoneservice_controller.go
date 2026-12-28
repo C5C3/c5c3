@@ -1250,6 +1250,8 @@ func (r *KeystoneServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 //     registrations at watch latency rather than at the next poll.
 //   - Secret, through the consumer-Secret mapper: the materialized credentials
 //     Secret is ESO-owned, so only its name contract maps it back to the CR.
+//   - Secret, through trustBundleMapper: the registrations of a ControlPlane whose
+//     trust bundle changed, which deliver it.
 func (r *KeystoneServiceReconciler) setupWithOptions(mgr ctrl.Manager, opts crcontroller.Options) error {
 	// Register the field indexer before the watch legs so
 	// controlPlaneToKeystoneServicesMapper can rely on it for its
@@ -1285,6 +1287,9 @@ func (r *KeystoneServiceReconciler) setupWithOptions(mgr ctrl.Manager, opts crco
 		)).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
 			credentialsSecretToKeystoneServiceMapper(mgr.GetClient()),
+		)).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(
+			trustBundleMapper(controlPlaneToKeystoneServicesMapper(mgr.GetClient())),
 		)).
 		Complete(errorreport.Reconciler("KeystoneService", r))
 }

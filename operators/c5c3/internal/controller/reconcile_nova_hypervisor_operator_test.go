@@ -737,6 +737,109 @@ func TestReconcileNovaHypervisorOperator_EndpointCAReachesEveryCopy(t *testing.T
 	expectBundle("")
 }
 
+// TestReconcileNovaHypervisorOperator_TrustBundle walks the auth Secret through the phases
+// of the API TLS move, with the endpoint CA of remote computes and without it.
+func TestReconcileNovaHypervisorOperator_TrustBundle(t *testing.T) {
+	const httpURL, httpsURL = "http://controlplane-keystone.openstack.svc:5000/v3",
+		"https://controlplane-keystone.openstack.svc:5000/v3"
+	for _, tc := range []struct{ name, endpointCA string }{
+		{name: "the trust bundle alone"},
+		{name: "with the endpoint CA", endpointCA: novaEndpointCABundle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := NewWithT(t)
+			cp := hvoControlPlane()
+			objs := []client.Object{cp, readyNovaRegistration(cp), readyHVORegistration(cp), hvoCredentials(cp, hvoPassword("s3cret"))}
+			if tc.endpointCA != "" {
+				objs = append(objs, withEndpointCA(cp)...)
+				// The remote computes need a published Keystone. The URL of this test is the
+				// in-cluster one.
+				cp.Spec.Services.Keystone.PublicEndpoint = ""
+			}
+			r := newHVOTestReconciler(t, interceptor.Funcs{}, objs...)
+			auth := func() map[string][]byte {
+				secret := &corev1.Secret{}
+				g.Expect(r.Get(t.Context(), hvoAuthKey(cp, "openstack"), secret)).To(Succeed())
+				return secret.Data
+			}
+			pass := func(phase c5c3v1alpha1.APITLSPhase) (ctrl.Result, bool) {
+				res, halt, err := r.reconcileNovaHypervisorOperator(t.Context(), withAPITLSPhase(cp, phase), nil)
+				g.Expect(err).NotTo(HaveOccurred())
+				return res, halt
+			}
+
+			_, halt := pass("")
+			g.Expect(halt).To(BeFalse())
+			g.Expect(string(auth()["ca.crt"])).To(Equal(tc.endpointCA))
+
+			res, halt := pass(apisCertificates)
+			g.Expect(halt).To(BeTrue(), "the bundle is missing")
+			g.Expect(res.RequeueAfter).To(Equal(infraRequeueAfter))
+			g.Expect(novaCondition(t, cp).Reason).To(Equal("WaitingForCABundle"))
+			g.Expect(novaCondition(t, cp).Message).To(Equal(
+				"the trust bundle Secret openstack/controlplane-trust-bundle is not yet available"))
+			g.Expect(string(auth()["ca.crt"])).To(Equal(tc.endpointCA), "nothing is written while the leg waits")
+
+			g.Expect(r.Create(t.Context(), &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "controlplane-trust-bundle", Namespace: "openstack"},
+				Data:       map[string][]byte{"ca.crt": []byte("public roots and the CA\n")},
+			})).To(Succeed())
+			for _, step := range []struct {
+				phase c5c3v1alpha1.APITLSPhase
+				url   string
+			}{{apisCertificates, httpURL}, {apisCatalog, httpURL}, {apisClients, httpsURL}, {apisEnforced, httpsURL}, {apisClearTextUses, httpURL}} {
+				_, halt = pass(step.phase)
+				g.Expect(halt).To(BeFalse())
+				g.Expect(string(auth()["auth_url"])).To(Equal(step.url), "%s", step.phase)
+				g.Expect(string(auth()["ca.crt"])).To(Equal("public roots and the CA\n"+tc.endpointCA), "%s", step.phase)
+			}
+
+			pass(apisDisabled)
+			g.Expect(string(auth()["ca.crt"])).To(Equal(tc.endpointCA))
+		})
+	}
+}
+
+// TestReconcileNovaHypervisorOperator_TrustBundleReadFailure covers a read of the trust
+// bundle that fails for another reason than a missing one, before any write.
+func TestReconcileNovaHypervisorOperator_TrustBundleReadFailure(t *testing.T) {
+	g := NewWithT(t)
+	injected := errors.New("injected read failure")
+	cp := withAPITLSPhase(hvoControlPlane(), apisClients)
+	fail := false
+	r := newHVOTestReconciler(t, interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if fail && key.Name == trustBundleSecretName(cp) {
+				return injected
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+	}, cp, readyNovaRegistration(cp), readyHVORegistration(cp), hvoCredentials(cp, hvoPassword("s3cret")), &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: trustBundleSecretName(cp), Namespace: cp.Namespace},
+		Data:       map[string][]byte{"ca.crt": []byte("public roots and the CA\n")},
+	})
+	auth := func() map[string][]byte {
+		secret := &corev1.Secret{}
+		g.Expect(r.Get(t.Context(), hvoAuthKey(cp, "openstack"), secret)).To(Succeed())
+		return secret.Data
+	}
+	_, halt, err := r.reconcileNovaHypervisorOperator(t.Context(), cp, nil)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(halt).To(BeFalse())
+	before := auth()
+	g.Expect(before).To(HaveKey("ca.crt"))
+
+	fail = true
+	_, halt, err = r.reconcileNovaHypervisorOperator(t.Context(), cp, nil)
+
+	g.Expect(halt).To(BeTrue())
+	g.Expect(err).To(MatchError(injected))
+	g.Expect(err).To(MatchError(ContainSubstring("reading the trust bundle")))
+	g.Expect(novaCondition(t, cp).Status).To(Equal(metav1.ConditionFalse))
+	g.Expect(novaCondition(t, cp).Reason).To(Equal(reasonHypervisorOperatorError))
+	g.Expect(auth()).To(Equal(before))
+}
+
 // hvoLegWithBundle runs the hypervisor operator's leg alone, with the field set,
 // against an auth Secret an earlier pass wrote with a bundle. A readErr fails
 // every read of the handed Secret, which is otherwise absent.

@@ -7,9 +7,8 @@ package controller
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
+	"strings"
 
 	esov1alpha1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +21,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/apply"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
+	"github.com/c5c3/cobaltcore/internal/common/secrets"
 	c5c3v1alpha1 "github.com/c5c3/cobaltcore/operators/c5c3/api/v1alpha1"
 )
 
@@ -80,6 +80,17 @@ func (r *KeystoneUserReconciler) deliverCredentials(
 		return requeue, nil
 	}
 
+	caBundle, err := orderCABundle(ctx, r.Client, cp, ref)
+	if err != nil {
+		if secrets.IsMissingSecretOrKey(err) {
+			fail(reasonKeystoneOrderWaitingForCABundle, fmt.Sprintf(
+				"%s is not yet available; nothing is delivered", describeTrustBundle(cp)))
+			return requeue, nil
+		}
+		fail(reasonKeystoneUserDeliveryError, err.Error())
+		return ctrl.Result{}, fmt.Errorf("reading the trust bundle: %w", err)
+	}
+
 	userName := keystoneUserName(order)
 	domain := adminDomainName(cp)
 	cloudsYAML := []byte(buildUserCloudsYAML(cp, userName, domain, string(password), ref))
@@ -92,6 +103,7 @@ func (r *KeystoneUserReconciler) deliverCredentials(
 		secret.Data["auth_url"] = []byte(authURL)
 		secret.Data["region_name"] = []byte(korcRegion(cp))
 		secret.Data[appCredCloudsYAMLKey] = cloudsYAML
+		setOrderCABundle(secret.Data, caBundle)
 		return nil
 	}); err != nil {
 		fail(reasonKeystoneUserDeliveryError, err.Error())
@@ -105,8 +117,7 @@ func (r *KeystoneUserReconciler) deliverCredentials(
 		fail(reasonKeystoneUserDeliveryError, err.Error())
 		return ctrl.Result{}, fmt.Errorf("ensuring order PushSecret %s/%s: %w", cp.Namespace, pushName, err)
 	}
-	sum := sha256.Sum256(cloudsYAML)
-	hash := hex.EncodeToString(sum[:])
+	hash := orderDocumentHash(cloudsYAML, caBundle)
 	pushKey := types.NamespacedName{Namespace: cp.Namespace, Name: pushName}
 	if err := stampOrderPush(ctx, r.Client, pushKey,
 		keystoneUserPushContentHashAnnotation, keystoneUserPushSyncedBeforeAnnotation, hash); err != nil {
@@ -157,6 +168,7 @@ func (r *KeystoneUserReconciler) deliverCredentials(
 			serviceAccountPasswordKey: password,
 		},
 	}
+	setOrderCABundle(secret.Data, caBundle)
 	// The order and its Secret share a cluster and a namespace, so the owner
 	// reference is legal on either cluster and the garbage collector reaps the
 	// Secret with the order.
@@ -164,8 +176,9 @@ func (r *KeystoneUserReconciler) deliverCredentials(
 		fail(reasonKeystoneUserDeliveryError, err.Error())
 		return ctrl.Result{}, fmt.Errorf("delivering Secret %s: %w", secretKey, err)
 	}
-	// ForceOwnership is the repair: the field manager owns the two keys it applies,
-	// so an edited key is rewritten, and a key somebody else adds stays.
+	// ForceOwnership is the repair: the field manager owns the keys it applies, so an
+	// edited key is rewritten, a ca.crt this pass omits is dropped, and a key somebody
+	// else adds stays.
 	if err := apply.EnsureUnownedObject(ctx, oc, r.Scheme, secret, apply.FieldManager); err != nil {
 		fail(reasonKeystoneUserDeliveryError, err.Error())
 		return ctrl.Result{}, fmt.Errorf("delivering Secret %s: %w", secretKey, err)
@@ -179,8 +192,11 @@ func (r *KeystoneUserReconciler) deliverCredentials(
 
 	order.Status.SecretName = secretKey.Name
 	order.Status.SecretKeys = []string{appCredCloudsYAMLKey, serviceAccountPasswordKey}
+	if caBundle != "" {
+		order.Status.SecretKeys = append(order.Status.SecretKeys, orderCABundleKey)
+	}
 	keystoneUserSetTrue(order, conditionTypeKeystoneUserDeliveryReady, reasonKeystoneUserDelivered, fmt.Sprintf(
-		"credentials are delivered in Secret %q (keys clouds.yaml, password) in namespace %q on %s",
-		secretKey.Name, secretKey.Namespace, location))
+		"credentials are delivered in Secret %q (keys %s) in namespace %q on %s",
+		secretKey.Name, strings.Join(order.Status.SecretKeys, ", "), secretKey.Namespace, location))
 	return ctrl.Result{}, nil
 }

@@ -162,11 +162,10 @@ func (r *ControlPlaneReconciler) reconcileKORC(ctx context.Context, cp *c5c3v1al
 	}
 	pwHash := secrets.AdminPasswordDigest(password)
 
-	// Read the private-CA bundle verifying whichever Keystone endpoint K-ORC dials
-	// (keystoneCABundleRef: External mode's, or a PLACED Keystone's). It is
-	// projected verbatim into BOTH operator-owned credentials Secrets as the inline
-	// "cacert" key K-ORC reads natively. A co-located managed Keystone has no bundle
-	// (empty string), so the Secrets stay byte-identical to today. A not-yet-created
+	// Read the CA bundle verifying whichever Keystone endpoint K-ORC dials
+	// (keystoneCABundleRef). It is projected verbatim into BOTH operator-owned
+	// credentials Secrets as the inline "cacert" key K-ORC reads natively. A
+	// not-yet-created
 	// — or created but not-yet-populated — CA Secret defers exactly like a
 	// not-yet-created admin password: minting against an endpoint whose certificate
 	// we cannot verify would only fail at K-ORC.
@@ -175,8 +174,7 @@ func (r *ControlPlaneReconciler) reconcileKORC(ctx context.Context, cp *c5c3v1al
 		if secrets.IsMissingSecretOrKey(err) {
 			logger.Info("Keystone CA bundle not yet available, deferring K-ORC mint")
 			fail("WaitingForCABundle", fmt.Sprintf(
-				"the CA bundle Secret referenced by %s is not yet available; deferring "+
-					"application-credential mint", keystoneCABundleField(cp)))
+				"%s is not yet available; deferring application-credential mint", describeKeystoneCABundle(cp)))
 			return ctrl.Result{RequeueAfter: korcRequeueAfter}, nil
 		}
 		fail("CABundleError", fmt.Sprintf("reading the Keystone CA bundle: %v", err))

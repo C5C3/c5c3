@@ -521,23 +521,31 @@ func accountPushSecretSpec(name, namespace, sourceName, remoteKey string, storeR
 // "password" and "clouds.yaml" properties — the documented consumption contract —
 // and refreshes hourly. CreationPolicy Owner ties the materialized Secret's life
 // to the ExternalSecret, so the delete sweeps never have to name it.
-func accountExternalSecretSpec(name, namespace, remoteKey string, storeRef commonv1.SecretStoreRefSpec) *esov1.ExternalSecret {
+//
+// withCABundle reads the "ca.crt" property back as well. ESO fails the whole
+// ExternalSecret while a property it names is missing, so the push of the bundle has
+// to be proven first.
+func accountExternalSecretSpec(
+	name, namespace, remoteKey string, storeRef commonv1.SecretStoreRefSpec, withCABundle bool,
+) *esov1.ExternalSecret {
+	keys := []string{serviceAccountPasswordKey, appCredCloudsYAMLKey}
+	if withCABundle {
+		keys = append(keys, orderCABundleKey)
+	}
+	data := make([]esov1.ExternalSecretData, 0, len(keys))
+	for _, key := range keys {
+		data = append(data, esov1.ExternalSecretData{
+			SecretKey: key,
+			RemoteRef: esov1.ExternalSecretDataRemoteRef{Key: remoteKey, Property: key},
+		})
+	}
 	return &esov1.ExternalSecret{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: esov1.ExternalSecretSpec{
 			RefreshInterval: &metav1.Duration{Duration: time.Hour},
 			SecretStoreRef:  secrets.ESOSecretStoreRef(storeRef),
 			Target:          esov1.ExternalSecretTarget{Name: name, CreationPolicy: esov1.CreatePolicyOwner},
-			Data: []esov1.ExternalSecretData{
-				{
-					SecretKey: serviceAccountPasswordKey,
-					RemoteRef: esov1.ExternalSecretDataRemoteRef{Key: remoteKey, Property: serviceAccountPasswordKey},
-				},
-				{
-					SecretKey: appCredCloudsYAMLKey,
-					RemoteRef: esov1.ExternalSecretDataRemoteRef{Key: remoteKey, Property: appCredCloudsYAMLKey},
-				},
-			},
+			Data:            data,
 		},
 	}
 }
@@ -952,10 +960,13 @@ type accountPublication struct {
 	// deliveryRef resolves the auth URL for the cluster the document is READ on;
 	// nil means the in-cluster one.
 	deliveryRef *commonv1.TargetClusterRefSpec
+	// caBundle is delivered as ca.crt beside the document, and "" delivers none.
+	caBundle string
 
 	sourceSecretName, credentialsSecretName string
 	pushSecret                              *esov1alpha1.PushSecret
 	pushHashAnnotation                      string
+	pushSyncedBeforeAnnotation              string
 
 	ensureSourceSecret   func(ctx context.Context, mutate func(*corev1.Secret) error) error
 	ensurePushSecret     func(ctx context.Context, ps *esov1alpha1.PushSecret) error
@@ -966,7 +977,9 @@ type accountPublication struct {
 // OpenBao path, materializes the consumer Secret, and reports whether the
 // materialized "password" matches the current generation — so a rotated-away
 // password never reads ready. It runs only once K-ORC confirms the current
-// password is applied to the user.
+// password is applied to the user. A document with a CA bundle is read back only
+// after its push has been proven (orderPushFresh), and counts once the bundle has
+// arrived too.
 //
 // Every input that is merely not there yet is a bounded wait, not an error: a
 // missing password Secret, an empty password key, an unsynced PushSecret, and a
@@ -1003,28 +1016,29 @@ func publishAccountCredentials(
 		secret.Data["auth_url"] = []byte(korcAuthURL(scheme, cp, pub.deliveryRef))
 		secret.Data["region_name"] = []byte(korcRegion(cp))
 		secret.Data[appCredCloudsYAMLKey] = cloudsYAML
+		setOrderCABundle(secret.Data, pub.caBundle)
 		return nil
 	}); err != nil {
 		return false, fmt.Errorf("assembling registration source Secret %q in namespace %q: %w",
 			pub.sourceSecretName, pub.deliveryNamespace, err)
 	}
 
-	sum := sha256.Sum256(cloudsYAML)
-	contentHash := hex.EncodeToString(sum[:])
+	contentHash := orderDocumentHash(cloudsYAML, pub.caBundle)
 
 	if err := pub.ensurePushSecret(ctx, pub.pushSecret); err != nil {
 		return false, fmt.Errorf("ensuring registration PushSecret: %w", err)
 	}
-	if err := repushPushSecret(ctx, pub.delivery, pub.deliveryNamespace, pub.pushSecret.Name,
-		pub.pushHashAnnotation, contentHash); err != nil {
+	pushedKey := types.NamespacedName{Name: pub.pushSecret.Name, Namespace: pub.deliveryNamespace}
+	if err := stampOrderPush(ctx, pub.delivery, pushedKey,
+		pub.pushHashAnnotation, pub.pushSyncedBeforeAnnotation, contentHash); err != nil {
 		return false, fmt.Errorf("forcing registration PushSecret re-push: %w", err)
 	}
 	pushed := &esov1alpha1.PushSecret{}
-	pushedKey := types.NamespacedName{Name: pub.pushSecret.Name, Namespace: pub.deliveryNamespace}
 	if err := pub.delivery.Get(ctx, pushedKey, pushed); err != nil {
 		return false, fmt.Errorf("reading registration PushSecret: %w", err)
 	}
-	if !pushSecretReady(pushed) {
+	if !pushSecretReady(pushed) || pub.caBundle != "" &&
+		!orderPushFresh(pushed, pub.pushHashAnnotation, pub.pushSyncedBeforeAnnotation, contentHash) {
 		return false, nil
 	}
 
@@ -1047,5 +1061,6 @@ func publishAccountCredentials(
 		}
 		return false, fmt.Errorf("reading materialized registration Secret: %w", err)
 	}
-	return bytes.Equal(materialized.Data[serviceAccountPasswordKey], password), nil
+	return bytes.Equal(materialized.Data[serviceAccountPasswordKey], password) &&
+		(pub.caBundle == "" || string(materialized.Data[orderCABundleKey]) == pub.caBundle), nil
 }

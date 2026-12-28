@@ -1605,7 +1605,7 @@ func TestKSAccount_MissingPasswordSecretAtPublishIsAWaitNotAnError(t *testing.T)
 	// re-creates it.
 	r, _, _ := ksAccountReconciler(t, ks, cp)
 
-	published, err := r.publishKeystoneServiceAccount(context.Background(), ks, cp, "glance", "service", "Default", 7)
+	published, err := r.publishKeystoneServiceAccount(context.Background(), ks, cp, "glance", "service", "Default", "", 7)
 
 	g.Expect(err).NotTo(HaveOccurred(), "a missing generation Secret is a bounded wait, not an error")
 	g.Expect(published).To(BeFalse())
@@ -1629,7 +1629,7 @@ func TestKSAccount_EmptyPasswordAtPublishIsAWaitNotAnError(t *testing.T) {
 	}
 	r, _, _ := ksAccountReconciler(t, ks, cp, empty)
 
-	published, err := r.publishKeystoneServiceAccount(context.Background(), ks, cp, "glance", "service", "Default", 7)
+	published, err := r.publishKeystoneServiceAccount(context.Background(), ks, cp, "glance", "service", "Default", "", 7)
 
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(published).To(BeFalse())

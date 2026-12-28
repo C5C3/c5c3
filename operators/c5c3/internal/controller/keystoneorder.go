@@ -39,6 +39,7 @@ import (
 
 	"github.com/c5c3/cobaltcore/internal/common/apply"
 	"github.com/c5c3/cobaltcore/internal/common/conditions"
+	"github.com/c5c3/cobaltcore/internal/common/database"
 	commonmulticluster "github.com/c5c3/cobaltcore/internal/common/multicluster"
 	commonreconcile "github.com/c5c3/cobaltcore/internal/common/reconcile"
 	commonv1 "github.com/c5c3/cobaltcore/internal/common/types"
@@ -337,6 +338,54 @@ func orderClockNow(clock func() time.Time) time.Time {
 		clock = time.Now
 	}
 	return clock().Truncate(time.Second)
+}
+
+// --- document ---
+
+// orderCABundleKey is the key of a delivered Secret with the CA certificates its reader
+// verifies the auth_url of the document with. It is the key a RabbitMQVhost uses.
+const orderCABundleKey = database.TLSCAFileName
+
+// reasonKeystoneOrderWaitingForCABundle reports a document with the in-cluster URL of
+// Keystone while the trust bundle its reader needs is missing or empty.
+const reasonKeystoneOrderWaitingForCABundle = "WaitingForCABundle"
+
+// orderCABundle returns the certificates for a document that is read on the cluster ref
+// names: the trust bundle of cp for one with the in-cluster URL of Keystone, and "" for one
+// with a public URL or for APIs that serve HTTP. A reader that hands them to a client
+// replaces the public roots of that client, so they are part of the bundle. The error is a
+// secrets.IsMissingSecretOrKey one while the bundle is missing or empty.
+func orderCABundle(
+	ctx context.Context, c client.Client, cp *c5c3v1alpha1.ControlPlane, ref *commonv1.TargetClusterRefSpec,
+) (string, error) {
+	if !deliversTrustBundle(cp) || !reachesKeystoneService(cp, ref) {
+		return "", nil
+	}
+	return readCABundle(ctx, c, cp.Namespace, trustBundleSecretRef(cp))
+}
+
+// setOrderCABundle writes caBundle into the data of a source Secret, and takes the key of
+// an earlier one away.
+func setOrderCABundle(data map[string][]byte, caBundle string) {
+	if caBundle == "" {
+		delete(data, orderCABundleKey)
+		return
+	}
+	data[orderCABundleKey] = []byte(caBundle)
+}
+
+// orderDocumentHash is the SHA-256 of cloudsYAML, which holds every other value of a
+// document, followed by caBundle when the document has one. A document without it keeps the
+// hash it had before there was a bundle.
+func orderDocumentHash(cloudsYAML []byte, caBundle string) string {
+	hash := sha256.New()
+	hash.Write(cloudsYAML)
+	if caBundle != "" {
+		// A NUL occurs in neither value.
+		hash.Write([]byte{0})
+		hash.Write([]byte(caBundle))
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 // --- backup ---
@@ -684,6 +733,34 @@ func orderControlPlanePredicateFor(condType string) predicate.Funcs {
 				!e.ObjectOld.GetDeletionTimestamp().Equal(e.ObjectNew.GetDeletionTimestamp()) ||
 				flipped(e.ObjectOld, e.ObjectNew)
 		},
+	}
+}
+
+// keystoneCredentialControlPlanePredicate passes what orderControlPlanePredicate passes and
+// a change of status.apiTLS.phase, which decides the auth_url and the CA certificates of the
+// document a KeystoneUser and a KeystoneApplicationCredential deliver.
+func keystoneCredentialControlPlanePredicate() predicate.Predicate {
+	return predicate.Or(orderControlPlanePredicate(), predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldCP, okOld := e.ObjectOld.(*c5c3v1alpha1.ControlPlane)
+			newCP, okNew := e.ObjectNew.(*c5c3v1alpha1.ControlPlane)
+			return okOld && okNew && apiTLSPhase(oldCP) != apiTLSPhase(newCP)
+		},
+	})
+}
+
+// trustBundleMapper maps the trust bundle Secret of a ControlPlane to what toOrders returns
+// for that ControlPlane. status.certificateAuthority names the anchors of the issuer alone,
+// so a changed public root or additional bundle shows in the Secret and nowhere else.
+func trustBundleMapper(toOrders handler.MapFunc) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		name, found := strings.CutSuffix(obj.GetName(), trustBundleSecretSuffix)
+		if !found {
+			return nil
+		}
+		return toOrders(ctx, &c5c3v1alpha1.ControlPlane{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: obj.GetNamespace()},
+		})
 	}
 }
 

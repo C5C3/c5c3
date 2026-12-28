@@ -701,7 +701,8 @@ func (r *KeystoneApplicationCredentialReconciler) SetupWithManager(mgr mcmanager
 //     project, on the updates
 //     keystoneApplicationCredentialRoleAssignmentPredicate passes.
 //   - ControlPlane: the orders on the management cluster that reference it, on
-//     the updates orderControlPlanePredicate passes.
+//     the updates keystoneCredentialControlPlanePredicate passes.
+//   - The trust bundle Secret of a ControlPlane: the same orders, which deliver it.
 //
 // The index goes on the local field indexer, for the reason the KeystoneUser
 // reconciler gives.
@@ -741,7 +742,10 @@ func (r *KeystoneApplicationCredentialReconciler) setupWithOptions(
 			mcbuilder.WithClusterFilter(commonmulticluster.ClusterServesKind(keystoneRoleAssignmentGVK))).
 		Watches(&c5c3v1alpha1.ControlPlane{},
 			commonmulticluster.LocalRequests(controlPlaneToKeystoneApplicationCredentialsMapper(local.GetClient())),
-			mcbuilder.WithPredicates(orderControlPlanePredicate()), engageLocal, engageNoProviders).
+			mcbuilder.WithPredicates(keystoneCredentialControlPlanePredicate()), engageLocal, engageNoProviders).
+		Watches(&corev1.Secret{},
+			commonmulticluster.LocalRequests(trustBundleMapper(controlPlaneToKeystoneApplicationCredentialsMapper(local.GetClient()))),
+			engageLocal, engageNoProviders).
 		// Reconcile answers an unresolvable cluster itself, so the wrapper that
 		// would turn a cluster-not-found error into a success stays off.
 		WithClusterNotFoundWrapper(false).

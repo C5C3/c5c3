@@ -215,13 +215,13 @@ func buildPasswordCloudsYAML(cp *c5c3v1alpha1.ControlPlane, password string) str
 // read by a consumer there, and the in-cluster Keystone Service DNS name of the
 // management cluster resolves nowhere for it.
 //
-// The document carries no cacert, unlike the K-ORC ones setCACertKey stamps: a
-// consumer on another cluster than Keystone verifies that endpoint against its
-// own system trust store, and so does the [keystone_authtoken] middleware of the
-// service beside it, which has no option for an anchor at all. Admission keeps
-// the two consistent by forbidding services.keystone.caBundleSecretRef as soon as
-// a service does not share Keystone's cluster, so a private CA can never be the
-// answer for an endpoint reached from over there.
+// The document names no CA file, because it cannot know where its reader mounts one.
+// A document with the in-cluster URL is delivered with the trust bundle beside it
+// (orderCABundle), and the reader names its file in OS_CACERT. A consumer on another
+// cluster than Keystone verifies the public endpoint against its own system trust
+// store. Admission forbids services.keystone.caBundleSecretRef as soon as a service
+// does not share Keystone's cluster, so a private CA can never be the answer for an
+// endpoint reached from over there.
 func buildServiceAccountCloudsYAML(
 	scheme string, cp *c5c3v1alpha1.ControlPlane, userName, projectName, domainName, password string,
 	ref *commonv1.TargetClusterRefSpec,
