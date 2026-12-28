@@ -210,7 +210,11 @@ on files the diff does not fit. `00-patch-image.yaml` holds the region
 `[service_providers]`.
 
 `firewall.py` (region `firewall`) reads the password of `admin` on stdin and
-sends its requests to the neutron API of its own pod, at `127.0.0.1:9696`.
+the URL of Keystone from `[keystone_authtoken] auth_url` in the `neutron.conf`
+of its pod. It sends its requests to the Service of the neutron API, at
+`controlplane-neutron.openstack.svc:9696`, on the scheme of that URL, so it runs
+on a ControlPlane that serves HTTP and on one that serves HTTPS. It verifies a
+certificate with the trust bundle of its pod.
 With `create` it creates the network, the subnet `192.0.2.0/24`, the router,
 the router interface, the rule that allows tcp/22, the policy and the firewall
 group `fwaas-demo` in the project `admin`, and prints the OVN port group and
@@ -645,9 +649,10 @@ chainsaw test --config tests/e2e/chainsaw-config.yaml --report-name chainsaw-rep
 - `tests/unit/ci/custom_image_extra_packages_firewall.bats` runs `firewall.py`
   with the `python3` of the host and a fake `openstack` module that logs every
   call: the order of the calls of `create` and `delete`, the password on stdin
-  and in no argument, `delete` with none or some of the objects present, every
-  refusal, and an exception of the SDK that stops `delete` before the policy
-  and the rule.
+  and in no argument, the URLs of Keystone and Neutron for a `neutron.conf`
+  with `http` and with `https`, `delete` with none or some of the objects
+  present, every refusal, and an exception of the SDK that stops `delete`
+  before the policy and the rule.
 - `tests/unit/ci/custom_image_extra_packages_suite.bats` pins the six steps of
   the extra-packages suite in order, their timeouts, the cleanups,
   `00-patch-image.yaml`, `ovncentral.yaml` against the OVNCentral of the Quick

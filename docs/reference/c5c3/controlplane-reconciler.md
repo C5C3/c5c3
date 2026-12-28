@@ -434,7 +434,7 @@ validating webhook reads it as the gate of the switch to Managed (see
 `DatabaseMoveReady` either; the webhook reads it as the gate of a revert (see
 [reconcileDatabaseMove](#reconciledatabasemove)).
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady and MessagingTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady and APITLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 One pass, in order:
 
@@ -490,21 +490,23 @@ One pass, in order:
    `openstack.c5c3.io/remote-children` once a target cluster the spec names
    resolves. A pass that installs one ends with a requeue.
 6. Runs the blocking prefix through `RunPipeline`, rows 1 to 8 below. The first
-   step that returns a requeue or an error ends the pass.
+   step that returns a requeue or an error ends the pass. An unnamed entry between
+   rows 7 and 8 gives an empty `status.apiTLS` its first phase (see
+   [reconcileAPITLS](#reconcileapitls)).
 7. Runs the tail group through `RunSequentialGroup`, rows 9 to 24. Every member
    runs. Member requeues collapse to the shortest (`ShortestRequeue`), member
    errors are joined (`errors.Join`).
-8. Runs `reconcileDatabaseTLS` and `reconcileMessagingTLS`, rows 25 and 26, whether
-   steps 6 and 7 converged or not. The shortest requeue wins and errors are joined,
+8. Runs `reconcileDatabaseTLS`, `reconcileMessagingTLS` and `reconcileAPITLS`, rows 25
+   to 27, whether steps 6 and 7 converged or not. The shortest requeue wins and errors are joined,
    as in the tail group.
 9. Calls `updateStatus()` with the outcome of steps 6 to 8: it recomputes the
    aggregate `Ready` as `AllTrue(subConditionTypes)`, writes `status.services`,
    stamps `status.observedGeneration`, and skips the write when nothing changed.
 
-The 26 sub-reconcilers, in call order. The Gate column names the conditions a
+The 27 sub-reconcilers, in call order. The Gate column names the conditions a
 step checks itself and, after them, what else it waits for. A prefix step also
 runs only after the step before it has converged. The aggregate `Ready` leaves out
-the conditions of rows 25 and 26.
+the conditions of rows 25 to 27.
 
 | # | Step | Sets | Gate | Does | Requeue |
 | --- | --- | --- | --- | --- | --- |
@@ -534,6 +536,7 @@ the conditions of rows 25 and 26.
 | 24 | `reconcileNamespaceAssignments` | `NamespaceAssignmentsReady` | nothing | Reports every `spec.namespaceAssignments` entry in `status.namespaceAssignments`. `True/NoNamespaceAssignments` when there is none | 1m while an entry is not `Assigned` |
 | 25 | `reconcileDatabaseTLS` | `DatabaseTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed MariaDB | Moves an owned MariaDB to the ControlPlane's CA and to the refusal of clear text, one change of `spec.tls` at a time, and writes the CA of a managed MariaDB into the OpenBao engine connections of its `Dynamic` services. `True/NoManagedDatabase` when there is none | 15s in a rollout, 1m while a service, a connection or a release is missing, 10m to read a connection again |
 | 26 | `reconcileMessagingTLS` | `MessagingTLSReady`, not in `Ready` | `CertificateAuthorityReady`, then the managed `RabbitmqCluster` | Moves an owned bus to TLS with certificates of the ControlPlane's CA, to the refusal of clear text and to TLS between its nodes, one change of the `RabbitmqCluster` at a time. Keeps the CA certificates the bus and the Messaging Topology Operator read. `True/NoManagedMessaging` when there is none | 1m in every phase that waits, 5m for an adopted bus |
+| 27 | `reconcileAPITLS` | `APITLSReady`, not in `Ready` | `CertificateAuthorityReady` | Moves the APIs of the services and every client of them to HTTPS and back, one phase at a time. It writes `status.apiTLS` alone; the steps before it derive the listener block of each child and the scheme of every in-cluster URL from the phase. `True/NoManagedAPI` in External mode | 1m in every phase that waits |
 
 A service whose block is not set reports its condition `True` with a
 `NotManaged` reason, so the aggregate is not blocked: `KeystoneNotManaged`,
@@ -545,7 +548,7 @@ A service whose block is not set reports its condition `True` with a
 
 The chain runs in **two phases** over the shared scaffolding in
 `internal/common/reconcile` (the same building blocks the keystone controller
-uses), and one step follows both. Every step is a `commonreconcile.Step`, and
+uses), and three steps follow both. Every step is a `commonreconcile.Step`, and
 one `commonreconcile.RunPipeline` call drives rows 1 to 24:
 
 **Phase 1 — the blocking prefix.** Sizing → Namespaces → CertificateAuthority →
@@ -599,14 +602,15 @@ replaced trust anchor leaves the bundle, up to 24 hours ahead.
 `reconcileCertificateAuthority` cannot ask for that pass itself: a prefix step
 that requeues ends the pass there.
 
-**DatabaseTLS and MessagingTLS, after both phases.** The pipeline, an unnamed step and
-these two are the four members of an outer `RunSequentialGroup`, so the steps also run in
-a pass the prefix ended. DBCredentials waits for a credential that OpenBao reads from the
+**DatabaseTLS, MessagingTLS and APITLS, after both phases.** The pipeline, an unnamed step
+and these three are the five members of an outer `RunSequentialGroup`, so the steps also run
+in a pass the prefix ended. DBCredentials waits for a credential that OpenBao reads from the
 MariaDB, and a MariaDB that refuses clear text answers OpenBao only once this
 step has written the CA into the connection. Inside the pipeline the two would
 wait for each other. A bus whose nodes do not come back from a restart ends every
 pass at Infrastructure, and `reconcileMessagingTLS` has to be able to take the change
-back.
+back. In the same way `reconcileAPITLS` takes a phase back when Keystone does not come up
+with it.
 
 The unnamed step is `revokeNovaRemoteBrokerUser`. It takes the login of the compute
 clusters off a managed bus once `services.nova.remoteCompute` is gone (see
@@ -626,7 +630,8 @@ pipeline := []commonreconcile.Step{
         return r.reconcileCertificateAuthority(ctx, &cp)
     }},
     // ... Infrastructure, ESOTenantStore, DBCredentials, AdminPassword, Keystone
-    //     — the blocking prefix, each short-circuiting via RunPipeline.
+    //     — the blocking prefix, each short-circuiting via RunPipeline. Before
+    //     Keystone, an unnamed entry calls ensureAPITLSPhase.
     //
     // The independent tail projections run as one self-instrumenting,
     // non-short-circuiting group embedded as the final bare Step:
@@ -654,6 +659,9 @@ result, err := commonreconcile.RunSequentialGroup(ctx, instrumenter.Instrument,
         }},
         {Name: "MessagingTLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
             return r.reconcileMessagingTLS(ctx, &cp)
+        }},
+        {Name: "APITLS", Fn: func(ctx context.Context) (ctrl.Result, error) {
+            return r.reconcileAPITLS(ctx, &cp)
         }},
     })
 return r.updateStatus(ctx, &cp, statusBefore, result, err)
@@ -898,7 +906,8 @@ management cluster), the public URL as soon as they do not.
   `cinderKeystoneEndpoint` and `novaKeystoneEndpoint` compare their own
   service's ref against Keystone's.
   A service that shares Keystone's cluster keeps the conventional
-  `http://{controlplane.Name}-keystone.<keystone-namespace>.svc:5000/v3`; one on
+  `https://{controlplane.Name}-keystone.<keystone-namespace>.svc:5000/v3`, whose scheme
+  follows [`status.apiTLS.phase`](#reconcileapitls); one on
   another cluster gets `keystonePublicEndpoint` — `services.keystone.publicEndpoint`
   when set, else the gateway-derived `https://{gateway.hostname}/v3`.
 - **K-ORC and the service accounts.** `korcAuthURL` takes the cluster the
@@ -2080,7 +2089,11 @@ the ControlPlane provisioned:
   [reconcileAdminPassword](#reconcileadminpassword)), in brownfield mode the
   user-declared `cp.Spec.KORC.AdminCredential.PasswordSecretRef` verbatim (so
   Keystone and K-ORC agree on the admin-password source) — and the region is
-  `cp.Spec.Region`.
+  `cp.Spec.Region`. `bootstrap.internalEndpoint` is the in-cluster identity URL with the
+  scheme of the service catalog.
+- **Listener:** `spec.tls` names the issuer of `status.certificateAuthority` and the
+  clear-text policy of [`status.apiTLS.phase`](#reconcileapitls), and is absent in
+  `Disabled`. The other seven children get the same block from `apiListenerTLS`.
 - **Sizing:** `spec.sizing.keystone` (resolved) projects onto
   `spec.deployment` (replicas, falling back to `commonv1.DefaultReplicas`;
   resources; node selector, tolerations and priority class with the top-level
@@ -2734,7 +2747,8 @@ of #1019). `builtinRegistration` therefore takes the role list as a parameter
 instead of pinning `service` as a constant.
 
 **The URLs each row advertises.** The `internal` endpoint advertises the
-in-cluster API Service URL — `http://{controlplane.Name}-glance.<glance-namespace>.svc:9292`
+in-cluster API Service URL, whose scheme follows the catalog column of
+[`status.apiTLS.phase`](#reconcileapitls) — `https://{controlplane.Name}-glance.<glance-namespace>.svc:9292`
 (`glanceEndpointURL`), `…-placement.<placement-namespace>.svc:8778`
 (`placementEndpointURL`), `…-barbican.<barbican-namespace>.svc:9311`
 (`barbicanEndpointURL`), `…-neutron.<neutron-namespace>.svc:9696`
@@ -4216,8 +4230,12 @@ that instructs K-ORC to mint the admin application credential, and drives re-min
   `cp.Name`-scoped `User` CR `{controlplane.Name}-user-admin`, imported as
   unmanaged by `ensureKORCAdminImports`. The CR name is a stable handle; the
   OpenStack user it resolves to comes from the import filter above.
-- **CA bundle (`cacert`).** When `spec.services.keystone.external.caBundleSecretRef`
-  is set, the referenced bundle is read from the ControlPlane namespace and
+- **CA bundle (`cacert`).** `keystoneCABundleRef` names the bundle K-ORC verifies
+  Keystone with: `spec.services.keystone.external.caBundleSecretRef` in External mode,
+  `spec.services.keystone.caBundleSecretRef` for a placed Keystone, and the
+  [trust bundle](#reconcilecertificateauthority) of the ControlPlane for a Keystone beside
+  it, in every phase of [`status.apiTLS`](#reconcileapitls) but `Disabled`. The bundle is
+  read from the ControlPlane namespace and
   projected **verbatim** as the inline `cacert` key into **both** operator-owned
   credentials Secrets (`setCACertKey`). K-ORC reads that key natively from the
   same Secret as `clouds.yaml`, so there is no mount and no upstream change. The
@@ -4225,7 +4243,8 @@ that instructs K-ORC to mint the admin application credential, and drives re-min
   Secret is the PushSecret's whole-Secret source, so the bundle also reaches
   OpenBao and is read back by the `cacert` entry
   `ensureKORCCloudsYAMLExternalSecret` adds — gated on the **resolved bundle**, the
-  same predicate `setCACertKey` writes the source key under, so the read-back can
+  same predicate `setCACertKey` writes the source key under. The pass asks ESO for a push of the
+  current source first, so the read-back can
   never point at a property the PushSecret did not push. Clearing the ref deletes
   the key and drops the read-back entry. A missing Secret/key — or a present-but-
   empty key, the transient of a two-step "create then populate" flow — defers the
@@ -4513,8 +4532,9 @@ plane itself owns as owned K-ORC CRs, driven from a per-service table
 (`managedCatalogRows`). That table holds exactly **one** row, the identity
 (Keystone) service: an `identity`-type `Service` named `keystone`, plus a
 `public` `Endpoint` whose URL defaults to the conventional in-cluster identity URL
-`http://keystone.<namespace>.svc:5000/v3` and whose `serviceRef` points at the
-identity Service. The child is projected idempotently via Server-Side Apply under
+`https://{controlplane.Name}-keystone.<keystone-namespace>.svc:5000/v3` and whose `serviceRef`
+points at the identity Service. The scheme follows the catalog column of
+[`status.apiTLS.phase`](#reconcileapitls). The child is projected idempotently via Server-Side Apply under
 the shared field manager (`cobaltcore-operator`).
 
 The rows for the built-in services are **not** here. Glance's `image` row,
@@ -4525,6 +4545,12 @@ K-ORC children and their teardown; see
 one advertises. The identity row stays ControlPlane-owned in both modes because
 nothing registers it on the plane's behalf: it is the entry K-ORC authenticates
 through.
+
+Keystone has two more identity rows, `internal` and `admin`. `keystone-manage bootstrap`
+creates them, and the keystone-operator changes their URL to
+`spec.bootstrap.internalEndpoint` of the `Keystone` child, which
+[reconcileKeystone](#reconcilekeystone) projects with the scheme of the catalog (see
+[Bootstrap rows](../keystone/keystone-reconciler.md#the-identity-rows)).
 
 The identity row registers a `public` interface only, so it needs none of the
 target-cluster switching a placed service's row does. Its `Service`/`Endpoint` CRs
@@ -5120,6 +5146,116 @@ cases, because the consumers of the orders may use it.
 **An adopted bus.** The step reads its `spec.tls` and the CA that verifies it. It
 hands that CA to the Messaging Topology Operator, and it reports
 `MessagingServesNoTLS` when the messaging block asks for TLS and the bus serves none.
+
+### reconcileAPITLS
+
+| Aspect | Value |
+| --- | --- |
+| Files | `reconcile_api_tls.go`, `api_tls_gate.go` |
+| Condition | `APITLSReady` ([every reason](./controlplane-crd.md#apitlsready)), not in the aggregate `Ready` |
+| Gate | `CertificateAuthorityReady` at the current generation |
+| Projects / Owns | `status.apiTLS` alone |
+| Requeue | **15s** while the certificate authority is not ready, **1m** in every phase that waits |
+
+The step moves the APIs of the services to HTTPS and every client with them. It
+records a phase and changes no other object. The steps before it read the phase:
+`apiListenerTLS` returns the `spec.tls` of a service child, and `apiSchemesOf` the scheme
+of the in-cluster URLs for each of three readers. A pass therefore projects one phase
+completely, and the step moves on once the live objects show it.
+
+| Phase | `clearText` of the children | URLs of the services | Service catalog | Orders | Ends when |
+| --- | --- | --- | --- | --- | --- |
+| `CertificateRollout` | `Accept` | `http` | `http` | `http` | Every child reports `status.tls` and is `Ready` at its generation |
+| `WaitingForServices` | `Accept` | `https` | `http` | `http` | Every child is `Ready` with the new URLs, and the Secret K-ORC reads holds the URL and the CA certificates |
+| `WaitingForRelease` | `Accept` | `https` | `http` | `http` | `spec.apiTLS.clearText` is `Refuse` or `Accept`, or no client is left whose trust the operator cannot check |
+| `CatalogRollout` | `Accept` | `https` | `https` | `http` | Every row of the catalog names its `https` URL. The end sets `oldTokensExpireAt` |
+| `WaitingForClients` | `Accept` | `https` | `https` | `https` | Every compute pool runs with the current contract, no metadata agent asks over HTTP, and the time bound has passed |
+| `EnforcementRollout` | `Refuse` | `https` | `https` | `https` | Every child reports `status.tls.clearText: Refuse` |
+| `Enforced` | `Refuse` | `https` | `https` | `https` | Final |
+| `ClearTextAccepted` | `Accept` | `https` | `https` | `https` | Final for `clearText: Accept` |
+| `ClearTextRollout` | `Accept` | `https` | `https` | `https` | No listener refuses HTTP any more; entered through `mode: disabled` |
+| `ClearTextClientRollout` | `Accept` | `http` | `http` | `http` | What ends `WaitingForServices`, `CatalogRollout` and `WaitingForClients`, for `http` |
+| `Disabled` | no `spec.tls` | `http` | `http` | `http` | Final for `mode: disabled` |
+
+The first column of URLs covers the service children, the compute contract and the
+credentials of K-ORC. The last covers the documents of the
+[orders](./keystone-orders-reconciler.md) and of the
+[hypervisor operator](./controlplane-crd.md#servicenovahypervisoroperatorspec). The three
+change one after the other, because each reader has to trust the CA before its URL says
+`https`: the trust bundle reaches K-ORC as `cacert` and the orders as `ca.crt` with the
+first phase.
+
+**The first phase.** `ensureAPITLSPhase` runs before `reconcileKeystone` and fills an
+empty status, so a new ControlPlane never hands out an `http` URL. It reads the live
+children:
+
+| Live children | First phase |
+| --- | --- |
+| None | `Enforced`, or `ClearTextAccepted` with `clearText: Accept` |
+| At least one with `spec.tls.clearText: Refuse` | `EnforcementRollout` |
+| Others | `CertificateRollout` |
+| An adopting ControlPlane, whatever its children | `CertificateRollout` |
+| `mode: disabled` | `ClearTextRollout` when a child has a `spec.tls`, else `Disabled` |
+
+A phase a later version of the operator recorded counts as empty. While the
+[database move](#reconciledatabasemove) of Keystone copies its last writes the status
+stays empty, because the first phase would restart Keystone.
+
+**What the step reads.** It compares each live child with the projection of the phase, its
+`spec.tls` and its service URLs, before it trusts `Ready`. A pass that ended early, or a
+cached read of the former spec, therefore holds the phase. A child of a service that the
+spec no longer sets counts as long as it exists. For K-ORC the step reads the Secret that
+the External Secrets Operator writes, so the check covers the way through OpenBao. An
+API error keeps the phase and ends the pass with `APITLSError`.
+
+**The release.** `WaitingForRelease` names the clients whose trust in the CA the operator
+cannot check:
+
+- a `KeystoneUser`, `KeystoneApplicationCredential` or `KeystoneService` with an account
+  that is delivered with the in-cluster URL of Keystone. An order on another cluster gets
+  the public URL and does not count. Neither does an order from a namespace the
+  ControlPlane does not admit, unless it was delivered before the consent was withdrawn,
+- the hypervisor operator, while `services.nova.hypervisorOperator` is set,
+- a `publicEndpoint` without a `gateway`, because something the ControlPlane did not create
+  forwards to the service. An `https` URL whose host is the Service itself does not count,
+- an adopted Keystone without a `gateway`, for the proxy of the installation it comes from.
+
+Orders deliver `ca.crt` from `CertificateRollout` on, so the consumers can prepare while
+the phase waits.
+
+**The time bound.** A running operation may hold a token with the former catalog in it, and
+Keystone accepts an expired token of a service request for `[token] allow_expired_window`
+more seconds. `WaitingForClients` therefore lasts until `oldTokensExpireAt` plus that
+window: 49 hours with the defaults of Keystone, `expiration = 3600` and
+`allow_expired_window = 172800`. The step reads both options from
+`services.keystone.extraConfig` and then from `globalExtraConfig`. A value that is no
+number counts as the default. A client that keeps its catalog longer than its token, as a
+Go service with one provider client does, needs a restart in that time.
+
+**The way back.** `mode: disabled` leads to `ClearTextRollout` from a phase in which a
+listener may refuse HTTP, to `ClearTextClientRollout` from the phases before, and from
+`CertificateRollout` straight to `Disabled` while `oldTokensExpireAt` is empty: no client
+has an `https` URL then, and every child loses its `spec.tls` at once. The field is set in
+a `CertificateRollout` that follows an interrupted way back, or a lost status with a child
+that has a `spec.tls`. Clients may then still name `https`, so the phase leads to
+`ClearTextClientRollout` too, which waits for the old tokens. `Disabled` empties the
+field. In `ClearTextClientRollout` a child that never reported `status.tls` loses its
+`spec.tls` at once, which starts a service again whose image cannot serve TLS.
+`mode: verify-full` during the way back turns around: from `ClearTextRollout` to
+`WaitingForClients`, and from `ClearTextClientRollout` to `WaitingForServices`, or to
+`CertificateRollout` when a child has no TLS.
+
+**A changed `clearText`.** `Accept` ends the move in `ClearTextAccepted`, also from
+`WaitingForClients`, `EnforcementRollout` and `Enforced`. `Refuse` leads from there to
+`WaitingForClients`. `WaitForOrders` does the same once no client is left that needs a
+release, and until then the APIs stay in `ClearTextAccepted`.
+
+**An older c5c3-operator.** A child with `clearText: Refuse` admits no update that removes
+its `spec.tls` ([ListenerTLSSpec](../keystone/keystone-crd.md#listenertlsspec)). A
+c5c3-operator from before `spec.apiTLS` applies the children without the block, so in
+`Enforced` its writes fail and the services keep their listeners. The
+[downgrade](../../guides/day-2-operations.md#operator-upgrade-api-tls) takes
+`mode: disabled` first.
 
 ### CredentialRotation reconciler
 
@@ -6075,6 +6211,9 @@ The `condition_type` label is resolved from the package-private
 | `NamespaceAssignments` | `NamespaceAssignmentsReady` |
 | `Adoption` | `AdoptionReady` |
 | `DatabaseMove` | `DatabaseMoveReady` |
+| `DatabaseTLS` | `DatabaseTLSReady` |
+| `MessagingTLS` | `MessagingTLSReady` |
+| `APITLS` | `APITLSReady` |
 
 The map carries two further entries, `KeystoneServiceCatalog` and
 `KeystoneServiceAccount`, which belong to the `KeystoneService` controller rather
@@ -6088,7 +6227,8 @@ helper emits the sentinel `condition_type=UNKNOWN`
 (`instrumentation.ConditionTypeUnknown`) rather than an empty label, so any drift is
 visible in dashboards/alerts. One static drift guard keeps the map honest:
 `TestSubReconcilerConditionTypesCoversAllNames` asserts that every mapped
-`condition_type` is a member of `subConditionTypes`. Adding a new
+`condition_type` is a member of `subConditionTypes`, or one of the three conditions
+outside `Ready` (`DatabaseTLSReady`, `MessagingTLSReady`, `APITLSReady`). Adding a new
 sub-reconciler therefore requires updating `subConditionTypes` **and**
 `subReconcilerConditionTypes`; an unmapped name is not caught by CI and
 surfaces only as `condition_type=UNKNOWN` in the metrics.
@@ -6189,6 +6329,10 @@ a suspended ControlPlane starts no pass, and an annotation change does.
 | `reconcile_messaging_tls_test.go` | `reconcileMessagingTLS`: every phase and its waits, one change per pass, a conflicting write, a lost status, the joint restart, the stall sentence, `Disabled` and the way back, a changed CA, adopted and missing buses |
 | `reconcile_messaging_tls_integration_test.go` | On envtest: the walk of an existing bus from the first change to `Enforced`, and the fields of a new one |
 | `messaging_tls_gate_test.go` | What holds a bus back from refusing clear text: each service, a missing status, the compute pools and their settle time, the orders on both clusters and their release |
+| `reconcile_api_tls_test.go`, `reconcile_api_tls_harness_test.go` | `reconcileAPITLS`: the child block and the three schemes of every phase, the first phase, the walk of all eight services to `Enforced` and back to `Disabled` with a fake clock, every wait with its message, both changes of `spec.apiTLS` from each phase, the stall sentence, the database move |
+| `reconcile_api_tls_integration_test.go` | On envtest: a second field manager that applies a Keystone without `spec.tls` is refused in `Enforced` |
+| `api_tls_gate_test.go` | What holds a phase: the children, the K-ORC credentials, the catalog rows, the orders on both clusters, the fronts, the compute pools, the metadata agents, the time bound |
+| `keystoneorder_cabundle_test.go` | `ca.crt` in the delivered Secret of the three order kinds: with the in-cluster URL, without it for a public one, a changed bundle, a missing one |
 | `messaging_trust_test.go` | The trust Secret of a bus, the names and usages of its two certificates, the published host |
 | `messaging_internode_test.go` | The fields that turn on TLS between the nodes: the lines of `envConfig`, the volumes and mounts, their removal beside settings of somebody else |
 | `messaging_topology_trust_test.go` | The trust of the Messaging Topology Operator: one key for each ControlPlane, one restart for each change, a crash between the two, a pod without the mount, the removal |
@@ -6264,6 +6408,9 @@ operators/c5c3/
     │   ├── reconcile_messaging_tls.go          reconcileMessagingTLS (the phases of an owned
     │   │                                        RabbitmqCluster)
     │   ├── messaging_tls_gate.go               What has to use TLS before clear text is refused
+    │   ├── reconcile_api_tls.go                reconcileAPITLS (the phases of the service
+    │   │                                        APIs), apiListenerTLS, apiSchemesOf
+    │   ├── api_tls_gate.go                     What a phase of the service APIs waits for
     │   ├── messaging_trust.go                  The trust Secret and the certificates of a bus
     │   ├── messaging_internode.go              TLS between the nodes of a bus
     │   ├── messaging_topology_trust.go         The CA certificates of the Messaging Topology
@@ -6359,6 +6506,11 @@ operators/c5c3/
     │   ├── reconcile_messaging_tls_test.go     Phase tests of an owned RabbitmqCluster
     │   ├── reconcile_messaging_tls_integration_test.go envtest walk to Enforced
     │   ├── messaging_tls_gate_test.go          Gate tests
+    │   ├── reconcile_api_tls_test.go           Phase tests of the service APIs
+    │   ├── reconcile_api_tls_harness_test.go   The ControlPlane, children and clock they use
+    │   ├── reconcile_api_tls_integration_test.go envtest check of the clear-text rule
+    │   ├── api_tls_gate_test.go                Gate tests
+    │   ├── keystoneorder_cabundle_test.go      ca.crt in the Secrets of the orders
     │   ├── messaging_trust_test.go             Trust Secret and certificate tests
     │   ├── messaging_internode_test.go         Inter-node TLS tests
     │   ├── messaging_topology_trust_test.go    Messaging Topology Operator trust tests

@@ -214,7 +214,9 @@ reads from the `keystone-admin` Secret, and issue a new one once when a call
 answers 401. `CHAOS_WORKLOAD_ADMIN_SECRET` names another Secret in the suite's
 namespace: a managed ControlPlane creates the admin password as
 `<cp>-keystone-admin-credentials`, and the suites of the `controlplane` matrix
-entry read that one.
+entry read that one. A ControlPlane serves its APIs over HTTPS, so these suites also
+set `CHAOS_WORKLOAD_CA_SECRET=<cp>-trust-bundle`. The pod mounts the `ca.crt` of that
+Secret, and Python verifies the APIs with it through `SSL_CERT_FILE`.
 
 | Stream | Options | Operations of one cycle |
 | --- | --- | --- |
@@ -4394,7 +4396,8 @@ returns.
 
 **Workload:** the `token` stream against `cp-korc-out-keystone`, with the admin
 password from `cp-korc-out-keystone-admin-credentials`
-(`CHAOS_WORKLOAD_ADMIN_SECRET`). Started in step 2 and judged in step 7 against
+(`CHAOS_WORKLOAD_ADMIN_SECRET`) and the CA from `cp-korc-out-trust-bundle`
+(`CHAOS_WORKLOAD_CA_SECRET`). Started in step 2 and judged in step 7 against
 `failures=0 recovery=0s`. The suite runs in the `controlplane` matrix entry, in
 its own namespace, `chaos-korc-out`. K-ORC is on no request path of a token.
 
@@ -4880,7 +4883,7 @@ the old one is revoked, and the order rotated once.
 | --- | --- | --- | --- |
 | 1 | The tenant namespace, then the plane | `script` (40m) | Creates `chaos-ku-rot-tenant` before the plane, because `NamespaceAssignmentsReady` is part of the plane's `Ready`, renders `@NS@` into the fixture and runs `cp_bring_up cp-ku-rot`. The step cleanup deletes the order, runs `cp_teardown` and deletes the tenant namespace |
 | 2 | Generation 1 | `script` (20m) | Applies `01-keystoneuser.yaml` (`rotation.interval: 0s`), waits up to 900 s for `Ready=True`, `status.passwordGeneration: 1` and Secret `ku-rot-credentials`, derives the prefix from the K-ORC User, copies the Secret's type and data to `ku-rot-gen1-credentials`, and runs Job `ku-rot-auth-gen1` on the copy (`GEN1-AUTH-OK`) |
-| 3 | Start the workload | `script` (6m) | `workload.sh start` with the `token` stream and `CHAOS_WORKLOAD_ADMIN_SECRET=cp-ku-rot-keystone-admin-credentials` |
+| 3 | Start the workload | `script` (6m) | `workload.sh start` with the `token` stream, `CHAOS_WORKLOAD_ADMIN_SECRET=cp-ku-rot-keystone-admin-credentials` and `CHAOS_WORKLOAD_CA_SECRET=cp-ku-rot-trust-bundle` |
 | 4 | Due under the outage | `script` (12m) | `workload.sh mark fault-start`, applies `02-podchaos.yaml`, waits for `AllInjected` and the Keystone CR at `Ready=False`, patches `rotation.interval: 1m`, waits up to 180 s for `spec.resource.passwordRef` of the K-ORC User to read `<prefix>password-v2`, then for 150 s requires `passwordGeneration` 1, no `<prefix>password-v3`, `UserReady=False` with `WaitingForServiceAccounts` or `ServiceAccountsFailed`, and the delivered data unchanged (`DUE-HELD-OK`). Records the time of the lift in `ku-rot-state` with the schedule still on, deletes the `PodChaos`, `workload.sh mark fault-end` |
 | 5 | After the lift | `script` (25m) | Within 600 s one read shows `passwordGeneration` 2 and a `nextPasswordRotation`. `lastPasswordRotation` is no earlier than the lift and `nextPasswordRotation` is one minute after it, that read comes at least 30 s before it, and `passwordGeneration` reads 2 until 15 s before it (`ROTATED-ONCE-OK`). Then `rotation.interval: 0s`, and within 30 s generation 2 with `nextPasswordRotation` empty, the K-ORC User still at `<prefix>password-v2` and no `<prefix>password-v3`; `UserReady`, `DeliveryReady` and `Ready` `True` within the 600 s; `<prefix>password-v1` gone within 300 s; the delivered data changed; Job `ku-rot-auth-new` completes (`NEW-PASSWORD-OK`); Job `ku-rot-auth-old` on the generation-1 copy fails with `HTTP 401` (`OLD-PASSWORD-REVOKED-OK`) |
 | 6 | Judge, then tear down | `script` (15m) + `script` (6m) + `script` (13m) | `workload.sh verify`, then deletes the order and runs `cp_teardown cp-ku-rot` |
@@ -6143,7 +6146,8 @@ tests/e2e-chaos/
 8. For a suite that needs a ControlPlane of its own, add `00-controlplane-cr.yaml`
    in place of the Keystone CR. Source
    `../lib/controlplane.sh` for `cp_bring_up`, `cp_teardown` and `cp_dump`, start
-   the workload with `CHAOS_WORKLOAD_ADMIN_SECRET=<cp>-keystone-admin-credentials`,
+   the workload with `CHAOS_WORKLOAD_ADMIN_SECRET=<cp>-keystone-admin-credentials`
+   and `CHAOS_WORKLOAD_CA_SECRET=<cp>-trust-bundle`,
    and add the directory to the `controlplane` entry in `.github/workflows/ci-e2e-chaos.yaml`
    and to `CONTROLPLANE_SUITES` in `tests/unit/ci/controlplane_chaos_matrix.bats`
 9. For a suite that faults a release upgrade, add the directory to the `upgrade`

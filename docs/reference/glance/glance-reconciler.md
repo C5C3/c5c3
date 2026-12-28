@@ -6,7 +6,7 @@ quadrant: operator
 # Glance Reconciler Architecture
 
 The Glance controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with thirteen sub-reconcilers. Every step is
+(`internal/common/reconcile`) with fourteen sub-reconcilers. Every step is
 instrumented under the `glance_operator` metrics prefix. The first step to
 return a non-zero result or an error short-circuits the chain. The shared status
 skeleton persists conditions and the requeue on every exit path.
@@ -29,7 +29,7 @@ collectors cover the recurring purge (`glance_operator_db_purge_total`,
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Glance operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, Backends, Config, Database, NetworkPolicy, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and DBPurge. NetworkPolicy opens the new S3 ports before the rollout. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, Backends the backend projection, which Config reads, and Config the name of the ConfigMap, which Database reads. Deployment reads the two digests and the trust bundle and sets status.endpoint. Backends never ends the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-glance-pipeline.svg)
+![The sub-reconciler pipeline of the Glance operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, Backends, Config, Database, NetworkPolicy, Deployment, then a parallel group of HTTPRoute, HealthCheck, HPA, VPA and DBPurge. NetworkPolicy opens the new S3 ports before the rollout. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret and Config report through SecretsReady. Secrets hands on the digest of the service-user password and the trust bundle, DBConnectionSecret the digest of the DSN, Backends the backend projection, which Config reads, and Config the name of the ConfigMap, which Database reads. Deployment reads the two digests and the trust bundle and sets status.endpoint. Backends never ends the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-glance-pipeline.svg)
 
 The figure uses the same pipeline pattern as the Keystone operator: sequential
 steps stop at the first requeue or error, then the parallel group runs all its
@@ -39,6 +39,7 @@ for the shared behavior.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the API serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
 | DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; **reports through `SecretsReady`** | `SecretsReady` |
 | Backends | Aggregates the attached, credential-ready `GlanceBackend`s into the content-hashed backends Secret. Waiting states never short-circuit the pipeline (first-install proceeds; a backend status flip re-enqueues via the watch) | `BackendsReady` |
@@ -47,7 +48,7 @@ for the shared behavior.
 | NetworkPolicy | Applies DB, cache and S3 egress before the Deployment changes. S3 ports used by the mounted backend configuration stay open while the new revision rolls out. | `NetworkPolicyReady` |
 | Deployment | Ensures the API Deployment, Service (port 9292), and PDB; stamps `status.endpoint`. Both scratch `emptyDir`s (`staging`, `tasks-work`) carry the `sizeLimit` resolved from `spec.staging` — none at all when `spec.staging.unbounded` is set — so changing the bound rolls the Deployment. `spec.imageCache` adds a third `emptyDir`, `image-cache`, bounded by its own `sizeLimit` and mounted into `glance-api`, plus a `cache-maintenance` sidecar looping `glance-cache-pruner` and `glance-cache-cleaner`. That loop prunes on the cache's own size — polled every 30s against `image_cache_max_size` — and on `maintenanceInterval`, whichever comes first. It gets no condition type of its own, and no failure of it ever exits the sidecar: every failed run is absorbed and shows only as a `glance-cache-maintenance failed: <n> consecutive` line in `kubectl logs -c cache-maintenance`, because the loop shares the pod with `glance-api` and a `CrashLoopBackOff` would drop that API replica from the Service. A count that keeps climbing is a pruner that can never run, and since nothing else enforces `image_cache_max_size`, every replica's cache then grows to the `emptyDir` bound and the kubelet evicts it — outside the eviction API, so the PDB does not stagger it. This sub-reconciler reports that only as `WaitingForDeployment`; no condition, event, or metric names the cause. Mid-upgrade it flips the `RollingUpdate` phase to `Contracting` once the rolled-out Deployment reports ready | `DeploymentReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition. The route renders `timeouts.request: "4h"`, so the gateway does not truncate a long image transfer and a stalled one releases its worker eventually. The bound is on duration only — nothing the operator renders caps how many requests may occupy the API's workers at once | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `GlanceAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache. The URL is `https` as soon as the API serves it. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `GlanceAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the API Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 | DBPurge | Projects the `{name}-db-purge` CronJob and reports the newest terminal run it spawned | `DBPurgeReady` |
@@ -75,6 +76,11 @@ sub-conditions are `True`; otherwise it is `False` (`NotAllReady`).
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
 | `DBPurgeReady` | `DBPurgeScheduled`, `DBPurgeSuspended` | `DBPurgeJobFailed` |
+| `ListenerTLSReady`, not in `Ready` | `ListenerTLSReady`, `NotRequired` | `CertificatePending`, `CertificateError`, `ListenerRollout`, `BackendTLSPolicyNotAccepted`, `GatewayAPINotInstalled` |
+
+`ListenerTLSReady` stays out of `Ready`, because a listener that waits for its
+certificate or its Gateway still serves its clients.
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) explains the reasons.
 
 `TargetClusterUnavailable` is set before any sub-reconciler when
 `spec.targetClusterRef` names a target cluster that is not registered or no
@@ -318,6 +324,11 @@ client per CR and replaces it when the bundle changes. The pass that releases
 the finalizer drops it. A bundle that is gone when the health check runs sets
 `GlanceAPIReady=False` with the same reason.
 
+With `spec.tls` and no bundle, the client of the health check trusts the public roots and
+`ca.crt` of the listener certificate. A Glance on a target cluster is probed through the API
+server while it serves HTTP, and through a port-forward to one of its pods once it serves
+HTTPS.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the API pods, the Jobs and the `db-purge` CronJob
@@ -341,9 +352,9 @@ pass stops at the gate.
 
 | Interval | Used by |
 | --- | --- |
-| 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret-gate polling and the wait for the trust bundle (Secrets, DBConnectionSecret; the GlanceBackend controller's credential/projection backstop), and every wait of DatabaseTLS |
-| 30s | MariaDB / db-sync / ready-default-backend database wait |
+| 10s | Deployment readiness polling, HTTPRoute acceptance, health-check retry, a rollout ListenerTLS waits for |
+| 15s | ESO secret-gate polling and the wait for the trust bundle (Secrets, DBConnectionSecret; the GlanceBackend controller's credential/projection backstop), every wait of DatabaseTLS, and the wait of ListenerTLS for a certificate |
+| 30s | MariaDB / db-sync / ready-default-backend database wait, and the wait of ListenerTLS for the Gateway to apply its policy |
 | 30s TTL | Health-probe cache (a passing `/healthcheck` probe is reused within the TTL); a converged pass requeues when the entry expires, so the API is probed again |
 
 ## Rotation and deletion
@@ -403,9 +414,9 @@ fails the operator's start after three attempts, so the operator never starts
 without the watch for a kind its cluster serves at that moment. That setup
 probe answers for CRs without a
 `spec.targetClusterRef`; a CR that names a target cluster has the kind probed
-against that cluster's RESTMapper on every pass. The client `Certificate` of the
-database connection joins the owned set under the same probe, for the
-cert-manager CRD. Beyond the owned set it watches:
+against that cluster's RESTMapper on every pass. The `Certificate`s of the
+database client and the listener join the owned set under the same probe, for the
+cert-manager CRD, and so does the `BackendTLSPolicy` for its own CRD. Beyond the owned set it watches:
 
 - **Secrets**, mapped to the Glance CRs that reference them directly (via the
   `spec.serviceUser.secretRef.name` / `spec.database.secretRef.name` /

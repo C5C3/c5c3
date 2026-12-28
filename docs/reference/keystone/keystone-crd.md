@@ -170,6 +170,7 @@ status:
 | `podDisruptionBudget` | [`*PodDisruptionBudgetSpec`](#poddisruptionbudgetspec) | No | `nil` | Budget of the API PodDisruptionBudget, `minAvailable` or `maxUnavailable`. When `nil`, the operator renders `minAvailable: 1` above a lower replica bound of one and `maxUnavailable: 1` at one. A set budget must allow one voluntary eviction at the lower replica bound. |
 | `networkPolicy` | [`*NetworkPolicySpec`](#networkpolicyspec) | No | `nil` | Network isolation for Keystone API pods. When set, a NetworkPolicy restricts ingress to the API pod port (TCP 5000, or 5050 when the federation proxy is active) and derives egress for DNS, the kube-apiserver, the database, the cache, and projected federation backends. When `nil`, no NetworkPolicy is managed and traffic is unrestricted. |
 | `gateway` | [`*GatewaySpec`](#gatewayspec) | No | `nil` | Gateway API HTTPRoute configuration. When set, an HTTPRoute is created targeting the `{name}` Service on port 5000 and attached to the referenced pre-existing Gateway; `status.endpoint` uses `spec.bootstrap.publicEndpoint` when set, or `https://{hostname}/v3` otherwise. When removed, the HTTPRoute is deleted and `status.endpoint` reverts to the cluster-local Service URL. |
+| `tls` | [`*ListenerTLSSpec`](#listenertlsspec) | No | `nil` (HTTP) | HTTPS on port 5000, with a certificate that cert-manager issues. When `nil`, the API serves HTTP. A ControlPlane sets the block and moves it through the phases of [`spec.apiTLS`](../c5c3/controlplane-crd.md#apitlsspec). |
 | `uwsgi` | [`*UWSGISpec`](#uwsgispec) | No | `nil` | uWSGI application server parameters. When set, the operator uses these values for the Deployment container command. When `nil`, hardcoded defaults (processes=2, threads=4, httpKeepAlive=true) are used in the reconciler. |
 | `logging` | [`*LoggingSpec`](#loggingspec) | No | See below | oslo.log configuration for the Keystone API container. When `nil`, the defaulting webhook materializes a baseline (`format=text`, `level=INFO`, `debug=false`, no per-logger overrides) so downstream reconciler code never sees a nil pointer. When set, zero-valued sub-fields are partially filled with the same baseline. |
 | `errorTracking` | [`*ErrorTrackingSpec`](#errortrackingspec) | No | `nil` | Sends the errors of every container that runs `spec.image` to a Sentry-compatible backend. When `nil`, nothing is sent, and the defaulting webhook does not create the block. |
@@ -313,7 +314,11 @@ validating webhook is unavailable.
 | `spec.adoption` | `!has(oldSelf.keyRotation) \|\| oldSelf.keyRotation != 'Released' \|\| (has(self.keyRotation) && self.keyRotation == 'Released')` (UPDATE only) | "adoption.keyRotation cannot return to Paused once Released" |
 | `spec.adoption.installedRelease` | Pattern: `^[0-9]{4}\.[12]$` | — |
 | `spec.adoption.keyRotation` | Enum: `Paused`, `Released` | — |
-| `spec.bootstrap.publicEndpoint` | Pattern: `^https?://` | (non-URL value rejected by API server) |
+| `spec.bootstrap.publicEndpoint`, `spec.bootstrap.internalEndpoint` | Pattern: `^https?://` | (non-URL value rejected by API server) |
+| `spec` | `!has(oldSelf.tls) \|\| has(self.tls) \|\| oldSelf.tls.clearText == 'Accept'` (UPDATE only) | "spec.tls can be removed only while spec.tls.clearText is Accept" |
+| `spec.tls.issuerRef.name` | MinLength: 1 | (empty string rejected by API server) |
+| `spec.tls.issuerRef.kind` | Enum: `Issuer`, `ClusterIssuer`; schema default `ClusterIssuer` | — |
+| `spec.tls.clearText` | Enum: `Refuse`, `Accept`; schema default `Refuse` | — |
 | `spec.deployment.replicas` | Minimum: 1 | — |
 | `spec.fernet.maxActiveKeys` | Minimum: 3 | — |
 | `spec.credentialKeys.maxActiveKeys` | Minimum: 3 | — |
@@ -1521,7 +1526,7 @@ The operator recomputes `status.endpoint` on every reconcile:
 
 | `spec.gateway` | `spec.bootstrap.publicEndpoint` | `status.endpoint` Value |
 | --- | --- | --- |
-| `nil` | Any value | `http://{name}.{namespace}.svc.cluster.local:5000/v3` (cluster-local URL) |
+| `nil` | Any value | `http://{name}.{namespace}.svc.cluster.local:5000/v3` (cluster-local URL), with `https` once the API refuses HTTP |
 | Set | Non-empty | The configured URL, used verbatim |
 | Set | Empty | `https://{hostname}/v3` — HTTPS is fixed because the Gateway terminates TLS |
 
@@ -1774,7 +1779,21 @@ Configures the initial Keystone bootstrap.
 | `adminUser` | `string` | No | `"admin"` | Admin username for the bootstrap. Immutable after create (CEL transition rule): re-bootstrapping with a different admin user duplicates or strands catalog entries. |
 | `adminPasswordSecretRef` | [`SecretRefSpec`](#secretrefspec) | Yes | — | Secret containing the admin password. |
 | `region` | `string` | No | `"RegionOne"` | Keystone region name. Immutable after create (CEL transition rule): changing the region strands catalog entries under the old region. |
-| `publicEndpoint` | `string` | No | Cluster-local service DNS | Externally routable Keystone endpoint URL. Used for the `--bootstrap-public-url` argument passed to `keystone-manage bootstrap`. Required by external clients (CLI users, Horizon, federation partners) that cannot resolve the cluster-local service DNS. When set, it must be an HTTP(S) URL (`+kubebuilder:validation:Pattern=^https?://`), enforced unconditionally by the CRD schema; when `spec.gateway` is also set the webhook additionally requires the host to equal `spec.gateway.hostname`. |
+| `publicEndpoint` | `string` | No | `internalEndpoint` | Externally routable Keystone endpoint URL. Used for the `--bootstrap-public-url` argument passed to `keystone-manage bootstrap`. Required by external clients (CLI users, Horizon, federation partners) that cannot resolve the cluster-local service DNS. When set, it must be an HTTP(S) URL (`+kubebuilder:validation:Pattern=^https?://`), enforced unconditionally by the CRD schema; when `spec.gateway` is also set the webhook additionally requires the host to equal `spec.gateway.hostname`. |
+| `internalEndpoint` | `string` | No | `http://{name}.{namespace}.svc.cluster.local:5000/v3`, or `https://` once the API serves it | URL of the `internal` and the `admin` identity endpoint in the catalog, and of the `public` one while `publicEndpoint` is unset. An HTTP(S) URL (`+kubebuilder:validation:Pattern=^https?://`). A ControlPlane sets it to the in-cluster URL with the scheme of its service catalog. |
+
+A changed `internalEndpoint` or `publicEndpoint` reaches the catalog without another run of
+the Job. The operator asks the API for the identity endpoints of the region, gives the new
+URL to those that still carry the one recorded in `status.bootstrapEndpoints`, and leaves
+any other URL alone. The event `EndpointKept` names the endpoints it left. A Keystone
+without a record, such as one an earlier version of the operator created, is compared with
+the URLs its bootstrap Job ran with. While the record equals the wanted URLs the operator
+makes no request, so an endpoint somebody edited afterwards stays as it is.
+
+Without `internalEndpoint` the URL follows the scheme the API serves: it changes to
+`https` once [`spec.tls`](#listenertlsspec) has rolled out, and back to `http` after the
+block is gone. To take a Keystone back to HTTP, set `internalEndpoint` to the `http` URL
+while `clearText` is `Accept`, wait for the clients, and remove the block then.
 
 An adopted Keystone (`spec.adoption` set) runs no bootstrap Job in either
 `keyRotation` state: it keeps the catalog and the admin user of the existing
@@ -1828,7 +1847,9 @@ the database. An adopted Keystone that bypassed the webhook with
 | --- | --- | --- |
 | `conditions` | `[]metav1.Condition` | Latest available observations of the Keystone state. A `listType=map` strategic-merge list keyed by `type`, so concurrent writers (the controller and external tooling) merge per-condition under server-side apply instead of clobbering the whole list. |
 | `observedGeneration` | `int64` | The `.metadata.generation` the controller last reconciled, so a stale status is distinguishable from one reflecting the current spec without scanning conditions. |
-| `endpoint` | `string` | Keystone API endpoint URL (set by the controller when ready). Defaults to `http://{name}.{namespace}.svc.cluster.local:5000/v3`. |
+| `endpoint` | `string` | Keystone API endpoint URL (set by the controller when ready). Defaults to `http://{name}.{namespace}.svc.cluster.local:5000/v3`, with `https` once the API refuses HTTP. See [status.endpoint Derivation](#status-endpoint-derivation). |
+| `tls` | [`*ListenerTLSStatus`](#listenertlsstatus) | What the running pods serve: absent for HTTP alone, `clearText: Accept` for both protocols, `clearText: Refuse` for HTTPS alone. |
+| `bootstrapEndpoints` | `*BootstrapEndpointsStatus` | The URLs of the identity endpoints the operator last wrote into the catalog: `internal`, which the `admin` endpoint shares, and `public`. Absent before the bootstrap Job is complete and for an adopted Keystone. |
 | `databaseTLS` | [`DatabaseTLSStatus`](#databasetlsstatus) | How Keystone connects to its database, as `reconcileDatabaseTLS` resolved it from the MariaDB and `spec.database.tls`. |
 | `installedRelease` | `string` | OpenStack release version currently deployed. Set by the controller after a successful `db_sync`; reflects the value extracted from `spec.image.tag`. An image without a tag leaves it untouched, because a digest alone names no release. |
 | `adoptedDatabaseRoute` | `string` | The database route on which the schema check of an adopted Keystone last passed: `host/<host>:<port>/<database>` in the brownfield mode, `cluster/<clusterRef.name>/<database>` in the managed mode. The controller runs the check again when the route of `spec.database` differs from it. Empty for a Keystone without `spec.adoption`. |
@@ -2156,6 +2177,98 @@ an error, with backoff.
 | `DatabaseLookupFailed` | `False` | The API server answered a read of the MariaDB, the MaxScale or a Secret with an error, which the pass returns. |
 | `CapabilityProbeFailed` | `False` | The operator has to delete a certificate it issued earlier and cannot tell whether the target cluster serves the `Certificate` kind. The pass returns the error. |
 
+### ListenerTLSSpec
+
+`spec.tls` on the eight service kinds: Keystone, Horizon, Glance, Placement, Barbican,
+Neutron, Cinder and Nova. With the block, every listener of the resource serves HTTPS on
+the port it has. A Nova has three listeners: the compute API, the metadata API and the
+console proxy.
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `issuerRef.name` | `string` | Yes | — | The cert-manager issuer that signs the certificates. |
+| `issuerRef.kind` | `string` (`Issuer` \| `ClusterIssuer`) | No | `ClusterIssuer` | An `Issuer` has to exist in the namespace of the resource, on the cluster its pods run on. |
+| `clearText` | `string` (`Refuse` \| `Accept`) | No | `Refuse` | `Refuse` serves HTTPS alone. `Accept` serves HTTP and HTTPS on the same port. |
+
+The block can be removed only while it says `Accept` (CEL transition rule, message
+`spec.tls can be removed only while spec.tls.clearText is Accept`). The listener takes both
+protocols first, so its clients can go back to HTTP before HTTPS ends.
+
+**The certificate.** For each listener the operator creates the `Certificate`
+`{service}-listener-tls`, where `{service}` is the name of the Service, and cert-manager
+writes the key pair into the Secret of the same name. It is an ECDSA P-256 certificate,
+valid for 90 days and renewed 30 days before it ends. It carries the four names of the
+Service: `{service}`, `{service}.{namespace}`, `{service}.{namespace}.svc` and
+`{service}.{namespace}.svc.cluster.local`. A client that uses another name, or an IP
+address, fails the check of the host name.
+
+uWSGI and Apache read the certificate when they start, so the pod template carries its
+SHA-256 as `cobaltcore.c5c3.io/listener-certificate-hash` and a renewed certificate rolls
+the pods. The console proxy of Nova reads it for each connection and needs no rollout.
+
+**The protocol.** uWSGI and Apache serve TLS 1.2 and 1.3. The Deployment records what a pod
+serves in the annotation `cobaltcore.c5c3.io/listener-mode` of its pod template:
+`tls-or-clear-text`, `tls`, or no annotation for HTTP. The images hold a uWSGI that decides
+by the first byte of a connection which protocol it speaks
+([the patch](../ci-cd/container-images.md#uwsgi-tls)). An image without it exits on the
+option `--https`, and the old pods keep running.
+
+**The steps.** The operator compares `spec.tls` with the live Deployments and changes them
+one step at a time:
+
+| Now | `spec.tls` | Next |
+| --- | --- | --- |
+| No Deployment | any | What the block asks for, at once |
+| HTTP | present | Both protocols |
+| Both | `clearText: Refuse` | HTTPS alone, once every listener has rolled out with both and the Gateway applies the policy below |
+| Both | absent | HTTP, one pass after `status.tls` is empty |
+| HTTPS alone | `clearText: Accept` | Both protocols |
+
+`status.tls` becomes empty once every listener has rolled out with both protocols. A rollout
+that exceeds its progress deadline does not hold it while it says `clearText: Accept`, so
+removing `spec.tls` also starts a service again whose new image cannot serve TLS.
+
+**The Gateway.** With `spec.gateway` and `clearText: Refuse` the operator creates a
+`BackendTLSPolicy` under the name of the HTTPRoute. The policy makes the Gateway connect
+over TLS and check the certificate against `{service}.{namespace}.svc` and the certificates
+of [`spec.trustBundleSecretRef`](#trust-bundle), or of `ca.crt` in the certificate Secret
+without a bundle. When the issuer gets a new CA, a policy without a bundle trusts the former
+one as well until every pod serves the new certificate. For the console proxy of Nova that is
+three minutes after `notBefore` of the new certificate or after the last write of its Secret,
+whichever is later, because the kubelet takes a minute or more to write it into a running
+pod. The CA certificates are in the
+ConfigMap `{name}-gateway-ca-{hash}` beside the policy. A listener refuses HTTP only after
+the Gateway has reported the policy as `Accepted` and `ResolvedRefs` and another 30 seconds
+have passed, in which the Gateway hands it to its proxies. For a cluster without the kind,
+or a Gateway that does not support it, set `clearText: Accept`.
+
+#### ListenerTLSStatus
+
+`status.tls` says what a client can rely on:
+
+| `status.tls` | Meaning |
+| --- | --- |
+| absent | A pod may serve HTTP alone |
+| `clearText: Accept` | Every pod of every listener takes HTTPS. One may take HTTP too |
+| `clearText: Refuse` | Every pod of every listener takes HTTPS alone |
+
+`status.endpoint` turns to `https` with `clearText: Refuse`.
+
+#### ListenerTLSReady
+
+The step `ListenerTLS` reports in this condition. The aggregate `Ready` does not include it,
+because a listener that waits for its Gateway still serves its clients.
+
+| Reason | Status | When |
+| --- | --- | --- |
+| `ListenerTLSReady` | `True` | Every listener serves what `spec.tls` asks for. |
+| `NotRequired` | `True` | `spec.tls` is not set, and the API serves HTTP. |
+| `CertificatePending` | `False` | cert-manager has not issued a certificate yet. A Deployment that exists keeps running as it is; a new one is not created before. |
+| `CertificateError` | `False` | The cluster does not serve the `Certificate` kind, or a `Certificate` of the name belongs to another resource. |
+| `ListenerRollout` | `False` | A Deployment rolls out to the next protocol. A rollout that is stuck is named with its reason. |
+| `BackendTLSPolicyNotAccepted` | `False` | The Gateway has not accepted the policy, or the 30 seconds have not passed. The listener takes both protocols. |
+| `GatewayAPINotInstalled` | `False` | The cluster does not serve the `BackendTLSPolicy` kind. The listener takes both protocols. |
+
 ### CacheSpec
 
 | Field | Type | Required | Description |
@@ -2261,8 +2374,13 @@ The variables replace the trust stores of the image for the clients that read
 them, so the bundle has to hold the public roots too when a service calls
 publicly signed endpoints. The bundle of a ControlPlane holds them. A file that
 another field names for one connection still wins there: a database or broker
-CA, a `cafile` or `ca_certs_file` in the rendered configuration. A client that
-reads neither variable is not covered, `httplib2` for example.
+CA, a `cafile` or `ca_certs_file` in the rendered configuration. The services verify
+each other's certificates with the bundle too, so the operators refuse the options that
+turn this check off, such as `[keystone_authtoken] insecure`, in `spec.extraConfig`.
+
+A client that reads neither variable is not covered, `httplib2` for example. In the
+images it carries the Google backup driver of Cinder and the command
+`glance-cache-manage`. No service calls another one through it.
 
 A process keeps the certificates it has loaded, so a changed bundle needs new
 pods. The pod template of each Deployment and DaemonSet carries the SHA-256 of
@@ -2284,8 +2402,11 @@ without waiting for that interval.
 
 The operator's own calls to the service, the health check first of all, trust
 the same bundle. They read it from the cluster of the resource. A service with
-`spec.targetClusterRef` is probed through the API server of its cluster, whose
-credentials bring their own CA.
+`spec.targetClusterRef` that serves HTTP is probed through the API server of its cluster,
+whose credentials bring their own CA. That proxy does not verify the certificate of a pod.
+A service there with [`spec.tls`](#listenertlsspec) is therefore reached through a
+port-forward, and the operator verifies the certificate itself. Without a trust bundle it
+trusts the public roots of its own image and `ca.crt` of the certificate Secret.
 
 ### SecretStoreRefSpec
 
@@ -2752,6 +2873,9 @@ is pinned by a Chainsaw step.
 | `errortracking-ignorelogger-invalid-rejected` | `55-errortracking-ignorelogger-invalid.yaml` | `spec.errorTracking.ignoreLoggers` items Pattern | Error containing "spec.errorTracking.ignoreLoggers[0]" and "should match" |
 | `errortracking-ignoreloggers-too-many-rejected` | `56-errortracking-ignoreloggers-too-many.yaml` | `spec.errorTracking.ignoreLoggers` MaxItems=64 | Error containing "spec.errorTracking.ignoreLoggers" and "must have at most 64 items" |
 | `database-tls-without-ca-rejected` | `57-database-tls-without-ca.yaml` | `spec.database` CEL rule on an enabled TLS block | Error containing "spec.database" and "database.tls.caBundleSecretRef.name must be set" |
+| `tls-issuerref-name-empty-rejected` | `58-tls-issuerref-name-empty.yaml` | `spec.tls.issuerRef.name` MinLength=1 | Error containing "spec.tls.issuerRef.name" and "should be at least 1 chars long" |
+| `tls-cleartext-invalid-rejected` | `59-tls-cleartext-invalid.yaml` | `spec.tls.clearText` enum | Error containing "spec.tls.clearText" and "Unsupported value" |
+| `bootstrap-internalendpoint-not-url-rejected` | `60-bootstrap-internalendpoint-not-url.yaml` | `spec.bootstrap.internalEndpoint` Pattern | Error containing "spec.bootstrap.internalEndpoint" and "should match" |
 
 Steps `14`-`17` reuse the `immutable-fields` name from `13-immutable-base.yaml`,
 so each is applied as an UPDATE of the base CR and is rejected by the
@@ -2801,7 +2925,7 @@ the field name, so the loose-substring assertion (`maxActiveKeys`) keeps the tes
 stable regardless of which layer fires first and across upstream Kubernetes
 admission-pipeline changes.
 
-The 60 generated fixtures (`02-…` through `56-…`, with the `08-replicas-zero.yaml`
+The 64 generated fixtures (`02-…` through `60-…`, with the `08-replicas-zero.yaml`
 gap explained above) share an otherwise-identical minimal valid Keystone scaffold.
 The create-rejection fixtures (`02-…` through `12-…`,
 `13-policy-overrides-empty-rule-value.yaml`, and the validation-marker set
@@ -2818,7 +2942,7 @@ After editing the scaffold or any per-fixture override, regenerate via
 `python3 tests/e2e/keystone/invalid-cr/_generate.py`. The
 `verify-invalid-cr-fixtures` CI job (and the matching
 `make verify-invalid-cr-fixtures` Makefile target) runs `_generate.py --check`
-in drift mode and the `test_generate.py` unit suite (`len(FIXTURES) == 61` plus
+in drift mode and the `test_generate.py` unit suite (`len(FIXTURES) == 64` plus
 a cross-reference assertion that every `Fixture.filename` appears as a
 `file:` step in `chainsaw-test.yaml`), so a hand-edit to any generated fixture
 — or a rename/removal that desynchs `FIXTURES` from `chainsaw-test.yaml` —

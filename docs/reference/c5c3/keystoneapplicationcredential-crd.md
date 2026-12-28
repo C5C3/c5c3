@@ -206,7 +206,7 @@ While the order exists, deleting any of the three holds on
 | Name | `<metadata.name>-credentials`, also reported in `status.secretName` |
 | Namespace | the order's own |
 | Cluster | the order's own |
-| Data keys | `clouds.yaml`, `application_credential_id` and `application_credential_secret`, also reported in `status.secretKeys` |
+| Data keys | `clouds.yaml`, `application_credential_id`, `application_credential_secret` and, for the in-cluster URL, `ca.crt`, also reported in `status.secretKeys` |
 | Ownership | a controller owner reference to the order; the garbage collector reaps the Secret with it |
 | Labels | `c5c3.io/keystoneapplicationcredential-name` and `c5c3.io/keystoneapplicationcredential-namespace` |
 | Backing path | `openstack/keystone/<controlplane namespace>/<name>-<hash>-applicationcredential/service-accounts/application-credential` in OpenBao |
@@ -215,10 +215,10 @@ While the order exists, deleting any of the three holds on
 credential id and its secret. A token issued with it is scoped to the project
 the credential was created on. `application_credential_id` and
 `application_credential_secret` carry the two values on their own, for
-consumers that build their own configuration. The document carries no CA
-bundle, for the reason the [KeystoneUser](./keystoneuser-crd.md#delivered-secret-contract)
-contract gives, and its auth URL is resolved for the order's cluster the same
-way. An order on another cluster than a Managed Keystone that publishes no
+consumers that build their own configuration. `ca.crt` holds the CA certificates of the
+ControlPlane. The [KeystoneUser](./keystoneuser-crd.md#delivered-secret-contract)
+contract says when it is there, and the auth URL is resolved for the order's cluster the
+same way. An order on another cluster than a Managed Keystone that publishes no
 endpoint reports `DeliveryReady=False/KeystoneNotPublished`.
 
 The delivered Secret is written once ESO confirms the current document reached
@@ -232,7 +232,7 @@ The backup comes first, as for a KeystoneUser: a `PushSecret` managed by the
 [External Secrets Operator (ESO)](../infrastructure/infrastructure-manifests.md#external-secrets-operator)
 pushes the current document to the backing path before the delivered Secret is
 written. The operator applies the Secret with Server-Side Apply and owns its
-three keys. An edited key is rewritten and a deleted Secret is written again; a
+keys. An edited key is rewritten and a deleted Secret is written again; a
 key somebody else adds stays. A [frozen](#consent) order repairs nothing.
 
 A Secret of the same name that the order does not own is never taken over: the
@@ -268,7 +268,7 @@ name.
 | `CredentialReady` | False | `WaitingForUser` | The KeystoneUser is not provisioned yet (the message names its `UserReady` reason), or the password of its current generation is not available. |
 | `CredentialReady` | False | `WaitingForProject` | The KeystoneProject is not provisioned yet or reports no project name. |
 | `CredentialReady` | False | `NoRoleOnProject` | No KeystoneRoleAssignment in the namespace has assigned the user a role on the project. |
-| `CredentialReady` | False | `WaitingForCABundle` | The Keystone CA bundle the ControlPlane references is not available, so the operator cannot write the document K-ORC authenticates with. |
+| `CredentialReady` | False | `WaitingForCABundle` | The CA certificates of Keystone are not available: the Secret `{controlplane}-trust-bundle`, or the bundle the ControlPlane references for an external Keystone. The operator cannot write the document K-ORC authenticates with. |
 | `CredentialReady` | False | `WaitingForCredential` | K-ORC has not made the first credential Available yet. |
 | `CredentialReady` | False | `CredentialFailed` | K-ORC reported a terminal error on a credential generation, with its message. |
 | `CredentialReady` | False | `TransportErrorRetryFailed` | Clearing a latched transport error from a credential failed. |
@@ -276,6 +276,7 @@ name.
 | `DeliveryReady` | True | `Delivered` | The delivery controller last wrote the credential to the Secret beside the order. |
 | `DeliveryReady` | False | `WaitingForCredential` | No credential exists yet, or the Secret does not carry the current one yet. |
 | `DeliveryReady` | False | `KeystoneNotPublished` | The order lives on a cluster that cannot reach the in-cluster Keystone Service and the ControlPlane publishes no public endpoint. |
+| `DeliveryReady` | False | `WaitingForCABundle` | The Secret `{controlplane}-trust-bundle` does not exist yet, so the operator cannot deliver `ca.crt`. |
 | `DeliveryReady` | False | `BackupNotSynced` | ESO has not pushed the current document to OpenBao yet. |
 | `DeliveryReady` | False | `DeliveryRefused` | A Secret of the delivered name exists that the order does not own. |
 | `DeliveryReady` | False | `DeliveryError` | A Kubernetes-level failure writing or reading a delivery object, with the error text. |

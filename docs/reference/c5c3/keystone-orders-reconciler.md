@@ -255,8 +255,9 @@ re-reads `nextRotation`, so a rotation is late by at most the restart.
 `deliverCredential` writes `DeliveryReady` for the generation
 `status.credentialGeneration` names. It resolves the auth URL for the order's
 cluster (`KeystoneNotPublished`), reads the generation's secret
-(`WaitingForCredential` before the first credential), and renders the document
-with `buildAppCredCloudsYAML`. The source Secret `<prefix>source`
+(`WaitingForCredential` before the first credential), reads the trust bundle of the
+ControlPlane when the document names the in-cluster URL (`WaitingForCABundle`), and
+renders the document with `buildAppCredCloudsYAML`. The source Secret `<prefix>source`
 and the PushSecret `<prefix>backup` push it to
 `openstack/keystone/<controlplane namespace>/<prefix without its trailing hyphen>/service-accounts/application-credential`.
 `stampOrderPush` sets the document hash under

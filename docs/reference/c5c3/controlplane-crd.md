@@ -233,6 +233,7 @@ status:
 | `errorTracking` | [`*commonv1.ErrorTrackingSpec`](../keystone/keystone-crd.md#errortrackingspec) | No | `nil` | Sends the errors of every declared service to a Sentry-compatible backend: Keystone, Horizon, Glance, Placement, Barbican, Neutron, Cinder, and Nova. Merged with the override `services.<service>.errorTracking` of each service. Unlike `globalExtraConfig` it applies to Horizon too. The DSN Secret that `dsnSecretRef` names is read in the ControlPlane's own namespace on the management cluster. Legal but **inert** in External mode, where no service child exists. See [ServiceErrorTrackingSpec](#serviceerrortrackingspec). |
 | `secretStoreRef` | [`*commonv1.SecretStoreRefSpec`](#secretstorerefspec) | No | `nil` (the operator-provisioned `SecretStore` `openbao-tenant-store`) | Selects the External Secrets store the control plane routes its ExternalSecrets and backup PushSecrets through, and is **projected onto the Keystone, Horizon, Glance, Placement, Neutron, Cinder, Nova and Barbican children** — so operators normally set the store here rather than on the individual service CRs. **Mutable:** switching stores is supported — the operator moves the fernet/credential key material in place, never re-creating it. When omitted, the c5c3-operator provisions the namespaced `SecretStore` `openbao-tenant-store` in the ControlPlane namespace and routes the control plane through it. Set the field only to use a store you manage yourself: `{kind: SecretStore, name: <store>}`, resolved in the ControlPlane's own namespace; the shared `openbao-cluster-store` lacks the per-ControlPlane grants and is not an option. See [SecretStoreRefSpec](#secretstorerefspec). |
 | `certificateAuthority` | [`*CertificateAuthoritySpec`](#certificateauthorityspec) | No | `nil` (an internal CA) | Selects the cert-manager issuer the ControlPlane requests certificates from, and lists further CA certificates its services trust. Without the block the operator creates a CA of the ControlPlane's own. Either way it writes a trust bundle into every namespace the ControlPlane occupies, and every container of the eight service children reads it. **Mutable.** Admitted in External mode, where it has no effect: no workload of the ControlPlane would read a bundle. See [CertificateAuthoritySpec](#certificateauthorityspec). |
+| `apiTLS` | [`*APITLSSpec`](#apitlsspec) | No | `nil` (HTTPS) | Whether the service APIs, the Nova metadata API and the console proxy serve HTTPS, and when their listeners stop taking HTTP. A new ControlPlane serves HTTPS alone. A running one moves in phases that `status.apiTLS` reports. **Mutable.** Admitted in External mode, where it has no effect. See [APITLSSpec](#apitlsspec). |
 | `korc` | [`KORCSpec`](#korcspec) | No | defaulted | K-ORC integration used to bootstrap and rotate the admin application credential and any declared bootstrap resources. Optional — the defaulting webhook fills `adminCredential` (cloudCredentialsRef, passwordSecretRef, applicationCredential restriction/rotation) from well-known defaults when omitted. |
 | `namespaceAssignments` | [`[]NamespaceAssignmentSpec`](#namespaceassignmentspec) | No | `nil` | Namespaces on the management cluster or on a registered target cluster assigned to the owners of services the control plane does not manage, each with the Keystone roles an order from it may request and whether it may order catalog entries. `listType=atomic`, at most 32 entries, each (`namespace`, `targetClusterRef.name`) pair unique. It sits beside `korc` because the consent also covers database and message-bus orders. Reported in `status.namespaceAssignments` and by [`NamespaceAssignmentsReady`](#namespaceassignmentsready). Legal in both keystone modes. See [NamespaceAssignmentSpec](#namespaceassignmentspec). |
 | `suspend` | `bool` | No | `false` | Pauses the operator's reconciliation of this ControlPlane. While it is `true` the operator creates, updates and deletes nothing for it: no provisioning, no rollout of spec changes, no release upgrade or schema migration, and no correction of drift in the objects it owns. Workloads that already run keep running, CronJobs included. The CR reports `Suspended=True` and keeps its last `Ready` condition and `status.observedGeneration`. Deleting a suspended CR runs its finalizer cleanup as usual. Setting it to `false` or removing it resumes reconciliation. `services.nova.dbArchive.suspend` pauses one scheduled job only, while the rest of the ControlPlane keeps reconciling. Suspending the ControlPlane stops its projection into the child service resources; the children keep reconciling and are not suspended themselves. To pause one service, set `spec.suspend` on its child CR instead: the projection never writes the field, so the value holds while the service operator charts come from the same release as the c5c3-operator chart. An older c5c3-operator writes the Horizon child with a full `Update` and drops the field. See step 3 of [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow). |
@@ -535,6 +536,47 @@ describes the objects and their life cycle.
 
 ---
 
+## APITLSSpec
+
+HTTPS on the ten listeners a ControlPlane with all eight services has: the eight
+APIs, the metadata API of Nova and its console proxy. The certificates come from the
+issuer of [`spec.certificateAuthority`](#certificateauthorityspec).
+
+| Field | Type | Required | Default | Description |
+| --- | --- | --- | --- | --- |
+| `mode` | `string` (`verify-full` \| `disabled`) | No | `verify-full` | `verify-full` serves HTTPS, and every client the operators configure checks the certificate chain and the host name. `disabled` serves HTTP. |
+| `clearText` | `string` (`WaitForOrders` \| `Refuse` \| `Accept`) | No | `WaitForOrders` | What happens to HTTP while a listener takes both protocols. See below. |
+
+An omitted block and `spec.apiTLS: {}` mean the same as the two defaults.
+
+The listeners keep their ports. While a ControlPlane moves, a listener takes HTTP and
+HTTPS on the same port, and the operator changes the addresses it hands out in three
+steps: first those of its own services, then the service catalog, then those of the
+orders. `clearText` decides how far that goes:
+
+| Value | Service catalog | Listeners at the end |
+| --- | --- | --- |
+| `WaitForOrders` | Stays on `http://` while a client exists whose trust in the CA the operator cannot check: an order from an admitted namespace that delivers the in-cluster Keystone URL, the hypervisor operator, or a proxy of your own that a `publicEndpoint` without a `gateway` points to. Without such a client it moves at once. | Refuse HTTP |
+| `Refuse` | Moves to `https://` | Refuse HTTP |
+| `Accept` | Moves to `https://` | Take both. This is the value for a Gateway without support for `BackendTLSPolicy`. |
+
+A `publicEndpoint` keeps the URL you wrote. The operator derives the scheme of the
+in-cluster addresses alone.
+
+With a [`gateway`](#gatewayspec) and the clear-text policy `Refuse`, the operator of the
+service creates a `BackendTLSPolicy`, so the Gateway opens a TLS connection to the
+service and checks its certificate. The cluster has to serve that kind, which is part of
+the standard channel since Gateway API v1.4, and the Gateway has to accept the policy.
+Until then the listener of that service takes both protocols, and
+[`APITLSReady`](#apitlsready) says why.
+
+`status.apiTLS.phase` holds the step the APIs are at.
+[reconcileAPITLS](./controlplane-reconciler.md#reconcileapitls) describes each phase,
+and [Operator upgrade: API TLS](../../guides/day-2-operations.md#operator-upgrade-api-tls)
+says what to do before an upgrade and during the move.
+
+---
+
 ## ServicesSpec
 
 Declares the per-service configuration of the control plane. Today
@@ -609,7 +651,7 @@ validating webhook is bypassed) and mirrored by the validating webhook; see
 | `dedicatedBackingServices` | [`*KeystoneDedicatedBackingServicesSpec`](#dedicatedbackingservices) | No | `nil` (shares the ControlPlane-wide instances) | Opts the Keystone service **out** of the shared `spec.infrastructure` instances and gives it backing services of its own. Forbidden in External mode (CEL + webhook): no backing services are provisioned at all there. |
 | `namespace` | [`*ServiceNamespaceSpec`](#service-namespaces) | No | `nil` (placed in the ControlPlane's namespace) | Places the Keystone service — and the backing services, secret store, and credential material that follow it — in a namespace of its own. Create-only. In External mode it is admitted only together with `adoption` (CEL + webhook), and then names the namespace the adopted Keystone will run in; see [Placing an adopted Keystone](#placing-an-adopted-keystone). See [Service Namespaces](#service-namespaces). |
 | `targetClusterRef` | [`*commonv1.TargetClusterRefSpec`](../target-clusters.md#the-field) | No | `nil` (the local cluster the operator runs on) | Places the Keystone service, and the backing services, secret store, and credential material that follow it, on a registered target cluster. The projected `Keystone` CR stays on the management cluster and carries the ref verbatim, so the keystone operator is what writes the workload to the target. Requires a `namespace` block of its own, plus a `publicEndpoint` or a `gateway` so the identity catalog advertises an address other clusters resolve (webhook). Create-only: the validating webhook freezes the ref after creation. In External mode it is admitted only together with `adoption` (CEL + webhook), and the `publicEndpoint` or `gateway` then comes with the switch to Managed; see [Placing an adopted Keystone](#placing-an-adopted-keystone). See [ControlPlane placement](../target-clusters.md#controlplane-placement). |
-| `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the container's system trust store) | The private CA bundle the operator verifies a **placed** Keystone's `publicEndpoint` with. K-ORC stays on the management cluster and dials that endpoint over `https` on every mint and re-mint, so a target published with a cert-manager-issued private CA needs its anchor here — the bundle is read from the ControlPlane's **own** namespace and projected verbatim as the inline `cacert` key into both K-ORC credentials Secrets, exactly as `external.caBundleSecretRef` is. `key` defaults to `ca.crt` (webhook-only). It reaches K-ORC and nothing else, so it is forbidden while any declared service does **not** share Keystone's target cluster: such a service dials the same endpoint through `[keystone_authtoken]`, which carries no option for a trust anchor. Placing Keystone away from a service therefore requires a publicly trusted certificate on its endpoint. Also forbidden without `targetClusterRef` (a co-located Keystone is reached over its in-cluster Service URL, which performs no TLS handshake for a bundle to verify) and forbidden in External mode (CEL + webhook), where `external.caBundleSecretRef` is the field. |
+| `caBundleSecretRef` | [`*commonv1.SecretRefSpec`](../keystone/keystone-crd.md#secretrefspec) | No | `nil` (the container's system trust store) | The private CA bundle the operator verifies a **placed** Keystone's `publicEndpoint` with. K-ORC stays on the management cluster and dials that endpoint over `https` on every mint and re-mint, so a target published with a cert-manager-issued private CA needs its anchor here — the bundle is read from the ControlPlane's **own** namespace and projected verbatim as the inline `cacert` key into both K-ORC credentials Secrets, exactly as `external.caBundleSecretRef` is. `key` defaults to `ca.crt` (webhook-only). It reaches K-ORC and nothing else, so it is forbidden while any declared service does **not** share Keystone's target cluster: such a service dials the same endpoint through `[keystone_authtoken]`, which carries no option for a trust anchor. Placing Keystone away from a service therefore requires a publicly trusted certificate on its endpoint. Also forbidden without `targetClusterRef` (the operator verifies a co-located Keystone with the CA of the ControlPlane) and forbidden in External mode (CEL + webhook), where `external.caBundleSecretRef` is the field. |
 | `adoption` | [`*KeystoneAdoptionSpec`](#keystoneadoptionspec) | No | `nil` | Takes over the existing Keystone this ControlPlane uses in External mode, on the same resource. Added in External mode together with `spec.infrastructure`; the switch of `mode` to `Managed` is admitted only while `AdoptionReady` is `True` with reason `AttachValidated` for the current generation. A ControlPlane cannot be created in Managed mode with it, and once the mode is `Managed` it can be neither added nor removed. `namespace` and `targetClusterRef` may be declared with it and place the adopted Keystone; `dedicatedBackingServices` is forbidden with it (CEL + webhook). Its `databaseMove` block later moves the adopted Keystone's database into a managed MariaDB; see [The database move](#the-database-move). |
 
 ### ServiceErrorTrackingSpec
@@ -2206,21 +2248,22 @@ the hypervisor operator's Helm chart:
 
 | Key | Value | Chart value |
 | --- | --- | --- |
-| `auth_url` | The public Keystone URL once `services.keystone` is published (`publicEndpoint` or `gateway`), the in-cluster one before | `controllerManager.manager.env.osAuthUrl` |
+| `auth_url` | The public Keystone URL once `services.keystone` is published (`publicEndpoint` or `gateway`), the in-cluster one before. The in-cluster URL changes its scheme with the orders, in the phase `WaitingForClients` of [`spec.apiTLS`](#apitlsspec) | `controllerManager.manager.env.osAuthUrl` |
 | `username` | `hypervisor-operator` | `controllerManager.manager.env.osUsername` |
 | `user_domain_name` | The admin domain, `spec.korc.adminCredential.domainName` (`Default` when unset) | `controllerManager.manager.env.osUserDomainName` |
 | `project_name` | `service-hypervisor-operator` | `controllerManager.manager.env.osProjectName` |
 | `project_domain_name` | The admin domain, as above | `controllerManager.manager.env.osProjectDomainName` |
 | `region_name` | `spec.region` (`RegionOne` when unset) | `controllerManager.manager.env.osRegionName` |
 | `password` | Key `password` of the registration's consumer Secret `{controlplane.Name}-nova-hypervisor-operator-credentials` | `secret.servicePassword` |
-| `ca.crt` | Only while `services.nova.remoteCompute.endpointCABundleSecretRef` is set: the handed CA bundle of the public endpoints | none: the release mounts the key and names the file in `OS_CACERT`, which the image of this repository reads (see [openstack-hypervisor-operator](../ci-cd/container-images.md#openstack-hypervisor-operator)) |
+| `ca.crt` | The [trust bundle](#certificateauthorityspec) of the ControlPlane, unless `status.apiTLS.phase` is `Disabled`, followed by the CA bundle of the public endpoints while `services.nova.remoteCompute.endpointCABundleSecretRef` is set. The bundle comes a phase before the first `https://` address, and it is there for a public Keystone URL too, because the catalog also names in-cluster addresses | none: the release mounts the key and names the file in `OS_CACERT`, which the image of this repository reads (see [openstack-hypervisor-operator](../ci-cd/container-images.md#openstack-hypervisor-operator)) |
 
 A bundle that is missing when the ControlPlane builds this Secret holds
-`NovaReady` under `WaitingForRemoteEndpointCA` before anything is written, so the
-Secret and its copies keep the `ca.crt` they have. Clearing the reference removes
-the key from all of them on the next pass. Take the mount out of the hypervisor
-operator's release first: a volume item that names a missing key keeps a new pod
-in `ContainerCreating`.
+`NovaReady` before anything is written, so the Secret and its copies keep the
+`ca.crt` they have. The reason is `WaitingForRemoteEndpointCA` for the bundle of the
+public endpoints and `WaitingForCABundle` for the trust bundle. With
+`spec.apiTLS.mode: disabled` and no `endpointCABundleSecretRef` the key leaves all of
+them. Take the mount out of the hypervisor operator's release first: a volume item
+that names a missing key keeps a new pod in `ContainerCreating`.
 
 **Delivery to compute clusters.** Every cluster a
 [`NovaCompute`](../nova/novacompute-crd.md) of the Nova runs on, other than the
@@ -2416,7 +2459,12 @@ spec:
   novaMetadata:
     sharedSecretRef:
       name: openstack-nova-metadata-secret   # {controlplane.Name}-nova-metadata-secret
+    protocol: https
 ```
+
+`https` is what the webhook of the agent fills in for a new agent. An agent that was
+created with `http` keeps it, and
+[`APITLSReady`](#apitlsready) names it until you change the field.
 
 The `refreshInterval` is `0`, which turns the periodic sync off: a `Password`
 generator mints a new value on every read, so a refreshing ExternalSecret would
@@ -2450,6 +2498,7 @@ spec:
   novaMetadata:
     sharedSecretRef:
       name: openstack-nova-metadata-agent-secret   # {controlplane.Name}-nova-metadata-agent-secret
+    protocol: https
 ```
 
 The copy carries the key `shared_secret`, which the agent's webhook defaults
@@ -3707,6 +3756,7 @@ the kind/name and applies it.
 | `catalog` | [`*CatalogStatus`](#catalogstatus) | Observed state of the catalog imports of an External-mode or adopting ControlPlane, and the snapshot an adopting one promotes from. Nil in Managed mode without an adoption, where the control plane creates the catalog entries rather than importing them. See [CatalogStatus](#catalogstatus). |
 | `adoption` | [`*KeystoneAdoptionStatus`](#keystoneadoptionstatus) | Progress of `services.keystone.adoption`. Nil without an adoption block. |
 | `certificateAuthority` | [`*CertificateAuthorityStatus`](#certificateauthoritystatus) | The issuer in use, the Secret of the trust bundle, and the CA certificates of the issuer the bundle holds. Nil in External mode. A pass that waits or fails keeps the values of the last good one. |
+| `apiTLS` | [`*APITLSStatus`](#apitlsstatus) | How far the service APIs have come on the way to HTTPS or back. Nil in External mode, before the first pass that projects a service, and while a [database move](#the-database-move) that began before the first phase copies its last writes. See [APITLSReady](#apitlsready). |
 | `databaseTLS` | [`[]DatabaseInstanceTLSStatus`](#databaseinstancetlsstatus) | The TLS state of each managed MariaDB, the shared one and every dedicated one. A `listType=map` list keyed by `namespace` and `name`. See [DatabaseTLSReady](#databasetlsready). |
 | `messagingTLS` | [`*MessagingBusTLSStatus`](#messagingbustlsstatus) | The TLS state of the managed `RabbitmqCluster`. Nil without a managed bus, and while the `RabbitmqCluster` does not exist. See [MessagingTLSReady](#messagingtlsready). |
 | `namespaceAssignments` | [`[]NamespaceAssignmentStatus`](#namespaceassignmentstatus) | What each `spec.namespaceAssignments` entry resolves to, one entry per spec entry and in spec order. A `listType=atomic` list, empty when the spec assigns no namespace. See [NamespaceAssignmentsReady](#namespaceassignmentsready). |
@@ -3845,6 +3895,14 @@ it after a return to the source and after the block is removed.
 | `subject` | `string` | The distinguished name of the certificate. |
 | `notAfter` | `metav1.Time` | When the certificate expires. |
 | `retiresAt` | `*metav1.Time` | When the certificate leaves the bundle. Set only on an anchor the issuer no longer uses. |
+
+### APITLSStatus
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `phase` | `string` | `CertificateRollout`, `WaitingForServices`, `WaitingForRelease`, `CatalogRollout`, `WaitingForClients`, `EnforcementRollout`, `Enforced`, `ClearTextAccepted`, `ClearTextRollout`, `ClearTextClientRollout` or `Disabled`. The schema has no enum, because later versions may add phases. [reconcileAPITLS](./controlplane-reconciler.md#reconcileapitls) describes each. |
+| `since` | `metav1.Time` | When the APIs entered the phase. |
+| `oldTokensExpireAt` | `*metav1.Time` | When the last token from before the latest switch of the service catalog expires: the end of that switch plus `[token] expiration` of Keystone. In `ClearTextClientRollout` it equals `since` until every row of the catalog is back on `http`. A `CertificateRollout` after a way back or a lost status sets it to `since` too when it is nil, because a client may still use `https`. Nil on the first way to HTTPS until the catalog changes its scheme, and in `Disabled`. |
 
 ### DatabaseInstanceTLSStatus
 
@@ -3990,7 +4048,7 @@ source of truth.
 | `SecretRefSpec` | `korc.adminCredential.passwordSecretRef` | [Keystone CRD → SecretRefSpec](../keystone/keystone-crd.md#secretrefspec) |
 | `ErrorTrackingSpec` | `errorTracking` (projected onto the Keystone, Horizon, Glance, Placement, Barbican, Neutron, Cinder, and Nova children) | [Keystone CRD → ErrorTrackingSpec](../keystone/keystone-crd.md#errortrackingspec) |
 | `SecretStoreRefSpec` | `secretStoreRef` (projected onto the Keystone, Horizon, Glance, Placement, Barbican, Neutron, Cinder, and Nova children) | [Keystone CRD → SecretStoreRefSpec](../keystone/keystone-crd.md#secretstorerefspec) |
-| `IssuerRefSpec` | `certificateAuthority.issuerRef` | [CertificateAuthoritySpec](#certificateauthorityspec) (on this page: the ControlPlane is the first CRD to embed it) |
+| `IssuerRefSpec` | `certificateAuthority.issuerRef` | [CertificateAuthoritySpec](#certificateauthorityspec) (on this page; the service CRDs embed it in `tls.issuerRef`) |
 | `PolicySpec` | `globalPolicyOverrides`, `services.keystone.policyOverrides` | [Keystone CRD → PolicySpec](../keystone/keystone-crd.md#policyspec) |
 
 > **Note on `DatabaseSpec.tls` / `CacheSpec`:** the `commonv1` shapes carry the
@@ -4100,6 +4158,8 @@ with reason `InfrastructureNotConfigured`, and an empty
 | `spec.imagePullPolicy` | Enum: `Always`, `IfNotPresent`, `Never` (no webhook twin: a child CRD or a ControlPlane CRD older than the operator prunes the field first) |
 | `spec.region` | Pattern `^[^,]+$`; MaxLength 255 (K-ORC's bounds on `OpenStackName`, the type the adopted `Region` CR's `spec.resource.name` carries); schema default `RegionOne` |
 | `spec.regionDescription` | MaxLength 255 (K-ORC's bound on `RegionResourceSpec.Description`) |
+| `spec.apiTLS.mode` | Enum: `verify-full`, `disabled`; schema default `verify-full` |
+| `spec.apiTLS.clearText` | Enum: `WaitForOrders`, `Refuse`, `Accept`; schema default `WaitForOrders` |
 | `spec.certificateAuthority.issuerRef.name` | Required; MinLength 1 (shared `IssuerRefSpec` marker) |
 | `spec.certificateAuthority.issuerRef.kind` | Enum: `Issuer`, `ClusterIssuer`; schema default `ClusterIssuer` (shared `IssuerRefSpec` markers) |
 | `spec.certificateAuthority.additionalTrustBundleSecretRefs` | `listType=atomic`; MaxItems 8. No schema rule refuses a repeated entry; the webhook does |
@@ -4247,6 +4307,8 @@ short-circuit on the first error.
 | Cache mutual exclusivity | `spec.infrastructure.cache` | `field.Invalid` | Both `clusterRef` and `servers` set, or neither (`(clusterRef != nil) == (len(servers) > 0)`). Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.CacheSpec`. |
 | Messaging mutual exclusivity | `spec.infrastructure.messaging` | `field.Invalid` | The block is present with both `clusterRef` and `secretRef` set, or with neither. Defense-in-depth alongside the CEL `XValidation` rule on `commonv1.MessagingSpec`; a nil block has nothing to validate, since messaging is opt-in. |
 | Messaging brownfield Secret name required | `spec.infrastructure.messaging.secretRef.name` | `field.Required` | A brownfield `secretRef` with an empty `name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
+| API TLS mode | `spec.apiTLS.mode` | `field.NotSupported` | The mode is neither empty, `verify-full` nor `disabled`. Defense-in-depth alongside the `Enum` marker. |
+| API clear-text policy | `spec.apiTLS.clearText` | `field.NotSupported` | The policy is neither empty, `WaitForOrders`, `Refuse` nor `Accept`. Defense-in-depth alongside the `Enum` marker. |
 | Issuer name required | `spec.certificateAuthority.issuerRef.name` | `field.Required` | `issuerRef` is set with an empty `name`. Defense-in-depth alongside the `MinLength` marker. Whether the issuer exists is not checked: [`CertificateAuthorityReady`](#certificateauthorityready) reports it. |
 | Issuer kind | `spec.certificateAuthority.issuerRef.kind` | `field.NotSupported` | The kind is neither `Issuer` nor `ClusterIssuer`. Defense-in-depth alongside the `Enum` marker. |
 | Additional trust bundle duplicates | `spec.certificateAuthority.additionalTrustBundleSecretRefs[i]` | `field.Duplicate` | The entry repeats the Secret name and key of an earlier one; the value reads `<name>/<key>`. An entry without a key counts as `ca.crt`. **Webhook-only.** |
@@ -4399,7 +4461,7 @@ short-circuit on the first error.
 | Placed adoption reaches MariaDB without TLS | `spec.services.keystone.targetClusterRef` | admission **warning** | The ref is set with an `adoption`, and `spec.infrastructure.database` names the existing database without an enabled `tls` block, or a `databaseMove` is declared without an enabled `source.tls`. The attach check, the adopted Keystone and the move then reach that MariaDB from the target cluster in cleartext. **Webhook-only.** |
 | Placed service needs a published Keystone | `spec.services.keystone.publicEndpoint` | `field.Required` | Another service is placed on a target cluster while Keystone advertises neither a `publicEndpoint` nor a `gateway`. That service validates its tokens against Keystone and cannot resolve Keystone's in-cluster Service DNS name from another cluster, so the operator would project an empty `spec.keystoneEndpoint` onto the placed child — which the child's own CRD refuses (`MinLength=1`, `^https?://`) on every pass. The rule above only reaches a service carrying a ref of its own, so an unplaced Keystone falls outside it. **Cross-field, webhook-only.** |
 | Keystone endpoint must use https across a cluster boundary | `spec.services.keystone.publicEndpoint` | `field.Invalid` | The endpoint's scheme is `http` while Keystone carries a `targetClusterRef` **or** another service is placed away from an unplaced Keystone. Either way that URL is the `auth_url` the operator renders the admin password and every service-account password next to, and those credentials cross a cluster boundary to reach it — K-ORC dials it from the management cluster when Keystone moves, a placed service dials it from the target when the service moves. The `^https?://` pattern admits `http://` for the all-local case, where the URL feeds only the bootstrap and the catalog. **Cross-field, webhook-only.** |
-| Keystone CA bundle needs a placement | `spec.services.keystone.caBundleSecretRef` | `field.Forbidden` | The bundle is set while `targetClusterRef` is not. A co-located Keystone is reached over its in-cluster Service URL, which performs no TLS handshake the bundle could verify, so accepting the pair would report trust that nothing enforces — the hazard the External-mode plaintext rule rejects from the other side. **Cross-field, webhook-only.** |
+| Keystone CA bundle needs a placement | `spec.services.keystone.caBundleSecretRef` | `field.Forbidden` | The bundle is set while `targetClusterRef` is not. The operator verifies a co-located Keystone with the CA of the ControlPlane, on which the bundle would have no effect. **Cross-field, webhook-only.** |
 | Keystone CA bundle needs every service co-located | `spec.services.keystone.caBundleSecretRef` | `field.Forbidden` | The bundle is set while a declared service does not share Keystone's target cluster. The bundle reaches K-ORC and nothing else — it is projected as the inline `cacert` key into the two K-ORC credentials Secrets — while a service on another cluster gets that same `https` URL as its projected `spec.keystoneEndpoint` and renders it into `[keystone_authtoken]`, which carries no option for a trust anchor. That service would fail every token validation with `certificate signed by unknown authority` and no field on any CR to repair it with, so the combination is refused rather than admitted as TLS-configured: publish a placed Keystone with a publicly trusted certificate, or co-locate every service with it. **Cross-field, webhook-only.** |
 | Keystone CA bundle name required | `spec.services.keystone.caBundleSecretRef.name` | `field.Required` | `caBundleSecretRef` set with an empty `name`. Mirrors the shared `SecretRefSpec` MinLength marker. |
 | Keystone CA bundle forbidden in External mode | `spec.services.keystone.caBundleSecretRef` | `field.Forbidden` | The bundle is set while `mode: External`, where `external.caBundleSecretRef` is the field that verifies the external endpoint. Defense-in-depth mirror of the per-field CEL rule. |
@@ -4470,7 +4532,10 @@ Two families run, with different gating:
   it depends on nothing a regenerated catalog can invalidate. It rejects empty
   section or key names in any INI block, and empty or non-Python-identifier
   (`[A-Za-z_][A-Za-z0-9_]*`) setting names in the Horizon block. It rejects the
-  operator-owned keys the ControlPlane projects itself: Glance's
+  operator-owned keys the ControlPlane projects itself, and the options that turn off
+  the verification of an API certificate: `[keystone_authtoken] insecure` of Glance,
+  Placement and Barbican, Horizon's `OPENSTACK_SSL_NO_VERIFY`, and the options of
+  Neutron, Cinder and Nova named below. The others are Glance's
   `[keystone_authtoken] password`, its six `[import_filtering_opts]` keys
   (always — those are owned by `services.glance.importFiltering`, which is
   the only surface that runs the exclusivity rules, the host INI guard, and the
@@ -4497,15 +4562,12 @@ Two families run, with different gating:
   and with backend `Cache` its `SESSION_CACHE_ALIAS` and `CACHES`; without the
   block, `SESSION_ENGINE` is admitted with a warning. Every other operator-owned key is honored but produces an admission
   warning naming the key, its owner, its impact, and the contributing block
-  path(s). One exception runs the other way: on update, a Rejected **Neutron**,
-  **Cinder** or **Nova** key the merged block already carried with the same value is
-  admitted with a warning instead. Neutron's `[nova] password` became Rejected when
-  the neutron operator started owning the notifier account (`spec.nova`), and the
-  three TLS keys of `[oslo_messaging_rabbit]` when the operators started deriving
-  them from the message bus. Before that they were the way to configure both, so
-  refusing them on every update, the finalizer removal on delete included, would
-  leave such a ControlPlane with no update to remove them through. A new or changed
-  value is still rejected.
+  path(s). One exception runs the other way: on update, a Rejected key of any service
+  but Keystone that the stored ControlPlane already carried with the same value is
+  admitted with a warning instead. An option can become Rejected in a later version of
+  the operator, as the ones that turn off the verification did. Refusing such a key on
+  every update, the finalizer removal on delete included, would leave the ControlPlane
+  with no update to remove it through. A new or changed value is still rejected.
 - **Option catalog** — on every create, and on update **only when a catalog input
   changed**: either INI block, `spec.openStackRelease`, `services.keystone.image`,
   the set of sections `services.neutron.servicePlugins` declares, or a
@@ -4546,14 +4608,15 @@ always-rejected owned keys are the two `[ovn]` connection strings
 CA paths (`ovn_nb_private_key`, `ovn_nb_certificate`, `ovn_nb_ca_cert` and their
 `ovn_sb_` twins), `[DEFAULT] transport_url`, `[DEFAULT] auth_strategy`,
 `[DEFAULT] api_paste_config`, `[database] connection`,
-`[keystone_authtoken] password`, `[nova] password`, the
+`[keystone_authtoken] password`, `[nova] password`, the key `insecure` in
+`[keystone_authtoken]`, `[nova]` and `[placement]`, the
 `[oslo_messaging_rabbit]` keys `ssl`, `ssl_ca_file` and
 `ssl_enforce_hostname_verification`, `[securitygroup] enable_security_group`, and the
 two `[bgp]` VRF ids
 (`main_router_vrf_id`, `chassis_router_vrf_id`). Each one either points the
 mechanism driver at a logical model the operator does not own, copies credential
 material into the config Secret every pod mounts, decides how the connection to the
-message bus is encrypted, takes the API off token
+message bus is encrypted, turns off the check of a service's certificate, takes the API off token
 validation and the instance ports off their OVN ACLs, or names a VRF the nodes
 do not announce from, and all of it lands the moment the pods load the rendered
 file. The two VRF ids belong to `services.neutron.bgp`: no oslo.config namespace
@@ -4573,7 +4636,9 @@ through env overrides at runtime, so a file value is inert and only copies
 credential material into the config Secret every pod mounts), the
 `[oslo_messaging_rabbit]` keys `ssl`, `ssl_ca_file` and
 `ssl_enforce_hostname_verification` (the operator derives them from the message
-bus), and the `helper_command` / `capabilities` pairs of `[cinder_sys_admin]` and
+bus), `[DEFAULT] glance_api_insecure`, the key `insecure` in `[keystone_authtoken]`,
+`[service_user]` and `[nova]`, and `[barbican] verify_ssl` (each turns off the check of a
+certificate), and the `helper_command` / `capabilities` pairs of `[cinder_sys_admin]` and
 `[privsep_osbrick]`, which are the command the volume and backup services run as
 root and the capability set it keeps.
 
@@ -4597,8 +4662,8 @@ the ControlPlane reports `CinderReady=False` with reason
 `CinderBackendProjectionRejected`.
 
 The compute service's catalog is resolved from `spec.openStackRelease` and
-exempts no sections either, so its exemptions are keys-only. Nova's fifteen
-always-rejected owned keys fall into three groups. Nine carry credential
+exempts no sections either, so its exemptions are keys-only. Nova's
+always-rejected owned keys fall into five groups. Nine carry credential
 material that arrives through an env override at runtime, so rendering one is
 inert and only copies the value into the config Secret every pod mounts:
 `[DEFAULT] transport_url`, the two connection strings `[database] connection`
@@ -4607,7 +4672,12 @@ and `[api_database] connection`, the five passwords under
 `[cinder]`, and `[neutron] metadata_proxy_shared_secret`. The
 `[oslo_messaging_rabbit]` keys `ssl`, `ssl_ca_file` and
 `ssl_enforce_hostname_verification` decide whether the bus that carries every RPC
-call is encrypted and how the broker certificate is verified. The remaining three
+call is encrypted and how the broker certificate is verified. Nine turn off the check
+of a service's certificate: `insecure` in `[keystone_authtoken]`, `[service_user]`,
+`[keystone]`, `[placement]`, `[neutron]`, `[cinder]` and `[glance]`,
+`[glance] api_insecure`, and `[barbican] verify_ssl`. `[DEFAULT] ssl_only`, `cert` and
+`key` belong to the listener of the console proxy, which
+[`spec.apiTLS`](#apitlsspec) configures. The remaining three
 address the console proxy: `[DEFAULT] web` names the directory the noVNC client is
 served from, and
 `[vnc] novncproxy_host` / `novncproxy_port` are the address the proxy Service
@@ -4638,20 +4708,11 @@ skewed rejection surfaces as `KeystoneProjectionRejected` /
 `GlanceProjectionRejected` / `NeutronProjectionRejected` on the ControlPlane's
 conditions.
 
-::: warning A newly-rejected key wedges a stored ControlPlane
-The ownership family runs on **update** as well as create, so a key that becomes
-Rejected in a later operator build blocks every subsequent write to a
-ControlPlane that already carries it — including writes that touch nothing near
-it, such as an image bump or a replica change. The merged `extraConfig` is also
-projected onto the child unconditionally, so the child's own webhook refuses the
-projection and the ControlPlane reports `GlanceReady` / `KeystoneReady` `False`
-with reason `GlanceProjectionRejected` / `KeystoneProjectionRejected` until the
-key is removed.
-
-The four Glance image-import plugin keys are the current instance: setting
-`[image_import_opts] image_import_plugins` through `extraConfig` was the only
-way to enable those plugins before `services.glance.importPlugins` existed. Move
-such settings onto the typed field **before** rolling the operator — see
+::: warning Remove a kept key before the ControlPlane is created again
+A key that a stored ControlPlane keeps with a warning still has its effect on the
+service. A copy of that ControlPlane is refused on create, for example after a restore
+into another cluster. Move such settings onto the typed field the warning names. For the
+four Glance image-import plugin keys, see
 [Migrate these keys out of `extraConfig`](../glance/glance-crd.md#importpluginsspec).
 :::
 
@@ -4907,6 +4968,8 @@ markers' documented values where a marker also exists.
 | Field | Condition | Default Value | Mechanism |
 | --- | --- | --- | --- |
 | `spec.region` | `== ""` | `"RegionOne"` | Marker + webhook |
+| `spec.apiTLS.mode` | absent (block present) | `"verify-full"` | Marker-only |
+| `spec.apiTLS.clearText` | absent (block present) | `"WaitForOrders"` | Marker-only |
 | `spec.certificateAuthority.issuerRef.kind` | `== ""` (ref present) | `"ClusterIssuer"` | Marker + webhook |
 | `spec.certificateAuthority.additionalTrustBundleSecretRefs[].key` | `== ""` | `"ca.crt"` | Webhook-only |
 | `spec.korc.adminCredential.cloudCredentialsRef.secretName` | `== ""` | `"k-orc-clouds-yaml"` | Marker + webhook |
@@ -5020,8 +5083,9 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
   error naming the incumbent when one already exists. The check runs only on
   CREATE so an existing CR stays mutable; `ValidateUpdate` validates the new
   object only.
-- No update rule covers `spec.certificateAuthority`: the issuer and the
-  additional bundles can be set, changed and removed on a running ControlPlane.
+- No update rule covers `spec.certificateAuthority` and `spec.apiTLS`: the issuer, the
+  additional bundles, the mode and the clear-text policy can be set, changed and
+  removed on a running ControlPlane.
 - Both also run the sizing checks that read the cluster (see the `SizingProfile
   exists`, `Sizing priority classes exist`, and merged-sizing rows of
   [Validating-webhook rules](#validating-webhook-rules)), and both return one
@@ -5041,10 +5105,11 @@ func (w *ControlPlaneWebhook) ValidateDelete(_ context.Context, _ *ControlPlane)
 
 ## Status Conditions
 
-The ControlPlane status is driven by twenty-six sub-reconcilers, one condition
+The ControlPlane status is driven by twenty-seven sub-reconcilers, one condition
 type each. An aggregate `Ready` condition over twenty-four of them comes on top:
-[`DatabaseTLSReady`](#databasetlsready) and
-[`MessagingTLSReady`](#messagingtlsready) do not count into it. The
+[`DatabaseTLSReady`](#databasetlsready),
+[`MessagingTLSReady`](#messagingtlsready) and [`APITLSReady`](#apitlsready) do not
+count into it. The
 condition-type constants in `controlplane_controller.go` (`subConditionTypes`
 for the aggregate) are the single source of truth; call sites reference the
 constants rather than inline literals.
@@ -5070,7 +5135,7 @@ for [`AdoptionReady`](#adoptionready) or
 [Reconciliation Flow](./controlplane-reconciler.md#reconciliation-flow) lists
 every step with its gate and its requeue interval.
 
-![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady and MessagingTLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
+![The conditions of a ControlPlane as a gate graph. A blocking prefix runs one step after another: SizingReady, NamespacesReady, CertificateAuthorityReady, InfrastructureReady, ESOTenantStoreReady, DBCredentialsReady, AdminPasswordReady, KeystoneReady. A step that requeues or fails ends the prefix and skips the tail group. CertificateAuthorityReady comes before every step that projects a child, because each child names the trust bundle it distributes. DBCredentialsReady waits for a step done by hand, the tenant onboarding with setup-database-tenant.sh. Once the prefix has passed, the sixteen members of the tail group all run on every pass and each gates itself. KORCReady gates AdminCredentialReady, which gates CatalogReady and the KeystoneService registrations. KeystoneReady gates HorizonReady, the six service legs GlanceReady, PlacementReady, BarbicanReady, NeutronReady, CinderReady and NovaReady, and, on an adopting ControlPlane in Managed mode, AdoptionReady. Each leg also waits for the AccountReady of its own registration. NeutronReady also waits for OVNReady, which mirrors an OVNCentral the ControlPlane references and does not own, and NovaReady for PlacementReady. ServiceAccountsReady folds the registrations. RegistrationTenantStoresReady and NamespaceAssignmentsReady have no gate. DatabaseMoveReady has no condition gate and reads the Keystone child itself. DatabaseTLSReady, MessagingTLSReady and APITLSReady belong to neither group: their steps run one after the other on every pass after both groups, wait for CertificateAuthorityReady, and do not count into Ready. With a NovaCompute, MessagingTLSReady also waits for NovaReady.](../../diagrams/controlplane-gate-graph.svg)
 
 In call order the condition types are `SizingReady`, `NamespacesReady`,
 `CertificateAuthorityReady`, `InfrastructureReady`, `ESOTenantStoreReady`,
@@ -5078,8 +5143,8 @@ In call order the condition types are `SizingReady`, `NamespacesReady`,
 `DatabaseMoveReady`, `HorizonReady`, `KORCReady`, `AdminCredentialReady`,
 `CatalogReady`, `GlanceReady`, `PlacementReady`, `BarbicanReady`, `OVNReady`,
 `NeutronReady`, `CinderReady`, `NovaReady`, `ServiceAccountsReady`,
-`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady`, `DatabaseTLSReady` and
-`MessagingTLSReady`.
+`RegistrationTenantStoresReady`, `NamespaceAssignmentsReady`, `DatabaseTLSReady`,
+`MessagingTLSReady` and `APITLSReady`.
 
 `SizingReady` runs first because every later stage projects its children from
 the resolved sizing: a `SizingProfile` that cannot be read stops the pass before
@@ -5779,6 +5844,34 @@ The annotation takes any value Go's `strconv.ParseBool` reads as true. The opera
 reads it at the moment it would restart the nodes, so remove it once the phase reads
 `Enforced`.
 
+### APITLSReady
+
+Set by `reconcileAPITLS` on every pass, also when the blocking prefix ended it. The
+aggregate `Ready` does not include this condition.
+
+| Status | Reason | When |
+| --- | --- | --- |
+| `True` | `NoManagedAPI` | Keystone runs in `External` mode, so the ControlPlane runs no service. |
+| `True` | `Enforced` | Every API serves HTTPS and refuses HTTP. |
+| `True` | `ClearTextAccepted` | Every API serves HTTPS and takes HTTP, because `spec.apiTLS.clearText` is `Accept`. After a change to `WaitForOrders` the message names the clients that keep the ControlPlane here. |
+| `True` | `Disabled` | `spec.apiTLS.mode` is `disabled`, and every API serves HTTP alone. |
+| `False` | `CertificateRollout` | The listeners get their certificates and start to take HTTPS beside HTTP. The message names each service that does not serve it yet. |
+| `False` | `WaitingForServices` | The services, the compute contract and K-ORC change to `https://` addresses. |
+| `False` | `WaitingForRelease` | `spec.apiTLS.clearText` is `WaitForOrders`, and a client exists whose trust in the CA the operator cannot check. The message names up to five. |
+| `False` | `CatalogRollout` | The rows of the service catalog change to `https://`. |
+| `False` | `WaitingForClients` | A compute pool or a metadata agent still asks over HTTP, or a client may hold a catalog from before the switch. The message names the resource, or the time at which the wait ends. |
+| `False` | `EnforcementRollout` | The listeners stop taking HTTP, one service after the other. |
+| `False` | `ClearTextRollout` | `spec.apiTLS.mode` became `disabled`, and the listeners take HTTP again. |
+| `False` | `ClearTextClientRollout` | The addresses of the services, the catalog and the orders change back to `http://`. |
+| `False` | `WaitingForListeners` | A final phase is recorded, but a service does not report [`ListenerTLSReady`](../keystone/keystone-crd.md#listenertlsspec) for it, for example because the Gateway has not accepted its `BackendTLSPolicy`. The message quotes the service. |
+| `False` | `WaitingForDatabaseMove` | The [database move](#the-database-move) of Keystone copies its last writes. The first phase would restart Keystone, so it waits. |
+| `False` | `WaitingForCertificateAuthority` | `CertificateAuthorityReady` is not `True` at the current generation. |
+| `False` | `APITLSError` | A Kubernetes request failed. The pass returns the error, and the recorded phase stays. |
+
+The message says what the phase waits for. A rollout that has not finished after 30
+minutes adds the time it started. In `CertificateRollout` it also adds that an image
+built without TLS exits on the option `--https`.
+
 ### Ready (aggregate)
 
 Set by `setReadyCondition`.
@@ -5920,7 +6013,8 @@ token to its own paths.
 
 A service placed in one namespace still reaches the identity service in another
 through the **namespace-qualified Service DNS**:
-`http://<controlplane>-keystone.<keystone-namespace>.svc:5000/v3`. ClusterIP
+`https://<controlplane>-keystone.<keystone-namespace>.svc:5000/v3`, with `http://` before
+the phase of [`spec.apiTLS`](#apitlsspec) that moves the reader. ClusterIP
 Service DNS resolves across namespaces unchanged, so K-ORC's `clouds.yaml`
 `auth_url` and the dashboard's `spec.keystoneEndpoint` reach a Keystone placed
 apart with no extra wiring. What does **not** come for free is reachability —

@@ -6,7 +6,7 @@ quadrant: operator
 # Horizon Reconciler Architecture
 
 The Horizon controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with eight sub-reconcilers and one unnamed prune step. The
+(`internal/common/reconcile`) with nine sub-reconcilers and one unnamed prune step. The
 sub-reconcilers emit metrics under the `horizon_operator` prefix:
 (`horizon_operator_reconcile_duration_seconds`,
 `horizon_operator_reconcile_errors_total`). The pipeline stops when a step
@@ -23,7 +23,7 @@ stages for every controller.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts; on success, the group returns the shortest requeue, while any member error returns an error. Each named sub-reconciler sets its condition; Config may also set informational ExtraConfigHealthy, and the prune step has no condition of its own. A prune failure flips ConfigReady. Secrets passes the secret-key hash and the trust bundle, and Config the ConfigMap name, to Deployment. Deployment requeues until every pod runs the current template and then sets status.endpoint. Config never requeues. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
+![The sub-reconciler pipeline of the Horizon operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: NetworkPolicy, Secrets, ListenerTLS, Config, Deployment, an unnamed prune step, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts; on success, the group returns the shortest requeue, while any member error returns an error. Each named sub-reconciler sets its condition; Config may also set informational ExtraConfigHealthy, and the prune step has no condition of its own. A prune failure flips ConfigReady. Secrets passes the secret-key hash and the trust bundle, and Config the ConfigMap name, to Deployment. Deployment requeues until every pod runs the current template and then sets status.endpoint. Config never requeues. ListenerTLS writes status.tls and hands on what the dashboard serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-horizon-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -34,11 +34,12 @@ describes that pattern in full.
 | --- | --- | --- |
 | NetworkPolicy | Creates/deletes the NetworkPolicy; refuses an empty ingress list (fail-closed) | `NetworkPolicyReady` |
 | Secrets | Gates on the secret store the Horizon selected via `spec.secretStoreRef` (a `ClusterSecretStore`, default `openbao-cluster-store`, or a namespaced `SecretStore` resolved in the Horizon's own namespace by `secrets.GateStoreReady`) and the ESO-synced `SECRET_KEY` Secret, then, with [`spec.errorTracking`](#error-tracking), on the DSN Secret; digests the key material for the rollout annotation; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the dashboard serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
 | Config | Renders `local_settings.py` (signed-cookie sessions, or with `spec.session.backend: Cache` the cache session engine, `SESSION_CACHE_ALIAS = "sessions"` and a second `CACHES` alias `sessions` with a name-scoped `KEY_PREFIX`; `CACHES` with an image-scoped `KEY_PREFIX` on `default` and, for `PyMemcacheCache`, 1 s pymemcache timeouts with `ignore_exc` in `OPTIONS`, and a per-process `template_fragments` alias (`LocMemCache`) for Django's template fragment cache, `OPENSTACK_KEYSTONE_URL`, `OPENSTACK_ENDPOINT_TYPE = "internalURL"`, `OPENSTACK_REQUEST_TIMEOUT = 30`, `LOGGING`, offline-compression settings, the `WEBSSO_*` / `OPENSTACK_KEYSTONE_MULTIDOMAIN_*` blocks, merged `extraConfig`) into an immutable content-addressed ConfigMap. A `spec.session` that breaks a rule of the validating webhook fails the render, and no ConfigMap is written | `ConfigReady` |
 | Deployment | Ensures the uWSGI Deployment (`--processes` and `--threads` from `spec.uwsgi`, two and four when unset, with the memory default sized from the same pair; login-page readiness/startup probes, `HORIZON_SECRET_KEY` env var, secret-key-hash pod annotation), the Service (port 8080), and the PDB. While any replica still runs an earlier pod template it reports `WaitingForDeployment` and requeues after 10 s, so an available Deployment whose new pods fail never reads as ready. Once every replica runs the current template it sets `status.endpoint` | `DeploymentReady` |
 | (prune) | Uninstrumented retention sweep of historical config ConfigMaps (retain 3 + current). It runs only behind a converged rollout, so no pod still mounts a ConfigMap it deletes; failures flip `ConfigReady` |  |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local login page through the shared TTL probe cache. Rendering it exercises Django routing, templates, and the static-asset manifest without a live Keystone. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `HorizonAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local login page through the shared TTL probe cache. Rendering it exercises Django routing, templates, and the static-asset manifest without a live Keystone. The URL is `https` as soon as the dashboard serves it. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `HorizonAPIReady` |
 | HPA | Creates/deletes the HorizontalPodAutoscaler | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscaler of the dashboard Deployment through the shared VPA flow; reports `VPANotInstalled` for an opt-in on a cluster without the VPA | `VPAReady` |
 
@@ -63,6 +64,11 @@ all eight conditions current and true gives `ReconcileError`; see
 | `HPAReady` | `HPAReady`, `HPANotRequired` | — (errors propagate) |
 | `VPAReady` | `VPAReady`, `VPANotRequired` | `VPANotInstalled`, `CapabilityProbeFailed`, `VPAError` |
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | — (errors propagate) |
+| `ListenerTLSReady`, not in `Ready` | `ListenerTLSReady`, `NotRequired` | `CertificatePending`, `CertificateError`, `ListenerRollout`, `BackendTLSPolicyNotAccepted`, `GatewayAPINotInstalled` |
+
+`ListenerTLSReady` stays out of `Ready`, because a listener that waits for its
+certificate or its Gateway still serves its clients.
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) explains the reasons.
 
 `TargetClusterUnavailable` is set ahead of every sub-reconciler, when
 `spec.targetClusterRef` names a target cluster that is not registered or no
@@ -119,6 +125,11 @@ namespace and name, and the pass that finds the CR gone drops the client. A
 bundle that is gone when the health check runs sets `HorizonAPIReady=False` with
 the same reason.
 
+With `spec.tls` and no bundle, the client of the health check trusts the public roots and
+`ca.crt` of the listener certificate. A Horizon on a target cluster is probed through the API
+server while it serves HTTP, and through a port-forward to one of its pods once it serves
+HTTPS.
+
 ## Error tracking
 
 With `spec.errorTracking` set, the dashboard pods read the DSN as `SENTRY_DSN`
@@ -140,8 +151,9 @@ returns the error and applies no Deployment; the next pass stops at the gate.
 
 | Interval | Used by |
 | --- | --- |
-| 10s | Deployment readiness and rollout polling, HTTPRoute acceptance, health-check retry |
-| 15s | ESO secret gate polling and the wait for the trust bundle |
+| 10s | Deployment readiness and rollout polling, HTTPRoute acceptance, health-check retry, a rollout ListenerTLS waits for |
+| 15s | ESO secret gate polling, the wait for the trust bundle, and the wait of ListenerTLS for a certificate |
+| 30s | The wait of ListenerTLS for the Gateway to apply its policy |
 | 30s TTL | Health-probe cache (a passing login-page probe is reused within the TTL); a converged pass requeues when the entry expires, so the dashboard is probed again |
 
 ## Rotation and deletion
@@ -195,7 +207,9 @@ cluster-scoped resource; in that mode, selecting one sets
 HTTPRoute watch is registered only when the Gateway API CRD is installed on
 the management cluster. Without it, a local Horizon
 with `spec.gateway` gets `HTTPRouteReady=False` with reason
-`GatewayAPINotInstalled` instead of crashing the controller. Setup treats a
+`GatewayAPINotInstalled` instead of crashing the controller. The
+`BackendTLSPolicy` watch and the watch of the listener `Certificate` follow the
+same rule, each for its own CRD. Setup treats a
 RESTMapper error other than a no-match as fatal after three attempts, so the
 operator never starts without the watch for a kind its cluster serves at that
 moment. That setup probe answers for CRs without a

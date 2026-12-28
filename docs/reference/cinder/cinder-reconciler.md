@@ -6,7 +6,7 @@ quadrant: operator
 # Cinder Reconciler Architecture
 
 The Cinder controller runs the shared table-driven pipeline
-(`internal/common/reconcile`) with fourteen sequential sub-reconcilers and a
+(`internal/common/reconcile`) with fifteen sequential sub-reconcilers and a
 parallel group of four. Every step is instrumented under the `cinder_operator`
 metrics prefix. A sequential step that returns a non-zero result or an error
 stops the pipeline; all members of the parallel group run before its combined
@@ -37,7 +37,7 @@ writer of its own CR's status and creates nothing.
 
 ## Pipeline
 
-![The sub-reconciler pipeline of the Cinder operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, DatabaseTLS, DBConnectionSecret, TransportURLSecret, Backends, BackupBackend, NetworkPolicy, Config, Database, Scheduler, VolumeServices, BackupService, Deployment, DBPurge, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady. The three Secret steps hand on their digests, the trust bundle and the broker egress port, Backends the backends and the NFS share hosts, BackupBackend the backup backend, and Config the name of the ConfigMap. NetworkPolicy reads the egress port and both backend projections, Database reads the ConfigMap name and the backend count, the four workload steps read the digests and the trust bundle, Deployment sets status.endpoint, and DBPurge reads the ConfigMap name. Backends and BackupBackend never end the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config and every step that builds a pod read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions and writes the status only when it changed.](../../diagrams/service-cinder-pipeline.svg)
+![The sub-reconciler pipeline of the Cinder operator. A pass runs its entries one after another and ends at the first that returns a requeue or an error: Secrets, ListenerTLS, DatabaseTLS, DBConnectionSecret, TransportURLSecret, Backends, BackupBackend, NetworkPolicy, Config, Database, Scheduler, VolumeServices, BackupService, Deployment, DBPurge, then a parallel group of HTTPRoute, HealthCheck, HPA and VPA. Every member of the group starts, and the group returns the shortest requeue. Each step sets one condition; DBConnectionSecret, TransportURLSecret and Config report through SecretsReady. The three Secret steps hand on their digests, the trust bundle and the broker egress port, Backends the backends and the NFS share hosts, BackupBackend the backup backend, and Config the name of the ConfigMap. NetworkPolicy reads the egress port and both backend projections, Database reads the ConfigMap name and the backend count, the four workload steps read the digests and the trust bundle, Deployment sets status.endpoint, and DBPurge reads the ConfigMap name. Backends and BackupBackend never end the pass. DatabaseTLS writes status.databaseTLS, which DBConnectionSecret and every step that builds a pod read, and TransportURLSecret status.messagingTLS, which Config and every step that builds a pod read. ListenerTLS writes status.tls and hands on what the API serves, which Deployment and HealthCheck read. The early exit and the full pass both end in the status write, which aggregates Ready from the sub-conditions without ListenerTLSReady and writes the status only when it changed.](../../diagrams/service-cinder-pipeline.svg)
 
 The figure draws the pattern the Keystone operator set: a lane of steps that
 ends the pass at the first requeue or error, and a group whose members all run.
@@ -47,6 +47,7 @@ describes that pattern in full.
 | Step | What it does | Condition |
 | --- | --- | --- |
 | Secrets | Gates on the selected secret store (`spec.secretStoreRef`, default `openbao-cluster-store`), then the ESO-synced database and service-user credential Secrets and, with [`spec.errorTracking`](#error-tracking), the DSN Secret; digests the service-user password and the DSN for the rollout annotations; resolves the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names and hashes it for the rollout annotation | `SecretsReady` |
+| ListenerTLS | Compares [`spec.tls`](../keystone/keystone-crd.md#listenertlsspec) with the live Deployment, requests the certificate of the listener, picks the protocols the API serves next and writes what every pod serves to `status.tls` | `ListenerTLSReady`, not in `Ready` |
 | DatabaseTLS | Resolves the TLS of the database connection from the MariaDB `spec.database.clusterRef` names or from `spec.database.tls`, issues the client certificate and writes the result to `status.databaseTLS`. [Resolution](../keystone/keystone-crd.md#database-tls-resolution) lists the rules | `DatabaseTLSReady` |
 | DBConnectionSecret | Materializes the pymysql DSN into the derived `{name}-db-connection` Secret and digests it; reports through `SecretsReady` | `SecretsReady` |
 | TransportURLSecret | Resolves the [TLS of the message bus](./cinder-crd.md#message-bus-tls) into `status.messagingTLS`, writes the `rabbit://` URL into the derived `{name}-transport-url` Secret and the CA of a managed bus into `{name}-broker-ca`, digests the URL, and resolves the broker port the NetworkPolicy step opens; reports through `SecretsReady` | `SecretsReady` |
@@ -61,7 +62,7 @@ describes that pattern in full.
 | Deployment | Ensures the API Deployment, its Service (port 8776) and the PDB, and stamps `status.endpoint` once every replica runs the current pod template. Until then it reports `WaitingForDeployment`, or `ProgressDeadlineExceeded` for a rollout that stalled behind available old pods, and requeues after 10 s. Mid-upgrade it flips the `RollingUpdate` phase to `Contracting` once the rollout has fully converged | `DeploymentReady` |
 | DBPurge | Projects the `{name}-db-purge` CronJob and reports the newest terminal run it spawned. It runs before the parallel group rather than inside it, because it needs only the rendered config the Config step produced | `DBPurgeReady` |
 | HTTPRoute | Full `spec.gateway` lifecycle; reflects the Gateway's Accepted condition | `HTTPRouteReady` |
-| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `CinderAPIReady` |
+| HealthCheck | HTTP GET of the cluster-local `/healthcheck` through the shared TTL probe cache. The URL is `https` as soon as the API serves it. The client trusts the bundle [`spec.trustBundleSecretRef`](#trust-bundle) names | `CinderAPIReady` |
 | HPA | Creates and deletes the HorizontalPodAutoscaler of the API Deployment | `HPAReady` |
 | VPA | [`reconcileVPA`](../keystone/keystone-reconciler.md#reconcilevpa) applies or removes the VerticalPodAutoscalers of the API, scheduler, volume and backup Deployments through the shared VPA flow; a detached backend or a removed backup target loses its VPA with its Deployment | `VPAReady` |
 
@@ -108,7 +109,12 @@ and must not depool a Cinder whose API serves fine.
 | `NetworkPolicyReady` | `NetworkPolicyReady`, `NetworkPolicyNotRequired` | errors propagate |
 | `HTTPRouteReady` | `HTTPRouteAccepted`, `HTTPRouteNotRequired` | `HTTPRouteNotAccepted`, `GatewayAPINotInstalled`, `CapabilityProbeFailed` |
 | `DBPurgeReady` | `DBPurgeScheduled`, `DBPurgeSuspended` | `DBPurgeJobFailed` |
+| `ListenerTLSReady`, not in `Ready` | `ListenerTLSReady`, `NotRequired` | `CertificatePending`, `CertificateError`, `ListenerRollout`, `BackendTLSPolicyNotAccepted`, `GatewayAPINotInstalled` |
 | `ExtraConfigHealthy` | `NoOwnedKeysOverridden` | `OwnedKeysOverridden` |
+
+`ListenerTLSReady` stays out of `Ready`, because a listener that waits for its
+certificate or its Gateway still serves its clients.
+[ListenerTLSReady](../keystone/keystone-crd.md#listenertlsready) explains the reasons.
 
 Three True reasons describe an absent configuration. `NoBackends` means no
 volume backend is attached, and the API and scheduler still run.
@@ -429,6 +435,11 @@ client per CR and replaces it when the bundle changes. The pass that releases
 the finalizer drops it. A bundle that is gone when the health check runs sets
 `CinderAPIReady=False` with the same reason.
 
+With `spec.tls` and no bundle, the client of the health check trusts the public roots and
+`ca.crt` of the listener certificate. A Cinder on a target cluster is probed through the API
+server while it serves HTTP, and through a port-forward to one of its pods once it serves
+HTTPS.
+
 ## Error tracking
 
 With `spec.errorTracking` set, every process of a Cinder reads the DSN as
@@ -454,8 +465,9 @@ applied; the next pass stops at the gate.
 | Interval | Constant | Used by |
 | --- | --- | --- |
 | 1s | `RequeueNextPass` | After a finalizer add, and after the `RollingUpdate` to `Contracting` flip |
-| 10s | `RequeueDeploymentPolling` | Deployment readiness polling, the rollout wait of every workload step, and each stage of a detach |
-| 15s | `RequeueSecretPolling` | The secret-store and credential gates, every wait of the DatabaseTLS step, the derived-Secret steps, an unresolvable target cluster, and the satellite controllers' projection backstop |
+| 10s | `RequeueDeploymentPolling` | Deployment readiness polling, the rollout wait of every workload step, a rollout ListenerTLS waits for, and each stage of a detach |
+| 15s | `RequeueSecretPolling` | The secret-store and credential gates, every wait of the DatabaseTLS step, the wait of ListenerTLS for a certificate, the derived-Secret steps, an unresolvable target cluster, and the satellite controllers' projection backstop |
+| 30s | `policyPolling` in `listenertls` | The wait of ListenerTLS for the Gateway to apply its policy |
 | 30s | `RequeueDatabaseWait` | The MariaDB gate, the db-sync wait, the config wait, and the finalizer hold on the pass that issued a MariaDB Delete |
 | 30s | `RequeueUpgradeWait` | The expand, migrate and contract phase Jobs |
 | 5m | `messaging.TLSRecheckInterval` | Reading the RabbitmqCluster of a managed message bus again. It does not end the pass, and a shorter interval of another step wins |
@@ -475,9 +487,9 @@ fails the operator's start after three attempts, so the operator never starts
 without the watch for a kind its cluster serves at that moment. A CR that
 names a target cluster has the kind probed against that
 cluster's RESTMapper on every pass, and the same children are watched once more
-on the clusters a CR can project onto, using ownership labels. The client
-`Certificate` of the database connection joins the set under the same probe, for
-the cert-manager CRD.
+on the clusters a CR can project onto, using ownership labels. The
+`Certificate`s of the database client and the listener join the set under the same
+probe, for the cert-manager CRD, and so does the `BackendTLSPolicy` for its own CRD.
 
 Beyond the owned set it watches:
 

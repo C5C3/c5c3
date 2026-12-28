@@ -68,7 +68,8 @@ onboards their database-engine roles itself, and deletes its planes before the
 next step starts. A twelfth step runs `messaging-tls`, which moves a three-node
 bus from clear text to TLS and back in a plane of its own. A thirteenth runs
 `remote-compute`, where a Nova client connects to the published bus with the login
-of the compute clusters. The thirteen suites run in sequence because the shared
+of the compute clusters. A fourteenth runs `api-tls`, which moves the service APIs of
+another plane to HTTPS and back. The fourteen suites run in sequence because the shared
 chainsaw config sets `failFast`, so one invocation over the directories would let a
 failure in any abort the others. See the
 [CI workflow reference](../ci-cd/ci-workflow.md) for the job definition.
@@ -124,12 +125,13 @@ images of that release as well as those of the start release: kind-loaded, as th
 | [messaging](#messaging) | `cp` (ephemeral namespace) + `RabbitMQVhost` `workflow` / `workflow-delete` | The shared RabbitMQ bus: provisioned from `spec.infrastructure.messaging` with no service declared, owned, sized from the `Minimal` profile, gating `InfrastructureReady` on `AllReplicasReady`, and frozen against removal; it serves TLS alone, with a certificate that verifies on 5671 and 15671 and refused clear text; a vhost order from an assigned namespace is delivered and proven with `rabbitmqctl`, its Secret is repaired, its user rotates on the schedule with both users valid during the grace period and by hand, deletion keeps the vhost under `Retain` and removes it under `Delete`, and withdrawing the assignment freezes the order |
 | [messaging-tls](#messaging-tls) | `cp` (ephemeral namespace) + `RabbitMQVhost` `walk` | An existing three-node bus moves to TLS while Cinder and the client of a vhost order use it: every phase of `status.messagingTLS`, no failed publish and both Cinder services up until clear text ends, a hold until `messagingClearText: Refuse` and one until the restart annotation, the joint restart with its measured length and every confirmed message read back, and the way back with `tls.mode: disabled` |
 | [remote-compute](#remote-compute) | `cp` (ephemeral namespace) | `services.nova.remoteCompute` beside a managed bus: a broker user without tags, the remote contract with the published address, a client that gets answers from the nova-conductor over TLS alone, a new password that a second client uses while the first keeps its connection, the removal of the user with its connections, and the deletion of the plane while the user exists |
+| [api-tls](#api-tls) | `cp` (ephemeral namespace) + `KeystoneUser` `walk` | The service APIs of an existing plane move to HTTPS while one client follows the catalog and another goes through the Gateway: every phase of `status.apiTLS`, a hold until `apiTLS.clearText: Refuse`, the wait for the old tokens, the way back with `apiTLS.mode: disabled`, and no failed request |
 | [dedicated-namespaces](#dedicated-namespaces) | `cp` (ephemeral namespace) | Per-service dedicated namespaces: Managed/External lifecycles, backing-service placement, ownership labels, per-namespace tenant stores, a trust bundle, a copy of the CA and a Ready Issuer per dedicated namespace, and the deletion sweep |
 | [multi-controlplane](#multi-controlplane) | `controlplane-a`, `controlplane-b` | Per-CR admin-credential isolation across two tenants; rotation non-interference |
 | [c5c3-operator-metrics](#c5c3-operator-metrics) | — (operator-level) | A second chart release with `monitoring.serviceMonitor.enabled` renders the ServiceMonitor, the Service it selects serves the Prometheus exposition on port `metrics` at `/metrics`, and both go away on uninstall. It runs in the `e2e-operator (c5c3)` job and needs no stack |
 | env-key-material | — (operator-level) | The c5c3-operator pod in `c5c3-system` reads no Secret into env, and its manager's process environment, read from an ephemeral container by `tests/e2e/lib/assert-operator-env-clean.sh`, holds no key material. Unlike the ControlPlane suites it needs no stack: it runs on the `e2e-operator` c5c3 leg, which loads `keystone:2026.1` as the shell of the scan |
 | [secret-store-scoping](#secret-store-scoping) | — (namespace-only) | Per-ControlPlane OpenBao identity via a namespaced `SecretStore`; OpenBao-enforced cross-tenant isolation |
-| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `240`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
+| invalid-cr | multiple (rejected) | The `ControlPlane` admission rules, one rejected CR per rule (fixtures `00` to `242`), and the transitions between accepted revisions. Fixtures `215` to `228` cover error tracking: the schema and CEL rules on `spec.errorTracking` and on the Keystone override, and for every service an override whose `ignoreLoggers` list exceeds 64 entries only together with the shared list (`218` for Keystone, `222` to `228` for the others). Fixtures `235` to `238` cover the message bus: an unknown `tls.mode`, a `tls` block beside a `secretRef` without a CA bundle, an unknown `messagingClearText`, and a malformed `publishedMessagingTLSEndpoint`. Fixtures `241` and `242` cover the service APIs: an unknown `apiTLS.mode` and an unknown `apiTLS.clearText`. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneservice-cr | multiple (rejected) | Every `KeystoneService` CEL `XValidation` and webhook rejection path pinned to a deterministic admission failure. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneuser-cr | multiple (rejected) | Every `KeystoneUser` CRD rule pinned to a deterministic admission failure (fixtures `00` to `11`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
 | invalid-keystoneproject-cr | multiple (rejected) | Every `KeystoneProject` CRD rule pinned to a deterministic admission failure (fixtures `00` to `09`); the kind has no webhook. Generated by its `_generate.py` and guarded by `make verify-invalid-cr-fixtures` |
@@ -257,7 +259,7 @@ paths any other chassis or metadata agent would share.
 
 5j. **Network catalog** — owned K-ORC network Service plus an internal and a
    public Endpoint, both advertising the in-cluster Neutron API
-   (`http://controlplane-keystone-neutron.openstack.svc:9696`).
+   (`https://controlplane-keystone-neutron.openstack.svc:9696`).
 
 5k. **Cinder child** — `CinderReady=True` over the owned Cinder CR
    (`controlplane-keystone-cinder`) on the Neutron child's terms:
@@ -282,7 +284,7 @@ paths any other chassis or metadata agent would share.
 5l. **Block-storage catalog** — owned K-ORC block-storage Service plus an
    internal and a public Endpoint. With no gateway in this fixture both
    advertise the in-cluster Cinder API on the project-less `/v3` path
-   (`http://controlplane-keystone-cinder.openstack.svc:8776/v3`).
+   (`https://controlplane-keystone-cinder.openstack.svc:8776/v3`).
 
 5m. **Nova child + its two DB chains** — `NovaReady=True` over the owned Nova CR
    (`controlplane-keystone-nova`), the widest projection of the chain: it needs
@@ -307,7 +309,7 @@ paths any other chassis or metadata agent would share.
 5n. **Compute catalog** — owned K-ORC compute Service plus an internal and a
    public Endpoint. With no gateway in this fixture both advertise the in-cluster
    Nova API on the `/v2.1` path the compute API is served under
-   (`http://controlplane-keystone-nova.openstack.svc:8774/v2.1`).
+   (`https://controlplane-keystone-nova.openstack.svc:8774/v2.1`).
 
 5o. **The Neutron → Nova notifier leg** — the wire between the two services, and
    the one thing neither the Neutron nor the Nova link can assert alone. The
@@ -412,11 +414,18 @@ paths any other chassis or metadata agent would share.
    must carry no `network-changed … returned with failed status`, which is what a
    notifier account too narrow to resolve the instance would leave behind.
 
+7a2. **HTTPS on every API** — a new ControlPlane starts in the last phase of
+   [`status.apiTLS`](../c5c3/controlplane-crd.md#apitlsstatus). The suite waits up to
+   300 seconds for `APITLSReady`, then checks that the phase is `Enforced` and that no
+   K-ORC `Endpoint` names an `http` URL. `probe-api-tls.sh` (see [api-tls](#api-tls))
+   asks each of the ten listeners for an answer over HTTPS and over HTTP, and HTTP has
+   to be refused.
+
 7d. **The hypervisor operator's account** — openstack-hypervisor-operator does
    not run in kind, so the suite proves what it needs from the control plane
    instead. The auth Secret `controlplane-keystone-nova-hypervisor-operator-auth`
-   has to carry exactly the seven keys of the hypervisor operator's chart values;
-   the script reads and prints the key names only, never the values, because
+   has to carry the seven keys of the hypervisor operator's chart values and `ca.crt`,
+   and no other key; the script reads and prints the key names only, never the values, because
    the Secret carries a cloud-admin password. K-ORC refreshes its own service
    catalog when it meets a missing endpoint, so nobody restarts it. The script
    asserts that the pod template of `orc-controller-manager` carries no catalog
@@ -1284,6 +1293,58 @@ the `e2e-controlplane` CI job, reporting as `chainsaw-report-remote-compute`, an
 `exec` budget is 35 minutes. No suite runs the login on a second cluster. The
 c5c3-operator's multi-cluster envtest covers the copy of the contract there.
 
+### api-tls
+
+Follows the service APIs of an existing plane through the phases of
+[`status.apiTLS`](../c5c3/controlplane-crd.md#apitlsstatus). The plane `cp` in
+chainsaw's ephemeral namespace has a Keystone, a Placement and a Horizon. Its fixture
+sets `apiTLS.mode: disabled`, which creates the services the way operator versions
+without API TLS did: HTTP on every listener and in the catalog. A Gateway of the
+suite's own fronts Keystone.
+
+Two pods send requests once a second from before the first phase until after the last:
+
+- `catalog-client` signs in with `k-orc-clouds-yaml` in every round. It also holds one
+  session, a token with its catalog, for four minutes and calls Keystone and Placement
+  at the addresses of that catalog, which may be older than the current phase.
+- `gateway-client` signs in as the user of the `KeystoneUser` order `walk` through the
+  Gateway, while the operator replaces the pods and the policy behind it.
+
+Both print the requests they sent and those that failed. The suite fails on the first
+failed one, and on a client that has ended or has sent no request since the last check.
+It runs five stages and prints every phase with the seconds since the
+walk began:
+
+1. **Disabled**: no service reports `status.tls`, the order delivers the `http` URL
+   without `ca.crt`, and the internal rows of the catalog name `http`.
+2. **Both protocols**: the suite removes the `apiTLS` block. The operator gives every
+   listener a certificate, and the services and K-ORC change to `https`.
+3. **The order holds the catalog**: the plane stays in `WaitingForRelease` for 75
+   seconds, and `APITLSReady` names the order and the field that ends the hold. The
+   order carries `ca.crt` and still delivers the `http` URL. `probe-api-tls.sh` finds
+   HTTPS and HTTP on every listener. The pod `latency` measures the issue and the
+   validation of a token over both protocols on the same listener and prints the
+   medians.
+4. **HTTPS alone**: `apiTLS.clearText: Refuse` moves the catalog. The listeners refuse
+   HTTP no earlier than `status.apiTLS.oldTokensExpireAt`. The fixture sets
+   `[token] expiration` to 300 and `allow_expired_window` to 0, so that wait takes five
+   minutes. With the defaults of Keystone it takes 49 hours. At `Enforced` the probe finds HTTP refused, no row of the catalog names
+   `http`, and the Gateway has accepted the `BackendTLSPolicy`.
+5. **Way back**: with `apiTLS.mode: disabled` the plane reaches `Disabled` after another
+   wait for the tokens. No policy is left, and the catalog and the order name `http`.
+
+`probe-api-tls.sh` runs a pod that trusts the CA of the plane and nothing else. For each
+listener it asks for an answer over HTTPS under the name of the Service, checks that the
+same certificate fails under another name, and expects an answer over HTTP to be
+`accepted` or `refused`, as its argument says.
+[full-controlplane-keystone](#full-controlplane-keystone) runs it for its ten listeners.
+
+The suite needs the `BackendTLSPolicy` kind and the GatewayClass `envoy` beside the
+stack. Without them it prints a SKIP line, or fails under
+`E2E_REQUIRE_CONTROLPLANE_STACK=true`. It is the fourteenth chainsaw step of the
+`e2e-controlplane` CI job, reporting as `chainsaw-report-api-tls`, and its `exec` budget
+is 60 minutes.
+
 ### dedicated-namespaces
 
 Asserts per-service
@@ -1760,8 +1821,8 @@ namespace with the presence guard, seeding and waits of
   reads `True`, and never sees `Ready=True` while `KeystoneReady` is not
   `True`. A sample whose read of the child failed is skipped;
 - when the `Ready` wait first succeeds, a single `GET` of
-  `http://cp-keystone.<namespace>.svc:5000/v3` from a pod on the keystone image
-  answers 200, with no retry;
+  `https://cp-keystone.<namespace>.svc:5000/v3` from a pod on the keystone image
+  answers 200, with no retry. The client trusts the CA of the plane alone;
 - the snapshots of both objects taken at that moment carry
   `KeystoneReady=True/KeystoneReady` and `Ready=True/AllReady` on the plane and
   `KeystoneAPIReady=True/APIHealthy` and `Ready=True/AllReady` on the child;
@@ -2273,6 +2334,13 @@ tests/e2e/c5c3/
 │   ├── 03-cinder-services-pod.yaml     The pod that polls the Cinder service list
 │   ├── bus_client.py                   Publishes one message a second, or reads the queue back
 │   └── cinder_services.py              Prints the state of cinder-scheduler and cinder-volume
+├── api-tls/
+│   ├── chainsaw-test.yaml              The service APIs from HTTP to HTTPS and back, five stages
+│   ├── 00-controlplane-cr.yaml         ControlPlane CR (cp; ephemeral namespace; apiTLS.mode disabled)
+│   ├── 01-keystoneuser.yaml            The order that holds the catalog (walk)
+│   ├── 02-gateway.yaml                 The Gateway in front of Keystone and its EnvoyProxy
+│   ├── 03-client-pod.yaml              The client pod (@NAME@, @SECRET@ and @ARGS@ tokens)
+│   └── api_client.py                   Sends requests through the catalog or the Gateway, or measures both protocols
 ├── multi-controlplane/
 │   ├── chainsaw-test.yaml              Two-tenant isolation contract
 │   ├── 00-tenant-a-controlplane.yaml   ControlPlane CR controlplane-a
